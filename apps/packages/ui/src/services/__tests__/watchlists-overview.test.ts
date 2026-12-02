@@ -34,6 +34,27 @@ describe("watchlists overview service", () => {
     mocks.getLatestWatchlistBriefing.mockResolvedValue(null)
   })
 
+  it.each([
+    ["paused:404", false, "degraded"],
+    ["error:404", false, "inactive"],
+    ["partial:extraction", true, "degraded"],
+    ["not_modified", true, "healthy"],
+    ["not_modified_backoff:3600", true, "healthy"]
+  ])("classifies %s (active %s) as %s", (status, active, bucket) => {
+    expect(
+      classifySourceHealth({
+        id: 9,
+        name: "Feed",
+        url: "https://feed.example",
+        source_type: "rss",
+        active,
+        tags: [],
+        status,
+        created_at: "2026-02-18T00:00:00Z"
+      })
+    ).toBe(bucket)
+  })
+
   it("classifies source health from active flag and status", () => {
     expect(
       classifySourceHealth({
@@ -305,54 +326,54 @@ describe("watchlists overview service", () => {
       watchlist_id: 42,
       page: 1,
       size: 200
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistJobs).toHaveBeenCalledWith({
       watchlist_id: 42,
       page: 1,
       size: 200
-    })
+    }, undefined)
     expect(mocks.fetchScrapedItems).toHaveBeenCalledWith({
       watchlist_id: 42,
       reviewed: false,
       page: 1,
       size: 1
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistContentAlerts).toHaveBeenCalledWith(42, {
       status: "unread",
       page: 1,
       size: 1
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistRuns).toHaveBeenNthCalledWith(1, {
       watchlist_id: 42,
       q: "running",
       page: 1,
       size: 1
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistRuns).toHaveBeenNthCalledWith(2, {
       watchlist_id: 42,
       q: "pending",
       page: 1,
       size: 1
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistRuns).toHaveBeenNthCalledWith(3, {
       watchlist_id: 42,
       q: "failed",
       page: 1,
       size: 5
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistRuns).toHaveBeenNthCalledWith(4, {
       watchlist_id: 42,
       page: 1,
       size: 10
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistOutputs).toHaveBeenCalledWith({
       watchlist_id: 42,
       page: 1,
       size: 100
-    })
+    }, undefined)
     expect(mocks.getLatestWatchlistBriefing).toHaveBeenCalledWith({
       watchlist_id: 42
-    })
+    }, undefined)
   })
 
   it("includes the latest briefing projection and surfaces request errors", async () => {

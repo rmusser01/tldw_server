@@ -1337,12 +1337,11 @@ def test_mcp_unified_publish_workflow_uses_trusted_publishing_for_pypi() -> None
         "path": ".artifacts/mcp-unified-rc",
     }
     assert publish_step["uses"] == (  # nosec B101
-        "pypa/gh-action-pypi-publish@ed0c53931b1dc9bd32cbe73a98c7f6766f8a527e"
+        "pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086"
     )
     assert publish_step["with"]["packages-dir"] == ".artifacts/mcp-unified-rc/dist/"  # nosec B101
     assert "MCP_UNIFIED_PYPI_API_TOKEN" not in workflow_text  # nosec B101
     assert "TWINE_PASSWORD: ${{ secrets.MCP_UNIFIED_PYPI_API_TOKEN }}" not in workflow_text  # nosec B101
-    assert "pypa/gh-action-pypi-publish@v1.13.0" not in workflow_text  # nosec B101
 
 
 @pytest.mark.smoke

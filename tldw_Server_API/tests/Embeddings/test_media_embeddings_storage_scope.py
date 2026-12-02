@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced
+import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 from tldw_Server_API.app.core.Embeddings import media_embeddings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
@@ -140,7 +141,7 @@ async def test_generate_embeddings_for_media_uses_user_scoped_chroma_manager(mon
             stored["embedding_model_id_for_dim_check"] = embedding_model_id_for_dim_check
 
     monkeypatch.setattr(
-        embeddings_v5_production_enhanced,
+        emb_runtime,
         "create_embeddings_batch_async",
         fake_create_embeddings_batch_async,
     )

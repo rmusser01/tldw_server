@@ -10,7 +10,7 @@ import pytest
 from tldw_Server_API.app.core.Embeddings.request_batching import (
     BatchRequest,
     RequestBatcher,
-    create_embeddings_batch_async,
+    submit_texts,
 )
 from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import HFModelCfg
 from tldw_Server_API.app.core.Embeddings.simplified_config import (
@@ -50,7 +50,7 @@ async def test_batched_requests_include_provider_credentials(monkeypatch):
         return [[0.1] for _ in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         fake_create_embeddings_batch_async,
         raising=True,
     )
@@ -107,7 +107,7 @@ async def test_process_batch_skips_cancelled_futures(monkeypatch):
         return [[0.1] for _ in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         fake_create_embeddings_batch_async,
         raising=True,
     )
@@ -190,7 +190,7 @@ async def test_override_config_passthrough(monkeypatch, tmp_path):
         return [[0.42] for _ in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         fake_create_embeddings_batch_async,
         raising=True,
     )
@@ -636,7 +636,7 @@ async def test_global_batch_helper_passes_metadata(monkeypatch):
         raising=True,
     )
 
-    result = await create_embeddings_batch_async(
+    result = await submit_texts(
         texts=["hello"],
         config={},
         model_id_override="openai:text-embedding-3-small",
@@ -679,7 +679,7 @@ async def test_global_batch_helper_uses_default_model_id(monkeypatch):
         }
     }
 
-    result = await create_embeddings_batch_async(
+    result = await submit_texts(
         texts=["hello"],
         config=config,
     )
@@ -696,7 +696,7 @@ async def test_config_override_creates_distinct_queues(monkeypatch):
         return [[float(len(text))] for text in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         fake_create_embeddings_batch_async,
         raising=True,
     )
@@ -829,7 +829,7 @@ async def test_shutdown_cancels_processing_tasks(monkeypatch):
         return [[0.1] for _ in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         fake_create_embeddings_batch_async,
         raising=True,
     )
@@ -876,7 +876,7 @@ async def test_submit_request_restarts_cancelled_processing_task(monkeypatch):
         return [[float(call_counter["count"])] for _ in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         fake_create_embeddings_batch_async,
         raising=True,
     )
@@ -1052,7 +1052,7 @@ async def test_provider_failure_settles_all_submitters_and_keeps_queue_usable(mo
         return [[0.25, 0.5] for _ in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         provider,
     )
     submitters = [

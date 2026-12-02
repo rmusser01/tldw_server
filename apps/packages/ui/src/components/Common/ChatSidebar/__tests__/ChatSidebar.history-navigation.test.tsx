@@ -8,6 +8,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18next from "i18next";
@@ -233,6 +234,38 @@ describe("history-first sidebar navigation", () => {
     },
   );
 
+  it.each([
+    [true, "Expand sidebar", "Collapse sidebar"],
+    [false, "Collapse sidebar", "Expand sidebar"],
+  ] as const)(
+    "keeps focus on the sidebar toggle when starting collapsed=%s",
+    async (initialCollapsed, before, after) => {
+      const user = userEvent.setup();
+      const Harness = () => {
+        const [collapsed, setCollapsed] = React.useState(initialCollapsed);
+        return (
+          <ChatSidebar
+            collapsed={collapsed}
+            onToggleCollapse={() => setCollapsed((value) => !value)}
+          />
+        );
+      };
+      render(
+        <I18nextProvider i18n={translations}>
+          <MemoryRouter initialEntries={["/chat"]}>
+            <Harness />
+          </MemoryRouter>
+        </I18nextProvider>,
+      );
+
+      const toggle = screen.getByRole("button", { name: before });
+      toggle.focus();
+      await user.keyboard("{Enter}");
+
+      expect(screen.getByRole("button", { name: after })).toHaveFocus();
+    },
+  );
+
   it("keeps selected Media and Research Workspace above the collapsed shortcut scroller", async () => {
     io.values.set("tldw:sidebar:shortcutSelection", [
       "flashcards", "chat", "media", "research-workspace",
@@ -256,13 +289,29 @@ describe("history-first sidebar navigation", () => {
   });
 
   it("lets the collapsed rail scroll when both priority shortcuts are omitted", async () => {
+    let releaseSelection!: () => void;
+    const selectionRead = new Promise<void>((resolve) => {
+      releaseSelection = resolve;
+    });
+    io.reads.set("tldw:sidebar:shortcutSelection", async () => {
+      await selectionRead;
+      return io.values.get("tldw:sidebar:shortcutSelection");
+    });
     renderSidebar({ collapsed: true });
 
-    const chat = await screen.findByTestId("chat-sidebar-shortcut-chat");
-    expect(screen.queryByRole("button", { name: "Media" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Research Workspace" })).not.toBeInTheDocument();
-    expect(screen.getByTestId("chat-sidebar")).toHaveClass("overflow-y-auto");
-    expect(chat.closest(".overflow-y-auto")).toHaveClass("min-h-10");
+    try {
+      const chat = await screen.findByTestId("chat-sidebar-shortcut-chat");
+      // Chat is also in the defaults; its presence does not prove hydration.
+      await act(async () => releaseSelection());
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "Media" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Research Workspace" })).not.toBeInTheDocument();
+      });
+      expect(screen.getByTestId("chat-sidebar")).toHaveClass("overflow-y-auto");
+      expect(chat.closest(".overflow-y-auto")).toHaveClass("min-h-10");
+    } finally {
+      await act(async () => releaseSelection());
+    }
   });
 
   it("names the global Server total while searching both sources", async () => {
@@ -280,7 +329,7 @@ describe("history-first sidebar navigation", () => {
     if (state === "unverified") io.verificationState = "error";
     if (state === "retired") io.ownerCurrent = false;
     renderSidebar();
-    expect(await screen.findByRole("radio", { name: "Server", exact: true })).toBeInTheDocument();
+    expect(await screen.findByRole("radio", { name: "Server" })).toBeInTheDocument();
   });
 
   it.each([{ count: 1, label: "Folders (1 chat)" }, { count: 2, label: "Folders (2 chats)" }])(
@@ -447,12 +496,13 @@ describe("history-first sidebar navigation", () => {
         <>
           <ChatSidebar />
           <button onClick={() => navigate("/settings")}>Change page</button>
+          <button onClick={() => navigate("/chat")}>Back to chat</button>
         </>
       );
     };
     render(
       <I18nextProvider i18n={translations}>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={["/chat"]}>
           <Harness />
         </MemoryRouter>
       </I18nextProvider>,
@@ -461,10 +511,16 @@ describe("history-first sidebar navigation", () => {
       expect(recentToggle()).toHaveAttribute("aria-expanded", "false"),
     );
     fireEvent.click(screen.getByRole("button", { name: "Change page" }));
-    expect(screen.getByRole("button", { name: "Navigation" })).toHaveAttribute(
+    // Off /chat the navigation section is the whole menu, named "Menu".
+    expect(screen.getByRole("button", { name: "Menu" })).toHaveAttribute(
       "aria-expanded",
       "true",
     );
+    // XP-11: the chat list stays on /chat; the saved choice comes back with it.
+    expect(
+      screen.queryByRole("button", { name: "Recent conversations" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
     expect(recentToggle()).toHaveAttribute("aria-expanded", "false");
     expect(preferenceWrites()).toEqual([]);
   });
@@ -504,7 +560,7 @@ describe("history-first sidebar navigation", () => {
     };
     render(
       <I18nextProvider i18n={translations}>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={["/chat"]}>
           <Harness />
         </MemoryRouter>
       </I18nextProvider>,
@@ -531,7 +587,7 @@ describe("history-first sidebar navigation", () => {
     };
     render(
       <I18nextProvider i18n={translations}>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={["/chat"]}>
           <Harness />
         </MemoryRouter>
       </I18nextProvider>,
@@ -545,7 +601,7 @@ describe("history-first sidebar navigation", () => {
     expect(screen.queryByTestId("server-chat-list")).toBeNull();
   });
 
-  it.each(["new control", "close and reopen", "route replacement"])(
+  it.each(["new control", "close and reopen", "route replacement", "leaving the chat route"])(
     "cancels delayed Find focus after %s",
     async (changed) => {
       let resolve!: (value: unknown) => void;
@@ -562,7 +618,8 @@ describe("history-first sidebar navigation", () => {
               collapsed={collapsed}
               onToggleCollapse={() => setCollapsed((value) => !value)}
             />
-            <button onClick={() => navigate("/settings")}>Replace route</button>
+            <button onClick={() => navigate("/chat?chat=other")}>Replace route</button>
+            <button onClick={() => navigate("/settings")}>Leave chat</button>
           </>
         );
       };
@@ -586,13 +643,20 @@ describe("history-first sidebar navigation", () => {
           screen.getByRole("button", { name: "Collapse sidebar" }),
         );
         fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
-      } else {
+      } else if (changed === "route replacement") {
         fireEvent.click(screen.getByRole("button", { name: "Replace route" }));
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Leave chat" }));
       }
       await act(async () => {
         resolve("local");
       });
-      expect(findInput()).not.toHaveFocus();
+      // XP-11: leaving /chat takes the chat list and its search away.
+      if (changed === "leaving the chat route")
+        expect(
+          screen.queryByRole("textbox", { name: "Find conversations" }),
+        ).toBeNull();
+      else expect(findInput()).not.toHaveFocus();
       if (changed === "new control")
         expect(screen.getByRole("button", { name: "New Chat" })).toHaveFocus();
     },

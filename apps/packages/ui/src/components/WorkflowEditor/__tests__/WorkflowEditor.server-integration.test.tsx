@@ -27,6 +27,7 @@ const edges = [
 ]
 
 beforeEach(() => {
+  window.sessionStorage.clear()
   io.request.mockReset()
   io.loadOwner.mockReset()
   const ownerController = new AbortController()
@@ -78,14 +79,17 @@ describe("workflow editor server integration", () => {
     expect(await screen.findByText(/must have required property 'text'/)).toBeInTheDocument()
   })
 
-  it("keeps changes dirty after a failed Save", async () => {
-    io.request.mockRejectedValue(new Error("Permission denied"))
+  it("keeps changes dirty after a failed Save and allows retry", async () => {
+    io.request.mockRejectedValueOnce(new Error("Permission denied"))
     render(<WorkflowEditor validateInputs={validateInputs} />)
     await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled())
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
     expect(await screen.findByText("Permission denied")).toBeInTheDocument()
     expect(useWorkflowEditorStore.getState().isDirty).toBe(true)
     expect(useWorkflowEditorStore.getState().workflowId).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(useWorkflowEditorStore.getState().workflowId).toBe("17"))
+    expect(useWorkflowEditorStore.getState().isDirty).toBe(false)
   })
 
   it("dispatches valid inputs once and displays actual server steps and output", async () => {
@@ -217,5 +221,145 @@ describe("workflow editor server integration", () => {
     expect(useWorkflowEditorStore.getState().ownerScopeKey).toBeNull()
     expect(useWorkflowEditorStore.getState().nodes.some((node) => node.id === "clean")).toBe(false)
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+  })
+
+  describe("saving and reopening the current graph", () => {
+    const graph = () => useWorkflowEditorStore.getState().saveWorkflow()
+    const editor = () => render(<WorkflowEditor validateInputs={validateInputs} />)
+    const resetMemory = () => useWorkflowEditorStore.setState({ ...initialState, stepTypesStatus: "ready" }, true)
+    let stored: ReturnType<typeof compileWorkflowCanvas> | undefined
+    beforeEach(() => {
+      stored = undefined
+      io.request.mockImplementation(async ({ path, method, body }) => {
+        if (path.endsWith("/step-types")) return []
+        if (path.endsWith("/preflight")) return { valid: true, errors: [], warnings: [] }
+        if (path === "/api/v1/workflows" && method === "POST") stored = structuredClone(body)
+        else if (path !== "/api/v1/workflows/17" || method !== "GET") throw new Error(`Unexpected request ${method} ${path}`)
+        if (!stored) throw new Error("Missing test workflow")
+        return { id: 17, name: stored.name, description: stored.description, version: 1, is_active: true, definition: stored }
+      })
+    })
+
+    it.each(["toolbar", "Control+S", "Command+S"])("restores the saved graph after a fresh page using %s", async (action) => {
+      const expected = graph()
+      const first = editor()
+      const save = screen.getByRole("button", { name: "Save" })
+      await waitFor(() => expect(save).toBeEnabled())
+      if (action === "toolbar") fireEvent.click(save)
+      else fireEvent.keyDown(window, { key: "s", ctrlKey: action === "Control+S", metaKey: action === "Command+S" })
+      await waitFor(() => expect(useWorkflowEditorStore.getState().workflowId).toBe("17"))
+      expect(useWorkflowEditorStore.getState().isDirty).toBe(false)
+      first.unmount()
+      resetMemory()
+      editor()
+      await waitFor(() => expect(useWorkflowEditorStore.getState().workflowId).toBe("17"))
+      expect(graph()).toMatchObject({ name: expected.name, nodes: expected.nodes, edges: expected.edges })
+      expect(useWorkflowEditorStore.getState().isDirty).toBe(false)
+      expect(io.request.mock.calls.filter(([call]) => call.method === "POST" && call.path === "/api/v1/workflows")).toHaveLength(1)
+    })
+
+    const saveAndReset = async () => {
+      const first = editor()
+      const save = screen.getByRole("button", { name: "Save" })
+      await waitFor(() => expect(save).toBeEnabled())
+      fireEvent.click(save)
+      await waitFor(() => expect(useWorkflowEditorStore.getState().workflowId).toBe("17"))
+      first.unmount()
+      resetMemory()
+      io.request.mockClear()
+    }
+
+    it("saves the current workflow name from the focused editor field", async () => {
+      useWorkflowEditorStore.setState({ isDirty: false })
+      editor()
+      await waitFor(() => expect(screen.getByRole("button", { name: "Open saved workflow" })).toBeEnabled())
+      fireEvent.click(screen.getByRole("button", { name: "C12 text workflow" }))
+      const name = screen.getByDisplayValue("C12 text workflow")
+      fireEvent.change(name, { target: { value: "Renamed before Save" } })
+      fireEvent.keyDown(name, { key: "s", ctrlKey: true })
+      await waitFor(() => expect(stored?.name).toBe("Renamed before Save"))
+    })
+
+    it("leaves a different owner's fresh editor empty", async () => {
+      await saveAndReset()
+      const owner = await io.loadOwner()
+      io.loadOwner.mockResolvedValue({ ...owner, scopeKey: "workflow-owner-2" })
+      editor()
+      await waitFor(() => expect(screen.getByRole("button", { name: "Open saved workflow" })).toBeEnabled())
+      expect(io.request.mock.calls.some(([call]) => call.path === "/api/v1/workflows/17")).toBe(false)
+      expect(useWorkflowEditorStore.getState().workflowName).toBe("Untitled Workflow")
+    })
+
+    it("preserves edits made while the saved graph is reopening", async () => {
+      await saveAndReset()
+      const server = io.request.getMockImplementation()!
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      io.request.mockImplementation(async (...args) => {
+        if (args[0].path === "/api/v1/workflows/17") await held
+        return server(...args)
+      })
+      editor()
+      await waitFor(() => expect(io.request).toHaveBeenCalledWith(expect.objectContaining({ path: "/api/v1/workflows/17" })))
+      act(() => useWorkflowEditorStore.getState().setWorkflowMeta("New local edits", ""))
+      await act(async () => release())
+      expect(useWorkflowEditorStore.getState().workflowName).toBe("New local edits")
+      expect(useWorkflowEditorStore.getState().isDirty).toBe(true)
+    })
+
+    it.each(["new", "import"])("does not reopen the previous graph after the author chooses %s", async (action) => {
+      await saveAndReset()
+      const second = editor()
+      await waitFor(() => expect(useWorkflowEditorStore.getState().workflowId).toBe("17"))
+      if (action === "new") {
+        fireEvent.click(screen.getByRole("button", { name: "More actions" }))
+        fireEvent.click(await screen.findByText("New Workflow"))
+      } else {
+        const chooseFile = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {})
+        fireEvent.click(screen.getByRole("button", { name: "Import workflow" }))
+        const picker = chooseFile.mock.contexts[0] as HTMLInputElement
+        await act(async () => {
+          fireEvent.change(picker, { target: { files: [{ text: async () => JSON.stringify({ ...graph(), name: "Imported draft" }) }] } })
+        })
+        expect(useWorkflowEditorStore.getState().workflowName).toBe("Imported draft")
+        expect(useWorkflowEditorStore.getState().isDirty).toBe(true)
+      }
+      expect(useWorkflowEditorStore.getState().workflowId).toBeNull()
+      second.unmount()
+      resetMemory()
+      io.request.mockClear()
+      editor()
+      await waitFor(() => expect(screen.getByRole("button", { name: "Open saved workflow" })).toBeEnabled())
+      expect(io.request.mock.calls.some(([call]) => call.path === "/api/v1/workflows/17")).toBe(false)
+      expect(useWorkflowEditorStore.getState().workflowName).toBe("Untitled Workflow")
+    })
+
+    it("preserves an intentional new graph while resolving the current owner", async () => {
+      await saveAndReset()
+      const owner = await io.loadOwner()
+      let identify!: (snapshot: typeof owner) => void
+      io.loadOwner.mockReturnValueOnce(new Promise(resolve => { identify = resolve }))
+      const second = editor()
+      fireEvent.click(screen.getByRole("button", { name: "More actions" }))
+      fireEvent.click(await screen.findByText("New Workflow"))
+      await act(async () => identify(owner))
+      expect(io.request.mock.calls.some(([call]) => call.path === "/api/v1/workflows/17")).toBe(false)
+      second.unmount()
+      resetMemory()
+      editor()
+      await waitFor(() => expect(screen.getByRole("button", { name: "Open saved workflow" })).toBeEnabled())
+      expect(useWorkflowEditorStore.getState().workflowId).toBeNull()
+    })
+
+    it("still saves to the server when the browser cannot remember the definition", async () => {
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("Storage unavailable") })
+      editor()
+      const save = screen.getByRole("button", { name: "Save" })
+      await waitFor(() => expect(save).toBeEnabled())
+      fireEvent.click(save)
+      await waitFor(() => expect(useWorkflowEditorStore.getState().workflowId).toBe("17"))
+      expect(stored?.name).toBe("C12 text workflow")
+      expect(useWorkflowEditorStore.getState().isDirty).toBe(false)
+    })
   })
 })

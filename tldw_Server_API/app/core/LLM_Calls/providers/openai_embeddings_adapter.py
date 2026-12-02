@@ -10,9 +10,10 @@ from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
 from tldw_Server_API.app.core.testing import is_truthy
 
 from .base import EmbeddingsProvider
+from .engine_embeddings_adapters import EngineEmbeddingsMixin
 
 
-class OpenAIEmbeddingsAdapter(EmbeddingsProvider):
+class OpenAIEmbeddingsAdapter(EngineEmbeddingsMixin, EmbeddingsProvider):
     name = "openai-embeddings"
 
     def capabilities(self) -> dict[str, Any]:

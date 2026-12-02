@@ -454,13 +454,13 @@ def test_frontend_e2e_admits_every_change_and_scopes_its_tiers_by_classifier(
     filename: str,
     relevant: bool,
 ) -> None:
-    """The workflow has no path filter so its required check always reports.
+    """The required check's workflow has no path filter, so it always reports.
 
-    Both entry routes start it for any change; the `changes` job's
-    backend_changed || e2e_changed then decides whether the browser tiers run.
+    Since TASK-15788 the browser tiers are a lane of required-checks.yml, which starts for any
+    change; its plan's backend_changed || e2e_changed then decides whether the lane runs.
     """
     workflow_file = "frontend-e2e-tiers.yml"
-    assert "paths" not in load_workflow_trigger(workflow_file)
+    assert "paths" not in load_workflow_trigger("required-checks.yml")
     routes = json.loads(ROUTES_PATH.read_text(encoding="utf-8"))
     assert workflow_file not in routes
     inputs = valid_inputs(

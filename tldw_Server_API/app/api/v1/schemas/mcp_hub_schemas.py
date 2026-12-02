@@ -230,6 +230,9 @@ class WorkspaceSetObjectResponse(BaseModel):
     owner_scope_type: ScopeType
     owner_scope_id: int | None = None
     is_active: bool
+    member_workspace_ids: list[str] | None = Field(
+        default=None, description="Ordered workspace IDs included in catalog responses.",
+    )
     readiness_summary: WorkspaceSourceReadinessSummaryResponse | None = None
     created_by: int | None = None
     updated_by: int | None = None

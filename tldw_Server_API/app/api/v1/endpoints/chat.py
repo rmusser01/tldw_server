@@ -17,14 +17,11 @@ import sys
 import threading
 import time
 import uuid
-from collections import OrderedDict, defaultdict, deque
+from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial
 from typing import Any, Callable, Literal
-from unittest.mock import Mock
-from weakref import WeakKeyDictionary
 
 from fastapi import (
     APIRouter,
@@ -50,18 +47,18 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_request_user,
     rbac_rate_limit,
     require_expected_user,
-    resolve_user_id_for_request,
-)
-from tldw_Server_API.app.api.v1.utils.media_analysis import (
-    media_source_sha256,
-    prepare_analysis_text,
-    read_saved_media_text,
+    resolve_user_id_for_request,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
 )
 from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import (
     HistoryCaptureRequestV1,
     HistoryCaptureResultV1,
     LegacyHistoryProjectionV1,
     LegacyProjectionConfirmEnvelopeV1,
+)
+from tldw_Server_API.app.api.v1.utils.media_analysis import (
+    media_source_sha256,
+    prepare_analysis_text,
+    read_saved_media_text,
 )
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
@@ -97,6 +94,11 @@ from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
 )
+from tldw_Server_API.app.api.v1.API_Deps.document_chat_scope import (
+    DocumentChatQuery,
+    document_chat_unavailable,
+    require_linked_document_chat,
+)
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
 from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
     NOTES_SYNC_EXCEPTIONS,
@@ -123,22 +125,17 @@ from tldw_Server_API.app.api.v1.schemas.chat_knowledge_schemas import (
 from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import (
     ChatCompletionRequest,
     ChatCompletionResponse,
-    ChatCompletionSystemMessageParam,
+    ChatCompletionSystemMessageParam,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     ChatCompletionUserMessageParam,
     RagContext,
 )
 from tldw_Server_API.app.api.v1.schemas.chat_validators import (
-    validate_character_id,
-    validate_conversation_id,
-    validate_max_tokens,
-    validate_request_size,
-    validate_temperature,
-    validate_tool_definitions,
-)
-from tldw_Server_API.app.core.Audit.unified_audit_service import (
-    AuditContext,
-    AuditEventType,
-    MandatoryAuditWriteError,
+    validate_character_id,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
+    validate_conversation_id,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
+    validate_max_tokens,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
+    validate_request_size,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
+    validate_temperature,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
+    validate_tool_definitions,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
 )
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
     ChatSettingsSizeError,
@@ -146,17 +143,10 @@ from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
 from tldw_Server_API.app.core.Character_Chat.modules.character_utils import (
     map_sender_to_role,
 )
-from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector import (
-    PersonaExemplarSelectorConfig,
-    select_character_exemplars,
-)
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
-    ChatAPIError,
     ChatAuthenticationError,
-    ChatBadRequestError,
     ChatConfigurationError,
-    ProviderCredentialTerminalError,
     SanitizedProviderStreamError,
 )
 from tldw_Server_API.app.core.Chat.chat_exceptions import (
@@ -168,23 +158,17 @@ from tldw_Server_API.app.core.Chat.chat_exceptions import (
 
 # Note: streaming utilities are handled inside chat_service. No direct import needed here.
 from tldw_Server_API.app.core.Chat.chat_helpers import (
-    validate_request_payload,
+    validate_request_payload,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
 )
 from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics
 from tldw_Server_API.app.core.Chat.chat_service import (
     build_call_params_from_request,
     estimate_tokens_from_json,
-    execute_streaming_call,
-    inject_research_context_into_prompt,
+    execute_streaming_call,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     perform_chat_api_call,
-    queue_is_active,
-    resolve_input_moderation_chat_type,
     resolve_model_context_window,
-    resolve_moderation_chat_type,
     resolve_provider_and_model,
-    resolve_provider_api_key,
-    trusted_local_chat_signal_kind,
-    write_mandatory_moderation_audit,
+    resolve_provider_api_key,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
 )
 from tldw_Server_API.app.core.Chat.chat_target_resolution import (
     config_default_llm_provider,
@@ -197,8 +181,6 @@ from tldw_Server_API.app.core.Chat.knowledge_save import (
 )
 from tldw_Server_API.app.core.Chat.persistence_service import (
     assistant_generation_extra,
-    native_stream_persistence,
-    save_workspace_chat_model_selection,
 )
 
 # Backward-compatible re-exports for legacy tests patching these symbols on the endpoint module.
@@ -206,9 +188,8 @@ from tldw_Server_API.app.core.Chat.prompt_template_manager import (  # noqa: F40
     apply_template_to_string,
     load_template,
 )
-from tldw_Server_API.app.core.Chat.request_queue import RequestPriority
 from tldw_Server_API.app.core.Chat.streaming_utils import (
-    PROVIDER_STREAM_ERROR_MESSAGES,
+    PROVIDER_STREAM_ERROR_MESSAGES,  # noqa: F401 - test_chat_endpoint_simplified.py reads it from the endpoint
     StreamTaskCapacityError,
     create_bounded_stream_task,
     invoke_stream_close_bounded,
@@ -233,7 +214,6 @@ from tldw_Server_API.app.core.DB_Management.transaction_utils import (
     db_transaction,
 )
 from tldw_Server_API.app.core.exceptions import (
-    ChatModelNotAvailableError,
     LLMPolicyRefusal,
     LLMQuotaExceededError,
     raise_detached_error,
@@ -244,18 +224,13 @@ from tldw_Server_API.app.core.LLM_Calls.routing import (
     RoutingUsageContext,
     extract_router_choice,  # noqa: F401 - legacy tests patch/use this endpoint symbol
     extract_router_usage,
-    flatten_provider_listing_for_routing,
-    resolve_routing_policy,
     route_model,
 )
-from tldw_Server_API.app.core.LLM_Calls.routing.candidate_pool import (
-    build_candidate_pool,
+from tldw_Server_API.app.core.LLM_Calls.routing import auto_select as _auto_select
+from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import (
+    extract_latest_user_turn_text as _extract_latest_user_turn_text,
 )
 from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line, sse_data, sse_done
-from tldw_Server_API.app.core.Moderation.review_service import (
-    capture_moderation_review_item,
-    is_moderation_review_capture_enabled,
-)
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
     capture_note_upsert,
@@ -265,7 +240,6 @@ from tldw_Server_API.app.core.Notes.organization_capture import (
 from tldw_Server_API.app.core.Persona.conversation_admission import require_current_persona
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
     project_assistant_startup,
-    require_workspace_for_chat_creation,
 )
 
 _ORIGINAL_PERFORM_CHAT_API_CALL = perform_chat_api_call
@@ -294,6 +268,15 @@ from tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas import (
     ValidateDictionaryResponse,
     ValidationIssue,
 )
+from tldw_Server_API.app.api.v1.utils import chat_http_errors as _chat_http_errors
+from tldw_Server_API.app.api.v1.utils.chat_http_errors import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _PROVIDER_CREDENTIAL_MESSAGES,
+    _build_chat_error_audit_metadata,
+    _model_not_available_detail,
+    _provider_credential_error_code,
+    _provider_credential_http_exception,
+    _provider_credential_http_exception_for_code,
+)
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.core.Usage.llm_budget_guard import enforce_llm_budget
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ, SYSTEM_LOGS
@@ -305,85 +288,54 @@ from tldw_Server_API.app.core.Chat.command_authorization import (
 )
 from tldw_Server_API.app.core.Chat.validate_dictionary import validate_dictionary as _validate_dictionary
 from tldw_Server_API.app.core.Chat_Macros.context_snapshot import build_macro_context_snapshot
-from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError, MacroValidationError
+from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError
 from tldw_Server_API.app.core.Chat_Macros.jobs import enqueue_chat_macro_run_job
 from tldw_Server_API.app.core.Chat_Macros.parser import enforce_background_execution, parse_macro_args
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacroCatalogItem, ChatMacrosService
 from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
-from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
-from tldw_Server_API.app.core.Persona.exemplar_prompt_assembly import (
-    assemble_persona_exemplar_prompt,
-)
-from tldw_Server_API.app.core.Persona.exemplar_runtime import (
-    append_persona_exemplar_sections,
-)
 from tldw_Server_API.app.core.Persona.memory_integration import persist_persona_turn
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
     derive_trusted_credential_scope,
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
-    record_byok_missing_credentials,
 )
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-    ProviderCallCredentials,
     ProviderCredentialRuntime,
-    configured_provider_model_from_snapshot,
-    mark_provider_credential_used,
 )
 from tldw_Server_API.app.core.Resource_Governance import cost_units
-from tldw_Server_API.app.core.Resource_Governance.deps import derive_entity_key
-from tldw_Server_API.app.core.Resource_Governance.governor import RGRequest
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled as _shared_env_flag_enabled,
 )
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
-from tldw_Server_API.app.core.Usage.llm_call_context import llm_call_context, with_llm_call_context
-from tldw_Server_API.app.core.Usage.usage_tracker import backfill_legacy_tokens_to_ledger
+from tldw_Server_API.app.core.Usage.llm_call_context import (
+    llm_call_context,
+)
 
 from . import chat_dictionaries, chat_documents, chat_grammars
 from .llm_providers import get_configured_providers
 
-_CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS = (
-    asyncio.TimeoutError,
-    AssertionError,
-    AttributeError,
-    ConnectionError,
-    FileNotFoundError,
-    IndexError,
-    KeyError,
-    LookupError,
-    OSError,
-    PermissionError,
-    RuntimeError,
-    TimeoutError,
-    TypeError,
-    ValueError,
-    UnicodeDecodeError,
-    json.JSONDecodeError,
-    ChatAPIError,
-    HTTPException,
-    ChatModuleException,
-    ChatDatabaseError,
-    CharactersRAGDBError,
-    ConflictError,
-    InputError,
+from tldw_Server_API.app.core.Chat.completion_admission import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS,
+    _ChatMacroJobsUnavailableError,
 )
-
-
-def _derive_endpoint_provenance(
-    credentials: ProviderCallCredentials,
-    *,
-    request_override: bool,
-) -> str:
-    """Return the URL-free ownership class for a resolved provider endpoint."""
-    if request_override:
-        return "request_override"
-    return credentials.endpoint_provenance
+from tldw_Server_API.app.core.Chat.completion_execution import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _PERSONA_ID_ALIAS_REMOVAL_DATE,
+    _build_persona_alias_deprecation_headers,
+    _build_test_mode_chat_response,
+)
+from tldw_Server_API.app.core.Chat.completion_preparation import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _assemble_persona_runtime_guidance,
+    _derive_endpoint_provenance,
+    _format_persona_exemplar_guidance,
+    _persist_system_message_if_needed,
+    _system_message_guard,
+    _system_message_locks,
+)
 
 
 async def _own_key_before_the_hosted_plan(current_user: Any, provider: str, billing_org_id: Any) -> bool | None:
@@ -394,6 +346,28 @@ async def _own_key_before_the_hosted_plan(current_user: Any, provider: str, bill
     if not _enforcement.enforcement_enabled() or billing_org_id is None:
         return None
     return await _usage_quota_deps.users_own_key_serves(getattr(current_user, "id", None), provider)
+
+
+async def _override_error_before_the_key(
+    provider: str, model: str | None, user_id: Any, *, macro: bool
+) -> dict[str, str] | None:
+    """Chat's first admin-override check, made before input moderation and before the call's key is resolved.
+
+    A disabled provider and a denied model are refused on every key. A model off ``allowed_models`` is refused unless
+    the user's own key serves the provider (``users_own_key_serves``, asked only then), so a request the server's key
+    would refuse is refused before moderation runs. A macro runs later as a job on the server's key, so it is always
+    held to the list (TASK-15582, TASK-15615). ``credential_runtime.resolve`` checks the list again on the key it
+    resolves. Raises ``ByokResolutionError("credential_store_unavailable")`` when the store cannot be read.
+    """
+    error = _llm_provider_overrides.validate_provider_override(provider, model)
+    if (
+        error is not None
+        and error.get("error_code") == "model_not_allowed"
+        and not macro
+        and await _usage_quota_deps.users_own_key_serves(user_id, provider)
+    ):
+        return None
+    return error
 
 
 async def _enter_the_hosted_plans_enforcer(billing_org_id: Any, estimated_tokens: int) -> LimitEnforcer | None:
@@ -433,15 +407,6 @@ async def _the_hosted_plan_refuses(billing_org_id: Any, estimated_tokens: int) -
         logger.warning(f"Hosted plan check for a failover failed; failover withheld: {type(billing_err).__name__}")
         return True
     return False
-
-
-def _request_has_endpoint_override(request_data: Any) -> bool:
-    """Return whether parsed request data contains an explicit endpoint override."""
-    return any(
-        isinstance(getattr(request_data, field, None), str)
-        and bool(getattr(request_data, field, None).strip())
-        for field in ("base_url", "api_base_url")
-    )
 
 
 #######################################################################################################################
@@ -491,17 +456,7 @@ def _chat_connectors_enabled() -> bool:
     return _shared_env_flag_enabled("CHAT_CONNECTORS_V2_ENABLED")
 
 
-def _mandatory_audit_unavailable_detail() -> dict[str, str]:
-    """Return the standardized chat-module payload for mandatory audit failures."""
-    return {
-        "error_code": "mandatory_audit_unavailable",
-        "message": "Mandatory audit persistence is currently unavailable",
-    }
-
-
 # Load configuration values from config
-import contextlib
-
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key
 import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
@@ -511,25 +466,22 @@ import tldw_Server_API.app.core.AuthNZ.crypto_utils as _crypto_utils
 import tldw_Server_API.app.core.AuthNZ.rbac as _rbac
 import tldw_Server_API.app.core.Billing.enforcement as _enforcement
 import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
-import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings as _persona_exemplar_embeddings
-import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_telemetry as _persona_exemplar_telemetry
 import tldw_Server_API.app.core.Chat.chat_metrics as _chat_metrics
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.Chat.completion_admission as _completion_admission
+import tldw_Server_API.app.core.Chat.completion_execution as _completion_execution
+import tldw_Server_API.app.core.Chat.completion_preparation as _completion_preparation
 import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
-import tldw_Server_API.app.core.Chat.rate_limiter as _rate_limiter
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
 import tldw_Server_API.app.core.LLM_Calls.routing as _routing
 import tldw_Server_API.app.core.Metrics.metrics_logger as _metrics_logger
 import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
-import tldw_Server_API.app.core.Moderation.moderation_service as _moderation_service
-import tldw_Server_API.app.core.Moderation.supervised_policy as _supervised_policy
-import tldw_Server_API.app.core.Persona.conversation_admission as _conversation_admission
 import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
-import tldw_Server_API.app.core.Skills.context_integration as _context_integration
 import tldw_Server_API.app.core.Utils.chunked_image_processor as _chunked_image_processor
 import tldw_Server_API.app.core.Utils.image_validation as _image_validation
 import tldw_Server_API.app.core.config as __config
 import tldw_Server_API.app.core.testing as _testing
+from tldw_Server_API.app.core.Chat import call_state as _call_state
 
 _config = load_comprehensive_config()
 # ConfigParser uses sections, check if Chat-Module section exists
@@ -658,12 +610,8 @@ def _cfg_bool_cmds(env_name: str, cfg_key: str, fallback: bool) -> bool:
 
 
 # Feature flag: queued execution of chat calls via workers (default disabled)
-_env_queued = os.getenv("CHAT_QUEUED_EXECUTION")
 try:
-    QUEUED_EXECUTION: bool = (
-        (_shared_is_truthy(_env_queued)) if _env_queued is not None
-        else _shared_is_truthy(_chat_config.get("queued_execution", "False"))
-    )
+    QUEUED_EXECUTION: bool = __config.chat_queued_execution_enabled(_config)
 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
     QUEUED_EXECUTION = False
 
@@ -716,17 +664,8 @@ else:
                 auto_save_default = None
         DEFAULT_SAVE_TO_DB = _to_bool(auto_save_default) if auto_save_default is not None else False
 
-# Test-mode only: lightweight recent-call tracker to heuristically detect
-# concurrent bursts in integration tests and avoid suite-order flakiness
-_RECENT_CALLS_WINDOW_SEC = 0.25
-_RECENT_CALLS_MIN_CONCURRENT = 3
-_recent_calls_by_user: dict[str, deque] = defaultdict(lambda: deque(maxlen=16))
-_active_request_counts: dict[str, int] = defaultdict(int)
-_active_request_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
-_active_request_guard = threading.Lock()
 
 _PERSONA_EXEMPLAR_DEFAULT_BUDGET = _resolve_persona_default_budget_tokens(_chat_config)
-_PERSONA_EXEMPLAR_MAX_CHARS_PER_EXEMPLAR = 280
 _PERSONA_IOO_ALERT_THRESHOLD = 0.30
 _PERSONA_IOR_LOW_ALERT_THRESHOLD = 0.10
 _PERSONA_IOR_HIGH_ALERT_THRESHOLD = 0.60
@@ -740,73 +679,8 @@ _PERSONA_IOO_BUDGET_AUTO_REDUCTION_FACTOR = _resolve_persona_ioo_budget_auto_red
 _PERSONA_IOO_BUDGET_AUTO_MIN_TOKENS = _resolve_persona_ioo_budget_auto_min_tokens(_chat_config)
 _PERSONA_ID_ALIAS_DEPRECATION_START_DATE = date(2026, 2, 9)
 _PERSONA_ID_ALIAS_SUNSET_DATE = date(2026, 6, 30)
-_PERSONA_ID_ALIAS_REMOVAL_DATE = date(2026, 7, 1)
 _persona_ioo_windows: OrderedDict[str, deque[int]] = OrderedDict()
 _persona_alert_guard = threading.Lock()
-
-
-@dataclass
-class _SystemMessageLockEntry:
-    lock: asyncio.Lock
-    ref_count: int = 0
-
-
-_system_message_locks: WeakKeyDictionary[
-    asyncio.AbstractEventLoop,
-    dict[str, _SystemMessageLockEntry],
-] = WeakKeyDictionary()
-_system_message_guard = threading.Lock()
-
-
-def _get_active_request_lock() -> asyncio.Lock:
-    """
-    Return an asyncio.Lock scoped to the current event loop.
-    Using a WeakKeyDictionary avoids retaining locks for closed loops.
-    """
-    loop = asyncio.get_running_loop()
-    with _active_request_guard:
-        lock = _active_request_locks.get(loop)
-        if lock is None:
-            lock = asyncio.Lock()
-            _active_request_locks[loop] = lock
-    return lock
-
-
-def _get_system_message_lock(conversation_id: str) -> asyncio.Lock:
-    """Return an asyncio.Lock scoped to the current loop + conversation_id.
-
-    Callers must pair this with `_release_system_message_lock` once done.
-    """
-    loop = asyncio.get_running_loop()
-    with _system_message_guard:
-        per_loop = _system_message_locks.get(loop)
-        if per_loop is None:
-            per_loop = {}
-            _system_message_locks[loop] = per_loop
-        entry = per_loop.get(conversation_id)
-        if entry is None:
-            entry = _SystemMessageLockEntry(lock=asyncio.Lock())
-            per_loop[conversation_id] = entry
-        entry.ref_count += 1
-    return entry.lock
-
-
-def _release_system_message_lock(conversation_id: str) -> None:
-    """Release a system-message lock reference and prune cache entries."""
-    loop = asyncio.get_running_loop()
-    with _system_message_guard:
-        per_loop = _system_message_locks.get(loop)
-        if not per_loop:
-            return
-        entry = per_loop.get(conversation_id)
-        if entry is None:
-            return
-        if entry.ref_count > 0:
-            entry.ref_count -= 1
-        if entry.ref_count == 0 and not entry.lock.locked():
-            per_loop.pop(conversation_id, None)
-        if not per_loop:
-            _system_message_locks.pop(loop, None)
 
 
 def _schedule_audit_background_task(awaitable: Any, *, task_name: str) -> asyncio.Task[Any] | None:
@@ -844,131 +718,6 @@ def _schedule_audit_background_task(awaitable: Any, *, task_name: str) -> asynci
 
     task.add_done_callback(_consume)
     return task
-
-
-def _build_chat_error_audit_metadata(
-    e_chat: BaseException,
-    *,
-    provider: Any,
-    model: Any,
-) -> dict[str, Any]:
-    """Build chat error audit metadata without persisting raw exception text."""
-    return {
-        "error_type": type(e_chat).__name__,
-        "error_message": "Chat completion failed",
-        "provider": provider,
-        "model": model,
-    }
-
-
-def _extract_text_from_message_content(content: Any) -> str:
-    """Extract text content from OpenAI-style message payload content."""
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        text_parts: list[str] = []
-        for part in content:
-            if isinstance(part, dict):
-                if part.get("type") == "text":
-                    text_val = part.get("text")
-                    if isinstance(text_val, str) and text_val.strip():
-                        text_parts.append(text_val.strip())
-                continue
-            part_type = getattr(part, "type", None)
-            if part_type == "text":
-                text_val = getattr(part, "text", None)
-                if isinstance(text_val, str) and text_val.strip():
-                    text_parts.append(text_val.strip())
-        return "\n".join(text_parts).strip()
-    return ""
-
-
-def _extract_latest_user_turn_text(messages: list[Any]) -> str:
-    """Return the most recent user text message from request payload."""
-    for msg in reversed(messages or []):
-        role = getattr(msg, "role", None)
-        if role is None and isinstance(msg, dict):
-            role = msg.get("role")
-        if role != "user":
-            continue
-        content = getattr(msg, "content", None) if not isinstance(msg, dict) else msg.get("content")
-        text = _extract_text_from_message_content(content)
-        if text:
-            return text
-    return ""
-
-
-def _build_test_mode_mermaid_response() -> str:
-    """Return deterministic Mermaid content for workspace-style mind map prompts."""
-    return (
-        "mindmap\n"
-        "  root((Research Workspace))\n"
-        "    Governance\n"
-        "      Review Board\n"
-        "      Escalation Paths\n"
-        "    Evidence Review\n"
-        "      Citations\n"
-        "      Freshness Checks\n"
-        "    Delivery\n"
-        "      Milestones\n"
-        "      Rollout Plan\n"
-    )
-
-
-def _build_test_mode_markdown_table_response(user_text: str) -> str:
-    """Return deterministic markdown table content for workspace table prompts."""
-    source_hint = "Program Alpha"
-    if "beta" in user_text.lower():
-        source_hint = "Program Alpha and Program Beta"
-    return (
-        "| Topic | Detail | Source |\n"
-        "| --- | --- | --- |\n"
-        f"| Governance | Review board, named owners, and escalation paths | {source_hint} |\n"
-        f"| Evidence | Citations, contradiction checks, and freshness reviews | {source_hint} |\n"
-        f"| Delivery | Milestones, staged rollout checkpoints, and operator training | {source_hint} |\n"
-    )
-
-
-def _get_message_role(message: Any) -> Any:
-    """Return message role for dict and object payloads."""
-    if isinstance(message, dict):
-        return message.get("role")
-    return getattr(message, "role", None)
-
-
-def _get_message_content(message: Any) -> Any:
-    """Return message content for dict and object payloads."""
-    if isinstance(message, dict):
-        return message.get("content")
-    return getattr(message, "content", None)
-
-
-def _build_test_mode_chat_response(
-    messages_payload: list[Any],
-    *,
-    system_message: str | None = None,
-) -> str:
-    """Return deterministic content for test-mode mock provider calls."""
-    system_parts: list[str] = []
-    if isinstance(system_message, str) and system_message.strip():
-        system_parts.append(system_message.strip())
-    system_parts.extend(
-        _extract_text_from_message_content(_get_message_content(msg))
-        for msg in messages_payload
-        if _get_message_role(msg) == "system"
-    )
-    system_text = "\n".join(part for part in system_parts if part).lower()
-    user_text = _extract_latest_user_turn_text(messages_payload)
-
-    if "mermaid mindmap syntax" in system_text or "mind map generator" in system_text:
-        return _build_test_mode_mermaid_response()
-
-    if "markdown table" in system_text and "pipe delimiters" in system_text:
-        return _build_test_mode_markdown_table_response(user_text)
-
-    if user_text:
-        return f"Mock response: {user_text}"
-    return "Mock response from test mode"
 
 
 async def _build_context_and_messages_compat(
@@ -1011,71 +760,6 @@ async def _build_context_and_messages_compat(
     return await _chat_service.build_context_and_messages(**call_kwargs)
 
 
-def _request_uses_vision_input(messages: list[Any]) -> bool:
-    """Return True when the request includes image content parts."""
-    for message in messages or []:
-        content = getattr(message, "content", None) if not isinstance(message, dict) else message.get("content")
-        if isinstance(content, dict):
-            content = [content]
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if isinstance(part, dict):
-                if str(part.get("type") or "").strip().lower() == "image_url":
-                    return True
-                continue
-            if str(getattr(part, "type", "") or "").strip().lower() == "image_url":
-                return True
-    return False
-
-
-def _extract_routing_requested_capabilities(
-    request_data: ChatCompletionRequest,
-) -> dict[str, Any]:
-    """Derive hard capability filters from the incoming request."""
-    response_format = getattr(request_data, "response_format", None)
-    if isinstance(response_format, dict):
-        response_type = str(response_format.get("type") or "").strip().lower()
-    else:
-        response_type = str(getattr(response_format, "type", "") or "").strip().lower()
-
-    return {
-        "tools": bool(getattr(request_data, "tools", None)),
-        "vision": _request_uses_vision_input(getattr(request_data, "messages", [])),
-        "json_mode": response_type in {"json_object", "json_schema"},
-        "reasoning": bool(getattr(request_data, "thinking_budget_tokens", None)),
-    }
-
-
-_PROVIDER_CREDENTIAL_MESSAGES = PROVIDER_STREAM_ERROR_MESSAGES
-
-
-def _provider_credential_error_code(exc: BaseException) -> str | None:
-    """Return an allow-listed public code for a typed credential failure."""
-    if isinstance(exc, ProviderCredentialTerminalError):
-        return exc.code
-    if isinstance(exc, ChatAuthenticationError):
-        return "provider_authentication_failed"
-    if isinstance(exc, ChatConfigurationError):
-        code = getattr(exc, "error_code", None)
-        return code if code in _PROVIDER_CREDENTIAL_MESSAGES else "provider_configuration_invalid"
-    if isinstance(exc, ByokResolutionError):
-        code = getattr(exc, "policy_code", exc.code)
-        return code if code in _PROVIDER_CREDENTIAL_MESSAGES else "provider_configuration_invalid"
-    detail = getattr(exc, "detail", None)
-    if isinstance(detail, dict):
-        detail_code = detail.get("error_code")
-        if detail_code in _PROVIDER_CREDENTIAL_MESSAGES:
-            return str(detail_code)
-    try:
-        status_code = int(getattr(exc, "status_code", 0) or 0)
-    except (TypeError, ValueError):
-        return None
-    if status_code == status.HTTP_401_UNAUTHORIZED:
-        return "provider_authentication_failed"
-    return None
-
-
 async def _existing_input_validation_request(
     request_data: ChatCompletionRequest, request: Request, current_user: User,
     db: CharactersRAGDB, scope_type: str | None, workspace_id: str | None,
@@ -1106,78 +790,9 @@ async def _existing_input_validation_request(
         message = ChatCompletionUserMessageParam(role="user", content=text)
     except ValidationError as exc:
         raise HTTPException(413, detail="Saved question exceeds the supported message size.") from exc
-    return request_data.model_copy(deep=True, update={"messages": [message]})
-
-
-def _admitted_native_provider_error_response(
-    admission: dict[str, Any], error_code: str, message: str | None = None,
-) -> StreamingResponse:
-    """Keep an accepted input identifiable when provider preparation fails.
-
-    ``message`` replaces the allow-listed copy only for ``model_not_available``, whose text is built from the
-    request's own provider and model.
-    """
-    code = error_code if error_code in _PROVIDER_CREDENTIAL_MESSAGES else "provider_configuration_invalid"
-    public_message = message if code == "model_not_available" and message else _PROVIDER_CREDENTIAL_MESSAGES[code]
-    # Freeze only server-owned metadata and allow-listed public error copy.
-    frames = (
-        {"tldw_history_admission_v1": admission},
-        {"error": {"code": code, "message": public_message}},
-    )
-    encoded = tuple("data: " + json.dumps(frame) + "\n\n" for frame in frames)
-
-    async def failed_stream():
-        for frame in encoded:
-            yield frame
-        yield sse_done()
-
-    return StreamingResponse(failed_stream(), media_type="text/event-stream")
-
-
-def _provider_credential_http_exception(exc: BaseException) -> HTTPException:
-    """Map internal credential failures to bounded downstream-provider errors."""
-    code = _provider_credential_error_code(exc) or "provider_configuration_invalid"
-    return _provider_credential_http_exception_for_code(code)
-
-
-def _provider_credential_http_exception_for_code(code: str, message: str | None = None) -> HTTPException:
-    """Build a bounded downstream-provider response for an allow-listed code.
-
-    ``message`` is used only for ``model_not_available``, whose text names the request's own model and provider.
-    """
-    if code not in _PROVIDER_CREDENTIAL_MESSAGES:
-        code = "provider_configuration_invalid"
-    if code == "model_not_available":
-        return HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail={"error_code": code, "message": message or _PROVIDER_CREDENTIAL_MESSAGES[code]},
-        )
-    if code in {"provider_disabled", "model_not_allowed"}:
-        return HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "error_code": code,
-                "message": _PROVIDER_CREDENTIAL_MESSAGES[code],
-            },
-        )
-    if code in {"provider_authentication_failed", "provider_unavailable"}:
-        return HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail={
-                "error_code": code,
-                "message": _PROVIDER_CREDENTIAL_MESSAGES[code],
-            },
-        )
-    return HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail={
-            "error_code": code,
-            "message": _PROVIDER_CREDENTIAL_MESSAGES.get(
-                code,
-                _PROVIDER_CREDENTIAL_MESSAGES["provider_configuration_invalid"],
-            ),
-        },
-    )
+    # Current system-only instructions come first, then the saved question (ADR-068).
+    instructions = [instruction.model_copy(deep=True) for instruction in request_data.messages]
+    return request_data.model_copy(deep=True, update={"messages": [*instructions, message]})
 
 
 _trusted_credential_runtime_scope = derive_trusted_credential_scope
@@ -1748,6 +1363,7 @@ async def _select_auto_chat_llm_router_choice(
                         max_tokens=64,
                         streaming=False,
                         user_identifier=str(getattr(current_user, "id", "auto-router")),
+                        llm_surface="chat.completions.router",
                         app_config=handle.app_config,
                         credentials_resolved=handle.credentials_resolved,
                         _endpoint_provenance=_derive_endpoint_provenance(
@@ -1766,6 +1382,9 @@ async def _select_auto_chat_llm_router_choice(
             terminal_credential_error = exc
             raise
         except asyncio.CancelledError:
+            raise
+        except LLMPolicyRefusal:
+            # A moderation block of the router prompt: the caller's 400, not a router provider failure.
             raise
         except LLMQuotaExceededError:
             # The user's limit, not the router provider's health: no failure recorded. The routing
@@ -1874,7 +1493,7 @@ async def _select_auto_chat_llm_router_choice(
         if terminal_credential_error is not None:
             raise terminal_credential_error
         return result
-    except (ByokResolutionError, ChatAuthenticationError, ChatConfigurationError):
+    except (ByokResolutionError, ChatAuthenticationError, ChatConfigurationError, LLMPolicyRefusal):
         raise
     except asyncio.CancelledError:
         raise
@@ -1901,196 +1520,39 @@ async def _resolve_auto_chat_routing_decision(
     default_provider = str(
         provider_listing.get("default_provider") or _get_default_provider()
     ).strip().lower() or _get_default_provider()
-    policy = resolve_routing_policy(
+    return await _auto_select.select_auto_route(
+        surface="chat",
         request_model=str(getattr(request_data, "model", "") or ""),
         explicit_provider=getattr(request_data, "api_provider", None),
         routing_override=getattr(request_data, "routing", None),
+        provider_listing=provider_listing,
         server_default_provider=default_provider,
-    )
-    requested_capabilities = _extract_routing_requested_capabilities(request_data)
-    candidates = build_candidate_pool(
-        boundary_mode=policy.boundary_mode,
-        pinned_provider=policy.pinned_provider,
-        server_default_provider=policy.server_default_provider,
-        requested_capabilities=requested_capabilities,
-        catalog=flatten_provider_listing_for_routing(provider_listing),
-    )
-    router_request = RouterRequest(
-        model="auto",
-        surface="chat",
+        priority_resolver=partial(
+            get_override_model_priority,
+            overrides=provider_overrides,
+        ),
+        requested_capabilities=_auto_select.extract_routing_requested_capabilities(request_data),
         latest_user_turn=_extract_latest_user_turn_text(getattr(request_data, "messages", [])),
         scope=getattr(request_data, "conversation_id", None),
-        requested_capabilities=requested_capabilities,
         routing_context={
             "stream": bool(getattr(request_data, "stream", False)),
             "response_format": bool(getattr(request_data, "response_format", None)),
         },
-    )
-    llm_router_choice, llm_router_debug = await _select_auto_chat_llm_router_choice(
-        router_request=router_request,
-        policy=policy,
-        candidates=candidates,
-        provider_listing=provider_listing,
-        request=request,
-        current_user=current_user,
-        request_id=request_id,
-        credential_runtime=credential_runtime,
-    )
-    decision = route_model(
-        request=router_request,
-        policy=policy,
-        candidates=candidates,
         sticky_store=sticky_store,
-        llm_router_choice=llm_router_choice,
-        provider_order=_routing.build_provider_order_for_routing(
-            provider_listing,
-            objective=policy.objective,
-            priority_resolver=partial(
-                get_override_model_priority,
-                overrides=provider_overrides,
-            ),
+        select_choice=partial(
+            _select_auto_chat_llm_router_choice,
+            request=request,
+            current_user=current_user,
+            request_id=request_id,
+            credential_runtime=credential_runtime,
         ),
+        route_model_fn=route_model,
     )
-    return decision, {
-        "policy": {
-            "boundary_mode": policy.boundary_mode,
-            "pinned_provider": policy.pinned_provider,
-            "server_default_provider": policy.server_default_provider,
-            "objective": policy.objective,
-            "mode": policy.mode,
-            "strategy": policy.strategy,
-            "failure_mode": policy.failure_mode,
-        },
-        "candidate_count": len(candidates),
-        "llm_router": llm_router_debug,
-    }
-
-
-def _normalize_string_list(value: Any) -> list[str]:
-    """Normalize mixed payload list/string values into list[str]."""
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return [str(item).strip() for item in value if str(item).strip()]
-    if isinstance(value, str):
-        stripped = value.strip()
-        return [stripped] if stripped else []
-    normalized = str(value).strip()
-    return [normalized] if normalized else []
-
-
-def _format_persona_exemplar_guidance(
-    selected_exemplars: list[dict[str, Any]],
-    *,
-    max_chars_per_exemplar: int = _PERSONA_EXEMPLAR_MAX_CHARS_PER_EXEMPLAR,
-) -> str:
-    """Build persona exemplar instructions to append to the system layer."""
-    if not selected_exemplars:
-        return ""
-
-    lines = [
-        "[Persona Exemplars]",
-        "Use the following exemplars as style anchors for tone and cadence.",
-        "Do not copy verbatim. Synthesize the style while following policy and system constraints.",
-    ]
-
-    for idx, exemplar in enumerate(selected_exemplars, start=1):
-        raw_text = re.sub(r"\s+", " ", str(exemplar.get("text") or "")).strip()
-        if not raw_text:
-            continue
-        if len(raw_text) > max_chars_per_exemplar:
-            raw_text = f"{raw_text[:max_chars_per_exemplar].rstrip()}..."
-
-        emotion = str(exemplar.get("emotion") or "other").strip() or "other"
-        scenario = str(exemplar.get("scenario") or "other").strip() or "other"
-        rhetorical = ", ".join(_normalize_string_list(exemplar.get("rhetorical"))) or "unspecified"
-        lines.append(
-            f"{idx}. [{scenario} | {emotion} | {rhetorical}] {raw_text}"
-        )
-
-    return "\n".join(lines).strip()
-
-
-def _assemble_persona_runtime_guidance(
-    *,
-    system_message: str,
-    assistant_context: dict[str, Any] | None,
-    exemplars: list[dict[str, Any]],
-    requested_scenario_tags: list[str] | None = None,
-    requested_tone: str | None = None,
-    current_turn_text: str | None = None,
-    conflicting_capability_tags: list[str] | None = None,
-) -> dict[str, Any]:
-    """Append shared persona exemplar guidance for persona-backed ordinary chat."""
-    if not isinstance(assistant_context, dict):
-        return {
-            "applied": False,
-            "system_message": system_message,
-            "sections": [],
-            "selected_exemplars": [],
-            "rejected_exemplars": [],
-        }
-
-    if assistant_context.get("assistant_kind") != "persona":
-        return {
-            "applied": False,
-            "system_message": system_message,
-            "sections": [],
-            "selected_exemplars": [],
-            "rejected_exemplars": [],
-        }
-
-    persona_id = str(assistant_context.get("assistant_id") or "").strip()
-    if not persona_id:
-        return {
-            "applied": False,
-            "system_message": system_message,
-            "sections": [],
-            "selected_exemplars": [],
-            "rejected_exemplars": [],
-        }
-
-    assembly = assemble_persona_exemplar_prompt(
-        persona_id=persona_id,
-        exemplars=exemplars,
-        requested_scenario_tags=requested_scenario_tags,
-        requested_tone=requested_tone,
-        current_turn_text=current_turn_text,
-        conflicting_capability_tags=conflicting_capability_tags,
-    )
-
-    return {
-        "applied": bool(assembly.sections),
-        "system_message": append_persona_exemplar_sections(system_message, assembly.sections),
-        "sections": assembly.sections,
-        "selected_exemplars": assembly.selected_exemplars,
-        "rejected_exemplars": assembly.rejected_exemplars,
-    }
-
-
-def _resolve_persona_strategy(raw_strategy: str | None) -> str:
-    """Normalize persona exemplar strategy from request."""
-    normalized = (raw_strategy or "default").strip().lower()
-    allowed = {"off", "default", "hybrid", "embeddings"}
-    if normalized not in allowed:
-        return "default"
-    return normalized
 
 
 def _persona_alias_today() -> date:
     """Return current UTC date for persona alias policy checks."""
     return datetime.now(timezone.utc).date()
-
-
-def _build_persona_alias_deprecation_headers(alias_used: bool) -> dict[str, str]:
-    """Build response headers for deprecated `persona_id` alias usage."""
-    if not alias_used:
-        return {}
-    return {
-        "X-TLDW-Persona-ID-Alias-Deprecated": "true",
-        "X-TLDW-Persona-ID-Alias-Sunset-Date": _PERSONA_ID_ALIAS_REMOVAL_DATE.isoformat(),
-        "X-TLDW-Persona-ID-Alias-Replacement": "character_id",
-    }
 
 
 def _resolve_character_id_from_persona_alias(request_data: ChatCompletionRequest) -> bool:
@@ -2217,20 +1679,6 @@ def _resolve_effective_persona_budget_tokens(
     return max(1, base_budget), False, None
 
 
-def _extract_assistant_text_from_completion_payload(payload: dict[str, Any]) -> str:
-    """Extract first assistant message text from a non-stream completion payload."""
-    choices = payload.get("choices")
-    if not isinstance(choices, list) or not choices:
-        return ""
-    first_choice = choices[0]
-    if not isinstance(first_choice, dict):
-        return ""
-    message_block = first_choice.get("message")
-    if not isinstance(message_block, dict):
-        return ""
-    return _extract_text_from_message_content(message_block.get("content"))
-
-
 def _build_chat_macro_service(
     *,
     current_user: User,
@@ -2248,20 +1696,6 @@ def _build_chat_macro_service(
         storage=ChatMacroStorage(user_base_dir),
         repository=repository,
         core_commands=command_router.reserved_core_command_names(),
-    )
-
-
-def _find_enabled_chat_macro(
-    service: ChatMacrosService,
-    command: str,
-) -> ChatMacroCatalogItem | None:
-    """Return the enabled macro bound to a slash command, if one exists."""
-    normalized = str(command or "").strip().lower()
-    if not normalized:
-        return None
-    return next(
-        (item for item in service.list_macros() if item.enabled and item.command == normalized),
-        None,
     )
 
 
@@ -2358,10 +1792,6 @@ def _chat_macro_error_payload(
             "error": public_error,
         },
     )
-
-
-class _ChatMacroJobsUnavailableError(RuntimeError):
-    """Raised when a macro run cannot be dispatched because Jobs is unavailable."""
 
 
 def _create_chat_macro_run_payload(
@@ -2598,157 +2028,6 @@ def _record_persona_telemetry_hooks(
             _metrics_logger.log_counter("chat_persona_ioo_sustained_alert_total", labels=labels)
 
 
-async def _increment_active_request(user_id: str) -> int:
-    """Increment the active request counter for a user and return the new count.
-
-    Note: Uses only asyncio.Lock for synchronization. The threading.Lock
-    (_active_request_guard) is only used for lazy initialization of the
-    per-loop asyncio lock, not for protecting the counter dict operations.
-    This avoids deadlock risk from nested sync/async locking.
-    """
-    lock = _get_active_request_lock()
-    async with lock:
-        _active_request_counts[user_id] += 1
-        return _active_request_counts[user_id]
-
-
-async def _decrement_active_request(user_id: str) -> None:
-    """Decrement the active request counter for a user.
-
-    Note: Uses only asyncio.Lock for synchronization. See _increment_active_request
-    for rationale on avoiding nested sync/async locking.
-    """
-    lock = _get_active_request_lock()
-    async with lock:
-        current = _active_request_counts.get(user_id, 0)
-        if current <= 1:
-            _active_request_counts.pop(user_id, None)
-        else:
-            _active_request_counts[user_id] = current - 1
-
-
-async def _maybe_rg_shadow_chat_decision(
-    request: Request | None,
-    limiter_user_id: str,
-    limiter_conversation_id: str | None,  # noqa: ARG001 - intentionally unused (reserved for future use)
-    estimated_tokens: int,
-    legacy_allowed: bool,
-) -> None:
-    """
-    Optional shadow-mode comparison between the legacy ConversationRateLimiter and
-    the shared ResourceGovernor for chat completions.
-
-    When RG_SHADOW_CHAT=1 and RG_ENABLED is true, this helper evaluates the same
-    request against the governor (policy chat.default) and emits a
-    rg_shadow_decision_mismatch_total metric when the allow/deny decisions differ.
-
-    Control flow always follows the legacy limiter; RG is observability-only for
-    *enforcement* in this path. The shadow decision uses the same governor
-    instance but only issues a read-only ``check`` call, so it does not reserve
-    or commit units and therefore does not consume quota or mutate governor
-    windows/concurrency state. This avoids double-counting when other RG
-    enforcement paths are enabled for chat.
-    """
-    if request is None:
-        return
-
-    try:
-        if not _shared_is_truthy(os.getenv("RG_SHADOW_CHAT", "") or ""):
-            return
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive: RG shadow must not affect control flow
-        logger.debug("RG shadow: env flag check failed, skipping shadow comparison: {}", exc)
-        return
-
-    try:
-        from tldw_Server_API.app.core.config import rg_enabled as _rg_enabled_flag
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: rg_enabled import failed, skipping shadow comparison: {}", exc)
-        return
-
-    try:
-        if not bool(_rg_enabled_flag(True)):  # type: ignore[arg-type]
-            return
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: rg_enabled check failed, skipping shadow comparison: {}", exc)
-        return
-
-    try:
-        gov = getattr(request.app.state, "rg_governor", None)
-        if gov is None:
-            return
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: governor lookup failed, skipping shadow comparison: {}", exc)
-        return
-
-    try:
-        entity = derive_entity_key(request)
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: entity derivation failed, falling back to limiter_user_id: {}", exc)
-        entity = f"user:{limiter_user_id}"
-
-    path = request.url.path or "/api/v1/chat/completions"
-
-    # Build RG request mirroring chat policy (requests + optional tokens)
-    cats: dict[str, dict[str, int]] = {"requests": {"units": 1}}
-    try:
-        est_tokens = int(estimated_tokens or 0)
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: estimated_tokens cast failed, treating as 0: {}", exc)
-        est_tokens = 0
-    if est_tokens > 0:
-        cats["tokens"] = {"units": est_tokens}
-
-    policy_id = "chat.default"
-    try:
-        loader = getattr(request.app.state, "rg_policy_loader", None)
-        if loader is not None:
-            snap = loader.get_snapshot()
-            route_map = dict(getattr(snap, "route_map", {}) or {})
-            by_path = dict(route_map.get("by_path") or {})
-            for pat, pol in by_path.items():
-                s = str(pat)
-                if s.endswith("*"):
-                    if path.startswith(s[:-1]):
-                        policy_id = str(pol)
-                        break
-                elif path == s:
-                    policy_id = str(pol)
-                    break
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: policy lookup failed, defaulting to chat.default: {}", exc)
-        policy_id = "chat.default"
-
-    try:
-        dec = await gov.check(
-            RGRequest(
-                entity=entity,
-                categories=cats,
-                tags={"policy_id": policy_id, "endpoint": path},
-            )
-        )
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-        logger.debug("RG shadow: check failed, skipping shadow comparison: {}", exc)
-        return
-
-    legacy_dec = "allow" if legacy_allowed else "deny"
-    rg_dec = "allow" if getattr(dec, "allowed", False) else "deny"
-
-    if legacy_dec != rg_dec:
-        try:
-            from tldw_Server_API.app.core.Resource_Governance.metrics_rg import record_shadow_mismatch
-
-            record_shadow_mismatch(
-                module="chat",
-                route=path,
-                policy_id=policy_id,
-                legacy=legacy_dec,
-                rg=rg_dec,
-            )
-        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive
-            # Metrics must never affect control flow
-            logger.debug("RG shadow: mismatch metric recording failed: {}", exc)
-
-
 # ------------------------------------------------------------------------------------
 # New Endpoints: Chat Commands discovery and Dictionary Validation
 # ------------------------------------------------------------------------------------
@@ -2963,16 +2242,6 @@ def _validate_explicit_model_availability(
         return None
 
     return _model_not_available_detail(provider_name, model_name)
-
-
-def _model_not_available_detail(provider: str, model: str) -> dict[str, Any]:
-    """The 400 body for a model the provider does not list, strict pre-check or dispatch alike."""
-    return {
-        "error_code": ChatModelNotAvailableError.error_code,
-        "message": ChatModelNotAvailableError.message_for(provider, model),
-        "provider": provider,
-        "model": model,
-    }
 
 
 async def _process_content_for_db_sync(
@@ -3472,71 +2741,112 @@ async def _save_message_turn_to_db(
         return None
 
 
-async def _persist_system_message_if_needed(
-    *,
-    db: CharactersRAGDB,
-    conversation_id: str,
-    system_message: str | None,
-    save_message_fn: Callable[..., Any],
-    loop: asyncio.AbstractEventLoop,
-) -> str | None:
-    if not system_message or not system_message.strip():
-        return None
-    lock = _get_system_message_lock(conversation_id)
-    try:
-        async with lock:
-            try:
-                # Best-effort guard; serialize within a process to avoid duplicates.
-                has_system = await loop.run_in_executor(
-                    None,
-                    db.has_system_message_for_conversation,
-                    conversation_id,
-                )
-            except (CharactersRAGDBError, RuntimeError) as exc:
-                logger.debug(
-                    'System message presence check failed for conv={}: {}',
-                    conversation_id,
-                    exc,
-                )
-                has_system = False
-            if has_system:
-                return None
-            try:
-                conv_created_at = None
-                try:
-                    conv = await loop.run_in_executor(None, db.get_conversation_by_id, conversation_id)
-                    if conv:
-                        conv_created_at = conv.get("created_at")
-                except (CharactersRAGDBError, RuntimeError):
-                    conv_created_at = None
-                system_payload: dict[str, Any] = {"role": "system", "content": system_message.strip()}
-                if conv_created_at:
-                    system_payload["timestamp"] = conv_created_at
-                return await save_message_fn(
-                    db,
-                    conversation_id,
-                    system_payload,
-                    use_transaction=True,
-                )
-            except (CharactersRAGDBError, InputError, ConflictError, RuntimeError) as exc:
-                logger.warning(
-                    'Failed to persist system message for conv={}: {}',
-                    conversation_id,
-                    exc,
-                )
-                return None
-    finally:
-        _release_system_message_lock(conversation_id)
+def _active_message_sync_service(current_user: Any, scope: Any) -> Any:
+    """Look ``character_messages._active_message_sync_service`` up at call time (tests patch it there; core must not import the api layer)."""
+    from tldw_Server_API.app.api.v1.endpoints import character_messages as _character_messages
+
+    return _character_messages._active_message_sync_service(current_user, scope)
+
+
+_THIS_MODULE = sys.modules[__name__]
+
+
+class _ChatCompletionDeps:
+    """Call-time view of this module for the use cases moved to ``core/Chat`` (TASK-13950.26).
+
+    Tests patch these names on this module, so the use cases read them here at the moment of the call: the
+    proxy stores nothing and never captures a value.
+    """
+
+    __slots__ = ()
+    NAMES: frozenset[str] = frozenset(
+        {
+            "MAX_TEXT_LENGTH",
+            "MAX_MESSAGES_PER_REQUEST",
+            "MAX_IMAGES_PER_REQUEST",
+            "_PERSONA_EXEMPLAR_DEFAULT_BUDGET",
+            "_get_default_provider",
+            "validate_request_payload",
+            "validate_request_size",
+            "validate_character_id",
+            "validate_conversation_id",
+            "validate_max_tokens",
+            "validate_temperature",
+            "validate_tool_definitions",
+            "resolve_user_id_for_request",
+            "_existing_input_validation_request",
+            "_prepare_saved_media_analysis",
+            "_resolve_conversation_scope",
+            "_scoped_conversation_fields",
+            "_verify_conversation_ownership",
+            "_resolve_character_id_from_persona_alias",
+            "_build_chat_macro_service",
+            "_chat_macro_completion_response",
+            "_chat_macro_error_payload",
+            "_create_chat_macro_run_payload",
+            "ChatCompletionSystemMessageParam",
+            "ALLOW_AUTOSWITCH_TO_OPENAI",
+            "DEFAULT_SAVE_TO_DB",
+            "_build_context_and_messages_compat",
+            "_validate_explicit_model_availability",
+            "resolve_provider_api_key",
+            "_process_content_for_db_sync",
+            "_save_message_turn_to_db",
+            "_resolve_effective_persona_budget_tokens",
+            "_provider_credential_http_exception_for_code",
+            "_any_cloud_provider_has_key",
+            "_active_message_sync_service",
+            "QUEUED_EXECUTION",
+            "PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS",
+            "execute_streaming_call",
+            "_await_provider_stream_operation",
+            "_provider_stream_monotonic",
+            "_provider_stream_prime_remaining",
+            "_prime_provider_stream_response",
+            "_close_provider_stream_response",
+            "_sanitize_provider_stream_call",
+            "_attach_credential_runtime_cleanup",
+            "_build_streaming_commit_cb",
+            "_record_persona_telemetry_hooks",
+            "_persist_persona_chat_reply_if_enabled",
+            "_provider_credential_error_code",
+            "_provider_credential_http_exception",
+            "_ORIGINAL_PERFORM_CHAT_API_CALL",
+        }
+    )
+
+    def __getattr__(self, name: str) -> Any:
+        if name not in self.NAMES:
+            raise AttributeError(name)
+        return getattr(_THIS_MODULE, name)
+
+
+_CHAT_COMPLETION_DEPS = _ChatCompletionDeps()
+
+
+async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -> None:
+    """Load the owner's saved text after validating the client-supplied payload."""
+    message = state.request_data.messages[-1]
+    if message.role != "user" or not isinstance(message.content, str):
+        raise HTTPException(400, "Media analysis requires a plain-text user message.")
+    async with asynccontextmanager(get_media_db_for_user)(state.request, state.current_user) as media_db:
+        text = await asyncio.to_thread(
+            read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
+        )
+    message.content = prepare_analysis_text(message.content, text)
+    state.analyzed_source_sha256 = media_source_sha256(text)
+    state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
 
 
 def _chat_completion_dependencies(endpoint_id: str) -> list:
+    """Share chat admission dependencies while scoping each endpoint separately."""
     return [
         Depends(require_expected_user),
         Depends(rbac_rate_limit("chat.create")),
         Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id=endpoint_id, count_as="call")),
-        Depends(get_auth_principal),  # Establish AuthPrincipal/AuthContext early for guardrails
-        Depends(enforce_llm_budget),  # Hard budget stop before handler runs
-        Depends(require_within_limit(LimitCategory.API_CALLS_DAY, 1)),  # Billing: daily API call limit
+        Depends(get_auth_principal),
+        Depends(enforce_llm_budget),
+        Depends(require_within_limit(LimitCategory.API_CALLS_DAY, 1)),
     ]
 
 
@@ -3619,33 +2929,11 @@ async def create_chat_completion(
     Returns:
         Response: A StreamingResponse (for streaming requests) or JSONResponse containing the LLM completion payload or an error body; raises HTTPException for client/server errors.
     """
-    current_loop = asyncio.get_running_loop()
-    media_analysis_id = request.path_params.get("media_analysis_id")
-    analyzed_source_sha256: str | None = None
-
-    # Generate unique request ID for tracking and set it in context
-    request_id = set_request_id()
-
-    # Database is provided via dependency; async wrapper not needed here
-
-    # Initialize metrics collector
-    metrics = _chat_metrics.get_chat_metrics()
-
-    # Budget enforcement is handled by the dependency and/or middleware.
-    # Avoid duplicating authorization logic in the handler to prevent drift.
-
-    # Optional ingress enforcement for base64 image payload sizes (off by default).
-    enforce_image_size = _resolve_base64_image_limit_enforcement()
-    max_image_bytes = get_max_base64_bytes() if enforce_image_size else None
-
-    # Capture raw model/provider input before any normalization for later decisions
-    raw_model_input = request_data.model
-    raw_api_provider_input = getattr(request_data, "api_provider", None)
-    explicit_provider_requested = bool(str(raw_api_provider_input or "").strip())
-    auto_model_requested = str(raw_model_input or "").strip().lower() == "auto"
-    explicit_model_requested = bool(str(raw_model_input or "").strip()) and not auto_model_requested
-    if media_analysis_id is not None:
-        if not 1 <= media_analysis_id <= 2**63 - 1:
+    state = _call_state.ChatCompletionCall.from_call_locals(locals())
+    state.media_analysis_id = request.path_params.get("media_analysis_id")
+    state.analyzed_source_sha256 = None
+    if state.media_analysis_id is not None:
+        if not 1 <= state.media_analysis_id <= 2**63 - 1:
             raise HTTPException(404, "Media item not found.")
         await RequirePermission(MEDIA_READ)(await get_auth_principal(request))
         if (
@@ -3658,130 +2946,76 @@ async def create_chat_completion(
         request_data.save_to_db = False
         if request_data.max_tokens is None:
             request_data.max_tokens = 4096
-    strict_model_selection = _should_enforce_strict_model_selection()
-    allow_provider_fallback_for_request = (
+
+    state.current_loop = asyncio.get_running_loop()
+
+    # Generate unique request ID for tracking and set it in context
+    state.request_id = set_request_id()
+
+    # Database is provided via dependency; async wrapper not needed here
+
+    # Initialize metrics collector
+    state.metrics = _chat_metrics.get_chat_metrics()
+
+    # Budget enforcement is handled by the dependency and/or middleware.
+    # Avoid duplicating authorization logic in the handler to prevent drift.
+
+    # Optional ingress enforcement for base64 image payload sizes (off by default).
+    state.enforce_image_size = _resolve_base64_image_limit_enforcement()
+    state.max_image_bytes = get_max_base64_bytes() if state.enforce_image_size else None
+
+    # Capture raw model/provider input before any normalization for later decisions
+    state.raw_model_input = state.request_data.model
+    raw_api_provider_input = getattr(state.request_data, "api_provider", None)
+    state.explicit_provider_requested = bool(str(raw_api_provider_input or "").strip())
+    auto_model_requested = str(state.raw_model_input or "").strip().lower() == "auto"
+    state.explicit_model_requested = bool(str(state.raw_model_input or "").strip()) and not auto_model_requested
+    state.strict_model_selection = _should_enforce_strict_model_selection()
+    state.allow_provider_fallback_for_request = (
         ENABLE_PROVIDER_FALLBACK
-        and media_analysis_id is None
-        and not (strict_model_selection and explicit_model_requested)
+        and not (state.strict_model_selection and state.explicit_model_requested)
     )
-    routing_decision = None
+    state.routing_decision = None
     routing_debug: dict[str, Any] | None = None
 
-    client_id = getattr(chat_db, 'client_id', 'unknown_client')
+    state.client_id = getattr(state.chat_db, 'client_id', 'unknown_client')
 
     # Get user ID for rate limiting and audit (use authenticated user)
-    user_id = str(current_user.id) if current_user and getattr(current_user, 'id', None) is not None else client_id
-    user_base_dir = None
-    if current_user and getattr(current_user, "id", None) is not None:
+    state.user_id = str(state.current_user.id) if state.current_user and getattr(state.current_user, 'id', None) is not None else state.client_id
+    state.user_base_dir = None
+    if state.current_user and getattr(state.current_user, "id", None) is not None:
         try:
-            user_base_dir = DatabasePaths.get_user_base_directory(current_user.id)
+            state.user_base_dir = DatabasePaths.get_user_base_directory(state.current_user.id)
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-            user_base_dir = None
+            state.user_base_dir = None
 
-    native_history_selection = request_data.tldw_history_selection_v1 or request_data.tldw_history_server_existing_input_v1
-    validation_request_data = request_data
-    if request_data.tldw_history_server_existing_input_v1 is not None:
-        validation_request_data = await _existing_input_validation_request(
-            request_data, request, current_user, chat_db, scope_type, workspace_id,
-        )
-
-    # Validate request payload using helper function before routing so auto model
-    # selection sees the finalized request shape, including validated/injected tools.
-    validation_start = time.time()
-    is_valid, error_message = await validate_request_payload(
-        validation_request_data,
-        max_messages=MAX_MESSAGES_PER_REQUEST,
-        max_images=MAX_IMAGES_PER_REQUEST,
-        max_text_length=MAX_TEXT_LENGTH,
-        enforce_image_max_bytes=enforce_image_size,
-        max_image_bytes=max_image_bytes,
-    )
-    metrics.metrics.validation_duration.record(time.time() - validation_start)
-
-    if not is_valid:
-        metrics.track_validation_failure("payload", error_message)
-        logger.warning(f"Request validation failed: {error_message}")
-        if any(term in error_message.lower() for term in ("too many", "too long", "too large")):
-            raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=error_message)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_message)
-
-    try:
-        if request_data.conversation_id:
-            request_data.conversation_id = validate_conversation_id(request_data.conversation_id)
-            supplied_scope = (
-                _resolve_conversation_scope(scope_type, workspace_id)
-                if scope_type is not None or workspace_id is not None else None
-            )
-            conversation = await asyncio.to_thread(
-                _verify_conversation_ownership,
-                chat_db, request_data.conversation_id, current_user, supplied_scope,
-                use_stored_scope=supplied_scope is None,
-                conceal_foreign=True,
-            )
-            conversation_scope = _resolve_conversation_scope(**_scoped_conversation_fields(conversation))
-            if conversation_scope.scope_type == "workspace":
-                workspace = await asyncio.to_thread(
-                    require_workspace_for_chat_creation, chat_db, conversation_scope.workspace_id,
-                )
-                if str(workspace.get("client_id") or "") != user_id:
-                    raise HTTPException(status_code=404, detail="Workspace not found")
-            await asyncio.to_thread(
-                _conversation_admission.require_current_persona, chat_db, owner_id=user_id, conversation=conversation,
-            )
-        if request_data.character_id:
-            request_data.character_id = validate_character_id(request_data.character_id)
-        if request_data.tools:
-            tools_as_dicts = [
-                tool.model_dump(exclude_none=True) if hasattr(tool, 'model_dump') else tool
-                for tool in request_data.tools
-            ]
-            provider_hint = request_data.api_provider or _get_default_provider()
-            request_data.tools = validate_tool_definitions(tools_as_dicts, provider=provider_hint)
-        if (
-            native_history_selection is None
-            and user_base_dir is not None
-            and current_user
-            and getattr(current_user, "id", None) is not None
-        ):
-            request_data.tools = await _context_integration.add_skill_tool_to_tools_list_async(
-                request_data.tools,
-                user_id=current_user.id,
-                base_path=user_base_dir,
-                db=chat_db,
-            )
-        if request_data.temperature is not None:
-            request_data.temperature = validate_temperature(request_data.temperature)
-        if request_data.max_tokens is not None:
-            request_data.max_tokens = validate_max_tokens(request_data.max_tokens)
-    except ValueError as e:
-        logger.warning(f"Input validation error: {e}")
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request.") from e
+    await _completion_admission.validate_chat_completion_request(state, _CHAT_COMPLETION_DEPS)
 
     try:
         runtime_user_id, runtime_team_ids, runtime_org_ids, trusted_base_url_override = (
-            _trusted_credential_runtime_scope(request, current_user)
+            _trusted_credential_runtime_scope(state.request, state.current_user)
         )
     except ByokResolutionError as exc:
         raise_detached_error(_provider_credential_http_exception(exc))
-    credential_runtime = ProviderCredentialRuntime(
+    state.credential_runtime = ProviderCredentialRuntime(
         user_id=runtime_user_id,
         team_ids=runtime_team_ids,
         org_ids=runtime_org_ids,
         trusted_base_url_override=trusted_base_url_override,
         override_snapshot_resolver=capture_provider_override_call_snapshot,
     )
-    credential_runtime_owned_by_stream = False
+    state.credential_runtime_owned_by_stream = False
 
     try:
         if auto_model_requested:
             try:
-                routing_decision, routing_debug = await _resolve_auto_chat_routing_decision(
-                    request_data,
-                    request=request,
+                state.routing_decision, routing_debug = await _resolve_auto_chat_routing_decision(
+                    state.request_data,
+                    request=state.request,
                     sticky_store=routing_decision_store,
-                    current_user=current_user,
-                    request_id=request_id,
-                    credential_runtime=credential_runtime,
+                    current_user=state.current_user,
+                    request_id=state.request_id,
+                    credential_runtime=state.credential_runtime,
                 )
             except BaseException as exc:
                 if isinstance(
@@ -3790,10 +3024,10 @@ async def create_chat_completion(
                 ):
                     raise_detached_error(_provider_credential_http_exception(exc))
                 raise
-            if routing_decision is None:
+            if state.routing_decision is None:
                 candidate_count = int((routing_debug or {}).get("candidate_count") or 0)
                 if candidate_count > 0:
-                    await enforce_llm_quota_if_the_router_was_refused(getattr(current_user, "id", None), routing_debug)
+                    await enforce_llm_quota_if_the_router_was_refused(getattr(state.current_user, "id", None), routing_debug)
                     raise HTTPException(
                         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                         detail={
@@ -3814,687 +3048,21 @@ async def create_chat_completion(
                     },
                 )
             if str((routing_debug or {}).get("policy", {}).get("boundary_mode") or "").strip().lower() == "pinned_provider":
-                allow_provider_fallback_for_request = False
+                state.allow_provider_fallback_for_request = False
 
-        request_model_was_explicit = bool(str(getattr(request_data, "model", None) or "").strip())
-
-        (
-            metrics_provider,
-            metrics_model,
-            selected_provider,
-            selected_model,
-            provider_debug,
-        ) = _chat_service.resolve_provider_and_model(
-            request_data=request_data,
-            metrics_default_provider=get_default_provider(),
-            normalize_default_provider=_get_default_provider(),
-            routing_decision=routing_decision,
-        )
-
-        provider = metrics_provider
-        model = metrics_model
-        initial_provider = selected_provider
-
-        try:
-            logger.debug("Provider/model resolution: {}", provider_debug)
-        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as log_err:  # pragma: no cover - defensive
-            logger.debug("Provider/model resolution logging skipped: {}", log_err)
-
-        context = None
-        if audit_service:
-            try:
-                context = AuditContext(
-                    user_id=user_id,
-                    request_id=request_id,
-                    ip_address=request.client.host if request and hasattr(request, "client") else None,
-                    endpoint="/chat/completions",
-                    method="POST",
-                )
-                await audit_service.log_event(
-                    event_type=AuditEventType.API_REQUEST,
-                    context=context,
-                    action="chat_completion_request",
-                    metadata={
-                        "model": model,
-                        "provider": provider,
-                        "message_count": len(request_data.messages),
-                        "streaming": request_data.stream,
-                        "has_tools": bool(request_data.tools),
-                        "conversation_id": request_data.conversation_id,
-                    },
-                )
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as log_error:
-                logger.warning(f"Failed to log audit event: {log_error}")
-
-        try:
-            usage_log.log_event(
-                "chat.completions",
-                tags=[provider, model],
-                metadata={"message_count": len(request_data.messages), "stream": bool(request_data.stream)},
-            )
-        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _usage_log_err:
-            logger.debug(f"Usage event logging failed: {_usage_log_err}")
-
-        _rg_handle_id = None
-        _rg_policy_id = None
-        rg_finalized = False
-
-        # Billing: initialized after request_json is available (see below)
-        _billing_enforcer: _billing_deps.LimitEnforcer | None = None
-        _billing_enforcer_entered = False
-        chat_macro_intent: dict[str, Any] | None = None
-        native_stream_failure: HTTPException | None = None
-
-        _track_request_cm = metrics.track_request(
-            provider=provider, model=model, streaming=request_data.stream, client_id=client_id
-        )
-        span = await _track_request_cm.__aenter__()
+        await _completion_admission.resolve_chat_completion_target(state, _CHAT_COMPLETION_DEPS)
         try:
             # Authentication is enforced via get_request_user dependency (JWT or X-API-KEY).
             # If it fails, FastAPI raises 401 before reaching here. No further checks needed.
 
             # Slash command handling: compute, moderate, then optionally inject
-            try:
-                if (
-                    media_analysis_id is None
-                    and command_router.commands_enabled()
-                    and request_data
-                    and request_data.messages
-                ):
-                    # Locate the most recent user message text
-                    last_user_idx = None
-                    last_text = None
-                    for idx in range(len(request_data.messages) - 1, -1, -1):
-                        m = request_data.messages[idx]
-                        if getattr(m, 'role', None) == 'user':
-                            if isinstance(m.content, str):
-                                last_text = m.content
-                                last_user_idx = idx
-                                break
-                            elif isinstance(m.content, list):
-                                for part in m.content:
-                                    if getattr(part, 'type', None) == 'text' and isinstance(getattr(part, 'text', None), str):
-                                        last_text = part.text
-                                        last_user_idx = idx
-                                        break
-                                if last_user_idx is not None:
-                                    break
-                    if last_user_idx is not None and isinstance(last_text, str):
-                        parsed = command_router.parse_slash_command(last_text)
-                        if parsed:
-                            cmd_name, cmd_args = parsed
-                            ctx = command_router.CommandContext(
-                                user_id=str(getattr(current_user, 'id', 'anonymous')),
-                                auth_user_id=int(getattr(current_user, 'id', 0)) if getattr(current_user, 'id', None) is not None else None,
-                                request_meta={
-                                    'endpoint': '/chat/completions',
-                                    'auth_user_id': int(getattr(current_user, 'id', 0)) if getattr(current_user, 'id', None) is not None else None,
-                                    'permissions': list(getattr(current_user, 'permissions', []) or []),
-                                    'roles': list(getattr(current_user, 'roles', []) or []),
-                                    'is_admin': bool(getattr(current_user, 'is_admin', False)),
-                                    'auth_mode': load_auth_config().mode,
-                                    'is_single_user_owner': bool(getattr(current_user, 'is_single_user_owner', False)),
-                                    'conversation_id': request_data.conversation_id,
-                                    'character_id': request_data.character_id,
-                                    'chat_db': chat_db,
-                                    'user_base_dir': user_base_dir,
-                                    'selected_provider': selected_provider,
-                                    'selected_model': selected_model,
-                                    'tools': request_data.tools,
-                                },
-                            )
-                            result = await command_router.async_dispatch_command(ctx, cmd_name, cmd_args)
-                            inj_mode = command_router.get_injection_mode()
-                            override = getattr(request_data, 'slash_command_injection_mode', None)
-                            if isinstance(override, str) and override.lower() in {"system", "preface", "replace"}:
-                                inj_mode = override.lower()
-                            inj_meta = {
-                                'command': cmd_name,
-                                'args': cmd_args,
-                                'mode': inj_mode,
-                                'result_ok': bool(result.ok),
-                                'error': (result.metadata or {}).get('error') if hasattr(result, 'metadata') else None,
-                                'rbac': (result.metadata or {}).get('rbac') if hasattr(result, 'metadata') else None,
-                                'conversation_id': request_data.conversation_id,
-                            }
-                            # Prepare content for injection and run input moderation on it
-                            content_text = command_router.build_injection_text(cmd_name, result.content)
-                            moderated_content_text = content_text
-                            inj_mod = {
-                                'action': 'pass',
-                                'blocked': False,
-                                'category': None,
-                                'pattern': None,
-                                'redacted': False,
-                            }
-                            try:
-                                moderation = _moderation_service.get_moderation_service()
-                                # Determine effective policy for this user/client
-                                req_user_id = None
-                                try:
-                                    if request is not None and hasattr(request, "state"):
-                                        req_user_id = getattr(request.state, "user_id", None)
-                                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                                    req_user_id = None
-                                policy = moderation.get_effective_policy(str(req_user_id) if req_user_id is not None else client_id)
-                                action, redacted, matched, category = moderation.evaluate_action(content_text, policy, 'input')
-                                if action and action != 'pass':
-                                    inj_mod['action'] = action
-                                    inj_mod['category'] = category
-                                    inj_mod['pattern'] = matched
-                                    if action == 'redact':
-                                        moderated_content_text = moderation.redact_text(content_text, policy)
-                                        inj_mod['redacted'] = True
-                                    elif action == 'block':
-                                        inj_mod['blocked'] = True
-                                # Track moderation for metrics
-                                with contextlib.suppress(_CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                                    metrics.track_moderation_input(str(req_user_id or client_id), inj_mod['action'], category=(inj_mod.get('category') or "default"))
-                                    # Audit moderation decision
-                                    await write_mandatory_moderation_audit(
-                                        audit_service=audit_service,
-                                        audit_context=context,
-                                        audit_event_type=AuditEventType.SECURITY_VIOLATION,
-                                        action="moderation.input",
-                                        result=("failure" if inj_mod['blocked'] else "success"),
-                                        metadata={"phase": "input", "action": inj_mod['action'], "pattern": inj_mod.get('pattern'), "category": inj_mod.get('category')},
-                                    )
-                                    if inj_mod["action"] != "pass" and is_moderation_review_capture_enabled():
-                                        try:
-                                            await asyncio.to_thread(
-                                                partial(
-                                                    capture_moderation_review_item,
-                                                    phase="input",
-                                                    action=str(inj_mod["action"]),
-                                                    excerpt="[matched content redacted]",
-                                                    category=inj_mod.get("category"),
-                                                    matched_pattern=inj_mod.get("pattern"),
-                                                    effective_policy=policy.to_dict() if hasattr(policy, "to_dict") else {},
-                                                    source_type="chat",
-                                                    source_id=str(request_data.conversation_id) if request_data.conversation_id else None,
-                                                    user_id=str(req_user_id or client_id) if (req_user_id or client_id) else None,
-                                                    session_id=None,
-                                                )
-                                            )
-                                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                                            logger.warning(
-                                                "Moderation review capture failed in chat endpoint: {}: {}",
-                                                type(exc).__name__,
-                                                str(exc),
-                                            )
-                            except MandatoryAuditWriteError as exc:
-                                raise HTTPException(
-                                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                                    detail=_mandatory_audit_unavailable_detail(),
-                                ) from exc
-                            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _mod_err:
-                                logger.debug(f"Slash command moderation step skipped due to error: {_mod_err}")
-
-                            # Update injection metadata with moderation outcome prior to audit logging
-                            try:
-                                inj_meta['moderation'] = inj_mod
-                                if inj_mod.get('blocked'):
-                                    inj_meta['result_ok'] = False
-                            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                                pass
-
-                            # Audit the command execution (with moderation outcome attached)
-                            try:
-                                if audit_service and context:
-                                    await audit_service.log_event(
-                                        event_type=AuditEventType.API_REQUEST,
-                                        context=context,
-                                        action="chat.command.executed",
-                                        result=("success" if (result.ok and not inj_mod.get('blocked')) else "failure"),
-                                        metadata=inj_meta,
-                                    )
-                            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _ae:
-                                logger.debug(f"Slash command audit log skipped: {_ae}")
-
-                            # Mutate request messages for injection (use moderated/sanitized text) when not blocked
-                            if not inj_mod.get('blocked'):
-                                if inj_mode == 'preface':
-                                    # Prefix the user's message
-                                    if isinstance(request_data.messages[last_user_idx].content, str):
-                                        rest = (cmd_args or '').strip()
-                                        new_user_text = (f"{moderated_content_text}\n\n{rest}" if rest else f"{moderated_content_text}")
-                                        request_data.messages[last_user_idx].content = new_user_text
-                                    else:
-                                        parts = request_data.messages[last_user_idx].content
-                                        for part in parts:
-                                            if getattr(part, 'type', None) == 'text':
-                                                rest = (cmd_args or '').strip()
-                                                part.text = (f"{moderated_content_text}\n\n{rest}" if rest else f"{moderated_content_text}")
-                                                break
-                                elif inj_mode == 'replace':
-                                    # Replace the user's message entirely with the command result
-                                    if isinstance(request_data.messages[last_user_idx].content, str):
-                                        request_data.messages[last_user_idx].content = moderated_content_text
-                                    else:
-                                        parts = request_data.messages[last_user_idx].content
-                                        for part in parts:
-                                            if getattr(part, 'type', None) == 'text':
-                                                part.text = moderated_content_text
-                                                break
-                                else:
-                                    # System injection and strip the command from user text
-                                    if isinstance(request_data.messages[last_user_idx].content, str):
-                                        request_data.messages[last_user_idx].content = (cmd_args or '').strip()
-                                    else:
-                                        parts = request_data.messages[last_user_idx].content
-                                        for part in parts:
-                                            if getattr(part, 'type', None) == 'text':
-                                                part.text = (cmd_args or '').strip()
-                                                break
-                                    try:
-                                        # Use model_construct to bypass schema validation for system-command injections;
-                                        # the full payload is validated after mutation.
-                                        sys_msg = ChatCompletionSystemMessageParam.model_construct(
-                                            role="system",
-                                            content=moderated_content_text,
-                                            name="system-command",
-                                        )
-                                        # Attach metadata if possible
-                                        with contextlib.suppress(_CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                                            sys_msg.metadata = {"tldw_injection": inj_meta, "moderation": inj_mod}
-                                        request_data.messages.append(sys_msg)
-                                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as inj_err:
-                                        logger.debug(f"Failed to append system injection message: {inj_err}")
-                        else:
-                            candidate = command_router.extract_slash_candidate(last_text)
-                            if candidate:
-                                macro_command, macro_args = candidate
-                                try:
-                                    macro_service = await asyncio.to_thread(
-                                        _build_chat_macro_service,
-                                        current_user=current_user,
-                                        chat_db=chat_db,
-                                        user_base_dir=user_base_dir,
-                                    )
-                                    macro_item = (
-                                        await asyncio.to_thread(
-                                            _find_enabled_chat_macro,
-                                            macro_service,
-                                            macro_command,
-                                        )
-                                        if macro_service is not None
-                                        else None
-                                    )
-                                except Exception as macro_error:  # noqa: BLE001 - discovery must fall through
-                                    logger.warning(
-                                        "Failed to resolve chat macro for /{}; continuing as normal chat: {}",
-                                        macro_command,
-                                        type(macro_error).__name__,
-                                    )
-                                else:
-                                    if macro_service is not None and macro_item is not None:
-                                        chat_macro_intent = {
-                                            "command": macro_command,
-                                            "raw_args": macro_args,
-                                            "service": macro_service,
-                                            "item": macro_item,
-                                        }
-            except HTTPException as _cmd_err:
-                detail = getattr(_cmd_err, "detail", None)
-                if (
-                    _cmd_err.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
-                    and isinstance(detail, dict)
-                    and detail.get("error_code") == "mandatory_audit_unavailable"
-                ):
-                    raise
-                logger.debug(f"Slash command handling skipped due to error: {_cmd_err}")
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _cmd_err:
-                logger.debug(f"Slash command handling skipped due to error: {_cmd_err}")
-
-            # Recompute request payload after slash command injection and revalidate/rate-limit
-            validation_start = time.time()
-            is_valid, error_message = await validate_request_payload(
-                validation_request_data,
-                max_messages=MAX_MESSAGES_PER_REQUEST,
-                max_images=MAX_IMAGES_PER_REQUEST,
-                max_text_length=MAX_TEXT_LENGTH,
-                enforce_image_max_bytes=enforce_image_size,
-                max_image_bytes=max_image_bytes,
-            )
-            metrics.metrics.validation_duration.record(time.time() - validation_start)
-
-            if not is_valid:
-                metrics.track_validation_failure("payload_post_injection", error_message)
-                logger.warning(f"Request validation failed after slash command injection: {error_message}")
-                if any(term in error_message.lower() for term in ("too many", "too long", "too large")):
-                    raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=error_message)
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_message)
-
-            request_json = json.dumps(validation_request_data.model_dump())
-            request_json_bytes = request_json.encode()
-            metrics.metrics.request_size_bytes.record(len(request_json_bytes))
-
-            try:
-                # Validate overall request size (post-injection JSON)
-                validate_request_size(request_json)
-            except ValueError as e:
-                logger.warning(f"Input validation error: {e}")
-                error_text = str(e)
-                if "request too large" in error_text.lower():
-                    raise HTTPException(
-                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                        detail="Request payload too large.",
-                    ) from None
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request.") from None
-
-            if media_analysis_id is not None:
-                message = request_data.messages[-1]
-                if message.role != "user" or not isinstance(message.content, str):
-                    raise HTTPException(400, "Media analysis requires a plain-text user message.")
-                async with asynccontextmanager(get_media_db_for_user)(request, current_user) as media_db:
-                    text = await asyncio.to_thread(
-                        read_saved_media_text, media_db, media_analysis_id, owner_user_id=current_user.id,
-                    )
-                message.content = prepare_analysis_text(message.content, text)
-                analyzed_source_sha256 = media_source_sha256(text)
-                # Charge for the full prompt while retaining the regular ingress limits above.
-                request_json = json.dumps(request_data.model_dump(), ensure_ascii=False)
-                context_window = resolve_model_context_window(selected_provider or provider, selected_model or model)
-                if isinstance(context_window, int) and context_window > 0 and (
-                    estimate_tokens_from_json(request_json) + (request_data.max_tokens or 0) > context_window
-                ):
-                    raise HTTPException(413, detail={
-                        "code": "media_analysis_context_too_large",
-                        "message": "This item is too large for the selected model. Choose a larger context window or split the item.",
-                    })
-
-            # Apply rate limiting after slash command mutation so estimates are accurate.
-            #
-            # When ResourceGovernor is active (via RGSimpleMiddleware), request-level
-            # limits are already enforced at ingress and we prefer RG for token
-            # accounting as well to avoid double enforcement.
-            # In some test scenarios we patch dependencies with Mocks. Historically we
-            # disabled rate limiting when mocks were detected to simplify unit tests.
-            # However, Chat_NEW integration tests rely on deterministic TEST_MODE rate
-            # limits to validate 429 behavior. So we only bypass the limiter for mocks
-            # when not running in TEST_MODE.
-            try:
-                _is_test_mode = _testing.is_test_mode()
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                _is_test_mode = False
-
-            rg_active = False
-            try:
-                from tldw_Server_API.app.core.config import rg_enabled as _rg_enabled_flag
-
-                rg_active = bool(_rg_enabled_flag(True))
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(
-                    "Chat RG: rg_enabled lookup failed; disabling RG path: {}",
-                    exc,
-                )
-                rg_active = False
-
-            # ResourceGovernor is attached in middleware and the governor/policy_loader
-            # are stored on app.state. Use them when present to enforce tokens with
-            # correct per-request units (and durable tokens/day caps via the ledger).
-            rg_gov = None
-            rg_loader = None
-            if request is not None:
-                try:
-                    rg_gov = getattr(request.app.state, "rg_governor", None)
-                    rg_loader = getattr(request.app.state, "rg_policy_loader", None)
-                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug(
-                        "Chat RG: governor/policy_loader lookup failed; disabling RG path: {}",
-                        exc,
-                    )
-                    rg_gov = None
-                    rg_loader = None
-
-            rg_ready = bool(rg_active and rg_gov is not None and rg_loader is not None)
-
-            rate_limiter = None
-            if not rg_active:
-                rate_limiter = _rate_limiter.get_rate_limiter()
-                if (
-                    not _is_test_mode
-                    and (isinstance(chat_db, Mock) or isinstance(_chat_service.perform_chat_api_call, Mock))
-                ):
-                    rate_limiter = None
-                # Ensure a limiter exists in TEST_MODE even if startup didn't init it
-                if _is_test_mode and rate_limiter is None:
-                    try:
-                        from tldw_Server_API.app.core.Chat.rate_limiter import initialize_rate_limiter
-                        # Passing None lets initialize_rate_limiter read TEST_MODE env overrides
-                        rate_limiter = initialize_rate_limiter()  # type: ignore[arg-type]
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                        rate_limiter = None
-
-            if rg_ready:
-                # Estimate tokens for rate limiting (heuristic).
-                estimated_tokens = estimate_tokens_from_json(request_json)
-                try:
-                    # Derive policy_id from middleware route_map when present.
-                    policy_id = str(
-                        getattr(request.state, "rg_policy_id", None) or "chat.default"
-                    )
-                    _rg_policy_id = policy_id
-
-                    entity = derive_entity_key(request)
-                    try:
-                        entity_scope, entity_value = entity.split(":", 1)
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                        logger.debug(
-                            "Chat RG: entity split failed, using user fallback: {}",
-                            exc,
-                        )
-                        user_id = resolve_user_id_for_request(
-                            current_user,
-                            error_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        )
-                        entity_scope, entity_value = "user", str(user_id)
-
-                    # Best-effort backfill: if a tokens.daily_cap is configured,
-                    # mirror today's legacy llm_usage_log totals into the ledger
-                    # so upgrades preserve in-progress daily caps.
-                    daily_cap = 0
-                    try:
-                        pol = rg_loader.get_policy(policy_id) or {}
-                        daily_cap = int((pol.get("tokens") or {}).get("daily_cap") or 0)
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                        logger.debug(
-                            "Chat RG: tokens.daily_cap lookup failed for policy_id={}: {}",
-                            policy_id,
-                            exc,
-                        )
-                        daily_cap = 0
-                    if daily_cap > 0:
-                        # Best-effort helper is idempotent and internally guarded
-                        # by a per-process entity/day set, so hot-path overhead is
-                        # minimal after the first backfill.
-                        try:
-                            await backfill_legacy_tokens_to_ledger(
-                                entity_scope=str(entity_scope),
-                                entity_value=str(entity_value),
-                            )
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                            logger.debug(
-                                "Chat RG: legacy tokens backfill failed for entity_scope={} entity_value={}: {}",
-                                entity_scope,
-                                entity_value,
-                                exc,
-                            )
-
-                    completion_budget = 0
-                    try:
-                        completion_budget = int(getattr(request_data, "max_tokens", 0) or 0)
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                        completion_budget = 0
-
-                    reserve_units = max(1, int(estimated_tokens or 0) + max(0, completion_budget))
-                    dec, hid = await rg_gov.reserve(
-                        RGRequest(
-                            entity=entity,
-                            categories={"tokens": {"units": reserve_units}},
-                            tags={"policy_id": policy_id, "endpoint": request.url.path},
-                        ),
-                        op_id=request_id,
-                    )
-                    if not bool(getattr(dec, "allowed", False)):
-                        retry_after = int(getattr(dec, "retry_after", None) or 1)
-                        detail = f"Rate limit exceeded (ResourceGovernor policy={policy_id})"
-                        if retry_after >= 0:
-                            detail = f"{detail}; retry_after={retry_after}s"
-                        headers = {"Retry-After": str(retry_after)}
-                        try:
-                            pol = rg_loader.get_policy(policy_id) or {}
-                            per_min = int((pol.get("tokens") or {}).get("per_min") or 0)
-                            limit_val = per_min or int((pol.get("tokens") or {}).get("daily_cap") or 0)
-                            if limit_val:
-                                headers.update(
-                                    {
-                                        "X-RateLimit-Limit": str(limit_val),
-                                        "X-RateLimit-Remaining": "0",
-                                        "X-RateLimit-Reset": str(retry_after),
-                                    }
-                                )
-                                if per_min > 0:
-                                    headers.update(
-                                        {
-                                            "X-RateLimit-PerMinute-Limit": str(per_min),
-                                            "X-RateLimit-PerMinute-Remaining": "0",
-                                            "X-RateLimit-Tokens-Remaining": "0",
-                                        }
-                                    )
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                            logger.debug(
-                                "Chat RG: header enrichment from policy failed for policy_id={}: {}",
-                                policy_id,
-                                exc,
-                            )
-                        raise HTTPException(
-                            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                            detail=detail,
-                            headers=headers,
-                        )
-                    _rg_handle_id = hid
-                except HTTPException:
-                    raise
-                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as rg_exc:
-                    logger.debug(f"RG tokens reserve skipped: {rg_exc}")
-
-            elif rate_limiter:
-                active_count = await _increment_active_request(user_id)
-                try:
-                    # Estimate tokens for rate limiting (heuristic).
-                    estimated_tokens = estimate_tokens_from_json(request_json)
-
-                    # In TEST_MODE, avoid cross-test flakiness by scoping limiter to this request
-                    # when no explicit conversation_id is provided. This prevents cumulative
-                    # state from prior tests from causing 429s here, while leaving production
-                    # behavior unchanged.
-                    limiter_conversation_id = request_data.conversation_id
-                    if _is_test_mode and not limiter_conversation_id:
-                        limiter_conversation_id = request_id
-
-                    # Heuristic: detect concurrent bursts for this user (TEST_MODE only)
-                    per_user_limit = getattr(getattr(rate_limiter, "config", None), "per_user_rpm", None)
-                    enable_burst_suppression = (
-                        _is_test_mode
-                        and isinstance(per_user_limit, (int, float))
-                        and per_user_limit >= _RECENT_CALLS_MIN_CONCURRENT
-                    )
-                    concurrent_burst = active_count > 1
-                    if enable_burst_suppression and not concurrent_burst:
-                        try:
-                            now_ts = time.time()
-                            dq = _recent_calls_by_user[str(user_id)]
-                            # prune window
-                            while dq and (now_ts - dq[0]) > _RECENT_CALLS_WINDOW_SEC:
-                                dq.popleft()
-                            dq.append(now_ts)
-                            concurrent_burst = len(dq) >= _RECENT_CALLS_MIN_CONCURRENT
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                            concurrent_burst = False
-
-                    limiter_user_id = user_id
-                    if enable_burst_suppression and concurrent_burst:
-                        try:
-                            limiter_user_id = f"{user_id}:{request_id}"
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                            limiter_user_id = user_id
-
-                    allowed, rate_error = await rate_limiter.check_rate_limit(
-                        user_id=limiter_user_id,
-                        conversation_id=limiter_conversation_id,
-                        estimated_tokens=estimated_tokens,
-                    )
-
-                    # Shadow-mode comparison between legacy limiter and ResourceGovernor (observability-only).
-                    if request is not None:
-                        try:
-                            await _maybe_rg_shadow_chat_decision(
-                                request=request,
-                                limiter_user_id=str(limiter_user_id),
-                                limiter_conversation_id=limiter_conversation_id,
-                                estimated_tokens=int(estimated_tokens or 0),
-                                legacy_allowed=bool(allowed),
-                            )
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - defensive: RG shadow must not affect rate limiting
-                            # Shadow path must never affect primary rate-limiting behavior.
-                            logger.debug(
-                                "RG shadow helper failed; ignoring and continuing: {}",
-                                exc,
-                            )
-
-                    if not allowed:
-                        metrics.track_rate_limit(user_id)
-                        if audit_service and context:
-                            await audit_service.log_event(
-                                event_type=AuditEventType.API_RATE_LIMITED,
-                                context=context,
-                                action="rate_limit_exceeded",
-                                metadata={"reason": rate_error},
-                            )
-                        # In TEST_MODE, try a short wait-for-capacity to reduce
-                        # suite-order flakiness in concurrency tests. If still denied,
-                        # surface as 503 (service busy) rather than 429 which those
-                        # tests do not assert on.
-                        if _is_test_mode:
-                            # Only apply wait/503 fallback for global capacity exhaustion;
-                            # keep 429 for per-user/conversation/token limits to satisfy
-                            # deterministic rate-limit tests.
-                            is_global_cap = (rate_error or "").lower().startswith("global rate limit exceeded")
-                            if is_global_cap or concurrent_burst:
-                                try:
-                                    allowed_after_wait, _ = await rate_limiter.wait_for_capacity(
-                                        user_id=limiter_user_id,
-                                        conversation_id=limiter_conversation_id,
-                                        estimated_tokens=estimated_tokens,
-                                        timeout=5.0,
-                                    )
-                                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                                    allowed_after_wait = False
-                                if not allowed_after_wait:
-                                    raise HTTPException(
-                                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                                        detail="Service busy. Please retry.",
-                                    )
-                                # If capacity became available, continue processing
-                            else:
-                                raise HTTPException(
-                                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                    detail=rate_error or "Rate limit exceeded",
-                                )
-                        else:
-                            raise HTTPException(
-                                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail=rate_error or "Rate limit exceeded",
-                            )
-                finally:
-                    await _decrement_active_request(user_id)
+            await _completion_admission.admit_chat_completion_request(state, _CHAT_COMPLETION_DEPS)
 
             # Token estimate shared by the billing pre-check and the usage-quota
             # check below: both need the same estimate for this request body.
             try:
                 _estimated_request_tokens = (
-                    estimate_tokens_from_json(request_json) if request_json else 1000
+                    estimate_tokens_from_json(state.request_json) if state.request_json else 1000
                 )
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                 _estimated_request_tokens = 1000
@@ -4502,2037 +3070,115 @@ async def create_chat_completion(
             # Billing: LLM token enforcement via context manager (tracks actual usage). A request whose
             # provider runs on the user's own key is neither checked nor counted as plan usage (ADR-083),
             # and fails over to another key only while its org is within the plan (TASK-15481).
-            own_key = await _own_key_before_the_hosted_plan(current_user, selected_provider, billing_org_id)
-            if own_key is False and not _billing_enforcer_entered:
-                _billing_enforcer = await _enter_the_hosted_plans_enforcer(billing_org_id, _estimated_request_tokens)
-                _billing_enforcer_entered = _billing_enforcer is not None
-            elif own_key and allow_provider_fallback_for_request:
-                allow_provider_fallback_for_request = not await _the_hosted_plan_refuses(
-                    billing_org_id, _estimated_request_tokens
+            own_key = await _own_key_before_the_hosted_plan(state.current_user, state.selected_provider, state.billing_org_id)
+            if own_key is False and not state._billing_enforcer_entered:
+                state._billing_enforcer = await _enter_the_hosted_plans_enforcer(state.billing_org_id, _estimated_request_tokens)
+                state._billing_enforcer_entered = state._billing_enforcer is not None
+            elif own_key and state.allow_provider_fallback_for_request:
+                state.allow_provider_fallback_for_request = not await _the_hosted_plan_refuses(
+                    state.billing_org_id, _estimated_request_tokens
                 )
 
             # Usage quotas (LLM usage accounting spec §4a): monthly LLM tokens, and daily and monthly LLM spend.
             await enforce_llm_quota(
-                getattr(current_user, "id", None), max(1, _estimated_request_tokens), provider=selected_provider,
+                getattr(state.current_user, "id", None), max(1, _estimated_request_tokens), provider=state.selected_provider,
                 own_key=own_key,
             )
 
             # Resolve one effective model before either durable macro creation or direct dispatch.
-            provider = selected_provider
-            model = selected_model
+            state.provider = state.selected_provider
+            state.model = state.selected_model
 
             try:
-                if not request_model_was_explicit:
-                    default_model_for_provider = _get_default_model_for_provider_name(provider)
+                if not state.request_model_was_explicit:
+                    default_model_for_provider = _get_default_model_for_provider_name(state.provider)
                     if default_model_for_provider:
-                        model = default_model_for_provider
-                        request_data.model = default_model_for_provider
-                override_error = _llm_provider_overrides.validate_provider_override(provider, model)
+                        state.model = default_model_for_provider
+                        state.request_data.model = default_model_for_provider
+                state.override_error = await _override_error_before_the_key(
+                    state.provider, state.model, runtime_user_id, macro=state.chat_macro_intent is not None
+                )
             except ByokResolutionError as credential_error:
                 raise_detached_error(
                     _provider_credential_http_exception(credential_error)
                 )
-            if not model:
+            if not state.model:
                 # Fail fast with a clear client error instead of cascading into a 500
                 # when downstream provider adapters require an explicit model.
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
-                        f"Model is required for provider '{provider}'. Please select a model in the WebUI "
-                        f"or configure a default via environment variable 'DEFAULT_MODEL_{provider.replace('.', '_').replace('-', '_').upper()}'"
+                        f"Model is required for provider '{state.provider}'. Please select a model in the WebUI "
+                        f"or configure a default via environment variable 'DEFAULT_MODEL_{state.provider.replace('.', '_').replace('-', '_').upper()}'"
                     ),
                 )
 
-            if override_error:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=override_error)
+            if state.override_error:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=state.override_error)
 
-            selected_model = model
+            state.selected_model = state.model
+            if state.media_analysis_id is not None:
+                context_window = resolve_model_context_window(state.provider, state.model)
+                if isinstance(context_window, int) and context_window > 0 and (
+                    _estimated_request_tokens + (state.request_data.max_tokens or 0) > context_window
+                ):
+                    raise HTTPException(413, detail={
+                        "code": "media_analysis_context_too_large",
+                        "message": "This item is too large for the selected model. Choose a larger context window or split the item.",
+                    })
 
-            if chat_macro_intent is not None:
-                macro_command = str(chat_macro_intent["command"])
-                try:
-                    macro_payload = await asyncio.to_thread(
-                        _create_chat_macro_run_payload,
-                        request_data=request_data,
-                        service=chat_macro_intent["service"],
-                        item=chat_macro_intent["item"],
-                        raw_args=chat_macro_intent.get("raw_args"),
-                        selected_provider=selected_provider,
-                        selected_model=selected_model,
-                        job_manager=job_manager,
-                    )
-                except MacroValidationError as macro_error:
-                    macro_payload = _chat_macro_error_payload(
-                        request_data=request_data,
-                        model=selected_model,
-                        command=macro_command,
-                        error_code="validation_error",
-                        public_error=str(macro_error)[:500],
-                    )
-                except _ChatMacroJobsUnavailableError:
-                    macro_payload = _chat_macro_error_payload(
-                        request_data=request_data,
-                        model=selected_model,
-                        command=macro_command,
-                        error_code="jobs_unavailable",
-                        public_error="Jobs manager unavailable.",
-                    )
-                except MacroStorageError as macro_error:
-                    logger.warning(
-                        "Failed to create chat macro run for /{}: {}",
-                        macro_command,
-                        type(macro_error).__name__,
-                    )
-                    macro_payload = _chat_macro_error_payload(
-                        request_data=request_data,
-                        model=selected_model,
-                        command=macro_command,
-                        error_code="storage_error",
-                        public_error="Macro storage is unavailable.",
-                    )
-
-                if _rg_handle_id and not rg_finalized:
-                    try:
-                        governor = getattr(request.app.state, "rg_governor", None)
-                        if governor is not None:
-                            await governor.commit(_rg_handle_id, actuals={"tokens": 0})
-                            rg_finalized = True
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as rg_error:
-                        logger.debug("RG macro zero-usage commit skipped/failed: {}", rg_error)
-                return _chat_macro_completion_response(request_data, macro_payload)
+            if (
+                early := await _completion_admission.finish_chat_completion_admission(state, _CHAT_COMPLETION_DEPS)
+            ) is not None:
+                return early
 
             try:
-                input_moderation_chat_type = await resolve_input_moderation_chat_type(
-                    chat_db=chat_db,
-                    request_data=request_data,
-                    loop=current_loop,
+                await _completion_preparation.prepare_chat_completion_call(state, _CHAT_COMPLETION_DEPS)
+
+                return await _completion_execution.execute_chat_completion(
+                    state, _CHAT_COMPLETION_DEPS, llm_surface="chat.completions"
                 )
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug("resolve_input_moderation_chat_type failed; defaulting to None: {}", exc)
-                input_moderation_chat_type = None
-
-            # Guardian & self-monitoring integration
-            _supervised_engine = None
-            _self_mon_service = None
-            _dep_user_id = None
-            try:
-                from tldw_Server_API.app.core.feature_flags import is_guardian_enabled, is_self_monitoring_enabled
-
-                guardian_enabled = is_guardian_enabled()
-                self_monitoring_enabled = is_self_monitoring_enabled()
-                if (
-                    current_user
-                    and getattr(current_user, "id", None) is not None
-                    and (guardian_enabled or self_monitoring_enabled)
-                ):
-                    _guardian_runtime = _supervised_policy.bootstrap_guardian_moderation_runtime(
-                        user_id=current_user.id,
-                        dependent_user_id=str(current_user.id),
-                        chat_type=input_moderation_chat_type,
-                    )
-                    _dep_user_id = _guardian_runtime.dependent_user_id
-
-                    if guardian_enabled and _guardian_runtime.supervised_engine:
-                        _supervised_engine = _guardian_runtime.supervised_engine
-
-                    if self_monitoring_enabled and _guardian_runtime.guardian_db:
-                        from tldw_Server_API.app.core.Monitoring.self_monitoring_service import (
-                            get_self_monitoring_service,
-                        )
-                        _self_mon_service = get_self_monitoring_service(_guardian_runtime.guardian_db)
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning("Guardian moderation bootstrap failed; continuing with base moderation only: {}", exc)
-
-            # Moderation: apply global/per-user policy to input messages (redact or block)
-            try:
-                moderation = _moderation_service.get_moderation_service()
-                try:
-                    mon = get_topic_monitoring_service()
-                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                    mon = None
-                original_saved_content = (validation_request_data.messages[0].content
-                    if request_data.tldw_history_server_existing_input_v1 is not None else None)
-                await _chat_service.moderate_input_messages(
-                    request_data=validation_request_data,
-                    request=request,
-                    moderation_service=moderation,
-                    topic_monitoring_service=mon,
-                    metrics=metrics,
-                    audit_service=audit_service,
-                    audit_context=context,
-                    client_id=client_id,
-                    audit_event_type=AuditEventType.SECURITY_VIOLATION,
-                    supervised_policy_engine=_supervised_engine,
-                    self_monitoring_service=_self_mon_service,
-                    dependent_user_id=_dep_user_id,
-                    chat_type=input_moderation_chat_type,
-                )
-                if request_data.tldw_history_server_existing_input_v1 is not None and (
-                    len(validation_request_data.messages) != 1
-                    or validation_request_data.messages[0].role != "user"
-                    or validation_request_data.messages[0].content != original_saved_content
-                ):
-                    raise HTTPException(403, detail="The saved question cannot be replayed under the current input policy.")
-            except MandatoryAuditWriteError as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=_mandatory_audit_unavailable_detail(),
-                ) from exc
-            except HTTPException:
-                raise
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Moderation input processing error: {e}")
-
-            persona_alias_used = _resolve_character_id_from_persona_alias(request_data)
-
-            user_identifier_for_log = getattr(chat_db, 'client_id', 'unknown_client') # Example from original
-            logger.info(
-                f"Chat completion request. Provider={provider}, Model={request_data.model}, User={user_identifier_for_log}, "
-                f"Stream={request_data.stream}, ConvID={request_data.conversation_id}, CharID={request_data.character_id}"
-            )
-
-            character_card_for_context: dict[str, Any] | None = None
-            final_conversation_id: str | None = request_data.conversation_id
-            persona_debug_requested = bool(getattr(request_data, "persona_debug", False))
-            persona_debug_meta: dict[str, Any] | None = None
-            persona_selected_exemplars: list[dict[str, Any]] = []
-            persona_budget_tokens_used = int(_PERSONA_EXEMPLAR_DEFAULT_BUDGET)
-            persona_budget_auto_adjusted = False
-            persona_budget_adjustment_reason: str | None = None
-            history_admission: dict[str, Any] | None = None
-
-            try:
-                # In TEST_MODE or when explicitly enabled via config/env, allow
-                # auto-switching from 'local-llm' to 'openai' if an OpenAI key
-                # is present. This is primarily to satisfy integration tests that
-                # expect config-driven defaults.
-                _test_mode_flag = _testing.is_test_mode()
-                _autoswitch_enabled = ALLOW_AUTOSWITCH_TO_OPENAI or _test_mode_flag
-                if (
-                    _autoswitch_enabled
-                    and provider == "local-llm"
-                    and getattr(request_data, "api_provider", None) in (None, "")
-                ):
-                    openai_key, _openai_debug = resolve_provider_api_key(
-                        "openai",
-                        prefer_module_keys_in_tests=True,
-                    )
-                    if openai_key:
-                        provider = "openai"
-
-                target_api_provider = provider  # Already determined (possibly adjusted above)
-                credential_handle = await credential_runtime.resolve(
-                    target_api_provider,
-                    model=model,
-                )
-                credential_handles = {
-                    target_api_provider.strip().lower(): credential_handle,
-                }
-                active_credential = {
-                    "provider": target_api_provider.strip().lower(),
-                    "handle": credential_handle,
-                }
-                provider_api_key = credential_handle.api_key
-                app_config_override = credential_handle.app_config
-
-                async def _mark_provider_used(name: str) -> bool:
-                    normalized_name = name.strip().lower()
-                    handle = credential_handles.get(normalized_name)
-                    if handle is None:
-                        handle = await credential_runtime.resolve(name, model=model)
-                        credential_handles[normalized_name] = handle
-                    active_credential.update(provider=normalized_name, handle=handle)
-                    return await mark_provider_credential_used(
-                        credential_runtime,
-                        handle,
-                    )
-
-                # Centralized provider capabilities
-                try:
-                    from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
-                    from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
-                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-
-                    def provider_requires_api_key(_provider: str) -> bool:  # type: ignore[misc]
-                        return True
-
-                    def provider_auth_is_resolved(  # type: ignore[misc]
-                        _provider: str,
-                        *,
-                        api_key,
-                        app_config,
-                        credentials_resolved,
-                    ) -> bool:
-                        del _provider, app_config, credentials_resolved
-                        return isinstance(api_key, str) and bool(api_key.strip())
-
-                # Allow explicit mock forcing in tests even if provider key is absent
-                _force_mock = _shared_is_truthy(os.getenv("CHAT_FORCE_MOCK", ""))
-                if (
-                    provider_requires_api_key(target_api_provider)
-                    and not provider_auth_is_resolved(
-                        target_api_provider,
-                        api_key=provider_api_key,
-                        app_config=app_config_override,
-                        credentials_resolved=True,
-                    )
-                    and not _force_mock
-                ):
-                    record_byok_missing_credentials(target_api_provider, operation="chat")
-
-                    # Distinguish "no LLM providers configured at all" (fresh install) from
-                    # "this specific provider's key is missing" (user picked a provider that
-                    # lacks credentials).  The former gets a dedicated error code so the
-                    # frontend can show onboarding-style guidance.
-                    if not explicit_provider_requested and not _any_cloud_provider_has_key():
-                        logger.error(
-                            "No LLM provider API keys are configured on this server. "
-                            "At least one provider key (e.g. OPENAI_API_KEY) must be set."
-                        )
-                        raise HTTPException(
-                            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            detail={
-                                "error": "no_provider_configured",
-                                "message": (
-                                    "No LLM provider is configured. "
-                                    "Contact your administrator or check the provider configuration."
-                                ),
-                                "docs_url": "/docs#section/LLM-Providers",
-                                "admin_url": "/admin/providers",
-                            },
-                        )
-
-                    logger.error(f"API key for provider '{target_api_provider}' is missing or not configured.")
-                    raise HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail={
-                            "error_code": "missing_provider_credentials",
-                            "message": f"Provider '{target_api_provider}' requires an API key. Please configure credentials.",
-                        },
-                    )
-                if strict_model_selection and explicit_model_requested:
-                    availability_error = await asyncio.to_thread(
-                        _validate_explicit_model_availability, target_api_provider, model,
-                        api_key=provider_api_key, app_config=app_config_override,
-                        credentials_resolved=True,
-                        endpoint_provenance=_derive_endpoint_provenance(
-                            credential_handle, request_override=_request_has_endpoint_override(request_data),
-                        ),
-                    )
-                    if availability_error:
-                        raise HTTPException(
-                            status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=availability_error,
-                        )
-                # Avoid external calls for deterministic invalid-key sentinels in tests.
-                if _test_mode_flag and provider_api_key and provider_requires_api_key(target_api_provider):
-                    invalid_patterns = ("invalid-", "test-invalid-", "bad-key-", "dummy-invalid-")
-                    if any(str(provider_api_key).lower().startswith(p) for p in invalid_patterns):
-                        raise _provider_credential_http_exception_for_code("provider_authentication_failed")
-
-                if native_history_selection is None:
-                    await asyncio.to_thread(
-                        save_workspace_chat_model_selection,
-                        chat_db=chat_db,
-                        conversation_id=final_conversation_id,
-                        owner_client_id=user_id,
-                        provider=target_api_provider,
-                        model=model,
-                        save_to_db=request_data.save_to_db,
-                        explicit_provider_requested=explicit_provider_requested,
-                        explicit_model_requested=explicit_model_requested,
-                    )
-
-                # --- Character/Conversation Context, History, and Current Turn ---
-                continuation_runtime: dict[str, Any] = {}
-                if native_history_selection is not None:
-                    from tldw_Server_API.app.api.v1.endpoints.character_messages import _active_message_sync_service
-                    from tldw_Server_API.app.core.Chat.persistence_service import (
-                        native_history_owner_key,
-                        prepare_native_history_message,
-                    )
-                    history_scope = conversation_scope
-                    _verify_conversation_ownership(chat_db, final_conversation_id, current_user, history_scope)
-                    # A server-settled turn stays refused for a Sync v2 owner. This request saves the
-                    # reply itself, so no client retry would publish it if its Sync capture were lost.
-                    # Client-managed turns (POST /chats/{id}/messages) are supported.
-                    # See Docs/Design/2026-10-04-d7-sync-v2-native-history.md.
-                    if _active_message_sync_service(current_user, history_scope) is not None:
-                        raise HTTPException(409, detail={"code": "sync_owner_unsupported", "status": "unsupported_history_capability"})
-                    history_owner = native_history_owner_key(request, current_user.id)
-                    if native_history_selection.owner_key != history_owner:
-                        raise HTTPException(409, detail={"code": "owner_conversation_mismatch"})
-                    from tldw_Server_API.app.core.Chat.history_context import require_history_skill_absence
-                    if user_base_dir is None:
-                        raise HTTPException(409, detail={"status": "unsupported_history_capability",
-                            "code": "unsupported_history_context_skills_unresolved"})
-                    try:
-                        registry_may_be_visible = await asyncio.to_thread(chat_db.history_skills_may_be_visible)
-                        await asyncio.to_thread(require_history_skill_absence, user_base_dir,
-                            registry_may_be_visible=registry_may_be_visible)
-                    except HistorySelectionError as exc:
-                        raise HTTPException(409, detail={"status": "unsupported_history_capability", "code": exc.code}) from exc
-                    continuation_runtime.update(history_owner_key=history_owner, history_owner_client_id=str(current_user.id),
-                        history_inputs=[await prepare_native_history_message(message.model_dump(exclude_none=True), final_conversation_id,
-                            _process_content_for_db_sync) for message in request_data.messages if message.role != "system"])
-
-                (
-                    character_card_for_context,
-                    character_db_id_for_context,
-                    final_conversation_id,
-                    conversation_created_this_turn,
-                    llm_payload_messages,
-                    should_persist,
-                ) = await _build_context_and_messages_compat(
-                    chat_db=chat_db,
-                    request_data=request_data,
-                    loop=current_loop,
-                    metrics=metrics,
-                    default_save_to_db=DEFAULT_SAVE_TO_DB,
-                    final_conversation_id=final_conversation_id,
-                    save_message_fn=_save_message_turn_to_db,
-                    runtime_state=continuation_runtime,
-                )
-                completion_save_message = _save_message_turn_to_db
-                history_admission = continuation_runtime.get("tldw_history_admission_v1")
-                existing_input_selection = continuation_runtime.get("tldw_history_server_existing_input_v1")
-                if request_data.tldw_history_server_existing_input_v1 is not None and existing_input_selection is None:
-                    raise HTTPException(409, detail={"code": "unsupported_history_existing_input"})
-                if history_admission is not None or existing_input_selection is not None:
-                    from tldw_Server_API.app.core.Chat.persistence_service import prepare_native_history_message
-                    reference = ({key: history_admission[key] for key in ("version", "owner_key", "conversation_id",
-                        "input_message_id", "input_message_revision", "selection_digest")}
-                        if history_admission is not None else None)
-                    continue_prefix = continuation_runtime.get("history_continue_prefix")
-                    async def completion_save_message(db, cid, payload, use_transaction=False):
-                        if payload.get("role") == "system":
-                            return None
-                        if continue_prefix is not None and payload.get("role") == "assistant":
-                            # Continue saves the original reply plus its continuation as one sibling reply.
-                            from tldw_Server_API.app.core.Chat.history_continuation import merge_continued_reply
-                            payload = merge_continued_reply(payload, continue_prefix)
-                        prepared = await prepare_native_history_message(payload, cid, _process_content_for_db_sync, max_assistant_text_length=MAX_TEXT_LENGTH)
-                        prepared["extra_metadata"].update(assistant_generation_extra(payload))
-                        prepared["id"] = str(uuid.uuid4())
-                        prepared["parent_message_id"] = (reference["input_message_id"] if reference is not None
-                            else existing_input_selection["messages"][-1]["id"])
-                        settle = db.settle_history_admission if reference is not None else db.settle_selected_existing_input
-                        proof = reference if reference is not None else existing_input_selection
-                        try:
-                            options = {"require_unanswered": True} if reference is None else {}
-                            return await asyncio.to_thread(settle, cid, proof, prepared,
-                                owner_client_id=str(current_user.id), owner_key=history_owner, **options)
-                        except HistorySelectionError as exc:
-                            raise HTTPException(409, detail={"code": exc.code}) from exc
-                    if history_admission is not None:
-                        await asyncio.to_thread(save_workspace_chat_model_selection, chat_db=chat_db,
-                            conversation_id=final_conversation_id, owner_client_id=user_id, provider=target_api_provider,
-                            model=model, save_to_db=request_data.save_to_db, explicit_provider_requested=explicit_provider_requested,
-                            explicit_model_requested=explicit_model_requested)
-                continuation_meta = (
-                    continuation_runtime.get("tldw_continuation")
-                    if isinstance(continuation_runtime.get("tldw_continuation"), dict)
-                    else None
-                )
-                assistant_parent_message_id = (
-                    str(continuation_runtime.get("assistant_parent_message_id"))
-                    if continuation_runtime.get("assistant_parent_message_id")
-                    else None
-                )
-                assistant_context = (
-                    continuation_runtime.get("assistant_context")
-                    if isinstance(continuation_runtime.get("assistant_context"), dict)
-                    else None
-                )
-                try:
-                    output_moderation_chat_type = resolve_moderation_chat_type(
-                        request_data=request_data,
-                        assistant_context=assistant_context,
-                    )
-                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug("resolve_moderation_chat_type failed; defaulting to None: {}", exc)
-                    output_moderation_chat_type = None
-
-                # --- Prompt Templating (system + content transforms) ---
-                final_system_message, templated_llm_payload = _chat_service.apply_prompt_templating(
-                    request_data=request_data,
-                    character_card=character_card_for_context or {},
-                    llm_payload_messages=llm_payload_messages,
-                )
-
-                # Persona exemplar augmentation (character chat path)
-                persona_strategy = _resolve_persona_strategy(
-                    getattr(request_data, "persona_exemplar_strategy", None)
-                )
-                if persona_debug_requested:
-                    persona_debug_meta = {
-                        "debug_id": uuid.uuid4().hex,
-                        "enabled": True,
-                        "strategy": persona_strategy,
-                        "selection": {
-                            "selected_count": 0,
-                            "selected_exemplar_ids": [],
-                            "budget_tokens_used": 0,
-                            "coverage": {
-                                "openers": 0,
-                                "emphasis": 0,
-                                "enders": 0,
-                                "catchphrases_used": 0,
-                            },
-                        },
-                        "applied": False,
-                        "reason": "not_run",
-                    }
-
-                persona_assistant_id = (
-                    str(assistant_context.get("assistant_id") or "").strip()
-                    if isinstance(assistant_context, dict)
-                    else ""
-                )
-                is_persona_backed_chat = (
-                    isinstance(assistant_context, dict)
-                    and assistant_context.get("assistant_kind") == "persona"
-                    and bool(persona_assistant_id)
-                )
-                telemetry_assistant_kind = (
-                    str(assistant_context.get("assistant_kind") or "").strip()
-                    if isinstance(assistant_context, dict)
-                    else ""
-                )
-                telemetry_assistant_id_from_context = (
-                    str(assistant_context.get("assistant_id") or "").strip()
-                    if isinstance(assistant_context, dict)
-                    else ""
-                )
-                if is_persona_backed_chat:
-                    telemetry_assistant_id = persona_assistant_id
-                elif telemetry_assistant_id_from_context:
-                    telemetry_assistant_id = telemetry_assistant_id_from_context
-                elif telemetry_assistant_kind != "persona" and character_db_id_for_context is not None:
-                    telemetry_assistant_id = str(character_db_id_for_context)
-                else:
-                    telemetry_assistant_id = ""
-                should_record_persona_telemetry = (
-                    is_persona_backed_chat or character_db_id_for_context is not None
-                )
-
-                if persona_strategy != "off" and is_persona_backed_chat:
-                    persona_exemplars = await asyncio.to_thread(
-                        chat_db.list_persona_exemplars,
-                        user_id=str(user_id),
-                        persona_id=persona_assistant_id,
-                        include_disabled=False,
-                        include_deleted=False,
-                        limit=50,
-                        offset=0,
-                    )
-                    runtime_guidance = _assemble_persona_runtime_guidance(
-                        system_message=final_system_message,
-                        assistant_context=assistant_context,
-                        exemplars=persona_exemplars,
-                        current_turn_text=_extract_latest_user_turn_text(templated_llm_payload),
-                    )
-                    final_system_message = runtime_guidance["system_message"]
-                    persona_selected_exemplars = list(runtime_guidance["selected_exemplars"])
-
-                    if persona_debug_meta is not None:
-                        persona_debug_meta["source"] = "persona_profile"
-                        persona_debug_meta["applied"] = bool(runtime_guidance["applied"])
-                        persona_debug_meta["reason"] = (
-                            "selected"
-                            if runtime_guidance["applied"]
-                            else ("no_exemplars_selected" if persona_exemplars else "no_enabled_exemplars")
-                        )
-                        persona_debug_meta["selection"] = {
-                            "selected_count": len(runtime_guidance["selected_exemplars"]),
-                            "selected_exemplar_ids": [
-                                str(item.get("id"))
-                                for item in runtime_guidance["selected_exemplars"]
-                                if item.get("id")
-                            ],
-                            "budget_tokens_used": sum(int(section[2]) for section in runtime_guidance["sections"]),
-                            "coverage": {
-                                "boundary": sum(
-                                    1
-                                    for item in runtime_guidance["selected_exemplars"]
-                                    if str(item.get("kind") or "") == "boundary"
-                                ),
-                                "style_like": sum(
-                                    1
-                                    for item in runtime_guidance["selected_exemplars"]
-                                    if str(item.get("kind") or "") != "boundary"
-                                ),
-                            },
-                        }
-                        persona_debug_meta["assembly_sections"] = [
-                            str(name) for name, _, _ in runtime_guidance["sections"]
-                        ]
-                        persona_debug_meta["rejected_exemplars"] = [
-                            {
-                                "id": str(item.get("id") or ""),
-                                "reason": str(item.get("reason") or ""),
-                            }
-                            for item in runtime_guidance["rejected_exemplars"]
-                        ]
-                elif persona_strategy != "off" and character_db_id_for_context is not None and native_history_selection is None:
-                    user_turn_text = _extract_latest_user_turn_text(getattr(request_data, "messages", []))
-                    if user_turn_text:
-                        budget_override = getattr(request_data, "persona_exemplar_budget_tokens", None)
-                        budget_tokens, persona_budget_auto_adjusted, persona_budget_adjustment_reason = (
-                            _resolve_effective_persona_budget_tokens(
-                                budget_override=budget_override,
-                                user_id=user_id,
-                                character_id=character_db_id_for_context,
-                            )
-                        )
-                        persona_budget_tokens_used = int(budget_tokens)
-                        if persona_budget_auto_adjusted:
-                            logger.info(
-                                "Persona budget auto-adjust applied user_id={} character_id={} base={} adjusted={} reason={}",
-                                str(user_id or "unknown"),
-                                character_db_id_for_context,
-                                int(_PERSONA_EXEMPLAR_DEFAULT_BUDGET),
-                                int(budget_tokens),
-                                persona_budget_adjustment_reason or "unspecified",
-                            )
-                        selector_config = PersonaExemplarSelectorConfig(
-                            budget_tokens=max(1, budget_tokens),
-                            max_exemplar_tokens=120,
-                            mmr_lambda=0.7,
-                        )
-                        embedding_callback = None
-                        if persona_strategy in {"hybrid", "embeddings"}:
-
-                            def _embedding_callback(turn_text: str, candidates: list[dict[str, Any]]) -> dict[str, float]:
-                                return _persona_exemplar_embeddings.score_exemplars_with_embeddings(
-                                    turn_text,
-                                    candidates,
-                                    user_id=user_id,
-                                    character_id=character_db_id_for_context,
-                                )
-
-                            embedding_callback = _embedding_callback
-
-                        selected_result = select_character_exemplars(
-                            db=chat_db,
-                            character_id=character_db_id_for_context,
-                            user_turn=user_turn_text,
-                            config=selector_config,
-                            embedding_score_fn=embedding_callback,
-                        )
-                        persona_selected_exemplars = list(selected_result.selected)
-                        persona_guidance_block = _format_persona_exemplar_guidance(selected_result.selected)
-                        if persona_guidance_block:
-                            if final_system_message and final_system_message.strip():
-                                final_system_message = f"{final_system_message.rstrip()}\n\n{persona_guidance_block}"
-                            else:
-                                final_system_message = persona_guidance_block
-
-                        if persona_debug_meta is not None:
-                            persona_debug_meta["applied"] = bool(persona_guidance_block)
-                            persona_debug_meta["reason"] = "selected" if persona_guidance_block else "no_exemplars_selected"
-                            persona_debug_meta["selection"] = {
-                                "selected_count": len(selected_result.selected),
-                                "selected_exemplar_ids": [
-                                    str(item.get("id")) for item in selected_result.selected if item.get("id")
-                                ],
-                                "budget_tokens_used": selected_result.budget_tokens_used,
-                                "coverage": selected_result.coverage,
-                            }
-                            persona_debug_meta["budget_tokens"] = selector_config.budget_tokens
-                            persona_debug_meta["budget_auto_adjusted"] = bool(persona_budget_auto_adjusted)
-                            if persona_budget_adjustment_reason:
-                                persona_debug_meta["budget_adjustment_reason"] = persona_budget_adjustment_reason
-                    elif persona_debug_meta is not None:
-                        persona_debug_meta["reason"] = "no_user_turn_text"
-                elif persona_debug_meta is not None:
-                    if persona_strategy == "off":
-                        persona_debug_meta["reason"] = "disabled_by_strategy"
-                    elif character_db_id_for_context is None:
-                        persona_debug_meta["reason"] = "character_context_unavailable"
-
-                if persona_debug_meta is not None and "budget_tokens" not in persona_debug_meta:
-                    persona_debug_meta["budget_tokens"] = int(persona_budget_tokens_used)
-                    persona_debug_meta["budget_auto_adjusted"] = bool(persona_budget_auto_adjusted)
-                    if persona_budget_adjustment_reason:
-                        persona_debug_meta["budget_adjustment_reason"] = persona_budget_adjustment_reason
-
-                if native_history_selection is None and user_base_dir is not None and current_user and getattr(current_user, "id", None) is not None:
-                    final_system_message = await _context_integration.build_system_message_with_skills_async(
-                        final_system_message,
-                        current_user.id,
-                        user_base_dir,
-                        db=chat_db,
-                    )
-
-                system_message_id: str | None = None
-                if should_persist and final_conversation_id:
-                    system_message_id = await _persist_system_message_if_needed(
-                        db=chat_db,
-                        conversation_id=final_conversation_id,
-                        system_message=final_system_message,
-                        save_message_fn=completion_save_message,
-                        loop=current_loop,
-                    )
-
-                def _resolve_llamacpp_grammar_record(target_provider: str) -> dict[str, Any] | None:
-                    """Resolve the saved llama.cpp grammar record for the active provider."""
-                    if target_provider != "llama.cpp" or getattr(request_data, "grammar_mode", None) != "library":
-                        return None
-                    grammar_id = str(getattr(request_data, "grammar_id", "") or "").strip()
-                    if not grammar_id:
-                        raise ChatBadRequestError(
-                            provider=target_provider,
-                            message="grammar_id is required when grammar_mode is 'library'",
-                        )
-                    grammar_record = chat_db.get_chat_grammar(grammar_id)
-                    if not isinstance(grammar_record, dict):
-                        raise ChatBadRequestError(
-                            provider=target_provider,
-                            message="Saved grammar could not be resolved",
-                        )
-                    return grammar_record
-
-                llamacpp_grammar_record = _resolve_llamacpp_grammar_record(target_api_provider)
-
-                llm_final_system_message, llm_templated_payload = inject_research_context_into_prompt(
-                    final_system_message=final_system_message,
-                    templated_llm_payload=templated_llm_payload,
-                    research_context=getattr(request_data, "research_context", None),
-                )
-
-                # --- LLM Call ---
-                cleaned_args = _chat_service.build_call_params_from_request(
-                    request_data=request_data,
-                    target_api_provider=target_api_provider,
-                    provider_api_key=provider_api_key,
-                    templated_llm_payload=llm_templated_payload,
-                    final_system_message=llm_final_system_message,
-                    app_config=app_config_override,
-                    grammar_record=llamacpp_grammar_record,
-                    resolved_model=model,
-                )
-                cleaned_args["request"] = request
-                cleaned_args["model"] = cleaned_args.get("model") or model
-                cleaned_args["credentials_resolved"] = credential_handle.credentials_resolved
-                cleaned_args[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = credential_handle
-                cleaned_args["_endpoint_provenance"] = _derive_endpoint_provenance(
-                    credential_handle,
-                    request_override=_request_has_endpoint_override(request_data),
-                )
-
-                async def rebuild_call_params_for_provider(
-                    target_provider: str,
-                    *,
-                    force_oauth_refresh: bool = False,
-                ) -> tuple[dict[str, Any], str | None]:
-                    nonlocal cleaned_args, model, selected_provider
-                    normalized_provider = target_provider.strip().lower()
-                    raw_model_str = (raw_model_input or "").strip()
-                    raw_prefix = None
-                    if raw_model_str and "/" in raw_model_str:
-                        raw_prefix = raw_model_str.split("/", 1)[0].strip().lower()
-                    use_target_default = (
-                        target_provider != initial_provider
-                        and (
-                            not raw_model_str
-                            or raw_prefix is None
-                            or raw_prefix != normalized_provider
-                        )
-                    )
-                    resolution_model = None if use_target_default else model
-                    refreshed_handle = await credential_runtime.resolve(
-                        target_provider,
-                        model=resolution_model,
-                        force_refresh=force_oauth_refresh,
-                    )
-                    actual_model = resolution_model
-                    if use_target_default or not actual_model:
-                        actual_model = configured_provider_model_from_snapshot(
-                            normalized_provider,
-                            refreshed_handle.app_config,
-                        )
-                        if use_target_default and not actual_model:
-                            raise ChatConfigurationError(
-                                "Fallback provider has no configured default model.",
-                                provider=normalized_provider,
-                            )
-                    if actual_model and actual_model != resolution_model:
-                        refreshed_handle = await credential_runtime.resolve(
-                            target_provider,
-                            model=actual_model,
-                        )
-                    credential_handles[normalized_provider] = refreshed_handle
-                    active_credential.update(provider=normalized_provider, handle=refreshed_handle)
-                    provider_api_key_new = refreshed_handle.api_key
-                    if provider_requires_api_key(target_provider) and not provider_auth_is_resolved(
-                        target_provider,
-                        api_key=provider_api_key_new,
-                        app_config=refreshed_handle.app_config,
-                        credentials_resolved=True,
-                    ):
-                        logger.error(
-                            f"API key for provider '{target_provider}' is missing or not configured (fallback)."
-                        )
-                        record_byok_missing_credentials(target_provider, operation="chat")
-                        raise HTTPException(
-                            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            detail={
-                                "error_code": "missing_provider_credentials",
-                                "message": f"Provider '{target_provider}' requires an API key. Please configure credentials.",
-                            },
-                        )
-
-                    refreshed_args = _chat_service.build_call_params_from_request(
-                        request_data=request_data,
-                        target_api_provider=target_provider,
-                        provider_api_key=provider_api_key_new,
-                        templated_llm_payload=llm_templated_payload,
-                        final_system_message=llm_final_system_message,
-                        app_config=refreshed_handle.app_config,
-                        grammar_record=_resolve_llamacpp_grammar_record(target_provider),
-                        resolved_model=actual_model,
-                    )
-                    refreshed_args["request"] = request
-                    refreshed_args["credentials_resolved"] = refreshed_handle.credentials_resolved
-                    refreshed_args[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = refreshed_handle
-                    refreshed_args["_endpoint_provenance"] = _derive_endpoint_provenance(
-                        refreshed_handle,
-                        request_override=_request_has_endpoint_override(request_data),
-                    )
-                    refreshed_model = refreshed_args.get("model")
-
-                    refreshed_args["api_endpoint"] = target_provider
-                    cleaned_args = refreshed_args
-                    model = refreshed_model or model
-                    selected_provider = target_provider
-                    return refreshed_args, refreshed_model
-
-                # Use provider manager for health checks and failover
-                provider_manager = _provider_manager.get_provider_manager()
-                selected_provider = provider
-
-                if provider_manager:
-                    disabled_overrides = {
-                        name
-                        for name, override in get_llm_provider_overrides_snapshot().items()
-                        if override.is_enabled is False
-                    }
-                    # Check if the requested provider is healthy first
-                    # Use the circuit breaker check if the provider is registered
-                    if (
-                        provider in provider_manager.circuit_breakers
-                        and provider_manager.circuit_breakers[provider].can_attempt_call()
-                    ):
-                        selected_provider = provider
-                        logger.info(f"Using requested provider {selected_provider} (health check passed)")
-                    elif allow_provider_fallback_for_request:
-                        # Only try alternative providers if fallback is enabled
-                        healthy_provider = provider_manager.get_available_provider(
-                            exclude=[provider, *sorted(disabled_overrides)]
-                        )
-                        if healthy_provider:
-                            selected_provider = healthy_provider
-                            logger.warning(
-                                f"Requested provider {provider} is unhealthy or not registered, using {selected_provider} instead (fallback enabled)"
-                            )
-                        else:
-                            selected_provider = provider
-                            logger.warning(f"No healthy providers available, using {provider} anyway")
-                    else:
-                        # Fallback disabled - use requested provider even if unhealthy
-                        selected_provider = provider
-                        logger.info(
-                            f"Using requested provider {selected_provider} (fallback disabled, health check not performed)"
-                        )
-
-                # Update provider in cleaned_args
-                # Note: chat_api_call expects 'api_endpoint', not 'api_provider'
-                # Update the api_endpoint with the selected provider after health check
-                cleaned_args["api_endpoint"] = selected_provider
-                if selected_provider != provider:
-                    try:
-                        refreshed_args, refreshed_model = await rebuild_call_params_for_provider(selected_provider)
-                        override_error = _llm_provider_overrides.validate_provider_override(selected_provider, refreshed_model or model)
-                        if override_error:
-                            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=override_error)
-                        cleaned_args = refreshed_args
-                        model = refreshed_model or model
-                    except HTTPException:
-                        raise
-                    except (
-                        ByokResolutionError,
-                        ChatAuthenticationError,
-                        ChatConfigurationError,
-                    ) as refresh_exc:
-                        raise_detached_error(_provider_credential_http_exception(refresh_exc))
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as refresh_exc:
-                        logger.error(
-                            "Failed to rebuild call params for fallback provider={} error_type={}",
-                            selected_provider,
-                            type(refresh_exc).__name__,
-                        )
-                        raise_detached_error(
-                            HTTPException(
-                                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                                detail="Fallback provider initialization failed. Please retry.",
-                            )
-                        )
-
-                # Request Queue Integration (Admission control / backpressure)
-                # ------------------------------------------------------------------------
-                is_test_mode_flag = _testing.is_test_mode()
-                try:
-                    queue_candidate = _request_queue.get_request_queue()
-                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                    queue_candidate = None
-
-                queue = None
-                if queue_candidate is not None:
-                    if is_test_mode_flag:
-                        allow_queue_env = _shared_is_truthy(os.getenv("FORCE_CHAT_QUEUE_IN_TESTS", ""))
-                        queue_module = getattr(queue_candidate.__class__, "__module__", "")
-                        allow_queue_override = getattr(queue_candidate, "allow_in_test_mode", False)
-                        allow_queue_stub = (
-                            ".tests." in queue_module
-                            or queue_module.startswith("tests.")
-                            or queue_module.startswith("tldw_Server_API.tests.")
-                            or queue_module.startswith("pytest.")
-                        )
-                        try:
-                            from tldw_Server_API.app.core.Chat.request_queue import (
-                                RequestQueue as _RequestQueue,  # type: ignore
-                            )
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:  # pragma: no cover
-                            _RequestQueue = None
-                        is_real_queue = bool(_RequestQueue) and isinstance(queue_candidate, _RequestQueue)
-                        if allow_queue_env or allow_queue_override or allow_queue_stub or not is_real_queue:
-                            queue = queue_candidate
-                    else:
-                        queue = queue_candidate
-                if queue is not None and not queue_is_active(queue):
-                    queue = None
-                # Admission-only gating: only apply when queued execution is disabled to
-                # avoid double-charging rate limits (execution path will enqueue itself).
-                admission_queue = queue if (queue is not None and not QUEUED_EXECUTION) else None
-                if admission_queue is not None:
-                    try:
-                        # Estimate tokens for queue gating (sanitize base64 payloads)
-                        est_tokens_for_queue = estimate_tokens_from_json(request_json)
-                        # Use user_id for per-client fairness; HIGH priority for streaming
-                        priority = RequestPriority.HIGH if bool(request_data.stream) else RequestPriority.NORMAL
-                        # Use request_id generated for this call
-                        logger.debug(
-                            'Queue admission: enqueue request_id={} client_id={} priority={} est_tokens={}',
-                            request_id,
-                            str(user_id),
-                            getattr(priority, "name", str(priority)),
-                            est_tokens_for_queue,
-                        )
-                        q_future = await admission_queue.enqueue(
-                            request_id=request_id,
-                            request_data={"endpoint": "/api/v1/chat/completions"},
-                            client_id=str(user_id),
-                            priority=priority,
-                            estimated_tokens=est_tokens_for_queue,
-                        )
-                        # Await admission; if queue times out internally, it will raise
-                        await q_future
-                        logger.debug(
-                            'Queue admission: admitted request_id={}', request_id
-                        )
-                    except ValueError as e:
-                        # Queue full or rate limit in queue -> 429
-                        logger.warning(
-                            'Queue admission rejected for request_id={}: {}', request_id, e
-                        )
-                        raise HTTPException(
-                            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                            detail="Rate limit exceeded. Please retry.",
-                        ) from e
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
-                        # Treat unexpected queue errors as service unavailable
-                        logger.error(
-                            'Queue admission error for request_id={}: {}', request_id, e
-                        )
-                        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service busy. Please retry.") from e
-                # The request queue system has been initialized in main.py but is not yet
-                # integrated here. Once the central scheduling/queue module is built, this
-                # endpoint should enqueue requests rather than processing them directly.
-                #
-                # Integration points:
-                # 1. Get the request queue instance: queue = get_request_queue()
-                # 2. Determine priority based on user/request type
-                # 3. Enqueue the request with:
-                #    future = await queue.enqueue(
-                #        request_id=request_id,
-                #        request_data={'cleaned_args': cleaned_args, 'request': request_data},
-                #        client_id=client_id,
-                #        priority=priority,
-                #        estimated_tokens=estimated_tokens
-                #    )
-                # 4. Await the future for the result
-                # 5. The queue's worker would call perform_chat_api_call
-                #
-                # Benefits of queue integration:
-                # - Prevents server overload with backpressure
-                # - Allows priority-based processing (e.g., premium users)
-                # - Better resource utilization with controlled concurrency
-                # - Request timeout management
-                # - Queue depth monitoring for scaling decisions
-                #
-                # Current implementation continues with direct processing:
-                # ------------------------------------------------------------------------
-
-                mock_friendly_keys = {"sk-mock-key-12345", "test-openai-key", "mock-openai-key"}
-                _force_mock = _shared_is_truthy(os.getenv("CHAT_FORCE_MOCK", ""))
-                use_mock_provider = (
-                    (
-                        _test_mode_flag and (
-                            (provider_api_key and provider_api_key in mock_friendly_keys)
-                            or _force_mock
-                            or (target_api_provider in {"openai", "groq", "mistral"})
-                        )
-                    )
-                    and _chat_service.perform_chat_api_call is _ORIGINAL_PERFORM_CHAT_API_CALL
-                )
-
-                def _mock_chat_call(**kwargs):
-                    messages_payload = kwargs.get("messages_payload") or []
-                    streaming_flag = bool(kwargs.get("streaming"))
-                    model_name = kwargs.get("model") or request_data.model or "mock-model"
-                    content = _build_test_mode_chat_response(
-                        messages_payload,
-                        system_message=kwargs.get("system_message"),
-                    )
-
-                    if streaming_flag:
-                        chunk_text = content
-
-                        def _stream_generator():
-                            data_chunk = {
-                                "choices": [
-                                    {
-                                        "delta": {"role": "assistant", "content": chunk_text},
-                                        "finish_reason": None,
-                                        "index": 0,
-                                    }
-                                ]
-                            }
-                            yield sse_data(data_chunk)
-                            yield sse_done()
-
-                        return _stream_generator()
-
-                    # Token estimation with reasonable caps to prevent overflow
-                    # Max tokens capped at 1M to prevent integer overflow issues
-                    MAX_TOKEN_CAP = 1_000_000
-                    prompt_tokens = min(MAX_TOKEN_CAP, max(1, len(json.dumps(messages_payload)) // 4))
-                    completion_tokens = min(MAX_TOKEN_CAP, max(1, len(content) // 4))
-                    total_tokens = min(MAX_TOKEN_CAP * 2, prompt_tokens + completion_tokens)
-
-                    return {
-                        "id": f"mock-{target_api_provider}-{uuid.uuid4().hex[:8]}",
-                        "object": "chat.completion",
-                        "created": int(time.time()),
-                        "model": model_name,
-                        "choices": [
-                            {
-                                "index": 0,
-                                "message": {"role": "assistant", "content": content},
-                                "finish_reason": "stop",
-                            }
-                        ],
-                        "usage": {
-                            "prompt_tokens": prompt_tokens,
-                            "completion_tokens": completion_tokens,
-                            "total_tokens": total_tokens,
-                        },
-                    }
-
-                if use_mock_provider and provider in {"openai", "groq", "mistral"}:
-                    llm_call_func = partial(_mock_chat_call, **cleaned_args)
-                else:
-                    llm_call_func = partial(_chat_service.perform_chat_api_call, **cleaned_args)
-
-                def _active_provider_uses_openai_oauth() -> bool:
-                    active_handle = active_credential.get("handle")
-                    return bool(
-                        active_credential.get("provider") == "openai"
-                        and active_handle is not None
-                        and active_handle.auth_source == "oauth"
-                    )
-
-                def _is_auth_401_error(exc: BaseException) -> bool:
-                    upstream_status = getattr(exc, "upstream_status_code", None)
-                    try:
-                        status_code = int(
-                            upstream_status
-                            if upstream_status is not None
-                            else (getattr(exc, "status_code", 0) or 0)
-                        )
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                        status_code = 0
-                    return status_code == status.HTTP_401_UNAUTHORIZED
-
-                def _record_openai_oauth_retry(outcome: str) -> None:
-                    try:
-                        _metrics_logger.log_counter(
-                            "byok_oauth_401_retry_total",
-                            labels={
-                                "provider": "openai",
-                                "outcome": outcome,
-                            },
-                        )
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                        pass
-
-                oauth_retry_state = {"attempted": False}
-                if _active_provider_uses_openai_oauth() and not request_data.stream:
-                    base_llm_call_func = llm_call_func
-
-                    def _run_refresh_on_endpoint_loop() -> tuple[dict[str, Any], str | None]:
-                        future = asyncio.run_coroutine_threadsafe(
-                            rebuild_call_params_for_provider(
-                                selected_provider,
-                                force_oauth_refresh=True,
-                            ),
-                            current_loop,
-                        )
-                        return future.result(timeout=20.0)
-
-                    def _llm_call_with_openai_oauth_retry():
-                        try:
-                            return base_llm_call_func()
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as initial_exc:
-                            if oauth_retry_state["attempted"] or not _is_auth_401_error(initial_exc):
-                                raise
-                            oauth_retry_state["attempted"] = True
-                            logger.info("OpenAI OAuth auth failure detected; forcing refresh and retrying once.")
-                            try:
-                                refreshed_args, _ = _run_refresh_on_endpoint_loop()
-                            except Exception as refresh_exc:
-                                refresh_code = _provider_credential_error_code(refresh_exc)
-                                if refresh_code is not None:
-                                    _record_openai_oauth_retry("refresh_failed")
-                                    raise_detached_error(
-                                        ProviderCredentialTerminalError(refresh_code)
-                                    )
-                                logger.warning(
-                                    "OpenAI OAuth forced refresh failed error_type={}",
-                                    type(refresh_exc).__name__,
-                                )
-                                _record_openai_oauth_retry("refresh_failed")
-                                raise_detached_error(
-                                    ProviderCredentialTerminalError(
-                                        "provider_authentication_failed"
-                                    )
-                                )
-
-                            refreshed_key = refreshed_args.get("api_key")
-                            if not isinstance(refreshed_key, str) or not refreshed_key.strip():
-                                _record_openai_oauth_retry("refresh_missing_api_key")
-                                raise_detached_error(
-                                    ProviderCredentialTerminalError("missing_provider_credentials")
-                                )
-
-                            try:
-                                # Checked at the call on its own handle. The usage row keeps the first handle's
-                                # source, which differs only if the user's OAuth key was deleted mid-request (TASK-13955).
-                                refreshed_response = _chat_service.perform_chat_api_call(**refreshed_args)
-                                _record_openai_oauth_retry("success")
-                                return refreshed_response
-                            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as retry_exc:
-                                if _is_auth_401_error(retry_exc):
-                                    _record_openai_oauth_retry("retry_auth_failed")
-                                    raise_detached_error(
-                                        ProviderCredentialTerminalError(
-                                            "provider_authentication_failed"
-                                        )
-                                    )
-                                _record_openai_oauth_retry("retry_failed")
-                                raise_detached_error(
-                                    sanitized_provider_stream_exception(retry_exc)
-                                )
-
-                    llm_call_func = _llm_call_with_openai_oauth_retry
-
-                # Build moderation getter that overlays guardian policies on output
-                def _get_moderation_with_guardian():
-                    base = _moderation_service.get_moderation_service()
-                    if not _supervised_engine or not _dep_user_id:
-                        return base
-                    try:
-                        from tldw_Server_API.app.core.Moderation.supervised_policy import GuardianModerationProxy
-
-                        return GuardianModerationProxy(
-                            base,
-                            _supervised_engine,
-                            _dep_user_id,
-                            chat_type=output_moderation_chat_type,
-                        )
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                        return base
-
-                async def _on_stream_full_reply_for_persona_telemetry(full_reply: str) -> None:
-                    assistant_text = str(full_reply or "")
-                    if should_record_persona_telemetry:
-                        persona_telemetry = _persona_exemplar_telemetry.compute_persona_exemplar_telemetry(
-                            output_text=assistant_text,
-                            selected_exemplars=persona_selected_exemplars,
-                        )
-                        debug_id_for_logs = (
-                            str(persona_debug_meta.get("debug_id"))
-                            if isinstance(persona_debug_meta, dict) and persona_debug_meta.get("debug_id")
-                            else None
-                        )
-                        logger.debug(
-                            "Persona streaming telemetry debug_id={} ioo={} ior={} lcs={}",
-                            debug_id_for_logs or "n/a",
-                            persona_telemetry.get("ioo"),
-                            persona_telemetry.get("ior"),
-                            persona_telemetry.get("lcs"),
-                        )
-                        _record_persona_telemetry_hooks(
-                            telemetry=persona_telemetry,
-                            provider=provider,
-                            model=model,
-                            user_id=user_id,
-                            character_id=character_db_id_for_context,
-                            assistant_kind=telemetry_assistant_kind,
-                            assistant_id=telemetry_assistant_id,
-                            debug_id=debug_id_for_logs,
-                        )
-
-                    await _persist_persona_chat_reply_if_enabled(
-                        assistant_context=assistant_context,
-                        user_id=user_id,
-                        conversation_id=final_conversation_id,
-                        assistant_text=assistant_text,
-                    )
-
-                if request_data.stream:
-
-                    async def _execute_stream_response(
-                        active_call_func: Callable[[], Any],
-                        error_state: dict[str, Any],
-                        stream_attempt_index: int,
-                    ):
-                        return await with_llm_call_context(execute_streaming_call(
-                            current_loop=current_loop,
-                            cleaned_args=cleaned_args,
-                            selected_provider=selected_provider,
-                            provider=provider,
-                            model=model,
-                            request_json=request_json,
-                            request=request,
-                            metrics=metrics,
-                            provider_manager=provider_manager,
-                            templated_llm_payload=templated_llm_payload,
-                            should_persist=should_persist,
-                            final_conversation_id=final_conversation_id,
-                            character_card_for_context=character_card_for_context,
-                            chat_db=chat_db,
-                            save_message_fn=completion_save_message,
-                            native_persistence=native_stream_persistence(
-                                request_data, history_admission is not None or existing_input_selection is not None
-                            ),
-                            system_message_id=system_message_id,
-                            user_message_id=continuation_runtime.get("user_message_id"),
-                            audit_service=audit_service,
-                            audit_context=context,
-                            client_id=user_id,
-                            queue_execution_enabled=QUEUED_EXECUTION,
-                            enable_provider_fallback=(allow_provider_fallback_for_request and QUEUED_EXECUTION),
-                            llm_call_func=_sanitize_provider_stream_call(
-                                active_call_func,
-                                error_state,
-                            ),
-                            refresh_provider_params=rebuild_call_params_for_provider,
-                            moderation_getter=_get_moderation_with_guardian,
-                            on_provider_output=_mark_provider_used,
-                            on_stream_full_reply=_on_stream_full_reply_for_persona_telemetry,
-                            rg_commit_cb=_build_streaming_commit_cb(
-                                _rg_handle_id,
-                                request,
-                                _billing_enforcer,
-                                billing_org_id,
-                            ),
-                            rg_refund_cb=(
-                                (
-                                    lambda **_kwargs: (
-                                        request.app.state.rg_governor.commit(_rg_handle_id, actuals={"tokens": 0})
-                                        if getattr(request.app.state, "rg_governor", None) and _rg_handle_id
-                                        else None
-                                    )
-                                )
-                                if _rg_handle_id
-                                else None
-                            ),
-                            self_monitoring_service=_self_mon_service,
-                            assistant_parent_message_id=assistant_parent_message_id,
-                            continuation_metadata=continuation_meta,
-                            queue_request_id=(
-                                f"{request_id}:provider-stream:{stream_attempt_index}"
-                            ),
-                            provider_factory_timeout=max(
-                                0.0,
-                                _provider_stream_prime_remaining(error_state),
-                            ),
-                            forward_usage_chunk=_client_asked_for_stream_usage(request_data),
-                        ), records_itself=True)
-
-                    attempted_providers: list[str] = []
-                    stream_attempt_index = 0
-                    trusted_terminal_local_response = False
-                    stream_execution_started_at = _provider_stream_monotonic()
-                    stream_error_state: dict[str, Any] = {
-                        "prime_started_at": stream_execution_started_at,
-                        "prime_deadline": (
-                            stream_execution_started_at
-                            + PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS
-                        ),
-                        "prime_buffered_chunks": 0,
-                        "prime_buffered_bytes": 0,
-                    }
-
-                    async def _await_in_stream_preflight_budget(awaitable: Any) -> Any:
-                        remaining_budget = _provider_stream_prime_remaining(
-                            stream_error_state
-                        )
-                        if remaining_budget <= 0:
-                            if inspect.iscoroutine(awaitable):
-                                awaitable.close()
-                            raise asyncio.TimeoutError
-                        return await _await_provider_stream_operation(
-                            awaitable,
-                            remaining_budget,
-                        )
-
-                    while True:
-                        stream_attempt_index += 1
-                        if selected_provider not in attempted_providers:
-                            attempted_providers.append(selected_provider)
-                        for transient_key in (
-                            "code",
-                            "credential_refresh_retry_certified",
-                            "output_started",
-                            "prime_budget_exceeded",
-                            "prime_raw_counting",
-                            "raw_frame_observed",
-                            "replay_certified",
-                        ):
-                            stream_error_state.pop(transient_key, None)
-                        stream_error_state["prime_active"] = True
-                        try:
-                            stream_response = await _await_in_stream_preflight_budget(
-                                _execute_stream_response(
-                                    llm_call_func,
-                                    stream_error_state,
-                                    stream_attempt_index,
-                                ),
-                            )
-                        except asyncio.TimeoutError as stream_factory_timeout:
-                            stream_error_state.update(
-                                code="provider_unavailable",
-                                replay_certified=False,
-                                prime_budget_exceeded=True,
-                                prime_active=False,
-                            )
-                            raise _provider_credential_http_exception_for_code(
-                                "provider_unavailable"
-                            ) from stream_factory_timeout
-
-                        if (
-                            trusted_local_chat_signal_kind(stream_response)
-                            == "prompt_cost_guardrail"
-                        ):
-                            primed_chunks = ()
-                            trusted_terminal_local_response = True
-                            stream_error_state["prime_active"] = False
-                            break
-                        (
-                            primed_chunks,
-                            stream_error_code,
-                            stream_has_output,
-                            stream_complete,
-                        ) = await _prime_provider_stream_response(
-                            stream_response,
-                            stream_error_state,
-                        )
-                        if stream_error_code is None:
-                            if stream_complete and not stream_has_output:
-                                stream_error_state.update(
-                                    code="provider_unavailable",
-                                    replay_certified=False,
-                                )
-                                await _close_provider_stream_response(stream_response)
-                                raise _provider_credential_http_exception_for_code(
-                                    "provider_unavailable"
-                                )
-                            if oauth_retry_state["attempted"]:
-                                _record_openai_oauth_retry("success")
-                            break
-
-                        output_started = bool(
-                            stream_error_state.get("output_started") or stream_has_output
-                        )
-                        replay_certified = bool(
-                            stream_error_state.get("replay_certified") is True
-                            and not output_started
-                        )
-                        credential_refresh_certified = bool(
-                            stream_error_state.get(
-                                "credential_refresh_retry_certified"
-                            )
-                            is True
-                            and not output_started
-                        )
-                        if output_started:
-                            # The HTTP response has to remain a stream once the provider has
-                            # produced anything. The sanitized error is replayed with the
-                            # primed chunks, without retrying or replaying provider output.
-                            break
-
-                        await _close_provider_stream_response(stream_response)
-                        if (
-                            (replay_certified or credential_refresh_certified)
-                            and stream_error_code == "provider_authentication_failed"
-                            and _active_provider_uses_openai_oauth()
-                            and not oauth_retry_state["attempted"]
-                        ):
-                            oauth_retry_state["attempted"] = True
-                            logger.info(
-                                "OpenAI OAuth auth failure detected before stream output; "
-                                "forcing refresh and retrying once."
-                            )
-                            try:
-                                refreshed_args, refreshed_model = await _await_in_stream_preflight_budget(
-                                    rebuild_call_params_for_provider(
-                                        selected_provider,
-                                        force_oauth_refresh=True,
-                                    )
-                                )
-                            except asyncio.TimeoutError:
-                                stream_error_state.update(
-                                    code="provider_unavailable",
-                                    replay_certified=False,
-                                    prime_budget_exceeded=True,
-                                    prime_active=False,
-                                )
-                                _record_openai_oauth_retry("refresh_failed")
-                                raise_detached_error(
-                                    _provider_credential_http_exception_for_code(
-                                        "provider_unavailable"
-                                    )
-                                )
-                            except Exception as refresh_exc:
-                                _record_openai_oauth_retry("refresh_failed")
-                                refresh_code = _provider_credential_error_code(refresh_exc)
-                                if refresh_code is not None:
-                                    raise_detached_error(
-                                        _provider_credential_http_exception_for_code(refresh_code)
-                                    )
-                                raise_detached_error(
-                                    _provider_credential_http_exception_for_code(stream_error_code)
-                                )
-                            refreshed_key = refreshed_args.get("api_key")
-                            if not isinstance(refreshed_key, str) or not refreshed_key.strip():
-                                _record_openai_oauth_retry("refresh_missing_api_key")
-                                raise _provider_credential_http_exception_for_code("missing_provider_credentials")
-                            cleaned_args = refreshed_args
-                            model = refreshed_model or model
-                            llm_call_func = partial(_chat_service.perform_chat_api_call, **cleaned_args)
-                            continue
-
-                        if replay_certified and stream_error_code == "provider_unavailable":
-                            fallback_provider = None
-                            if allow_provider_fallback_for_request and provider_manager is not None:
-                                fallback_provider = provider_manager.get_available_provider(
-                                    exclude=list(attempted_providers)
-                                )
-                                if fallback_provider in attempted_providers:
-                                    fallback_provider = None
-                            if fallback_provider:
-                                try:
-                                    refreshed_args, refreshed_model = await _await_in_stream_preflight_budget(
-                                        rebuild_call_params_for_provider(
-                                            fallback_provider
-                                        )
-                                    )
-                                except asyncio.TimeoutError as fallback_timeout:
-                                    stream_error_state.update(
-                                        code="provider_unavailable",
-                                        replay_certified=False,
-                                        prime_budget_exceeded=True,
-                                        prime_active=False,
-                                    )
-                                    raise _provider_credential_http_exception_for_code(
-                                        "provider_unavailable"
-                                    ) from fallback_timeout
-                                except (
-                                    ByokResolutionError,
-                                    ChatAuthenticationError,
-                                    ChatConfigurationError,
-                                ) as fallback_refresh_error:
-                                    raise _provider_credential_http_exception(
-                                        fallback_refresh_error
-                                    ) from fallback_refresh_error
-                                cleaned_args = refreshed_args
-                                model = refreshed_model or model
-                                selected_provider = fallback_provider
-                                llm_call_func = partial(_chat_service.perform_chat_api_call, **cleaned_args)
-                                continue
-
-                        if oauth_retry_state["attempted"]:
-                            _record_openai_oauth_retry("retry_auth_failed")
-                        raise _provider_credential_http_exception_for_code(
-                            stream_error_code, stream_error_state.get("model_not_available_message"),
-                        )
-
-                    if persona_debug_requested and persona_debug_meta and persona_debug_meta.get("debug_id"):
-                        try:
-                            stream_response.headers["X-TLDW-Persona-Debug-ID"] = str(persona_debug_meta["debug_id"])
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                            pass
-                    alias_headers = _build_persona_alias_deprecation_headers(persona_alias_used)
-                    for header_key, header_value in alias_headers.items():
-                        stream_response.headers[header_key] = header_value
-                    initial_metadata = None
-                    if analyzed_source_sha256 is not None:
-                        initial_metadata = {"tldw_media_source_sha256": analyzed_source_sha256}
-                    elif history_admission is not None:
-                        initial_metadata = {"tldw_history_admission_v1": history_admission}
-                    _attach_credential_runtime_cleanup(
-                        stream_response,
-                        credential_runtime,
-                        primed_chunks,
-                        stream_error_state,
-                        sanitize_provider_errors=(
-                            not trusted_terminal_local_response
-                        ),
-                        initial_metadata=initial_metadata,
-                    )
-                    credential_runtime_owned_by_stream = True
-                    return stream_response
-
-                else:  # Non-streaming
-
-                    async def _execute_non_stream_response():
-                        return await with_llm_call_context(_chat_service.execute_non_stream_call(
-                            current_loop=current_loop,
-                            cleaned_args=cleaned_args,
-                            selected_provider=selected_provider,
-                            provider=provider,
-                            model=model,
-                            request_json=request_json,
-                            request=request,
-                            metrics=metrics,
-                            provider_manager=provider_manager,
-                            templated_llm_payload=templated_llm_payload,
-                            should_persist=should_persist,
-                            final_conversation_id=final_conversation_id,
-                            character_card_for_context=character_card_for_context,
-                            chat_db=chat_db,
-                            save_message_fn=completion_save_message,
-                            system_message_id=system_message_id,
-                            user_message_id=continuation_runtime.get("user_message_id"),
-                            audit_service=audit_service,
-                            audit_context=context,
-                            client_id=user_id,
-                            queue_execution_enabled=QUEUED_EXECUTION,
-                            enable_provider_fallback=allow_provider_fallback_for_request,
-                            llm_call_func=llm_call_func,
-                            refresh_provider_params=rebuild_call_params_for_provider,
-                            moderation_getter=_get_moderation_with_guardian,
-                            on_success=_mark_provider_used,
-                            self_monitoring_service=_self_mon_service,
-                            assistant_parent_message_id=assistant_parent_message_id,
-                            continuation_metadata=continuation_meta,
-                        ), records_itself=True)
-
-                    while True:
-                        try:
-                            encoded_payload = await _execute_non_stream_response()
-                            break
-                        except ChatAuthenticationError as fallback_auth_error:
-                            if (
-                                oauth_retry_state["attempted"]
-                                or not _active_provider_uses_openai_oauth()
-                                or not _is_auth_401_error(fallback_auth_error)
-                            ):
-                                raise
-                            oauth_retry_state["attempted"] = True
-                            try:
-                                refreshed_args, refreshed_model = await rebuild_call_params_for_provider(
-                                    selected_provider,
-                                    force_oauth_refresh=True,
-                                )
-                            except Exception as refresh_exc:
-                                refresh_code = _provider_credential_error_code(refresh_exc)
-                                if refresh_code is not None:
-                                    raise_detached_error(
-                                        ProviderCredentialTerminalError(refresh_code)
-                                    )
-                                raise_detached_error(
-                                    ProviderCredentialTerminalError(
-                                        "provider_authentication_failed"
-                                    )
-                                )
-                            refreshed_key = refreshed_args.get("api_key")
-                            if not isinstance(refreshed_key, str) or not refreshed_key.strip():
-                                raise_detached_error(
-                                    ProviderCredentialTerminalError("missing_provider_credentials")
-                                )
-                            cleaned_args = refreshed_args
-                            model = refreshed_model or model
-                            llm_call_func = partial(_chat_service.perform_chat_api_call, **cleaned_args)
-                    persona_telemetry: dict[str, Any] | None = None
-                    assistant_reply_text = (
-                        _extract_assistant_text_from_completion_payload(encoded_payload)
-                        if isinstance(encoded_payload, dict)
-                        else ""
-                    )
-                    if isinstance(encoded_payload, dict) and should_record_persona_telemetry:
-                        persona_telemetry = _persona_exemplar_telemetry.compute_persona_exemplar_telemetry(
-                            output_text=assistant_reply_text,
-                            selected_exemplars=persona_selected_exemplars,
-                        )
-                        debug_id_for_logs = (
-                            str(persona_debug_meta.get("debug_id"))
-                            if isinstance(persona_debug_meta, dict) and persona_debug_meta.get("debug_id")
-                            else None
-                        )
-                        try:
-                            logger.debug(
-                                "Persona telemetry debug_id={} ioo={} ior={} lcs={}",
-                                debug_id_for_logs or "n/a",
-                                persona_telemetry.get("ioo"),
-                                persona_telemetry.get("ior"),
-                                persona_telemetry.get("lcs"),
-                            )
-                            _record_persona_telemetry_hooks(
-                                telemetry=persona_telemetry,
-                                provider=provider,
-                                model=model,
-                                user_id=user_id,
-                                character_id=character_db_id_for_context,
-                                assistant_kind=telemetry_assistant_kind,
-                                assistant_id=telemetry_assistant_id,
-                                debug_id=debug_id_for_logs,
-                            )
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                            pass
-
-                    if (
-                        persona_debug_requested
-                        and persona_debug_meta is not None
-                        and isinstance(encoded_payload, dict)
-                    ):
-                        if persona_telemetry is None:
-                            persona_telemetry = _persona_exemplar_telemetry.compute_persona_exemplar_telemetry(
-                                output_text="",
-                                selected_exemplars=persona_selected_exemplars,
-                            )
-                        persona_debug_meta["telemetry"] = persona_telemetry
-                        meta_payload = encoded_payload.get("meta")
-                        if not isinstance(meta_payload, dict):
-                            meta_payload = {}
-                            encoded_payload["meta"] = meta_payload
-                        meta_payload["persona"] = persona_debug_meta
-
-                    if isinstance(encoded_payload, dict):
-                        await _persist_persona_chat_reply_if_enabled(
-                            assistant_context=assistant_context,
-                            user_id=user_id,
-                            conversation_id=final_conversation_id,
-                            assistant_text=assistant_reply_text,
-                        )
-                    # Track response size and return
-                    if isinstance(encoded_payload, dict):
-                        response_size = len(json.dumps(encoded_payload))
-                        metrics.metrics.response_size_bytes.record(
-                            response_size,
-                            {
-                                "provider": provider,
-                                "model": model,
-                                "streaming": "false",
-                            },
-                        )
-                    # Resource Governor: commit actual tokens if reserved
-                    try:
-                        gov = getattr(request.app.state, "rg_governor", None) if request is not None else None
-                        if gov is not None and _rg_handle_id:
-                            actual = None
-                            try:
-                                usage = (encoded_payload or {}).get("usage") if isinstance(encoded_payload, dict) else None
-                                total = int((usage or {}).get("total_tokens") or 0) if usage else 0
-                                if total > 0:
-                                    actual = {"tokens": total}
-                            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                                actual = None
-                            await gov.commit(_rg_handle_id, actuals=actual)
-                            rg_finalized = True
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _rg_commit_err:
-                        logger.debug(f"RG tokens commit skipped/failed: {_rg_commit_err}")
-                    # Billing: record actual token usage for non-streaming
-                    if _billing_enforcer is not None:
-                        try:
-                            usage = (encoded_payload or {}).get("usage") if isinstance(encoded_payload, dict) else None
-                            total = int((usage or {}).get("total_tokens") or 0) if usage else 0
-                            if total > 0:
-                                _billing_enforcer.record_actual(total)
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _billing_err:
-                            logger.debug(f"Billing token recording failed: {_billing_err}")
-                    alias_headers = _build_persona_alias_deprecation_headers(persona_alias_used)
-                    if history_admission is not None:
-                        encoded_payload["tldw_history_admission_v1"] = history_admission
-                    if analyzed_source_sha256 is not None:
-                        encoded_payload["tldw_media_source_sha256"] = analyzed_source_sha256
-                    return JSONResponse(content=encoded_payload, headers=alias_headers or None)
 
             # --- Exception Handling --- Improved with structured error handling
 
             # Important: preserve HTTPException status codes raised from deeper layers
             # before a broad Exception handler can catch and normalize them.
-            except ProviderCredentialTerminalError as credential_error:
-                if request_data.stream and history_admission is not None:
-                    native_stream_failure = _provider_credential_http_exception_for_code(_provider_credential_error_code(credential_error) or "provider_configuration_invalid")
-                    return _admitted_native_provider_error_response(
-                        history_admission, _provider_credential_error_code(credential_error) or "provider_configuration_invalid",
-                    )
-                raise_detached_error(
-                    _provider_credential_http_exception_for_code(credential_error.code)
-                )
-
-            except ByokResolutionError as credential_error:
-                if request_data.stream and history_admission is not None:
-                    native_stream_failure = _provider_credential_http_exception_for_code(_provider_credential_error_code(credential_error) or "provider_configuration_invalid")
-                    return _admitted_native_provider_error_response(
-                        history_admission, _provider_credential_error_code(credential_error) or "provider_configuration_invalid",
-                    )
-                raise_detached_error(_provider_credential_http_exception(credential_error))
-
-            except ChatModelNotAvailableError as unavailable:
-                if request_data.stream and history_admission is not None:
-                    native_stream_failure = _provider_credential_http_exception_for_code(
-                        "model_not_available", str(unavailable),
-                    )
-                    return _admitted_native_provider_error_response(
-                        history_admission, "model_not_available", str(unavailable),
-                    )
-                raise_detached_error(
-                    HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=_model_not_available_detail(
-                            str(unavailable.provider or provider), str(unavailable.model),
-                        ),
-                    )
-                )
-
-            except (ChatAuthenticationError, ChatConfigurationError) as provider_error:
-                if request_data.stream and history_admission is not None:
-                    native_stream_failure = _provider_credential_http_exception_for_code(_provider_credential_error_code(provider_error) or "provider_configuration_invalid")
-                    return _admitted_native_provider_error_response(
-                        history_admission, _provider_credential_error_code(provider_error) or "provider_configuration_invalid",
-                    )
-                raise_detached_error(_provider_credential_http_exception(provider_error))
-
-            except HTTPException as e_http:
-                # Log with request context
-                if e_http.status_code >= 500:
-                    logger.error(
-                        "HTTPException server error status={} error_type={}",
-                        e_http.status_code,
-                        type(e_http).__name__,
-                        extra={"request_id": request_id, "status_code": e_http.status_code},
-                    )
-                else:
-                    logger.warning(
-                        "HTTPException client error status={} error_type={}",
-                        e_http.status_code,
-                        type(e_http).__name__,
-                        extra={"request_id": request_id, "status_code": e_http.status_code}
-                    )
-                provider_failure_code = _provider_credential_error_code(e_http)
-                if request_data.stream and history_admission is not None and provider_failure_code is not None:
-                    native_stream_failure = _provider_credential_http_exception_for_code(provider_failure_code)
-                    return _admitted_native_provider_error_response(history_admission, provider_failure_code)
-                # Allow-list expected HTTP errors raised intentionally by the endpoint
-                allowed_statuses = {
-                    status.HTTP_400_BAD_REQUEST,
-                    status.HTTP_401_UNAUTHORIZED,
-                    status.HTTP_403_FORBIDDEN,
-                    status.HTTP_404_NOT_FOUND,
-                    status.HTTP_409_CONFLICT,
-                    status.HTTP_402_PAYMENT_REQUIRED,
-                    status.HTTP_413_CONTENT_TOO_LARGE,
-                    status.HTTP_429_TOO_MANY_REQUESTS,
-                    status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    status.HTTP_502_BAD_GATEWAY,
-                    status.HTTP_503_SERVICE_UNAVAILABLE,
-                    status.HTTP_504_GATEWAY_TIMEOUT,
-                }
-                if e_http.status_code in allowed_statuses:
-                    # Re-raise expected/intentional HTTP errors
-                    raise
-                # For unexpected HTTP statuses (e.g., from mocked upstream), coerce to 500
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="An unexpected internal server error occurred."
-                ) from e_http
-
-            except ChatModuleException as e_chat:
-                # Our custom exceptions with structured error handling
-                e_chat.log()
-
-                # Map to appropriate HTTP status codes
-                status_map = {
-                    ChatErrorCode.AUTH_MISSING_TOKEN: status.HTTP_401_UNAUTHORIZED,
-                    ChatErrorCode.AUTH_INVALID_TOKEN: status.HTTP_401_UNAUTHORIZED,
-                    ChatErrorCode.AUTH_EXPIRED_TOKEN: status.HTTP_401_UNAUTHORIZED,
-                    ChatErrorCode.AUTH_INSUFFICIENT_PERMISSIONS: status.HTTP_403_FORBIDDEN,
-                    ChatErrorCode.VAL_INVALID_REQUEST: status.HTTP_400_BAD_REQUEST,
-                    ChatErrorCode.VAL_MESSAGE_TOO_LONG: status.HTTP_413_CONTENT_TOO_LARGE,
-                    ChatErrorCode.VAL_FILE_TOO_LARGE: status.HTTP_413_CONTENT_TOO_LARGE,
-                    ChatErrorCode.DB_NOT_FOUND: status.HTTP_404_NOT_FOUND,
-                    ChatErrorCode.RATE_LIMIT_EXCEEDED: status.HTTP_429_TOO_MANY_REQUESTS,
-                    ChatErrorCode.EXT_PROVIDER_ERROR: status.HTTP_502_BAD_GATEWAY,
-                    ChatErrorCode.INT_CONFIGURATION_ERROR: status.HTTP_503_SERVICE_UNAVAILABLE,
-                }
-
-                http_status = status_map.get(e_chat.code, status.HTTP_500_INTERNAL_SERVER_ERROR)
-
-                # Log audit event if service available
-                if audit_service and context:
-                    await audit_service.log_event(
-                        event_type=AuditEventType.API_ERROR,
-                        context=context,
-                        action="chat_error",
-                        result="failure",
-                        metadata={
-                            "error_code": e_chat.code.value,
-                            "request_id": request_id
-                        }
-                    )
-
-                # Tests expect detail to be a string; expose safe user_message when available
-                safe_detail = getattr(e_chat, "user_message", None)
-                if not safe_detail:
-                    if http_status == status.HTTP_400_BAD_REQUEST:
-                        safe_detail = "Invalid request."
-                    elif http_status == status.HTTP_401_UNAUTHORIZED:
-                        safe_detail = "Unauthorized."
-                    elif http_status == status.HTTP_403_FORBIDDEN:
-                        safe_detail = "Forbidden."
-                    elif http_status == status.HTTP_404_NOT_FOUND:
-                        safe_detail = "Not found."
-                    elif http_status == status.HTTP_409_CONFLICT:
-                        safe_detail = "Conflict."
-                    elif http_status == status.HTTP_429_TOO_MANY_REQUESTS:
-                        safe_detail = "Rate limit exceeded. Please retry."
-                    else:
-                        safe_detail = "An unexpected internal server error occurred."
-                    logger.error(
-                        "ChatModuleException missing user_message: {}",
-                        repr(e_chat),
-                    )
-                raise_detached_error(
-                    HTTPException(status_code=http_status, detail=safe_detail)
-                )
-
-            except MandatoryAuditWriteError:
-                raise_detached_error(
-                    HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail=_mandatory_audit_unavailable_detail(),
-                    )
-                )
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e_chat:
-                # Do not leak raw HTTPException details from underlying call sites.
-                # For unexpected HTTPException from lower layers (e.g., provider shims),
-                # normalize to a generic 500 to match test expectations.
-                # However, billing (402) and rate-limit (429) responses must propagate
-                # to the client unchanged so callers can react appropriately.
-                if isinstance(e_chat, HTTPException):
-                    if e_chat.status_code in (
-                        status.HTTP_402_PAYMENT_REQUIRED,
-                        status.HTTP_429_TOO_MANY_REQUESTS,
-                        status.HTTP_503_SERVICE_UNAVAILABLE,
-                    ):
-                        raise
-                    raise_detached_error(
-                        HTTPException(
-                            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                            detail="An unexpected internal server error occurred.",
-                        )
-                    )
-                # Special-case DB errors here, because a generic Exception handler precedes
-                # the DB-specific except block below. Map to precise HTTP statuses.
-                if isinstance(e_chat, (InputError, ConflictError, CharactersRAGDBError)):
-                    logger.error(
-                        "Database Error: {} - {}",
-                        type(e_chat).__name__,
-                        str(e_chat),
-                        exc_info=True,
-                    )
-                    db_status = (
-                        status.HTTP_400_BAD_REQUEST if isinstance(e_chat, InputError) else
-                        status.HTTP_409_CONFLICT if isinstance(e_chat, ConflictError) else
-                        status.HTTP_500_INTERNAL_SERVER_ERROR
-                    )
-                    if db_status == status.HTTP_400_BAD_REQUEST:
-                        client_detail = "Invalid request."
-                    elif db_status == status.HTTP_409_CONFLICT:
-                        client_detail = "Conflict."
-                    else:
-                        client_detail = "A database error occurred. Please try again later."
-                    raise_detached_error(
-                        HTTPException(status_code=db_status, detail=client_detail)
-                    )
-                # Handle legacy chat library exceptions robustly, even if class identity differs.
-                # For non-library exceptions, return a generic 500 rather than leaking the raw exception.
-                is_chat_lib_error = (
-                    hasattr(e_chat, 'status_code') or hasattr(e_chat, 'provider') or
-                    type(e_chat).__name__.startswith('Chat')
-                )
-                # Log audit event for chat error
-                if audit_service and context:
-                    await audit_service.log_event(
-                        event_type=AuditEventType.API_ERROR,
-                        context=context,
-                        action="chat_error",
-                        result="failure",
-                        metadata=_build_chat_error_audit_metadata(
-                            e_chat,
-                            provider=provider,
-                            model=model,
-                        )
-                    )
-                # Determine status robustly across possible module/class identity mismatches
-                if is_chat_lib_error:
-                    name_lower = type(e_chat).__name__.lower()
-                    if 'authentication' in name_lower:
-                        err_status = status.HTTP_401_UNAUTHORIZED
-                    elif 'ratelimit' in name_lower or 'rate_limit' in name_lower:
-                        err_status = status.HTTP_429_TOO_MANY_REQUESTS
-                    elif 'badrequest' in name_lower or 'bad_request' in name_lower:
-                        err_status = status.HTTP_400_BAD_REQUEST
-                    elif 'configuration' in name_lower:
-                        err_status = status.HTTP_503_SERVICE_UNAVAILABLE
-                    elif 'provider' in name_lower:
-                        err_status = getattr(e_chat, 'status_code', status.HTTP_502_BAD_GATEWAY) or status.HTTP_502_BAD_GATEWAY
-                    else:
-                        err_status = getattr(e_chat, 'status_code', status.HTTP_500_INTERNAL_SERVER_ERROR) or status.HTTP_500_INTERNAL_SERVER_ERROR
-                else:
-                    err_status = status.HTTP_500_INTERNAL_SERVER_ERROR
-                safe_provider = getattr(e_chat, 'provider', provider)
-                normalized_error = normalize_provider_stream_error(e_chat)
-                error_code = normalized_error.code if normalized_error else "provider_unavailable"
-                logger.error(
-                    "Chat Library Error: error_type={} provider={} upstream_status={} code={}",
-                    type(e_chat).__name__,
-                    safe_provider,
-                    getattr(e_chat, 'status_code', 'N/A'),
-                    error_code,
-                )
-                if not is_chat_lib_error and err_status == status.HTTP_500_INTERNAL_SERVER_ERROR:
-                    try:
-                        conversation_id_for_error = locals().get("final_conversation_id")
-                        unexpected_error = ChatModuleException(
-                            code=ChatErrorCode.INT_UNEXPECTED_ERROR,
-                            message=(
-                                "Unexpected error in chat completion endpoint "
-                                f"error_type={type(e_chat).__name__}"
-                            ),
-                            details={
-                                "error_type": type(e_chat).__name__,
-                                "error_code": "unexpected_chat_error",
-                                "request_id": request_id,
-                                "conversation_id": conversation_id_for_error,
-                            },
-                            user_message=(
-                                "An unexpected error occurred. Please try again or contact support "
-                                "if the issue persists."
-                            ),
-                        )
-                        unexpected_error.log(level="critical")
-                        if hasattr(e_chat, "__module__") and "sqlite" not in e_chat.__module__:
-                            logger.critical(
-                                "ALERT: Critical error in chat module - Request ID: {}",
-                                request_id,
-                            )
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                        pass
-                # Standardize error messages - never expose internal details for 5xx errors
-                if err_status < 500:
-                    # Keep client errors generic to avoid leaking provider details.
-                    if err_status == status.HTTP_400_BAD_REQUEST:
-                        client_detail = "Invalid request."
-                    elif err_status == status.HTTP_401_UNAUTHORIZED:
-                        client_detail = "Unauthorized."
-                    elif err_status == status.HTTP_403_FORBIDDEN:
-                        client_detail = "Forbidden."
-                    elif err_status == status.HTTP_404_NOT_FOUND:
-                        client_detail = "Not found."
-                    elif err_status == status.HTTP_409_CONFLICT:
-                        client_detail = "Conflict."
-                    elif err_status == status.HTTP_429_TOO_MANY_REQUESTS:
-                        client_detail = "Rate limit exceeded. Please retry."
-                    else:
-                        client_detail = "Request failed."
-                else:
-                    # Server errors should be generic
-                    if err_status == 502 and error_code == "provider_output_limit":
-                        client_detail = PROVIDER_STREAM_ERROR_MESSAGES[error_code]
-                    elif err_status == 502:
-                        client_detail = "The chat service provider is currently unavailable."
-                    elif err_status == 503:
-                        client_detail = "The chat service is temporarily unavailable."
-                    elif err_status == 504:
-                        client_detail = "The chat service request timed out."
-                    elif err_status == 500 and not is_chat_lib_error:
-                        # For unexpected non-library errors, include the 'unexpected' variant to match tests
-                        client_detail = "An unexpected internal server error occurred."
-                    else:
-                        client_detail = "An internal server error occurred."
-                if request_data.stream and history_admission is not None and error_code in _PROVIDER_CREDENTIAL_MESSAGES:
-                    native_stream_failure = _provider_credential_http_exception_for_code(error_code)
-                    return _admitted_native_provider_error_response(history_admission, error_code)
-                raise_detached_error(
-                    HTTPException(status_code=err_status, detail=client_detail)
-                )
+            except Exception as exc:
+                return await _chat_http_errors.chat_completion_error_response(exc, state)
 
         finally:
             try:
                 exc_type, exc_value, exc_tb = sys.exc_info()
-                if exc_type is None and native_stream_failure is not None:
+                if exc_type is None and state.native_stream_failure is not None:
                     # Returning a receipt-bearing error stream still exits as a failed request.
-                    exc_type, exc_value, exc_tb = HTTPException, native_stream_failure, None
-                if exc_type is not None and _rg_handle_id and not rg_finalized:
+                    exc_type, exc_value, exc_tb = HTTPException, state.native_stream_failure, None
+                if exc_type is not None and state._rg_handle_id and not state.rg_finalized:
                     try:
-                        gov = getattr(request.app.state, "rg_governor", None) if request is not None else None
+                        gov = getattr(state.request.app.state, "rg_governor", None) if state.request is not None else None
                         if gov is not None:
-                            await gov.commit(_rg_handle_id, actuals={"tokens": 0})
-                            rg_finalized = True
+                            await gov.commit(state._rg_handle_id, actuals={"tokens": 0})
+                            state.rg_finalized = True
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _rg_refund_err:
                         logger.debug(f"RG tokens refund skipped/failed: {_rg_refund_err}")
                 # Billing: finalize the LimitEnforcer context manager.
                 # For streaming: the callback handles recording via apply_usage_delta
                 # directly, so __aexit__ only needs to run for non-streaming paths
                 # (where record_actual was called before __aexit__).
-                if _billing_enforcer is not None and _billing_enforcer_entered:
+                if state._billing_enforcer is not None and state._billing_enforcer_entered:
                     try:
-                        await _billing_enforcer.__aexit__(exc_type, exc_value, exc_tb)
+                        await state._billing_enforcer.__aexit__(exc_type, exc_value, exc_tb)
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _billing_exit_err:
                         logger.debug(f"Billing enforcer exit failed: {_billing_exit_err}")
-                await _track_request_cm.__aexit__(exc_type, exc_value, exc_tb)
+                await state._track_request_cm.__aexit__(exc_type, exc_value, exc_tb)
             except BaseException:
-                credential_runtime_owned_by_stream = False
+                state.credential_runtime_owned_by_stream = False
                 raise
     finally:
-        if not credential_runtime_owned_by_stream:
-            await credential_runtime.close()
+        try:
+            if not state.credential_runtime_owned_by_stream:
+                await state.credential_runtime.close()
+        finally:
+            state.release()
 
 
 # End of chat.py
@@ -6593,21 +3239,6 @@ async def get_chat_queue_activity(
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         logger.exception("Chat queue activity inspection failed")
         return {"enabled": True, "error": "Queue activity unavailable"}
-
-
-def _client_asked_for_stream_usage(request_data: Any) -> bool:
-    """Whether the client asked for a stream's usage chunk (OpenAI's ``stream_options.include_usage``).
-
-    The OpenAI SDKs send ``stream_options`` at the top level of the body; other clients may put it in ``extra_body``.
-    """
-    extra_body = getattr(request_data, "extra_body", None)
-    for options in (
-        (getattr(request_data, "model_extra", None) or {}).get("stream_options"),
-        extra_body.get("stream_options") if isinstance(extra_body, dict) else None,
-    ):
-        if isinstance(options, dict) and options.get("include_usage") is True:
-            return True
-    return False
 
 
 def _build_streaming_commit_cb(
@@ -7082,7 +3713,7 @@ def _persist_knowledge_qa_share_links(
 ) -> None:
     try:
         with db.transaction() as conn:
-            resume_state = db.get_roleplay_resume_state(
+            resume_state = db.conversation_resume_store.get_roleplay_resume_state(
                 conversation_id,
                 conn=conn,
                 lock_for_update=True,
@@ -7297,7 +3928,7 @@ async def save_chat_knowledge(
                 key=key,
             )
             if payload.make_flashcard:
-                flashcard_id = db.add_flashcard(
+                flashcard_id = db.flashcard_store.add_flashcard(
                     {
                         "front": flashcard_front,
                         "back": flashcard_back,
@@ -7332,7 +3963,7 @@ async def save_chat_knowledge(
                             logger.warning(f"Keyword attach failed for '{tag}' on note {note_id}: {kw_err}")
 
                 if payload.make_flashcard:
-                    flashcard_id = db.add_flashcard(
+                    flashcard_id = db.flashcard_store.add_flashcard(
                         {
                             "front": flashcard_front,
                             "back": flashcard_back,
@@ -8620,15 +5251,24 @@ async def capture_conversation_history(
         "Omitted or false preserves the legacy response; completion admission rechecks ownership."
     )),
     include_reasoning_history_support: bool = Query(False),
+    include_existing_input_system_messages_support: bool = Query(False, description=(
+        "Opt in to native_completion_v1.existing_input_system_messages_supported: an existing-input completion "
+        "may carry system-only current messages. Omitted or false preserves the earlier response."
+    )),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
+    document: DocumentChatQuery = None,
 ):
     """Capture owner-bound history after one-time valid legacy dictionary binding."""
     from tldw_Server_API.app.core.Chat.history_selection import resolve_history_selection, snapshot_to_wire
     from tldw_Server_API.app.core.Chat.persistence_service import native_history_owner_key
 
     scope = _resolve_conversation_scope(scope_type, workspace_id)
-    conversation = _verify_conversation_ownership(db, conversation_id, current_user, scope)
+    if document:
+        if scope.scope_type != "global":
+            raise document_chat_unavailable()
+        require_linked_document_chat(db, target=document, chat_id=conversation_id, owner_id=str(current_user.id))
+    conversation = _verify_conversation_ownership(db, conversation_id, current_user, scope, conceal_foreign=bool(document))
     # Capture normally reads; valid legacy dictionary IDs may first acquire frozen
     # settings authority under owner lock/CAS. It never appends a message. A Sync v2
     # owner passes it for client-managed turns, whose admission and settlement publish
@@ -8650,6 +5290,10 @@ async def capture_conversation_history(
                   if body.required_capability else {})
     try:
         with db.transaction() as conn:
+            if document:
+                require_linked_document_chat(
+                    db, target=document, chat_id=conversation_id, owner_id=str(current_user.id), conn=conn,
+                )
             if body.purpose == "send" and (conversation.get("assistant_kind") == "character" or conversation.get("character_id") is not None):
                 from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import (
                     bind_legacy_assigned_dictionaries,
@@ -8671,9 +5315,11 @@ async def capture_conversation_history(
 
                 capability.update({"native_completion_v1": {
                     "policy": "selected_history_v1",
-                    "supported": _active_message_sync_service(current_user, scope) is None,
+                    "supported": document is None and _active_message_sync_service(current_user, scope) is None,
                     "storage_context_digest": snap.storage_context_digest,
                     **({"reasoning_history_supported": True} if include_reasoning_history_support else {}),
+                    **({"existing_input_system_messages_supported": True}
+                       if include_existing_input_system_messages_support else {}),
                 }})
             proof = {}
             if body.accepted_input_admission is not None:

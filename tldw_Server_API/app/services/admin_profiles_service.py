@@ -817,6 +817,7 @@ async def update_user_profile(
         active_org_id=principal.active_org_id,
         active_team_id=principal.active_team_id,
         contract_mode=ProfileContractMode.LEGACY_V1,
+        current_password=payload.current_password.get_secret_value() if payload.current_password else None,
     )
     result = await ProfileCommandService(db_pool=db_pool).apply(
         command,
@@ -930,6 +931,7 @@ async def bulk_update_user_profiles(
                 catalog_map=catalog_map,
             )
 
+            # own_email_authorized stays False: this route never authorizes a change of the caller's own email.
             if payload.dry_run:
                 result = await update_service.apply_updates(
                     user_id=int(user_id),

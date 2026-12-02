@@ -35,7 +35,7 @@ const mocks = vi.hoisted(() => ({
   reviewBatches: new Map<string, Record<string, unknown>>(),
   reviewDrafts: new Map<string, Record<string, unknown>>(),
   reviewFiles: new Map<string, File>(),
-  failReviewWrite: false,
+  reviewWriteError: null as Error | DOMException | null,
   reviewSelectionMirrorWait: null as Promise<void> | null,
   failReviewSelectionMirror: false,
   reviewSelectionMirrorStarted: vi.fn(),
@@ -60,10 +60,11 @@ vi.mock("@/db/dexie/drafts", () => ({
   getDraftBatchById: async (id: string) => mocks.reviewBatches.get(id),
   getDraftsByBatch: async (id: string) =>
     [...mocks.reviewDrafts.values()].filter((row) => row.batchId === id),
-  upsertDraftBatch: async (batch: Record<string, unknown>, operation: { authorityKey: string }) => {
+  upsertDraftBatch: async (batch: Record<string, unknown>, operation: { authorityKey: string; assertCurrent: () => void }) => {
     mocks.reviewWriteStarted()
     await mocks.reviewWriteWait
-    if (mocks.failReviewWrite) throw new Error("Review disk is full")
+    operation.assertCurrent()
+    if (mocks.reviewWriteError) throw mocks.reviewWriteError
     mocks.reviewBatches.set(String(batch.id), { ...batch, ownerScope: operation.authorityKey })
   },
   upsertContentDraft: async (draft: Record<string, unknown>, operation: { authorityKey: string }) => {
@@ -134,11 +135,11 @@ vi.mock("antd", async (importOriginal) => {
         destroyAll: vi.fn()
       }
     ),
-    Button: ({ children, onClick, disabled, ...props }: any) => mocks.useActualAddContentStep ? <actual.Button onClick={onClick} disabled={disabled} {...props}>{children}</actual.Button> : (
-      <button onClick={onClick} disabled={disabled} {...props}>
-        {children}
-      </button>
-    ),
+    Button: React.forwardRef<HTMLButtonElement, any>(function MockButton(props, ref) {
+      return mocks.useActualAddContentStep
+        ? <actual.Button ref={ref} {...props} />
+        : <button ref={ref} {...props} />
+    }),
     Switch: ({ checked, onChange, ...props }: any) => (
     <input
       type="checkbox"
@@ -270,14 +271,9 @@ vi.mock("@/components/Common/QuickIngest/AddContentStep", async () => {
     typeof import("@/components/Common/QuickIngest/IngestWizardContext")
   >("@/components/Common/QuickIngest/IngestWizardContext")
   return {
-    AddContentStep: ({
-      onQuickProcess,
-      quickProcessWarning,
-    }: {
-      onQuickProcess?: () => void
-      quickProcessWarning?: string | null
-    }) => {
-      if (mocks.useActualAddContentStep) return <ActualAddContentStep onQuickProcess={onQuickProcess} quickProcessWarning={quickProcessWarning} />
+    AddContentStep: (props: React.ComponentProps<typeof ActualAddContentStep>) => {
+      if (mocks.useActualAddContentStep) return <ActualAddContentStep {...props} />
+      const { onQuickProcess, quickProcessWarning } = props
       const context = actual.useIngestWizard() as any
       const { state, setQueueItems } = context
       return (
@@ -514,7 +510,12 @@ vi.mock("@/components/Common/QuickIngest/FloatingProgressWidget", () => ({
   FloatingProgressWidget: () => null,
 }))
 
-import { QuickIngestWizardModal } from "@/components/Common/QuickIngestWizardModal"
+import { QuickIngestWizardModal as RuntimeIngestModal } from "@/components/Common/QuickIngestWizardModal"
+
+// These existing contracts exercise the extension wizard. WebUI cases mount its normal entry point.
+const QuickIngestWizardModal = (props: React.ComponentProps<typeof RuntimeIngestModal>) => (
+  <RuntimeIngestModal {...props} oneScreen={false} />
+)
 import {
   createEmptyQuickIngestSession,
   useQuickIngestSessionStore,
@@ -573,6 +574,728 @@ function CatalogueProbe() {
 }
 
 describe("QuickIngestWizardModal session runtime", () => {
+  it("restores unsent source text and focus after replacement review", async () => {
+    mocks.useActualAddContentStep = true
+    const quick = resolvePresetMap().quick
+    useQuickIngestSessionStore.getState().createDraftSession({
+      selectedPreset: "custom",
+      presetConfig: { ...quick, common: { ...quick.common, overwrite_existing: true } },
+      queueItems: [{ id: "existing", kind: "url", url: "https://source.test/existing.pdf", detectedType: "pdf", icon: "FileText", fileSize: 0, validation: { valid: true } }],
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Text" }))
+    const passage = "Remember to verify the transcript."
+    fireEvent.change(screen.getByRole("textbox", { name: "Pasted text input" }), { target: { value: passage } })
+    fireEvent.click(screen.getByRole("button", { name: "Review replacements" }))
+    expect(screen.queryByRole("textbox", { name: "Pasted text input" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Back to sources" }))
+    expect(screen.getByRole("textbox", { name: "Pasted text input" })).toHaveValue(passage)
+    expect(screen.getByRole("button", { name: "Review replacements" })).toHaveFocus()
+    expect(mocks.startQuickIngestSession).not.toHaveBeenCalled()
+  })
+
+  it("keeps the next web source queued until its scrape starts", async () => {
+    mocks.useActualProcessingStep = true
+    const batch = await vi.importActual<typeof import("@/services/tldw/quick-ingest-batch")>("@/services/tldw/quick-ingest-batch")
+    mocks.startQuickIngestSession.mockImplementation(batch.startQuickIngestSession)
+    mocks.submitQuickIngestBatch.mockImplementation(batch.submitQuickIngestBatch)
+    const first = deferred<unknown>()
+    const second = deferred<unknown>()
+    mocks.bgRequest.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    useQuickIngestSessionStore.getState().createDraftSession({
+      presetConfig: resolvePresetMap().quick,
+      queueItems: ["first", "second"].map(id => ({
+        id, kind: "url", url: "https://source.test/" + id, detectedType: "web", icon: "Globe",
+        fileSize: 0, validation: { valid: true },
+      })),
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Save 2 sources" }))
+    await waitFor(() => expect(mocks.bgRequest).toHaveBeenCalledTimes(1))
+    expect(screen.getByText("1 active")).toBeVisible()
+    expect(screen.getByText("1 queued")).toBeVisible()
+    await act(async () => first.resolve({ status: "persist-ok", media_ids: [11] }))
+    await waitFor(() => expect(mocks.bgRequest).toHaveBeenCalledTimes(2))
+    expect(screen.getByText("1 active")).toBeVisible()
+    expect(screen.getByRole("heading", { name: "1 of 2 finished" })).toBeVisible()
+    await act(async () => second.resolve({ status: "persist-ok", media_ids: [12] }))
+    expect(useQuickIngestSessionStore.getState().session?.lifecycle).toBe("completed")
+  })
+
+  it("repairs a server-rejected link on its original row and submits only that corrected URL", async () => {
+    mocks.useActualAddContentStep = true
+    mocks.useActualResultsStep = true
+    useQuickIngestSessionStore.getState().createDraftSession({
+      currentStep: 5, lifecycle: "partial_failure", presetConfig: resolvePresetMap().quick,
+      queueItems: ["saved", "broken", "other"].map(id => ({
+        id, kind: "url", url: "https://source.test/" + id, icon: "Globe",
+        detectedType: "web", fileSize: 0, validation: { valid: true },
+      })),
+      results: [
+        { id: "saved", type: "web", status: "ok", mediaId: 77 },
+        { id: "broken", type: "web", status: "error", error: "HTTP 422: source rejected" },
+        { id: "other", type: "web", status: "error", error: "Network error" },
+      ],
+    })
+    mocks.startQuickIngestSession.mockResolvedValue({ ok: true, sessionId: "qi-direct-fix" })
+    mocks.submitQuickIngestBatch.mockResolvedValue({ ok: true, results: [{ id: "broken", type: "pdf", status: "ok", mediaId: 88 }] })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: /edit link/i }))
+    const edit = await screen.findByRole("textbox", { name: "Correct link" })
+    expect(edit).toHaveValue("https://source.test/broken")
+    expect(edit).toHaveFocus()
+    fireEvent.change(edit, { target: { value: "https://source.test/readable.pdf" } })
+    fireEvent.click(screen.getByRole("button", { name: "Apply link" }))
+    expect(useQuickIngestSessionStore.getState().session?.queueItems.map(item => item.id)).toEqual(["saved", "broken", "other"])
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 source" }))
+    await waitFor(() => expect(mocks.submitQuickIngestBatch).toHaveBeenCalledTimes(1))
+    expect(mocks.submitQuickIngestBatch.mock.calls[0][0].entries).toEqual([
+      expect.objectContaining({ id: "broken", type: "pdf", url: "https://source.test/readable.pdf" }),
+    ])
+    await waitFor(() => expect(useQuickIngestSessionStore.getState().session?.results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "saved", mediaId: 77 }), expect.objectContaining({ id: "broken", mediaId: 88 }),
+      expect.objectContaining({ id: "other", status: "error" }),
+    ])))
+  })
+
+  it.each(["draft", "receipt"])("recovers missing file and paste bytes on the original %s rows", async (surface) => {
+    mocks.useActualAddContentStep = true
+    mocks.useActualResultsStep = true
+    const modal = () => <RuntimeIngestModal open onClose={vi.fn()} />
+    useQuickIngestSessionStore.getState().createDraftSession({ presetConfig: resolvePresetMap().quick })
+    const initial = render(modal())
+    // The upload deliberately has the generated paste filename. Origin must survive reload.
+    const upload = new File(["bytes"], "pasted-text.txt", { type: "text/plain" })
+    fireEvent.change(await screen.findByTestId("qi-file-input"), { target: { files: [upload] } })
+    fireEvent.click(screen.getByRole("button", { name: "Text" }))
+    fireEvent.change(screen.getByRole("textbox", { name: "Pasted text input" }), { target: { value: "private first passage" } })
+    fireEvent.click(screen.getByRole("button", { name: "Add pasted text to queue" }))
+    const snapshot = JSON.parse(JSON.stringify(useQuickIngestSessionStore.getState().session))
+    const [fileId, pasteId] = snapshot.queueItems.map((item: { id: string }) => item.id)
+    expect(JSON.stringify(snapshot)).not.toContain("private first passage")
+    initial.unmount()
+    if (surface === "receipt") {
+      snapshot.currentStep = 5
+      snapshot.lifecycle = "partial_failure"
+      snapshot.results = snapshot.queueItems.map((item: { id: string; fileName: string }) => ({
+        id: item.id, fileName: item.fileName, status: "error", type: "document", error: "Network error",
+      }))
+    }
+    act(() => { useQuickIngestSessionStore.getState().createDraftSession(snapshot) })
+    render(modal())
+    const picker = await screen.findByLabelText(/(?:choose file|reattach).*pasted-text\.txt/i)
+    for (const wrong of [new File(["bytes"], "wrong.txt"), new File(["wrong size"], "pasted-text.txt")]) {
+      fireEvent.change(picker, { target: { files: [wrong] } })
+      expect(await screen.findByText(/choose the original file with the same name and size/i)).toBeVisible()
+    }
+    fireEvent.change(picker, { target: { files: [upload] } })
+    fireEvent.click(screen.getByRole("button", { name: /paste again/i }))
+    const text = await screen.findByRole("textbox", { name: /paste again/i })
+    fireEvent.change(text, { target: { value: "  fresh passage\nwith spaces  " } })
+    fireEvent.click(screen.getByRole("button", { name: "Apply text" }))
+    mocks.startQuickIngestSession.mockResolvedValue({ ok: true, sessionId: "qi-direct-recovered" })
+    mocks.submitQuickIngestBatch.mockResolvedValue({ ok: true, results: [{ id: pasteId, type: "document", status: "ok" }] })
+    fireEvent.click(screen.getByRole("button", { name: surface === "draft" ? "Save 2 sources" : "Save 1 source" }))
+    await waitFor(() => expect(mocks.startQuickIngestSession).toHaveBeenCalledTimes(1))
+    const files = mocks.startQuickIngestSession.mock.calls[0][0].files
+    expect(files.map((entry: { id: string }) => entry.id)).toEqual(surface === "draft" ? [fileId, pasteId] : [pasteId])
+    const pastedFile = files.find((entry: { id: string }) => entry.id === pasteId).directFile
+    const contents = await new Promise<string>((resolve) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.readAsText(pastedFile)
+    })
+    expect(contents).toBe("  fresh passage\nwith spaces  ")
+    expect(JSON.stringify(useQuickIngestSessionStore.getState().session)).not.toContain("fresh passage")
+  })
+
+  it("recovers an excluded legacy paste without requiring a file or repeating the saved source", async () => {
+    mocks.useActualAddContentStep = true
+    mocks.useActualResultsStep = true
+    useQuickIngestSessionStore.getState().createDraftSession({
+      currentStep: 5, lifecycle: "completed", presetConfig: resolvePresetMap().quick,
+      queueItems: [
+        { id: "article", url: "https://source.test/article", detectedType: "web", icon: "Globe", fileSize: 0, validation: { valid: true } },
+        { id: "old", kind: "file", fileName: "pasted-text.txt", detectedType: "document", icon: "FileText", fileSize: 47, validation: { valid: false } },
+      ],
+      results: [{ id: "article", status: "ok", type: "web", mediaId: 7 }],
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Paste again" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel edit" }))
+    expect(screen.getByLabelText("Choose file for pasted-text.txt")).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Paste again" }))
+    fireEvent.change(screen.getByRole("textbox", { name: "Paste again" }), { target: { value: "My recovered notes" } })
+    fireEvent.click(screen.getByRole("button", { name: "Apply text" }))
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 source" }))
+    await waitFor(() => expect(mocks.startQuickIngestSession).toHaveBeenCalledTimes(1))
+    expect(mocks.startQuickIngestSession.mock.calls[0][0]).toMatchObject({ entries: [], files: [{ id: "old", name: "pasted-text.txt" }] })
+  })
+  it.each([
+    { storeRemote: true, reviewBeforeStorage: false, action: "Save 1 source" },
+    { storeRemote: true, reviewBeforeStorage: true, action: "Create 1 review draft" },
+    { storeRemote: false, reviewBeforeStorage: false, action: "Extract 1 source" },
+  ])("submits the displayed WebUI destination: $action", async ({ storeRemote, reviewBeforeStorage, action }) => {
+    const presetConfig = { ...resolvePresetMap().quick, storeRemote, reviewBeforeStorage }
+    useQuickIngestSessionStore.getState().createDraftSession({
+      selectedPreset: "custom", presetConfig,
+      queueItems: [{ id: "one", kind: "url", url: "https://source.test/one", detectedType: "web", icon: "Globe", fileSize: 0, validation: { valid: true } }],
+    })
+    mocks.startQuickIngestSession.mockResolvedValue({ ok: true, sessionId: "qi-test" })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: action }))
+    await waitFor(() => expect(mocks.startQuickIngestSession).toHaveBeenCalledTimes(1))
+    expect(mocks.startQuickIngestSession.mock.calls[0][0]).toMatchObject({ storeRemote, processOnly: reviewBeforeStorage || !storeRemote })
+  })
+
+  it("keeps extract-only text readable in memory and writes only its receipt to session storage", async () => {
+    mocks.useActualResultsStep = true
+    const presetConfig = { ...resolvePresetMap().quick, storeRemote: false, reviewBeforeStorage: false }
+    useQuickIngestSessionStore.getState().createDraftSession({
+      selectedPreset: "custom", presetConfig,
+      queueItems: ["one", "two"].map(id => ({
+        id, kind: "url", url: "https://source.test/" + id, detectedType: "web", icon: "Globe", fileSize: 0, validation: { valid: true },
+      })),
+    })
+    const content = "An extract that must stay in memory."
+    const partialContent = "A partial extraction in a failed response."
+    mocks.startQuickIngestSession.mockResolvedValue({ ok: true, sessionId: "qi-direct-extraction" })
+    mocks.submitQuickIngestBatch.mockResolvedValue({ ok: true, results: [
+      { id: "one", type: "html", status: "ok", data: { articles: [{ content }] } },
+      { id: "two", type: "html", status: "error", error: "Partial page failure", data: {
+        articles: [{ content: partialContent }], extraction_failures: [{ code: "empty_extraction", source: "source.test/two" }],
+      } },
+    ] })
+    const modal = render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Extract 2 sources" }))
+    fireEvent.click(await screen.findByRole("button", { name: /^View text for / }))
+    expect(screen.getByText(content)).toBeVisible()
+    modal.unmount()
+    // A later settings edit may retain results for a failed-only retry.
+    useQuickIngestSessionStore.getState().upsertSession({ presetConfig: { ...presetConfig, reviewBeforeStorage: true } })
+    const receipt = sessionStorage.getItem("tldw-quick-ingest-session")!
+    expect(JSON.parse(receipt).state.session.results[0]).toMatchObject({ id: "one", status: "ok", omitDataOnReload: true })
+    expect(receipt).not.toContain(content)
+    expect(receipt).not.toContain(partialContent)
+    expect(JSON.parse(receipt).state.session.results[1].data.extraction_failures).toEqual([
+      { code: "empty_extraction", source: "source.test/two" },
+    ])
+  })
+
+  it("reopens a lost collection plan response and resumes only its missing work in the original collection", async () => {
+    mocks.useActualResultsStep = true
+    const batch = await vi.importActual<typeof import("@/services/tldw/quick-ingest-batch")>("@/services/tldw/quick-ingest-batch")
+    mocks.startQuickIngestSession.mockImplementation(batch.startQuickIngestSession)
+    mocks.submitQuickIngestBatch.mockImplementation(batch.submitQuickIngestBatch)
+    const ids = ["saved", "fresh"]
+    const session = useQuickIngestSessionStore.getState().createDraftSession({
+      presetConfig: resolvePresetMap().quick,
+      conferenceBatchMetadata: { collectionName: "November", sharedTags: ["field notes"] },
+      queueItems: ids.map(id => ({ id, kind: "url", url: `https://source.test/${id}.pdf`, detectedType: "pdf", icon: "File", fileSize: 0, validation: { valid: true }, conferenceOverride: { selected: true, title: "Original " + id, tags: ["original"] } })),
+    })
+    const planPath = "/api/v1/media/collections/quick-ingest-plans/" + session.id
+    const planBodies: any[] = []
+    const rows = ids.map((id, index) => ({
+      source_key: id, dispatch_state: index ? "unclaimed" : "settled", item: { retry_count: 0, id: 11 + index, collection_id: 7, status: index ? "planned" : "completed",
+        source_url: index ? "https://source.test/fresh.pdf" : "https://source.test/updated.pdf", title: index ? "New source" : "Edited in Library",
+        media_id: index ? null : 41, idempotency_key: "key-" + id },
+    }))
+    mocks.bgRequest.mockImplementation(({ path, method, body }) => {
+      if (path === planPath && method === "PUT") {
+        planBodies.push(body)
+        if (planBodies.length === 1) throw new TypeError("Load failed")
+        return { collection_id: 7, items: [...rows].reverse() }
+      }
+      if (path === planPath + "/sources/fresh/claim") return { claimed: true, item: { ...rows[1].item, status: "processing" }, dispatch_state: "reserved" }
+      if (path === "/api/v1/media/ingest/jobs/82") return { ok: true, data: { id: 82, collection_id: "7", planned_item_id: "12", idempotency_key: "key-fresh", batch_id: "batch-82", status: "completed", result: { media_id: 42 } } }
+      if (method === "PATCH") return {}
+      throw new Error("Unexpected request " + path)
+    })
+    mocks.bgUpload.mockResolvedValue({ dispatched: true, dispatch_state: "jobs", item: { ...rows[1].item, status: "processing", latest_job_id: "82" }, result: { batch_id: "batch-82", jobs: [{ id: 82, collection_id: "7", planned_item_id: "12", idempotency_key: "key-fresh" }] } })
+    const modal = render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Save 2 sources" }))
+    await waitFor(() => expect(useQuickIngestSessionStore.getState().session?.results).toHaveLength(2))
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+    modal.unmount()
+    await useQuickIngestSessionStore.persist.rehydrate()
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Retry 2 failed sources" }))
+    await waitFor(() => expect(useQuickIngestSessionStore.getState().session?.results.map(item => item.mediaId)).toEqual([41, 42]))
+    expect(useQuickIngestSessionStore.getState().session?.results[0]).toMatchObject({ title: "Edited in Library", url: "https://source.test/updated.pdf" })
+    expect(planBodies).toHaveLength(2)
+    expect(planBodies[1]).toEqual(planBodies[0])
+    expect(planBodies[0].items.map((entry: any) => entry.source_key)).toEqual(ids)
+    expect(mocks.bgUpload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      fields: expect.objectContaining({ idempotency_key: "key-fresh", media_collection_item_id: 12 }),
+    }))
+    expect(useQuickIngestSessionStore.getState().session?.tracking?.collectionId).toBe("7")
+  })
+
+  it("resumes the same plan only after explicitly requesting setup following a missing receipt", async () => {
+    mocks.useActualResultsStep = true
+    const batch = await vi.importActual<typeof import("@/services/tldw/quick-ingest-batch")>("@/services/tldw/quick-ingest-batch")
+    mocks.startQuickIngestSession.mockImplementation(batch.startQuickIngestSession)
+    mocks.submitQuickIngestBatch.mockImplementation(batch.submitQuickIngestBatch)
+    useQuickIngestSessionStore.getState().createDraftSession({
+      id: "pre-setup", currentStep: 5, lifecycle: "interrupted",
+      presetConfig: resolvePresetMap().quick, conferenceBatchMetadata: { collectionName: "Reading", sharedTags: [] },
+      processingState: { status: "error", perItemProgress: [{ id: "link", status: "queued", currentStage: "", estimatedRemaining: 0, progressPercent: 0 }], estimatedRemaining: 0, elapsed: 1 },
+      tracking: { mode: "webui-direct", planKey: "pre-setup" },
+      queueItems: [{ id: "link", kind: "url", url: "https://source.test/report.pdf", detectedType: "pdf", icon: "File", fileSize: 0, validation: { valid: true } }],
+    })
+    const plan = "/api/v1/media/collections/quick-ingest-plans/pre-setup"
+    mocks.bgRequest.mockImplementation(({ method, path }) => {
+      if (method === "GET" && path === plan + "/sources/link") throw Object.assign(new Error("Not found"), { status: 404 })
+      if (method === "PUT" && path === plan) return { collection_id: 18, items: [{ source_key: "link", dispatch_state: "settled", item: {
+        id: 52, retry_count: 0, collection_id: 18, source_url: "https://source.test/report.pdf", status: "completed", media_id: 51, idempotency_key: "original-link",
+      } }] }
+      throw new Error("Unexpected route")
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }))
+    expect(await screen.findByText("Could not refresh the collection source status.")).toHaveAttribute("role", "alert")
+    expect(mocks.bgRequest.mock.calls.map(([req]) => req.method)).toEqual(["GET"])
+    fireEvent.click(screen.getByRole("button", { name: "Resume original collection setup" }))
+    expect(await screen.findByRole("heading", { name: "1 saved to Media" })).toBeVisible()
+    expect(mocks.bgRequest.mock.calls.map(([req]) => [req.method, req.path])).toEqual([["GET", plan + "/sources/link"], ["PUT", plan]])
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])("keeps the first saved source and explicitly resumes only its missing sibling (other unresolved: %s)", async otherUnresolved => {
+    mocks.useActualResultsStep = true
+    const batch = await vi.importActual<typeof import("@/services/tldw/quick-ingest-batch")>("@/services/tldw/quick-ingest-batch")
+    mocks.startQuickIngestSession.mockImplementation(batch.startQuickIngestSession)
+    mocks.submitQuickIngestBatch.mockImplementation(batch.submitQuickIngestBatch)
+    const ids = otherUnresolved ? ["A", "B", "C"] : ["A", "B"]
+    useQuickIngestSessionStore.getState().createDraftSession({
+      id: "subset", currentStep: 5, lifecycle: "interrupted", presetConfig: resolvePresetMap().quick,
+      conferenceBatchMetadata: { collectionName: "Reading", sharedTags: [] },
+      processingState: { status: "error", perItemProgress: ids.map(id => ({ id, status: "queued", currentStage: "", estimatedRemaining: 0, progressPercent: 0 })), estimatedRemaining: 0, elapsed: 1 },
+      tracking: { mode: "webui-direct", planKey: "subset" },
+      queueItems: ids.map(id => ({ id, kind: "url", url: `https://source.test/${id}.pdf`, detectedType: "pdf", icon: "File", fileSize: 0, validation: { valid: true } })),
+    })
+    const row = (id: string) => ({ source_key: id, dispatch_state: "settled", item: { id: id === "A" ? 51 : 52, retry_count: 0, collection_id: 18,
+      source_url: `https://source.test/${id}.pdf`, title: id, status: "completed", media_id: id === "A" ? 61 : 62, idempotency_key: "original-" + id } })
+    let responseStatus = 503
+    mocks.bgRequest.mockImplementation(({ method, path, body }) => {
+      if (path.endsWith("/sources/A")) return { collection_id: 18, ...row("A") }
+      if (path.endsWith("/sources/B")) throw Object.assign(new Error("Unavailable"), { status: responseStatus })
+      if (path.endsWith("/sources/C")) throw Object.assign(new Error("Unavailable"), { status: 503 })
+      if (method === "PUT" && path.endsWith("/subset") && body.items.length === 1 && body.items[0].source_key === "B") return { collection_id: 18, items: [row("B")] }
+      throw new Error("Unexpected mutation")
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Open in Media" }))
+    expect(mocks.navigate).toHaveBeenCalledWith("/media?id=61")
+    expect(screen.queryByRole("button", { name: "Resume original collection setup" })).toBeNull()
+    responseStatus = 404
+    fireEvent.click(screen.getByRole("button", { name: "Check status" }))
+    const resume = await screen.findByRole("button", { name: "Resume original collection setup" })
+    expect(mocks.bgRequest.mock.calls.map(([req]) => req.method)).toEqual(Array(otherUnresolved ? 5 : 3).fill("GET"))
+    fireEvent.click(resume)
+    expect(await screen.findByRole("heading", { name: "2 saved to Media" })).toBeVisible()
+    expect(useQuickIngestSessionStore.getState().session?.results.map(item => item.mediaId)).toEqual([61, 62])
+    if (otherUnresolved) expect(screen.getByRole("region", { name: "Status unavailable" })).toHaveTextContent("https://source.test/C.pdf")
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+  })
+
+  it("keeps status inspection available while a missing native sibling waits for reattachment", async () => {
+    mocks.useActualResultsStep = true
+    const batch = await vi.importActual<typeof import("@/services/tldw/quick-ingest-batch")>("@/services/tldw/quick-ingest-batch")
+    mocks.submitQuickIngestBatch.mockImplementation(batch.submitQuickIngestBatch)
+    useQuickIngestSessionStore.getState().createDraftSession({
+      id: "native-subset", currentStep: 5, lifecycle: "interrupted", presetConfig: resolvePresetMap().quick,
+      tracking: { mode: "webui-direct", planKey: "native-subset", collectionId: "18", durableMode: "durable_collection" },
+      processingState: { status: "error", perItemProgress: ["B", "C"].map(id => ({ id, status: "queued", currentStage: "", estimatedRemaining: 0, progressPercent: 0 })), estimatedRemaining: 0, elapsed: 1 },
+      queueItems: [
+        { id: "A", kind: "url", url: "https://source.test/a.pdf", detectedType: "pdf", icon: "File", fileSize: 0, validation: { valid: true } },
+        { id: "B", kind: "file", fileName: "b.pdf", detectedType: "pdf", icon: "File", fileSize: 123, validation: { valid: true } },
+        { id: "C", kind: "url", url: "https://source.test/c.pdf", detectedType: "pdf", icon: "File", fileSize: 0, validation: { valid: true } },
+      ],
+      results: [{ id: "A", status: "ok", type: "pdf", title: "A", mediaId: 61, persisted: true }],
+    })
+    let ready = false
+    mocks.bgRequest.mockImplementation(({ path, method }) => {
+      if (method !== "GET") throw new Error("Unexpected write")
+      if (path.endsWith("/sources/B")) throw Object.assign(new Error("Missing receipt"), { status: 404 })
+      if (!ready) throw Object.assign(new Error("Temporarily unavailable"), { status: 503 })
+      return { source_key: "C", collection_id: 18, dispatch_state: "settled", item: { id: 53, retry_count: 0, collection_id: 18,
+        source_url: "https://source.test/c.pdf", title: "C", status: "completed", media_id: 63, idempotency_key: "source-C" } }
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Resume original collection setup" }))
+    expect(await screen.findByLabelText("Reattach b.pdf")).toBeVisible()
+    expect(screen.getByRole("region", { name: "Status unavailable" })).toHaveTextContent("https://source.test/c.pdf")
+    expect(useQuickIngestSessionStore.getState().session?.lifecycle).toBe("interrupted")
+    ready = true
+    fireEvent.click(screen.getByRole("button", { name: "Check status" }))
+    await waitFor(() => expect(useQuickIngestSessionStore.getState().session?.results).toMatchObject([
+      { id: "A", mediaId: 61 }, { id: "B", status: "error" }, { id: "C", mediaId: 63 },
+    ]))
+    expect(screen.getByLabelText("Reattach b.pdf")).toBeVisible()
+    const inspected = mocks.bgRequest.mock.calls.map(([req]) => req.path.split("/").pop())
+    expect(inspected.slice(0, 2).sort()).toEqual(["B", "C"])
+    expect(inspected.slice(2)).toEqual(["C"])
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+  })
+
+  it("discards a delayed inspection after a different source begins a new retry in the same draft", async () => {
+    mocks.useActualResultsStep = true
+    const ids = ["A", "B"]
+    const pendingCheck = deferred<any>()
+    const retry = deferred<any>()
+    mocks.startQuickIngestSession.mockResolvedValue({ ok: true, sessionId: "qi-direct-fresh-run" })
+    mocks.submitQuickIngestBatch.mockImplementation(input => input.checkPlanOnly ? pendingCheck.promise : retry.promise)
+    useQuickIngestSessionStore.getState().createDraftSession({
+      id: "fenced", currentStep: 5, lifecycle: "interrupted", presetConfig: resolvePresetMap().quick,
+      tracking: { mode: "webui-direct", sessionId: "old-run", planKey: "fenced", collectionId: "7", durableMode: "durable_collection" },
+      processingState: { status: "error", perItemProgress: ids.map(id => ({ id, status: "queued", currentStage: "", estimatedRemaining: 0, progressPercent: 0 })), estimatedRemaining: 0, elapsed: 1 },
+      queueItems: ids.map(id => ({ id, kind: "url", url: `https://source.test/${id}.pdf`, detectedType: "pdf", icon: "File", fileSize: 0, validation: { valid: true } })),
+      results: [{ id: "B", status: "error", outcome: "failed", type: "pdf", title: "B", error: "Network error", collectionItemId: 2, retryAttempt: 0 }],
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }))
+    fireEvent.click(screen.getByRole("button", { name: "Retry B" }))
+    await waitFor(() => expect(useQuickIngestSessionStore.getState().session?.tracking?.sessionId).toBe("qi-direct-fresh-run"))
+    const oldRequest = mocks.submitQuickIngestBatch.mock.calls[0][0]
+    await act(async () => {
+      oldRequest.onTrackingMetadata({ mode: "webui-direct", sessionId: "old-run", collectionId: "7", planKey: "fenced" })
+      pendingCheck.resolve({ ok: true, results: [{ id: "A", status: "ok", mediaId: 999 }] })
+    })
+    expect(useQuickIngestSessionStore.getState().session).toMatchObject({ lifecycle: "processing", tracking: { sessionId: "qi-direct-fresh-run" } })
+    expect(useQuickIngestSessionStore.getState().session?.results.some(item => item.mediaId === 999)).toBe(false)
+    await act(async () => retry.resolve({ ok: true, results: [{ id: "B", status: "ok", mediaId: 2 }] }))
+  })
+
+  it("checks a consumed upload after reload without bytes, then opens its eventual saved media", async () => {
+    mocks.useActualResultsStep = true
+    const batch = await vi.importActual<typeof import("@/services/tldw/quick-ingest-batch")>("@/services/tldw/quick-ingest-batch")
+    mocks.submitQuickIngestBatch.mockImplementation(batch.submitQuickIngestBatch)
+    useQuickIngestSessionStore.getState().createDraftSession({
+      id: "draft-checked", currentStep: 4, lifecycle: "processing",
+      processingState: { status: "running", perItemProgress: [{ id: "scan", status: "queued", currentStage: "", estimatedRemaining: 0, progressPercent: 0 }], estimatedRemaining: 0, elapsed: 2 },
+      tracking: { mode: "webui-direct", planKey: "draft-checked", collectionId: "7", durableMode: "durable_collection" },
+      queueItems: [{ id: "scan", kind: "file", fileName: "scan.pdf", detectedType: "pdf", icon: "File", fileSize: 12, validation: { valid: true } }],
+    })
+    let saved = false
+    mocks.bgRequest.mockRejectedValueOnce(Object.assign(new Error("No receipt"), { status: 404 })).mockImplementation(({ method, path }) => {
+      if (method !== "GET" || !path.endsWith("/draft-checked/sources/scan")) throw new Error("Unexpected write")
+      return { collection_id: 7, source_key: "scan", dispatch_state: saved ? "settled" : "add", item: {
+        id: 72, retry_count: 0, collection_id: 7, source_url: "local://scan.pdf", status: saved ? "completed" : "processing", media_id: saved ? 391 : null, idempotency_key: "scan-key",
+      } }
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }))
+    expect(await screen.findByText("Could not refresh the collection source status.")).toHaveAttribute("role", "alert")
+    expect(mocks.bgRequest.mock.calls.map(([req]) => req.method)).toEqual(["GET"])
+    expect(useQuickIngestSessionStore.getState().session?.results).toHaveLength(0)
+    fireEvent.click(screen.getByRole("button", { name: "Check status" }))
+    await waitFor(() => expect(mocks.bgRequest).toHaveBeenCalledTimes(2))
+    expect(await screen.findByRole("region", { name: "Status unavailable" })).toBeVisible()
+    saved = true
+    fireEvent.click(screen.getByRole("button", { name: "Check status" }))
+    expect(await screen.findByRole("heading", { name: "1 saved to Media" })).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: /open .*media/i }))
+    expect(mocks.navigate).toHaveBeenCalledWith("/media?id=391")
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+  })
+
+  it("retains the live upload's reported stage and percent when its next job read returns 404", async () => {
+    mocks.useActualAddContentStep = true
+    mocks.useActualProcessingStep = true
+    mocks.useActualResultsStep = true
+    const batch = await vi.importActual<typeof import("@/services/tldw/quick-ingest-batch")>("@/services/tldw/quick-ingest-batch")
+    mocks.startQuickIngestSession.mockImplementation(batch.startQuickIngestSession)
+    mocks.submitQuickIngestBatch.mockImplementation(batch.submitQuickIngestBatch)
+    const nextRead = deferred<any>()
+    mocks.bgUpload.mockResolvedValue({ batch_id: "batch-51", jobs: [{ id: 51 }] })
+    mocks.bgRequest.mockResolvedValueOnce({
+      ok: true, data: { status: "processing", progress_percent: 40, progress_message: "Extracting pages" },
+    }).mockReturnValue(nextRead.promise)
+    useQuickIngestSessionStore.getState().createDraftSession({ presetConfig: resolvePresetMap().quick })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    const file = new NodeFile(["Survey observations."], "Survey notes.txt", { type: "text/plain" })
+    fireEvent.change(await screen.findByTestId("qi-file-input"), { target: { files: [file] } })
+    fireEvent.click(await screen.findByRole("button", { name: "Save 1 source" }))
+    expect(await screen.findByText("40%")).toBeVisible()
+    await act(async () => { nextRead.resolve({ ok: false, status: 404 }) })
+    const receipt = await screen.findByRole("region", { name: "Status unavailable" }, { timeout: 3_000 })
+    expect(receipt).toHaveTextContent("Survey notes.txt")
+    expect(receipt).toHaveTextContent("Last reported: Extracting pages · 40%")
+    expect(useQuickIngestSessionStore.getState().session).toMatchObject({
+      lifecycle: "interrupted",
+      processingState: { perItemProgress: [{ currentStage: "Extracting pages", progressPercent: 40 }] },
+    })
+    expect(mocks.bgUpload).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([false, true])("names unresolved sources and opens Media without submitting another job (review=%s)", async reviewBeforeStorage => {
+    mocks.useActualResultsStep = true
+    useQuickIngestSessionStore.getState().createDraftSession({
+      currentStep: 5, lifecycle: "interrupted",
+      presetConfig: { ...resolvePresetMap().quick, reviewBeforeStorage },
+      processingState: { status: "error", perItemProgress: [{ id: "recording", status: "processing", currentStage: "Extracting pages", progressPercent: 40, estimatedRemaining: 0 }], estimatedRemaining: 0, elapsed: 2 },
+      tracking: { mode: "webui-direct", jobIds: [51], jobIdToItemId: { "51": "recording" } },
+      queueItems: [{ id: "recording", kind: "file", fileName: "Research interview.txt", detectedType: "document",
+        icon: "File", fileSize: 12, validation: { valid: true } }],
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    const region = await screen.findByRole("region", { name: "Status unavailable" })
+    expect(screen.getByRole("heading", { name: "Status unavailable" })).toBeVisible()
+    expect(region).toHaveTextContent("Research interview.txt")
+    expect(region).toHaveTextContent("Last reported: Extracting pages · 40%")
+    expect(screen.queryByText("No results to display.")).not.toBeInTheDocument()
+    expect(screen.queryByText(/Invalid input/)).not.toBeInTheDocument()
+    fireEvent.click(within(region).getByRole("button", { name: "Check Media" }))
+    expect(mocks.navigate).toHaveBeenCalledWith("/media")
+    expect(mocks.submitQuickIngestBatch).not.toHaveBeenCalled()
+  })
+
+  it("checks the acknowledged job from an interrupted receipt without resubmitting the source", async () => {
+    mocks.useActualResultsStep = true
+    useQuickIngestSessionStore.getState().createDraftSession({
+      currentStep: 5, lifecycle: "interrupted",
+      processingState: { status: "error", perItemProgress: [], estimatedRemaining: 0, elapsed: 2 },
+      tracking: { mode: "webui-direct", jobIds: [51], jobIdToItemId: { "51": "recording" } },
+      queueItems: [{ id: "recording", kind: "file", fileName: "Research interview.txt", detectedType: "document",
+        icon: "File", fileSize: 12, validation: { valid: true } }],
+    })
+    mocks.reattachQuickIngestSession.mockResolvedValue({
+      lifecycle: "completed", jobs: [{ jobId: 51, sourceItemId: "recording", status: "completed", result: { media_id: 98 } }],
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }))
+    expect(await screen.findByRole("heading", { name: "1 saved to Media" })).toBeVisible()
+    expect(mocks.reattachQuickIngestSession).toHaveBeenCalledTimes(1)
+    expect(mocks.startQuickIngestSession).not.toHaveBeenCalled()
+    expect(mocks.submitQuickIngestBatch).not.toHaveBeenCalled()
+  })
+
+  it("retries a browser quota failure using retained output and opens only the confirmed drafts", async () => {
+    mocks.useActualResultsStep = true
+    const write = deferred<void>()
+    mocks.reviewWriteWait = write.promise
+    mocks.reviewWriteError = new DOMException("Review disk is full", "QuotaExceededError")
+    const session = useQuickIngestSessionStore.getState().createDraftSession({
+      currentStep: 5, lifecycle: "completed",
+      presetConfig: { ...resolvePresetMap().quick, reviewBeforeStorage: true },
+      results: [{ id: "cedar", status: "ok", type: "document", fileName: "cedar.txt",
+        data: { result: { results: [{ segments: [{ text: "Cedar field notes" }] }, { title: "No returned text" }] } } }],
+    })
+    const view = render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    expect(await screen.findByRole("heading", { name: "Creating review drafts…" })).toBeVisible()
+    expect(screen.queryByRole("button", { name: "Open drafts" })).not.toBeInTheDocument()
+    await act(async () => { write.resolve() })
+    expect(await screen.findByRole("heading", { name: "Review drafts couldn’t be saved" })).toBeVisible()
+    expect(screen.queryByText("Review disk is full")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Open drafts" })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /^View text for / }))
+    expect(screen.getByText("Cedar field notes")).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Back to results" }))
+    mocks.reviewWriteError = null
+    fireEvent.click(screen.getByRole("button", { name: "Retry saving drafts" }))
+    expect(await screen.findByRole("heading", { name: "1 draft ready for review" })).toBeVisible()
+    const [draft] = [...mocks.reviewDrafts.values()]
+    expect(draft.content).toBe("Cedar field notes")
+    mocks.reviewDrafts.set(String(draft.id), { ...draft, content: "Edited field notes" })
+    view.unmount()
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Open drafts" }))
+    expect(mocks.navigate).toHaveBeenCalledWith("/content-review?batch=" + encodeURIComponent("quick-ingest-review:" + session.id))
+    expect([...mocks.reviewDrafts.values()].map(row => row.content)).toEqual(["Edited field notes"])
+    expect(mocks.startQuickIngestSession).not.toHaveBeenCalled()
+    expect(mocks.submitQuickIngestBatch).not.toHaveBeenCalled()
+  })
+
+  it.each(["failed", "cancelled", "skipped"] as const)("preserves the %s receipt when no source reached draft creation", async outcome => {
+    mocks.useActualResultsStep = true
+    useQuickIngestSessionStore.getState().createDraftSession({
+      currentStep: 5, lifecycle: outcome === "failed" ? "partial_failure" : outcome === "cancelled" ? "cancelled" : "completed",
+      presetConfig: { ...resolvePresetMap().quick, reviewBeforeStorage: true },
+      results: [{ id: "cedar", type: "document", outcome, status: outcome === "skipped" ? "ok" : "error", error: "Network error" }],
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    expect(await screen.findByRole("heading", { name: "1 " + outcome })).toBeVisible()
+    expect(mocks.reviewWriteStarted).not.toHaveBeenCalled()
+  })
+
+  it("settles a review receipt with no usable output without storing blank or skipped drafts", async () => {
+    mocks.useActualResultsStep = true
+    useQuickIngestSessionStore.getState().createDraftSession({
+      currentStep: 5, lifecycle: "completed",
+      presetConfig: { ...resolvePresetMap().quick, reviewBeforeStorage: true },
+      results: [
+        { id: "empty", status: "ok", type: "document", data: { articles: [] } },
+        { id: "metadata", status: "ok", type: "document", data: { media_id: 11, content: "  " } },
+        { id: "generated", status: "ok", type: "document", data: { articles: [
+          { summary: "Generated summary only" }, { analysis_content: "Generated analysis only" },
+        ] } },
+        { id: "duplicate", status: "ok", outcome: "skipped", type: "document", data: { content: "Previously imported" } },
+      ],
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    expect(await screen.findByRole("heading", { name: /No review drafts created/ })).toBeVisible()
+    expect(screen.queryByRole("button", { name: "Retry saving drafts" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Open drafts" })).not.toBeInTheDocument()
+    expect(mocks.reviewDrafts.size).toBe(0)
+    expect(mocks.reviewBatches.size).toBe(0)
+  })
+
+  it("publishes only the active draft write after restoring the same session ID", async () => {
+    mocks.useActualResultsStep = true
+    const oldWrite = deferred<void>()
+    mocks.reviewWriteWait = oldWrite.promise
+    const seed = useQuickIngestSessionStore.getState().createDraftSession({
+      currentStep: 5, lifecycle: "completed",
+      presetConfig: { ...resolvePresetMap().quick, reviewBeforeStorage: true },
+      results: [{ id: "same-source", status: "ok", type: "document", data: { content: "Old notes" } }],
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    await waitFor(() => expect(mocks.reviewWriteStarted).toHaveBeenCalledTimes(1))
+    mocks.reviewWriteWait = null
+    act(() => { useQuickIngestSessionStore.getState().createDraftSession({
+      ...seed, results: [{ id: "same-source", status: "ok", type: "document", data: { content: "Restored notes" } }],
+    }) })
+    await act(async () => { oldWrite.resolve() })
+    expect(await screen.findByRole("heading", { name: "1 draft ready for review" })).toBeVisible()
+    expect([...mocks.reviewDrafts.values()].map(row => row.content)).toEqual(["Restored notes"])
+  })
+
+  it("reopens a batch after its final draft was deleted without recreating it", async () => {
+    mocks.useActualResultsStep = true
+    const session = useQuickIngestSessionStore.getState().createDraftSession({
+      currentStep: 5, lifecycle: "completed",
+      presetConfig: { ...resolvePresetMap().quick, reviewBeforeStorage: true },
+      results: [{ id: "notes", status: "ok", type: "document", data: { content: "Field notes" } }],
+    })
+    const batchId = "quick-ingest-review:" + session.id
+    mocks.reviewBatches.set(batchId, { id: batchId, sourceDetails: { processedResultIds: ["notes"] } })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    expect(await screen.findByRole("heading", { name: "No review drafts created" })).toBeVisible()
+    expect(screen.queryByRole("button", { name: "Open drafts" })).not.toBeInTheDocument()
+    expect(mocks.reviewDrafts.size).toBe(0)
+  })
+
+  it("keeps a failed local write recoverable after a peer switches to Media", async () => {
+    mocks.useActualResultsStep = true
+    mocks.useActualConfigureStep = true
+    mocks.reviewWriteError = new DOMException("Full", "QuotaExceededError")
+    useQuickIngestSessionStore.getState().createDraftSession({
+      presetConfig: { ...resolvePresetMap().quick, reviewBeforeStorage: true },
+      queueItems: ["notes", "other"].map(id => ({
+        id, kind: "url", url: "https://source.test/" + id, detectedType: "web",
+        icon: "Globe", fileSize: 0, validation: { valid: true },
+      })),
+    })
+    mocks.startQuickIngestSession.mockResolvedValue({ ok: true, sessionId: "qi-direct-mixed" })
+    mocks.submitQuickIngestBatch
+      .mockResolvedValueOnce({ ok: true, results: [
+        { id: "notes", status: "ok", type: "web", data: { content: "Field observations" } },
+        { id: "other", status: "error", type: "web", error: "HTTP 422: invalid analysis provider" },
+      ] })
+      .mockResolvedValueOnce({ ok: true, results: [{ id: "other", status: "ok", type: "web", mediaId: 31 }] })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Create 2 review drafts" }))
+    await screen.findByRole("button", { name: "Retry saving drafts" })
+    fireEvent.click(screen.getByRole("button", { name: "Edit settings for other" }))
+    fireEvent.change(await screen.findByLabelText("Destination"), { target: { value: "media" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 source" }))
+    await screen.findByText("1 saved to Media", { exact: false })
+    mocks.reviewWriteError = null
+    fireEvent.click(await screen.findByRole("button", { name: "Retry saving drafts" }))
+    await screen.findByRole("button", { name: "Open drafts" })
+    expect([...mocks.reviewDrafts.values()].map(row => row.content)).toEqual(["Field observations"])
+    expect(mocks.submitQuickIngestBatch).toHaveBeenCalledTimes(2)
+  })
+
+  it("opens one confirmed draft batch with both original and retried sources", async () => {
+    mocks.useActualResultsStep = true
+    const receipt = (id: string) => ({
+      id, status: "ok" as const, type: "document", url: "https://source.test/" + id,
+      data: { results: [{ status: "Success", content: id, title: id }] },
+    })
+    const session = useQuickIngestSessionStore.getState().createDraftSession({
+      currentStep: 5, lifecycle: "partial_failure",
+      presetConfig: { ...resolvePresetMap().quick, reviewBeforeStorage: true },
+      queueItems: ["first", "second"].map(id => ({ id, kind: "url", url: "https://source.test/" + id, detectedType: "web", icon: "Globe", fileSize: 0, validation: { valid: true } })),
+      results: [receipt("first"), { ...receipt("private"), omitDataOnReload: true },
+        { ...receipt("library"), mediaId: 31 }, { id: "second", type: "document", status: "error", error: "Network error" }],
+    })
+    mocks.startQuickIngestSession.mockResolvedValue({ ok: true, sessionId: "qi-direct-draft-retry" })
+    mocks.submitQuickIngestBatch.mockResolvedValue({ ok: true, results: [receipt("second")] })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    expect(await screen.findByRole("heading", { name: "1 draft ready for review" })).toBeVisible()
+    expect(mocks.navigate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: /^View text for .*private/ }))
+    expect(within(screen.getByRole("region", { name: "Extracted text" })).getByText("private", { selector: "pre" })).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Back to results" }))
+    fireEvent.click(screen.getByRole("button", { name: "Retry failed source" }))
+    expect(await screen.findByRole("heading", { name: "2 drafts ready for review" })).toBeVisible()
+    expect([...mocks.reviewDrafts.values()].map(row => row.content)).toEqual(["first", "second"])
+    fireEvent.click(screen.getByRole("button", { name: "Open drafts" }))
+    expect(mocks.navigate).toHaveBeenCalledWith("/content-review?batch=" + encodeURIComponent("quick-ingest-review:" + session.id))
+  })
+
+  it.each(["global", "playlist"])("requires explicit %s overwrite confirmation even on an automatic WebUI launch", async mode => {
+    const quick = resolvePresetMap().quick
+    useQuickIngestSessionStore.getState().createDraftSession({
+      selectedPreset: "custom", presetConfig: { ...quick, common: { ...quick.common, overwrite_existing: mode === "global" } },
+      queueItems: [{ id: "replace", kind: "url", url: "https://source.test/replace.pdf", detectedType: "pdf", icon: "FileText", fileSize: 0, validation: { valid: true },
+        ...(mode === "playlist" ? { playlist: { duplicateStatus: "duplicate_existing" }, conferenceOverride: { selected: true, duplicatePolicy: "overwrite" as const } } : {}),
+      }, { id: "fresh", kind: "url", url: "https://source.test/fresh", detectedType: "web", icon: "Globe", fileSize: 0, validation: { valid: true } },
+      { id: "existing", kind: "url", url: "https://source.test/keep.mp4", detectedType: "video", icon: "Film", fileSize: 0, validation: { valid: true },
+        playlist: { duplicateStatus: "duplicate_existing" }, conferenceOverride: { selected: true, duplicatePolicy: "include_existing" } }],
+    })
+    mocks.startQuickIngestSession.mockResolvedValue({ ok: true, sessionId: "qi-test" })
+    render(<RuntimeIngestModal open autoProcessQueued onClose={vi.fn()} />)
+    const review = await screen.findByRole("button", { name: "Review replacements" })
+    expect(mocks.startQuickIngestSession).not.toHaveBeenCalled()
+    fireEvent.click(review)
+    const listedSources = screen.getAllByRole("listitem").map(row => row.textContent)
+    expect(listedSources).toHaveLength(1)
+    expect(listedSources[0]).toContain("https://source.test/replace")
+    expect(screen.getByText("3 sources will run")).toBeVisible()
+    expect(screen.getByText("1 existing Media item may be replaced.")).toBeVisible()
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm and save 3 sources" }))
+    await waitFor(() => expect(mocks.startQuickIngestSession).toHaveBeenCalledTimes(1))
+  })
+
+  it("returns to the review trigger with unsent inputs and restores the same queued file and metadata after Clear all", async () => {
+    mocks.useActualAddContentStep = true
+    const quick = resolvePresetMap().quick
+    useQuickIngestSessionStore.getState().createDraftSession({
+      selectedPreset: "custom", presetConfig: { ...quick, common: { ...quick.common, overwrite_existing: true } },
+      queueItems: [{ id: "notes", url: "https://source.test/notes.pdf", detectedType: "pdf", icon: "FileText", fileSize: 0,
+        validation: { valid: true }, conferenceOverride: { selected: true, title: "Survey notes", speaker: "Anne" } }],
+    })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Files" }))
+    const file = new NodeFile(["Field interview"], "interview.txt", { type: "text/plain" })
+    fireEvent.change(screen.getByTestId("qi-file-input"), { target: { files: [file] } })
+    fireEvent.click(screen.getByRole("button", { name: "Links" }))
+    fireEvent.change(screen.getByRole("textbox", { name: /URL input/i }), { target: { value: "https://unsent.test/" } })
+    fireEvent.click(screen.getByRole("button", { name: "Text" }))
+    fireEvent.change(screen.getByRole("textbox", { name: "Pasted text input" }), { target: { value: "My unqueued passage" } })
+    fireEvent.click(screen.getByRole("button", { name: "Review replacements" }))
+    expect(screen.getByRole("heading", { name: "Review replacements" })).toHaveFocus()
+    expect(screen.getByText("Survey notes")).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Back to sources" }))
+    expect(screen.getByRole("button", { name: "Review replacements" })).toHaveFocus()
+    expect(screen.getByRole("textbox", { name: "Pasted text input" })).toHaveValue("My unqueued passage")
+    fireEvent.click(screen.getByRole("button", { name: "Links" }))
+    expect(screen.getByRole("textbox", { name: /URL input/i })).toHaveValue("https://unsent.test/")
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }))
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }))
+    fireEvent.click(screen.getByRole("button", { name: "Review replacements" }))
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and save 2 sources" }))
+    await waitFor(() => expect(mocks.startQuickIngestSession).toHaveBeenCalledTimes(1))
+    const request = mocks.startQuickIngestSession.mock.calls[0][0]
+    expect(request.files[0].directFile).toBe(file)
+    expect(request.entries[0]).toMatchObject({ id: "notes", conferenceOverride: { title: "Survey notes", speaker: "Anne" } })
+  })
+
   it("persists both native upload acknowledgements and shows the confirmed result when the first status becomes inaccessible", async () => {
     mocks.useActualAddContentStep = true
     const batch = await vi.importActual<typeof import("@/services/tldw/quick-ingest-batch")>("@/services/tldw/quick-ingest-batch")
@@ -667,6 +1390,51 @@ describe("QuickIngestWizardModal session runtime", () => {
     expect(await screen.findByTestId("wizard-configure")).toBeVisible()
     expect(useQuickIngestSessionStore.getState().session?.results).toEqual(expect.arrayContaining([expect.objectContaining({ id: "saved", status: "ok", mediaId: 7 })]))
     expect(mocks.submitQuickIngestBatch).not.toHaveBeenCalled()
+  })
+
+  it("submits only the corrected source after reload and preserves the other receipts", async () => {
+    mocks.useActualResultsStep = true
+    const acknowledgement = deferred<{ ok: boolean; sessionId: string }>()
+    mocks.startQuickIngestSession.mockReturnValue(acknowledgement.promise)
+    mocks.submitQuickIngestBatch.mockResolvedValue({
+      ok: true, results: [{ id: "corrected", status: "ok", type: "pdf", mediaId: 88 }],
+    })
+    useQuickIngestSessionStore.getState().createDraftSession({
+      currentStep: 5, lifecycle: "partial_failure", presetConfig: resolvePresetMap().quick,
+      queueItems: ["saved", "corrected", "other"].map(id => ({
+        id, kind: "url", url: "https://source.test/" + id + ".pdf", detectedType: "pdf",
+        icon: "FileText", fileSize: 0, validation: { valid: true },
+      })),
+      results: [
+        { id: "saved", type: "pdf", status: "ok", mediaId: 7 },
+        { id: "corrected", type: "pdf", status: "error", error: "HTTP 422: invalid transcription model", collectionItemId: 81, retryAttempt: 2 },
+        { id: "other", type: "pdf", status: "error", error: "HTTP 422: invalid transcription model", collectionItemId: 82, retryAttempt: 2 },
+      ],
+      tracking: { mode: "webui-direct", sessionId: "old-attempt", jobIds: [77], collectionId: "5", durableMode: "durable_collection" },
+    })
+    const view = render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Edit settings for corrected" }))
+    expect(await screen.findByRole("button", { name: "Save 1 source" })).toBeEnabled()
+    const snapshot = JSON.parse(JSON.stringify(useQuickIngestSessionStore.getState().session))
+    view.unmount()
+    act(() => { useQuickIngestSessionStore.getState().createDraftSession(snapshot) })
+    render(<RuntimeIngestModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Save 1 source" }))
+    await waitFor(() => expect(mocks.startQuickIngestSession).toHaveBeenCalledTimes(1))
+    const payload = mocks.startQuickIngestSession.mock.calls[0][0]
+    expect(payload.entries.map((entry: { id: string }) => entry.id)).toEqual(["corrected"])
+    expect(payload.conferenceRetry.items.map((item: { resultId: string }) => item.resultId)).toEqual(["corrected"])
+    const running = useQuickIngestSessionStore.getState().session!
+    expect(running.processingState.perItemProgress.map(({ id }) => id)).toEqual(["corrected"])
+    expect(running.processingState.status).toBe("running")
+    expect(running.tracking?.jobIds).toBeUndefined()
+    expect(mocks.reattachQuickIngestSession).not.toHaveBeenCalled()
+    await act(async () => acknowledgement.resolve({ ok: true, sessionId: "qi-direct-corrected" }))
+    await waitFor(() => expect(useQuickIngestSessionStore.getState().session?.results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "saved", status: "ok", mediaId: 7 }),
+      expect.objectContaining({ id: "corrected", status: "ok", mediaId: 88 }),
+      expect.objectContaining({ id: "other", status: "error" }),
+    ])))
   })
 
   it("retains conference identity after failed retry upload and reload before the next fresh attempt", async () => {
@@ -817,7 +1585,11 @@ describe("QuickIngestWizardModal session runtime", () => {
     mocks.startQuickIngestSession.mockImplementation(batch.startQuickIngestSession)
     mocks.submitQuickIngestBatch.mockImplementation(batch.submitQuickIngestBatch)
     mocks.bgUpload.mockResolvedValue({ batch_id: "retry-batch", jobs: [{ id: 78 }] })
-    mocks.bgRequest.mockResolvedValue({ ok: true, data: { status: "completed", result: { status: "Success", media_id: 78 } } })
+    mocks.bgRequest.mockImplementation(({ method, path }) => {
+      if (path === "/api/v1/media/collections") return { id: 7 }
+      if (path.endsWith("/items") && method === "POST") return { id: 81, collection_id: 7, status: "planned", idempotency_key: "source-81" }
+      return { ok: true, data: { status: "completed", result: { status: "Success", media_id: 78 } } }
+    })
     useQuickIngestSessionStore.getState().createDraftSession({
       ...createEmptyQuickIngestSession(), currentStep: 5, lifecycle: "completed",
       presetConfig: { ...resolvePresetMap().quick, common: { perform_analysis: false, perform_chunking: false, overwrite_existing: false }, storeRemote: true, reviewBeforeStorage: false, typeDefaults: { audio: { language: "fr", diarize: true } } },
@@ -1681,7 +2453,7 @@ describe("QuickIngestWizardModal session runtime", () => {
     mocks.reviewBatches.clear()
     mocks.reviewDrafts.clear()
     mocks.reviewFiles.clear()
-    mocks.failReviewWrite = false
+    mocks.reviewWriteError = null
     mocks.reviewWriteWait = null
     mocks.reviewSelectionMirrorWait = null
     mocks.failReviewSelectionMirror = false
@@ -2208,7 +2980,7 @@ describe("QuickIngestWizardModal session runtime", () => {
   })
 
   it("keeps failed draft creation recoverable and retries the actual saved results", async () => {
-    mocks.failReviewWrite = true
+    mocks.reviewWriteError = new Error("Review disk is full")
     useQuickIngestSessionStore.getState().createDraftSession({ ...createEmptyQuickIngestSession(), currentStep: 5, lifecycle: "completed",
       presetConfig: { ...resolvePresetMap().quick, reviewBeforeStorage: true },
       processingState: { status: "complete", perItemProgress: [], elapsed: 1, estimatedRemaining: 0 },
@@ -2217,7 +2989,7 @@ describe("QuickIngestWizardModal session runtime", () => {
     render(<QuickIngestWizardModal open onClose={vi.fn()} />)
     await screen.findByText("Review disk is full")
     expect(mocks.navigate).not.toHaveBeenCalled()
-    mocks.failReviewWrite = false
+    mocks.reviewWriteError = null
     fireEvent.click(screen.getByRole("button", { name: "Retry saving review drafts" }))
     await waitFor(() => expect(mocks.reviewDrafts.size).toBe(1))
     expect([...mocks.reviewDrafts.values()][0].content).toBe("Retained after failure")
@@ -3177,6 +3949,23 @@ describe("QuickIngestWizardModal session runtime", () => {
     expect(screen.getByTestId("wizard-results")).toHaveTextContent("cancelled:1")
   })
 
+  it("stops an unsubmitted retry while its fresh session acknowledgement is pending", async () => {
+    const startAck = deferred<any>()
+    mocks.startQuickIngestSession.mockReturnValue(startAck.promise)
+    useQuickIngestSessionStore.getState().createDraftSession({
+      currentStep: 4, lifecycle: "processing",
+      queueItems: [{ id: "retry", kind: "url", url: "https://example.com/retry", detectedType: "web", icon: "Globe", fileSize: 0, validation: { valid: true } }],
+      processingState: { status: "running", perItemProgress: [], elapsed: 0, estimatedRemaining: 0 },
+      tracking: { mode: "webui-direct", sessionId: "qi-direct-retry-placeholder" },
+    })
+    render(<QuickIngestWizardModal open onClose={vi.fn()} />)
+    await waitFor(() => expect(mocks.startQuickIngestSession).toHaveBeenCalledTimes(1))
+    await userEvent.click(screen.getByRole("button", { name: "Cancel Processing" }))
+    await act(async () => { startAck.resolve({ ok: true, sessionId: "qi-direct-new-retry" }); await startAck.promise })
+    expect(mocks.submitQuickIngestBatch).not.toHaveBeenCalled()
+    expect(mocks.cancelQuickIngestSession).not.toHaveBeenCalled()
+  })
+
   it("does not submit a direct session acknowledged after cancellation", async () => {
     const user = userEvent.setup()
     const startAck = deferred<any>()
@@ -3768,6 +4557,142 @@ describe("QuickIngestWizardModal session runtime", () => {
     })
   })
 
+  it.each([
+    { outcome: "failed", error: "The upstream request was cancelled before extraction completed." },
+    { error: "Cancelled by user." },
+  ])("requires a direct job outcome before counting a cancellation: $error", async diagnostic => {
+    mocks.startQuickIngestSession.mockResolvedValue({ ok: true, sessionId: "qi-direct-cancel-diagnostic" })
+    mocks.submitQuickIngestBatch.mockResolvedValue({ ok: true, results: [{
+      id: "queued-url-1", type: "html", status: "error", ...diagnostic,
+    }] })
+    render(<QuickIngestWizardModal open onClose={vi.fn()} />)
+    await userEvent.click(await screen.findByRole("button", { name: "Queue And Process" }))
+    await screen.findByTestId("wizard-results")
+    expect(useQuickIngestSessionStore.getState().session).toMatchObject({
+      lifecycle: "partial_failure",
+      processingState: { perItemProgress: [{ id: "queued-url-1", status: "failed" }] },
+      resultSummary: { cancelledCount: 0, failedCount: 1 },
+    })
+  })
+
+  it.each([true, false])("keeps a recovered success when a later poll is interrupted (remaining job resolved=%s)", async resolved => {
+    vi.useFakeTimers()
+    mocks.reattachQuickIngestSession.mockResolvedValueOnce({
+      lifecycle: "processing",
+      jobs: [
+        { jobId: 17, sourceItemId: "saved", status: "completed", result: { media_id: 71 } },
+        { jobId: 18, sourceItemId: "pending", status: "running", progressPercent: 40, progressMessage: "Extracting pages" },
+      ],
+    }).mockResolvedValueOnce({ lifecycle: "interrupted", jobs: resolved
+      ? [{ jobId: 18, sourceItemId: "pending", status: "completed", result: { media_id: 72 } }] : [] })
+    useQuickIngestSessionStore.getState().createDraftSession({
+      lifecycle: "processing", currentStep: 4,
+      processingState: { status: "running", bulkStop: "requested", perItemProgress: [], elapsed: 2, estimatedRemaining: 0 },
+      queueItems: ["saved", "pending"].map(id => ({
+        id, kind: "url", url: `https://example.com/${id}.pdf`, detectedType: "pdf", icon: "FileText", fileSize: 0, validation: { valid: true },
+      })),
+      tracking: { mode: "webui-direct", sessionId: "qi-direct-recover-stop", jobIds: [17, 18], jobIdToItemId: { "17": "saved", "18": "pending" } },
+    })
+    render(<QuickIngestWizardModal open onClose={vi.fn()} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(useQuickIngestSessionStore.getState().session?.results).toMatchObject([{ id: "saved", mediaId: 71 }])
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    if (resolved) {
+      expect(useQuickIngestSessionStore.getState().session).toMatchObject({
+        lifecycle: "completed", results: [{ id: "saved", mediaId: 71 }, { id: "pending", mediaId: 72 }],
+      })
+      return
+    }
+    expect(useQuickIngestSessionStore.getState().session).toMatchObject({
+      lifecycle: "interrupted", resultSummary: { totalCount: 2, successCount: 1, failedCount: 0, cancelledCount: 0 },
+      results: [{ id: "saved", mediaId: 71 }],
+      processingState: { perItemProgress: [
+        { id: "saved", status: "complete" },
+        { id: "pending", currentStage: "Extracting pages", progressPercent: 40 },
+      ] },
+    })
+  })
+
+  it("counts a temporarily unreadable restored job beside a confirmed failure on the processing screen", async () => {
+    mocks.useActualProcessingStep = true
+    mocks.reattachQuickIngestSession.mockResolvedValue({
+      lifecycle: "processing", statusUnavailable: true,
+      jobs: [{ jobId: 17, sourceItemId: "failed", status: "failed", error: "PDF unavailable" }],
+    })
+    useQuickIngestSessionStore.getState().createDraftSession({
+      lifecycle: "processing", currentStep: 4,
+      processingState: { status: "running", perItemProgress: [], elapsed: 2, estimatedRemaining: 0 },
+      queueItems: ["failed", "missing"].map(id => ({
+        id, kind: "url", url: `https://example.com/${id}.pdf`, detectedType: "pdf", icon: "FileText", fileSize: 0, validation: { valid: true },
+      })),
+      tracking: { mode: "webui-direct", sessionId: "qi-direct-restore-outage", jobIds: [17, 18], jobIdToItemId: { "17": "failed", "18": "missing" } },
+    })
+    render(<QuickIngestWizardModal open onClose={vi.fn()} />)
+    expect(await screen.findByText("https://example.com/missing.pdf")).toBeVisible()
+    expect(screen.getByText("Status unavailable")).toBeVisible()
+    expect(screen.getByRole("progressbar", { name: "Finished items" })).toHaveAttribute("aria-valuemax", "2")
+  })
+
+  it("does not restart an unacknowledged upload on reload after a bulk stop", async () => {
+    useQuickIngestSessionStore.getState().createDraftSession({
+      lifecycle: "processing", currentStep: 4,
+      processingState: { status: "running", bulkStop: "requested", perItemProgress: [
+        { id: "pending", status: "uploading", progressPercent: 10, currentStage: "Uploading", estimatedRemaining: 0 },
+      ], elapsed: 2, estimatedRemaining: 0 },
+      queueItems: [{ id: "pending", kind: "url", url: "https://example.com/pending.pdf", detectedType: "pdf", icon: "FileText", fileSize: 0, validation: { valid: true } }],
+      tracking: { mode: "webui-direct", sessionId: "qi-direct-recover-upload-stop" },
+    })
+    render(<QuickIngestWizardModal open onClose={vi.fn()} />)
+    await waitFor(() => expect(useQuickIngestSessionStore.getState().session?.lifecycle).toBe("interrupted"))
+    expect(mocks.startQuickIngestSession).not.toHaveBeenCalled()
+  })
+
+  it("stops legacy job-only sessions per job and keeps a rejected source active", async () => {
+    mocks.useActualProcessingStep = true
+    mocks.reattachQuickIngestSession.mockResolvedValue({
+      lifecycle: "processing",
+      jobs: [{ jobId: 77, status: "running", sourceItemId: "a" }, { jobId: 78, status: "running", sourceItemId: "b" }],
+    })
+    mocks.bgRequest.mockImplementation(({ path }) => path.includes("/77?")
+      ? { ok: true, data: { success: true, status: "cancelled" } }
+      : { ok: false, status: 503 })
+    useQuickIngestSessionStore.getState().createDraftSession({
+      lifecycle: "processing", currentStep: 4,
+      queueItems: ["a", "b"].map(id => ({ id, kind: "url", url: `https://example.com/${id}.pdf`, detectedType: "pdf", icon: "FileText", fileSize: 0, validation: { valid: true } })),
+      processingState: { status: "running", perItemProgress: [], elapsed: 2, estimatedRemaining: 0 },
+      tracking: { mode: "webui-direct", jobIds: [77, 78], jobIdToItemId: { "77": "a", "78": "b" } },
+    })
+    render(<QuickIngestWizardModal open onClose={vi.fn()} />)
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel All" }))
+    await waitFor(() => expect(mocks.bgRequest).toHaveBeenCalledTimes(2))
+    expect(screen.getByText("Cancelled", { exact: true })).toBeVisible()
+    expect(screen.getByText("Cancelled: 1")).toBeVisible()
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not confirm the stop")
+    expect(useQuickIngestSessionStore.getState().session?.lifecycle).toBe("processing")
+  })
+
+  it("shows a pending bulk stop and offers another attempt when the server rejects it", async () => {
+    const stop = deferred<any>()
+    mocks.useActualProcessingStep = true
+    mocks.cancelQuickIngestSession.mockReturnValue(stop.promise)
+    mocks.reattachQuickIngestSession.mockResolvedValue({
+      lifecycle: "processing", jobs: [{ jobId: 77, status: "running", sourceItemId: "a" }],
+    })
+    useQuickIngestSessionStore.getState().createDraftSession({
+      lifecycle: "processing", currentStep: 4,
+      queueItems: [{ id: "a", kind: "url", url: "https://example.com/a.pdf", detectedType: "pdf", icon: "FileText", fileSize: 0, validation: { valid: true } }],
+      processingState: { status: "running", perItemProgress: [], elapsed: 2, estimatedRemaining: 0 },
+      tracking: { mode: "webui-direct", sessionId: "qi-direct-reject", batchIds: ["batch-a"], jobIds: [77], jobIdToItemId: { "77": "a" } },
+    })
+    render(<QuickIngestWizardModal open onClose={vi.fn()} />)
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel All" }))
+    expect(await screen.findByText(/Stop requested/)).toBeVisible()
+    await act(async () => { stop.resolve({ ok: false }); await stop.promise })
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not confirm the stop")
+    expect(screen.getByRole("button", { name: "Cancel All" })).toBeEnabled()
+    expect(useQuickIngestSessionStore.getState().session?.lifecycle).toBe("processing")
+  })
+
   it("cancels a refreshed direct session using persisted tracking metadata", async () => {
     mocks.reattachQuickIngestSession.mockResolvedValue({
       lifecycle: "processing",
@@ -3831,7 +4756,7 @@ describe("QuickIngestWizardModal session runtime", () => {
     })
   })
 
-  it("ignores late persisted reattach processing after cancellation", async () => {
+  it("keeps polling active jobs after a bulk stop is requested", async () => {
     vi.useFakeTimers()
     const reattach = deferred<any>()
     mocks.reattachQuickIngestSession.mockReturnValue(reattach.promise)
@@ -3884,14 +4809,15 @@ describe("QuickIngestWizardModal session runtime", () => {
       await Promise.resolve()
     })
 
-    expect(screen.getByTestId("wizard-results")).toHaveTextContent("cancelled:1")
+    expect(screen.getByTestId("wizard-processing")).toHaveTextContent("running:1")
+    expect(useQuickIngestSessionStore.getState().session?.resultSummary.cancelledCount).toBe(0)
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2_000)
     })
-    expect(mocks.reattachQuickIngestSession).toHaveBeenCalledTimes(1)
+    expect(mocks.reattachQuickIngestSession).toHaveBeenCalledTimes(2)
   })
 
-  it("ignores late persisted reattach completion after cancellation", async () => {
+  it("retains completion returned after a bulk stop", async () => {
     const user = userEvent.setup()
     const reattach = deferred<any>()
     mocks.reattachQuickIngestSession.mockReturnValue(reattach.promise)
@@ -3949,9 +4875,9 @@ describe("QuickIngestWizardModal session runtime", () => {
       await Promise.resolve()
     })
 
-    expect(screen.getByTestId("wizard-results")).toHaveTextContent("cancelled:1")
+    expect(screen.getByTestId("wizard-results")).toHaveTextContent("complete:1")
     expect(screen.getByTestId("wizard-result-queued-url-1")).toHaveTextContent(
-      "queued-url-1:cancelled"
+      "queued-url-1:processed"
     )
   })
 

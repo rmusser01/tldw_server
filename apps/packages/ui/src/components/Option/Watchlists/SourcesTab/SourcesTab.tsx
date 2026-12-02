@@ -33,6 +33,7 @@ import {
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
+import { useFetchWatchlistsQuery, useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
 import {
   checkWatchlistSourcesNow,
@@ -40,18 +41,19 @@ import {
   deleteWatchlistSource,
   exportOpml,
   fetchWatchlistJobs,
-  getSourceSeenStats,
   fetchWatchlistSources,
   fetchWatchlistGroups,
   fetchWatchlistTags,
+  getWatchlistSettings,
   restoreWatchlistSource,
   updateWatchlistSource
 } from "@/services/watchlists"
 import type {
-  SourceSeenStats,
+  WatchlistGroup,
   WatchlistJob,
   WatchlistSource,
   WatchlistSourceCreate,
+  WatchlistTag,
   SourceType
 } from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
@@ -76,7 +78,8 @@ import {
   SOURCE_DELETE_UNDO_WINDOW_SECONDS,
   toSourceRestoreId
 } from "./source-undo"
-import { getSourceStatusVisual, type SourceStatusIconToken } from "./sourceStatus"
+import { Badge } from "@/components/ui/primitives/Badge"
+import { SOURCE_STATUS_BADGE, getSourceStatusVisual, isSourcePaused, type SourceStatusIconToken } from "./sourceStatus"
 import { findActiveSourceUsage, mapActiveSourceUsage } from "./source-usage"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
@@ -89,7 +92,10 @@ const SOURCE_TYPE_COLORS: Record<SourceType, string> = {
   site: "green",
   forum: "purple"
 }
-type SourceHealthSnapshot = Pick<SourceSeenStats, "defer_until" | "consec_not_modified">
+const EMPTY_SOURCES: WatchlistSource[] = []
+const EMPTY_GROUPS: WatchlistGroup[] = []
+const EMPTY_TAGS: WatchlistTag[] = []
+const CATALOG_PARAMS = { page: 1, size: 200 }
 const CLIENT_FILTER_PAGE_SIZE = 200
 const CLIENT_FILTER_MAX_ITEMS = 1000
 const SOURCE_USAGE_LOOKUP_PAGE_SIZE = 200
@@ -118,6 +124,7 @@ const persistDisclosureState = (key: string, value: boolean): void => {
   }
 }
 
+// The app stylesheet gives every antd Tag the same neutral colours; Badge keeps the meaning.
 const renderSourceStatusIcon = (iconToken: SourceStatusIconToken) => {
   if (iconToken === "healthy") return <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
   if (iconToken === "activity") return <LoaderCircle className="h-3.5 w-3.5" aria-hidden />
@@ -141,16 +148,9 @@ export const SourcesTab: React.FC = () => {
   const { isConstrained } = useWatchlistsViewport()
 
   // Store state
-  const sources = useWatchlistsStore((s) => s.sources)
-  const sourcesLoading = useWatchlistsStore((s) => s.sourcesLoading)
-  const sourcesTotal = useWatchlistsStore((s) => s.sourcesTotal)
   const sourcesSearch = useWatchlistsStore((s) => s.sourcesSearch)
   const sourcesPage = useWatchlistsStore((s) => s.sourcesPage)
   const sourcesPageSize = useWatchlistsStore((s) => s.sourcesPageSize)
-  const tags = useWatchlistsStore((s) => s.tags)
-  const groups = useWatchlistsStore((s) => s.groups)
-  const settings = useWatchlistsStore((s) => s.settings)
-  const groupsLoading = useWatchlistsStore((s) => s.groupsLoading)
   const selectedGroupId = useWatchlistsStore((s) => s.selectedGroupId)
   const selectedTagName = useWatchlistsStore((s) => s.selectedTagName)
   const sourceFormOpen = useWatchlistsStore((s) => s.sourceFormOpen)
@@ -158,22 +158,14 @@ export const SourcesTab: React.FC = () => {
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
 
   // Store actions
-  const setSources = useWatchlistsStore((s) => s.setSources)
-  const setSourcesLoading = useWatchlistsStore((s) => s.setSourcesLoading)
   const setSourcesSearch = useWatchlistsStore((s) => s.setSourcesSearch)
   const setSourcesPage = useWatchlistsStore((s) => s.setSourcesPage)
   const setSourcesPageSize = useWatchlistsStore((s) => s.setSourcesPageSize)
-  const setTags = useWatchlistsStore((s) => s.setTags)
-  const setGroups = useWatchlistsStore((s) => s.setGroups)
-  const setGroupsLoading = useWatchlistsStore((s) => s.setGroupsLoading)
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const setSelectedGroupId = useWatchlistsStore((s) => s.setSelectedGroupId)
   const setSelectedTagName = useWatchlistsStore((s) => s.setSelectedTagName)
   const openSourceForm = useWatchlistsStore((s) => s.openSourceForm)
   const closeSourceForm = useWatchlistsStore((s) => s.closeSourceForm)
-  const addSource = useWatchlistsStore((s) => s.addSource)
-  const updateSourceInList = useWatchlistsStore((s) => s.updateSourceInList)
-  const removeSource = useWatchlistsStore((s) => s.removeSource)
 
   // Local state
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<string | null>(
@@ -186,12 +178,67 @@ export const SourcesTab: React.FC = () => {
   const [checkingSourceIds, setCheckingSourceIds] = useState<number[]>([])
   const [importOpen, setImportOpen] = useState(false)
   const [seenDrawerSourceId, setSeenDrawerSourceId] = useState<number | null>(null)
-  const [sourceHealthById, setSourceHealthById] = useState<Record<number, SourceHealthSnapshot>>({})
-  const [sourcesLoadError, setSourcesLoadError] = useState<ReturnType<typeof mapWatchlistsError> | null>(null)
   const [showAdvancedColumns, setShowAdvancedColumns] = useState<boolean>(() => {
     const stored = readStoredDisclosureState(SOURCES_ADVANCED_COLUMNS_STORAGE_KEY)
     return stored ?? false
   })
+  const invalidateWatchlists = useInvalidateWatchlists()
+  const isCurrentAccount = useIsCurrentWatchlistsAccount()
+  const fetchWatchlistsQuery = useFetchWatchlistsQuery()
+  const refreshSourceCatalog = useCallback(
+    () => invalidateWatchlists("sources", "source-seen", "groups", "tags", "job-preview", "overview"),
+    [invalidateWatchlists]
+  )
+  const sourceFilters = {
+    watchlist_id: selectedWatchlistId ?? undefined,
+    q: sourcesSearch || undefined,
+    tags: selectedTagName ? [selectedTagName] : undefined,
+    groups: selectedGroupId != null ? [selectedGroupId] : undefined
+  }
+  const sourceParams = { ...sourceFilters, page: sourcesPage, size: sourcesPageSize }
+  const sourcesQuery = useWatchlistsQuery(
+    "sources",
+    selectedTypeFilter ? { ...sourceParams, sourceType: selectedTypeFilter } : sourceParams,
+    async ({ signal }) => {
+      if (!selectedTypeFilter) return fetchWatchlistSources(sourceParams, signal)
+
+      const items: WatchlistSource[] = []
+      for (let page = 1; items.length < CLIENT_FILTER_MAX_ITEMS; page += 1) {
+        const result = await fetchWatchlistSources({
+          ...sourceFilters,
+          page,
+          size: CLIENT_FILTER_PAGE_SIZE
+        }, signal)
+        const batch = Array.isArray(result.items) ? result.items : []
+        items.push(...batch)
+        if (items.length >= result.total || batch.length < CLIENT_FILTER_PAGE_SIZE) break
+      }
+      const matching = items.filter((source) => source.source_type === selectedTypeFilter)
+      return {
+        items: matching.slice((sourcesPage - 1) * sourcesPageSize, sourcesPage * sourcesPageSize),
+        total: matching.length
+      }
+    }
+  )
+  const sources = Array.isArray(sourcesQuery.data?.items) ? sourcesQuery.data.items : EMPTY_SOURCES
+  const sourcesLoading = sourcesQuery.isFetching
+  const sourcesTotal = sourcesQuery.data?.total ?? sources.length
+  const sourcesLoadError = sourcesQuery.error
+    ? mapWatchlistsError(sourcesQuery.error, {
+        t,
+        context: t("watchlists:sources.title", "Feeds"),
+        fallbackMessage: t("watchlists:sources.fetchError", "Failed to load feeds")
+      })
+    : null
+  const refreshSources = () => void invalidateWatchlists("sources", "source-seen")
+
+  const groupsQuery = useWatchlistsQuery("groups", CATALOG_PARAMS, ({ signal }) => fetchWatchlistGroups(CATALOG_PARAMS, signal))
+  const groups = Array.isArray(groupsQuery.data?.items) ? groupsQuery.data.items : EMPTY_GROUPS
+  const groupsLoading = groupsQuery.isFetching
+  const { data: tagsPage } = useWatchlistsQuery("tags", CATALOG_PARAMS, ({ signal }) => fetchWatchlistTags(CATALOG_PARAMS, signal))
+  const tags = Array.isArray(tagsPage?.items) ? tagsPage.items : EMPTY_TAGS
+  const { data: settings } = useWatchlistsQuery("settings", {}, ({ signal }) => getWatchlistSettings(signal))
+
   const selectedSources = useMemo(
     () => sources.filter((source) => selectedRowKeys.includes(source.id)),
     [sources, selectedRowKeys]
@@ -223,137 +270,6 @@ export const SourcesTab: React.FC = () => {
   })
   const tableEmptyDescription = getSourcesTableEmptyDescription(hasActiveFilters)
 
-  const loadSourceHealth = useCallback(async (items: WatchlistSource[]) => {
-    if (!Array.isArray(items) || items.length === 0) {
-      setSourceHealthById({})
-      return
-    }
-
-    const results = await Promise.allSettled(
-      items.map((source) => getSourceSeenStats(source.id, { keys_limit: 1 }))
-    )
-
-    const next: Record<number, SourceHealthSnapshot> = {}
-    results.forEach((result, index) => {
-      if (result.status !== "fulfilled") return
-      next[items[index].id] = {
-        defer_until: result.value.defer_until,
-        consec_not_modified: result.value.consec_not_modified
-      }
-    })
-
-    setSourceHealthById(next)
-  }, [])
-
-  // Fetch sources
-  const loadSources = useCallback(async () => {
-    setSourcesLoading(true)
-    try {
-      const useClientFilter = Boolean(selectedTypeFilter)
-      const baseParams = {
-        watchlist_id: selectedWatchlistId ?? undefined,
-        q: sourcesSearch || undefined,
-        tags: selectedTagName ? [selectedTagName] : undefined,
-        groups: selectedGroupId != null ? [selectedGroupId] : undefined
-      }
-      let items: WatchlistSource[] = []
-      let total = 0
-
-      if (useClientFilter) {
-        let page = 1
-        while (items.length < CLIENT_FILTER_MAX_ITEMS) {
-          const result = await fetchWatchlistSources({
-            ...baseParams,
-            page,
-            size: CLIENT_FILTER_PAGE_SIZE
-          })
-          const batch = Array.isArray(result.items) ? result.items : []
-          if (page === 1) total = result.total || batch.length
-          items = items.concat(batch)
-          if (items.length >= total || batch.length < CLIENT_FILTER_PAGE_SIZE) {
-            break
-          }
-          page += 1
-        }
-      } else {
-        const result = await fetchWatchlistSources({
-          ...baseParams,
-          page: sourcesPage,
-          size: sourcesPageSize
-        })
-        items = Array.isArray(result.items) ? result.items : []
-        total = result.total || items.length
-      }
-
-      if (selectedTypeFilter) {
-        items = items.filter((source) => source.source_type === selectedTypeFilter)
-      }
-
-      total = useClientFilter ? items.length : total
-      const pagedItems = useClientFilter
-        ? items.slice((sourcesPage - 1) * sourcesPageSize, sourcesPage * sourcesPageSize)
-        : items
-
-      setSources(pagedItems, total)
-      setSourcesLoadError(null)
-      void loadSourceHealth(pagedItems)
-    } catch (err) {
-      console.error("Failed to fetch sources:", err)
-      setSourcesLoadError(
-        mapWatchlistsError(err, {
-          t,
-          context: t("watchlists:sources.title", "Feeds"),
-          fallbackMessage: t("watchlists:sources.fetchError", "Failed to load feeds")
-        })
-      )
-    } finally {
-      setSourcesLoading(false)
-    }
-  }, [
-    sourcesSearch,
-    selectedTagName,
-    selectedTypeFilter,
-    selectedGroupId,
-    selectedWatchlistId,
-    sourcesPage,
-    sourcesPageSize,
-    setSources,
-    setSourcesLoading,
-    loadSourceHealth,
-    t
-  ])
-
-  // Fetch tags
-  const loadTags = useCallback(async () => {
-    try {
-      const result = await fetchWatchlistTags({ page: 1, size: 200 })
-      setTags(Array.isArray(result.items) ? result.items : [])
-    } catch (err) {
-      console.error("Failed to fetch tags:", err)
-      setTags([])
-    }
-  }, [setTags])
-
-  const loadGroups = useCallback(async () => {
-    setGroupsLoading(true)
-    try {
-      const result = await fetchWatchlistGroups({ page: 1, size: 200 })
-      setGroups(Array.isArray(result.items) ? result.items : [])
-    } catch (err) {
-      console.error("Failed to fetch groups:", err)
-      setGroups([])
-    } finally {
-      setGroupsLoading(false)
-    }
-  }, [setGroups, setGroupsLoading])
-
-  // Initial load
-  useEffect(() => {
-    loadSources()
-    loadTags()
-    loadGroups()
-  }, [loadSources, loadTags, loadGroups])
-
   useEffect(() => {
     if (selectedRowKeys.length === 0 && bulkMoveTargetValue !== null) {
       setBulkMoveTargetValue(null)
@@ -367,10 +283,10 @@ export const SourcesTab: React.FC = () => {
   // Handle toggle active
   const handleToggleActive = async (source: WatchlistSource) => {
     try {
-      const updated = await updateWatchlistSource(source.id, {
+      await updateWatchlistSource(source.id, {
         active: !source.active
       })
-      updateSourceInList(source.id, updated)
+      void invalidateWatchlists("sources", "job-preview", "overview")
       message.success(
         source.active
           ? t("watchlists:sources.disabled", "Source disabled")
@@ -382,36 +298,31 @@ export const SourcesTab: React.FC = () => {
     }
   }
 
-  const loadJobsForSourceUsageCheck = useCallback(async () => {
-    const allJobs: WatchlistJob[] = []
-    let page = 1
-
-    while (page <= SOURCE_USAGE_LOOKUP_MAX_PAGES) {
-      const response = await fetchWatchlistJobs({
-        watchlist_id: selectedWatchlistId ?? undefined,
-        page,
-        size: SOURCE_USAGE_LOOKUP_PAGE_SIZE
-      })
-      const pageItems = Array.isArray(response.items) ? response.items : []
-      allJobs.push(...pageItems)
-      if (
-        pageItems.length < SOURCE_USAGE_LOOKUP_PAGE_SIZE ||
-        allJobs.length >= Number(response.total || 0)
-      ) {
-        break
-      }
-      page += 1
+  const loadJobsForSourceUsageCheck = useCallback(() => {
+    const params = {
+      watchlist_id: selectedWatchlistId ?? undefined,
+      size: SOURCE_USAGE_LOOKUP_PAGE_SIZE
     }
-
-    return allJobs
-  }, [selectedWatchlistId])
+    return fetchWatchlistsQuery("jobs", { ...params, maxPages: SOURCE_USAGE_LOOKUP_MAX_PAGES }, async ({ signal }) => {
+      const allJobs: WatchlistJob[] = []
+      for (let page = 1; page <= SOURCE_USAGE_LOOKUP_MAX_PAGES; page += 1) {
+        const response = await fetchWatchlistJobs({ ...params, page }, signal)
+        const pageItems = Array.isArray(response.items) ? response.items : []
+        allJobs.push(...pageItems)
+        if (pageItems.length < params.size || allJobs.length >= Number(response.total || 0)) break
+      }
+      return allJobs
+    })
+  }, [fetchWatchlistsQuery, selectedWatchlistId])
 
   // Handle delete
   const handleDelete = async (sourceId: number) => {
+    if (!isCurrentAccount()) return
     const deletedSource = sources.find((source) => source.id === sourceId)
     try {
       const deleteResult = await deleteWatchlistSource(sourceId)
-      removeSource(sourceId)
+      if (!isCurrentAccount()) return
+      void refreshSourceCatalog()
       if (!deletedSource) {
         message.success(t("watchlists:sources.deleted", "Feed deleted"))
         return
@@ -429,10 +340,8 @@ export const SourcesTab: React.FC = () => {
           { seconds: undoWindowSeconds }
         ),
         duration: undoWindowSeconds,
-        onDismiss: () => {
-          void loadSources()
-        },
         onUndo: async () => {
+          if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
           try {
             await restoreWatchlistSource(toSourceRestoreId(deletedSource))
           } catch (restoreErr) {
@@ -447,7 +356,7 @@ export const SourcesTab: React.FC = () => {
             })
             throw new Error(restoreError.description)
           } finally {
-            await loadSources()
+            await refreshSourceCatalog()
           }
         }
       })
@@ -463,6 +372,7 @@ export const SourcesTab: React.FC = () => {
       const jobs = await loadJobsForSourceUsageCheck()
       activeUsage = findActiveSourceUsage(jobs, source.id)
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return
       console.error("Failed to check source usage:", err)
       message.warning(
         t(
@@ -472,6 +382,7 @@ export const SourcesTab: React.FC = () => {
       )
     }
 
+    if (!isCurrentAccount()) return
     const usageCount = activeUsage.length
     Modal.confirm({
       title: usageCount > 0
@@ -482,10 +393,9 @@ export const SourcesTab: React.FC = () => {
           <p>
             {t(
               "watchlists:sources.deleteConfirmInUseDescription",
-              "This feed is referenced by {{count}} active monitor{{plural}}. Deleting it may break scheduled runs.",
+              "This feed is referenced by {{count}} active monitors. Deleting it may break scheduled runs.",
               {
-                count: usageCount,
-                plural: usageCount === 1 ? "" : "s"
+                count: usageCount
               }
             )}
           </p>
@@ -505,10 +415,9 @@ export const SourcesTab: React.FC = () => {
             <p className="text-xs text-text-muted">
               {t(
                 "watchlists:sources.deleteConfirmInUseMore",
-                "+{{count}} more active monitor{{plural}}",
+                "+{{count}} more active monitors",
                 {
-                  count: usageCount - 5,
-                  plural: usageCount - 5 === 1 ? "" : "s"
+                  count: usageCount - 5
                 }
               )}
             </p>
@@ -528,10 +437,10 @@ export const SourcesTab: React.FC = () => {
       okButtonProps: { danger: true },
       onOk: () => handleDelete(source.id)
     })
-  }, [handleDelete, loadJobsForSourceUsageCheck, t])
+  }, [handleDelete, isCurrentAccount, loadJobsForSourceUsageCheck, t])
 
   const handleBulkToggle = async (active: boolean) => {
-    if (selectedSources.length === 0) return
+    if (!isCurrentAccount() || selectedSources.length === 0) return
     const toggledSources = [...selectedSources]
     setBulkWorking(true)
     try {
@@ -545,7 +454,6 @@ export const SourcesTab: React.FC = () => {
       results.forEach((result, idx) => {
         if (result.status === "fulfilled") {
           const source = toggledSources[idx]
-          updateSourceInList(source.id, result.value)
           previouslyToggledSources.push(source)
           successCount += 1
         }
@@ -553,6 +461,7 @@ export const SourcesTab: React.FC = () => {
       const failedCount = toggledSources.length - successCount
 
       if (successCount > 0) {
+        void refreshSourceCatalog()
         showUndoNotification({
           title: t(
             "watchlists:sources.undoBulkToggleTitle",
@@ -565,10 +474,8 @@ export const SourcesTab: React.FC = () => {
             { seconds: SOURCE_DELETE_UNDO_WINDOW_SECONDS }
           ),
           duration: SOURCE_DELETE_UNDO_WINDOW_SECONDS,
-          onDismiss: () => {
-            void loadSources()
-          },
           onUndo: async () => {
+            if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
             const restoreResults = await Promise.allSettled(
               previouslyToggledSources.map((source) =>
                 updateWatchlistSource(source.id, { active: source.active })
@@ -576,15 +483,15 @@ export const SourcesTab: React.FC = () => {
             )
             let restoredCount = 0
             let restoreFailures = 0
-            restoreResults.forEach((result, idx) => {
+            restoreResults.forEach((result) => {
               if (result.status === "fulfilled") {
-                updateSourceInList(previouslyToggledSources[idx].id, result.value)
                 restoredCount += 1
               } else {
                 restoreFailures += 1
               }
             })
 
+            await refreshSourceCatalog()
             if (restoreFailures > 0) {
               throw new Error(
                 t(
@@ -625,7 +532,7 @@ export const SourcesTab: React.FC = () => {
   }
 
   const handleBulkDelete = async () => {
-    if (selectedSources.length === 0) return
+    if (!isCurrentAccount() || selectedSources.length === 0) return
     const deletedSources = [...selectedSources]
     setBulkWorking(true)
     try {
@@ -638,7 +545,6 @@ export const SourcesTab: React.FC = () => {
       results.forEach((result, idx) => {
         if (result.status === "fulfilled") {
           const removedSource = deletedSources[idx]
-          removeSource(removedSource.id)
           removedSources.push(removedSource)
           successfulDeletePayloads.push(result.value)
           successCount += 1
@@ -647,6 +553,7 @@ export const SourcesTab: React.FC = () => {
       const failedCount = deletedSources.length - successCount
 
       if (successCount > 0) {
+        void refreshSourceCatalog()
         const undoWindow = resolveBulkSourceUndoWindow(
           successfulDeletePayloads,
           SOURCE_DELETE_UNDO_WINDOW_SECONDS
@@ -671,15 +578,13 @@ export const SourcesTab: React.FC = () => {
           ),
           description: `${undoDescription}${variableWindowHint}`,
           duration: undoWindow.seconds,
-          onDismiss: () => {
-            void loadSources()
-          },
           onUndo: async () => {
+            if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
             const restoreSummary = await restoreDeletedSources(
               removedSources,
               restoreWatchlistSource
             )
-            await loadSources()
+            await refreshSourceCatalog()
             if (restoreSummary.failed > 0) {
               throw new Error(
                 t(
@@ -745,7 +650,7 @@ export const SourcesTab: React.FC = () => {
   }, [selectedSourceSummary, selectedSources, t])
 
   const requestBulkDelete = useCallback(async () => {
-    if (selectedSources.length === 0) return
+    if (!isCurrentAccount() || selectedSources.length === 0) return
 
     const selectedIds = selectedSources.map((source) => source.id)
     let usageMap = new Map<number, Array<{ id: number; name: string }>>()
@@ -754,6 +659,7 @@ export const SourcesTab: React.FC = () => {
       const jobs = await loadJobsForSourceUsageCheck()
       usageMap = mapActiveSourceUsage(jobs, selectedIds)
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return
       console.error("Failed to check selected source usage:", err)
       message.warning(
         t(
@@ -763,6 +669,7 @@ export const SourcesTab: React.FC = () => {
       )
     }
 
+    if (!isCurrentAccount()) return
     const impactedSourcesCount = selectedIds.filter((id) => (usageMap.get(id)?.length ?? 0) > 0).length
     const impactedJobs = Array.from(
       new Map(
@@ -795,12 +702,12 @@ export const SourcesTab: React.FC = () => {
               <p>
                 {t(
                   "watchlists:sources.bulkDeleteConfirmInUseSummary",
-                  "{{sources}} selected feed{{sourcesPlural}} are referenced by {{jobs}} active monitor{{jobsPlural}}.",
+                  "{{count}} selected feeds are referenced by {{monitors}}.",
                   {
-                    sources: impactedSourcesCount,
-                    sourcesPlural: impactedSourcesCount === 1 ? "" : "s",
-                    jobs: impactedJobs.length,
-                    jobsPlural: impactedJobs.length === 1 ? "" : "s"
+                    count: impactedSourcesCount,
+                    monitors: t("watchlists:sources.activeMonitorCount", "{{count}} active monitors", {
+                      count: impactedJobs.length
+                    })
                   }
                 )}
               </p>
@@ -813,10 +720,9 @@ export const SourcesTab: React.FC = () => {
                 <p className="text-xs text-text-muted">
                   {t(
                     "watchlists:sources.bulkDeleteConfirmInUseMore",
-                    "+{{count}} more active monitor{{plural}}",
+                    "+{{count}} more active monitors",
                     {
-                      count: impactedJobs.length - 5,
-                      plural: impactedJobs.length - 5 === 1 ? "" : "s"
+                      count: impactedJobs.length - 5
                     }
                   )}
                 </p>
@@ -830,10 +736,10 @@ export const SourcesTab: React.FC = () => {
       okButtonProps: { danger: true },
       onOk: () => handleBulkDelete()
     })
-  }, [handleBulkDelete, loadJobsForSourceUsageCheck, selectedSourceSummary, selectedSources, t])
+  }, [handleBulkDelete, isCurrentAccount, loadJobsForSourceUsageCheck, selectedSourceSummary, selectedSources, t])
 
   const handleBulkMoveToGroup = useCallback(async (targetGroupId: number | null) => {
-    if (selectedSources.length === 0) return
+    if (!isCurrentAccount() || selectedSources.length === 0) return
     const movedSources = [...selectedSources]
     const previousGroupIdsBySourceId = new Map<number, number[]>()
     movedSources.forEach((source) => {
@@ -855,13 +761,13 @@ export const SourcesTab: React.FC = () => {
       results.forEach((result, idx) => {
         if (result.status !== "fulfilled") return
         const source = movedSources[idx]
-        updateSourceInList(source.id, result.value)
         updatedSources.push(source)
         successCount += 1
       })
       const failedCount = movedSources.length - successCount
 
       if (successCount > 0) {
+        void refreshSourceCatalog()
         showUndoNotification({
           title: t("watchlists:sources.undoBulkMoveTitle", "Moved {{count}} feeds", {
             count: successCount
@@ -872,10 +778,8 @@ export const SourcesTab: React.FC = () => {
             { seconds: SOURCE_DELETE_UNDO_WINDOW_SECONDS }
           ),
           duration: SOURCE_DELETE_UNDO_WINDOW_SECONDS,
-          onDismiss: () => {
-            void loadSources()
-          },
           onUndo: async () => {
+            if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
             const restoreResults = await Promise.allSettled(
               updatedSources.map((source) =>
                 updateWatchlistSource(source.id, {
@@ -885,14 +789,14 @@ export const SourcesTab: React.FC = () => {
             )
             let restoredCount = 0
             let restoreFailures = 0
-            restoreResults.forEach((result, idx) => {
+            restoreResults.forEach((result) => {
               if (result.status === "fulfilled") {
-                updateSourceInList(updatedSources[idx].id, result.value)
                 restoredCount += 1
               } else {
                 restoreFailures += 1
               }
             })
+            await refreshSourceCatalog()
             if (restoreFailures > 0) {
               throw new Error(
                 t(
@@ -930,7 +834,7 @@ export const SourcesTab: React.FC = () => {
       setSelectedRowKeys([])
       setBulkMoveTargetValue(null)
     }
-  }, [loadSources, selectedSources, showUndoNotification, t, updateSourceInList])
+  }, [isCurrentAccount, refreshSourceCatalog, selectedSources, showUndoNotification, t])
 
   const requestBulkMoveToGroup = useCallback(() => {
     if (selectedSources.length === 0 || bulkMoveTargetValue == null) return
@@ -974,7 +878,7 @@ export const SourcesTab: React.FC = () => {
 
   const executeCheckNow = useCallback(async (sourceIds: number[]) => {
     const normalizedIds = normalizeSourceIds(sourceIds)
-    if (normalizedIds.length === 0) return
+    if (!isCurrentAccount() || normalizedIds.length === 0) return
 
     setCheckingSourceIds((prev) => Array.from(new Set([...prev, ...normalizedIds])))
     try {
@@ -1002,10 +906,9 @@ export const SourcesTab: React.FC = () => {
             <span>
               {t(
                 "watchlists:sources.checkNowSuccess",
-                "Checked {{count}} source{{plural}}",
+                "Checked {{count}} sources",
                 {
-                  count: successCount,
-                  plural: successCount === 1 ? "" : "s"
+                  count: successCount
                 }
               )}{" "}
               {viewRunsAction}
@@ -1018,10 +921,9 @@ export const SourcesTab: React.FC = () => {
             <span>
               {t(
                 "watchlists:sources.checkNowPartial",
-                "Checked {{success}} source{{successPlural}}, {{failed}} failed",
+                "Checked {{count}} sources, {{failed}} failed",
                 {
-                  success: successCount,
-                  successPlural: successCount === 1 ? "" : "s",
+                  count: successCount,
                   failed: failedCount
                 }
               )}{" "}
@@ -1033,14 +935,14 @@ export const SourcesTab: React.FC = () => {
         message.error(t("watchlists:sources.checkNowError", "Failed to check selected sources"))
       }
 
-      await loadSources()
+      await invalidateWatchlists("sources", "source-seen", "job-preview", "runs", "items", "outputs", "overview")
     } catch (err) {
       console.error("Failed to check sources now:", err)
       message.error(t("watchlists:sources.checkNowError", "Failed to check selected sources"))
     } finally {
       setCheckingSourceIds((prev) => prev.filter((id) => !normalizedIds.includes(id)))
     }
-  }, [loadSources, setActiveTab, t])
+  }, [invalidateWatchlists, isCurrentAccount, setActiveTab, t])
 
   const requestCheckNow = useCallback((sourceIds: number[]) => {
     const normalizedIds = normalizeSourceIds(sourceIds)
@@ -1104,12 +1006,12 @@ export const SourcesTab: React.FC = () => {
     }
   ) => {
     try {
+      if (!isCurrentAccount()) return
       if (sourceFormEditId) {
-        const updated = await updateWatchlistSource(sourceFormEditId, values)
-        updateSourceInList(sourceFormEditId, updated)
+        await updateWatchlistSource(sourceFormEditId, values)
         message.success(t("watchlists:sources.updated", "Source updated"))
       } else {
-        const created = await createWatchlistSource({
+        await createWatchlistSource({
           ...values,
           ...(sourceCloneDraft
             ? {
@@ -1121,7 +1023,6 @@ export const SourcesTab: React.FC = () => {
                 watchlist_id: selectedWatchlistId ?? undefined
               })
         })
-        addSource(created)
         message.success(
           sourceCloneDraft
             ? t(
@@ -1132,7 +1033,7 @@ export const SourcesTab: React.FC = () => {
         )
       }
       handleCloseSourceForm()
-      loadTags() // Refresh tags in case new ones were added
+      void refreshSourceCatalog()
     } catch (err) {
       console.error("Failed to save source:", err)
       message.error(t("watchlists:sources.saveError", "Failed to save source"))
@@ -1199,7 +1100,6 @@ export const SourcesTab: React.FC = () => {
       title: t("watchlists:sources.columns.name", "Name"),
       dataIndex: "name",
       key: "name",
-      width: 260,
       render: (name: string, record) => {
         const safeUrl = safeExternalUrl(record.url)
         return (
@@ -1214,10 +1114,10 @@ export const SourcesTab: React.FC = () => {
                   rel="noopener noreferrer"
                   aria-label={t(
                     "watchlists:accessibilityHardening.source.openWebsite",
-                    "Open source website: {{name}}",
+                    "Open feed website: {{name}}",
                     { name: record.name }
                   )}
-                  className="text-text-subtle hover:text-text-muted"
+                  className="inline-flex min-h-6 min-w-6 items-center justify-center text-text-subtle hover:text-text-muted"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <ExternalLink className="h-3.5 w-3.5" aria-hidden />
@@ -1229,18 +1129,12 @@ export const SourcesTab: React.FC = () => {
             <div className="text-xs text-text-muted" data-testid={`source-compact-summary-${record.id}`}>
               {t(
                 "watchlists:sources.compactSummary",
-                "{{groups}} {{groupLabel}} • {{tags}} {{tagLabel}}",
+                "{{groups}} • {{tags}}",
                 {
-                  groups: toNormalizedGroupIds(record).length,
-                  groupLabel:
-                    toNormalizedGroupIds(record).length === 1
-                      ? t("watchlists:sources.compactSummaryGroupSingular", "group")
-                      : t("watchlists:sources.compactSummaryGroupPlural", "groups"),
-                  tags: (record.tags || []).length,
-                  tagLabel:
-                    (record.tags || []).length === 1
-                      ? t("watchlists:sources.compactSummaryTagSingular", "tag")
-                      : t("watchlists:sources.compactSummaryTagPlural", "tags")
+                  groups: t("watchlists:sources.groupCount", "{{count}} groups", {
+                    count: toNormalizedGroupIds(record).length
+                  }),
+                  tags: t("watchlists:sources.tagCount", "{{count}} tags", { count: (record.tags || []).length })
                 }
               )}
             </div>
@@ -1253,7 +1147,7 @@ export const SourcesTab: React.FC = () => {
       title: t("watchlists:sources.columns.type", "Type"),
       dataIndex: "source_type",
       key: "source_type",
-      width: 100,
+      width: 80,
       render: (type: SourceType) => (
         <Tag color={SOURCE_TYPE_COLORS[type] || "default"}>
           {type.toUpperCase()}
@@ -1263,47 +1157,14 @@ export const SourcesTab: React.FC = () => {
     {
       title: t("watchlists:sources.columns.status", "Status"),
       key: "status",
-      width: 300,
-      render: (_, record) => {
-        const statusVisual = getSourceStatusVisual(record.status, record.active)
-        const health = sourceHealthById[record.id]
-        const deferUntil = health?.defer_until
-        const consecutiveNotModified = health?.consec_not_modified ?? 0
-        const hasBackoff = typeof deferUntil === "string" && deferUntil.length > 0
-
-        return (
-          <div className="flex flex-wrap items-center gap-1">
-            <Tag color={statusVisual.color}>
-              <span className="inline-flex items-center gap-1">
-                {renderSourceStatusIcon(statusVisual.iconToken)}
-                <span>{statusVisual.label}</span>
-              </span>
-            </Tag>
-            {consecutiveNotModified > 0 && (
-              <Tag color={consecutiveNotModified >= 5 ? "red" : "gold"}>
-                {t("watchlists:sources.staleCount", "Stale x{{count}}", {
-                  count: consecutiveNotModified
-                })}
-              </Tag>
-            )}
-            {hasBackoff && (
-              <Tooltip title={new Date(deferUntil).toLocaleString()}>
-                <Tag color="gold">
-                  {t("watchlists:sources.backoffUntil", "Backoff {{time}}", {
-                    time: formatRelativeTime(deferUntil, t, { compact: true })
-                  })}
-                </Tag>
-              </Tooltip>
-            )}
-          </div>
-        )
-      }
+      width: 180,
+      render: (_, record) => renderSourceStatus(record)
     },
     {
-      title: t("watchlists:sources.columns.lastScraped", "Last Scraped"),
+      title: t("watchlists:sources.columns.lastScraped", "Last checked"),
       dataIndex: "last_scraped_at",
       key: "last_scraped_at",
-      width: 190,
+      width: 150,
       render: (date: string | null, record) => {
         const checkNowLoading = checkingSourceIds.includes(record.id)
         const checkNowTooltip = t(
@@ -1345,7 +1206,7 @@ export const SourcesTab: React.FC = () => {
       title: t("watchlists:sources.columns.active", "Active"),
       dataIndex: "active",
       key: "active",
-      width: 140,
+      width: 120,
       align: "center",
       render: (active: boolean, record) => (
         <span className="inline-flex items-center gap-2">
@@ -1374,16 +1235,16 @@ export const SourcesTab: React.FC = () => {
             <Button
               type="text"
               size="small"
-              aria-label={t("watchlists:accessibilityHardening.source.edit", "Edit source: {{name}}", { name: record.name })}
+              aria-label={t("watchlists:accessibilityHardening.source.edit", "Edit feed: {{name}}", { name: record.name })}
               icon={<Edit2 className="h-4 w-4" aria-hidden />}
               onClick={() => handleOpenExistingSourceForm(record.id)}
             />
           </Tooltip>
-          <Tooltip title={t("watchlists:sources.seenInfo", "Source Health & Dedup Stats")}>
+          <Tooltip title={t("watchlists:sources.seenInfo", "Feed health")}>
             <Button
               type="text"
               size="small"
-              aria-label={t("watchlists:accessibilityHardening.source.openHealth", "Open source health: {{name}}", { name: record.name })}
+              aria-label={t("watchlists:accessibilityHardening.source.openHealth", "Open feed health: {{name}}", { name: record.name })}
               icon={<Eye className="h-4 w-4" aria-hidden />}
               onClick={() => setSeenDrawerSourceId(record.id)}
             />
@@ -1402,7 +1263,7 @@ export const SourcesTab: React.FC = () => {
               type="text"
               size="small"
               danger
-              aria-label={t("watchlists:accessibilityHardening.source.delete", "Delete source: {{name}}", { name: record.name })}
+              aria-label={t("watchlists:accessibilityHardening.source.delete", "Delete feed: {{name}}", { name: record.name })}
               icon={<Trash2 className="h-4 w-4" aria-hidden />}
               onClick={() => void requestDeleteConfirmation(record)}
             />
@@ -1417,33 +1278,43 @@ export const SourcesTab: React.FC = () => {
     : columns
 
   const renderSourceStatus = (source: WatchlistSource) => {
-    const statusVisual = getSourceStatusVisual(source.status, source.active)
-    const health = sourceHealthById[source.id]
-    const deferUntil = health?.defer_until
-    const consecutiveNotModified = health?.consec_not_modified ?? 0
-    const hasBackoff = typeof deferUntil === "string" && deferUntil.length > 0
+    const statusVisual = getSourceStatusVisual(source.status, source.active, t)
+    const deferUntil = source.defer_until
+    const consecutiveNotModified = source.consec_not_modified ?? 0
+    const hasBackoff = source.active && typeof deferUntil === "string" && Date.parse(deferUntil) > Date.now()
 
     return (
       <div className="flex flex-wrap items-center gap-1">
-        <Tag color={statusVisual.color}>
+        <Badge variant={SOURCE_STATUS_BADGE[statusVisual.color]}>
           <span className="inline-flex items-center gap-1">
             {renderSourceStatusIcon(statusVisual.iconToken)}
             <span>{statusVisual.label}</span>
           </span>
-        </Tag>
-        {consecutiveNotModified > 0 && (
-          <Tag color={consecutiveNotModified >= 5 ? "red" : "gold"}>
-            {t("watchlists:sources.staleCount", "Stale x{{count}}", {
+        </Badge>
+        {consecutiveNotModified >= 5 && (
+          <Tag>
+            {t("watchlists:sources.unchangedChecks", "No new items in {{count}} checks", {
               count: consecutiveNotModified
             })}
           </Tag>
         )}
         {hasBackoff && (
-          <Tag color="gold">
-            {t("watchlists:sources.backoffUntil", "Backoff {{time}}", {
-              time: formatRelativeTime(deferUntil, t, { compact: true })
-            })}
-          </Tag>
+          <Tooltip title={new Date(deferUntil).toLocaleString()}>
+            <Tag color="gold">
+              {t("watchlists:sources.nextCheck", "Next check {{time}}", {
+                time: formatRelativeTime(deferUntil, t, { compact: true })
+              })}
+            </Tag>
+          </Tooltip>
+        )}
+        {isSourcePaused(source) && (
+          <Button
+            size="small"
+            aria-label={t("watchlists:sources.resumeAria", "Resume feed: {{name}}", { name: source.name })}
+            onClick={() => void handleToggleActive(source)}
+          >
+            {t("watchlists:sources.resume", "Resume feed")}
+          </Button>
         )}
       </div>
     )
@@ -1453,16 +1324,13 @@ export const SourcesTab: React.FC = () => {
     <div className="space-y-3" data-testid="watchlists-sources-constrained-list">
       {(Array.isArray(sources) ? sources : []).map((source) => {
         const groupCount = toNormalizedGroupIds(source).length
-        const groupLabel = groupCount === 1
-          ? t("watchlists:sources.compactSummaryGroupSingular", "group")
-          : t("watchlists:sources.compactSummaryGroupPlural", "groups")
         const sourceTags = Array.isArray(source.tags) ? source.tags : []
         const checkNowLoading = checkingSourceIds.includes(source.id)
         const isSelected = selectedRowKeys.some((key) => String(key) === String(source.id))
         const sourceSafeUrl = safeExternalUrl(source.url)
         const sourceWebsiteLabel = t(
           "watchlists:accessibilityHardening.source.openWebsite",
-          "Open source website: {{name}}",
+          "Open feed website: {{name}}",
           { name: source.name }
         )
 
@@ -1513,10 +1381,7 @@ export const SourcesTab: React.FC = () => {
               ))}
               {sourceTags.length > 4 ? <Tag>+{sourceTags.length - 4}</Tag> : null}
               <Tag>
-                {t("watchlists:sources.groupCount", "{{count}} {{label}}", {
-                  count: groupCount,
-                  label: groupLabel
-                })}
+                {t("watchlists:sources.groupCount", "{{count}} groups", { count: groupCount })}
               </Tag>
             </div>
 
@@ -1555,7 +1420,7 @@ export const SourcesTab: React.FC = () => {
                   type="text"
                   size="small"
                   className="min-h-11 min-w-11"
-                  aria-label={t("watchlists:accessibilityHardening.source.openHealth", "Open source health: {{name}}", { name: source.name })}
+                  aria-label={t("watchlists:accessibilityHardening.source.openHealth", "Open feed health: {{name}}", { name: source.name })}
                   icon={<Eye className="h-4 w-4" aria-hidden />}
                   onClick={() => setSeenDrawerSourceId(source.id)}
                 />
@@ -1571,7 +1436,7 @@ export const SourcesTab: React.FC = () => {
                   type="text"
                   size="small"
                   className="min-h-11 min-w-11"
-                  aria-label={t("watchlists:accessibilityHardening.source.edit", "Edit source: {{name}}", { name: source.name })}
+                  aria-label={t("watchlists:accessibilityHardening.source.edit", "Edit feed: {{name}}", { name: source.name })}
                   icon={<Edit2 className="h-4 w-4" aria-hidden />}
                   onClick={() => handleOpenExistingSourceForm(source.id)}
                 />
@@ -1580,7 +1445,7 @@ export const SourcesTab: React.FC = () => {
                   size="small"
                   className="min-h-11 min-w-11"
                   danger
-                  aria-label={t("watchlists:accessibilityHardening.source.delete", "Delete source: {{name}}", { name: source.name })}
+                  aria-label={t("watchlists:accessibilityHardening.source.delete", "Delete feed: {{name}}", { name: source.name })}
                   icon={<Trash2 className="h-4 w-4" aria-hidden />}
                   onClick={() => void requestDeleteConfirmation(source)}
                 />
@@ -1590,7 +1455,7 @@ export const SourcesTab: React.FC = () => {
         )
       })}
       <div className="text-xs text-text-subtle">
-        {t("watchlists:sources.totalItems", "{{total}} sources", { total: sourcesTotal })}
+        {t("watchlists:sources.totalItems", "{{total}} sources", { total: sourcesTotal, count: sourcesTotal })}
       </div>
       {sourcesTotal > sourcesPageSize && (
         <Pagination
@@ -1598,7 +1463,7 @@ export const SourcesTab: React.FC = () => {
           pageSize={sourcesPageSize}
           total={sourcesTotal}
           showSizeChanger
-          showTotal={(total) => t("watchlists:sources.totalItems", "{{total}} sources", { total })}
+          showTotal={(total) => t("watchlists:sources.totalItems", "{{total}} sources", { total, count: total })}
           onChange={(page, pageSize) => {
             setSourcesPage(page)
             if (pageSize !== sourcesPageSize) {
@@ -1615,15 +1480,17 @@ export const SourcesTab: React.FC = () => {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          <Search
-            placeholder={t("watchlists:sources.searchPlaceholder", "Search sources...")}
-            value={sourcesSearch}
-            onChange={(e) => setSourcesSearch(e.target.value)}
-            onSearch={loadSources}
-            allowClear
-            className="w-64"
-          />
+          <div className="w-64 max-w-full">
+            <Search
+              placeholder={t("watchlists:sources.searchPlaceholder", "Search sources...")}
+              value={sourcesSearch}
+              onChange={(e) => setSourcesSearch(e.target.value)}
+              onSearch={refreshSources}
+              allowClear
+            />
+          </div>
           <Select
+            aria-label={t("watchlists:sources.filterByTag", "Filter by tag")}
             placeholder={t("watchlists:sources.filterByTag", "Filter by tag")}
             value={selectedTagName}
             onChange={setSelectedTagName}
@@ -1635,6 +1502,7 @@ export const SourcesTab: React.FC = () => {
             }))}
           />
           <Select
+            aria-label={t("watchlists:sources.filterByType", "Filter by type")}
             placeholder={t("watchlists:sources.filterByType", "Filter by type")}
             value={selectedTypeFilter}
             onChange={(value) => {
@@ -1642,7 +1510,7 @@ export const SourcesTab: React.FC = () => {
               setSourcesPage(1)
             }}
             allowClear
-            className="w-32"
+            className="w-36"
             options={[
               { label: "RSS", value: "rss" },
               { label: "Site", value: "site" },
@@ -1662,7 +1530,7 @@ export const SourcesTab: React.FC = () => {
           </Button>
           <Button
             icon={<RefreshCw className="h-4 w-4" />}
-            onClick={loadSources}
+            onClick={refreshSources}
             loading={sourcesLoading}
           >
             {t("common:refresh", "Refresh")}
@@ -1691,15 +1559,6 @@ export const SourcesTab: React.FC = () => {
         </div>
       </div>
 
-      {!showAdvancedColumns && (
-        <div className="text-xs text-text-muted" data-testid="watchlists-sources-density-hint">
-          {t(
-            "watchlists:sources.metricsHint",
-            "Showing core columns. Use advanced mode for tag-level source details."
-          )}
-        </div>
-      )}
-
       {sourcesLoadError && (
         <Alert
           type={sourcesLoadError.severity}
@@ -1709,7 +1568,7 @@ export const SourcesTab: React.FC = () => {
           action={(
             <Button
               size="small"
-              onClick={() => void loadSources()}
+              onClick={() => void sourcesQuery.refetch()}
               loading={sourcesLoading}
             >
               {t("watchlists:errors.retry", "Retry")}
@@ -1747,6 +1606,7 @@ export const SourcesTab: React.FC = () => {
             size="small"
             allowClear
             className="w-52"
+            aria-label={t("watchlists:sources.moveSelectGroup", "Move to group")}
             placeholder={t("watchlists:sources.moveSelectGroup", "Move to group")}
             value={bulkMoveTargetValue}
             onChange={(value) => setBulkMoveTargetValue((value as BulkMoveTargetValue) ?? null)}
@@ -1785,27 +1645,22 @@ export const SourcesTab: React.FC = () => {
             description={
               <div className="space-y-2">
                 <p className="text-text-muted">
-                  {t("watchlists:sources.emptyInitialTitle", "No watchlist sources yet")}
+                  {t("watchlists:sources.emptyInitialTitle", "No feeds yet")}
                 </p>
                 <p className="text-sm text-text-subtle">
                   {t(
                     "watchlists:sources.emptyInitialDescription",
-                    "Add a source or import OPML to start monitoring updates."
+                    "Add a feed, or import the feeds you already follow."
                   )}
                 </p>
               </div>
             }
           >
             <Space orientation="vertical" align="center" size="middle">
-              <Button
-                type="primary"
-                size="large"
-                onClick={() => setActiveTab("overview")}
-              >
-                {t("watchlists:sources.quickSetupCta", "Get started with Quick Setup")}
-              </Button>
-              <Space>
+              <Space wrap className="justify-center">
                 <Button
+                  type="primary"
+                  size="large"
                   icon={<Plus className="h-4 w-4" />}
                   onClick={handleOpenNewSourceForm}
                 >
@@ -1813,6 +1668,7 @@ export const SourcesTab: React.FC = () => {
                 </Button>
                 <Tooltip title={t("watchlists:sources.importTooltip", "Import feeds from an OPML file (standard RSS reader export format)")}>
                   <Button
+                    size="large"
                     icon={<UploadCloud className="h-4 w-4" />}
                     onClick={() => setImportOpen(true)}
                   >
@@ -1820,22 +1676,25 @@ export const SourcesTab: React.FC = () => {
                   </Button>
                 </Tooltip>
               </Space>
+              <Button type="link" onClick={() => setActiveTab("overview")}>
+                {t("watchlists:sources.setUpBriefingCta", "Or set up a briefing in one go")}
+              </Button>
             </Space>
           </Empty>
         </div>
       ) : (
-        <div className="flex flex-col gap-4 lg:flex-row">
-          <div className="w-full lg:w-72 shrink-0 space-y-4">
+        <div className={`flex flex-col gap-4 ${groups.length > 0 ? "xl:flex-row" : ""}`}>
+          <div className={groups.length > 0 ? "w-full shrink-0 xl:w-56" : "w-full"}>
             <GroupsTree
               groups={groups}
               selectedGroupId={selectedGroupId}
               loading={groupsLoading}
               onSelect={setSelectedGroupId}
-              onRefresh={loadGroups}
+              onRefresh={() => void refreshSourceCatalog()}
             />
           </div>
 
-          <div className="flex-1">
+          <div className="min-w-0 flex-1 overflow-x-auto">
             {isConstrained ? (
               renderConstrainedSourceList()
             ) : (
@@ -1850,7 +1709,9 @@ export const SourcesTab: React.FC = () => {
                     <Empty
                       image={Empty.PRESENTED_IMAGE_SIMPLE}
                       description={t(
-                        "watchlists:sources.emptyTableDescription",
+                        hasActiveFilters
+                          ? "watchlists:sources.emptyTableFiltered"
+                          : "watchlists:sources.emptyTableDescription",
                         tableEmptyDescription
                       )}
                     />
@@ -1858,7 +1719,13 @@ export const SourcesTab: React.FC = () => {
                 }}
                 rowSelection={{
                   selectedRowKeys,
-                  onChange: setSelectedRowKeys
+                  onChange: setSelectedRowKeys,
+                  getCheckboxProps: (record): { disabled?: boolean } & React.AriaAttributes => ({
+                    "aria-label": t("watchlists:sources.selectSourceAria", "Select {{name}}", { name: record.name })
+                  }),
+                  getTitleCheckboxProps: () => ({
+                    "aria-label": t("watchlists:sources.selectAllAria", "Select all feeds on this page")
+                  })
                 }}
                 pagination={{
                   current: sourcesPage,
@@ -1866,7 +1733,7 @@ export const SourcesTab: React.FC = () => {
                   total: sourcesTotal,
                   showSizeChanger: true,
                   showTotal: (total) =>
-                    t("watchlists:sources.totalItems", "{{total}} sources", { total }),
+                    t("watchlists:sources.totalItems", "{{total}} sources", { total, count: total }),
                   onChange: (page, pageSize) => {
                     setSourcesPage(page)
                     if (pageSize !== sourcesPageSize) {
@@ -1875,7 +1742,7 @@ export const SourcesTab: React.FC = () => {
                   }
                 }}
                 size="middle"
-                scroll={{ x: "max-content" }}
+                className="min-w-[44rem]"
               />
             )}
           </div>
@@ -1899,18 +1766,15 @@ export const SourcesTab: React.FC = () => {
         tags={tags}
         defaultGroupId={selectedGroupId}
         watchlistId={selectedWatchlistId}
-        onImported={() => {
-          loadSources()
-          loadTags()
-          loadGroups()
-        }}
+        onImported={() => void refreshSourceCatalog()}
       />
 
       <SourceSeenDrawer
         open={seenDrawerSourceId !== null}
         onClose={() => setSeenDrawerSourceId(null)}
         sourceId={seenDrawerSourceId}
-        sourceName={sources.find((s) => s.id === seenDrawerSourceId)?.name}
+        source={sources.find((s) => s.id === seenDrawerSourceId)}
+        onResume={(source) => void handleToggleActive(source)}
       />
     </div>
   )

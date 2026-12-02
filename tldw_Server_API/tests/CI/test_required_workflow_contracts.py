@@ -230,36 +230,34 @@ def test_backend_required_type_checks_only_changed_python_files() -> None:
 
 
 def test_coverage_required_is_path_conditional() -> None:
+    """The orchestrator runs the coverage lane only on main PRs that change a coverage path
+    (TASK-15788); both floors then run, and the lane's verdict needs both."""
     workflow = _load(".github/workflows/coverage-required.yml")
-    jobs = workflow["jobs"]
-    assert "coverage-required" in jobs
+    assert set(workflow["jobs"]) == {"global-coverage", "authnz-coverage"}
+    orchestrator = _load(".github/workflows/required-checks.yml")
+    assert orchestrator["jobs"]["coverage"]["if"] == "needs.detect.outputs.run_coverage == 'true'"
 
 
-def test_conditional_required_lanes_run_whenever_change_detection_ran() -> None:
-    """Not only when it succeeded: a failed `changes`, or a license wait that did not pass, used
-    to skip the required job, which GitHub counts as satisfied. The lane now runs and its first
-    steps fail it (TASK-13462, TASK-13502; truth table in test_merge_queue_gate_workflows.py)."""
+def test_conditional_required_lanes_run_whenever_they_are_called() -> None:
+    """A failed change detection, or a license wait that did not pass, used to skip the required
+    job, which GitHub counts as satisfied (TASK-13462, TASK-13502). Since TASK-15788 the
+    orchestrator's aggregate judges both, and never skips; a lane it calls runs in full."""
     for workflow_path, job_name in (
-        (".github/workflows/coverage-required.yml", "coverage-required"),
+        (".github/workflows/coverage-required.yml", "global-coverage"),
+        (".github/workflows/coverage-required.yml", "authnz-coverage"),
         (".github/workflows/e2e-required.yml", "e2e-required"),
     ):
         job = _load(workflow_path)["jobs"][job_name]
-        assert job["needs"] == ["changes", "admission", "await_license"]
-        condition = " ".join(job["if"].split())
-        assert "needs.changes.result" not in condition
-        assert (
-            "github.event_name != 'workflow_run' && needs.await_license.result != 'skipped' && "
-            "needs.await_license.outputs.license_passed != 'true'"
-        ) in condition
-        assert [step["name"] for step in job["steps"][:2]] == [
-            "Require the license audit to have passed",
-            "Require change detection to have succeeded",
-        ]
+        assert "needs" not in job and "if" not in job, (workflow_path, job_name)
+        names = [step.get("name") for step in job["steps"]]
+        assert "Require the license audit to have passed" not in names
+        assert "Require change detection to have succeeded" not in names
 
 
-def test_coverage_required_installs_portaudio_for_pyaudio_builds() -> None:
+@pytest.mark.parametrize("job_id", ["global-coverage", "authnz-coverage"])
+def test_coverage_required_installs_portaudio_for_pyaudio_builds(job_id: str) -> None:
     workflow = _load(".github/workflows/coverage-required.yml")
-    steps = workflow["jobs"]["coverage-required"]["steps"]
+    steps = workflow["jobs"][job_id]["steps"]
     install_step = _get_step(steps, "Install FFmpeg and PortAudio (Linux)")
     assert install_step["uses"] == "./.github/actions/setup-ffmpeg"
     assert install_step["with"]["install-ffmpeg"] == "false"
@@ -268,7 +266,7 @@ def test_coverage_required_installs_portaudio_for_pyaudio_builds() -> None:
 
 def test_coverage_required_uses_documented_global_floor() -> None:
     workflow = _load(".github/workflows/coverage-required.yml")
-    steps = workflow["jobs"]["coverage-required"]["steps"]
+    steps = workflow["jobs"]["global-coverage"]["steps"]
     coverage_step = _get_step(steps, "Run global coverage floor")
     assert "--cov-fail-under=12" in coverage_step["run"]
 
@@ -287,7 +285,7 @@ def test_global_coverage_floor_measures_only_application_code() -> None:
         None.
     """
     workflow = _load(".github/workflows/coverage-required.yml")
-    steps = workflow["jobs"]["coverage-required"]["steps"]
+    steps = workflow["jobs"]["global-coverage"]["steps"]
     run = _get_step(steps, "Run global coverage floor")["run"]
 
     tokens = run.split()
@@ -307,7 +305,7 @@ def test_global_coverage_floor_measures_only_application_code() -> None:
 
 def test_coverage_required_enforces_authnz_coverage_floor() -> None:
     workflow = _load(".github/workflows/coverage-required.yml")
-    steps = workflow["jobs"]["coverage-required"]["steps"]
+    steps = workflow["jobs"]["authnz-coverage"]["steps"]
     authnz_step = _get_step(steps, "AuthNZ coverage floor")
     assert "--cov-fail-under=35" in authnz_step["run"]
 
@@ -324,8 +322,8 @@ def test_frontend_required_uses_isolated_vitest_shards() -> None:
     unit_job = jobs["frontend-unit-tests"]
     steps = unit_job["steps"]
 
-    # License-first: every gated job also waits on the license audit (await_license).
-    assert unit_job["needs"] == ["changes", "admission", "await_license"]
+    # License-first: the orchestrator runs this lane only after its license wait passed (TASK-15788).
+    assert "needs" not in unit_job
     assert unit_job["timeout-minutes"] == 60
     assert unit_job["strategy"] == {
         "fail-fast": False,
@@ -412,14 +410,14 @@ def test_frontend_required_uses_isolated_vitest_shards() -> None:
     assert Path("apps/patches/jsdom@28.1.0.patch").is_file()
 
     final_job = jobs["frontend-required"]
-    assert final_job["needs"] == ["changes", "admission", "frontend-unit-tests", "await_license"]
+    assert final_job["needs"] == ["frontend-unit-tests"]
     assert final_job["timeout-minutes"] == 120
     final_steps = final_job["steps"]
     assert not any(step.get("name") == "Run frontend unit tests" for step in final_steps)
     shard_guard = _get_step(final_steps, "Require frontend unit shard success")
     shard_guard_script = str(shard_guard.get("run") or "")
     assert shard_guard["env"] == {
-        "TLDW_FRONTEND_CHANGED": "${{ needs.changes.outputs.tldw_frontend_changed }}",
+        "TLDW_FRONTEND_CHANGED": "${{ inputs.tldw_frontend_changed }}",
         "UNIT_SHARDS_RESULT": "${{ needs.frontend-unit-tests.result }}",
     }
     assert "$TLDW_FRONTEND_CHANGED" in shard_guard_script
@@ -452,7 +450,10 @@ def test_e2e_required_explicitly_loads_pytest_asyncio_plugin() -> None:
     assert "-p pytest_asyncio.plugin" in retry["run"]
 
 
-# Checked-in browser bundles predate ubuntu-latest's move to Ubuntu 26.
+LINUX_NATIVE_SCRAPING_JOBS = ("full-suite-linux-312-shards", "full-suite-linux-313-shards")
+
+
+# Checked-in frontend browser bundles predate ubuntu-latest's move to Ubuntu 26.
 PLAYWRIGHT_BROWSER_JOBS = {
     "frontend-e2e-tiers.yml": [
         "critical",
@@ -510,7 +511,7 @@ def test_playwright_browser_job_inventory_is_complete() -> None:
     actual = set()
     for path in sorted(Path(".github/workflows").glob("*.y*ml")):
         for job_name, job in _load(str(path)).get("jobs", {}).items():
-            if not str(job.get("runs-on", "")).startswith("ubuntu"):
+            if "ubuntu" not in str(job.get("runs-on", "")):
                 continue
             if any(
                 re.search(r"\bplaywright\s+install\b", step.get("run", ""))
@@ -522,6 +523,7 @@ def test_playwright_browser_job_inventory_is_complete() -> None:
         for workflow_name, job_names in PLAYWRIGHT_BROWSER_JOBS.items()
         for job_name in job_names
     }
+    expected.update(("ci.yml", job_name) for job_name in LINUX_NATIVE_SCRAPING_JOBS)
     assert actual == expected
 
 
@@ -605,7 +607,8 @@ def test_e2e_smoke_uses_minimal_test_dependencies() -> None:
 
 
 def test_security_required_lane_exists_and_uses_threshold_policy() -> None:
-    workflow = _load(".github/workflows/security-required.yml")
+    # security-required.yml holds only the queue kick now; the gate is security-lane.yml (TASK-15788).
+    workflow = _load(".github/workflows/security-lane.yml")
     jobs = workflow["jobs"]
     assert "security-required" in jobs
 
@@ -623,7 +626,7 @@ def test_required_gate_names_documented() -> None:
 
 
 def test_security_required_bandit_does_not_preempt_threshold_filter() -> None:
-    workflow = _load(".github/workflows/security-required.yml")
+    workflow = _load(".github/workflows/security-lane.yml")
     steps = workflow["jobs"]["security-required"]["steps"]
     bandit_steps = [step for step in steps if step.get("name") == "Run Bandit scan"]
     assert bandit_steps, "Run Bandit scan step missing"
@@ -631,7 +634,7 @@ def test_security_required_bandit_does_not_preempt_threshold_filter() -> None:
 
 
 def test_security_required_includes_dependency_review_gate() -> None:
-    workflow = _load(".github/workflows/security-required.yml")
+    workflow = _load(".github/workflows/security-lane.yml")
     steps = workflow["jobs"]["security-required"]["steps"]
     dep_review_steps = [step for step in steps if step.get("name") == "Dependency review (high/critical)"]
     assert dep_review_steps, "Dependency review step missing"
@@ -859,6 +862,7 @@ def test_full_suite_ffmpeg_setup_scopes_heavy_install_to_media_runtime_shards() 
         "matrix.shard.name == 'ai-embeddings-media-validation' || "
         "matrix.shard.name == 'rag-new-unit-media-ingest' || "
         "matrix.shard.name == 'product-claims-service' || "
+        "matrix.shard.name == 'auth-integration-s-z' || "
         "(matrix.shard.name == 'platform-services-core' || "
         "matrix.shard.name == 'platform-services-main-routing' || "
         "matrix.shard.name == 'platform-services-main-pollers') }}"
@@ -879,6 +883,28 @@ def test_full_suite_ffmpeg_setup_scopes_heavy_install_to_media_runtime_shards() 
         assert setup_step["with"]["install-ffmpeg"] == expected_condition
         assert "product-watchlists" not in setup_step["with"]["install-ffmpeg"]
         assert "product-workflows" not in setup_step["with"]["install-ffmpeg"]
+
+
+@pytest.mark.parametrize(
+    ("job_name", "needs_system_deps"),
+    [(job_name, True) for job_name in LINUX_NATIVE_SCRAPING_JOBS]
+    + [
+        ("full-suite-macos-312-shards", False),
+        ("full-suite-windows-312-shards", False),
+        ("full-suite-os-313-release-shards", False),
+    ],
+)
+def test_full_suite_installs_chromium_for_native_scraping(job_name: str, needs_system_deps: bool) -> None:
+    job = _load(".github/workflows/ci.yml")["jobs"][job_name]
+    if needs_system_deps:
+        assert job["runs-on"] == "${{ matrix.shard.name == 'integrations' && 'ubuntu-24.04' || 'ubuntu-latest' }}"
+    steps = job["steps"]
+    setup = _get_step(steps, "Install Chromium for native scraping tests")
+    assert setup["if"] == "matrix.shard.name == 'integrations'"
+    install = "python -m playwright install"
+    expected = f"{install} --with-deps chromium" if needs_system_deps else f"{install} chromium"
+    assert setup["run"] == expected
+    assert steps.index(_get_step(steps, "Setup Python and deps (with uv)")) < steps.index(setup)
 
 
 def test_full_suite_test_result_uploads_are_non_blocking() -> None:
@@ -2582,15 +2608,13 @@ def _run_ux_regression_scope(
 
 
 def test_ux_regression_scope_step_reads_only_event_scoped_shas() -> None:
-    """The merge commit is read only on pull_request; workflow_run uses the admitted SHAs."""
+    """The merge commit is read only on pull_request; no workflow_run path remains (TASK-15788)."""
     step = _ux_regression_scope_step()
     assert step["id"] == "scope"
     assert step["shell"] == "bash"
     assert step["env"] == {
         "EVENT_NAME": "${{ github.event_name }}",
         "MERGE_SHA": "${{ github.event_name == 'pull_request' && github.sha || '' }}",
-        "ADMITTED_BASE_SHA": "${{ needs.admission.outputs.base_sha }}",
-        "ADMITTED_HEAD_SHA": "${{ needs.admission.outputs.head_sha }}",
     }
 
 
@@ -2643,16 +2667,6 @@ def test_ux_regression_scope_diffs_the_pull_request_change_set(tmp_path: Path) -
     assert calls == [
         f"fetch --no-tags --depth=2 origin {merge}",
         f"diff --name-only {merge}^1 {merge}",
-    ]
-
-
-def test_ux_regression_scope_uses_admitted_shas_for_workflow_run(tmp_path: Path) -> None:
-    """An admitted workflow_run diffs the audited base/head pair."""
-    _, calls, _ = _run_ux_regression_scope(tmp_path, event_name="workflow_run")
-    base, head = "b" * 40, "c" * 40
-    assert calls == [
-        f"fetch --no-tags --depth=1 origin {base} {head}",
-        f"diff --name-only {base} {head}",
     ]
 
 

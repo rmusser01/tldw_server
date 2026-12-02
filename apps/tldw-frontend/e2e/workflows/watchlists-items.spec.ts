@@ -400,11 +400,7 @@ test.describe("Watchlists Items Reader", () => {
     await authedPage.goto("/watchlists")
     await waitForConnection(authedPage)
 
-    await expect(authedPage.getByTestId("watchlists-health-bar")).toBeVisible()
-    await expect(authedPage.getByTestId("watchlists-repeat-open-items")).toBeVisible()
-    await expect(authedPage.getByTestId("watchlists-repeat-open-outputs")).toBeVisible()
-
-    await authedPage.getByRole("tab", { name: /^(Items|Articles)$/ }).click()
+    await authedPage.getByRole("tab", { name: /Updates/ }).click()
     const layout = authedPage.getByTestId("watchlists-items-layout")
     await expect(layout).toBeVisible()
 
@@ -432,7 +428,7 @@ test.describe("Watchlists Items Reader", () => {
     await authedPage.goto("/watchlists")
     await waitForConnection(authedPage)
 
-    await authedPage.getByRole("tab", { name: /^(Items|Articles)$/ }).click()
+    await authedPage.getByRole("tab", { name: /Updates/ }).click()
 
     const row1 = authedPage.getByTestId("watchlists-item-row-9001")
     await expect(row1).toBeVisible()
@@ -441,10 +437,10 @@ test.describe("Watchlists Items Reader", () => {
     await expect(reader).toContainText("Woodland Creatures Waken from Branches and Twigs")
     await expect(reader).toContainText("Woodland sculpture is seeing a revival")
 
-    const reviewButton = authedPage.getByRole("button", { name: /Mark as reviewed/i })
+    const reviewButton = authedPage.getByRole("button", { name: /Mark as read/i })
     await reviewButton.click()
 
-    await expect(authedPage.getByRole("button", { name: /Mark as unreviewed/i })).toBeVisible()
+    await expect(authedPage.getByRole("button", { name: /Mark as unread/i })).toBeVisible()
     expect(counters.patchCalls).toBe(1)
 
     await authedPage.getByTestId("watchlists-item-row-9002").click()
@@ -466,7 +462,7 @@ test.describe("Watchlists Items Reader", () => {
     await authedPage.goto("/watchlists")
     await waitForConnection(authedPage)
 
-    await authedPage.getByRole("tab", { name: /^(Items|Articles)$/ }).click()
+    await authedPage.getByRole("tab", { name: /Updates/ }).click()
 
     const row1 = authedPage.getByTestId("watchlists-item-row-9001")
     await expect(row1).toBeVisible()
@@ -485,7 +481,7 @@ test.describe("Watchlists Items Reader", () => {
     await expect(runFilter).toContainText("500")
     await authedPage.getByTestId("watchlists-items-queue-generate-report").click()
 
-    await expect(authedPage.getByRole("tab", { name: /^Reports$/ })).toHaveAttribute(
+    await expect(authedPage.getByRole("tab", { name: /Reports/ })).toHaveAttribute(
       "aria-selected",
       "true"
     )

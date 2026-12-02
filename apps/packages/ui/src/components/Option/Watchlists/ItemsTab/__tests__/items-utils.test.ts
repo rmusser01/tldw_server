@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import type { ScrapedItem, WatchlistSource } from "@/types/watchlists"
 import {
+  arrangeByStory,
   buildServerItemViewCreatePayload,
   buildDefaultItemsViewPresets,
   DEFAULT_ITEMS_SORT_MODE,
@@ -528,7 +529,10 @@ describe("items view preset persistence helpers", () => {
 
   it("builds server saved-view create payloads from legacy presets", () => {
     expect(toServerItemSortMode("unreadFirst")).toBe("unread_first")
-    expect(toServerItemSortMode("reviewedFirst")).toBe("created_desc")
+    expect(toServerItemSortMode("reviewedFirst")).toBe("published_desc")
+    // Feeds are collected newest first, so collection order runs backwards.
+    expect(toServerItemSortMode("newest")).toBe("published_desc")
+    expect(toServerItemSortMode("oldest")).toBe("published_asc")
 
     expect(
       buildServerItemViewCreatePayload({
@@ -636,5 +640,28 @@ describe("shouldReloadItemsAfterReviewMutation", () => {
   it("skips reload when reviewed state does not affect current membership", () => {
     expect(shouldReloadItemsAfterReviewMutation("all")).toBe(false)
     expect(shouldReloadItemsAfterReviewMutation("today")).toBe(false)
+  })
+})
+
+describe("arrangeByStory", () => {
+  const item = (id: number, source_id: number) => ({ id, source_id })
+  const items = [item(1, 10), item(2, 20), item(3, 30), item(4, 10), item(5, 40)]
+
+  it("puts a story's updates together where its first update stood", () => {
+    const arranged = arrangeByStory(items, [[2, 4, 5]])
+    expect(arranged.items.map(({ id }) => id)).toEqual([1, 2, 4, 5, 3])
+    expect(arranged.feedsByFirstItem).toEqual(new Map([[2, 3]]))
+    expect([...arranged.storyItemIds]).toEqual([2, 4, 5])
+  })
+
+  it("leaves the list alone when there are no stories", () => {
+    const arranged = arrangeByStory(items, [])
+    expect(arranged.items).toBe(items)
+    expect(arranged.feedsByFirstItem.size).toBe(0)
+  })
+
+  it("ignores updates that are no longer on the page, and stories that shrank to one", () => {
+    expect(arrangeByStory(items, [[1, 99], [3, 5, 98]]).items.map(({ id }) => id)).toEqual([1, 2, 3, 5, 4])
+    expect(arrangeByStory(items, [[1, 99]]).feedsByFirstItem.size).toBe(0)
   })
 })

@@ -56,6 +56,7 @@ const { projectRows, assetRows, projectTable, assetTable } = vi.hoisted(() => {
 
 vi.mock("@/db/dexie/schema", () => ({
   db: {
+    transaction: (_mode: string, _tables: unknown, work: () => Promise<unknown>) => work(),
     audiobookProjects: projectTable,
     audiobookChapterAssets: assetTable
   }

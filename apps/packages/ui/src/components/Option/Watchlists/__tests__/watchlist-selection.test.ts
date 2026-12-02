@@ -43,6 +43,15 @@ describe("resolvePreferredWatchlistId", () => {
     expect(resolvePreferredWatchlistId([active, existing], existing.id)).toBe(existing.id)
   })
 
+  it("returns to the Watchlist used last time when nothing is selected", () => {
+    const last = buildWatchlist({ id: 7, name: "Last used", status: "paused" })
+    const active = buildWatchlist({ id: 8, name: "Active", status: "active", domain: "news" })
+
+    expect(resolvePreferredWatchlistId([active, last], null, 7)).toBe(7)
+    expect(resolvePreferredWatchlistId([active, last], 8, 7)).toBe(8)
+    expect(resolvePreferredWatchlistId([active, last], null, 99)).toBe(8)
+  })
+
   it("returns null when no watchlists exist", () => {
     expect(resolvePreferredWatchlistId([], null)).toBeNull()
   })

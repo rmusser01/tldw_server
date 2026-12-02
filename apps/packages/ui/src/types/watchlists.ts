@@ -12,6 +12,16 @@ export type WatchlistDomain = "cti_osint" | "news" | "general"
 export type WatchlistStatus = "active" | "paused" | "archived"
 export type WatchlistPriority = "low" | "medium" | "high" | "critical"
 
+/** Counts for one Watchlist; present when the list was requested with include_summary. */
+export interface WatchlistSummary {
+  unread: number
+  feeds: number
+  feed_problems: number
+  monitors: number
+  failing_monitors: number
+  next_run_at: string | null
+}
+
 export interface WatchlistContainer {
   id: number
   name: string
@@ -26,6 +36,7 @@ export interface WatchlistContainer {
   restore_expires_at?: string | null
   created_at: string
   updated_at?: string | null
+  summary?: WatchlistSummary | null
 }
 
 export interface WatchlistCreate {
@@ -59,6 +70,10 @@ export interface WatchlistSource {
   watchlist_ids?: number[]
   settings?: Record<string, unknown> | null
   last_scraped_at?: string | null
+  last_success_at?: string | null
+  consec_errors?: number
+  consec_not_modified?: number
+  defer_until?: string | null
   status?: string | null
   created_at: string
   updated_at?: string | null
@@ -1251,6 +1266,8 @@ export interface SourcePreviewDiagnostics {
   non_unique_warnings?: string[]
   fragile_selector_warnings?: string[]
   dedupe_preview_key?: string | null
+  /** Feeds the tested page advertises, when the URL is a page rather than a feed. */
+  suggested_feed_urls?: string[]
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1279,6 +1296,7 @@ export interface SourceSeenResetResponse {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type WatchlistTab =
+  | "all"
   | "overview"
   | "sources"
   | "jobs"

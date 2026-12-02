@@ -5,6 +5,11 @@ import {
   Bell,
   BellOff,
   CogIcon,
+  CornerUpLeft,
+  Download,
+  FileJson,
+  FileText,
+  FolderInput,
   House,
   LoaderCircle,
   Menu,
@@ -77,6 +82,16 @@ type ChatHeaderProps = {
   notificationState?: HeaderNotificationState
   onRetryNotifications?: () => void | Promise<void>
   renderAccountMenu?: (onClose: () => void) => React.ReactNode
+  /**
+   * The title of the chat this one was branched from (CM-12); an empty title
+   * reads "Untitled". With `onOpenParentChat`, the header leads back to it.
+   */
+  parentChatTitle?: string | null
+  onOpenParentChat?: () => void
+  /** Export the open saved chat from the server (CS-09). */
+  onExportChat?: (format: "markdown" | "json") => void
+  /** Choose the folders the open saved chat belongs to (CS-09). */
+  onEditFolders?: () => void
 }
 
 const toText = (value: unknown): string =>
@@ -116,7 +131,11 @@ export function ChatHeader({
   onOpenNotifications,
   notificationState = "active",
   onRetryNotifications,
-  renderAccountMenu
+  renderAccountMenu,
+  parentChatTitle = null,
+  onOpenParentChat,
+  onExportChat,
+  onEditFolders
 }: ChatHeaderProps) {
   const [headerMenuOpen, setHeaderMenuOpen] = React.useState(false)
   const headerMenuTriggerRef = React.useRef<HTMLButtonElement>(null)
@@ -485,6 +504,39 @@ export function ChatHeader({
           }
         ]
       : []),
+    ...(onExportChat
+      ? [
+          {
+            key: "export",
+            label: toText(t("sidepanel:contextMenu.export", "Export")),
+            icon: <Download className="size-4" aria-hidden="true" />,
+            children: [
+              {
+                key: "export-markdown",
+                label: toText(t("common:chatSidebar.exportMarkdown", "Markdown")),
+                icon: <FileText className="size-4" aria-hidden="true" />,
+                onClick: () => runMenuAction(() => onExportChat("markdown"))
+              },
+              {
+                key: "export-json",
+                label: toText(t("common:chatSidebar.exportJson", "JSON")),
+                icon: <FileJson className="size-4" aria-hidden="true" />,
+                onClick: () => runMenuAction(() => onExportChat("json"))
+              }
+            ]
+          }
+        ]
+      : []),
+    ...(onEditFolders
+      ? [
+          {
+            key: "add-to-folder",
+            label: toText(t("common:chatSidebar.addToFolder", "Add to folder…")),
+            icon: <FolderInput className="size-4" aria-hidden="true" />,
+            onClick: () => runMenuAction(onEditFolders)
+          }
+        ]
+      : []),
     ...(onStartTemporaryChat
       ? [
           {
@@ -512,21 +564,6 @@ export function ChatHeader({
           }
         ]
       : []),
-    { type: "divider" },
-    {
-      key: "home",
-      label: companionHomeLabel,
-      icon: <House className="size-4" aria-hidden="true" />,
-      onClick: () => runMenuAction(onOpenCompanionHome)
-    },
-    {
-      key: "pages",
-      label: shortcutsExpanded
-        ? toText(t("option:header.closePageLauncher", "Close page launcher"))
-        : toText(t("option:header.browsePages", "Browse pages")),
-      icon: <Signpost className="size-4" aria-hidden="true" />,
-      onClick: () => runMenuAction(() => onToggleShortcuts(!shortcutsExpanded))
-    },
     { type: "divider" },
     {
       key: "settings",
@@ -558,6 +595,43 @@ export function ChatHeader({
     }
   ]
   const headerActionClass = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-md px-2 text-sm text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
+
+  const navigationActionClass = showChatTitle
+    ? headerActionClass
+    : `inline-flex items-center justify-center rounded-md p-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
+  const navigationControls = (
+    <>
+      <Tooltip title={companionHomeLabel}>
+        <button
+          type="button"
+          onClick={onOpenCompanionHome}
+          aria-label={companionHomeLabel}
+          className={navigationActionClass}
+          title={companionHomeLabel}
+          data-testid="chat-header-companion-home"
+        >
+          <House className="size-4" aria-hidden="true" />
+        </button>
+      </Tooltip>
+      <Tooltip title={shortcutsToggleLabel}>
+        <button
+          type="button"
+          onClick={(event) => {
+            // Pointer activation does not focus buttons in every browser.
+            event.currentTarget.focus()
+            onToggleShortcuts(!shortcutsExpanded)
+          }}
+          aria-label={shortcutsToggleLabel}
+          aria-expanded={shortcutsExpanded}
+          className={navigationActionClass}
+          title={shortcutsToggleLabel}
+          data-testid="chat-toggle-shortcuts"
+        >
+          <Signpost className="size-4" aria-hidden="true" />
+        </button>
+      </Tooltip>
+    </>
+  )
 
   const sessionBadges = showSessionModeBadge ? (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
@@ -606,7 +680,7 @@ export function ChatHeader({
       data-testid="chat-conversation-header"
       className="z-20 w-full border-b border-border bg-surface"
     >
-      <div className="flex min-h-14 w-full items-center gap-1 px-2 py-1.5 sm:gap-2 sm:px-4">
+      <div className="flex min-h-14 w-full flex-wrap items-center gap-1 px-2 py-1.5 sm:gap-2 sm:px-4">
         {showSidebarToggle && (
           <button
             type="button"
@@ -620,7 +694,8 @@ export function ChatHeader({
             <Menu className="size-4" aria-hidden="true" />
           </button>
         )}
-        <div className="min-w-0 flex-1">
+        {navigationControls}
+        <div className="min-w-24 flex-1">
           <h2 className="truncate text-sm font-semibold leading-5 text-text">
             {canEditTitle ? (
               isEditingTitle ? (
@@ -660,8 +735,36 @@ export function ChatHeader({
             )}
           </h2>
           {sessionBadges}
+          {parentChatTitle != null && onOpenParentChat ? (
+            <p
+              className="flex min-w-0 max-w-full items-center gap-1 text-[11px] text-text-muted"
+              data-testid="chat-header-parent-chat"
+            >
+              <span className="shrink-0">
+                {toText(t("playground:header.branchedFrom", "Branched from"))}
+              </span>
+              <button
+                type="button"
+                onClick={onOpenParentChat}
+                aria-label={toText(
+                  t("playground:header.backToParentChat", "Back to parent chat: {{title}}", {
+                    title:
+                      parentChatTitle.trim() ||
+                      toText(t("option:header.untitledChat", "Untitled"))
+                  } as any)
+                )}
+                className={`inline-flex min-w-0 items-center gap-1 rounded text-text-muted underline-offset-2 hover:text-text hover:underline ${focusRingClasses}`}
+              >
+                <CornerUpLeft className="size-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {parentChatTitle.trim() ||
+                    toText(t("option:header.untitledChat", "Untitled"))}
+                </span>
+              </button>
+            </p>
+          ) : null}
         </div>
-        <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
           <button
             type="button"
             onClick={onOpenCommandPalette}
@@ -781,37 +884,13 @@ export function ChatHeader({
           <div className="flex shrink-0 items-center gap-2 text-text">
             <img
               src={logoSrc}
-              alt={toText(t("common:pageAssist", "tldw Assistant"))}
+              alt={toText(t("common:pageAssist", "tldw"))}
               className="h-5 w-auto"
             />
             <span className="text-sm font-medium">
-              {toText(t("common:pageAssist", "tldw Assistant"))}
+              {toText(t("common:pageAssist", "tldw"))}
             </span>
-            <Tooltip title={companionHomeLabel}>
-              <button
-                type="button"
-                onClick={onOpenCompanionHome}
-                aria-label={companionHomeLabel}
-                className={`inline-flex items-center justify-center rounded-md p-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
-                title={companionHomeLabel}
-                data-testid="chat-header-companion-home"
-              >
-                <House className="size-4" aria-hidden="true" />
-              </button>
-            </Tooltip>
-            <Tooltip title={shortcutsToggleLabel}>
-              <button
-                type="button"
-                onClick={() => onToggleShortcuts(!shortcutsExpanded)}
-                aria-label={shortcutsToggleLabel}
-                aria-expanded={shortcutsExpanded}
-                className={`inline-flex items-center justify-center rounded-md p-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
-                title={shortcutsToggleLabel}
-                data-testid="chat-toggle-shortcuts"
-              >
-                <Signpost className="size-4" aria-hidden="true" />
-              </button>
-            </Tooltip>
+            {navigationControls}
           </div>
           {sessionBadges}
         </div>

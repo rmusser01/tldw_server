@@ -50,6 +50,7 @@ import threading
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
@@ -85,7 +86,16 @@ _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS = (
     json.JSONDecodeError,
 )
 
+# Publish time for ordering. Text that could not be read as a date does not sort;
+# those rows use collection time instead.
+_ITEM_PUBLISHED_SQL = (
+    "CASE WHEN SUBSTR(si.published_at, 1, 1) BETWEEN '0' AND '9' THEN si.published_at ELSE si.created_at END"
+)
+
 _DEFAULT_WATCHLIST_NAME = "Imported Watchlist"
+_UNSCOPED_SOURCE_SQL = (
+    "user_id = ? AND NOT EXISTS (SELECT 1 FROM watchlist_sources ws WHERE ws.source_id = sources.id)"
+)
 _VALID_WATCHLIST_DOMAINS = {"cti_osint", "news", "sports", "culture", "creator", "general"}
 _VALID_WATCHLIST_STATUSES = {"active", "paused", "archived"}
 _VALID_WATCHLIST_PRIORITIES = {"low", "medium", "high", "critical"}
@@ -129,6 +139,26 @@ _OUTPUT_PRESET_TOP_LEVEL_KEYS = {
 _NESTED_REGEX_QUANTIFIER_RE = re.compile(
     r"\((?:[^()\\]|\\.)*(?:\*|\+|\{\d+(?:,\d*)?\})(?:[^()\\]|\\.)*\)\s*(?:\*|\+|\{\d+(?:,\d*)?\})"
 )
+
+
+def normalize_published_at(value: str | None) -> str | None:
+    """Return a feed's publish date as UTC ISO-8601, or None when it cannot be read.
+
+    Feeds mix ISO-8601 (Atom) and RFC-822 (RSS) text; a single format lets SQL order by it.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            parsed = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
 
 
 def _utcnow_iso() -> str:
@@ -181,6 +211,7 @@ class SourceRow:
     updated_at: str
     tags: list[str]
     was_created: bool = False
+    last_success_at: str | None = None
 
 
 @dataclass
@@ -660,6 +691,32 @@ class WatchlistsDatabase:
     def _ensure_schema_and_tag_identity(self) -> None:
         self.ensure_schema()
         ensure_tag_identity(self.backend, WATCHLIST_TAGS)
+        self._normalize_stored_publish_dates()
+        self._label_auto_paused_sources()
+
+    def _normalize_stored_publish_dates(self) -> None:
+        """Convert publish dates stored as feed text, so they order with new rows.
+
+        Text that cannot be read is kept; ordering uses collection time for it.
+        """
+        rows = self.backend.execute(
+            "SELECT id, published_at FROM scraped_items "
+            "WHERE published_at IS NOT NULL AND SUBSTR(published_at, 1, 1) NOT BETWEEN '0' AND '9'"
+        ).rows
+        updates = [(iso, row["id"]) for row in rows if (iso := normalize_published_at(row["published_at"]))]
+        if updates:
+            with self.backend.transaction() as connection:
+                self.backend.execute_many(
+                    "UPDATE scraped_items SET published_at = ? WHERE id = ?", updates, connection=connection
+                )
+
+    def _label_auto_paused_sources(self) -> None:
+        """Label feeds that were switched off for repeated errors before ``paused`` existed."""
+        self.backend.execute(
+            "UPDATE sources SET status = REPLACE(status, 'error', 'paused') "
+            "WHERE active = 0 AND consec_errors >= 10 AND SUBSTR(status, 1, 5) = 'error'",
+            (),
+        )
 
     def ensure_schema_once(self) -> None:
         """Ensure the schema, skipping the work when it is demonstrably present.
@@ -798,6 +855,7 @@ class WatchlistsDatabase:
                 status TEXT,
                 consec_not_modified INTEGER NOT NULL DEFAULT 0,
                 consec_errors INTEGER NOT NULL DEFAULT 0,
+                last_success_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -976,7 +1034,7 @@ class WatchlistsDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_scraped_items_run ON scraped_items(run_id);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_job ON scraped_items(job_id);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_source ON scraped_items(source_id);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_source_url ON scraped_items(source_id, SUBSTR(url, 1, 500));
             CREATE INDEX IF NOT EXISTS idx_scraped_items_status ON scraped_items(status);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_reviewed ON scraped_items(reviewed);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_created ON scraped_items(created_at);
@@ -1160,6 +1218,7 @@ class WatchlistsDatabase:
                 status TEXT,
                 consec_not_modified INTEGER NOT NULL DEFAULT 0,
                 consec_errors INTEGER NOT NULL DEFAULT 0,
+                last_success_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1339,7 +1398,7 @@ class WatchlistsDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_scraped_items_run ON scraped_items(run_id);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_job ON scraped_items(job_id);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_source ON scraped_items(source_id);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_source_url ON scraped_items(source_id, SUBSTR(url, 1, 500));
             CREATE INDEX IF NOT EXISTS idx_scraped_items_status ON scraped_items(status);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_reviewed ON scraped_items(reviewed);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_created ON scraped_items(created_at);
@@ -1531,15 +1590,13 @@ class WatchlistsDatabase:
                 "CREATE INDEX IF NOT EXISTS idx_jobs_user_watchlist ON scrape_jobs(user_id, watchlist_id)",
                 (),
             )
-        if not _col_exists("sources", "defer_until"):
-            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-                self.backend.execute("ALTER TABLE sources ADD COLUMN defer_until TEXT", ())
-        if not _col_exists("sources", "consec_not_modified"):
-            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-                self.backend.execute("ALTER TABLE sources ADD COLUMN consec_not_modified INTEGER DEFAULT 0", ())
-        if not _col_exists("sources", "consec_errors"):
-            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-                self.backend.execute("ALTER TABLE sources ADD COLUMN consec_errors INTEGER DEFAULT 0", ())
+        for column, ddl in (
+            ("defer_until", "TEXT"), ("consec_not_modified", "INTEGER DEFAULT 0"),
+            ("consec_errors", "INTEGER DEFAULT 0"), ("last_success_at", "TEXT"),
+        ):
+            if not _col_exists("sources", column):
+                with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+                    self.backend.execute(f"ALTER TABLE sources ADD COLUMN {column} {ddl}", ())
         if not _col_exists("scrape_run_items", "source_id"):
             with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
                 self.backend.execute("ALTER TABLE scrape_run_items ADD COLUMN source_id INTEGER", ())
@@ -1833,7 +1890,7 @@ class WatchlistsDatabase:
             """
             SELECT s.id, s.user_id, s.name, s.url, s.source_type, s.active,
                    s.settings_json, s.last_scraped_at, s.etag, s.last_modified,
-                   s.defer_until, s.status, s.consec_not_modified, s.consec_errors,
+                   s.defer_until, s.status, s.consec_not_modified, s.consec_errors, s.last_success_at,
                    s.created_at, s.updated_at
             FROM sources s
             JOIN watchlist_sources ws ON ws.source_id = s.id
@@ -1853,6 +1910,60 @@ class WatchlistsDatabase:
             tags = [tag.get("name") for tag in tag_rows if tag.get("name")]
             out.append(SourceRow(tags=tags, **row))  # type: ignore[arg-type]
         return out, total
+
+    def get_watchlist_summaries(self, watchlist_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """Unread items, feed and monitor health and next run for each Watchlist."""
+        ids = [int(watchlist_id) for watchlist_id in watchlist_ids]
+        summaries: dict[int, dict[str, Any]] = {
+            watchlist_id: {
+                "unread": 0,
+                "feeds": 0,
+                "feed_problems": 0,
+                "monitors": 0,
+                "failing_monitors": 0,
+                "next_run_at": None,
+            }
+            for watchlist_id in ids
+        }
+        if not ids:
+            return summaries
+        placeholders = ",".join("?" for _ in ids)
+        params = tuple([self.user_id, *ids])
+        for sql in (
+            """
+            SELECT sj.watchlist_id, COUNT(*) AS unread
+            FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
+            WHERE sj.user_id = ? AND sj.watchlist_id IN ({placeholders}) AND si.reviewed = 0
+              AND si.status <> 'filtered' AND NOT {repeated}
+            GROUP BY sj.watchlist_id
+            """,
+            # Paused feeds are inactive but still need the user; other inactive feeds do not.
+            """
+            SELECT ws.watchlist_id, COUNT(*) AS feeds,
+                   SUM(CASE WHEN SUBSTR(s.status, 1, 6) = 'paused'
+                             OR (s.active = 1 AND (SUBSTR(s.status, 1, 5) = 'error'
+                                                   OR SUBSTR(s.status, 1, 7) = 'partial'))
+                            THEN 1 ELSE 0 END) AS feed_problems
+            FROM watchlist_sources ws JOIN sources s ON s.id = ws.source_id
+            WHERE s.user_id = ? AND ws.watchlist_id IN ({placeholders})
+            GROUP BY ws.watchlist_id
+            """,
+            """
+            SELECT sj.watchlist_id, COUNT(*) AS monitors,
+                   SUM(CASE WHEN sj.active = 1 AND r.status = 'failed' THEN 1 ELSE 0 END) AS failing_monitors,
+                   MIN(CASE WHEN sj.active = 1 THEN sj.next_run_at END) AS next_run_at
+            FROM scrape_jobs sj
+            LEFT JOIN scrape_runs r ON r.id = (SELECT MAX(latest.id) FROM scrape_runs latest WHERE latest.job_id = sj.id)
+            WHERE sj.user_id = ? AND sj.watchlist_id IN ({placeholders})
+            GROUP BY sj.watchlist_id
+            """,
+        ):
+            for row in self.backend.execute(sql.format(placeholders=placeholders, repeated=self._repeated_item_clause()), params).rows:  # nosec B608
+                values = dict(row)
+                summaries[int(values.pop("watchlist_id"))].update(
+                    {key: value if key == "next_run_at" else int(value or 0) for key, value in values.items()}
+                )
+        return summaries
 
     def list_source_watchlist_ids(self, source_id: int, *, include_deleted: bool = False) -> list[int]:
         self.get_source(source_id)
@@ -1904,24 +2015,44 @@ class WatchlistsDatabase:
             self.backfill_default_watchlist_scope(int(watchlist.id))
         return watchlist
 
+    def ensure_default_watchlist_for_unscoped_content(self) -> WatchlistRow | None:
+        """Give sources and monitors that belong to no Watchlist a home; do nothing when there are none.
+
+        Creating the default unconditionally would bring it back after a rename or delete.
+        """
+        has_unscoped = self.backend.execute(
+            f"""
+            SELECT 1 FROM sources WHERE {_UNSCOPED_SOURCE_SQL}
+            UNION ALL
+            SELECT 1 FROM scrape_jobs WHERE user_id = ? AND watchlist_id IS NULL
+            LIMIT 1
+            """,  # nosec B608 - constant SQL fragment
+            (self.user_id, self.user_id),
+        ).first
+        if not has_unscoped:
+            return None
+        watchlist = self.ensure_default_watchlist()
+        self.backfill_default_watchlist_scope(int(watchlist.id))
+        return watchlist
+
     def backfill_default_watchlist_scope(self, watchlist_id: int | None = None) -> None:
         target = int(watchlist_id or self.ensure_default_watchlist().id)
         self.get_watchlist(target)
         now = _utcnow_iso()
         try:
             self.backend.execute(
-                """
+                f"""
                 INSERT INTO watchlist_sources (watchlist_id, source_id, created_at)
                 SELECT ?, id, ?
                 FROM sources
-                WHERE user_id = ?
+                WHERE {_UNSCOPED_SOURCE_SQL}
                 ON CONFLICT(watchlist_id, source_id) DO NOTHING
-                """,
+                """,  # nosec B608 - constant SQL fragment
                 (target, now, self.user_id),
             )
         except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
             source_rows = self.backend.execute(
-                "SELECT id FROM sources WHERE user_id = ?",
+                f"SELECT id FROM sources WHERE {_UNSCOPED_SOURCE_SQL}",  # nosec B608 - constant SQL fragment
                 (self.user_id,),
             ).rows
             for source_row in source_rows:
@@ -2072,7 +2203,7 @@ class WatchlistsDatabase:
             """
             SELECT id, user_id, name, url, source_type, active, settings_json,
                    last_scraped_at, etag, last_modified, status,
-                   created_at, updated_at, defer_until, consec_not_modified, consec_errors
+                   created_at, updated_at, defer_until, consec_not_modified, consec_errors, last_success_at
             FROM sources
             WHERE user_id = ? AND url = ?
             """,
@@ -2090,7 +2221,7 @@ class WatchlistsDatabase:
 
     def get_source(self, source_id: int) -> SourceRow:
         row = self.backend.execute(
-            "SELECT id, user_id, name, url, source_type, active, settings_json, last_scraped_at, etag, last_modified, defer_until, status, consec_not_modified, consec_errors, created_at, updated_at FROM sources WHERE id = ? AND user_id = ?",
+            "SELECT id, user_id, name, url, source_type, active, settings_json, last_scraped_at, etag, last_modified, defer_until, status, consec_not_modified, consec_errors, last_success_at, created_at, updated_at FROM sources WHERE id = ? AND user_id = ?",
             (source_id, self.user_id),
         ).first
         if not row:
@@ -2142,7 +2273,7 @@ class WatchlistsDatabase:
         where_sql = " AND ".join(where)
         total = int(self.backend.execute(f"SELECT COUNT(*) AS cnt FROM sources WHERE {where_sql}", tuple(params)).scalar or 0)  # nosec B608
         rows = self.backend.execute(
-            f"SELECT id, user_id, name, url, source_type, active, settings_json, last_scraped_at, etag, last_modified, defer_until, status, consec_not_modified, consec_errors, created_at, updated_at FROM sources WHERE {where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?",  # nosec B608
+            f"SELECT id, user_id, name, url, source_type, active, settings_json, last_scraped_at, etag, last_modified, defer_until, status, consec_not_modified, consec_errors, last_success_at, created_at, updated_at FROM sources WHERE {where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?",  # nosec B608
             tuple(params + [limit, offset]),
         ).rows
         out: list[SourceRow] = []
@@ -2161,6 +2292,11 @@ class WatchlistsDatabase:
             return self.get_source(source_id)
         fields = []
         params: list[Any] = []
+        if patch.get("active") and not self.get_source(source_id).active:
+            # Switching a feed back on starts it clean; old errors would pause it again (ADR-116).
+            fields.extend(["consec_errors = 0", "defer_until = NULL"])
+            if patch.get("status") is None:
+                fields.append("status = NULL")
         for key in ("name", "url", "source_type", "active", "settings_json", "status"):
             if key in patch and patch[key] is not None:
                 fields.append(f"{key} = ?")
@@ -2191,6 +2327,7 @@ class WatchlistsDatabase:
         consec_not_modified: int | None = None,
         consec_errors: int | None = None,
         active: int | None = None,
+        last_success_at: str | None = None,
     ) -> None:
         """Update scrape metadata fields for a source (idempotent, partial)."""
         fields: list[str] = []
@@ -2216,6 +2353,9 @@ class WatchlistsDatabase:
         if consec_errors is not None:
             fields.append("consec_errors = ?")
             params.append(int(consec_errors))
+        if last_success_at is not None:
+            fields.append("last_success_at = ?")
+            params.append(last_success_at)
         if active is not None:
             fields.append("active = ?")
             params.append(int(active))
@@ -2374,6 +2514,7 @@ class WatchlistsDatabase:
             "status": src.status,
             "consec_not_modified": src.consec_not_modified,
             "consec_errors": src.consec_errors,
+            "last_success_at": src.last_success_at,
             "created_at": src.created_at,
             "updated_at": src.updated_at,
             "tags": list(src.tags or []),
@@ -2485,7 +2626,7 @@ class WatchlistsDatabase:
                     UPDATE sources
                     SET name = ?, url = ?, source_type = ?, active = ?, settings_json = ?,
                         last_scraped_at = ?, etag = ?, last_modified = ?, defer_until = ?,
-                        status = ?, consec_not_modified = ?, consec_errors = ?,
+                        status = ?, consec_not_modified = ?, consec_errors = ?, last_success_at = ?,
                         created_at = ?, updated_at = ?
                     WHERE id = ? AND user_id = ?
                     """,
@@ -2502,6 +2643,7 @@ class WatchlistsDatabase:
                         payload.get("status"),
                         int(payload.get("consec_not_modified") or 0),
                         int(payload.get("consec_errors") or 0),
+                        payload.get("last_success_at"),
                         created_at,
                         updated_at,
                         source_id,
@@ -2515,8 +2657,8 @@ class WatchlistsDatabase:
                     INSERT INTO sources (
                         id, user_id, name, url, source_type, active, settings_json,
                         last_scraped_at, etag, last_modified, defer_until, status,
-                        consec_not_modified, consec_errors, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        consec_not_modified, consec_errors, last_success_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         source_id,
@@ -2533,6 +2675,7 @@ class WatchlistsDatabase:
                         payload.get("status"),
                         int(payload.get("consec_not_modified") or 0),
                         int(payload.get("consec_errors") or 0),
+                        payload.get("last_success_at"),
                         created_at,
                         updated_at,
                     ),
@@ -2580,7 +2723,7 @@ class WatchlistsDatabase:
             """
             SELECT s.id, s.user_id, s.name, s.url, s.source_type, s.active, s.settings_json,
                    s.last_scraped_at, s.etag, s.last_modified, s.defer_until, s.status,
-                   s.consec_not_modified, s.consec_errors, s.created_at, s.updated_at
+                   s.consec_not_modified, s.consec_errors, s.last_success_at, s.created_at, s.updated_at
             FROM sources s
             WHERE s.user_id = ? {active_clause}
               AND EXISTS (
@@ -3775,6 +3918,48 @@ class WatchlistsDatabase:
     # ------------------------
     # Scraped items
     # ------------------------
+    @staticmethod
+    def _item_rank(alias: str) -> str:
+        """SQL rank of a recorded item: full text, then a failed or filtered copy, then a repeat."""
+        return f"CASE {alias}.status WHEN 'ingested' THEN 2 WHEN 'duplicate' THEN 0 ELSE 1 END"
+
+    def _repeated_item_clause(self) -> str:
+        """SQL for an item ``si`` that repeats an article its Watchlist already lists.
+
+        Runs log an article every time they meet it, so lists and counts outside a run skip
+        all but the best and latest row. The address prefix only serves the index: whole
+        addresses can exceed what Postgres accepts in one.
+        """
+        newer, own = self._item_rank("other"), self._item_rank("si")
+        return f"""EXISTS (
+            SELECT 1 FROM scraped_items other JOIN scrape_jobs oj ON oj.id = other.job_id
+            WHERE other.source_id = si.source_id
+              AND SUBSTR(other.url, 1, 500) = SUBSTR(si.url, 1, 500) AND other.url = si.url
+              AND other.id <> si.id AND oj.user_id = sj.user_id
+              AND COALESCE(oj.watchlist_id, 0) = COALESCE(sj.watchlist_id, 0)
+              AND ({newer} > {own} OR ({newer} = {own} AND other.id > si.id))
+        )"""  # nosec B608
+
+    def _was_read(self, *, job_id: int, source_id: int, url: str | None) -> bool:
+        """Whether the Watchlist's current row for this article is read."""
+        if not url:
+            return False
+        rank = self._item_rank("si")
+        return bool(
+            self.backend.execute(
+                f"""
+                SELECT si.reviewed
+                FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
+                JOIN scrape_jobs own ON own.id = ?
+                WHERE si.source_id = ? AND SUBSTR(si.url, 1, 500) = SUBSTR(?, 1, 500) AND si.url = ?
+                  AND sj.user_id = own.user_id AND COALESCE(sj.watchlist_id, 0) = COALESCE(own.watchlist_id, 0)
+                ORDER BY {rank} DESC, si.id DESC
+                LIMIT 1
+                """,  # nosec B608
+                (job_id, source_id, url, url),
+            ).scalar
+        )
+
     def record_scraped_item(
         self,
         *,
@@ -3791,14 +3976,17 @@ class WatchlistsDatabase:
         status: str,
         content: str | None = None,
     ) -> ScrapedItemRow:
+        published_at = normalize_published_at(published_at)
         created_at = _utcnow_iso()
         tags_json = json.dumps(tags or [])
+        # Meeting an article again does not make it unread; getting its full text does.
+        reviewed = status != "ingested" and self._was_read(job_id=job_id, source_id=source_id, url=url)
         res = self._execute_insert(
             """
             INSERT INTO scraped_items (
                 run_id, job_id, source_id, media_id, media_uuid, url, title,
                 summary, content, published_at, tags_json, status, reviewed, queued_for_briefing, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             """,
             (
                 run_id,
@@ -3813,6 +4001,7 @@ class WatchlistsDatabase:
                 published_at,
                 tags_json,
                 status,
+                1 if reviewed else 0,
                 created_at,
             ),
         )
@@ -3863,11 +4052,11 @@ class WatchlistsDatabase:
         if sort == "created_asc":
             return "si.created_at ASC, si.id ASC"
         if sort == "published_desc":
-            return "COALESCE(si.published_at, si.created_at) DESC, si.id DESC"
+            return f"{_ITEM_PUBLISHED_SQL} DESC, si.id DESC"
         if sort == "published_asc":
-            return "COALESCE(si.published_at, si.created_at) ASC, si.id ASC"
+            return f"{_ITEM_PUBLISHED_SQL} ASC, si.id ASC"
         if sort == "unread_first":
-            return "si.reviewed ASC, si.created_at DESC, si.id DESC"
+            return f"si.reviewed ASC, {_ITEM_PUBLISHED_SQL} DESC, si.id DESC"
         if sort == "source_asc":
             return "si.source_id ASC, si.created_at DESC, si.id DESC"
         if sort == "alert_severity_desc":
@@ -4553,6 +4742,11 @@ class WatchlistsDatabase:
             )
             where.append(alert_clause if has_alert is not False else f"NOT {alert_clause}")
             params.extend(alert_params)
+        if run_id is None and job_id is None:
+            if not queued_for_briefing and has_alert is None and not alert_filters_requested:
+                where.append(f"NOT {self._repeated_item_clause()}")
+            if reviewed is False and not status:
+                where.append("si.status <> 'filtered'")
         where_sql = " AND ".join(where)
         order_sql = self._item_order_sql(sort_mode)
         total = int(
@@ -5150,20 +5344,33 @@ class WatchlistsDatabase:
             utc_now = datetime.now(timezone.utc)
             today_cutoff = utc_now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
         where_sql = " AND ".join(where)
+        # A run or monitor counts every row it recorded.
+        counts_articles = run_id is None and job_id is None and has_alert is None and not alert_filters_requested
+        repeated_sql = self._repeated_item_clause() if counts_articles else "1 = 0"
+        # Articles left out by filters are not waiting to be read, unless the caller asks for them.
+        filtered_readable = 0 if counts_articles and not status else 1
         row = self.backend.execute(
             f"""
             SELECT
-              COUNT(*) AS all_count,
-              COALESCE(SUM(CASE WHEN si.created_at >= ? THEN 1 ELSE 0 END), 0) AS today_count,
-              COALESCE(SUM(CASE WHEN si.created_at >= ? AND si.reviewed = 0 THEN 1 ELSE 0 END), 0) AS today_unread_count,
-              COALESCE(SUM(CASE WHEN si.reviewed = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
-              COALESCE(SUM(CASE WHEN si.reviewed = 1 THEN 1 ELSE 0 END), 0) AS reviewed_count,
-              COALESCE(SUM(CASE WHEN si.queued_for_briefing = 1 AND (? IS NULL OR si.run_id = ?) THEN 1 ELSE 0 END), 0) AS queued_count
-            FROM scraped_items si
-            JOIN scrape_jobs sj ON sj.id = si.job_id
-            WHERE {where_sql}
+              COALESCE(SUM(listed), 0) AS all_count,
+              COALESCE(SUM(CASE WHEN created_at >= ? THEN listed ELSE 0 END), 0) AS today_count,
+              COALESCE(SUM(CASE WHEN created_at >= ? AND reviewed = 0 THEN readable ELSE 0 END), 0) AS today_unread_count,
+              COALESCE(SUM(CASE WHEN reviewed = 0 THEN readable ELSE 0 END), 0) AS unread_count,
+              COALESCE(SUM(CASE WHEN reviewed = 1 THEN listed ELSE 0 END), 0) AS reviewed_count,
+              COALESCE(SUM(CASE WHEN queued_for_briefing = 1 AND run_id = COALESCE(?, run_id) THEN 1 ELSE 0 END), 0) AS queued_count
+            FROM (
+              SELECT created_at, reviewed, queued_for_briefing, run_id, listed,
+                     CASE WHEN status = 'filtered' THEN {filtered_readable} ELSE 1 END * listed AS readable
+              FROM (
+                SELECT si.created_at, si.reviewed, si.queued_for_briefing, si.run_id, si.status,
+                       CASE WHEN {repeated_sql} THEN 0 ELSE 1 END AS listed
+                FROM scraped_items si
+                JOIN scrape_jobs sj ON sj.id = si.job_id
+                WHERE {where_sql}
+              ) scoped
+            ) counted
             """,  # nosec B608
-            tuple([today_cutoff, today_cutoff, queue_run_id, queue_run_id, *params]),
+            tuple([today_cutoff, today_cutoff, queue_run_id, *params]),
         ).first
         return {
             "all": int((row or {}).get("all_count") or 0),
@@ -5492,7 +5699,7 @@ class WatchlistsDatabase:
 
     def reset_source_backoff_state(self, source_id: int) -> bool:
         result = self.backend.execute(
-            "UPDATE sources SET defer_until = NULL, consec_not_modified = 0 WHERE id = ? AND user_id = ?",
+            "UPDATE sources SET defer_until = NULL, consec_not_modified = 0, consec_errors = 0 WHERE id = ? AND user_id = ?",
             (source_id, self.user_id),
         )
         try:

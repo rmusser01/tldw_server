@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import load_json, row_dict
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import execute, fetch_one, fetch_value, load_json, row_dict
 
 _VALID_SHARE_SCOPE_TYPES = {"team", "org"}
 _VALID_ACCESS_LEVELS = {"view_chat", "view_chat_add", "full_edit"}
@@ -25,6 +25,16 @@ def _to_bool(value: Any) -> bool:
 
 def _iso_timestamp(value: Any) -> Any:
     return value.isoformat() if isinstance(value, datetime) else value
+
+
+def share_token_expiry(value: str | datetime | None) -> datetime | None:
+    """Read current and historical ISO expiries as UTC instants."""
+    if not value:
+        return None
+    parsed = datetime.fromisoformat(value) if isinstance(value, str) else value
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def _normalize_share_scope_type(scope_type: str | None) -> str:
@@ -63,15 +73,124 @@ class SharedWorkspaceRepo:
         """Return a boolean suitable for the current backend (native bool for PG, int for SQLite)."""
         return val if self._is_postgres_backend() else int(val)
 
+    def _live_token(self) -> str:
+        """Compare expiry as an instant on both backends, including legacy ISO offsets."""
+        if self._is_postgres_backend():
+            # Sharing keeps ISO timestamps as text on PostgreSQL as well. An
+            # invalid legacy value is unavailable; it must not break the library.
+            future = """CASE WHEN st.expires_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                AND pg_input_is_valid(st.expires_at, 'timestamp with time zone') THEN
+                CASE WHEN substring(st.expires_at FROM 11) ~ '[Zz+-]'
+                    THEN st.expires_at::timestamptz ELSE st.expires_at::timestamp AT TIME ZONE 'UTC' END
+                > clock_timestamp() ELSE FALSE END"""
+        else:
+            future = "julianday(st.expires_at) > julianday('now')"
+        return f"st.revoked_at IS NULL AND (st.expires_at IS NULL OR {future})"
+
+    async def redeem_library_token(self, token_id: int, recipient_user_id: int) -> str | None:
+        """Create one receipt per recipient and token, consuming one use in the same transaction."""
+        pg = self._is_postgres_backend()
+        recipient = (recipient_user_id, token_id)
+        async with self.db_pool.transaction() as conn:
+            # SQLite starts this context with BEGIN IMMEDIATE. PostgreSQL locks the
+            # authoritative token before capacity checks or a concurrent revoke.
+            if pg:
+                await fetch_value(conn, pg, "SELECT id FROM share_tokens WHERE id = ? FOR UPDATE", (token_id,))
+            token = await fetch_one(
+                conn,
+                pg,
+                """
+                SELECT resource_type, max_uses, use_count, expires_at FROM share_tokens
+                WHERE id = ? AND resource_type IN ('workspace', 'chatbook') AND revoked_at IS NULL
+                """,
+                (token_id,),
+                ("resource_type", "max_uses", "use_count", "expires_at"),
+            )
+            if token is None:
+                return None
+            try:
+                expiry = share_token_expiry(token["expires_at"])
+            except ValueError:
+                return None
+            if expiry is not None and expiry <= datetime.now(timezone.utc):
+                return None
+            if await fetch_value(
+                conn,
+                pg,
+                """
+                SELECT 1 FROM share_token_recipients WHERE recipient_user_id = ? AND token_id = ?
+                """,
+                recipient,
+            ):
+                return "existing"
+            if token["max_uses"] is not None and token["use_count"] >= token["max_uses"]:
+                return None
+            if token["resource_type"] == "workspace":
+                created_at = self._ts()
+                await execute(
+                    conn,
+                    pg,
+                    """
+                    INSERT INTO shared_workspaces
+                        (workspace_id, owner_user_id, share_scope_type, share_scope_id, access_level, allow_clone,
+                         created_by, created_at, updated_at)
+                    SELECT resource_id, owner_user_id, 'token', id, access_level, allow_clone, owner_user_id, ?, ?
+                    FROM share_tokens WHERE id = ?
+                    ON CONFLICT(workspace_id, owner_user_id, share_scope_type, share_scope_id) DO NOTHING
+                    """,
+                    (created_at, created_at, token_id),
+                )
+            await execute(
+                conn, pg, "INSERT INTO share_token_recipients(recipient_user_id, token_id) VALUES (?, ?)", recipient
+            )
+            await execute(
+                conn,
+                pg,
+                "UPDATE share_tokens SET use_count = use_count + 1, expires_at = ? WHERE id = ?",
+                (expiry.isoformat() if expiry else None, token_id),
+            )
+            return "created"
+
+    async def has_library_receipt(self, token_id: int, recipient_user_id: int) -> bool:
+        """Distinguish a recipient replay from a new admission on an exhausted token."""
+        return bool(
+            await self.db_pool.fetchone(
+                "SELECT 1 FROM share_token_recipients WHERE recipient_user_id = ? AND token_id = ?",
+                (recipient_user_id, token_id),
+            )
+        )
+
+    def _recipient_chatbooks_query(self) -> str:
+        """Use the backend's fixed expiry expression. Recipient and link IDs stay bound."""
+        return f"""
+            SELECT st.id AS link_id, st.resource_id, st.owner_user_id
+            FROM share_token_recipients r JOIN share_tokens st ON st.id = r.token_id
+            WHERE r.recipient_user_id = ? AND st.resource_type = 'chatbook' AND {self._live_token()}
+            """  # nosec B608
+
+    async def list_library_chatbooks(self, recipient_user_id: int) -> list[dict[str, Any]]:
+        """List this recipient's active links to Chatbooks, independent of remaining use capacity."""
+        rows = await self.db_pool.fetchall(
+            self._recipient_chatbooks_query() + " ORDER BY r.created_at DESC, st.id DESC", (recipient_user_id,)
+        )
+        return [self._row_to_dict(row) for row in rows]
+
+    async def get_library_chatbook(self, link_id: int, recipient_user_id: int) -> dict[str, Any] | None:
+        """Authorize a single source before opening any owner's storage."""
+        row = await self.db_pool.fetchone(
+            self._recipient_chatbooks_query() + " AND r.token_id = ?", (recipient_user_id, link_id)
+        )
+        return self._row_to_dict(row) if row else None
+
     async def ensure_tables(self) -> None:
-        required = {"shared_workspaces", "share_tokens", "share_audit_log", "sharing_config"}
+        required = {"shared_workspaces", "share_tokens", "share_token_recipients", "share_audit_log", "sharing_config"}
         if self._is_postgres_backend():
             catalog_query = """
                 SELECT table_name AS name
                 FROM information_schema.tables
                 WHERE table_schema = current_schema()
                   AND table_name IN (
-                      'shared_workspaces', 'share_tokens',
+                      'shared_workspaces', 'share_tokens', 'share_token_recipients',
                       'share_audit_log', 'sharing_config'
                   )
             """
@@ -186,121 +305,55 @@ class SharedWorkspaceRepo:
         )
         return self._normalize_share_row(self._row_to_dict(row) if row else None)
 
-    async def get_active_share_for_user(
-        self,
-        share_id: int,
-        user_id: int,
-    ) -> dict[str, Any] | None:
-        """Return an active share when current database membership permits access."""
+    def _recipient_workspaces_query(self) -> str:
+        """Authorize owner/member reads for explicit shares and receipt reads for linked shares."""
+        # Only the fixed backend expiry expression varies. All identifiers from requests stay bound.
+        return f"""
+            WITH recipient(id) AS (SELECT CAST(? AS BIGINT))
+            SELECT sw.id, sw.workspace_id, sw.owner_user_id, sw.share_scope_type, sw.share_scope_id,
+                   COALESCE(st.access_level, sw.access_level) AS access_level,
+                   COALESCE(st.allow_clone, sw.allow_clone) AS allow_clone,
+                   sw.created_by, sw.created_at, sw.updated_at, sw.revoked_at
+            FROM shared_workspaces sw CROSS JOIN recipient
+            LEFT JOIN share_tokens st ON sw.share_scope_type = 'token' AND st.id = sw.share_scope_id
+                AND st.resource_type = 'workspace' AND st.owner_user_id = sw.owner_user_id
+                AND st.resource_id = sw.workspace_id
+            WHERE sw.revoked_at IS NULL AND (
+                (sw.share_scope_type = 'team' AND EXISTS (
+                    SELECT 1 FROM teams t JOIN organizations o ON o.id = t.org_id
+                    WHERE t.id = sw.share_scope_id AND t.is_active = TRUE AND o.is_active = TRUE
+                      AND (sw.owner_user_id = recipient.id OR EXISTS (
+                          SELECT 1 FROM team_members tm
+                          WHERE tm.team_id = t.id AND tm.user_id = recipient.id AND tm.status = 'active'
+                      ))
+                )) OR (sw.share_scope_type = 'org' AND EXISTS (
+                    SELECT 1 FROM organizations o
+                    WHERE o.id = sw.share_scope_id AND o.is_active = TRUE
+                      AND (sw.owner_user_id = recipient.id OR EXISTS (
+                          SELECT 1 FROM org_members om
+                          WHERE om.org_id = o.id AND om.user_id = recipient.id AND om.status = 'active'
+                      ))
+                )) OR (sw.share_scope_type = 'token' AND st.id IS NOT NULL AND {self._live_token()}
+                    AND EXISTS (
+                        SELECT 1 FROM share_token_recipients r
+                        WHERE r.recipient_user_id = recipient.id AND r.token_id = st.id
+                    )
+                )
+            )
+        """  # nosec B608
+
+    async def get_active_share_for_user(self, share_id: int, user_id: int) -> dict[str, Any] | None:
+        """Authorize a workspace handle against the recipient's current access."""
         row = await self.db_pool.fetchone(
-            """
-            SELECT sw.id, sw.workspace_id, sw.owner_user_id,
-                   sw.share_scope_type, sw.share_scope_id,
-                   sw.access_level, sw.allow_clone, sw.created_by,
-                   sw.created_at, sw.updated_at, sw.revoked_at
-            FROM shared_workspaces sw
-            WHERE sw.id = ?
-              AND sw.revoked_at IS NULL
-              AND (
-                  (
-                      sw.share_scope_type = 'team'
-                      AND EXISTS (
-                          SELECT 1
-                          FROM teams t
-                          JOIN organizations o ON o.id = t.org_id
-                          WHERE t.id = sw.share_scope_id
-                            AND COALESCE(t.is_active, FALSE) = TRUE
-                            AND COALESCE(o.is_active, FALSE) = TRUE
-                      )
-                  )
-                  OR (
-                      sw.share_scope_type = 'org'
-                      AND EXISTS (
-                          SELECT 1
-                          FROM organizations o
-                          WHERE o.id = sw.share_scope_id
-                            AND COALESCE(o.is_active, FALSE) = TRUE
-                      )
-                  )
-              )
-              AND (
-                  sw.owner_user_id = ?
-                  OR (
-                      sw.share_scope_type = 'team'
-                      AND EXISTS (
-                          SELECT 1
-                          FROM team_members tm
-                          WHERE tm.team_id = sw.share_scope_id
-                            AND tm.user_id = ?
-                            AND tm.status = 'active'
-                      )
-                  )
-                  OR (
-                      sw.share_scope_type = 'org'
-                      AND EXISTS (
-                          SELECT 1
-                          FROM org_members om
-                          WHERE om.org_id = sw.share_scope_id
-                            AND om.user_id = ?
-                            AND om.status = 'active'
-                      )
-                  )
-              )
-            """,
-            (int(share_id), int(user_id), int(user_id), int(user_id)),
+            self._recipient_workspaces_query() + " AND sw.id = ?", (int(user_id), int(share_id)),
         )
         return self._normalize_share_row(self._row_to_dict(row) if row else None)
 
     async def list_active_shares_for_user(self, user_id: int) -> list[dict[str, Any]]:
-        """List active shares granted by current membership, excluding owned shares."""
+        """List current workspace grants and links in stable order, excluding owned resources."""
         rows = await self.db_pool.fetchall(
-            """
-            SELECT sw.id, sw.workspace_id, sw.owner_user_id,
-                   sw.share_scope_type, sw.share_scope_id,
-                   sw.access_level, sw.allow_clone, sw.created_by,
-                   sw.created_at, sw.updated_at, sw.revoked_at
-            FROM shared_workspaces sw
-            WHERE sw.revoked_at IS NULL
-              AND sw.owner_user_id <> ?
-              AND (
-                  (
-                      sw.share_scope_type = 'team'
-                      AND EXISTS (
-                          SELECT 1
-                          FROM teams t
-                          JOIN organizations o ON o.id = t.org_id
-                          WHERE t.id = sw.share_scope_id
-                            AND COALESCE(t.is_active, FALSE) = TRUE
-                            AND COALESCE(o.is_active, FALSE) = TRUE
-                      )
-                      AND EXISTS (
-                          SELECT 1
-                          FROM team_members tm
-                          WHERE tm.team_id = sw.share_scope_id
-                            AND tm.user_id = ?
-                            AND tm.status = 'active'
-                      )
-                  )
-                  OR (
-                      sw.share_scope_type = 'org'
-                      AND EXISTS (
-                          SELECT 1
-                          FROM organizations o
-                          WHERE o.id = sw.share_scope_id
-                            AND COALESCE(o.is_active, FALSE) = TRUE
-                      )
-                      AND EXISTS (
-                          SELECT 1
-                          FROM org_members om
-                          WHERE om.org_id = sw.share_scope_id
-                            AND om.user_id = ?
-                            AND om.status = 'active'
-                      )
-                  )
-              )
-            ORDER BY sw.created_at DESC, sw.id DESC
-            """,
-            (int(user_id), int(user_id), int(user_id)),
+            self._recipient_workspaces_query() + " AND sw.owner_user_id <> recipient.id ORDER BY sw.created_at DESC, sw.id DESC",
+            (int(user_id),),
         )
         return [self._normalize_share_row(self._row_to_dict(row)) or {} for row in rows]
 
@@ -317,7 +370,7 @@ class SharedWorkspaceRepo:
                 SELECT id, workspace_id, owner_user_id, share_scope_type, share_scope_id,
                        access_level, allow_clone, created_by, created_at, updated_at, revoked_at
                 FROM shared_workspaces
-                WHERE workspace_id = ? AND owner_user_id = ?
+                WHERE workspace_id = ? AND owner_user_id = ? AND share_scope_type <> 'token'
                 ORDER BY created_at DESC
                 """,
                 (workspace_id, owner_user_id),
@@ -328,11 +381,29 @@ class SharedWorkspaceRepo:
                 SELECT id, workspace_id, owner_user_id, share_scope_type, share_scope_id,
                        access_level, allow_clone, created_by, created_at, updated_at, revoked_at
                 FROM shared_workspaces
-                WHERE workspace_id = ? AND owner_user_id = ? AND revoked_at IS NULL
+                WHERE workspace_id = ? AND owner_user_id = ? AND share_scope_type <> 'token' AND revoked_at IS NULL
                 ORDER BY created_at DESC
                 """,
                 (workspace_id, owner_user_id),
             )
+        return [self._normalize_share_row(self._row_to_dict(r)) or {} for r in rows]
+
+    async def list_active_shares_for_owner(self, owner_user_id: int) -> list[dict[str, Any]]:
+        """Every unrevoked share of the user's workspaces to a team or an organisation, whatever the workspace.
+
+        A row of scope "token" is a recipient's attachment of a share link, not a share the owner made: the link's
+        own revocation decides it, and a revoked row is never created again for any recipient of that link.
+        """
+        rows = await self.db_pool.fetchall(
+            """
+            SELECT id, workspace_id, owner_user_id, share_scope_type, share_scope_id,
+                   access_level, allow_clone, created_by, created_at, updated_at, revoked_at
+            FROM shared_workspaces
+            WHERE owner_user_id = ? AND share_scope_type <> 'token' AND revoked_at IS NULL
+            ORDER BY created_at DESC
+            """,
+            (int(owner_user_id),),
+        )
         return [self._normalize_share_row(self._row_to_dict(r)) or {} for r in rows]
 
     async def list_shares_for_scope(

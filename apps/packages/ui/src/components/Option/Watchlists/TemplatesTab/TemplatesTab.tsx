@@ -12,6 +12,7 @@ import {
 import type { ColumnsType } from "antd/es/table"
 import { Edit, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
 import {
   fetchWatchlistJobs,
@@ -21,6 +22,7 @@ import {
 import type { WatchlistJob, WatchlistTemplate } from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { findActiveTemplateUsage } from "./template-usage"
+import { getTemplateDisplay } from "./template-display"
 import { TemplateEditor } from "./TemplateEditor"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 
@@ -33,42 +35,25 @@ export const TemplatesTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
   const { isConstrained } = useWatchlistsViewport()
 
-  // Store state
-  const templates = useWatchlistsStore((s) => s.templates)
-  const templatesLoading = useWatchlistsStore((s) => s.templatesLoading)
+  const templatesQuery = useWatchlistsQuery("templates", null, ({ signal }) => fetchWatchlistTemplates(signal))
+  const templates = templatesQuery.data?.items
+  const templatesLoading = templatesQuery.isFetching
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
-
-  // Store actions
-  const setTemplates = useWatchlistsStore((s) => s.setTemplates)
-  const setTemplatesLoading = useWatchlistsStore((s) => s.setTemplatesLoading)
+  const invalidate = useInvalidateWatchlists()
 
   // Local state for editor
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingTemplate, setEditingTemplate] = useState<WatchlistTemplate | null>(null)
   const [checkingTemplateDeleteName, setCheckingTemplateDeleteName] = useState<string | null>(null)
 
-  // Fetch templates
-  const loadTemplates = useCallback(async () => {
-    setTemplatesLoading(true)
-    try {
-      const result = await fetchWatchlistTemplates()
-      setTemplates(Array.isArray(result.items) ? result.items : [])
-    } catch (err) {
-      console.error("Failed to fetch templates:", err)
-      message.error(t("watchlists:templates.fetchError", "Failed to load templates"))
-      setTemplates([])
-    } finally {
-      setTemplatesLoading(false)
-    }
-  }, [setTemplates, setTemplatesLoading, t])
-
   // Ensure templates is always an array for rendering
   const safeTemplates = Array.isArray(templates) ? templates : []
 
-  // Initial load
   useEffect(() => {
-    loadTemplates()
-  }, [loadTemplates])
+    if (templatesQuery.errorUpdatedAt) {
+      message.error(t("watchlists:templates.fetchError", "Failed to load templates"))
+    }
+  }, [templatesQuery.errorUpdatedAt, t])
 
   // Handle create
   const handleCreate = () => {
@@ -83,16 +68,16 @@ export const TemplatesTab: React.FC = () => {
   }
 
   // Handle delete
-  const handleDelete = async (template: WatchlistTemplate) => {
+  const handleDelete = useCallback(async (template: WatchlistTemplate) => {
     try {
       await deleteWatchlistTemplate(template.name)
       message.success(t("watchlists:templates.deleted", "Template deleted"))
-      loadTemplates()
+      void invalidate("templates", "template", "template-versions")
     } catch (err) {
       console.error("Failed to delete template:", err)
       message.error(t("watchlists:templates.deleteError", "Failed to delete template"))
     }
-  }
+  }, [invalidate, t])
 
   const loadJobsForTemplateUsageCheck = useCallback(async (): Promise<WatchlistJob[]> => {
     const allJobs: WatchlistJob[] = []
@@ -149,10 +134,9 @@ export const TemplatesTab: React.FC = () => {
           <p>
             {t(
               "watchlists:templates.deleteConfirmInUseDescription",
-              "This template is referenced by {{count}} active monitor{{plural}}. Deleting it may affect scheduled reports.",
+              "This template is referenced by {{count}} active monitors. Deleting it may affect scheduled reports.",
               {
-                count: usageCount,
-                plural: usageCount === 1 ? "" : "s"
+                count: usageCount
               }
             )}
           </p>
@@ -165,10 +149,9 @@ export const TemplatesTab: React.FC = () => {
             <p className="text-xs text-text-muted">
               {t(
                 "watchlists:templates.deleteConfirmInUseMore",
-                "+{{count}} more active monitor{{plural}}",
+                "+{{count}} more active monitors",
                 {
-                  count: usageCount - 5,
-                  plural: usageCount - 5 === 1 ? "" : "s"
+                  count: usageCount - 5
                 }
               )}
             </p>
@@ -191,7 +174,7 @@ export const TemplatesTab: React.FC = () => {
     setEditorOpen(false)
     setEditingTemplate(null)
     if (saved) {
-      loadTemplates()
+      void invalidate("templates", "template", "template-versions")
     }
   }
 
@@ -202,8 +185,8 @@ export const TemplatesTab: React.FC = () => {
       dataIndex: "name",
       key: "name",
       ellipsis: true,
-      render: (name: string) => (
-        <span className="font-medium">{name}</span>
+      render: (_: string, record) => (
+        <span className="font-medium" title={record.name}>{getTemplateDisplay(record, t).name}</span>
       )
     },
     {
@@ -211,9 +194,9 @@ export const TemplatesTab: React.FC = () => {
       dataIndex: "description",
       key: "description",
       ellipsis: true,
-      render: (desc: string | null) => (
+      render: (_: string | null, record) => (
         <span className="text-sm text-text-muted">
-          {desc || "-"}
+          {getTemplateDisplay(record, t).description || t("watchlists:templates.noDescription", "No description")}
         </span>
       )
     },
@@ -285,9 +268,9 @@ export const TemplatesTab: React.FC = () => {
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-1">
-                <div className="font-medium text-text">{template.name}</div>
+                <div className="font-medium text-text" title={template.name}>{getTemplateDisplay(template, t).name}</div>
                 <div className="text-sm text-text-muted">
-                  {template.description || t("watchlists:templates.noDescription", "No description")}
+                  {getTemplateDisplay(template, t).description || t("watchlists:templates.noDescription", "No description")}
                 </div>
               </div>
               <span className="rounded border border-border px-2 py-0.5 text-xs font-medium text-text-muted">
@@ -317,9 +300,8 @@ export const TemplatesTab: React.FC = () => {
                   {t("watchlists:templates.historyLabel", "History")}
                 </div>
                 <span className="text-text-muted">
-                  {t("watchlists:templates.versionCount", "{{count}} version{{plural}}", {
-                    count: versionCount,
-                    plural: versionCount === 1 ? "" : "s"
+                  {t("watchlists:templates.versionCount", "{{count}} versions", {
+                    count: versionCount
                   })}
                 </span>
               </div>
@@ -362,7 +344,7 @@ export const TemplatesTab: React.FC = () => {
         </Button>
         <Button
           icon={<RefreshCw className="h-4 w-4" />}
-          onClick={loadTemplates}
+          onClick={() => void templatesQuery.refetch()}
           loading={templatesLoading}
         >
           {t("common:refresh", "Refresh")}

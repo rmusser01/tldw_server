@@ -37,7 +37,7 @@ import {
   RecoveryCallout,
   StatePanel
 } from "@/components/ui/state"
-import { Alert } from "@/components/ui/primitives"
+import { Alert, Badge } from "@/components/ui/primitives"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
@@ -141,7 +141,7 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
   const [updatingUserId, setUpdatingUserId] = React.useState<number | null>(null)
   const [userChange, setUserChange] = React.useState<{
     user: AdminUserSummary
-    patch: { is_active: boolean } | { role: "user" | "admin" }
+    patch: { is_active: boolean } | { role: "user" | "admin" } | { security_unlock: true }
   } | null>(null)
   const [userChangeError, setUserChangeError] = React.useState<string | null>(null)
   const [userChangeForm] = Form.useForm<{ reason: string; admin_password?: string }>()
@@ -337,6 +337,12 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
     setUserChange({ user, patch: { is_active: nextActive } })
   }, [config, updatingUserId])
 
+  const handleUnlockUser = React.useCallback((user: AdminUserSummary) => {
+    if (!config || updatingUserId !== null) return
+    setUserChangeError(null)
+    setUserChange({ user, patch: { security_unlock: true } })
+  }, [config, updatingUserId])
+
   const closeUserChange = () => {
     if (userChangeSubmitting.current) return
     userChangeForm.resetFields()
@@ -352,19 +358,33 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
     setUpdatingUserId(userChange.user.id)
     setUserChangeError(null)
     try {
-      await tldwClient.updateAdminUser(userChange.user.id, {
-        ...userChange.patch,
+      const credentials = {
         reason: values.reason.trim(),
         ...(values.admin_password ? { admin_password: values.admin_password } : {})
-      }, { configSnapshot: { ...config }, abortSignal: controller.signal })
+      }
+      const requestOptions = { configSnapshot: { ...config }, abortSignal: controller.signal }
+      const unlocking = "security_unlock" in userChange.patch
+      let unlocked = false
+      if (unlocking) {
+        unlocked = (await tldwClient.securityUnlockAdminUser(userChange.user.id, credentials, requestOptions)).unlocked
+      } else {
+        await tldwClient.updateAdminUser(userChange.user.id, { ...userChange.patch, ...credentials }, requestOptions)
+      }
       if (controller.signal.aborted) return
       userChangeForm.resetFields()
       setUserChange(null)
       await loadUsers(usersPage, usersPageSize, userRoleFilter, userActiveFilter)
-      if (!controller.signal.aborted) message.success(t("settings:admin.users.updated", "User updated"))
+      if (!controller.signal.aborted) {
+        if (!unlocking) message.success(t("settings:admin.users.updated", "User updated"))
+        else if (unlocked) message.success(t("settings:admin.users.unlocked", "Account unlocked"))
+        else message.info(t("settings:admin.users.notLocked", "This account was not locked."))
+      }
     } catch (err) {
       if (controller.signal.aborted) return
-      setUserChangeError(sanitizeAdminErrorMessage(err, t("settings:admin.users.updateFailed", "Unable to update user")))
+      const fallback = "security_unlock" in userChange.patch
+        ? t("settings:admin.users.unlockFailed", "Unable to unlock the account")
+        : t("settings:admin.users.updateFailed", "Unable to update user")
+      setUserChangeError(sanitizeAdminErrorMessage(err, fallback))
     } finally {
       userChangeSubmitting.current = false
       if (!controller.signal.aborted) {
@@ -468,7 +488,21 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
     {
       title: t("settings:admin.users.username", "Username"),
       dataIndex: "username",
-      key: "username"
+      key: "username",
+      render: (username: string, record: AdminUserSummary) => (
+        <>
+          {username}
+          {record.security_locked_at ? (
+            <>
+              {" "}
+              <Badge variant="danger">{t("settings:admin.users.lockedLabel", "Locked")}</Badge>
+              <span className="sr-only">
+                {t("settings:admin.users.lockedSince", "since {{time}}", { time: record.security_locked_at })}
+              </span>
+            </>
+          ) : null}
+        </>
+      )
     },
     {
       title: t("settings:admin.users.email", "Email"),
@@ -534,6 +568,17 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
       title: t("settings:admin.users.actions", "Actions"),
       key: "actions",
       render: (_: any, record: AdminUserSummary) => (
+        <Space size="small">
+        {record.security_locked_at ? (
+          <Button
+            size="small"
+            aria-label={t("settings:admin.users.unlockUser", "Unlock {{username}}", { username: record.username })}
+            disabled={!config || updatingUserId !== null}
+            onClick={() => handleUnlockUser(record)}
+          >
+            {t("settings:admin.users.unlock", "Unlock")}
+          </Button>
+        ) : null}
         <Popconfirm
           title={t(
             "settings:admin.users.resetPasswordConfirm",
@@ -547,10 +592,11 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
             {t("settings:admin.users.resetPassword", "Reset password")}
           </Button>
         </Popconfirm>
+        </Space>
       )
     }
     ],
-    [t, updatingUserId, userRoleOptions, config, handleChangeUserRole, handleToggleUserActive, handleResetUserPassword]
+    [t, updatingUserId, userRoleOptions, config, handleChangeUserRole, handleToggleUserActive, handleUnlockUser, handleResetUserPassword]
   )
 
   const rolesColumns = React.useMemo(
@@ -1153,12 +1199,17 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
           onOk={() => userChangeForm.submit()}
         >
           <p>
-            {"is_active" in userChange.patch
+            {"security_unlock" in userChange.patch
+              ? t("settings:admin.users.unlock", "Unlock")
+              : "is_active" in userChange.patch
               ? (userChange.patch.is_active ? t("settings:admin.users.activate", "Activate") : t("settings:admin.users.deactivate", "Deactivate"))
               : t("settings:admin.users.changeRole", "Change role")}
             {": "}{userChange.user.username}
             {"role" in userChange.patch ? " → " + userChange.patch.role : ""}
           </p>
+          {"security_unlock" in userChange.patch && (
+            <p>{t("settings:admin.users.unlockBody", "Unlocking lets the account sign in again. Sessions and tokens from before the lock stay dead, and API keys created in the 7 days before the lock stay suspended until the user restores them.")}</p>
+          )}
           <Form form={userChangeForm} name="admin-user-change" layout="vertical" onFinish={confirmUserChange} disabled={updatingUserId !== null}>
             {userChangeError && <Alert variant="error" title={userChangeError} />}
             <Form.Item name="reason" label={t("settings:admin.users.auditReason", "Audit reason")} rules={[{

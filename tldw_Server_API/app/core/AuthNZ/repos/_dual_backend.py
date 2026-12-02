@@ -9,8 +9,10 @@ SQLite (``execute(sql, params)`` returning a cursor). Queries are written once w
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import Any, TypeVar
 
+import asyncpg
 from loguru import logger
 
 _Container = TypeVar("_Container", dict, list)
@@ -20,6 +22,25 @@ def dollar(sql: str) -> str:
     """Rewrite ``?`` placeholders as ``$1..$n``. The SQL must not contain a literal ``?``."""
     parts = sql.split("?")
     return "".join(part + (f"${i}" if i < len(parts) else "") for i, part in enumerate(parts, start=1))
+
+
+def affected_rows(result: Any) -> int:
+    """Normalize a SQLite cursor or an asyncpg status string ("UPDATE 3") to an affected-row count."""
+    rowcount = getattr(result, "rowcount", None)
+    if isinstance(rowcount, int):
+        return rowcount
+    if isinstance(result, str):
+        parts = result.strip().split()
+        if parts and parts[-1].isdigit():
+            return int(parts[-1])
+    return 0
+
+
+def is_missing_table(exc: BaseException) -> bool:
+    """Whether ``exc`` says the statement's table does not exist on this store."""
+    return isinstance(exc, asyncpg.UndefinedTableError) or (
+        isinstance(exc, sqlite3.OperationalError) and str(exc).startswith("no such table")
+    )
 
 
 def row_dict(row: Any) -> dict[str, Any]:

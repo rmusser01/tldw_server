@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import threading
 from datetime import datetime, timezone
 from typing import Dict
 
@@ -198,3 +200,59 @@ def test_step_attempt_contract_exists_on_both_backends(workflows_dual_backend_db
     assert callable(getattr(db, "complete_step_attempt", None))
     assert callable(getattr(db, "list_step_attempts", None))
     assert callable(getattr(db, "list_step_runs", None))
+
+
+def test_cancel_running_step_runs_cancels_only_the_runs_running_rows(workflows_dual_backend_db):
+    """One conditional statement: a step that finished meanwhile keeps its status and outputs (TASK-15851)."""
+    backend_label, db = workflows_dual_backend_db
+    run_id, other_run_id = f"run-sweep-{backend_label}", f"run-other-{backend_label}"
+    for rid in (run_id, other_run_id):
+        db.create_run(run_id=rid, tenant_id="tenant-1", user_id="7", inputs={}, workflow_id=None,
+                      definition_version=1, definition_snapshot={"name": rid, "version": 1, "steps": []})
+    for rid, step_id in ((run_id, "done"), (run_id, "live"), (other_run_id, "live")):
+        db.create_step_run(step_run_id=f"{rid}:{step_id}", tenant_id="tenant-1", run_id=rid, step_id=step_id,
+                           name=step_id, step_type="log", status="running")
+    db.complete_step_run(step_run_id=f"{run_id}:done", status="succeeded", outputs={"logged": True})
+
+    db.cancel_running_step_runs(run_id=run_id)
+
+    rows = {row["step_id"]: row for row in db.list_step_runs(run_id=run_id)}
+    done_outputs = rows["done"]["outputs_json"]
+    done_outputs = json.loads(done_outputs) if isinstance(done_outputs, str) else done_outputs
+    assert (rows["done"]["status"], done_outputs) == ("succeeded", {"logged": True})
+    assert rows["live"]["status"] == "cancelled" and rows["live"]["ended_at"]
+    assert [row["status"] for row in db.list_step_runs(run_id=other_run_id)] == ["running"]
+
+
+def test_take_back_steps_drop_retries_and_cancel_runs_and_leave_the_store_open(
+    workflows_dual_backend_db, monkeypatch, tmp_path
+):
+    """TASK-15683: both steps on each backend; on PostgreSQL the sweep must not close the shared pool."""
+    from tldw_Server_API.app.core.AuthNZ import take_back_sweep
+    from tldw_Server_API.app.core.config import settings as app_settings
+    from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database
+
+    _backend_label, db = workflows_dual_backend_db
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_databases"))
+    monkeypatch.setitem(app_settings, "USER_DB_BASE_DIR", str(tmp_path / "user_databases"))
+    monkeypatch.setattr(  # a second handle on the same store, as the sweep's own opener returns
+        take_back_sweep, "_open_workflows_db", lambda: create_workflows_database(db_path=db.db_path, backend=db.backend)
+    )
+    arranged = (("mine-running", "7", "running"), ("mine-waiting", "7", "waiting_human"), ("theirs", "8", "running"))
+    for run_id, owner, status in arranged:
+        db.create_run(run_id=run_id, tenant_id="default", user_id=owner, inputs={})
+        db.update_run_status(run_id, status=status)
+        db.enqueue_webhook_dlq(tenant_id="default", run_id=run_id, url="https://hooks.example.test/x", body={})
+
+    cancelled, never = [], threading.Event()
+    dropped = take_back_sweep.drop_webhook_retries(7, never)
+    take_back_sweep.cancel_active_workflow_runs(7, cancelled, never)
+
+    # the fixture's handle reads the same store afterwards: a closed PostgreSQL pool would raise here
+    assert dropped == 2 and [row["run_id"] for row in db.list_webhook_dlq_all()] == ["theirs"]
+    assert sorted(item.item_id for item in cancelled) == ["mine-running", "mine-waiting"]
+    assert {run_id: (db.get_run(run_id).status, db.get_run(run_id).status_reason) for run_id, _, _ in arranged} == {
+        "mine-running": ("cancelled", "owner_blocked"),
+        "mine-waiting": ("cancelled", "owner_blocked"),
+        "theirs": ("running", None),
+    }

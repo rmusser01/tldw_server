@@ -30,6 +30,7 @@ Merge review narrowed the lookup to the active text shown by Media and put the s
 Saved-analysis prompts remain literal when optional chat commands are enabled. The regression covers a slash-prefixed prompt and preserves regular chat command dispatch.
 Public CI follow-up corrected the stale AnalysisModal lint suppression and registered the existing guarded saved-media POST in the expected-user route inventory. The exact ESLint rule counts and focused AuthNZ test passed. The previously failing Service Prompts case passed locally.
 Renumbered from TASK-15559 after it collided with the offline network baseline task already on dev.
+Current-dev port for #3503: merged dev without rewriting the PR’s history, ported saved-media admission and output metadata to the current split chat pipeline, and regenerated the OpenAPI artifacts. Kept user-supplied payload validation separate from the server-side source bound and shared full-prompt accounting. 246 focused Python tests passed with nine skips, 33 AnalysisModal tests passed, and Bandit found no issues in touched app code. The maintainer waived the Change summary.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -41,9 +42,9 @@ The browser sends a media reference and prompts. The backend reads only the curr
 ## Definition of Done
 <!-- DOD:BEGIN -->
 - [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
 - [ ] #5 Final summary added
 - [ ] #6 Known skips or blockers documented
 <!-- DOD:END -->

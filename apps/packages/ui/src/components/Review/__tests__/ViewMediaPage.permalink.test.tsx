@@ -1,9 +1,10 @@
 vi.mock('@/services/tldw/quick-ingest-authority', () => ({ useQuickIngestAuthority: () => 'verified-fixture', quickIngestAuthority: { capture: () => ({ authorityKey: 'verified-fixture', requestScope: { config: { serverUrl: 'http://localhost:8000', authMode: 'multi-user' }, userId: 'fixture' }, isCurrent: () => true }) } }))
 import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import ViewMediaPage, { MEDIA_STALE_CHECK_INTERVAL_MS } from '../ViewMediaPage'
+import { mediaDetailFixture, mediaListingPage, renderWithMediaQuery } from './mediaListingFixture'
 import { useMediaNavigationState } from '../hooks/useMediaNavigationState'
 import { useConnectionStore } from '@/store/connection'
 import type { MediaResultItem } from '@/components/Media/types'
@@ -13,7 +14,6 @@ import { getFlashcardSourceMeta } from '@/components/Flashcards/utils/source-ref
 import { useReadingProgress, type UseReadingProgressDeps } from '@/components/Media/hooks/useReadingProgress'
 
 const mocks = vi.hoisted(() => ({
-  queryClient: { removeQueries: vi.fn() },
   ownerScope: 'alice-scope' as string | null,
   canDelete: true,
   readingProbe: false,
@@ -21,9 +21,8 @@ const mocks = vi.hoisted(() => ({
   getNavigationResume: vi.fn(),
   getReadingProgress: vi.fn(),
   updateReadingProgress: vi.fn(),
-  queryData: [] as Array<any>,
+  libraryRows: [] as MediaResultItem[],
   detailById: {} as Record<string, any>,
-  refetch: vi.fn(),
   bgRequest: vi.fn(),
   getSetting: vi.fn(),
   setSetting: vi.fn(),
@@ -52,16 +51,6 @@ vi.mock('react-i18next', () => ({
       if (typeof fallbackOrOptions === 'string') return fallbackOrOptions
       return fallbackOrOptions?.defaultValue || key
     }
-  })
-}))
-
-vi.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => mocks.queryClient,
-  useQuery: () => ({
-    data: mocks.queryData,
-    refetch: mocks.refetch,
-    isLoading: false,
-    isFetching: false
   })
 }))
 
@@ -374,7 +363,7 @@ const LocationProbe = () => {
 }
 
 const renderMediaPage = (initialEntry: string) => {
-  return render(
+  return renderWithMediaQuery(
     <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
         <Route path="/" element={<div data-testid="root-route" />} />
@@ -395,6 +384,15 @@ const renderMediaPage = (initialEntry: string) => {
 }
 
 describe('ViewMediaPage Stage 3 permalinks', () => {
+  it('renders the populated first-page listing from the media transport', async () => {
+    mocks.libraryRows = [{ kind: 'media', id: 756, title: 'Archive interview', meta: { type: 'audio' }, raw: {} }]
+    renderMediaPage('/media')
+    expect(await screen.findByRole('button', { name: 'Archive interview' })).toBeVisible()
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: expect.stringMatching(/^\/api\/v1\/media\/\?page=1&/), method: 'GET'
+    }))
+  })
+
   afterEach(() => vi.useRealTimers())
   beforeEach(() => {
     mocks.ownerScope = 'alice-scope'
@@ -404,10 +402,8 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
     mocks.getNavigationResume.mockReset().mockResolvedValue(null)
     mocks.getReadingProgress.mockReset().mockResolvedValue({ media_id: 1, percent_complete: 54.2, cfi: 'scroll:54.24' })
     mocks.updateReadingProgress.mockReset().mockResolvedValue({})
-    mocks.queryData = []
+    mocks.libraryRows = []
     mocks.detailById = {}
-    mocks.refetch.mockReset()
-    mocks.refetch.mockResolvedValue({ data: mocks.queryData })
     mocks.getSetting.mockReset()
     mocks.getSetting.mockResolvedValue(undefined)
     mocks.setSetting.mockReset()
@@ -421,21 +417,14 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
     mocks.bgRequest.mockImplementation(async (request: { path?: string }) => {
       const path = String(request?.path || '')
       if (path.startsWith('/api/v1/media/?page=')) {
-        return { items: [], pagination: { total_pages: 1, total_items: 0 } }
+        return mediaListingPage(path, mocks.libraryRows)
       }
       if (path.startsWith('/api/v1/media/keywords')) {
         return { keywords: [] }
       }
       if (path.startsWith('/api/v1/media/')) {
         const id = path.replace('/api/v1/media/', '').split('?')[0]
-        return (
-          mocks.detailById[id] || {
-            id,
-            title: `Media ${id}`,
-            type: 'document',
-            content: { text: `Content for ${id}` }
-          }
-        )
+        return mocks.detailById[id] ?? mediaDetailFixture(id)
       }
       if (path.startsWith('/api/v1/notes')) {
         return { items: [], pagination: { total_items: 0 } }
@@ -468,14 +457,14 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
       React.useEffect(() => { observedSearches.push(location.search) }, [location.search])
       return <ViewMediaPage />
     }
-    render(<MemoryRouter initialEntries={['/media?id=1']}><HydratingMediaPage /></MemoryRouter>)
+    renderWithMediaQuery(<MemoryRouter initialEntries={['/media?id=1']}><HydratingMediaPage /></MemoryRouter>)
     await waitFor(() => expect(screen.getByTestId('selected-media-id')).toHaveTextContent('1'))
     expect(observedSearches.length).toBeGreaterThan(0)
     expect(observedSearches.every(search => new URLSearchParams(search).get('id') === '1')).toBe(true)
   })
 
   it('shows a newly ingested deep link even when the cached library is empty', async () => {
-    mocks.queryData = []
+    mocks.libraryRows = []
     mocks.detailById['1'] = { media_id: 1, source: { title: 'First source' }, content: { text: 'Cedar source' } }
     renderMediaPage('/media?id=1')
     await waitFor(() => expect(screen.getByTestId('selected-media-id')).toHaveTextContent('1'))
@@ -539,7 +528,7 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
   })
 
   it('clears a deleted deep link without hydrating its cached row again', async () => {
-    mocks.queryData = [{ kind: 'media', id: 1, title: 'Aster', raw: {}, meta: { type: 'document' } }]
+    mocks.libraryRows = [{ kind: 'media', id: 1, title: 'Aster', raw: {}, meta: { type: 'document' } }]
     mocks.getSetting.mockResolvedValue('1')
     renderMediaPage('/media?id=1')
     await waitFor(() => expect(screen.getByTestId('selected-media-id')).toHaveTextContent('1'))
@@ -550,16 +539,15 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
   })
 
   it('retains Trash navigation after deleting the sole item and refreshing to an empty library', async () => {
-    mocks.queryData = [{ kind: 'media', id: 1, title: 'Only source', raw: {}, meta: { type: 'document' } }]
+    mocks.libraryRows = [{ kind: 'media', id: 1, title: 'Only source', raw: {}, meta: { type: 'document' } }]
     const originalRequest = mocks.bgRequest.getMockImplementation()!
     mocks.bgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       if (request.path === '/api/v1/media/1' && request.method === 'DELETE') {
-        mocks.queryData = []
+        mocks.libraryRows = []
         return {}
       }
       return originalRequest(request)
     })
-    mocks.refetch.mockImplementation(async () => ({ data: mocks.queryData }))
     renderMediaPage('/media?id=1')
     await waitFor(() => expect(screen.getByTestId('selected-media-id')).toHaveTextContent('1'))
     fireEvent.click(screen.getByRole('button', { name: 'Delete selected item' }))
@@ -580,14 +568,14 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
   })
 
   it('opens the Chat composer directly with media context', async () => {
-    mocks.queryData = [{ kind: 'media', id: 1, title: 'Aster', raw: {}, meta: { type: 'document' } }]
+    mocks.libraryRows = [{ kind: 'media', id: 1, title: 'Aster', raw: {}, meta: { type: 'document' } }]
     renderMediaPage('/media?id=1')
     fireEvent.click(await screen.findByRole('button', { name: 'Chat with media action' }))
     expect(await screen.findByText('Chat composer')).toBeInTheDocument()
   })
 
   it('hydrates and selects permalink media id even when not in current results', async () => {
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 1,
@@ -617,7 +605,7 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
   })
 
   it('opens the saved Flashcard media source through its actual permalink consumer', async () => {
-    mocks.queryData = []
+    mocks.libraryRows = []
     mocks.detailById['900'] = { id: 900, title: 'Flashcard source', type: 'document', content: { text: 'Exact original source' } }
     const source = getFlashcardSourceMeta({ source_ref_type: 'media', source_ref_id: '900' })!
     renderMediaPage(source.href!)
@@ -626,7 +614,7 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
   })
 
   it('falls back to LAST_MEDIA_ID_SETTING when URL has no id and clears legacy setting', async () => {
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 42,
@@ -662,7 +650,7 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
   })
 
   it('keeps permalink id synchronized when navigating previous/next from a deep link', async () => {
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 100,
@@ -690,6 +678,7 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
     })
     expect(screen.getByTestId('location-search')).toHaveTextContent('?id=100')
 
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Next item' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Next item' }))
 
     await waitFor(() => {
@@ -706,7 +695,7 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
   })
 
   it('focuses the media search input when slash shortcut is pressed', async () => {
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 100,
@@ -733,7 +722,7 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
   })
 
   it('keeps sidebar collapse/expand toggle behavior functional', async () => {
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 100,
@@ -756,7 +745,7 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
   })
 
   it('preserves j/k keyboard navigation between selected items', async () => {
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 100,
@@ -783,6 +772,7 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
       expect(screen.getByTestId('selected-media-id')).toHaveTextContent('100')
     })
 
+    expect(await screen.findByTestId('result-200')).toBeVisible()
     fireEvent.keyDown(window, { key: 'j' })
     await waitFor(() => {
       expect(screen.getByTestId('selected-media-id')).toHaveTextContent('200')
@@ -796,17 +786,9 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
 
 
   it('does not reset pagination after an explicit page change', async () => {
-    mocks.queryData = [
-      {
-        kind: 'media',
-        id: 100,
-        title: 'Item 100',
-        snippet: '100',
-        keywords: [],
-        meta: { type: 'document' },
-        raw: {}
-      }
-    ]
+    mocks.libraryRows = Array.from({ length: 21 }, (_, index) => ({
+      kind: 'media', id: 100 + index, title: 'Item ' + (100 + index), meta: { type: 'document' }, raw: {}
+    }))
 
     renderMediaPage('/media?id=100')
 
@@ -819,13 +801,12 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
     await waitFor(() => {
       expect(screen.getByTestId('pagination-current-page')).toHaveTextContent('2')
     })
-    await waitFor(() => {
-      expect(screen.getByTestId('pagination-current-page')).toHaveTextContent('2')
-    })
+    expect(await screen.findByRole('button', { name: 'Item 120' })).toBeVisible()
+    expect(screen.getByTestId('pagination-current-page')).toHaveTextContent('2')
   })
 
   it('toggles keyboard shortcuts overlay with ? key', async () => {
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 100,
@@ -859,7 +840,7 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
 describe('ViewMediaPage Stage 1 trash undo flow', () => {
   beforeEach(() => {
     mocks.ownerScope = 'alice-scope'
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 1,
@@ -893,32 +874,32 @@ describe('ViewMediaPage Stage 1 trash undo flow', () => {
         content: { text: 'Content 2' }
       }
     }
-    mocks.refetch.mockReset()
-    mocks.refetch.mockResolvedValue({ data: mocks.queryData })
     mocks.getSetting.mockReset()
     mocks.getSetting.mockResolvedValue(undefined)
     mocks.setSetting.mockReset()
     mocks.clearSetting.mockReset()
     mocks.showUndoNotification.mockReset()
+    const originalItems = [...mocks.libraryRows]
     mocks.bgRequest.mockReset()
-    mocks.bgRequest.mockImplementation(async (request: { path?: string }) => {
+    mocks.bgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       const path = String(request?.path || '')
+      if (path === '/api/v1/media/1' && request.method === 'DELETE') {
+        mocks.libraryRows = originalItems.filter(row => row.id !== 1)
+        return { success: true }
+      }
+      if (path === '/api/v1/media/1/restore' && request.method === 'POST') {
+        mocks.libraryRows = originalItems
+        return { success: true }
+      }
       if (path.startsWith('/api/v1/media/?page=')) {
-        return { items: [], pagination: { total_pages: 1, total_items: 0 } }
+        return mediaListingPage(path, mocks.libraryRows)
       }
       if (path.startsWith('/api/v1/media/keywords')) {
         return { keywords: [] }
       }
       if (path.startsWith('/api/v1/media/')) {
         const id = path.replace('/api/v1/media/', '').split('?')[0]
-        return (
-          mocks.detailById[id] || {
-            id,
-            title: `Media ${id}`,
-            type: 'document',
-            content: { text: `Content for ${id}` }
-          }
-        )
+        return mocks.detailById[id] ?? mediaDetailFixture(id)
       }
       if (path.startsWith('/api/v1/notes')) {
         return { items: [], pagination: { total_items: 0 } }
@@ -963,6 +944,9 @@ describe('ViewMediaPage Stage 1 trash undo flow', () => {
     const undoPayload = mocks.showUndoNotification.mock.calls[0]?.[0]
     expect(undoPayload).toBeTruthy()
     expect(typeof undoPayload.onUndo).toBe('function')
+    const listingReads = () => mocks.bgRequest.mock.calls.filter(([request]) => request.path.startsWith('/api/v1/media/?page=')).length
+    await waitFor(() => expect(screen.queryByTestId('result-1')).not.toBeInTheDocument())
+    const readsBeforeUndo = listingReads()
 
     await undoPayload.onUndo()
 
@@ -972,7 +956,8 @@ describe('ViewMediaPage Stage 1 trash undo flow', () => {
         method: 'POST'
       })
     )
-    expect(mocks.refetch).toHaveBeenCalled()
+    expect(await screen.findByTestId('result-1')).toBeVisible()
+    expect(listingReads()).toBeGreaterThan(readsBeforeUndo)
   })
 
   it('does not call restore API unless undo action is triggered', async () => {
@@ -1007,7 +992,7 @@ describe('ViewMediaPage Stage 1 chat action semantics', () => {
   beforeEach(() => {
     sessionStorage.clear()
     mocks.ownerScope = 'alice-scope'
-    mocks.queryData = [
+    mocks.libraryRows = [
       {
         kind: 'media',
         id: 100,
@@ -1026,8 +1011,6 @@ describe('ViewMediaPage Stage 1 chat action semantics', () => {
         content: { text: 'Full content for chat handoff' }
       }
     }
-    mocks.refetch.mockReset()
-    mocks.refetch.mockResolvedValue({ data: mocks.queryData })
     mocks.getSetting.mockReset()
     mocks.getSetting.mockResolvedValue(undefined)
     mocks.setSetting.mockReset()
@@ -1040,21 +1023,14 @@ describe('ViewMediaPage Stage 1 chat action semantics', () => {
     mocks.bgRequest.mockImplementation(async (request: { path?: string }) => {
       const path = String(request?.path || '')
       if (path.startsWith('/api/v1/media/?page=')) {
-        return { items: [], pagination: { total_pages: 1, total_items: 0 } }
+        return mediaListingPage(path, mocks.libraryRows)
       }
       if (path.startsWith('/api/v1/media/keywords')) {
         return { keywords: [] }
       }
       if (path.startsWith('/api/v1/media/')) {
         const id = path.replace('/api/v1/media/', '').split('?')[0]
-        return (
-          mocks.detailById[id] || {
-            id,
-            title: `Media ${id}`,
-            type: 'document',
-            content: { text: `Content for ${id}` }
-          }
-        )
+        return mocks.detailById[id] ?? mediaDetailFixture(id)
       }
       if (path.startsWith('/api/v1/notes')) {
         return { items: [], pagination: { total_items: 0 } }
@@ -1103,7 +1079,7 @@ describe('ViewMediaPage Stage 1 chat action semantics', () => {
   })
 
   it('does not hand off partial content while selected detail is pending, then sends the full source', async () => {
-    mocks.queryData = [{ kind: 'media', id: 100, title: 'Pending source', meta: { type: 'document' }, raw: {} }]
+    mocks.libraryRows = [{ kind: 'media', id: 100, title: 'Pending source', meta: { type: 'document' }, raw: {} }]
     let resolveDetail!: (value: unknown) => void
     const request = mocks.bgRequest.getMockImplementation()!
     mocks.bgRequest.mockImplementation((input: { path?: string }) => input.path === '/api/v1/media/100'
@@ -1121,14 +1097,15 @@ describe('ViewMediaPage Stage 1 chat action semantics', () => {
   })
 
   it.each(['empty', 'failure'])('does not hand off %s selected detail', async state => {
-    mocks.queryData = [{ kind: 'media', id: 100, title: 'No source', meta: { type: 'document' }, raw: {} }]
+    mocks.libraryRows = [{ kind: 'media', id: 100, title: 'No source', meta: { type: 'document' }, raw: {} }]
     const request = mocks.bgRequest.getMockImplementation()!
     mocks.bgRequest.mockImplementation(async (input: { path?: string }) => {
       if (input.path !== '/api/v1/media/100') return request(input)
       if (state === 'failure') throw Object.assign(new Error('Not found'), { status: 404 })
       return { id: 100, content: '' }
     })
-    renderMediaPage('/media?id=100')
+    renderMediaPage('/media')
+    fireEvent.click(await screen.findByTestId('result-100'))
     await waitFor(() => expect(screen.getByTestId('selected-media-id')).toHaveTextContent('100'))
     fireEvent.click(screen.getByRole('button', { name: 'Chat with media action' }))
     expect(screen.queryByText('Chat composer')).not.toBeInTheDocument()
@@ -1136,12 +1113,13 @@ describe('ViewMediaPage Stage 1 chat action semantics', () => {
   })
 
   it('ignores late source A after selecting and loading source B', async () => {
-    mocks.queryData = [100, 101].map(id => ({ kind: 'media', id, title: `Source ${id}`, meta: { type: 'document' }, raw: {} }))
+    mocks.libraryRows = [100, 101].map(id => ({ kind: 'media', id, title: `Source ${id}`, meta: { type: 'document' }, raw: {} }))
     let resolveA!: (value: unknown) => void
     const request = mocks.bgRequest.getMockImplementation()!
     mocks.bgRequest.mockImplementation((input: { path?: string }) => input.path === '/api/v1/media/100'
       ? new Promise(resolve => { resolveA = resolve }) : request(input))
-    renderMediaPage('/media?id=100')
+    renderMediaPage('/media')
+    fireEvent.click(await screen.findByTestId('result-100'))
     await waitFor(() => expect(resolveA).toBeDefined())
     fireEvent.click(screen.getByRole('button', { name: 'Next item' }))
     await waitFor(() => expect(screen.getByTestId('selected-media-id')).toHaveTextContent('101'))

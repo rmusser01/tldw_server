@@ -43,6 +43,15 @@ describe('researchRuns api client', () => {
     mocks.getApiBaseUrl.mockReturnValue('http://127.0.0.1:8000/api/v1');
   });
 
+  it('encodes the exact session filter without affecting recent-list pagination', async () => {
+    await listResearchRuns(8);
+    await listResearchRuns(1, 'run /?');
+    expect(mocks.apiClient.get.mock.calls.map(([path]) => path)).toEqual([
+      '/research/runs?limit=8',
+      '/research/runs?limit=1&session_id=run+%2F%3F',
+    ]);
+  });
+
   it('calls the research run CRUD endpoints with the expected payloads', async () => {
     mocks.apiClient.get.mockResolvedValueOnce([]);
     mocks.apiClient.post.mockResolvedValue({});

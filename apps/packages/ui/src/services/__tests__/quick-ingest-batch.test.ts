@@ -34,6 +34,7 @@ import {
   startQuickIngestSession as startBatch,
   submitQuickIngestBatch as submitBatch
 } from "@/services/tldw/quick-ingest-batch"
+import { classifyError } from "@/components/Common/QuickIngest/ErrorClassification"
 import { DUPLICATE_SKIP_MESSAGE } from "@/components/Common/QuickIngest/constants"
 
 const requestScope = { config: { serverUrl: "https://server-a.test", authMode: "single-user" as const, expectedSingleUserApiKeyScope: "synthetic-scope" }, userId: null }
@@ -42,6 +43,225 @@ const startQuickIngestSession = (input: Parameters<typeof startBatch>[0]) => sta
 const cancelQuickIngestSession = (input: Parameters<typeof cancelBatch>[0]) => cancelBatch({ requestScope, ...input })
 
 describe("submitQuickIngestBatch", () => {
+  const planPath = "/api/v1/media/collections/quick-ingest-plans/wizard"
+  const keyedInput = {
+    planKey: "wizard", __quickIngestSessionId: "qi-direct-run", storeRemote: true, processOnly: false,
+    conferenceBatchMetadata: { collectionName: "", sharedTags: ["talk"] },
+    entries: [{ id: "page", type: "html" as const, url: "https://example.test/talk" }], files: [],
+  }
+  const planRow = { id: 21, collection_id: 8, source_url: keyedInput.entries[0].url, status: "planned", idempotency_key: "logical-page", retry_count: 0 }
+  it.each(["html", "fallback"] as const)("claims exactly one %s write as two tabs recover a draft", async mode => {
+    const input = mode === "html" ? keyedInput : { ...keyedInput, entries: [{ ...keyedInput.entries[0], type: "pdf" as const }] }
+    let row: any = { ...planRow }
+    let stage = "unclaimed"
+    let writes = 0
+    mocks.bgRequest.mockImplementation(({ path, method, body }) => {
+      if (path === planPath && method === "PUT") return { collection_id: 8, items: [{ source_key: "page", item: { ...row }, dispatch_state: stage }] }
+      if (path === planPath + "/sources/page/claim") {
+        const claimed = row.status === "planned"
+        if (claimed) { row = { ...row, status: "processing" }; stage = "reserved" }
+        return { claimed, item: { ...row }, dispatch_state: stage }
+      }
+      if (path.includes("/dispatch/web?")) {
+        if (stage !== "reserved") return { dispatched: false, dispatch_state: stage, item: row, result: null }
+        stage = "web"; writes++
+        return Promise.resolve().then(() => { stage = "settled"; row = { ...row, status: "completed", media_id: 91 }; return { dispatched: true, dispatch_state: stage, item: row, result: { media_ids: [91] } } })
+      }
+      if (method === "PATCH") { row = { ...row, ...body }; return row }
+      throw new Error("Unexpected request " + path)
+    })
+    mocks.bgUpload.mockImplementation(({ path }) => {
+      if (path.includes("/dispatch/jobs?")) {
+        if (stage === "reserved") stage = "fallback_ready"
+        throw Object.assign(new Error("Queue full"), { status: 429, details: { detail: { code: "plan_jobs_quota_rejected" } } })
+      }
+      if (!path.includes("/dispatch/add?")) throw new Error("Unexpected " + path)
+      if (stage !== "fallback_ready") return { dispatched: false, dispatch_state: stage, item: row, result: null }
+      stage = "settled"; writes++; row = { ...row, status: "completed", media_id: 91 }
+      return { dispatched: true, dispatch_state: stage, item: row, result: { results: [{ status: "Success", media_id: 91 }] } }
+    })
+    const attempts = await Promise.all([submitQuickIngestBatch(input), submitQuickIngestBatch(input)])
+    const replay = await submitQuickIngestBatch(input)
+    expect(writes).toBe(1)
+    expect(replay.results).toMatchObject([{ id: "page", mediaId: 91 }])
+    expect(attempts.some(attempt => attempt.results?.some(row => row.mediaId === 91))).toBe(true)
+  })
+
+  it.each(["claim", "non-idempotent submit"] as const)("leaves the source unconfirmed after losing the %s response", async phase => {
+    let claimed = false
+    let consumed = false
+    let submits = 0
+    mocks.bgRequest.mockImplementation(({ path }) => {
+      const receipt = { source_key: "page", item: { ...planRow, status: claimed ? "processing" : "planned" }, dispatch_state: consumed ? "web" : claimed ? "reserved" : "unclaimed" }
+      if (path === planPath) return { collection_id: 8, items: [receipt] }
+      if (path === planPath + "/sources/page") return { collection_id: 8, ...receipt }
+      if (path.endsWith("/claim")) {
+        claimed = true
+        if (phase === "claim") throw new TypeError("Network error")
+        return { claimed, item: { ...planRow, status: "processing" }, dispatch_state: "reserved" }
+      }
+      if (path.includes("/dispatch/web?")) { consumed = true; submits++; throw new TypeError("Network error") }
+      throw new Error("Unexpected " + path)
+    })
+    for (let n = 0; n < 3; n++) expect((await submitQuickIngestBatch(keyedInput)).interruptedItemIds).toEqual(["page"])
+    expect(submits).toBe(1)
+    expect(mocks.bgRequest.mock.calls.filter(([req]) => req.method === "PATCH")).toHaveLength(0)
+  })
+
+  it("reattaches the original accepted job and retains the cancel batch without another claim or upload", async () => {
+    const onTrackingMetadata = vi.fn()
+    mocks.bgRequest.mockImplementation(({ path }) => {
+      if (path === planPath) return { collection_id: 8, items: [{ source_key: "page", item: { ...planRow, status: "processing", latest_job_id: "75" }, dispatch_state: "jobs" }] }
+      if (path.endsWith("/jobs/75")) return { ok: true, data: { id: 75, collection_id: "8", planned_item_id: "21", idempotency_key: "logical-page", batch_id: "old-batch", status: "completed", result: { media_id: 39 } } }
+      throw new Error("Unexpected " + path)
+    })
+    expect((await submitQuickIngestBatch({ ...keyedInput, onTrackingMetadata })).results).toMatchObject([{ collectionItemId: 21, mediaId: 39 }])
+    expect(onTrackingMetadata).toHaveBeenCalledWith(expect.objectContaining({ batchId: "old-batch", jobIdToItemId: { 75: "page" } }))
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+  })
+
+  it("resumes an explicit corrected retry under the exact next attempt and retains its saved ID on a lost dispatch acknowledgement", async () => {
+    const url = "https://example.test/corrected"
+    const retry = { resultId: "page", collectionItemId: "21", retryAttempt: 1, idempotencyKey: "retry-21-1" }
+    const previous = { ...planRow, status: "failed" }
+    const current = { ...planRow, source_url: url, retry_count: 1, idempotency_key: retry.idempotencyKey, status: "processing" }
+    let saved = false
+    mocks.bgRequest.mockImplementation(({ path, body }) => {
+      const receipt = { source_key: "page", dispatch_state: "settled", item: saved ? { ...current, status: "completed", media_id: 133 } : previous }
+      if (path === planPath) return { collection_id: 8, items: [receipt] }
+      if (path === planPath + "/sources/page") return { collection_id: 8, ...receipt }
+      if (path.endsWith("/claim")) {
+        expect(body).toEqual({ retry_count: 1, idempotency_key: retry.idempotencyKey, source_url: url })
+        return { claimed: true, item: current, dispatch_state: "reserved" }
+      }
+      if (path.endsWith("/dispatch/web?retry_count=1&idempotency_key=retry-21-1")) { saved = true; throw new TypeError("Network error") }
+      throw new Error("Unexpected " + path)
+    })
+    const response = await submitQuickIngestBatch({ ...keyedInput,
+      entries: [{ ...keyedInput.entries[0], url, sourceUrlEdited: true }],
+      conferenceRetry: { collectionId: "8", items: [retry] },
+    })
+    expect(response.results).toMatchObject([{ mediaId: 133, persisted: true, collectionItemId: 21, retryAttempt: 1 }])
+    expect(mocks.bgRequest.mock.calls.map(([req]) => req.method)).toEqual(["PUT", "POST", "POST", "GET"])
+  })
+
+  it("keeps a native submission on its qualified route and never falls back on an unrelated 429", async () => {
+    const directFile = new File(["notes"], "notes.pdf", { type: "application/pdf" })
+    const fileRow = { ...planRow, source_url: "local://notes.pdf" }
+    let admitted = false
+    mocks.bgRequest.mockImplementation(({ path }) => {
+      const receipt = { source_key: "pdf", dispatch_state: admitted ? "settled" : "unclaimed",
+        item: { ...fileRow, status: admitted ? "submit_failed" : "planned", error_summary: admitted ? "Daily upload limit" : null } }
+      if (path === planPath) return { collection_id: 8, items: [receipt] }
+      if (path === planPath + "/sources/pdf") return { collection_id: 8, ...receipt }
+      if (path.endsWith("/sources/pdf/claim")) return { claimed: true, item: { ...fileRow, status: "processing" }, dispatch_state: "reserved" }
+      throw new Error("Unexpected " + path)
+    })
+    mocks.bgUpload.mockImplementation(() => {
+      admitted = true
+      throw Object.assign(new Error("Queue full"), { status: 429, details: { detail: { code: "daily_upload_quota" } } })
+    })
+    const response = await submitQuickIngestBatch({ ...keyedInput, entries: [], files: [{ id: "pdf", directFile }] })
+    expect(response.results).toMatchObject([{ id: "pdf", outcome: "submit_failed", error: "Daily upload limit" }])
+    expect(mocks.bgUpload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      directFile, path: planPath + "/sources/pdf/dispatch/jobs?retry_count=0&idempotency_key=logical-page",
+      fields: expect.objectContaining({ media_collection_item_id: 21, idempotency_key: "logical-page" }),
+    }))
+  })
+
+  it("abandons a plan response after its owner changes before claim", async () => {
+    let current = true
+    mocks.bgRequest.mockImplementation(() => {
+      current = false
+      return { collection_id: 8, items: [{ source_key: "page", item: planRow, dispatch_state: "unclaimed" }] }
+    })
+    await expect(submitQuickIngestBatch({ ...keyedInput, assertCurrent: () => { if (!current) throw new Error("Owner changed") } })).rejects.toThrow("Owner changed")
+    expect(mocks.bgRequest).toHaveBeenCalledTimes(1)
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+  })
+
+  it("offers a retryable source after a read-only check confirms its reservation was never dispatched", async () => {
+    const { classifyError } = await import("@/components/Common/QuickIngest/ErrorClassification")
+    mocks.bgRequest.mockResolvedValue({ source_key: "page", collection_id: 8, item: { ...planRow, status: "processing" }, dispatch_state: "reserved" })
+    const response = await submitQuickIngestBatch({ ...keyedInput, checkPlanOnly: true })
+    const result = response.results?.[0]
+    expect(result).toMatchObject({ outcome: "submit_failed" })
+    expect(classifyError(result?.error, result?.data).retryable).toBe(true)
+    expect(mocks.bgRequest.mock.calls.map(([req]) => req.method)).toEqual(["GET"])
+  })
+
+  it("does not send a source for an unbound receipt-only lookup", async () => {
+    await expect(submitQuickIngestBatch({ ...keyedInput, planKey: undefined, checkPlanOnly: true })).rejects.toThrow(/plan/i)
+    expect(mocks.bgRequest).not.toHaveBeenCalled()
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+  })
+
+  it.each(["file", "url"])("does not confirm a pre-submit %s stop after another tab consumes its reservation", async kind => {
+    const file = kind === "file"
+    const item = { ...planRow, source_url: file ? "local://notes.pdf" : planRow.source_url }
+    mocks.bgRequest.mockImplementation(async ({ path, method }) => {
+      if (path === planPath) return { collection_id: 8, items: [{ source_key: "page", item, dispatch_state: "unclaimed" }] }
+      if (path.endsWith("/claim")) {
+        await cancelQuickIngestSession({ sessionId: keyedInput.__quickIngestSessionId })
+        return { claimed: true, item: { ...item, status: "processing" }, dispatch_state: "reserved" }
+      }
+      if (method === "PATCH") throw Object.assign(new Error("Already consumed"), { status: 409 })
+      if (method === "GET") return { source_key: "page", collection_id: 8, item: { ...item, status: "processing" }, dispatch_state: "jobs" }
+      throw new Error("Unexpected request")
+    })
+    const result = await submitQuickIngestBatch({ ...keyedInput, entries: file ? [] : keyedInput.entries,
+      files: file ? [{ id: "page", directFile: new File(["notes"], "notes.pdf") }] : [] })
+    expect(result.results).toEqual([])
+    expect(result.interruptedItemIds).toEqual(["page"])
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+  })
+
+  it.each(["old-attempt", "swapped-job", "crossed-poll", "wrong-state", "fractional-media"])(
+    "reconciles a %s receipt through the original source before tracking or showing a saved result", async fault => {
+      const track = vi.fn()
+      const item = { ...planRow, status: "processing", retry_count: 1, idempotency_key: "second-attempt" }
+      const job = { id: 76, collection_id: "8", planned_item_id: "21", idempotency_key: item.idempotency_key }
+      const sourceGet = planPath + "/sources/page"
+      mocks.bgRequest.mockImplementation(({ path, method }) => {
+        if (method === "PUT") return { collection_id: 8, items: [{ source_key: "page", item, dispatch_state: "reserved" }] }
+        if (path === sourceGet) return { collection_id: 8, source_key: "page", dispatch_state: "settled",
+          item: { ...item, status: "completed", media_id: 120 } }
+        if (path.includes("/jobs/")) return { ok: true, data: { ...job, batch_id: "unrelated", idempotency_key: "old-key", status: "completed", result: { media_id: 99 } } }
+        throw new Error("Unexpected " + path)
+      })
+      mocks.bgUpload.mockResolvedValue(fault === "old-attempt" || fault === "fractional-media"
+        ? { dispatched: false, dispatch_state: "settled", result: null, item: fault === "old-attempt"
+          ? { ...planRow, status: "completed", media_id: 99 } : { ...item, status: "completed", media_id: 99.5 } }
+        : { dispatched: true, dispatch_state: fault === "wrong-state" ? "web" : "jobs", item: { ...item, latest_job_id: "76" },
+          result: { batch_id: "unrelated", jobs: [{ ...job, id: fault === "swapped-job" ? 88 : 76 }] } })
+      const response = await submitQuickIngestBatch({ ...keyedInput, entries: [{ ...keyedInput.entries[0], type: "pdf" }], onTrackingMetadata: track })
+      expect(response.results).toMatchObject([{ mediaId: 120 }])
+      expect(mocks.bgRequest.mock.calls.filter(([req]) => req.path === sourceGet)).toHaveLength(1)
+      expect(mocks.bgRequest.mock.calls.some(([req]) => req.path.endsWith("/jobs/88"))).toBe(false)
+      expect(track.mock.calls.some(([tracking]) => tracking.batchId || tracking.jobIds?.length)).toBe(false)
+    })
+  it.each([undefined, -1, 0.5, Number.MAX_SAFE_INTEGER + 1])("rejects an invalid persisted attempt count %s", async retry_count => {
+    mocks.bgRequest.mockResolvedValue({ collection_id: 8, items: [{ source_key: "page", dispatch_state: "settled",
+      item: { ...planRow, status: "completed", retry_count, media_id: 11 } }] })
+    expect((await submitQuickIngestBatch(keyedInput)).results).toMatchObject([{ outcome: "submit_failed" }])
+  })
+
+  it.each([[undefined, true], [502, true], [403, false]] as const)("uses the setup transport status %s to decide if the original plan can resume", async (status, retryable) => {
+    const { classifyError } = await import("@/components/Common/QuickIngest/ErrorClassification")
+    mocks.bgRequest.mockRejectedValue(Object.assign(new Error(status === 403 ? "Authentication timeout" : "Load failed"), { status }))
+    const response = await submitQuickIngestBatch(keyedInput)
+    const result = response.results?.[0]
+    expect(classifyError(result?.error, result?.data).retryable).toBe(retryable)
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+  })
+
+  it("does not use an incomplete plan response to submit any source", async () => {
+    mocks.bgRequest.mockResolvedValue({ collection_id: 8, items: [{ source_key: "page", item: { ...planRow, collection_id: 17 } }] })
+    expect((await submitQuickIngestBatch(keyedInput)).results).toMatchObject([{ outcome: "submit_failed" }])
+    expect(mocks.bgRequest).toHaveBeenCalledTimes(1)
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+  })
+
   it.each(["file", "url"] as const)("submits the next native file while its first accepted %s is still processing", async (firstKind) => {
     vi.useFakeTimers()
     const owner = new AbortController()
@@ -202,7 +422,7 @@ describe("submitQuickIngestBatch", () => {
     ])
   })
 
-  it("aborts the in-flight native upload on Cancel All without aborting the owner signal", async () => {
+  it.each([true, false])("reconciles a pre-ack stop while keeping the owner signal active (confirmed=%s)", async (confirmed) => {
     const owner = new AbortController()
     const first = new File([], "pending.pdf", { type: "application/pdf" })
     Object.defineProperty(first, "size", { value: 250 * 1024 ** 2 })
@@ -212,6 +432,7 @@ describe("submitQuickIngestBatch", () => {
         abortSignal.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
       })
     )
+    mocks.bgRequest.mockResolvedValue({ ok: true, data: { success: confirmed } })
     const sessionId = "qi-direct-upload-cancel"
     const run = submitQuickIngestBatch({
       entries: [],
@@ -223,13 +444,151 @@ describe("submitQuickIngestBatch", () => {
     })
     await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(1))
 
-    await cancelQuickIngestSession({ sessionId, signal: owner.signal })
-
+    const token = mocks.bgUpload.mock.calls[0][0].fields.upload_batch_id
+    expect(token).toMatch(/^[0-9a-f-]{36}$/)
+    expect(await cancelQuickIngestSession({ sessionId, signal: owner.signal })).toEqual({ ok: confirmed })
     expect(mocks.bgUpload.mock.calls[0][0].abortSignal.aborted).toBe(true)
     expect(owner.signal.aborted).toBe(false)
-    expect(await run).toEqual({ ok: true, results: [] })
+    const result = await run
+    expect(result.interruptedItemIds ?? []).toEqual(confirmed ? [] : ["first"])
+    expect(result.results).toContainEqual(expect.objectContaining({ id: "next", outcome: "cancelled", error: "Stopped before submission." }))
+    if (confirmed) expect(result.results).toContainEqual(expect.objectContaining({ id: "first", outcome: "cancelled", cancellationConfirmed: true }))
     expect(mocks.bgUpload).toHaveBeenCalledTimes(1)
-    expect(mocks.bgRequest).not.toHaveBeenCalled()
+    expect(mocks.bgRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      path: `/api/v1/media/ingest/jobs/cancel?upload_batch_id=${token}&reason=user_cancelled`,
+      abortSignal: owner.signal,
+    }))
+  })
+
+  it.each([0, 1])("only confirms a keyed native retry when its own job was matched (requested=%d)", async (requested) => {
+    mocks.bgUpload.mockImplementation(({ abortSignal }) => new Promise((_resolve, reject) => {
+      abortSignal.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
+    }))
+    mocks.bgRequest.mockResolvedValue({ ok: true, data: { success: true, requested } })
+    const sessionId = "qi-direct-native-replay"
+    const run = submitQuickIngestBatch({
+      entries: [], files: [{ id: "talk", directFile: new File(["data"], "talk.txt") }],
+      storeRemote: true, processOnly: false, __quickIngestSessionId: sessionId,
+      conferenceRetry: { collectionId: "7", items: [{
+        resultId: "talk", collectionItemId: "8", idempotencyKey: "conference-retry-8-1", retryAttempt: 1,
+      }] },
+    })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(1))
+    expect(await cancelQuickIngestSession({ sessionId })).toEqual({ ok: requested === 1 })
+    const result = await run
+    expect(result.interruptedItemIds ?? []).toEqual(requested ? [] : ["talk"])
+    if (requested) expect(result.results).toContainEqual(expect.objectContaining({
+      id: "talk", outcome: "cancelled", cancellationConfirmed: true, collectionItemId: 8,
+    }))
+  })
+
+  it.each(["file", "url"])("leaves the original job and collection state unconfirmed for an unsent keyed %s", async kind => {
+    const ids = ["current", "unsent"]
+    const sessionId = "qi-direct-retry-stop"
+    let accept!: (data: unknown) => void
+    mocks.bgUpload.mockImplementationOnce(({ abortSignal }) => new Promise((resolve, reject) => {
+      accept = resolve
+      abortSignal?.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
+    }))
+    mocks.bgRequest.mockImplementation(({ method, body }) => {
+      if (method === "PATCH") return body
+      return method === "GET" ? { ok: true, data: { status: "completed", result: { media_id: 51 } } }
+        : { ok: true, data: { success: true, requested: 1 } }
+    })
+    const run = submitQuickIngestBatch({
+      entries: kind === "url" ? ids.map(id => ({ id, url: "https://example.com/" + id + ".pdf", type: "pdf" })) : [],
+      files: kind === "file" ? ids.map(id => ({ id, directFile: new File(["data"], id + ".txt") })) : [],
+      storeRemote: true, processOnly: false, __quickIngestSessionId: sessionId,
+      conferenceRetry: { collectionId: "7", items: ids.map((id, i) => ({
+        resultId: id, collectionItemId: String(11 + i), idempotencyKey: "previous-" + id, retryAttempt: 1,
+      })) },
+    })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(1))
+    const stopping = await cancelQuickIngestSession({ sessionId, batchIds: ["previously-accepted"] })
+    accept({ batch_id: "current", jobs: [{ id: 51 }] })
+    const result = await run
+    expect(result.interruptedItemIds).toEqual(["unsent"])
+    expect(stopping.ok).toBe(false)
+    expect(result.results?.some(row => row.id === "unsent")).toBe(false)
+    expect(mocks.bgRequest).not.toHaveBeenCalledWith(expect.objectContaining({ path: "/api/v1/media/collections/7/items/12", method: "PATCH" }))
+    expect(mocks.bgUpload).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the aggregate stop unconfirmed while a legacy persistent upload has no cancellation identity", async () => {
+    let finishJob!: (value: unknown) => void
+    mocks.bgUpload.mockResolvedValueOnce({ batch_id: "accepted", jobs: [{ id: 50 }] })
+      .mockRejectedValueOnce(Object.assign(new Error("Concurrent job limit"), { status: 429 }))
+      .mockImplementationOnce(({ abortSignal }) => new Promise((_resolve, reject) => {
+        abortSignal.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
+      }))
+    mocks.bgRequest.mockImplementation(({ method }) => method === "GET"
+      ? new Promise(resolve => { finishJob = resolve })
+      : { ok: true, data: { success: true } })
+    const sessionId = "qi-direct-persistent-fallback"
+    const run = submitQuickIngestBatch({
+      entries: [], files: ["accepted", "legacy"].map(id => ({ id, directFile: new File(["data"], id + ".txt") })),
+      storeRemote: true, processOnly: false, __quickIngestSessionId: sessionId,
+    })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(3))
+    expect(mocks.bgUpload.mock.calls[2][0].path).toBe("/api/v1/media/add")
+    expect(await cancelQuickIngestSession({ sessionId })).toEqual({ ok: false })
+    finishJob({ ok: true, data: { status: "cancelled" } })
+    expect((await run).interruptedItemIds).toEqual(["legacy"])
+  })
+
+  it("keeps a saving job when its batch refuses Stop and a concurrent pending upload confirms", async () => {
+    let finishJob!: (value: unknown) => void
+    mocks.bgUpload.mockResolvedValueOnce({ batch_id: "saving", jobs: [{ id: 50 }] })
+      .mockImplementationOnce(({ abortSignal }) => new Promise((_resolve, reject) => {
+        abortSignal.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
+      }))
+    mocks.bgRequest.mockImplementation(({ method, path }) => {
+      if (method === "GET") return new Promise(resolve => { finishJob = resolve })
+      return { ok: true, data: { success: path.includes("upload_batch_id=") } }
+    })
+    const sessionId = "qi-direct-mixed-pre-ack"
+    const run = submitQuickIngestBatch({
+      entries: [], files: ["saving", "pending"].map(id => ({ id, directFile: new File(["test"], id + ".pdf") })),
+      storeRemote: true, processOnly: false, __quickIngestSessionId: sessionId,
+    })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(2))
+    const tokens = mocks.bgUpload.mock.calls.map(([request]) => request.fields.upload_batch_id)
+    expect(tokens[1]).toBeTruthy()
+    expect(tokens[0]).not.toBe(tokens[1])
+    expect(await cancelQuickIngestSession({ sessionId })).toEqual({ ok: false })
+    finishJob({ ok: true, data: { status: "completed", result: { media_id: 99 } } })
+    expect((await run).results).toMatchObject([
+      { id: "saving", status: "ok", mediaId: 99 },
+      { id: "pending", outcome: "cancelled", cancellationConfirmed: true },
+    ])
+  })
+
+  it("submits and tracks a native file when HTTP Web Crypto lacks randomUUID", async () => {
+    const getRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto)
+    vi.stubGlobal("crypto", { getRandomValues })
+    try {
+      mocks.bgUpload.mockResolvedValue({ batch_id: "server-batch", jobs: [{ id: 77 }] })
+      mocks.bgRequest.mockResolvedValue({ ok: true, data: { status: "completed", result: { media_id: 77 } } })
+      const onTrackingMetadata = vi.fn()
+      const run = await submitQuickIngestBatch({
+        entries: [],
+        files: [{ directFile: new File([], "lan.pdf") }],
+        storeRemote: true,
+        processOnly: false,
+        __quickIngestSessionId: "qi-direct-lan",
+        onTrackingMetadata,
+      })
+
+      expect(run.results).toEqual([expect.objectContaining({ status: "ok", mediaId: 77 })])
+      expect(mocks.bgUpload.mock.calls[0][0].fields.upload_batch_id)
+        .toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
+      expect(onTrackingMetadata).toHaveBeenCalledWith(expect.objectContaining({
+        batchIds: ["server-batch"],
+        jobIds: [77],
+      }))
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("allows a large native job to keep processing beyond the normal polling deadline", async () => {
@@ -273,6 +632,43 @@ describe("submitQuickIngestBatch", () => {
     const result = await submitQuickIngestBatch({ ...input, __quickIngestSessionId: ack.sessionId })
     expect(result.results).toEqual([expect.objectContaining({ id: "failed", mediaId: 99, collectionItemId: 81, retryAttempt: 1 })])
     expect(mocks.sendMessage).not.toHaveBeenCalled()
+  })
+  it.each([true, false])("checks the repaired collection URL before retrying a job (accepted=%s)", async accepted => {
+    const url = "https://example.org/corrected.pdf"
+    mocks.bgRequest.mockImplementation(async request => {
+      if (request.body?.source_url) {
+        expect(mocks.bgUpload).not.toHaveBeenCalled()
+        return { id: 81, source_url: accepted ? url : "https://example.org/rejected.pdf" }
+      }
+      return { ok: true, data: { status: "completed", result: { media_id: 99 } } }
+    })
+    mocks.bgUpload.mockResolvedValue({ batch_id: "retry", jobs: [{ id: 99 }] })
+    const run = submitQuickIngestBatch({
+      entries: [{ id: "edited", type: "pdf", url, sourceUrlEdited: true }], files: [], storeRemote: true, processOnly: false,
+      conferenceRetry: { collectionId: "7", items: [{ resultId: "edited", collectionItemId: "81", retryAttempt: 1, idempotencyKey: "conference-retry-81-1" }] },
+    })
+    if (accepted) {
+      expect((await run).results).toEqual([expect.objectContaining({ mediaId: 99, collectionItemId: 81 })])
+    } else {
+      await expect(run).rejects.toThrow(/source URL/i)
+      expect(mocks.bgUpload).not.toHaveBeenCalled()
+    }
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      method: "PATCH", path: "/api/v1/media/collections/7/items/81",
+      body: { source_url: url, retry_count: 1, idempotency_key: "conference-retry-81-1" },
+    }))
+  })
+
+  it("preserves an included existing item when collection planning fails under global overwrite", async () => {
+    mocks.bgRequest.mockRejectedValue(new Error("Collection unavailable"))
+    const run = await submitQuickIngestBatch({
+      entries: [{ id: "linked", url: "https://example.org/saved.mp4", type: "video",
+        playlist: { duplicateStatus: "duplicate_existing" }, conferenceOverride: { selected: true, duplicatePolicy: "include_existing" } }],
+      files: [], storeRemote: true, processOnly: false,
+      common: { overwrite_existing: true }, conferenceBatchMetadata: { collectionName: "Talks", sharedTags: [] },
+    })
+    expect(run.results).toMatchObject([{ id: "linked", status: "error", error: expect.stringMatching(/existing Media record was preserved/) }])
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
   })
   it.each([false, true])(
     "reuses durable collection identity and retry metadata (extension=%s)",
@@ -381,6 +777,46 @@ describe("submitQuickIngestBatch", () => {
     mocks.sendMessage.mockReset()
     mocks.bgRequest.mockReset()
     mocks.bgUpload.mockReset()
+  })
+
+  it.each([
+    ["account_locked", "auth"],
+    ["resource_locked", "unknown"],
+    [undefined, "unknown"],
+  ])("identifies the account unlock step only for a confirmed plan rejection (%s)", async (code, classification) => {
+    mocks.bgRequest.mockRejectedValue(Object.assign(new Error("Locked"), {
+      status: 423, details: { detail: code ? { code } : "Locked" },
+    }))
+
+    const { results } = await submitQuickIngestBatch(keyedInput)
+    expect(results).toHaveLength(1)
+    const [item] = results
+    expect(item.outcome).toBe("submit_failed")
+    const category = classifyError(item.error, item.data, item.httpStatus)
+    expect(category).toMatchObject({ classification, retryable: false })
+    if (code === "account_locked") expect(category.suggestion).toMatch(/email.*sign in/i)
+    expect(mocks.bgRequest).toHaveBeenCalledTimes(1)
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+  })
+
+  it.each(["url", "file"])("explains a confirmed account lock for a single %s without submitting again", async (source) => {
+    const error = Object.assign(new Error("Locked"), {
+      status: 423, details: { detail: { code: "account_locked" } },
+    })
+    mocks.bgRequest.mockRejectedValue(error)
+    mocks.bgUpload.mockRejectedValue(error)
+    const { results } = await submitQuickIngestBatch({
+      entries: source === "url" ? [{ id: "page", type: "html", url: "https://example.test/article" }] : [],
+      files: source === "file" ? [{ id: "note", name: "note.txt", type: "text/plain", data: [65] }] : [],
+      storeRemote: true, processOnly: false,
+    })
+    expect(results).toHaveLength(1)
+    const [item] = results
+    expect(item.outcome).toBe("submit_failed")
+    expect(classifyError(item.error, item.data, item.httpStatus)).toMatchObject({
+      classification: "auth", retryable: false, suggestion: expect.stringMatching(/email.*sign in/i),
+    })
+    expect(mocks.bgRequest.mock.calls.length + mocks.bgUpload.mock.calls.length).toBe(1)
   })
 
   it("rejects an unowned legacy batch and cancellation before any dispatch", async () => {
@@ -691,6 +1127,20 @@ describe("submitQuickIngestBatch", () => {
       error: "Source access was blocked by the website or outbound access policy.",
       data: { extraction_failures: [{ code: "source_access_denied" }] }
     })
+  })
+
+  it.each(["link", "file"])("retains the original HTTP status and message for a rejected %s", async kind => {
+    const message = "The archive rejected this source."
+    const error = Object.assign(new Error(message), { status: 422 })
+    const file = kind === "file"
+    const request = file ? mocks.bgUpload : mocks.bgRequest
+    request.mockRejectedValueOnce(error)
+    const result = await submitQuickIngestBatch({
+      entries: file ? [] : [{ id: "source", url: "https://example.org/article", type: "html" }],
+      files: file ? [{ id: "source", directFile: new File(["notes"], "source.txt") }] : [],
+      storeRemote: false, processOnly: true,
+    })
+    expect(result.results).toMatchObject([{ id: "source", status: "error", error: message, httpStatus: 422 }])
   })
 
   it.each([
@@ -1286,15 +1736,17 @@ describe("submitQuickIngestBatch", () => {
     })
   })
 
-  it("releases a slow accepted-job monitor when cancelling the direct session", async () => {
+  it.each([true, false])("keeps monitoring after a bulk stop acknowledgement (success=%s) until the job confirms its outcome", async (success) => {
     vi.useFakeTimers()
     const owner = new AbortController()
     try {
       const startedAt = Date.now()
       const sessionId = "qi-direct-long-cancel"
       mocks.bgUpload.mockResolvedValue({ batch_id: "long-cancel", jobs: [{ id: 70 }] })
+      let finished = false
       mocks.bgRequest.mockImplementation(({ method }) => {
-        if (method === "POST") return { ok: true, data: { success: true } }
+        if (method === "POST") return { ok: true, data: { success, failed: success ? 0 : 1 } }
+        if (finished) return { ok: true, data: { status: "completed", result: { media_id: 70 } } }
         vi.setSystemTime(startedAt + 6 * 60_000)
         return { ok: true, data: { status: "queued" } }
       })
@@ -1311,12 +1763,12 @@ describe("submitQuickIngestBatch", () => {
       await vi.advanceTimersByTimeAsync(0)
       expect(mocks.bgRequest).toHaveBeenCalledTimes(1)
 
-      await cancelQuickIngestSession({ sessionId, signal: owner.signal })
+      expect(await cancelQuickIngestSession({ sessionId, signal: owner.signal })).toEqual({ ok: success })
       await vi.advanceTimersByTimeAsync(0)
-      expect(owner.signal.aborted).toBe(false)
-      expect(settled).toHaveBeenCalledWith(expect.objectContaining({
-        results: [expect.objectContaining({ id: "pdf", outcome: "cancelled" })],
-      }))
+      expect(settled).not.toHaveBeenCalled()
+      finished = true
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect((await run).results).toEqual([expect.objectContaining({ id: "pdf", status: "ok", mediaId: 70 })])
     } finally {
       owner.abort()
       vi.useRealTimers()
@@ -1334,7 +1786,7 @@ describe("submitQuickIngestBatch", () => {
       if (path.includes("/api/v1/media/ingest/jobs/cancel?batch_id=batch-stop-1")) {
         return { ok: true, data: { success: true } }
       }
-      return { ok: false, error: "unexpected path" }
+      return { ok: true, data: { status: "cancelled" } }
     })
 
     const runPromise = submitQuickIngestBatch({
@@ -1371,7 +1823,8 @@ describe("submitQuickIngestBatch", () => {
     expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
       path: "/api/v1/media/ingest/jobs/cancel?batch_id=batch-stop-1&reason=user_cancelled",
     }))
-    expect(runResult.results?.map((item) => item.id)).not.toContain("entry-stop-2")
+    expect(runResult.results).toContainEqual(expect.objectContaining({ id: "entry-stop-2", outcome: "cancelled", error: "Stopped before submission." }))
+    expect(runResult.results?.filter(item => item.cancellationConfirmed).map(item => item.id)).toEqual(["entry-stop-1"])
   })
 
   it("uses extension message transport when extension runtime is available", async () => {
@@ -1498,7 +1951,9 @@ describe("submitQuickIngestBatch", () => {
         overwrite_existing: false
       },
       advancedValues: {
-        custom_headers: '{"x-test":"1"}'
+        custom_headers: '{"x-test":"1"}',
+        mode: "persist",
+        include_extracted_content: false,
       }
     })
 
@@ -1507,6 +1962,8 @@ describe("submitQuickIngestBatch", () => {
         path: "/api/v1/media/process-web-scraping",
         method: "POST",
         body: expect.objectContaining({
+          mode: "ephemeral",
+          include_extracted_content: true,
           url_input: "https://example.com/page",
           scrape_method: "Individual URLs"
         })
@@ -1886,6 +2343,93 @@ describe("submitQuickIngestBatch", () => {
     expect(mocks.bgUpload).toHaveBeenCalledWith(expect.objectContaining({ path: "/api/v1/media/ingest/jobs", fields: expect.objectContaining({ overwrite_existing: overwrite }) }))
     expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({ path: "/api/v1/media/collections/7/items", method: "POST", body: expect.objectContaining({ status: "planned" }) }))
     expect(result.results?.[0]).toMatchObject({ id: "repeat-talk", status: "ok", mediaId: 901 })
+  })
+
+  it.each([false, true])("stops every upload and marks partial shared-tag plans unsubmitted (last item created=%s)", async lastCreated => {
+    const rows: Array<{ id: number; status: string; metadata: Record<string, unknown> }> = []
+    mocks.bgRequest.mockImplementation(async ({ path, method, body }) => {
+      if (path === "/api/v1/media/collections") return { id: 7, ...body }
+      if (path === "/api/v1/media/collections/7/items") {
+        const id = 11 + rows.length
+        if (id === 11 || lastCreated) rows.push({ ...body, id, collection_id: 7 })
+        if (id === 12) throw new Error("Item write interrupted")
+        return rows[0]
+      }
+      if (path === "/api/v1/media/collections/7") return { id: 7, items: rows }
+      if (method === "PATCH") {
+        const row = rows.find(item => path.endsWith(`/${item.id}`))
+        if (row) Object.assign(row, body)
+        return row
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    const result = await submitQuickIngestBatch({
+      entries: [{ id: "url", type: "video", url: "https://youtu.be/session" }],
+      files: [{ id: "file", directFile: new File(["video"], "session.mp4", { type: "video/mp4" }) }],
+      conferenceBatchMetadata: { collectionName: "", sharedTags: ["systems"] },
+      storeRemote: true, processOnly: false,
+    })
+    expect(mocks.bgUpload).not.toHaveBeenCalled()
+    expect(result.results).toMatchObject([
+      { id: "url", status: "error", outcome: "submit_failed" },
+      { id: "file", status: "error", outcome: "submit_failed" },
+    ])
+    expect(rows.map(row => row.status)).toEqual(lastCreated ? ["submit_failed", "submit_failed"] : ["submit_failed"])
+  })
+
+  it("saves per-source metadata for selected videos without shared metadata and binds uploaded files", async () => {
+    const directFile = new File(["video"], "local talk.mp4", { type: "video/mp4" })
+    const onTrackingMetadata = vi.fn()
+    let nextItem = 10
+    mocks.bgRequest.mockImplementation(async ({ path, body }) => {
+      if (path === "/api/v1/media/collections") return { id: 7, ...body }
+      if (path === "/api/v1/media/collections/7/items") {
+        const id = ++nextItem
+        return { id, collection_id: 7, ...body, idempotency_key: `item-${id}` }
+      }
+      if (path?.startsWith("/api/v1/media/collections/7/items/")) return body
+      return { ok: true, data: { status: "completed", result: { media_id: 901 } } }
+    })
+    mocks.bgUpload
+      .mockResolvedValueOnce({ batch_id: "remote", jobs: [{ id: 501 }] })
+      .mockResolvedValueOnce({ batch_id: "local", jobs: [{ id: 502 }] })
+    const result = await submitQuickIngestBatch({
+      entries: [{ id: "url", type: "video", url: "https://youtu.be/remote", conferenceOverride: {
+        selected: true, title: "Remote session", speaker: "Ada", track: "One", tags: ["remote"],
+      } }],
+      files: [{ id: "file", directFile, conferenceOverride: {
+        selected: true, title: "Local session", speaker: "Eve", track: "Two", tags: ["local"],
+      } }, { id: "excluded", directFile, conferenceOverride: { selected: false, title: "Excluded" } }],
+      storeRemote: true, processOnly: false, onTrackingMetadata,
+    })
+    const items = mocks.bgRequest.mock.calls.filter(([request]) => request.path === "/api/v1/media/collections/7/items")
+    expect(items.map(([request]) => request.body)).toMatchObject([
+      { source_url: "https://youtu.be/remote", title: "Remote session", speaker: "Ada", track: "One", tags: ["remote"] },
+      { source_url: "local://local%20talk.mp4", source_kind: "file", title: "Local session", speaker: "Eve", track: "Two", tags: ["local"] },
+    ])
+    expect(mocks.bgUpload.mock.calls[1][0]).toMatchObject({
+      directFile, fields: { media_collection_id: 7, media_collection_item_id: 12, idempotency_key: "item-12" },
+    })
+    expect(onTrackingMetadata).toHaveBeenCalledWith(expect.objectContaining({
+      collectionId: "7", plannedItemIds: ["12"], jobIdToCollectionItemId: { "502": "12" },
+    }))
+    expect(result.results[1]).toMatchObject({ id: "file", collectionItemId: 12, mediaId: 901 })
+  })
+
+  it("keeps the durable collection state when a URL or upload retry conflicts", async () => {
+    mocks.bgUpload.mockRejectedValue(Object.assign(new Error("Retry identity conflict"), { status: 409 }))
+    const response = await submitQuickIngestBatch({
+      entries: [{ id: "url", type: "video", url: "https://youtu.be/old" }],
+      files: [{ id: "file", directFile: new File(["sample"], "old.mp4") }],
+      storeRemote: true, processOnly: false, conferenceRetry: {
+        collectionId: "7", items: [
+          { resultId: "url", collectionItemId: "11", retryAttempt: 1, idempotencyKey: "retry-11" },
+          { resultId: "file", collectionItemId: "12", retryAttempt: 1, idempotencyKey: "retry-12" },
+        ],
+      },
+    })
+    expect(response.results).toMatchObject([{ id: "url", status: "error" }, { id: "file", status: "error" }])
+    expect(mocks.bgRequest).not.toHaveBeenCalled()
   })
 
   it("creates planned conference collection items before direct job submission", async () => {
@@ -2523,8 +3067,83 @@ describe("submitQuickIngestBatch", () => {
     })
   })
 
+  it("marks preplanned collection rows stopped before submission while an in-flight request completes", async () => {
+    const sessionId = "qi-direct-planned-stop"
+    const entries = ["first", "next"].map(id => ({ id, url: `https://example.com/${id}.pdf`, type: "pdf" as const }))
+    let itemId = 10
+    let accept!: (data: unknown) => void
+    mocks.bgUpload.mockImplementationOnce(() => new Promise(resolve => { accept = resolve }))
+    mocks.bgRequest.mockImplementation(({ path, method, body }) => {
+      if (path === "/api/v1/media/collections") return { id: 7, name: "Talks", kind: "conference", items: [] }
+      if (path === "/api/v1/media/collections/7/items") return {
+        ...body, id: ++itemId, collection_id: 7, status: "planned", idempotency_key: `planned-${itemId}`,
+      }
+      if (method === "PATCH") return body
+      return method === "POST" ? { ok: true, data: { success: false } }
+        : { ok: true, data: { status: "completed", result: { media_id: 51 } } }
+    })
+    const run = submitQuickIngestBatch({ entries, files: [], storeRemote: true, processOnly: false,
+      conferenceBatchMetadata: { collectionName: "Talks", sharedTags: [] }, __quickIngestSessionId: sessionId })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(1))
+    await cancelQuickIngestSession({ sessionId })
+    accept({ batch_id: "planned-batch", jobs: [{ id: 51 }] })
+    expect((await run).results).toMatchObject([
+      { id: "first", status: "ok", mediaId: 51 },
+      { id: "next", outcome: "cancelled", collectionItemId: 12, idempotencyKey: "planned-12" },
+    ])
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/media/collections/7/items/12", method: "PATCH",
+      body: expect.objectContaining({ status: "cancelled", error_summary: "Stopped before submission." }),
+    }))
+    expect(mocks.bgUpload).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not submit a fallback when an in-flight URL job submission rejects after stopping", async () => {
+    let rejectUpload!: (error: Error) => void
+    mocks.bgUpload.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectUpload = reject }))
+    mocks.bgUpload.mockResolvedValue({ results: [{ status: "Success", media_id: 999 }] })
+    const sessionId = "qi-direct-stop-fallback"
+    const run = submitQuickIngestBatch({
+      entries: [{ id: "late", url: "https://example.com/book.pdf", type: "pdf" }],
+      files: [], storeRemote: true, processOnly: false, __quickIngestSessionId: sessionId,
+    })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(1))
+    await cancelQuickIngestSession({ sessionId })
+    rejectUpload(Object.assign(new Error("Concurrent job limit reached"), { status: 429 }))
+    expect((await run).results).toMatchObject([{ id: "late", outcome: "submit_failed" }])
+    expect(mocks.bgUpload).toHaveBeenCalledTimes(1)
+  })
+
+  it("publishes a late URL job id before its stop response and retains the eventual completion", async () => {
+    let acceptUpload!: (data: unknown) => void
+    mocks.bgUpload.mockImplementation(() => new Promise(resolve => { acceptUpload = resolve }))
+    let rejectStop!: (response: unknown) => void
+    const onTrackingMetadata = vi.fn()
+    mocks.bgRequest.mockImplementation(({ method }) => method === "POST"
+      ? new Promise(resolve => { rejectStop = resolve })
+      : { ok: true, data: { status: "completed", result: { media_id: 61 } } })
+    const sessionId = "qi-direct-late-ack"
+    const run = submitQuickIngestBatch({
+      entries: [{ id: "late", url: "https://example.com/book.pdf", type: "pdf" }],
+      files: [], onTrackingMetadata, storeRemote: true, processOnly: false, __quickIngestSessionId: sessionId,
+    })
+    await vi.waitFor(() => expect(mocks.bgUpload).toHaveBeenCalledTimes(1))
+    await cancelQuickIngestSession({ sessionId })
+    acceptUpload({ batch_id: "late-ack", jobs: [{ id: 61 }] })
+    await vi.waitFor(() => expect(onTrackingMetadata).toHaveBeenCalledWith(expect.objectContaining({ jobIds: [61] })))
+    rejectStop({ ok: false, status: 503 })
+    expect((await run).results).toMatchObject([{ id: "late", status: "ok", mediaId: 61 }])
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({ method: "POST", path: expect.stringContaining("batch_id=late-ack") }))
+  })
+
+  it.each([{ ok: false, status: 503 }, { ok: true, data: { success: false, failed: 1 } }, { ok: true }])("reports rejected, partial or malformed cancellation responses", async (response) => {
+    mocks.bgRequest.mockResolvedValue(response)
+    await expect(cancelQuickIngestSession({ sessionId: "qi-direct-restore", batchIds: ["batch-a"] })).resolves.toEqual({ ok: false })
+  })
+
   it("cancels direct sessions without routing through background session runtime", async () => {
     mocks.runtimeId = "ext-1"
+    mocks.bgRequest.mockResolvedValue({ ok: true, data: { success: true } })
 
     const response = await cancelQuickIngestSession({
       sessionId: "qi-direct-active",
@@ -2580,6 +3199,7 @@ describe("submitQuickIngestBatch", () => {
   })
 
   it("cancels persisted direct batches after refresh using tracking metadata", async () => {
+    mocks.bgRequest.mockResolvedValue({ ok: true, data: { success: true } })
     const response = await cancelQuickIngestSession({
       sessionId: "qi-direct-restored",
       reason: "user_cancelled",

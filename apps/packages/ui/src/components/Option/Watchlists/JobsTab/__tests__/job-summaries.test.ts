@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { WatchlistFilter } from "@/types/watchlists"
+import { watchlistsT } from "@/components/Option/Watchlists/shared/__tests__/watchlists-test-t"
 import {
   buildScopeTooltipLines,
   summarizeOutputLinkage,
@@ -18,7 +19,7 @@ describe("job summary helpers", () => {
         groups: [9],
         tags: ["tech", "ai"]
       },
-      t
+      watchlistsT
     )
     expect(summary).toBe("2 feeds, 1 group, 2 tags")
   })
@@ -92,7 +93,7 @@ describe("job summary helpers", () => {
         },
         t
       )
-    ).toBe("Save a briefing in Reports after each run • Template: default • Reports (required) • Text report only")
+    ).toBe("Save a briefing in Reports after each run • Template: default • Text report only")
 
     expect(
       summarizeOutputLinkage(
@@ -105,6 +106,6 @@ describe("job summary helpers", () => {
         },
         t
       )
-    ).toBe("Save a briefing in Reports after each run • Template: default • Reports (required) • Deliver by email • Save to Chatbook • Text report only")
+    ).toBe("Save a briefing in Reports after each run • Template: default • Deliver by email • Save to Chatbook • Text report only")
   })
 })

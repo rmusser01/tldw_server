@@ -112,6 +112,8 @@ async def create_board(
 async def list_boards(
     include_archived: bool = Query(False, description="Include archived boards"),
     include_deleted: bool = Query(False, description="Include soft-deleted boards"),
+    archived_only: bool = Query(False, description="Return only archived boards"),
+    name: Optional[str] = Query(None, max_length=255, description="Literal board-name substring"),
     limit: int = Query(50, ge=1, le=200, description="Maximum boards to return"),
     offset: int = Query(0, ge=0, description="Number of boards to skip"),
     page: Optional[int] = Query(None, ge=1, description="Legacy page number (1-indexed)"),
@@ -128,6 +130,8 @@ async def list_boards(
         boards, total = db.list_boards(
             include_archived=include_archived,
             include_deleted=include_deleted,
+            archived_only=archived_only,
+            name=name,
             limit=limit,
             offset=offset
         )

@@ -113,6 +113,12 @@
   "saveError": {
     "message": "Failed to save project"
   },
+  "saveCapacityError": {
+    "message": "Audiobook storage is full. Free space and save again."
+  },
+  "saveMissingAudio": {
+    "message": "Chapter audio is missing. Regenerate the chapter and save again."
+  },
   "projectTitle": {
     "message": "Project Title"
   },

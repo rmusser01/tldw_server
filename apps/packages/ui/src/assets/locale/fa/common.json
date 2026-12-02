@@ -554,12 +554,36 @@
     "agoShort": "پیش",
     "minutesAgoShort": "{{count}} دقیقه پیش",
     "hoursAgoShort": "{{count}} ساعت پیش",
-    "daysAgoShort": "{{count}} روز پیش"
+    "daysAgoShort": "{{count}} روز پیش",
+    "inMinutesShort": "{{count}} دقیقه دیگر",
+    "inHoursShort": "{{count}} ساعت دیگر",
+    "inDaysShort": "{{count}} روز دیگر",
+    "minutesAgo_one": "{{count}} دقیقه پیش",
+    "minutesAgo_other": "{{count}} دقیقه پیش",
+    "inMinutes_one": "{{count}} دقیقه دیگر",
+    "inMinutes_other": "{{count}} دقیقه دیگر",
+    "hoursAgo_one": "{{count}} ساعت پیش",
+    "hoursAgo_other": "{{count}} ساعت پیش",
+    "inHours_one": "{{count}} ساعت دیگر",
+    "inHours_other": "{{count}} ساعت دیگر",
+    "daysAgo_one": "{{count}} روز پیش",
+    "daysAgo_other": "{{count}} روز پیش",
+    "inDays_one": "{{count}} روز دیگر",
+    "inDays_other": "{{count}} روز دیگر"
   },
   "help": {
     "loadFailed": "راهنما بارگیری نشد. دوباره متصل شوید، تغییرات را ذخیره کنید و سپس صفحه را دوباره بارگیری کنید.",
     "loading": "در حال بارگیری راهنما…",
     "confirmReload": "این صفحه دوباره بارگیری شود؟ ممکن است تغییرات ذخیره‌نشده از بین بروند.",
     "reload": "بارگیری دوبارهٔ صفحه"
+  },
+  "back": "بازگشت",
+  "clear": "پاک کردن",
+  "disabled": "غیرفعال",
+  "enabled": "فعال",
+  "no": "خیر",
+  "yes": "بله",
+  "pagination": {
+    "itemsPerPage": "{{count}} / صفحه"
   }
 }

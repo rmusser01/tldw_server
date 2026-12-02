@@ -867,3 +867,127 @@ async def test_delete_workspace_member_reports_result_and_audits_its_owner(monke
         )
     else:
         audit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [12, 100])
+async def test_workspace_set_catalog_includes_visible_members_without_per_set_reads(
+    size, tmp_path, monkeypatch, fresh_services,
+) -> None:
+    import sqlite3
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from tldw_Server_API.app.api.v1.endpoints import mcp_hub_management as api
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+    from tldw_Server_API.app.services.mcp_hub_service import McpHubService
+
+    db_path = tmp_path / "users.db"
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
+    reset_settings()
+    pool = await get_db_pool()
+    ensure_authnz_tables(db_path)
+    repo = McpHubRepo(pool)
+    await repo.ensure_tables()
+    service = McpHubService(repo=repo)
+    for i in range(size):
+        row = await repo.create_workspace_set_object(
+            name=f"Set {i:03}", description=None, owner_scope_type="user", owner_scope_id=7,
+            is_active=True, actor_id=None,
+        )
+    await repo.add_workspace_set_member(row["id"], workspace_id="last-workspace", actor_id=None)
+    hidden = await repo.create_workspace_set_object(
+        name="Private", description=None, owner_scope_type="user", owner_scope_id=8,
+        is_active=True, actor_id=None,
+    )
+    await repo.add_workspace_set_member(hidden["id"], workspace_id="hidden-workspace", actor_id=None)
+    calls = []
+    read = pool.fetchall
+
+    async def count_membership_queries(query, *args, **kwargs):
+        if "mcp_workspace_set_object_members" in query:
+            calls.append(query)
+        return await read(query, *args, **kwargs)
+
+    monkeypatch.setattr(pool, "fetchall", count_membership_queries)
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/v1")
+    app.dependency_overrides[api.get_auth_principal] = lambda: AuthPrincipal(
+        kind="user", user_id=7, subject="7", roles=[], permissions=[],
+    )
+    app.dependency_overrides[api.get_mcp_hub_service] = lambda: service
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/v1/mcp/hub/workspace-set-objects", params={"include_members": True})
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == size
+        assert data[-1]["member_workspace_ids"] == ["last-workspace"]
+        assert all(row["member_workspace_ids"] == [] for row in data[:-1])
+        assert data[-1]["readiness_summary"]["unresolved_workspace_ids"] == ["last-workspace"]
+        assert "hidden-workspace" not in response.text
+        assert len(calls) == 1
+        detail = await client.get(f"/api/v1/mcp/hub/workspace-set-objects/{row['id']}/members")
+        assert [member["workspace_id"] for member in detail.json()] == ["last-workspace"]
+
+        metadata = await client.get("/api/v1/mcp/hub/workspace-set-objects")
+        assert all(item["member_workspace_ids"] is None for item in metadata.json())
+        assert metadata.json()[-1]["readiness_summary"] == data[-1]["readiness_summary"]
+
+        async def unavailable_summary(**_kwargs):
+            raise sqlite3.OperationalError("temporarily unavailable")
+
+        monkeypatch.setattr(repo, "list_workspace_set_member_ids_by_scope", unavailable_summary)
+        fallback = await client.get("/api/v1/mcp/hub/workspace-set-objects", params={"include_members": True})
+        assert fallback.status_code == 200
+        assert len(fallback.json()) == size
+        assert all(item["member_workspace_ids"] is None for item in fallback.json())
+        assert "hidden-workspace" not in fallback.text
+        recovered = await client.get(f"/api/v1/mcp/hub/workspace-set-objects/{row['id']}/members")
+        assert recovered.json() == detail.json()
+
+
+@pytest.mark.pg_integration
+def test_postgres_workspace_set_create_returns_the_inserted_id(isolated_test_environment) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_mcp_hub_tables_pg
+    from tldw_Server_API.tests.AuthNZ.integration.test_rbac_admin_endpoints import _admin_headers
+
+    client, db_name = isolated_test_environment
+    headers = _admin_headers(client, db_name)
+    base = "/api/v1/mcp/hub/workspace-set-objects"
+
+    async def prepare_tables():
+        await ensure_mcp_hub_tables_pg(await get_db_pool())
+
+    client.portal.call(prepare_tables)
+    created_ids = []
+    for owner in (21, 22):
+        response = client.post(base, headers=headers, json={
+            "name": "Shared name", "owner_scope_type": "team", "owner_scope_id": owner,
+        })
+        assert response.status_code == 201
+        created_ids.append(response.json()["id"])
+    assert len(set(created_ids)) == 2
+
+    async def add_members():
+        repo = McpHubRepo(await get_db_pool())
+        for set_id, member in [(created_ids[0], "z"), (created_ids[0], "a"), (created_ids[1], "hidden")]:
+            await repo.add_workspace_set_member(set_id, workspace_id=member, actor_id=None)
+
+    client.portal.call(add_members)
+    params = {"owner_scope_type": "team", "owner_scope_id": 21, "include_members": True}
+    catalog = client.get(base, params=params, headers=headers)
+    assert [(item["id"], item["member_workspace_ids"]) for item in catalog.json()] == [(created_ids[0], ["a", "z"])]
+    members = f"{base}/{created_ids[0]}/members"
+    assert [item["workspace_id"] for item in client.get(members, headers=headers).json()] == ["a", "z"]
+    deleted_member = client.delete(f"{members}/z", headers=headers)
+    assert client.get(base, params=params, headers=headers).json()[0]["member_workspace_ids"] == ["a"]
+    missing_member = client.delete(f"{members}/z", headers=headers)
+    deleted_set = client.delete(f"{base}/{created_ids[0]}", headers=headers)
+    missing_set = client.delete(f"{base}/{created_ids[0]}", headers=headers)
+    assert [r.status_code for r in (deleted_member, missing_member, deleted_set, missing_set)] == [200, 404, 200, 404]

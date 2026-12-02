@@ -44,7 +44,7 @@ jobs:
       contents: write
       pull-requests: write
       actions: write
-      # read: the seven required check runs and the license commit status on the front PR's head.
+      # read: the required check runs and the license commit status on the front PR's head.
       checks: read
       statuses: read
     steps:
@@ -57,4 +57,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MERGE_QUEUE: ${{ vars.MERGE_QUEUE }}
+          # Batching (TASK-15790). This job never lands a batch: only security-required.yml's
+          # queue-land job, after a kick on dev, holds the App token that can.
+          MERGE_QUEUE_BATCH: ${{ vars.MERGE_QUEUE_BATCH }}
+          MERGE_QUEUE_BATCH_MAX: ${{ vars.MERGE_QUEUE_BATCH_MAX }}
         run: python3 -m Helper_Scripts.ci.merge_queue

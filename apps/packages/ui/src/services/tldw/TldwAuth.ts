@@ -1,4 +1,5 @@
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { clearAccountLockedNotice, clearSessionReplacedNotice, getInstallIdHeaders, noteSessionReplaced } from "@/services/tldw/session-identity"
 import { assertAuthConnectionAttempt, normalizeAuthServerUrl, type AuthConnectionAttempt } from "./auth-connection-target"
 import type { PathOrUrl } from "./openapi-guard"
 import type { TldwConfig } from "./TldwApiClient"
@@ -39,6 +40,8 @@ export interface UserInfo {
 
 const API_KEY_PROFILE_PATH = "/api/v1/users/me/profile"
 const API_KEY_VALIDATION_TIMEOUT_MS = 30000
+// The server sends the mail before it answers.
+export const EMAIL_LINK_TIMEOUT_MS = 60_000
 
 const emitLogoutPrincipalBoundary = (): void => {
   void clearFlashcardsGenerateHandoffs().catch(() => console.warn("Could not clear private Flashcards transfers during sign-out."))
@@ -173,7 +176,7 @@ export class TldwAuthService {
       const tokens = await bgRequest<TokenResponse, PathOrUrl>({
         path: this.authPath("/api/v1/auth/login", hostedMode, expected),
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        headers: { "Content-Type": "application/x-www-form-urlencoded", ...getInstallIdHeaders() },
         body: formData.toString(),
         noAuth: true
       })
@@ -185,26 +188,77 @@ export class TldwAuthService {
   }
 
   /** Request a magic link sign-in email. */
-  async requestMagicLink(email: string, expected?: AuthConnectionAttempt): Promise<void> {
+  async requestMagicLink(email: string, expected?: AuthConnectionAttempt): Promise<string> {
     return this.withConnectionAttempt(expected, async assertCurrent => {
       const hostedMode = this.isHostedMode()
       const config = await this.readLoginConfig(expected)
       assertCurrent?.(config)
       if (!config && !hostedMode) throw new Error("tldw server not configured")
-      await bgRequest({
+      const res = await bgRequest<{ message?: string } | null, PathOrUrl>({
         path: this.authPath("/api/v1/auth/magic-link/request", hostedMode, expected),
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: { email },
+        noAuth: true,
+        timeoutMs: EMAIL_LINK_TIMEOUT_MS
+      })
+      assertCurrent?.(config)
+      assertCurrent?.(await this.readLoginConfig(expected))
+      return typeof res?.message === "string" ? res.message : ""
+    })
+  }
+
+  /** Ask the server to mail a password reset link (or the unlock link for a locked account). */
+  async requestPasswordReset(email: string, expected?: AuthConnectionAttempt): Promise<string> {
+    return this.withConnectionAttempt(expected, async assertCurrent => {
+      const hostedMode = this.isHostedMode()
+      const config = await this.readLoginConfig(expected)
+      assertCurrent?.(config)
+      if (!config && !hostedMode) throw new Error("tldw server not configured")
+      const res = await bgRequest<{ message?: string } | null, PathOrUrl>({
+        path: this.authPath("/api/v1/auth/forgot-password", hostedMode, expected),
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: { email },
+        noAuth: true,
+        timeoutMs: EMAIL_LINK_TIMEOUT_MS
+      })
+      assertCurrent?.(config)
+      assertCurrent?.(await this.readLoginConfig(expected))
+      return typeof res?.message === "string" ? res.message : ""
+    })
+  }
+
+  /** Set a new password with the token from the reset email. */
+  async resetPassword(token: string, newPassword: string, expected?: AuthConnectionAttempt): Promise<string> {
+    return this.withConnectionAttempt(expected, async assertCurrent => {
+      const hostedMode = this.isHostedMode()
+      const config = await this.readLoginConfig(expected)
+      assertCurrent?.(config)
+      if (!config && !hostedMode) throw new Error("tldw server not configured")
+      const res = await bgRequest<{ message?: string } | null, PathOrUrl>({
+        path: this.authPath("/api/v1/auth/reset-password", hostedMode, expected),
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: { token, new_password: newPassword },
         noAuth: true
       })
       assertCurrent?.(config)
       assertCurrent?.(await this.readLoginConfig(expected))
+      return typeof res?.message === "string" ? res.message : ""
     })
   }
 
-  /** Verify a magic link token and sign in. */
-  async verifyMagicLink(token: string, expected?: AuthConnectionAttempt): Promise<TokenResponse> {
+  /**
+   * Verify a magic link token and sign in. `mfaToken` is the authenticator
+   * or backup code the server asks for (401 `mfa_required`) when the account
+   * has two-factor authentication on.
+   */
+  async verifyMagicLink(
+    token: string,
+    expected?: AuthConnectionAttempt,
+    mfaToken?: string
+  ): Promise<TokenResponse> {
     return this.withConnectionAttempt(expected, async (assertCurrent, assertCommitted) => {
       const hostedMode = this.isHostedMode()
       const config = await this.readLoginConfig(expected)
@@ -213,8 +267,8 @@ export class TldwAuthService {
       const tokens = await bgRequest<TokenResponse, PathOrUrl>({
         path: this.authPath("/api/v1/auth/magic-link/verify", hostedMode, expected),
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: { token },
+        headers: { "Content-Type": "application/json", ...getInstallIdHeaders() },
+        body: mfaToken ? { token, mfa_token: mfaToken } : { token },
         noAuth: true
       })
       assertCurrent?.(config)
@@ -248,6 +302,8 @@ export class TldwAuthService {
     }
     if (expected) assertAuthConnectionAttempt({ target: expected.target, signal: expected.signal }, expected.target)
     if (!hostedMode && tokens.expires_in) this.setupTokenRefresh(tokens.expires_in)
+    clearSessionReplacedNotice()
+    clearAccountLockedNotice()
     emitSplashAfterLoginSuccess()
   }
 
@@ -255,6 +311,16 @@ export class TldwAuthService {
    * Logout and clear tokens
    */
   async logout(): Promise<void | "unconfirmed"> {
+    try {
+      return await this.performLogout()
+    } finally {
+      // An explicit sign-out supersedes any "signed in elsewhere" notice, including
+      // one a 401-triggered refresh set while the remote logout was in flight.
+      clearSessionReplacedNotice()
+    }
+  }
+
+  private async performLogout(): Promise<void | "unconfirmed"> {
     const config = await tldwClient.getConfig()
     if (!config) {
       return
@@ -361,6 +427,7 @@ export class TldwAuthService {
         if (!await tldwClient.invalidateRefreshSession(config)) {
           throw createServicePromptScopeChangedError()
         }
+        noteSessionReplaced(error)
         if (this.refreshTimer && this.refreshTimer === refreshTimer) {
           clearTimeout(this.refreshTimer)
           this.refreshTimer = null

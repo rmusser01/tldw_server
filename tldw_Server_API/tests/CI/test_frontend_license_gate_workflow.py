@@ -98,14 +98,19 @@ def assert_exact_privileged_job_surface(data: dict[str, Any]) -> None:
     trigger_key = "on" if "on" in data else True
     job = data["jobs"][JOB_ID]
 
-    assert set(data) == {"name", trigger_key, "permissions", "concurrency", "jobs"}
+    assert set(data) == {"name", "run-name", trigger_key, "permissions", "concurrency", "jobs"}
     assert data["name"] == "Frontend License Gate Audit"
+    assert data["run-name"] == (
+        "Frontend license gate: PR #${{ github.event.pull_request.number || github.event.inputs.pr }} "
+        "at ${{ github.event.pull_request.head.sha || github.event.inputs.head || 'unbound' }}"
+    )
     assert data["concurrency"] == {
         "group": "frontend-license-gate-${{ github.event.pull_request.number || github.event.inputs.pr }}",
         "cancel-in-progress": True,
     }
     assert set(job) == {"if", "runs-on", "timeout-minutes", "env", "steps"}
-    assert job["if"] == "github.event_name == 'pull_request_target'"
+    # The merge queue's batch PR is judged by the batch job instead (TASK-15790).
+    assert " ".join(job["if"].split()) == "github.event_name == 'pull_request_target' && !(github.event.pull_request.head.ref == 'queue/batch' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'github-actions[bot]')"
     assert job["runs-on"] == "ubuntu-latest"
     assert job["timeout-minutes"] == 5
     assert job["env"] == EXPECTED_JOB_ENV
@@ -178,7 +183,7 @@ def test_workflow_uses_the_base_controlled_trigger_and_minimum_permissions() -> 
         "edited",
     ]
     assert data["permissions"] == {"contents": "read", "statuses": "write"}
-    assert set(data["jobs"]) == {JOB_ID, DISPATCH_JOB_ID}
+    assert set(data["jobs"]) == {JOB_ID, DISPATCH_JOB_ID, "frontend-license-gate-batch"}
 
 
 def test_workflow_locks_the_complete_privileged_job_surface() -> None:

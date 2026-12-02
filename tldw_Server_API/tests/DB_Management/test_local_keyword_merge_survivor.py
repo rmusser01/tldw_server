@@ -120,8 +120,8 @@ def test_all_restore_writers_clear_redirect_before_later_delete(keywords, restor
             domain="notes.keyword", object_id=a["sync_id"], operation="upsert", payload={"keyword": "Restore A"}
         )
     else:
-        card = db.add_flashcard({"front": "Restore tag", "back": "Answer"})
-        assert db.set_flashcard_tags(card, ["Restore A"])
+        card = db.flashcard_store.add_flashcard({"front": "Restore tag", "back": "Answer"})
+        assert db.flashcard_store.set_flashcard_tags(card, ["Restore A"])
     restored = db.get_keyword_by_id(a["id"])
     assert restored["sync_id"] == a["sync_id"] and restored["version"] == 3
     assert restored.get("merged_into_sync_id") is None
@@ -240,7 +240,7 @@ def test_opposite_merges_serialize_without_deadlock(keywords, monkeypatch):
     first_locked, second_started, second_locked, release_first = (Event() for _ in range(4))
     pids = {}
     seen = set()
-    original = db._require_selected_owner_row
+    original = db.ctx.require_owner_row
 
     def gated(conn, table, item_id, owner, **kwargs):
         thread = current_thread().name
@@ -267,7 +267,7 @@ def test_opposite_merges_serialize_without_deadlock(keywords, monkeypatch):
         finally:
             db.close_connection()
 
-    monkeypatch.setattr(db, "_require_selected_owner_row", gated)
+    monkeypatch.setattr(db.ctx, "require_owner_row", gated)
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="merge") as pool:
         first = pool.submit(run, a, b)
         assert first_locked.wait(5)
@@ -372,11 +372,11 @@ def test_four_membership_families_and_redirect_are_atomic(keywords, monkeypatch,
     character = db.add_character_card({"name": "Four links character"})
     conversation = db.add_conversation({"character_id": character, "title": "Four links conversation"})
     collection = db.add_keyword_collection("Four links collection")
-    card = db.add_flashcard({"front": "Four links card", "back": "Answer"})
+    card = db.flashcard_store.add_flashcard({"front": "Four links card", "back": "Answer"})
     db.link_note_to_keyword(note, a["id"])
     db.keyword_store.link_conversation_to_keyword(conversation, a["id"])
     db.keyword_store.link_collection_to_keyword(collection, a["id"])
-    db.set_flashcard_tags(card, [a["keyword"]])
+    db.flashcard_store.set_flashcard_tags(card, [a["keyword"]])
     original = db.keyword_store._merge_keyword_links_for_table
     moved = []
 

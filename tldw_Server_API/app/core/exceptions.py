@@ -187,6 +187,13 @@ class APIKeyRotationRejected(ValueError, TransactionPassthroughError):
         super().__init__("API key not found or unauthorized")
 
 
+class APIKeySuspendedError(APIKeyRotationRejected):
+    """The source key is suspended after an account lock; the owner must restore it first."""
+
+    def __init__(self) -> None:
+        ValueError.__init__(self, "API key is suspended")
+
+
 # AuthNZ re-exports these bases so foundation code need not import AuthNZ.
 class UserRegistrationException(Exception):
     """Base exception for user registration system."""
@@ -1001,6 +1008,7 @@ class ChatConfigurationError(ChatAPIError):
             # An admin provider override refused the call at the provider base class (TASK-15581).
             "provider_disabled",
             "model_not_allowed",
+            "model_denied",
             "credential_store_unavailable",
         }
     )
@@ -1093,6 +1101,7 @@ class ProviderCredentialTerminalError(RuntimeError):
             "provider_unavailable",
             "provider_disabled",
             "model_not_allowed",
+            "model_denied",
         }
     )
 
@@ -1547,6 +1556,14 @@ class IngestionSourceValidationError(ValidationError):
     """Raised when an ingestion source payload fails validation."""
 
 
+# The scraper preserves the original asyncio cancellation and attaches its verified persistence state.
+WEB_CRAWL_CANCELLED_BEFORE_SAVE = "web_crawl_cancelled_before_save"
+
+
+class WebCrawlFailedBeforeSave(HTTPException):
+    """The crawl ended with no successful article before Media persistence began."""
+
+
 class IngestionSourceSchemaError(RuntimeError):
     """Raised when the ingestion-source schema definition is incomplete."""
 
@@ -1837,6 +1854,16 @@ class SharedWorkspaceGenerationFailed(SharedWorkspaceChatServiceError):
 
     def __init__(self) -> None:
         super().__init__("Shared workspace generation is temporarily unavailable.")
+
+
+class SharedWorkspaceGenerationRefused(SharedWorkspaceChatServiceError):
+    """Raised when moderation refused the grounded prompt or answer (the route answers 400)."""
+
+    code = "llm_policy_refused"
+    retryable = False
+
+    def __init__(self) -> None:
+        super().__init__("The shared workspace question was refused by moderation policy.")
 
 
 class _SharedWorkspaceDataUnavailable(SharedWorkspaceChatServiceError):
@@ -2260,3 +2287,11 @@ class LLMPolicyRefusal(HTTPException):
 
     def __init__(self, detail: str) -> None:
         super().__init__(status_code=400, detail=detail)
+
+
+class WebAnalysisRefusedBeforeSave(LLMPolicyRefusal):
+    """Web analysis was refused before the persistent scraper attempted a Media write."""
+
+    def __init__(self, refusal: LLMPolicyRefusal) -> None:
+        super().__init__(refusal.detail)
+        self.headers = refusal.headers

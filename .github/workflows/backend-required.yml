@@ -1,87 +1,50 @@
 name: backend-required
 
+# A lane of required-checks.yml (TASK-15788), which runs it when backend paths changed. The
+# license wait, change detection, the backlog task-id check and the quickstart dry check live in
+# the orchestrator's detect job, the CI/backlog contract tests in the pre-commit lane, and the
+# queue-tick in the orchestrator. `verdict` is the backend-required job's result: that job still
+# judges the four main-only test jobs, as the required check did.
 on:
-  pull_request:
-    branches:
-      - main
-      - dev
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      base_sha:
-        description: Exact base commit for change detection (manual diagnostic dispatches)
-        required: false
+      backend_changed:
+        description: Whether backend paths changed.
         type: string
+        required: true
+      chacha_owner_scope_changed:
+        description: Whether paths that run the ChaCha owner-isolation PostgreSQL job changed.
+        type: string
+        required: true
+      rag_pipeline_changed:
+        description: Whether paths that run the RAG pipeline job changed.
+        type: string
+        required: true
+      chat_executors_changed:
+        description: Whether paths that run the chat executors job changed.
+        type: string
+        required: true
+    outputs:
+      verdict:
+        description: The backend-required job's result, which the orchestrator's aggregate requires to be success.
+        value: ${{ jobs.backend-required.result }}
 
 permissions:
   contents: read
 
-concurrency:
-  group: backend-required-${{ github.event_name }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number || github.ref || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  # The pull_request path reports to the PR, so it is the one branch protection
-  # sees -- but it used to start every gate immediately, in parallel with the
-  # license audit it is supposed to follow. This makes it wait for the verdict.
-  await_license:
-    if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/license-first-await.yml
-    permissions:
-      contents: read
-      statuses: read
-
-  changes:
-    name: Detect Gate Changes
-    needs: [await_license]
-    if: >-
-      always() && !cancelled() &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'pull_request' && needs.await_license.outputs.license_passed == 'true')
-      )
-    runs-on: ubuntu-latest
-    outputs:
-      backend_changed: ${{ steps.detect.outputs.backend_changed }}
-      frontend_changed: ${{ steps.detect.outputs.frontend_changed }}
-      e2e_changed: ${{ steps.detect.outputs.e2e_changed }}
-      security_relevant_changed: ${{ steps.detect.outputs.security_relevant_changed }}
-      coverage_required: ${{ steps.detect.outputs.coverage_required }}
-      chacha_owner_scope_changed: ${{ steps.detect.outputs.chacha_owner_scope_changed }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          fetch-depth: 0
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - id: detect
-        name: Classify changed files
-        uses: ./.github/actions/detect-required-gate-changes
-      # Every PR runs this job, backlog-only ones included, while backend-required's own
-      # steps skip when no backend path changed; so the task id check lives here (TASK-13960).
-      - name: Check backlog task ids are unique
-        run: python3 Helper_Scripts/ci/check_backlog_task_ids.py .
-
   # The complete timezone axis has its own budget; backend-required still rejects
   # any missing or unsuccessful result before its other gates (TASK-13260.278.18.83.45).
   non-utc-tests:
     name: Backend timestamps (non-UTC)
     runs-on: ubuntu-latest
-    needs: [changes, await_license]
     if: >-
-      always() && !cancelled() &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'pull_request' && needs.await_license.outputs.license_passed == 'true')
-      ) &&
-      (
-        needs.changes.result == 'success' &&
-        needs.changes.outputs.backend_changed == 'true'
-      )
+      github.base_ref != 'dev' &&
+      inputs.backend_changed == 'true'
     timeout-minutes: 30
     steps:
       - name: Checkout
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
@@ -89,14 +52,14 @@ jobs:
           persist-credentials: false
 
       - name: Install FFmpeg and PortAudio (Linux)
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         uses: ./.github/actions/setup-ffmpeg
         with:
           install-ffmpeg: 'false'
           install-portaudio: 'true'
 
       - name: Setup Python and dependencies
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         uses: ./.github/actions/setup-python-deps
         with:
           python-version: "3.12"
@@ -118,7 +81,7 @@ jobs:
       # decorative. `backend-required` is enforced gate 1 of 6 per
       # Docs/Development/CI_REQUIRED_GATES.md.
       - name: Confirm the runner is not on UTC
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         env:
           TZ: America/Los_Angeles
         shell: bash
@@ -146,7 +109,7 @@ jobs:
       # Grow this list as timestamp coverage grows; shrink the exclusions as those five
       # get fixed.
       - name: Timestamp-sensitive tests under a non-UTC timezone
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         env:
           TZ: America/Los_Angeles
           PYTHONPATH: .
@@ -208,22 +171,14 @@ jobs:
   chacha-owner-isolation:
     name: ChaCha owner isolation (PostgreSQL)
     runs-on: ubuntu-latest
-    needs: [changes, await_license]
     if: >-
-      always() && !cancelled() &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'pull_request' && needs.await_license.outputs.license_passed == 'true')
-      ) &&
-      (
-        needs.changes.result == 'success' &&
-        needs.changes.outputs.backend_changed == 'true' &&
-        needs.changes.outputs.chacha_owner_scope_changed == 'true'
-      )
+      github.base_ref != 'dev' &&
+      inputs.backend_changed == 'true' &&
+      inputs.chacha_owner_scope_changed == 'true'
     timeout-minutes: 40
     services:
       postgres:
-        image: ${{ needs.changes.result == 'success' && needs.changes.outputs.backend_changed == 'true' && needs.changes.outputs.chacha_owner_scope_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
+        image: ${{ inputs.backend_changed == 'true' && inputs.chacha_owner_scope_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
         env:
           POSTGRES_USER: tldw_user
           POSTGRES_PASSWORD: TestPassword123!
@@ -325,19 +280,19 @@ jobs:
               sys.exit(1)
           PY
 
-  backend-required:
-    name: backend-required
+  # RAG pipeline (TASK-13950.24): the golden-output test and the pipeline tests, only when RAG paths change.
+  # Serial, like chacha-owner-isolation; backend-required rejects any outcome but a pass when due.
+  rag-pipeline:
+    name: RAG pipeline (golden + pipeline tests)
     runs-on: ubuntu-latest
-    needs: [changes, await_license, non-utc-tests, chacha-owner-isolation]
-    # Report failures for licensing or change detection instead of skipping the required check.
     if: >-
-      always() && !cancelled() &&
-      (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
-    # A passing run took 28 minutes on 2026-11-03, and #3412 hit 30 twice at the non-UTC step.
-    timeout-minutes: 45
+      github.base_ref != 'dev' &&
+      inputs.backend_changed == 'true' &&
+      inputs.rag_pipeline_changed == 'true'
+    timeout-minutes: 20
     services:
       postgres:
-        image: ${{ needs.changes.result == 'success' && needs.changes.outputs.backend_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
+        image: ${{ inputs.backend_changed == 'true' && inputs.rag_pipeline_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
         env:
           POSTGRES_USER: tldw_user
           POSTGRES_PASSWORD: TestPassword123!
@@ -350,27 +305,387 @@ jobs:
           --health-timeout 3s
           --health-retries 8
     steps:
-      - name: Require the license audit to have passed
-        if: >-
-          github.event_name == 'pull_request' &&
-          needs.await_license.outputs.license_passed != 'true'
-        run: |
-          echo "::error::License audit did not pass for this PR head, so the gates were not run. Fix the licence policy failure and re-run."
-          exit 1
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
 
-      # Stays directly after the license refusal and before every other step:
-      # no later step uses a status function, so none runs once this has failed.
-      - name: Require change detection to have succeeded
-        if: needs.changes.result != 'success'
+      - name: Install FFmpeg and PortAudio (Linux)
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'false'
+          install-portaudio: 'true'
+
+      - name: Setup Python and dependencies
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: "3.12"
+          use-uv: "true"
+          enable-pip-cache: "true"
+          cache-dependency-path: |
+            pyproject.toml
+            uv.lock
+          extras: dev
+
+      - name: RAG pipeline golden and pipeline tests
         env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
+          PYTHONPATH: .
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+          TEST_MODE: 'true'
+          DISABLE_HEAVY_STARTUP: '1'
+          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+          TLDW_TEST_POSTGRES_REQUIRED: '1'
+          TLDW_TEST_NO_DOCKER: '1'
+          POSTGRES_TEST_HOST: 127.0.0.1
+          POSTGRES_TEST_PORT: ${{ job.services.postgres.ports['5432'] }}
+          POSTGRES_TEST_USER: tldw_user
+          POSTGRES_TEST_PASSWORD: TestPassword123!
+          POSTGRES_TEST_DB: tldw_test
         run: |
-          echo "::error::Change detection (the 'changes' job) ended as '${CHANGES_RESULT}', not 'success', so this gate cannot tell what the head changed and ran nothing. If its 'Check backlog task ids are unique' step failed, renumber the file it names; otherwise re-run the workflow."
-          exit 1
+          set -euo pipefail
+          report="$RUNNER_TEMP/rag-pipeline.xml"
+          pytest -q --disable-warnings -p pytest_asyncio.plugin -p pytest_timeout --timeout=180 \
+            --durations=15 \
+            --junitxml="$report" \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_ablate_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py \
+            tldw_Server_API/tests/RAG_NEW/property/test_rag_properties.py \
+            tldw_Server_API/tests/RAG_NEW/test_prf_and_spans.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_batch_round2_flags.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain_provider_isolation.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_generation_executor.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_hyde.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_learned_fusion_simple.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_generation_controls.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_post_verification_metadata.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_state_release.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_two_tier_gate.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_post_retrieval_coordinator.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_post_verifier.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_metrics.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_pipeline.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_quick_wins_spell_check_compat.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_endpoint_contract_cleanup.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_pipeline_types.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_profiles.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_provider_credentials.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_refusal_branches.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_result_mapping_core.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_run_config_caller_equivalence.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_transport_helpers.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_unified_response_mapping.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_unified_search_agent_defaults.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_retrieval_plan_usage.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_retrieval.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_source_contract.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_standard_core_contract_threading.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_streaming_executor.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_strict_extractive_and_citations.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_temporal_filters.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_decomposition.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_focused.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_golden.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_profile_metadata.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_query_expansion.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_security_cache_helpers.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_structured_writer.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline.py \
+            tldw_Server_API/tests/RAG/test_unified_pipeline_document_serialization.py \
+            tldw_Server_API/tests/RAG/test_unified_schema_and_pipeline.py \
+            tldw_Server_API/tests/RAG/test_doc_researcher_features.py \
+            tldw_Server_API/tests/RAG/test_knowledge_qa_live_regressions.py \
+            tldw_Server_API/tests/RAG/test_restricted_postgres_media_retrieval.py \
+            tldw_Server_API/tests/RAG/test_sql_retriever_integration.py \
+            tldw_Server_API/tests/Sharing/test_shared_workspace_chat_retrieval.py
+          # The skip hook cannot see collection-time skips: fail unless every listed file
+          # contributed a passing case and nothing at all was skipped.
+          python - "$report" \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_ablate_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py \
+            tldw_Server_API/tests/RAG_NEW/property/test_rag_properties.py \
+            tldw_Server_API/tests/RAG_NEW/test_prf_and_spans.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_batch_round2_flags.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain_provider_isolation.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_generation_executor.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_hyde.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_learned_fusion_simple.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_generation_controls.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_post_verification_metadata.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_state_release.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_two_tier_gate.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_post_retrieval_coordinator.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_post_verifier.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_metrics.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_pipeline.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_quick_wins_spell_check_compat.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_endpoint_contract_cleanup.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_pipeline_types.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_profiles.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_provider_credentials.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_refusal_branches.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_result_mapping_core.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_run_config_caller_equivalence.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_transport_helpers.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_unified_response_mapping.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_rag_unified_search_agent_defaults.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_retrieval_plan_usage.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_retrieval.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_source_contract.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_standard_core_contract_threading.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_streaming_executor.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_strict_extractive_and_citations.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_temporal_filters.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_decomposition.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_focused.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_golden.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_profile_metadata.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_query_expansion.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_security_cache_helpers.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_structured_writer.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline.py \
+            tldw_Server_API/tests/RAG/test_unified_pipeline_document_serialization.py \
+            tldw_Server_API/tests/RAG/test_unified_schema_and_pipeline.py \
+            tldw_Server_API/tests/RAG/test_doc_researcher_features.py \
+            tldw_Server_API/tests/RAG/test_knowledge_qa_live_regressions.py \
+            tldw_Server_API/tests/RAG/test_restricted_postgres_media_retrieval.py \
+            tldw_Server_API/tests/RAG/test_sql_retriever_integration.py \
+            tldw_Server_API/tests/Sharing/test_shared_workspace_chat_retrieval.py <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
 
+          report, files = sys.argv[1], sys.argv[2:]
+          passed = {f: 0 for f in files}
+          skipped = []
+          for case in ET.parse(report).getroot().iter("testcase"):
+              classname = case.get("classname", "")
+              bad = case.find("skipped") is not None
+              if bad:
+                  skipped.append(f"{classname}::{case.get('name')}")
+              ok = not bad and case.find("failure") is None and case.find("error") is None
+              for f in files:
+                  module = f[: -len(".py")].replace("/", ".")
+                  if ok and (classname == module or classname.startswith(module + ".")):
+                      passed[f] += 1
+          missing = [f for f, n in passed.items() if n == 0]
+          if skipped or missing:
+              print("::error::rag-pipeline files with no passing case: " + ", ".join(missing))
+              print("::error::skipped cases: " + ", ".join(skipped[:20]))
+              sys.exit(1)
+          PY
+
+  # Chat executors (TASK-13950.25): the golden-output test and the chat service tests, only when chat paths change.
+  # Serial, like rag-pipeline; backend-required rejects any outcome but a pass when due.
+  chat-executors:
+    name: Chat executors (golden + chat service tests)
+    runs-on: ubuntu-latest
+    if: >-
+      github.base_ref != 'dev' &&
+      inputs.backend_changed == 'true' &&
+      inputs.chat_executors_changed == 'true'
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: ${{ inputs.backend_changed == 'true' && inputs.chat_executors_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
+        env:
+          POSTGRES_USER: tldw_user
+          POSTGRES_PASSWORD: TestPassword123!
+          POSTGRES_DB: tldw_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U tldw_user -d tldw_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install FFmpeg and PortAudio (Linux)
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'false'
+          install-portaudio: 'true'
+
+      - name: Setup Python and dependencies
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: "3.12"
+          use-uv: "true"
+          enable-pip-cache: "true"
+          cache-dependency-path: |
+            pyproject.toml
+            uv.lock
+          extras: dev
+
+      - name: Chat executors golden and chat service tests
+        env:
+          PYTHONPATH: .
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+          TEST_MODE: 'true'
+          DISABLE_HEAVY_STARTUP: '1'
+          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+          TLDW_TEST_POSTGRES_REQUIRED: '1'
+          TLDW_TEST_NO_DOCKER: '1'
+          POSTGRES_TEST_HOST: 127.0.0.1
+          POSTGRES_TEST_PORT: ${{ job.services.postgres.ports['5432'] }}
+          POSTGRES_TEST_USER: tldw_user
+          POSTGRES_TEST_PASSWORD: TestPassword123!
+          POSTGRES_TEST_DB: tldw_test
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/chat-executors.xml"
+          pytest -q --disable-warnings -p pytest_asyncio.plugin -p pytest_timeout --timeout=180 \
+            --durations=15 \
+            --junitxml="$report" \
+            '--deselect=tldw_Server_API/tests/Chat/integration/test_chat_endpoint_simplified.py::test_chat_completion_streaming' \
+            '--deselect=tldw_Server_API/tests/DB_Management/test_chat_retry_system_messages.py::test_retry_context_does_not_expose_another_owners_instructions[postgres]' \
+            '--deselect=tldw_Server_API/tests/DB_Management/test_chat_queued_resume_history.py::test_foreign_conversation_is_not_used_as_history_evidence[postgres]' \
+            tldw_Server_API/tests/Chat/unit/test_chat_executors_golden.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_fallback.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_fallback_credential_taxonomy.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_content.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_streaming_tool_autoexec.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_tool_autoexec.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_queue_estimate.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_audit_tasks.py \
+            tldw_Server_API/tests/Chat/unit/test_streaming_structured_events.py \
+            tldw_Server_API/tests/Chat/unit/test_prompt_cost_guardrails.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_history_and_streaming.py \
+            tldw_Server_API/tests/Chat/unit/test_history_context.py \
+            tldw_Server_API/tests/Chat/unit/test_history_selected_images.py \
+            tldw_Server_API/tests/Chat/unit/test_native_history_frozen_worldbooks.py \
+            tldw_Server_API/tests/Chat/unit/test_failed_retry_provider_order.py \
+            tldw_Server_API/tests/Chat/integration/test_chat_endpoint_simplified.py \
+            tldw_Server_API/tests/Chat/integration/test_chat_endpoint_auto_routing.py \
+            tldw_Server_API/tests/Chat/integration/test_chat_endpoint_streaming_normalization.py \
+            tldw_Server_API/tests/Chat/integration/test_chat_run_first_rollout.py \
+            tldw_Server_API/tests/Chat_NEW/unit/test_chat_continuation_controls.py \
+            tldw_Server_API/tests/Chat_NEW/unit/test_chat_history_dedup.py \
+            tldw_Server_API/tests/Chat_NEW/unit/test_new_chat_title.py \
+            tldw_Server_API/tests/Chat_NEW/unit/test_tool_message_persistence.py \
+            tldw_Server_API/tests/Chat_NEW/unit/test_chat_queue_integration.py \
+            tldw_Server_API/tests/Chat_NEW/integration/test_chat_rg_refund.py \
+            tldw_Server_API/tests/Chat_NEW/integration/test_native_character_prompt_delivery.py \
+            tldw_Server_API/tests/Chat_NEW/integration/test_server_settled_generation_metadata.py \
+            tldw_Server_API/tests/DB_Management/test_chat_retry_system_messages.py \
+            tldw_Server_API/tests/DB_Management/test_chat_successful_regeneration.py \
+            tldw_Server_API/tests/DB_Management/test_chat_queued_resume_history.py \
+            tldw_Server_API/tests/Guardian/test_chat_integration.py \
+            tldw_Server_API/tests/Usage/test_llm_quota_byok_calls.py \
+            tldw_Server_API/tests/unit/test_moderation_event_capture.py
+          # The skip hook cannot see collection-time skips: fail unless every listed file
+          # contributed a passing case and nothing at all was skipped.
+          python - "$report" \
+            tldw_Server_API/tests/Chat/unit/test_chat_executors_golden.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_fallback.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_fallback_credential_taxonomy.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_content.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_streaming_tool_autoexec.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_tool_autoexec.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_queue_estimate.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_service_audit_tasks.py \
+            tldw_Server_API/tests/Chat/unit/test_streaming_structured_events.py \
+            tldw_Server_API/tests/Chat/unit/test_prompt_cost_guardrails.py \
+            tldw_Server_API/tests/Chat/unit/test_chat_history_and_streaming.py \
+            tldw_Server_API/tests/Chat/unit/test_history_context.py \
+            tldw_Server_API/tests/Chat/unit/test_history_selected_images.py \
+            tldw_Server_API/tests/Chat/unit/test_native_history_frozen_worldbooks.py \
+            tldw_Server_API/tests/Chat/unit/test_failed_retry_provider_order.py \
+            tldw_Server_API/tests/Chat/integration/test_chat_endpoint_simplified.py \
+            tldw_Server_API/tests/Chat/integration/test_chat_endpoint_auto_routing.py \
+            tldw_Server_API/tests/Chat/integration/test_chat_endpoint_streaming_normalization.py \
+            tldw_Server_API/tests/Chat/integration/test_chat_run_first_rollout.py \
+            tldw_Server_API/tests/Chat_NEW/unit/test_chat_continuation_controls.py \
+            tldw_Server_API/tests/Chat_NEW/unit/test_chat_history_dedup.py \
+            tldw_Server_API/tests/Chat_NEW/unit/test_new_chat_title.py \
+            tldw_Server_API/tests/Chat_NEW/unit/test_tool_message_persistence.py \
+            tldw_Server_API/tests/Chat_NEW/unit/test_chat_queue_integration.py \
+            tldw_Server_API/tests/Chat_NEW/integration/test_chat_rg_refund.py \
+            tldw_Server_API/tests/Chat_NEW/integration/test_native_character_prompt_delivery.py \
+            tldw_Server_API/tests/Chat_NEW/integration/test_server_settled_generation_metadata.py \
+            tldw_Server_API/tests/DB_Management/test_chat_retry_system_messages.py \
+            tldw_Server_API/tests/DB_Management/test_chat_successful_regeneration.py \
+            tldw_Server_API/tests/DB_Management/test_chat_queued_resume_history.py \
+            tldw_Server_API/tests/Guardian/test_chat_integration.py \
+            tldw_Server_API/tests/Usage/test_llm_quota_byok_calls.py \
+            tldw_Server_API/tests/unit/test_moderation_event_capture.py <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          report, files = sys.argv[1], sys.argv[2:]
+          passed = {f: 0 for f in files}
+          skipped = []
+          for case in ET.parse(report).getroot().iter("testcase"):
+              classname = case.get("classname", "")
+              bad = case.find("skipped") is not None
+              if bad:
+                  skipped.append(f"{classname}::{case.get('name')}")
+              ok = not bad and case.find("failure") is None and case.find("error") is None
+              for f in files:
+                  module = f[: -len(".py")].replace("/", ".")
+                  if ok and (classname == module or classname.startswith(module + ".")):
+                      passed[f] += 1
+          missing = [f for f, n in passed.items() if n == 0]
+          if skipped or missing:
+              print("::error::chat-executors files with no passing case: " + ", ".join(missing))
+              print("::error::skipped cases: " + ", ".join(skipped[:20]))
+              sys.exit(1)
+          PY
+
+  backend-required:
+    name: backend-required
+    runs-on: ubuntu-latest
+    needs: [non-utc-tests, chacha-owner-isolation, rag-pipeline, chat-executors]
+    # always(): it judges its four main-only test jobs below, so it must run when one failed.
+    if: always() && !cancelled()
+    # A passing run took 28 minutes on 2026-11-03, and #3412 hit 30 twice at the non-UTC step.
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: ${{ github.base_ref != 'dev' && inputs.backend_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
+        env:
+          POSTGRES_USER: tldw_user
+          POSTGRES_PASSWORD: TestPassword123!
+          POSTGRES_DB: tldw_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U tldw_user -d tldw_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 8
+    steps:
       - name: Require non-UTC timestamp tests to have passed
+        if: github.base_ref != 'dev'
         env:
-          BACKEND_CHANGED: ${{ needs.changes.outputs.backend_changed }}
+          BACKEND_CHANGED: ${{ inputs.backend_changed }}
           TIMEZONE_RESULT: ${{ needs.non-utc-tests.result }}
         shell: bash
         run: |
@@ -385,9 +700,10 @@ jobs:
       # backend_changed:chacha_owner_scope_changed:result. A run is expected exactly when both
       # flags are true; a skip is fine only when the job was not due.
       - name: Require ChaCha owner isolation to have passed
+        if: github.base_ref != 'dev'
         env:
-          BACKEND_CHANGED: ${{ needs.changes.outputs.backend_changed }}
-          CHACHA_OWNER_SCOPE_CHANGED: ${{ needs.changes.outputs.chacha_owner_scope_changed }}
+          BACKEND_CHANGED: ${{ inputs.backend_changed }}
+          CHACHA_OWNER_SCOPE_CHANGED: ${{ inputs.chacha_owner_scope_changed }}
           OWNER_ISOLATION_RESULT: ${{ needs.chacha-owner-isolation.result }}
         shell: bash
         run: |
@@ -399,27 +715,59 @@ jobs:
               ;;
           esac
 
+      - name: Require the RAG pipeline gate to have passed
+        if: github.base_ref != 'dev'
+        env:
+          BACKEND_CHANGED: ${{ inputs.backend_changed }}
+          RAG_PIPELINE_CHANGED: ${{ inputs.rag_pipeline_changed }}
+          RAG_PIPELINE_RESULT: ${{ needs.rag-pipeline.result }}
+        shell: bash
+        run: |
+          case "$BACKEND_CHANGED:$RAG_PIPELINE_CHANGED:$RAG_PIPELINE_RESULT" in
+            true:true:success|true:false:skipped|false:*:skipped) ;;
+            *)
+              echo "::error::RAG pipeline gate ended as '$RAG_PIPELINE_RESULT' for backend_changed='$BACKEND_CHANGED', rag_pipeline_changed='$RAG_PIPELINE_CHANGED'."
+              exit 1
+              ;;
+          esac
+
+      - name: Require chat-executors gate to have passed
+        if: github.base_ref != 'dev'
+        env:
+          BACKEND_CHANGED: ${{ inputs.backend_changed }}
+          CHAT_EXECUTORS_CHANGED: ${{ inputs.chat_executors_changed }}
+          CHAT_EXECUTORS_RESULT: ${{ needs.chat-executors.result }}
+        shell: bash
+        run: |
+          case "$BACKEND_CHANGED:$CHAT_EXECUTORS_CHANGED:$CHAT_EXECUTORS_RESULT" in
+            true:true:success|true:false:skipped|false:*:skipped) ;;
+            *)
+              echo "::error::Chat executors gate ended as '$CHAT_EXECUTORS_RESULT' for backend_changed='$BACKEND_CHANGED', chat_executors_changed='$CHAT_EXECUTORS_CHANGED'."
+              exit 1
+              ;;
+          esac
+
       - name: No-op pass (backend unchanged)
-        if: needs.changes.outputs.backend_changed != 'true'
+        if: inputs.backend_changed != 'true'
         run: echo "No backend paths changed; backend-required passed by policy."
 
       - name: Checkout
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ (github.base_ref == 'dev' && github.sha) || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Install FFmpeg and PortAudio (Linux)
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         uses: ./.github/actions/setup-ffmpeg
         with:
           install-ffmpeg: 'false'
           install-portaudio: 'true'
 
       - name: Setup Python and dependencies
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         uses: ./.github/actions/setup-python-deps
         with:
           python-version: "3.12"
@@ -431,7 +779,7 @@ jobs:
           extras: dev
 
       - name: Test Auth PostgreSQL fixture teardown
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         timeout-minutes: 3
         env:
           PYTHONPATH: .
@@ -458,8 +806,18 @@ jobs:
               sys.exit("Expected one passing Auth PostgreSQL teardown case")
           PY
 
+      - name: Set up Python for dev sanity checks
+        if: github.base_ref == 'dev' && inputs.backend_changed == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Check HTTP client patching
+        if: github.base_ref == 'dev' && inputs.backend_changed == 'true'
+        run: python Helper_Scripts/checks/guard_http_client_patching.py
+
       - name: Compile backend modules
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         shell: bash
         run: |
           python - <<'PY'
@@ -469,23 +827,16 @@ jobs:
           PY
 
       - name: Type check changed backend modules
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         id: mypy_changed
         continue-on-error: true
         shell: bash
-        env:
-          DISPATCH_BASE_SHA: ${{ inputs.base_sha }}
         run: |
           set -euo pipefail
+          # The orchestrator calls this lane only for pull requests (TASK-15788), so the base is
+          # the PR's; HEAD^ remains the fallback for an event that carries none.
           BASE_SHA="${{ github.event.pull_request.base.sha || github.event.before }}"
           HEAD_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
-          # A dispatch carries no pull_request payload, so without this the base
-          # would be HEAD^ and only the last commit would be type-checked. The
-          # merge queue passes dev's tip. Empty on every other event, and already
-          # checked to be a 40-character SHA by the `changes` job.
-          if [[ -n "${DISPATCH_BASE_SHA:-}" ]]; then
-            BASE_SHA="$DISPATCH_BASE_SHA"
-          fi
           if [[ -z "${BASE_SHA:-}" || "${BASE_SHA:-}" == "0000000000000000000000000000000000000000" ]]; then
             BASE_SHA="$(git rev-parse HEAD^ 2>/dev/null || true)"
           fi
@@ -516,7 +867,7 @@ jobs:
           mypy --follow-imports=silent --ignore-missing-imports "${CHANGED_PY[@]}"
 
       - name: Enforce tenant isolation ratchets
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         env:
           PYTHONPATH: .
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
@@ -547,11 +898,13 @@ jobs:
       # The env-read ratchet (TASK-13950.21) does the same for its two ceilings.
       # The scope-predicate ratchet (TASK-13950.23) is keyed by qualified name.
       # The ChaCha owner-scope ratchet (TASK-13950.23) does the same for its call and opt-out counts.
-      # inputs.base_sha is set only on a dispatch (the merge queue passes dev's tip).
+      # The delegated-caller ratchet (TASK-13950.22) does the same for its per-file call counts.
+      # The ChaCha split tool and structure pins (TASK-13950.22) guard each move PR.
+      # The RAG split tool and structure pins (TASK-13950.24) guard each move PR.
       - name: Enforce CI contracts and code ratchets
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         env:
-          BACKLOG_TASK_FORMAT_BASE: ${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          BACKLOG_TASK_FORMAT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           PYTHONPATH: .
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
           TEST_MODE: "true"
@@ -566,6 +919,14 @@ jobs:
             tldw_Server_API/tests/CI/test_merge_queue_gate_workflows.py \
             tldw_Server_API/tests/CI/test_merge_queue_frontend_required.py \
             tldw_Server_API/tests/CI/test_merge_queue_license_dispatch.py \
+            tldw_Server_API/tests/CI/test_merge_queue_single_gate.py \
+            tldw_Server_API/tests/CI/test_required_checks_workflow.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_plan.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_actions.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_guards.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_workflows.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_trees.py \
+            tldw_Server_API/tests/CI/test_license_gate_batch.py \
             tldw_Server_API/tests/lint/test_function_size_ratchet.py \
             tldw_Server_API/tests/lint/test_charactersragdb_surface_ratchet.py \
             tldw_Server_API/tests/lint/test_http_usage_guard.py \
@@ -577,6 +938,8 @@ jobs:
             tldw_Server_API/tests/AuthNZ/unit/test_guardrail_sql_audit.py \
             tldw_Server_API/tests/lint/test_schemas_config_boundary.py \
             tldw_Server_API/tests/lint/test_direct_llm_adapter_calls_ratchet.py \
+            tldw_Server_API/tests/lint/test_unmoderated_llm_calls_guard.py \
+            tldw_Server_API/tests/lint/test_llm_worker_hook_registration.py \
             tldw_Server_API/tests/lint/test_service_singleton_ratchet.py \
             tldw_Server_API/tests/lint/test_endpoint_monkeypatch_ratchet.py \
             tldw_Server_API/tests/lint/test_llm_calls_import_isolation.py \
@@ -589,6 +952,14 @@ jobs:
             tldw_Server_API/tests/lint/test_env_read_ratchet.py \
             tldw_Server_API/tests/lint/test_scope_predicate_ratchet.py \
             tldw_Server_API/tests/lint/test_owner_scope_ratchet.py \
+            tldw_Server_API/tests/lint/test_charactersragdb_delegated_callers_ratchet.py \
+            tldw_Server_API/tests/Helper_Scripts/test_chacha_split.py \
+            tldw_Server_API/tests/DB_Management/test_chacha_structure_pins.py \
+            tldw_Server_API/tests/Helper_Scripts/test_rag_split.py \
+            tldw_Server_API/tests/lint/test_rag_pipeline_structure_pins.py \
+            tldw_Server_API/tests/lint/test_chat_executor_structure_pins.py \
+            tldw_Server_API/tests/lint/test_embeddings_structure_pins.py \
+            tldw_Server_API/tests/lint/test_live_network_baseline_ratchet.py \
             tldw_Server_API/tests/DB_Management/test_owner_isolation_skip_fails.py \
             tldw_Server_API/tests/CI/test_path_classifier.py \
             tldw_Server_API/tests/lint/test_env_vars_docs_ratchet.py \
@@ -614,7 +985,7 @@ jobs:
             tldw_Server_API/tests/AuthNZ/test_websocket_route_auth_matrix.py
 
       - name: Backend unit smoke
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         env:
           PYTHONPATH: .
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
@@ -631,7 +1002,7 @@ jobs:
       # e88c96500f). The script manages its own minimal child env, so no test
       # env is set at the step level.
       - name: Minimal-env startup smoke
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         run: |
           python Helper_Scripts/ci/minimal_env_smoke.py --timeout 150
 
@@ -642,37 +1013,10 @@ jobs:
       # backend workflow because it is guaranteed to run on drift-causing PRs
       # and has the server deps installed.
       - name: OpenAPI contract drift gate
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         env:
           PYTHONPATH: .
         run: |
           python Helper_Scripts/export_openapi_schema.py \
             --check apps/packages/api-types/openapi.fingerprint.json \
             --check-paths apps/packages/api-types/paths.d.ts
-
-  # Wakes the merge queue when the gate above fails (spec 4.6 of
-  # Docs/superpowers/specs/2026-10-11-merge-queue-approve-held-runs-design.md). A red gate causes
-  # none of the events merge-queue.yml listens for, and GitHub only re-runs a completed run, so
-  # this job cannot retry its own run: it dispatches a queue kick on dev that waits for this run
-  # to complete, then runs the queue. Not required and in no job's `needs`, so it cannot turn the
-  # required check red. Skipped while MERGE_QUEUE is unset or off, for forks, and on dispatches.
-  queue-tick:
-    name: Merge queue tick
-    needs: [backend-required]
-    if: >-
-      always() && !cancelled() &&
-      needs.backend-required.result == 'failure' &&
-      (vars.MERGE_QUEUE == 'dry' || vars.MERGE_QUEUE == 'on') &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Wake the merge queue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: gh api -X POST "repos/${REPOSITORY}/actions/workflows/security-required.yml/dispatches" -f ref=dev -f "inputs[queue_kick]=true" -f "inputs[wait_run]=${RUN_ID}"

@@ -1,5 +1,6 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { SourceSeenDrawer } from "../SourceSeenDrawer"
 
@@ -167,6 +168,22 @@ describe("SourceSeenDrawer", () => {
     expect(screen.getByTestId("desc-value-Latest Seen")).toHaveTextContent("relative(2026-02-06T12:00:00Z)")
   })
 
+  it("keeps the selected feed's stats when an earlier feed responds late", async () => {
+    let finishFirstRequest!: (stats: typeof sampleStats) => void
+    mockState.getSourceSeenStatsMock
+      .mockReturnValueOnce(new Promise((resolve) => { finishFirstRequest = resolve }))
+      .mockResolvedValueOnce({ ...sampleStats, source_id: 43, seen_count: 27 })
+
+    const onClose = vi.fn()
+    const { rerender } = render(<SourceSeenDrawer open onClose={onClose} sourceId={42} />)
+    rerender(<SourceSeenDrawer open onClose={onClose} sourceId={43} />)
+    await waitFor(() => expect(screen.getByTestId("desc-value-Seen Count")).toHaveTextContent("27"))
+
+    await act(async () => { finishFirstRequest(sampleStats) })
+
+    expect(screen.getByTestId("desc-value-Seen Count")).toHaveTextContent("27")
+  })
+
   it("shows backoff badge", async () => {
     render(
       <SourceSeenDrawer open={true} onClose={vi.fn()} sourceId={42} />
@@ -300,17 +317,32 @@ describe("SourceSeenDrawer", () => {
     expect(screen.getByTestId("load-target-btn")).toBeInTheDocument()
   })
 
-  it("shows source name in title when provided", async () => {
+  it("shows the feed's health and resumes it when it is paused", async () => {
+    const onResume = vi.fn()
+    const paused = {
+      id: 42,
+      name: "My Feed",
+      url: "https://feed.example",
+      source_type: "rss" as const,
+      active: false,
+      tags: [],
+      status: "paused:404",
+      consec_errors: 10,
+      created_at: "2026-01-01T00:00:00Z"
+    }
     render(
       <SourceSeenDrawer
         open={true}
         onClose={vi.fn()}
         sourceId={42}
-        sourceName="My Feed"
+        source={paused}
+        onResume={onResume}
       />
     )
     await waitFor(() => {
-      expect(screen.getByTestId("drawer-title")).toHaveTextContent("My Feed")
+      expect(screen.getByTestId("drawer-title")).toHaveTextContent("Feed health: My Feed")
     })
+    fireEvent.click(screen.getByRole("button", { name: "Resume feed" }))
+    expect(onResume).toHaveBeenCalledWith(paused)
   })
 })

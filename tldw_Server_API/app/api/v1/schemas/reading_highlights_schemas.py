@@ -49,3 +49,18 @@ class Highlight(BaseModel):
     context_before: str | None = None
     context_after: str | None = None
     state: HighlightState = "active"
+
+
+class ReadingListHighlight(Highlight):
+    """A highlight with its article title for the collection-wide list."""
+
+    item_title: str
+
+
+class ReadingHighlightsPage(BaseModel):
+    """One page and its filtered total from the same database snapshot."""
+
+    items: list[ReadingListHighlight]
+    total: int
+    page: int
+    size: int

@@ -20,7 +20,7 @@ POSTGRES_SHARING_SCHEMA_STATEMENTS = [
             updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
             revoked_at TIMESTAMPTZ,
             CONSTRAINT ck_shared_workspaces_scope_type
-                CHECK (share_scope_type IN ('team', 'org')),
+                CHECK (share_scope_type IN ('team', 'org', 'token')),
             CONSTRAINT ck_shared_workspaces_access_level
                 CHECK (access_level IN ('view_chat', 'view_chat_add', 'full_edit')),
             CONSTRAINT uq_shared_workspaces_scope
@@ -128,10 +128,22 @@ POSTGRES_SHARING_SCHEMA_STATEMENTS = [
         """,
         (),
     ),
+    (
+        """
+        CREATE TABLE IF NOT EXISTS share_token_recipients (
+            recipient_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_id INTEGER NOT NULL REFERENCES share_tokens(id) ON DELETE CASCADE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (recipient_user_id, token_id)
+        )
+        """,
+        (),
+    ),
+    ("CREATE INDEX IF NOT EXISTS idx_share_token_recipients_token ON share_token_recipients(token_id)", ()),
 ]
 
-_RESOURCE_TYPE_CONSTRAINTS_SQL = """
-WITH share_token_resource_type_constraints AS (
+_SHARING_CHECK_CONSTRAINTS_SQL = """
+WITH sharing_check_constraints AS (
     SELECT
         c.conname AS constraint_name,
         c.convalidated AS is_validated,
@@ -165,9 +177,9 @@ WITH share_token_resource_type_constraints AS (
     JOIN pg_class t ON t.oid = c.conrelid
     JOIN pg_namespace n ON n.oid = t.relnamespace
     WHERE n.nspname = current_schema()
-      AND t.relname = 'share_tokens'
+      AND t.relname = $1
       AND (
-          c.conname = 'ck_share_tokens_resource_type'
+          c.conname = $2
           OR (
               c.contype = 'c'
               AND EXISTS (
@@ -176,14 +188,14 @@ WITH share_token_resource_type_constraints AS (
                   JOIN pg_attribute a
                     ON a.attrelid = c.conrelid
                    AND a.attnum = constrained_column.attnum
-                  WHERE a.attname = 'resource_type'
+                  WHERE a.attname = $3
                     AND NOT a.attisdropped
               )
           )
       )
 )
 SELECT constraint_name, is_validated, normalized_structure, literal_values
-FROM share_token_resource_type_constraints
+FROM sharing_check_constraints
 ORDER BY constraint_name
 """
 
@@ -217,6 +229,9 @@ _SHARING_SCHEMA_LOCK_NAME = "tldw:postgres-sharing-schema"
 POSTGRES_SHARING_SCHEMA_ISSUES_SQL = """
 WITH required_columns(table_name, column_name, data_type, is_nullable) AS (
     VALUES
+        ('share_token_recipients', 'recipient_user_id', 'integer', 'NO'),
+        ('share_token_recipients', 'token_id', 'integer', 'NO'),
+        ('share_token_recipients', 'created_at', 'timestamp with time zone', 'NO'),
         ('shared_workspaces', 'id', 'integer', 'NO'),
         ('shared_workspaces', 'workspace_id', 'text', 'NO'),
         ('shared_workspaces', 'owner_user_id', 'integer', 'NO'),
@@ -284,6 +299,9 @@ required_defaults(table_name, column_name, default_fragment) AS (
 ),
 required_constraints(table_name, constraint_name, definition_fragment) AS (
     VALUES
+        ('share_token_recipients', 'share_token_recipients_pkey', 'primarykey(recipient_user_id,token_id)'),
+        ('share_token_recipients', 'share_token_recipients_recipient_user_id_fkey', 'foreignkey(recipient_user_id)'),
+        ('share_token_recipients', 'share_token_recipients_token_id_fkey', 'foreignkey(token_id)'),
         ('shared_workspaces', 'shared_workspaces_pkey', 'primarykey(id)'),
         ('shared_workspaces', 'shared_workspaces_owner_user_id_fkey', 'foreignkey(owner_user_id)'),
         ('shared_workspaces', 'shared_workspaces_created_by_fkey', 'foreignkey(created_by)'),
@@ -317,8 +335,8 @@ required_check_constraints(
         (
             'shared_workspaces',
             'ck_shared_workspaces_scope_type',
-            'checkshare_scope_type=anyarray[?,?]',
-            ARRAY['team', 'org']::TEXT[]
+            'checkshare_scope_type=anyarray[?,?,?]',
+            ARRAY['team', 'org', 'token']::TEXT[]
         ),
         (
             'shared_workspaces',
@@ -347,6 +365,7 @@ required_indexes(
     predicate_fragment
 ) AS (
     VALUES
+        ('share_token_recipients', 'idx_share_token_recipients_token', 'token_id', FALSE, NULL),
         ('shared_workspaces', 'idx_shared_ws_owner', 'owner_user_id', FALSE, NULL),
         (
             'shared_workspaces',
@@ -544,12 +563,37 @@ async def apply_postgres_sharing_schema(pool: Any) -> None:
             )
             for sql, params in POSTGRES_SHARING_SCHEMA_STATEMENTS:
                 await connection.execute(sql, *params)
-            await _repair_share_token_resource_type_constraint(connection)
+            await _repair_sharing_check(
+                connection,
+                "share_tokens",
+                "resource_type",
+                _CANONICAL_RESOURCE_TYPE_CONSTRAINT,
+                _STALE_RESOURCE_TYPE_SIGNATURES,
+                _ADD_CANONICAL_RESOURCE_TYPE_CONSTRAINT_SQL,
+                _VALIDATE_CANONICAL_RESOURCE_TYPE_CONSTRAINT_SQL,
+            )
+            await _repair_sharing_check(
+                connection,
+                "shared_workspaces",
+                "share_scope_type",
+                "ck_shared_workspaces_scope_type",
+                {("checkshare_scope_type=anyarray[?,?]", ("team", "org"))},
+                "ALTER TABLE shared_workspaces ADD CONSTRAINT ck_shared_workspaces_scope_type "
+                "CHECK (share_scope_type IN ('team', 'org', 'token'))",
+            )
 
 
-async def _repair_share_token_resource_type_constraint(connection: Any) -> None:
-    """Replace recognized legacy resource-type checks with the canonical check."""
-    rows = await connection.fetch(_RESOURCE_TYPE_CONSTRAINTS_SQL)
+async def _repair_sharing_check(
+    connection: Any,
+    table: str,
+    column: str,
+    canonical: str,
+    stale: set[tuple[str, tuple[str, ...]]],
+    add: str,
+    validate: str | None = None,
+) -> None:
+    """Replace recognized legacy checks while retaining unrelated constraints."""
+    rows = await connection.fetch(_SHARING_CHECK_CONSTRAINTS_SQL, table, canonical, column)
     canonical_exists = False
     for row in rows:
         constraint_name = row.get("constraint_name")
@@ -564,19 +608,20 @@ async def _repair_share_token_resource_type_constraint(connection: Any) -> None:
             raise RuntimeError("Invalid PostgreSQL sharing constraint metadata")
 
         signature = (normalized_structure, tuple(literal_values))
-        if signature in _STALE_RESOURCE_TYPE_SIGNATURES:
+        if signature in stale:
             await connection.execute(
-                "ALTER TABLE share_tokens DROP CONSTRAINT "
+                f"ALTER TABLE {_quote_postgres_identifier(table)} DROP CONSTRAINT "
                 f"{_quote_postgres_identifier(constraint_name)}"
             )
             continue
 
-        if constraint_name == _CANONICAL_RESOURCE_TYPE_CONSTRAINT:
+        if constraint_name == canonical:
             canonical_exists = True
 
     if not canonical_exists:
-        await connection.execute(_ADD_CANONICAL_RESOURCE_TYPE_CONSTRAINT_SQL)
-        await connection.execute(_VALIDATE_CANONICAL_RESOURCE_TYPE_CONSTRAINT_SQL)
+        await connection.execute(add)
+        if validate is not None:
+            await connection.execute(validate)
 
 
 def _quote_postgres_identifier(identifier: str) -> str:

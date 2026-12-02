@@ -1120,20 +1120,23 @@ class EvaluationsDatabase:
         with self.get_connection() as conn:
             cursor = conn.cursor()
 
-            query = "SELECT * FROM evaluations WHERE deleted_at IS NULL"
-            params = []
+            def apply_filters(query: str, params: list[Any]) -> tuple[str, list[Any]]:
+                if eval_type:
+                    query += " AND eval_type = ?"
+                    params.append(eval_type)
+                return self._append_user_filter(query, params, "created_by", created_by)
 
-            if eval_type:
-                query += " AND eval_type = ?"
-                params.append(eval_type)
-
-            query, params = self._append_user_filter(query, params, "created_by", created_by)
-
+            query, params = apply_filters("SELECT * FROM evaluations WHERE deleted_at IS NULL", [])
             if after:
-                query += " AND created_at < (SELECT created_at FROM evaluations WHERE id = ?)"
+                query += (
+                    " AND (created_at, id) < (SELECT created_at, id FROM evaluations"
+                    " WHERE id = ? AND deleted_at IS NULL"
+                )
                 params.append(after)
+                query, params = apply_filters(query, params)
+                query += ")"
 
-            query += " ORDER BY created_at DESC LIMIT ?"
+            query += " ORDER BY created_at DESC, id DESC LIMIT ?"
             params.append(limit + 1)
 
             cursor.execute(query, params)
@@ -2197,16 +2200,8 @@ class EvaluationsDatabase:
         with self.get_connection() as conn:
             cursor = conn.cursor()
 
-            query = "SELECT * FROM datasets WHERE 1=1"
-            params = []
-
-            if after:
-                query += " AND created_at < (SELECT created_at FROM datasets WHERE id = ?)"
-                params.append(after)
-
-            query, params = self._append_user_filter(query, params, "created_by", created_by)
-
-            query += " ORDER BY created_at DESC LIMIT ?"
+            query, params = self._filter_dataset_catalog("SELECT * FROM datasets WHERE 1=1", after, created_by)
+            query += " ORDER BY created_at DESC, id DESC LIMIT ?"
             params.append(limit + 1)
             if offset:
                 query += " OFFSET ?"
@@ -2221,6 +2216,18 @@ class EvaluationsDatabase:
 
             return datasets, has_more
 
+    def _filter_dataset_catalog(
+        self, query: str, after: Optional[str], created_by: Optional[str]
+    ) -> tuple[str, list[Any]]:
+        """Build the same owner and cursor predicates for the page and its count."""
+        query, params = self._append_user_filter(query, [], "created_by", created_by)
+        if after:
+            query += " AND (created_at, id) < (SELECT created_at, id FROM datasets WHERE id = ?"
+            params.append(after)
+            query, params = self._append_user_filter(query, params, "created_by", created_by)
+            query += ")"
+        return query, params
+
     def count_datasets(
         self,
         *,
@@ -2231,14 +2238,9 @@ class EvaluationsDatabase:
         with self.get_connection() as conn:
             cursor = conn.cursor()
 
-            query = "SELECT COUNT(*) AS total FROM datasets WHERE 1=1"
-            params: list[Any] = []
-
-            if after:
-                query += " AND created_at < (SELECT created_at FROM datasets WHERE id = ?)"
-                params.append(after)
-
-            query, params = self._append_user_filter(query, params, "created_by", created_by)
+            query, params = self._filter_dataset_catalog(
+                "SELECT COUNT(*) AS total FROM datasets WHERE 1=1", after, created_by
+            )
             cursor.execute(query, params)
             row = cursor.fetchone()
             if not row:

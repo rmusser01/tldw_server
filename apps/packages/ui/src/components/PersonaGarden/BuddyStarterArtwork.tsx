@@ -27,6 +27,7 @@ const ArtworkImage = ({
   onError: () => void
 }) => {
   const { asset, frame } = artwork
+  const clipId = React.useId()
   const resolveUrl = usePersonaVisualAssetUrls({ [asset.id]: asset }, asset)
   const url = resolveUrl(asset)
   React.useEffect(() => {
@@ -53,8 +54,14 @@ const ArtworkImage = ({
       className="h-40 w-full"
       preserveAspectRatio="xMidYMid meet"
     >
+      <defs>
+        <clipPath id={clipId}>
+          <rect x={x} y={y} width={width} height={height} />
+        </clipPath>
+      </defs>
       <image
         href={url}
+        clipPath={`url(#${clipId})`}
         width={asset.width ?? undefined}
         height={asset.height ?? undefined}
         onLoad={onReady}
@@ -131,7 +138,7 @@ export const BuddyStarterArtwork = ({
         <>
           <p role="status">
             {t("personaGarden.visuals.builder.previewUnavailable", {
-              defaultValue: "Preview unavailable. Retry to view this Buddy."
+              defaultValue: "Preview unavailable. Retry to view this avatar."
             })}
           </p>
           <Button size="small" onClick={() => setAttempt((value) => value + 1)}>

@@ -32,7 +32,9 @@ def test_commercial_provider_catalog_exposes_current_models(monkeypatch):
     assert "mistral-large-2512" in mod.list_provider_models("mistral")
     assert "grok-4.3" in mod.list_provider_models("xai")
     assert "kimi-k2.6" in mod.list_provider_models("moonshot")
-    assert "minimax-m2.7" in mod.list_provider_models("minimax")
+    # MiniMax M2 is retired (TASK-15206.1): still priced for past usage, no longer offered.
+    assert "minimax-m2.7" not in mod.list_provider_models("minimax")
+    assert mod.get_pricing_catalog().get_rates("minimax", "MiniMax-M2.7")[0] > 0
 
 
 def test_placeholder_entries_are_hidden_from_provider_models(monkeypatch):

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ReportEvidencePanel } from "../ReportEvidencePanel"
 import type { WatchlistOutputEvidenceResponse } from "@/types/watchlists"
@@ -193,8 +194,8 @@ describe("ReportEvidencePanel", () => {
 
     render(<ReportEvidencePanel outputId={77} />)
 
-    expect(await screen.findByText("Live provenance only")).toBeInTheDocument()
-    expect(screen.getByText("Live provenance only").closest('[data-ds-component="Alert"]')).toBeInTheDocument()
+    expect(await screen.findByText("No saved evidence")).toBeInTheDocument()
+    expect(screen.getByText("No saved evidence").closest('[data-ds-component="Alert"]')).toBeInTheDocument()
     expect(
       screen.getByText("This older report was created before evidence snapshots were available.")
     ).toBeInTheDocument()

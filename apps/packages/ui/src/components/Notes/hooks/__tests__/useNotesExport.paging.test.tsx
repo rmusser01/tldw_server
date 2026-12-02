@@ -230,8 +230,8 @@ describe("useNotesExport paging (NL-02)", () => {
 
   it("stops a filtered export at the reported total", async () => {
     const matches = makeNotes(200);
-    const fetchFilteredNotesRaw = vi.fn(
-      async (_q: string, _toks: string[], page: number, pageSize: number) => ({
+    const fetchFilteredNotesRaw = vi.fn<UseNotesExportDeps["fetchFilteredNotesRaw"]>(
+      async (_q, _toks, page, pageSize) => ({
         items: matches.slice((page - 1) * pageSize, page * pageSize),
         total: matches.length,
       }),
@@ -250,6 +250,10 @@ describe("useNotesExport paging (NL-02)", () => {
     });
 
     expect(fetchFilteredNotesRaw).toHaveBeenCalledTimes(2);
+    // An export reads notes, not match excerpts.
+    for (const call of fetchFilteredNotesRaw.mock.calls) {
+      expect(call[5]).toEqual({ includeSnippets: false });
+    }
     const exported = await exportedJson();
     expect(exported).toHaveLength(200);
     expect(new Set(exported.map((note) => note.id)).size).toBe(200);

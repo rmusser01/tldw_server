@@ -14,7 +14,6 @@ type InlineEditState = {
 }
 
 type UseDictionaryInlineEditParams = {
-  dictionaryId: number
   allEntriesById: Map<number, any>
   allEntriesQueryKey: readonly [string, number]
   notification: {
@@ -38,7 +37,6 @@ type UseDictionaryInlineEditResult = {
 }
 
 export function useDictionaryInlineEdit({
-  dictionaryId,
   allEntriesById,
   allEntriesQueryKey,
   notification,
@@ -136,9 +134,6 @@ export function useDictionaryInlineEdit({
       await tldwClient.updateDictionaryEntry(inlineEdit.entryId, {
         [inlineEdit.field]: nextValue,
       })
-      await queryClient.invalidateQueries({
-        queryKey: ["tldw:listDictionaryEntries", dictionaryId],
-      })
       await queryClient.invalidateQueries({ queryKey: allEntriesQueryKey })
       setInlineEdit(null)
       setInlineEditError(null)
@@ -162,7 +157,6 @@ export function useDictionaryInlineEdit({
   }, [
     allEntriesById,
     allEntriesQueryKey,
-    dictionaryId,
     inlineEdit,
     inlineEditSaving,
     notification,

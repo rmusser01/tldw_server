@@ -14,8 +14,6 @@ interface ChunkInlineViewProps {
 interface TextSegment {
   text: string
   chunkIndices: number[] // Can belong to multiple chunks if overlap
-  start: number
-  end: number
 }
 
 const adjustColorOpacity = (color: string, delta: number): string => {
@@ -48,6 +46,44 @@ const resolveEnd = (chunk: Chunk): number | null => {
   return typeof end === "number" && Number.isFinite(end) ? end : null
 }
 
+function buildInlinePreview(text: string, chunks: Chunk[]) {
+  if (!text || chunks.length === 0) return null
+
+  const boundaries = new Set([0, text.length])
+  const ranges: [number, number][] = []
+  for (const chunk of chunks) {
+    const start = resolveStart(chunk)
+    const end = resolveEnd(chunk)
+    if (start === null || end === null || start < 0 || end < start || end > text.length) {
+      return null
+    }
+    ranges.push([start, end])
+    boundaries.add(start)
+    boundaries.add(end)
+  }
+
+  const sorted = [...boundaries].sort((a, b) => a - b)
+  const boundaryIndex = new Map(sorted.map((offset, index) => [offset, index]))
+  const segments: TextSegment[] = sorted.slice(1).map((end, index) => ({
+    text: text.slice(sorted[index], end),
+    chunkIndices: []
+  }))
+  const wordCounts: number[] = []
+  // Visit only the segments each chunk covers. Input order determines stripe and click order.
+  ranges.forEach(([start, end], index) => {
+    if (start === end) return
+    const chunk = chunks[index]
+    wordCounts[index] = chunk.metadata.word_count ?? chunk.text.split(/\s+/).filter(Boolean).length
+    const first = boundaryIndex.get(start)!
+    const afterLast = boundaryIndex.get(end)!
+    for (let i = first; i < afterLast; i++) {
+      segments[i].chunkIndices.push(index)
+    }
+  })
+
+  return { segments, wordCounts }
+}
+
 export const ChunkInlineView: React.FC<ChunkInlineViewProps> = ({
   originalText,
   chunks,
@@ -58,75 +94,26 @@ export const ChunkInlineView: React.FC<ChunkInlineViewProps> = ({
   const { mode } = useDarkMode()
   const isDark = mode === "dark"
 
-  const hasOffsets = useMemo(() => {
-    if (!originalText || chunks.length === 0) return false
-    const max = originalText.length
-    return chunks.every((chunk) => {
-      const start = resolveStart(chunk)
-      const end = resolveEnd(chunk)
-      return (
-        start != null &&
-        end != null &&
-        start >= 0 &&
-        end >= 0 &&
-        start <= end &&
-        end <= max
-      )
-    })
-  }, [chunks, originalText])
+  const preview = useMemo(() => buildInlinePreview(originalText, chunks), [originalText, chunks])
 
-  // Build segments from chunks with proper overlap handling
-  const segments = useMemo(() => {
-    if (!chunks.length || !originalText || !hasOffsets) return []
+  if (!originalText || chunks.length === 0) {
+    return null
+  }
 
-    // Collect all boundary points
-    const boundaries = new Set<number>()
-    boundaries.add(0)
-    boundaries.add(originalText.length)
+  if (!preview) {
+    return (
+      <Alert
+        type="info"
+        showIcon
+        title={t(
+          "settings:chunkingPlayground.inlineUnavailable",
+          "Inline view requires character offsets; switch to Cards to inspect chunks."
+        )}
+      />
+    )
+  }
 
-    for (const chunk of chunks) {
-      const start = resolveStart(chunk)
-      const end = resolveEnd(chunk)
-      if (start != null) boundaries.add(start)
-      if (end != null) boundaries.add(end)
-    }
-
-    // Sort boundaries
-    const sortedBoundaries = Array.from(boundaries).sort((a, b) => a - b)
-
-    // Create segments between boundaries
-    const result: TextSegment[] = []
-    for (let i = 0; i < sortedBoundaries.length - 1; i++) {
-      const start = sortedBoundaries[i]
-      const end = sortedBoundaries[i + 1]
-
-      if (start >= end) continue
-
-      // Find which chunks this segment belongs to
-      const chunkIndices: number[] = []
-      chunks.forEach((chunk, idx) => {
-        const chunkStart = resolveStart(chunk)
-        const chunkEnd = resolveEnd(chunk)
-        if (
-          chunkStart != null &&
-          chunkEnd != null &&
-          start >= chunkStart &&
-          end <= chunkEnd
-        ) {
-          chunkIndices.push(idx)
-        }
-      })
-
-      result.push({
-        text: originalText.slice(start, end),
-        chunkIndices,
-        start,
-        end
-      })
-    }
-
-    return result
-  }, [originalText, chunks, hasOffsets])
+  const { segments, wordCounts } = preview
 
   const getSegmentStyle = (
     segment: TextSegment
@@ -183,16 +170,12 @@ export const ChunkInlineView: React.FC<ChunkInlineViewProps> = ({
     }
 
     const chunkInfo = segment.chunkIndices.map((chunkIdx) => {
-      const chunk = chunks[chunkIdx]
-      const words =
-        chunk.metadata.word_count ??
-        chunk.text.split(/\s+/).filter(Boolean).length
       return t(
         "settings:chunkingPlayground.chunkInfo",
         "Chunk {{index}}: {{words}} words",
         {
           index: chunkIdx + 1,
-          words
+          words: wordCounts[chunkIdx]
         }
       )
     })
@@ -225,23 +208,6 @@ export const ChunkInlineView: React.FC<ChunkInlineViewProps> = ({
           {segment.text}
         </span>
       </Tooltip>
-    )
-  }
-
-  if (!originalText || chunks.length === 0) {
-    return null
-  }
-
-  if (!hasOffsets) {
-    return (
-      <Alert
-        type="info"
-        showIcon
-        title={t(
-          "settings:chunkingPlayground.inlineUnavailable",
-          "Inline view requires character offsets; switch to Cards to inspect chunks."
-        )}
-      />
     )
   }
 

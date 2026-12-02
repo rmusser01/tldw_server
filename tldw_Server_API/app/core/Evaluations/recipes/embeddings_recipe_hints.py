@@ -10,13 +10,14 @@ from typing import Any, Callable
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 
 RECIPE_ID = "embeddings_model_selection"
 APPLY_AUDIT_METADATA_KEY = "embedding_recipe_apply_audit"
 ConfigUpdater = Callable[..., object]
 _EMBEDDING_POLICY_HELPER_MODULE = (
-    "tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced"
+    "tldw_Server_API.app.core.Embeddings.request_policy"
 )
 _EMBEDDING_CONFIG_OVERRIDE_ENV_KEYS = (
     "EMBEDDINGS_DEFAULT_PROVIDER",
@@ -35,18 +36,14 @@ _LOCALISH_PROVIDERS = {
 _REMOTE_PROVIDERS_REQUIRING_KEYS = {
     "openai",
     "cohere",
-    "voyage",
     "jina",
-    "mistral",
     "google",
     "azure",
 }
 _PROVIDER_ENV_KEYS = {
     "openai": ("OPENAI_API_KEY",),
     "cohere": ("COHERE_API_KEY",),
-    "voyage": ("VOYAGE_API_KEY", "VOYAGEAI_API_KEY"),
     "jina": ("JINA_API_KEY", "JINAAI_API_KEY"),
-    "mistral": ("MISTRAL_API_KEY",),
     "google": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
     "azure": ("AZURE_OPENAI_API_KEY",),
 }
@@ -451,6 +448,10 @@ def _classify_candidate(
 ) -> tuple[str, str | None]:
     if not provider or not model:
         return "unknown", "Provider and model are required."
+
+    unimplemented = unimplemented_provider_message(provider)
+    if unimplemented:
+        return "disallowed_provider", f"{unimplemented} for embeddings."
 
     policy_enforced = should_enforce_embedding_policy(user)
     allowed_providers = get_allowed_embedding_providers()

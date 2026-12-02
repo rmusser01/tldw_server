@@ -521,6 +521,48 @@ async def fetch_password_hash(db_connection: Any, user_id: int, *, is_postgres: 
             value = None
     return str(value) if value else None
 
+
+async def fetch_email_and_password_hash(
+    db_connection: Any, user_id: int, *, is_postgres: bool
+) -> tuple[Optional[str], Optional[str]]:
+    """A user's ``(email, password_hash)``, or ``(None, None)`` when the row is missing.
+
+    Reads on the caller's connection only.
+    """
+    if is_postgres:
+        row = await db_connection.fetchrow("SELECT email, password_hash FROM users WHERE id = $1", user_id)
+    else:
+        cursor = await db_connection.execute("SELECT email, password_hash FROM users WHERE id = ?", (user_id,))
+        row = await cursor.fetchone()
+    if not row:
+        return None, None
+    if isinstance(row, dict):
+        email, password_hash = row.get("email"), row.get("password_hash")
+    else:
+        try:
+            email, password_hash = row[0], row[1]
+        except (IndexError, KeyError, TypeError):
+            return None, None
+    return (str(email) if email else None), (str(password_hash) if password_hash else None)
+
+
+async def current_password_refusal(
+    db_connection: Any, user_id: int, current_password: str | None, *, is_postgres: bool
+) -> str | None:
+    """Why ``current_password`` does not prove the user is at the keyboard, or None when it does.
+
+    ``"current_password_required"`` for a missing or blank password; ``"current_password_invalid"`` for a wrong
+    one and for an account that has no password. Reads on the caller's connection only, so a caller that holds the
+    user's row sees the hash a take-back committed before it and blocks one that starts after (TASK-15680).
+    """
+    if not current_password or not current_password.strip():
+        return "current_password_required"
+    stored = await fetch_password_hash(db_connection, user_id, is_postgres=is_postgres)
+    if not stored or not verify_password(current_password, stored)[0]:
+        return "current_password_invalid"
+    return None
+
+
 # Global instance with thread-safe initialization
 _password_service: Optional[PasswordService] = None
 _password_service_lock = threading.Lock()

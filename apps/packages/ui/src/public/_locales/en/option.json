@@ -1,4 +1,46 @@
 {
+  "dictionaries_stats_initialActivityFailed": {
+    "message": "Could not load activity."
+  },
+  "quickIngest_metadata_source": {
+    "message": "Source {{number}}"
+  },
+  "quickIngest_metadata_include": {
+    "message": "Include"
+  },
+  "quickIngest_metadata_use": {
+    "message": "Use"
+  },
+  "quickIngest_metadata_title": {
+    "message": "Title"
+  },
+  "quickIngest_metadata_speaker": {
+    "message": "Speaker"
+  },
+  "quickIngest_metadata_track": {
+    "message": "Track"
+  },
+  "quickIngest_metadata_tags": {
+    "message": "Tags"
+  },
+  "quickIngest_metadata_tagExample": {
+    "message": "tag, tag"
+  },
+  "quickIngest_metadata_includeItem": {
+    "message": "Include item {{number}}"
+  },
+  "quickIngest_metadata_titleItem": {
+    "message": "Title override for item {{number}}"
+  },
+  "quickIngest_metadata_speakerItem": {
+    "message": "Speaker for item {{number}}"
+  },
+  "quickIngest_metadata_trackItem": {
+    "message": "Track for item {{number}}"
+  },
+  "quickIngest_metadata_tagsItem": {
+    "message": "Tags for item {{number}}"
+  },
   "quickIngest_invalidUrl": {
     "message": "Invalid URL format. Enter one HTTP(S) URL per line. Separate pasted URLs with a comma and a space."
   },
@@ -1246,6 +1288,102 @@
   },
   "notesSearch_linkedChatUnresolved": {
     "message": "Linked chat"
+  },
+  "notesSearch_fromChatLink": {
+    "message": "From chat"
+  },
+  "notesSearch_fromChatTooltip": {
+    "message": "Open the chat this note was saved from"
+  },
+  "notesSearch_bulkProgressDelete": {
+    "message": "Deleting {{done}}/{{total}}…"
+  },
+  "notesSearch_bulkProgressAddTags": {
+    "message": "Adding tags {{done}}/{{total}}…"
+  },
+  "notesSearch_bulkProgressRestore": {
+    "message": "Restoring {{done}}/{{total}}…"
+  },
+  "notesSearch_bulkFailedDelete": {
+    "message": "Delete failed for {{count}}:"
+  },
+  "notesSearch_bulkFailedAddTags": {
+    "message": "Adding tags failed for {{count}}:"
+  },
+  "notesSearch_bulkFailedRestore": {
+    "message": "Restore failed for {{count}}:"
+  },
+  "notesSearch_bulkFailedMore": {
+    "message": "+{{count}} more"
+  },
+  "notesSearch_bulkRetry": {
+    "message": "Retry"
+  },
+  "notesSearch_bulkDismissFailures": {
+    "message": "Dismiss"
+  },
+  "notesSearch_selectAllOnPageAria": {
+    "message": "Select all notes on this page"
+  },
+  "notesSearch_bulkSelectAllMatching": {
+    "message": "Select all {{count}} matching"
+  },
+  "notesSearch_bulkSelectFirstMatching": {
+    "message": "Select the first {{count}} matching"
+  },
+  "notesSearch_bulkAllMatchingSelected": {
+    "message": "All {{count}} matching notes are selected."
+  },
+  "notesSearch_bulkFirstMatchingSelected": {
+    "message": "The first {{count}} of {{total}} matching notes are selected."
+  },
+  "notesSearch_bulkSelectAllMatchingError": {
+    "message": "Could not select all matching notes. Try again."
+  },
+  "notesSearch_bulkRestore": {
+    "message": "Restore selected"
+  },
+  "notesSearch_bulkSelectTrashAria": {
+    "message": "Select note {{title}} to restore"
+  },
+  "notesSearch_noteRestored": {
+    "message": "Note restored"
+  },
+  "notesSearch_restoredOpenNote": {
+    "message": "Open note"
+  },
+  "notesSearch_trashSearchPlaceholder": {
+    "message": "Search Trash"
+  },
+  "notesSearch_trashSearchAria": {
+    "message": "Search Trash"
+  },
+  "notesSearch_bulkRunBusy": {
+    "message": "Wait for the bulk action to finish."
+  },
+  "notesSearch_fromChatTitleSeparator": {
+    "message": ": "
+  },
+  "notesSearch_bulkRestoreSuccess_one": {
+    "message": "Restored {{count}} note"
+  },
+  "notesSearch_bulkDelete": {
+    "message": "Move selected to Trash"
+  },
+  "notesSearch_bulkRestorePartial": {
+    "message": "Restored {{restored}} of {{total}} notes."
+  },
+  "notesSearch_bulkRestoreSuccess_other": {
+    "message": "Restored {{count}} notes"
+  },
+  "notesSearch_bulkRestoreFailed_one": {
+    "message": "{{count}} selected note could not be restored"
+  },
+  "notesSearch_bulkRestoreFailed_other": {
+    "message": "{{count}} selected notes could not be restored"
+  },
+  "notesSearch_shortcutListOpenChatDescription": {
+    "message": "Open the chat the focused note came from."
   },
   "notesSearch_linkedConversationIdLabel": {
     "message": "Conversation ID"
@@ -6039,16 +6177,25 @@
     "message": "Search loaded nodes"
   },
   "notesSearch_graphRadiusLabel": {
-    "message": "Radius"
+    "message": "Distance from focus"
   },
   "notesSearch_graphRadiusAria": {
-    "message": "Graph radius"
+    "message": "Distance from focus note"
+  },
+  "notesSearch_graphRadiusOption_one": {
+    "message": "1 link away"
+  },
+  "notesSearch_graphRadiusOption_two": {
+    "message": "2 links away"
+  },
+  "notesSearch_graphSettings": {
+    "message": "Graph settings"
   },
   "notesSearch_graphMaxNodesLabel": {
-    "message": "Max nodes"
+    "message": "Most items shown"
   },
   "notesSearch_graphMaxNodesAria": {
-    "message": "Maximum graph nodes"
+    "message": "Most items shown in the graph"
   },
   "notesSearch_graphLayoutLabel": {
     "message": "Layout"
@@ -6057,7 +6204,7 @@
     "message": "Graph layout"
   },
   "notesSearch_graphLayoutOption_dagre": {
-    "message": "Dagre"
+    "message": "Tree"
   },
   "notesSearch_graphLayoutOption_circle": {
     "message": "Circle"
@@ -6066,7 +6213,7 @@
     "message": "Grid"
   },
   "notesSearch_graphLayoutOption_concentric": {
-    "message": "Concentric"
+    "message": "Rings"
   },
   "notesSearch_graphScope": {
     "message": "Graph scope"
@@ -6076,6 +6223,45 @@
   },
   "notesSearch_graphScopeAll": {
     "message": "All notes"
+  },
+  "notesSearch_graphPickOutsideView": {
+    "message": "The note you picked isn't in this view."
+  },
+  "notesSearch_graphPickShowIt": {
+    "message": "Show it in the graph"
+  },
+  "notesSearch_graphSettingsLibraryHint": {
+    "message": "All notes and tag filters show every matching note, so distance and item limit apply only to a focused graph."
+  },
+  "notesSearch_graphFilters": {
+    "message": "Graph filters"
+  },
+  "notesSearch_graphFilterTag": {
+    "message": "Tag"
+  },
+  "notesSearch_graphFilterAnyTag": {
+    "message": "All tags"
+  },
+  "notesSearch_graphFilterLinkedOnly": {
+    "message": "Linked notes only"
+  },
+  "notesSearch_graphAllNotesFilterHint": {
+    "message": "Pick a tag to see part of it."
+  },
+  "notesSearch_graphLayoutFallback": {
+    "message": "Tree is slow for a graph this large, so it uses the Rings layout. Tree works up to {{nodes}} items and {{links}} links."
+  },
+  "notesSearch_graphPreviewHeading": {
+    "message": "Note preview"
+  },
+  "notesSearch_graphPreviewUntitled": {
+    "message": "Untitled note"
+  },
+  "notesSearch_graphPreviewEmpty": {
+    "message": "This note has no text yet."
+  },
+  "notesSearch_graphOpenInEditor": {
+    "message": "Open in editor"
   },
   "notesSearch_graphFocusCurrent": {
     "message": "Focus current note"
@@ -6483,7 +6669,7 @@
     "message": "Close notes list"
   },
   "notesSearch_listRowKeyboardHint": {
-    "message": "Press Enter to open. Use the arrow keys to move between notes, X to select, and P to pin."
+    "message": "Press Enter to open. Use the arrow keys to move between notes, X to select, P to pin, and C to open the chat a note came from."
   },
   "notesSearch_tagFilterNoMatch": {
     "message": "No tag named \"{{query}}\""
@@ -6506,17 +6692,17 @@
   "notesSearch_serverUnavailableDescription": {
     "message": "You can keep writing. Your edits are kept on this device and saved when the server is back."
   },
-  "notesSearch_moveToTrashConfirmTitle": {
-    "message": "Move to Trash?"
+  "notesSearch_movedToTrashNamed": {
+    "message": "Moved \"{{title}}\" to Trash."
   },
-  "notesSearch_moveToTrashConfirmOk": {
-    "message": "Move to Trash"
+  "notesSearch_movedToTrashUnnamed": {
+    "message": "Moved this note to Trash."
   },
-  "notesSearch_moveToTrashConfirmNamed": {
-    "message": "Move \"{{title}}\" to Trash? You can restore it from Trash."
+  "notesSearch_bulkMovedToTrash_one": {
+    "message": "Moved {{count}} note to Trash."
   },
-  "notesSearch_moveToTrashConfirmUnnamed": {
-    "message": "Move this note to Trash? You can restore it from Trash."
+  "notesSearch_bulkMovedToTrash_other": {
+    "message": "Moved {{count}} notes to Trash."
   },
   "notesSearch_moveToTrashLinkedOne": {
     "message": "This note is linked from 1 other note. That link will not work while the note is in Trash."
@@ -6921,7 +7107,13 @@
     "message": "Relationship line styles"
   },
   "notesSearch_graphLegendAuthoritative": {
-    "message": "Authoritative"
+    "message": "Saved links"
+  },
+  "notesSearch_graphNodeLegend": {
+    "message": "Node shapes"
+  },
+  "notesSearch_graphFocusFallbackHint": {
+    "message": "No note is open, so the graph is centered on “{{title}}”. Pick a note to focus the graph."
   },
   "notesSearch_graphPassageSimilarityShort": {
     "message": "passage similarity"
@@ -7013,6 +7205,24 @@
   "notesSearch_tagMatchAny": {
     "message": "Any of these tags"
   },
+  "notesSearch_notebookHelperSelectedNoTags": {
+    "message": "This saved filter has no tags, so it does not narrow the list."
+  },
+  "notesSearch_notebookSaveAllTagsNotice": {
+    "message": "This filter will show notes that have all of these tags: {{tags}}."
+  },
+  "notesSearch_notebookHelperSelectedAllTags": {
+    "message": "Shows notes that have all of its tags: {{tags}}."
+  },
+  "notesSearch_notebookHelperDefaultAllTags": {
+    "message": "Save the picked tags as a saved filter. A saved filter shows notes that have all of its tags."
+  },
+  "notesSearch_viewModeInboxDescription": {
+    "message": "Notes saved from browser capture."
+  },
+  "notesSearch_sortRelevance": {
+    "message": "Best match"
+  },
   "notesSearch_resultsRegionLabel": {
     "message": "Notes results"
   },
@@ -7037,10 +7247,508 @@
   "notesSearch_shortcutListReturnDescription": {
     "message": "Return to the notes list."
   },
+  "notesSearch_wikilinkSuggestionCount": {
+    "message": "{{count}} notes"
+  },
+  "notesSearch_wikilinkSuggestionCount_one": {
+    "message": "{{count}} note"
+  },
+  "notesSearch_wikilinkSuggestionCount_other": {
+    "message": "{{count}} notes"
+  },
   "header_browsePages": {
     "message": "Browse pages"
   },
   "header_closePageLauncher": {
     "message": "Close page launcher"
+  },
+  "quickIngest_web_draftDestination": {
+    "message": "Review drafts in this browser"
+  },
+  "quickIngest_web_saveDestination": {
+    "message": "Save to Media"
+  },
+  "quickIngest_web_extractDestination": {
+    "message": "Extract without saving"
+  },
+  "quickIngest_web_createDraft": {
+    "message": "Create 1 review draft"
+  },
+  "quickIngest_web_createDrafts": {
+    "message": "Create {{count}} review drafts"
+  },
+  "quickIngest_web_saveSource": {
+    "message": "Save 1 source"
+  },
+  "quickIngest_web_saveSources": {
+    "message": "Save {{count}} sources"
+  },
+  "quickIngest_web_extractSource": {
+    "message": "Extract 1 source"
+  },
+  "quickIngest_web_extractSources": {
+    "message": "Extract {{count}} sources"
+  },
+  "quickIngest_web_analysisOff": {
+    "message": "AI analysis off"
+  },
+  "quickIngest_web_analysisWithProvider": {
+    "message": "AI analysis with {{provider}}"
+  },
+  "quickIngest_web_providerNeeded": {
+    "message": "AI analysis needs a provider"
+  },
+  "quickIngest_web_chooseProvider": {
+    "message": "Choose provider"
+  },
+  "quickIngest_web_importActions": {
+    "message": "Import actions"
+  },
+  "quickIngest_web_checkingServer": {
+    "message": "Checking server connection…"
+  },
+  "quickIngest_web_replaceTitle": {
+    "message": "Review replacements"
+  },
+  "quickIngest_web_replaceHelp": {
+    "message": "Existing Media items that match these sources may be replaced."
+  },
+  "quickIngest_web_editSources": {
+    "message": "Back to sources"
+  },
+  "quickIngest_web_oneSourceWillRun": {
+    "message": "1 source will run"
+  },
+  "quickIngest_web_sourcesWillRun": {
+    "message": "{{count}} sources will run"
+  },
+  "quickIngest_web_onePossibleReplacement": {
+    "message": "1 existing Media item may be replaced."
+  },
+  "quickIngest_web_possibleReplacements": {
+    "message": "Up to {{count}} existing Media items may be replaced."
+  },
+  "quickIngest_web_existingMatch": {
+    "message": "Match found in Media"
+  },
+  "quickIngest_web_replaceIfMatched": {
+    "message": "Replaces an item only if a match is found"
+  },
+  "quickIngest_web_oneOtherSource": {
+    "message": "The other source will run without replacing an item."
+  },
+  "quickIngest_web_otherSources": {
+    "message": "The other {{count}} sources will run without replacing an item."
+  },
+  "quickIngest_web_confirmSave": {
+    "message": "Confirm and save 1 source"
+  },
+  "quickIngest_web_confirmSaves": {
+    "message": "Confirm and save {{count}} sources"
+  },
+  "quickIngest_web_hideSettings": {
+    "message": "Hide settings"
+  },
+  "quickIngest_web_changeSettings": {
+    "message": "Change settings"
+  },
+  "quickIngest_web_addSourceHint": {
+    "message": "Add a source to continue."
+  },
+  "quickIngest_web_includeSourceHint": {
+    "message": "Include a source to continue."
+  },
+  "quickIngest_web_readyOnly": {
+    "message": "Only ready sources will run."
+  },
+  "quickIngest_web_reviewHint": {
+    "message": "Review before saving to Media."
+  },
+  "quickIngest_web_extractedForReview": {
+    "message": "Extracted for review"
+  },
+  "quickIngest_web_draftWritePending": {
+    "message": "Creating review drafts…"
+  },
+  "quickIngest_web_draftWriteFailed": {
+    "message": "Review drafts couldn’t be saved"
+  },
+  "quickIngest_web_draftWriteEmpty": {
+    "message": "No review drafts created"
+  },
+  "quickIngest_web_draftWriteFailedHelp": {
+    "message": "Retry to save drafts in this browser using the results of this import."
+  },
+  "quickIngest_web_draftWriteEmptyHelp": {
+    "message": "You can still read the extracted text below."
+  },
+  "quickIngest_web_retryDraftWrite": {
+    "message": "Retry saving drafts"
+  },
+  "quickIngest_web_resultDraft": {
+    "message": "1 draft ready for review"
+  },
+  "quickIngest_web_resultDrafts": {
+    "message": "{{count}} drafts ready for review"
+  },
+  "quickIngest_web_resultSaved": {
+    "message": "{{count}} saved to Media"
+  },
+  "quickIngest_web_resultExtractedForReview": {
+    "message": "{{count}} extracted for review"
+  },
+  "quickIngest_web_resultExtracted": {
+    "message": "{{count}} extracted"
+  },
+  "quickIngest_web_resultRepeated": {
+    "message": "Repeated in this import"
+  },
+  "quickIngest_web_resultInMedia": {
+    "message": "Already in Media"
+  },
+  "quickIngest_web_skippedSources": {
+    "message": "Skipped sources ({{count}})"
+  },
+  "quickIngest_web_resultFailed": {
+    "message": "{{count}} failed"
+  },
+  "quickIngest_web_resultSkipped": {
+    "message": "{{count}} skipped"
+  },
+  "quickIngest_web_resultCancelled": {
+    "message": "{{count}} cancelled"
+  },
+  "quickIngest_web_retrySource": {
+    "message": "Retry failed source"
+  },
+  "quickIngest_web_retrySources": {
+    "message": "Retry {{count}} failed sources"
+  },
+  "quickIngest_web_startAttempt": {
+    "message": "Start a new attempt"
+  },
+  "quickIngest_web_startAttemptFor": {
+    "message": "Start a new attempt for {{name}}"
+  },
+  "quickIngest_web_onlyRestartSource": {
+    "message": "Only this source will run again."
+  },
+  "quickIngest_web_openDrafts": {
+    "message": "Open drafts"
+  },
+  "quickIngest_web_reviewSources": {
+    "message": "Review {{count}} saved sources"
+  },
+  "quickIngest_web_moreActions": {
+    "message": "More actions"
+  },
+  "quickIngest_web_ingestMore": {
+    "message": "Add more sources"
+  },
+  "quickIngest_web_searchReadiness": {
+    "message": "Availability in Knowledge search depends on source readiness."
+  },
+  "quickIngest_web_resultsTitle": {
+    "message": "Import results"
+  },
+  "quickIngest_web_resultActions": {
+    "message": "Result actions"
+  },
+  "quickIngest_source_title": {
+    "message": "Add sources"
+  },
+  "quickIngest_source_method": {
+    "message": "Source type"
+  },
+  "quickIngest_source_files": {
+    "message": "Files"
+  },
+  "quickIngest_source_links": {
+    "message": "Links"
+  },
+  "quickIngest_source_text": {
+    "message": "Text"
+  },
+  "quickIngest_source_fileLimits": {
+    "message": "Documents up to {{documentLimit}} · Audio and video up to {{avLimit}}"
+  },
+  "quickIngest_source_pasteLinks": {
+    "message": "Paste links, one per line"
+  },
+  "quickIngest_source_addLinks": {
+    "message": "Add links"
+  },
+  "quickIngest_source_undo": {
+    "message": "Undo"
+  },
+  "quickIngest_source_cleared": {
+    "message": "{count, plural, one {# source cleared.} other {# sources cleared.}}"
+  },
+  "quickIngest_source_readyCount": {
+    "message": "{{count}} ready"
+  },
+  "quickIngest_source_duplicateCount": {
+    "message": "{count, plural, one {# duplicate} other {# duplicates}}"
+  },
+  "quickIngest_source_invalidCount": {
+    "message": "{{count}} invalid"
+  },
+  "quickIngest_source_unselectedCount": {
+    "message": "{{count}} unselected"
+  },
+  "quickIngest_source_outsideCount": {
+    "message": "{{count}} outside this run"
+  },
+  "quickIngest_source_ready": {
+    "message": "Ready"
+  },
+  "quickIngest_source_duplicate": {
+    "message": "Duplicate · skipped"
+  },
+  "quickIngest_source_invalid": {
+    "message": "Invalid · skipped"
+  },
+  "quickIngest_source_unselected": {
+    "message": "Unselected · skipped"
+  },
+  "quickIngest_source_outside": {
+    "message": "Outside this run"
+  },
+  "quickIngest_source_queue": {
+    "message": "Queued sources"
+  },
+  "quickIngest_source_count": {
+    "message": "{count, plural, one {# source} other {# sources}}"
+  },
+  "quickIngest_source_counts": {
+    "message": "Source counts"
+  },
+  "quickIngest_source_edit": {
+    "message": "Edit link"
+  },
+  "quickIngest_source_includeAgain": {
+    "message": "Include again"
+  },
+  "quickIngest_source_remove": {
+    "message": "Remove {{name}}"
+  },
+  "quickIngest_source_correctLink": {
+    "message": "Correct link"
+  },
+  "quickIngest_source_linkHelp": {
+    "message": "Enter a full link starting with http:// or https://."
+  },
+  "quickIngest_source_apply": {
+    "message": "Apply link"
+  },
+  "quickIngest_source_cancelEdit": {
+    "message": "Cancel edit"
+  },
+  "quickIngest_oneScreen_skipAnalysis": {
+    "message": "Skip analysis for this import"
+  },
+  "quickIngest_oneScreen_destination": {
+    "message": "Destination"
+  },
+  "quickIngest_oneScreen_saveToMedia": {
+    "message": "Save to Media"
+  },
+  "quickIngest_oneScreen_createDrafts": {
+    "message": "Create review drafts"
+  },
+  "quickIngest_oneScreen_extractOnly": {
+    "message": "Extract without saving"
+  },
+  "quickIngest_oneScreen_reviewDraftHelp": {
+    "message": "Review extracted content in this browser before saving it to Media."
+  },
+  "quickIngest_oneScreen_preset": {
+    "message": "Processing preset"
+  },
+  "quickIngest_oneScreen_presetChangedDestination": {
+    "message": "This preset changed the destination to {{destination}}."
+  },
+  "quickIngest_source_pasteAgain": {
+    "message": "Paste again"
+  },
+  "quickIngest_source_chooseFileFor": {
+    "message": "Choose file for {{name}}"
+  },
+  "quickIngest_source_applyText": {
+    "message": "Apply text"
+  },
+  "quickIngest_widget_activeWithFailures": {
+    "message": "{{active}} active · {{failed}} failed"
+  },
+  "quickIngest_widget_unknownCount": {
+    "message": "{{count}} awaiting status"
+  },
+  "quickIngest_playlistPreview_items": {
+    "message": "{count, plural, one {# item} other {# items}}"
+  },
+  "quickIngest_playlistPreview_add": {
+    "message": "Add {{count}} selected"
+  },
+  "quickIngest_playlistPreview_addWithLinks": {
+    "message": "Add {selected} selected and {count, plural, one {# other link} other {# other links}}"
+  },
+  "quickIngest_playlistPreview_addLinks": {
+    "message": "Add {count, plural, one {# other link} other {# other links}}"
+  },
+  "quickIngest_playlistPreview_skipHelp": {
+    "message": "Duplicates are left out of the import."
+  },
+  "quickIngest_playlistPreview_overwriteHelp": {
+    "message": "Selected duplicates can replace matching Media when saved."
+  },
+  "quickIngest_playlistPreview_metadataHelp": {
+    "message": "Selected duplicates update collection metadata where supported."
+  },
+  "quickIngest_playlistPreview_includeHelp": {
+    "message": "Include existing items in the collection without processing them again."
+  },
+  "quickIngest_playlistPreview_inMedia": {
+    "message": "Already in Media"
+  },
+  "quickIngest_playlistPreview_repeated": {
+    "message": "Repeated in playlist"
+  },
+  "quickIngest_processing_sourcesFinished": {
+    "message": "{{done}} of {{total}} finished"
+  },
+  "quickIngest_processing_waitingForStatus": {
+    "message": "Waiting for source status"
+  },
+  "quickIngest_processing_activeCount": {
+    "message": "{{count}} active"
+  },
+  "quickIngest_processing_queuedCount": {
+    "message": "{{count}} queued"
+  },
+  "quickIngest_processing_trackingDetails": {
+    "message": "Tracking details"
+  },
+  "quickIngest_processing_stopRequested": {
+    "message": "Stop requested. Waiting for the server to confirm each outcome."
+  },
+  "quickIngest_processing_stopUnconfirmed": {
+    "message": "Could not confirm the stop for all sources. You can try again while Quick Ingest checks their status."
+  },
+  "quickIngest_processing_status_unknown": {
+    "message": "Status unavailable"
+  },
+  "quickIngest_web_extractionUnavailable": {
+    "message": "Extracted text is unavailable in this receipt."
+  },
+  "quickIngest_web_emptyExtraction": {
+    "message": "No readable text was returned for this source."
+  },
+  "quickIngest_web_viewTextFor": {
+    "message": "View text for {{name}}"
+  },
+  "quickIngest_web_viewText": {
+    "message": "View text"
+  },
+  "quickIngest_source_chooseFile": {
+    "message": "Choose file"
+  },
+  "quickIngest_source_rejectedLink": {
+    "message": "The server could not process this link. Check the address and try again."
+  },
+  "quickIngest_source_editSettingsFor": {
+    "message": "Edit settings for {{name}}"
+  },
+  "quickIngest_source_editSettings": {
+    "message": "Edit settings"
+  },
+  "quickIngest_web_viewExtractedText": {
+    "message": "View extracted text"
+  },
+  "quickIngest_web_statusUnavailable": {
+    "message": "Status unavailable"
+  },
+  "quickIngest_web_unconfirmedHelp": {
+    "message": "The server could not confirm the outcome. Check before importing these sources again."
+  },
+  "quickIngest_web_trackedJobs": {
+    "message": "Job IDs: {{ids}}"
+  },
+  "quickIngest_web_checkStatus": {
+    "message": "Check status"
+  },
+  "quickIngest_web_planCheckFailed": {
+    "message": "Could not refresh the collection source status."
+  },
+  "quickIngest_web_resumeSetup": {
+    "message": "Resume original collection setup"
+  },
+  "quickIngest_web_reattachToResumeSetup": {
+    "message": "Reattach the original file to retry collection setup."
+  },
+  "quickIngest_web_planReadyBadge": {
+    "message": "Ready to submit"
+  },
+  "quickIngest_web_planReadyMessage": {
+    "message": "This source can resume setup."
+  },
+  "quickIngest_web_planReadySuggestion": {
+    "message": "Retry to submit it to the original collection."
+  },
+  "quickIngest_web_checkMedia": {
+    "message": "Check Media"
+  },
+  "quickIngest_web_stopTitle": {
+    "message": "Stop the remaining import?"
+  },
+  "quickIngest_web_leaveTitle": {
+    "message": "Leave this import?"
+  },
+  "quickIngest_web_oneActive": {
+    "message": "1 source is still active."
+  },
+  "quickIngest_web_sourcesActive": {
+    "message": "{{count}} sources are still active."
+  },
+  "quickIngest_web_waitingForStatus": {
+    "message": "Waiting for the latest source status."
+  },
+  "quickIngest_web_stopHelp": {
+    "message": "Saved items stay in Media. Quick Ingest will check which jobs stopped."
+  },
+  "quickIngest_web_leaveHelp": {
+    "message": "You can keep working here while your import continues in the background."
+  },
+  "quickIngest_web_keepImporting": {
+    "message": "Keep importing"
+  },
+  "quickIngest_web_stayHere": {
+    "message": "Stay here"
+  },
+  "quickIngest_web_stopRemaining": {
+    "message": "Stop remaining sources"
+  },
+  "quickIngest_web_continueBackground": {
+    "message": "Continue in background"
+  },
+  "quickIngest_web_extractedText": {
+    "message": "Extracted text"
+  },
+  "quickIngest_web_textCopied": {
+    "message": "Text copied."
+  },
+  "quickIngest_web_textCopyFailed": {
+    "message": "Select the text and copy it manually."
+  },
+  "quickIngest_web_backToResults": {
+    "message": "Back to results"
+  },
+  "quickIngest_web_copyText": {
+    "message": "Copy text"
+  },
+  "quickIngest_web_repairSourceHint": {
+    "message": "Repair a queued source to continue."
+  },
+  "quickIngest_web_lastReported": {
+    "message": "Last reported: {{stage}}"
   }
 }

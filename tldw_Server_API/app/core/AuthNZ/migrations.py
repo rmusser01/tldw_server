@@ -389,12 +389,7 @@ def rollback_003_drop_api_keys_table(conn: sqlite3.Connection) -> None:
     logger.info("Rollback 003: Dropped api_keys table")
 
 
-def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:
-    """Create tables for enhanced authentication features"""
-    logger.info("Migration 011: START enhanced auth tables + uuid")
-
-    # Password reset tokens table
-    conn.execute("""
+_PASSWORD_RESET_TOKENS_TABLE_SQL = """
         CREATE TABLE IF NOT EXISTS password_reset_tokens (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
@@ -405,7 +400,15 @@ def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )
-    """)
+    """
+
+
+def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:
+    """Create tables for enhanced authentication features"""
+    logger.info("Migration 011: START enhanced auth tables + uuid")
+
+    # Password reset tokens table
+    conn.execute(_PASSWORD_RESET_TOKENS_TABLE_SQL)
     # Harmonize legacy column name 'token' -> ensure 'token_hash' exists
     try:
         cur = conn.execute("PRAGMA table_info(password_reset_tokens)")
@@ -6581,7 +6584,78 @@ def get_authnz_migrations() -> list[Migration]:
             "Persist external MCP discovery outcomes",
             migration_106_add_mcp_external_discovery_state,
         ),
+        Migration(107, "Add llm_provider_overrides.denied_models", migration_107_add_override_denied_models),
+        Migration(108, "Add users.previous_email and users.email_changed_at", migration_108_add_users_email_change_columns),
+        Migration(109, "Add account security lock columns", migration_109_add_account_lock_columns),
+        Migration(110, "Rebuild password_reset_tokens with token_hash", migration_110_rebuild_password_reset_tokens),
+        Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
     ]
+
+
+def migration_111_create_share_library_links(conn: sqlite3.Connection) -> None:
+    """Add recipient library links without changing existing workspace share IDs."""
+    from .share_library_schema import create_share_library_links
+
+    create_share_library_links(conn)
+
+
+def migration_110_rebuild_password_reset_tokens(conn: sqlite3.Connection) -> None:
+    """Rebuild a ``password_reset_tokens`` table that lacks ``token_hash`` (TASK-15678).
+
+    The packaged schema created the table with ``token`` only; rows without ``token_hash`` can never be
+    redeemed, so they are dropped with the table.
+    """
+    if not _sqlite_table_exists(conn, "password_reset_tokens"):
+        logger.info("Migration 110: password_reset_tokens table not present; skipping")
+        return
+    if "token_hash" not in {str(row[1]) for row in conn.execute("PRAGMA table_info(password_reset_tokens)")}:
+        dropped = conn.execute("SELECT COUNT(*) FROM password_reset_tokens").fetchone()[0]
+        conn.execute("DROP TABLE password_reset_tokens")
+        conn.execute(_PASSWORD_RESET_TOKENS_TABLE_SQL)
+        logger.info("Migration 110: rebuilt password_reset_tokens; dropped {} row(s) without token_hash", dropped)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_reset_tokens_hash ON password_reset_tokens(token_hash)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens(user_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_expires_at ON password_reset_tokens(expires_at)")
+
+
+def migration_109_add_account_lock_columns(conn: sqlite3.Connection) -> None:
+    """Add the account-lock columns: ``users.security_locked_at``, ``users.credentials_valid_after``, ``api_keys.suspended_at`` (TASK-15679)."""
+    for table, columns in (
+        ("users", ("security_locked_at", "credentials_valid_after")),
+        ("api_keys", ("suspended_at",)),
+    ):
+        if not _sqlite_table_exists(conn, table):
+            logger.info(f"Migration 109: {table} table not present; skipping")
+            continue
+        present = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for column in columns:
+            if column not in present:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TIMESTAMP")
+    logger.info("Migration 109: Added account lock columns")
+
+
+def migration_108_add_users_email_change_columns(conn: sqlite3.Connection) -> None:
+    """Add ``users.previous_email`` and ``users.email_changed_at`` for self-service email changes (TASK-15640)."""
+    if not _sqlite_table_exists(conn, "users"):
+        logger.info("Migration 108: users table not present; skipping")
+        return
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+    if "previous_email" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN previous_email TEXT")
+    if "email_changed_at" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN email_changed_at TIMESTAMP")
+    logger.info("Migration 108: Added users.previous_email and users.email_changed_at")
+
+
+def migration_107_add_override_denied_models(conn: sqlite3.Connection) -> None:
+    """Add ``llm_provider_overrides.denied_models``: models the admin refuses on every key (TASK-15582)."""
+    if not _sqlite_table_exists(conn, "llm_provider_overrides"):
+        logger.info("Migration 107: llm_provider_overrides table not present; skipping")
+        return
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(llm_provider_overrides)").fetchall()}
+    if "denied_models" not in columns:
+        conn.execute("ALTER TABLE llm_provider_overrides ADD COLUMN denied_models TEXT")
+    logger.info("Migration 107: Added llm_provider_overrides.denied_models")
 
 
 def migration_106_add_mcp_external_discovery_state(conn: sqlite3.Connection) -> None:

@@ -3,18 +3,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import scheduler_workflows as routes
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.DB_Management.backends.base import TransientContentionError
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Scheduler import Scheduler, SchedulerConfig
 from tldw_Server_API.app.core.Scheduler.base.exceptions import SchedulerError
 from tldw_Server_API.app.core.Scheduler.handlers import workflows as handler
 from tldw_Server_API.app.core.Usage import quota_checks
+from tldw_Server_API.app.core.Watchlists import briefing_delivery
 from tldw_Server_API.app.core.Workflows.engine import WorkflowEngine, WorkflowScheduler
 from tldw_Server_API.app.services import workflows_scheduler as recurring
 
@@ -251,3 +257,129 @@ async def test_run_now_uses_same_real_worker_admission(service, owned_db, tmp_pa
             assert await core.get_task(response["task_id"]) is not None  # nosec B101 # pytest actual task oracle
     finally:
         await core.stop()
+
+
+def _blocked_seven(monkeypatch) -> None:
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({7}))
+
+
+async def test_workflow_run_skips_a_blocked_owner(owned_db, monkeypatch) -> None:
+    _blocked_seven(monkeypatch)
+    payload = {
+        "user_id": "7", "tenant_id": "default", "mode": "sync",
+        "definition_snapshot": DEFINITION, "inputs": {"marker": MARKER},
+    }
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    assert owned_db.list_runs(tenant_id="default", user_id="7") == []
+
+
+def _audio_occurrence(db):
+    """A finished watchlist run of user 7 with an audio briefing occurrence: (job, run, occurrence)."""
+    job = db.create_job(
+        name="blocked owner job", description=None, scope_json=json.dumps({}), schedule_expr=None,
+        schedule_timezone="UTC", active=True, max_concurrency=1, per_host_delay_ms=0,
+        retry_policy_json=json.dumps({}), output_prefs_json=json.dumps({}), job_filters_json=None,
+    )
+    run = db.create_run(int(job.id), status="finished")
+    occurrence = db.create_or_get_briefing_occurrence(
+        run_id=int(run.id), occurrence_key="blocked-audio",
+        contract_json=json.dumps({"audio": {"enabled": True}, "delivery": {}}),
+    )
+    return job, run, occurrence
+
+
+def _queued_audio_attempt(db):
+    """A queued audio attempt of blocked user 7: (run, occurrence, attempt id, the audio workflow's payload)."""
+    job, run, occurrence = _audio_occurrence(db)
+    claimed = db.claim_briefing_attempt(occurrence_id=int(occurrence.id), artifact_version=1, adapter="audio")
+    attempt_id = int(db.transition_briefing_attempt(int(claimed.id), expected_states={"intent"}, state="queued").id)
+    metadata = {
+        "source": "watchlist_audio_briefing", "briefing_occurrence_id": int(occurrence.id),
+        "briefing_attempt_id": attempt_id, "watchlist_job_id": int(job.id), "watchlist_run_id": int(run.id),
+    }
+    payload = {
+        "user_id": "7", "tenant_id": "default", "mode": "sync",
+        "definition_snapshot": DEFINITION, "inputs": {}, "metadata": metadata,
+    }
+    return run, occurrence, attempt_id, payload
+
+
+async def test_skipped_audio_briefing_closes_its_attempt_and_shows_on_the_run(owned_db, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    run, occurrence, attempt_id, payload = _queued_audio_attempt(db)
+    _blocked_seven(monkeypatch)
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    attempt = db.get_briefing_attempt(attempt_id)
+    stage = briefing_delivery._read_stages(db.get_briefing_occurrence(int(occurrence.id)))[
+        attempt.requested_stage or "generate_audio"
+    ]
+    assert (attempt.state, stage["status"], stage["code"]) == ("failed", "failed", "owner_blocked")
+    # What GET /watchlists/runs/{run_id}/audio reads: the run says failed, and why.
+    stats = json.loads(db.get_run(int(run.id)).stats_json or "{}")
+    assert (stats.get("audio"), stats.get("audio_briefing_status")) == (
+        {"run_id": int(run.id), "status": "failed", "fallback_reason": "owner_blocked", "audio_request_id": None},
+        "failed",
+    )
+
+
+async def test_a_skip_never_overwrites_a_finished_audio_projection(owned_db, monkeypatch, tmp_path) -> None:
+    # A guard: a skipped task that is delivered after the briefing really finished changes nothing on the run.
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    run, _occurrence, attempt_id, payload = _queued_audio_attempt(db)
+    db.transition_briefing_attempt(attempt_id, expected_states={"queued"}, state="successful")
+    finished = {"audio": {"status": "completed", "download_url": "/audio/1"}}
+    db.update_run(int(run.id), stats_json=json.dumps(finished))
+    _blocked_seven(monkeypatch)
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    assert db.get_briefing_attempt(attempt_id).state == "successful"
+    assert json.loads(db.get_run(int(run.id)).stats_json) == finished
+
+
+async def test_a_skip_whose_projection_cannot_be_written_still_skips(owned_db, monkeypatch, tmp_path) -> None:
+    # A guard: the Scheduler task must still complete as skipped, or the dependent delivery task never runs.
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    _run, _occurrence, attempt_id, payload = _queued_audio_attempt(db)
+    _blocked_seven(monkeypatch)
+
+    def _busy(self, *_args, **_kwargs):  # what the content stores raise for a locked SQLite file
+        raise TransientContentionError("database is locked")
+
+    monkeypatch.setattr(WatchlistsDatabase, "update_run", _busy)
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    assert db.get_briefing_attempt(attempt_id).state == "failed"
+
+
+async def test_a_skip_still_skips_when_the_collections_store_cannot_be_opened(owned_db, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    _run, _occurrence, attempt_id, payload = _queued_audio_attempt(db)
+    _blocked_seven(monkeypatch)
+
+    def _no_collections_db(_user_id):
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(CollectionsDatabase, "for_user", _no_collections_db)
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    assert db.get_briefing_attempt(attempt_id).state == "failed"
+
+
+async def test_skipped_audio_workflow_with_a_missing_attempt_row_still_skips(owned_db, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(7)
+    job, run, occurrence = _audio_occurrence(db)  # the occurrence exists; attempt 999 does not
+    stages = briefing_delivery._read_stages(occurrence)
+    _blocked_seven(monkeypatch)
+    metadata = {
+        "source": "watchlist_audio_briefing", "briefing_occurrence_id": int(occurrence.id),
+        "briefing_attempt_id": 999, "watchlist_job_id": int(job.id), "watchlist_run_id": int(run.id),
+    }
+    payload = {
+        "user_id": "7", "tenant_id": "default", "mode": "sync",
+        "definition_snapshot": DEFINITION, "inputs": {}, "metadata": metadata,
+    }
+    assert await handler.workflow_run(payload) == {"status": "skipped", "reason": "owner_blocked"}
+    assert owned_db.list_runs(tenant_id="default", user_id="7") == []
+    assert briefing_delivery._read_stages(db.get_briefing_occurrence(int(occurrence.id))) == stages  # nothing written

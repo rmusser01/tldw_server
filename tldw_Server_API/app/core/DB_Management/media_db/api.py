@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories import (
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_repository import (
     MediaLookupRepository,
+    visible_trash_filter,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository import (
     MediaSearchRepository,
@@ -703,18 +704,17 @@ def get_paginated_files(
     return reader.get_paginated_files(page=page, results_per_page=results_per_page)
 
 
-_TRASHED_MEDIA_WHERE = "WHERE deleted = 0 AND is_trash = 1 AND system_operation_id IS NULL"
-
-
 def list_trashed_media_ids(db: MediaDbLike) -> list[int]:
     """Ids of every user-visible trashed media item (system-operation rows excluded)."""
-    rows = db.execute_query(f"SELECT id FROM Media {_TRASHED_MEDIA_WHERE}").fetchall()  # nosec B608 - constant
+    where, params = visible_trash_filter(db)
+    rows = db.execute_query(f"SELECT id FROM Media WHERE {where}", params).fetchall()  # nosec B608 -- Fixed predicates.
     return [int(row["id"]) for row in rows or []]
 
 
 def count_trashed_media(db: MediaDbLike) -> int:
+    where, params = visible_trash_filter(db)
     row = db.execute_query(
-        f"SELECT COUNT(*) AS total_items FROM Media {_TRASHED_MEDIA_WHERE}"  # nosec B608 - constant
+        f"SELECT COUNT(*) AS total_items FROM Media WHERE {where}", params,  # nosec B608 -- Fixed predicates.
     ).fetchone()
     return int(row["total_items"]) if row else 0
 
@@ -799,6 +799,7 @@ def get_paginated_trash_files(
     *,
     page: int = 1,
     results_per_page: int = 50,
+    search: str | None = None,
 ) -> tuple[list[dict[str, Any]], int, int, int]:
     """Return paginated trashed media rows using the database's native list method."""
     db_instance = unwrap_media_database_like(db)
@@ -806,21 +807,24 @@ def get_paginated_trash_files(
         return MediaLookupRepository.from_legacy_db(db_instance).paginated_trash(
             page=page,
             results_per_page=results_per_page,
+            search=search,
         )
+    term = (search or "").strip()
+    search_arg = {"search": term} if term else {}
     paginated = getattr(db_instance, "get_paginated_trash_files", None)
     if callable(paginated):
-        return paginated(page=page, results_per_page=results_per_page)
+        return paginated(page=page, results_per_page=results_per_page, **search_arg)
 
     paginated = getattr(db_instance, "get_paginated_trash_list", None)
     if callable(paginated):
-        return paginated(page=page, results_per_page=results_per_page)
+        return paginated(page=page, results_per_page=results_per_page, **search_arg)
 
     reader = _require_read_method(
         db,
         "get_paginated_trash_files",
         error_message="db must expose the Media DB list contract.",
     )
-    return reader.get_paginated_trash_files(page=page, results_per_page=results_per_page)
+    return reader.get_paginated_trash_files(page=page, results_per_page=results_per_page, **search_arg)
 
 
 def get_distinct_media_types(
@@ -828,23 +832,19 @@ def get_distinct_media_types(
     *,
     include_deleted: bool = False,
     include_trash: bool = False,
+    limit: int | None = None,
 ) -> list[str]:
     """Return distinct media types through the package-level read contract."""
     db_instance = unwrap_media_database_like(db)
     if is_media_database_like(db_instance):
-        return MediaLookupRepository.from_legacy_db(db_instance).distinct_media_types(
-            include_deleted=include_deleted,
-            include_trash=include_trash,
-        )
-    reader = _require_read_method(
-        db,
-        "get_distinct_media_types",
-        error_message="db must expose the Media DB read contract.",
-    )
-    return reader.get_distinct_media_types(
-        include_deleted=include_deleted,
-        include_trash=include_trash,
-    )
+        read_types = MediaLookupRepository.from_legacy_db(db_instance).distinct_media_types
+    else:
+        read_types = _require_read_method(
+            db, "get_distinct_media_types", error_message="db must expose the Media DB read contract."
+        ).get_distinct_media_types
+    # Existing read adapters may implement only the original unbounded signature.
+    limit_options = {"limit": limit} if limit is not None else {}
+    return read_types(include_deleted=include_deleted, include_trash=include_trash, **limit_options)
 
 
 def get_unvectorized_chunk_count(

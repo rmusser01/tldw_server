@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, QueryResult
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 
 
@@ -117,6 +117,51 @@ def test_default_watchlist_created_once_and_backfills_jobs_and_sources(tmp_path)
     assert backfilled_source_total == 1
     assert [int(row.id) for row in backfilled_sources] == [int(source.id)]
     assert db.get_job(int(job.id)).watchlist_id == default.id
+
+
+def test_no_default_watchlist_without_unscoped_content(tmp_path):
+    db = _make_db(tmp_path)
+
+    assert db.ensure_default_watchlist_for_unscoped_content() is None
+    assert db.list_watchlists(status=None, include_deleted=False, limit=10, offset=0)[1] == 0
+
+
+def test_renamed_default_is_not_recreated_and_keeps_its_content(tmp_path):
+    db = _make_db(tmp_path)
+    source = _create_source(db, label="imported")
+    default = db.ensure_default_watchlist()
+    db.update_watchlist(default.id, {"name": "My feeds"})
+
+    assert db.ensure_default_watchlist_for_unscoped_content() is None
+    rows, total = db.list_watchlists(status=None, include_deleted=False, limit=10, offset=0)
+    assert [row.name for row in rows] == ["My feeds"]
+    assert total == 1
+    assert [row.id for row in db.list_watchlist_sources(default.id, limit=10, offset=0)[0]] == [source.id]
+
+
+def test_deleted_default_does_not_come_back(tmp_path):
+    db = _make_db(tmp_path)
+    _create_source(db, label="imported")
+    default = db.ensure_default_watchlist()
+    db.delete_watchlist(default.id)
+
+    assert db.ensure_default_watchlist_for_unscoped_content() is None
+    assert db.list_watchlists(status=None, include_deleted=False, limit=10, offset=0)[1] == 0
+
+
+def test_default_collects_only_unscoped_sources(tmp_path):
+    db = _make_db(tmp_path)
+    mine = db.create_watchlist(name="Mine")
+    scoped = _create_source(db, label="scoped")
+    db.backend.execute("DELETE FROM watchlist_sources WHERE source_id = ?", (scoped.id,))
+    db.add_source_to_watchlist(int(mine.id), int(scoped.id))
+    unscoped = _create_source(db, label="unscoped")
+    db.backend.execute("DELETE FROM watchlist_sources WHERE source_id = ?", (unscoped.id,))
+    db.backend.execute("DELETE FROM watchlists WHERE name = 'Imported Watchlist'")
+
+    default = db.ensure_default_watchlist_for_unscoped_content()
+
+    assert [row.id for row in db.list_watchlist_sources(default.id, limit=10, offset=0)[0]] == [unscoped.id]
 
 
 def test_watchlist_lifecycle_preserves_memberships_and_job_scope(tmp_path):
@@ -255,8 +300,9 @@ class _CapturingPostgresBackend:
     def create_tables(self, ddl: str) -> None:
         self.ddl = ddl
 
-    def execute(self, query: str, params: tuple[Any, ...] = ()) -> None:
+    def execute(self, query: str, params: tuple[Any, ...] = ()) -> QueryResult:
         self.executed.append(query)
+        return QueryResult(rows=[], rowcount=0)
 
     def get_table_info(self, table_name: str) -> list[dict[str, Any]]:
         if table_name == "scrape_jobs":

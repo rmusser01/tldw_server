@@ -554,12 +554,36 @@
     "agoShort": "siden",
     "minutesAgoShort": "{{count}}m siden",
     "hoursAgoShort": "{{count}}t siden",
-    "daysAgoShort": "{{count}}d siden"
+    "daysAgoShort": "{{count}}d siden",
+    "inMinutesShort": "om {{count}}m",
+    "inHoursShort": "om {{count}}t",
+    "inDaysShort": "om {{count}}d",
+    "minutesAgo_one": "for {{count}} minut siden",
+    "minutesAgo_other": "for {{count}} minutter siden",
+    "inMinutes_one": "om {{count}} minut",
+    "inMinutes_other": "om {{count}} minutter",
+    "hoursAgo_one": "for {{count}} time siden",
+    "hoursAgo_other": "for {{count}} timer siden",
+    "inHours_one": "om {{count}} time",
+    "inHours_other": "om {{count}} timer",
+    "daysAgo_one": "for {{count}} dag siden",
+    "daysAgo_other": "for {{count}} dage siden",
+    "inDays_one": "om {{count}} dag",
+    "inDays_other": "om {{count}} dage"
   },
   "help": {
     "loadFailed": "Hjælpen kunne ikke indlæses. Opret forbindelse igen, gem dine ændringer, og genindlæs siden.",
     "loading": "Indlæser hjælp…",
     "confirmReload": "Genindlæs denne side? Ikke-gemte ændringer kan gå tabt.",
     "reload": "Genindlæs siden"
+  },
+  "back": "Tilbage",
+  "clear": "Ryd",
+  "disabled": "Deaktiveret",
+  "enabled": "Aktiveret",
+  "no": "Nej",
+  "yes": "Ja",
+  "pagination": {
+    "itemsPerPage": "{{count}} / side"
   }
 }

@@ -143,7 +143,7 @@ def run_resolve(
     return result, github_env.read_text(encoding="utf-8"), calls.read_text(encoding="utf-8").splitlines()
 
 
-def test_dispatch_trigger_takes_one_required_pr_string_beside_the_untouched_pr_trigger() -> None:
+def test_dispatch_trigger_keeps_pr_required_and_head_metadata_optional() -> None:
     declared = triggers(load_workflow())
 
     assert set(declared) == {"pull_request_target", "workflow_dispatch"}
@@ -152,17 +152,32 @@ def test_dispatch_trigger_takes_one_required_pr_string_beside_the_untouched_pr_t
         "types": ["opened", "reopened", "synchronize", "ready_for_review", "edited"],
     }
     assert set(declared["workflow_dispatch"]) == {"inputs"}
-    assert set(declared["workflow_dispatch"]["inputs"]) == {"pr"}
+    assert set(declared["workflow_dispatch"]["inputs"]) == {"pr", "head", "batch"}
     pr_input = dict(declared["workflow_dispatch"]["inputs"]["pr"])
     assert pr_input.pop("description")
     assert pr_input == {"required": True, "type": "string"}
+    head_input = dict(declared["workflow_dispatch"]["inputs"]["head"])
+    assert head_input.pop("description")
+    assert head_input == {"required": False, "type": "string"}
+    # The merge queue's batch mode (TASK-15790); tldw_Server_API/tests/CI/test_license_gate_batch.py.
+    batch_input = dict(declared["workflow_dispatch"]["inputs"]["batch"])
+    assert batch_input.pop("description")
+    assert batch_input == {"required": False, "type": "string"}
+
+
+def test_run_title_identifies_the_pr_and_intended_head_before_a_runner_is_assigned() -> None:
+    assert load_workflow()["run-name"] == (
+        "Frontend license gate: PR #${{ github.event.pull_request.number || github.event.inputs.pr }} "
+        "at ${{ github.event.pull_request.head.sha || github.event.inputs.head || 'unbound' }}"
+    )
 
 
 def test_pull_request_target_job_gained_an_event_guard_and_nothing_else() -> None:
     job = load_workflow()["jobs"][AUDIT_JOB]
     encoded = json.dumps({"env": job["env"], "steps": job["steps"]}, sort_keys=True, separators=(",", ":")).encode()
 
-    assert job["if"] == "github.event_name == 'pull_request_target'"
+    # The one other change: the merge queue's batch PR is judged by the batch job (TASK-15790).
+    assert " ".join(job["if"].split()) == "github.event_name == 'pull_request_target' && !(github.event.pull_request.head.ref == 'queue/batch' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'github-actions[bot]')"
     assert set(job) == {"if", "runs-on", "timeout-minutes", "env", "steps"}
     assert [step["name"] for step in job["steps"]] == list(TRUSTED_STEPS)
     assert hashlib.sha256(encoded).hexdigest() == AUDIT_ENV_AND_STEPS_SHA256
@@ -172,8 +187,8 @@ def test_dispatch_job_runs_only_for_a_dispatch_on_dev_with_least_privilege() -> 
     data = load_workflow()
     audit, dispatch = data["jobs"][AUDIT_JOB], data["jobs"][DISPATCH_JOB]
 
-    assert set(data["jobs"]) == {AUDIT_JOB, DISPATCH_JOB}
-    assert dispatch["if"] == "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'"
+    assert set(data["jobs"]) == {AUDIT_JOB, DISPATCH_JOB, "frontend-license-gate-batch"}
+    assert " ".join(dispatch["if"].split()) == "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && github.event.inputs.batch != 'true'"
     assert set(dispatch) == {"if", "runs-on", "timeout-minutes", "permissions", "env", "steps"}
     assert dispatch["runs-on"] == audit["runs-on"]
     assert dispatch["timeout-minutes"] == audit["timeout-minutes"]
@@ -190,7 +205,12 @@ def test_pr_input_reaches_the_shell_only_through_env() -> None:
 
     assert [expression for expression in EXPRESSION.findall(text) if "inputs" in expression] == [
         "${{ github.event.pull_request.number || github.event.inputs.pr }}",
+        "${{ github.event.pull_request.head.sha || github.event.inputs.head || 'unbound' }}",
+        "${{ github.event.pull_request.number || github.event.inputs.pr }}",
         "${{ inputs.pr }}",
+        # The batch job's resolve step (TASK-15790): validated in Python before any use.
+        "${{ inputs.pr }}",
+        "${{ inputs.head }}",
     ]
     assert resolve["env"] == {"PR_INPUT": "${{ inputs.pr }}"}
     for job_name, job in data["jobs"].items():
@@ -362,6 +382,10 @@ def test_resolve_rejects_a_non_numeric_pr_before_any_api_call(tmp_path: Path, pr
         ({"user": {"login": "[bot]"}}, "The pull request author is not a well-formed login."),
         ({"user": {"login": "eve\nBASH_ENV=/tmp/payload"}}, "The pull request author is not a well-formed login."),
         ({"user": {"login": "eve<<EOF"}}, "The pull request author is not a well-formed login."),
+        # The merge queue's batch PR belongs to the batch job (TASK-15790).
+        ({"head": {"sha": HEAD_SHA, "ref": "queue/batch", "repo": {"full_name": REPOSITORY}},
+          "user": {"login": "github-actions[bot]"}},
+         "The merge queue's batch PR is judged by the batch job (dispatch with batch=true)."),
     ],
 )
 def test_resolve_rejects_an_unacceptable_pull_request_and_exports_nothing(
@@ -405,3 +429,18 @@ def test_resolve_fails_closed_when_an_api_read_fails(tmp_path: Path, missing: st
     assert exported == ""
     assert calls[0] == f"api repos/{REPOSITORY}/pulls/7"
     assert len(calls) == (1 if missing == "pull" else 2)
+
+
+@pytest.mark.parametrize("changes", [
+    {"head": {"sha": HEAD_SHA, "ref": "queue/batch", "repo": {"full_name": "fork/tldw_server"}},
+     "user": {"login": "github-actions[bot]"}},
+    {"head": {"sha": HEAD_SHA, "ref": "queue/batch", "repo": {"full_name": REPOSITORY}},
+     "user": {"login": "external-contributor"}},
+    {"head": {"sha": HEAD_SHA, "ref": "feat/x", "repo": {"full_name": REPOSITORY}},
+     "user": {"login": "github-actions[bot]"}},
+], ids=["fork-branch-named-queue-batch", "a-person-on-queue-batch", "bot-on-another-branch"])
+def test_resolve_still_judges_anything_but_the_queues_own_batch_pr(tmp_path: Path, changes: dict[str, Any]) -> None:
+    result, exported, _calls = run_resolve(tmp_path, "7", pull_request(**changes), {"dev": branch_tip()})
+
+    assert result.returncode == 0, result.stdout
+    assert f"HEAD_SHA={HEAD_SHA}" in exported

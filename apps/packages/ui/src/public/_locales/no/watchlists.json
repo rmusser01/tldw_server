@@ -36,7 +36,7 @@
     "message": "Ingen køede elementer funnet for denne kjøringen."
   },
   "items_queue_generated": {
-    "message": "Opprettet rapport fra {{count}} køet element{{plural}}."
+    "message": "Opprettet rapport fra {{count}} elementer i køen."
   },
   "items_queue_generateError": {
     "message": "Kunne ikke generere rapport fra køede elementer."
@@ -51,10 +51,10 @@
     "message": "Opprett overvåkingsliste"
   },
   "setupWizard_containerHelp": {
-    "message": "Opprett prosjektbeholderen først. Kilder, frekvens, orientering, levering og test følger i én samlet oppsettsflyt."
+    "message": "Gi den et navn, og velg feeder, tidsplan, format og levering. Ingenting lagres før du tester eller aktiverer."
   },
   "setupWizard_actions_continue": {
-    "message": "Fortsett til Kilder"
+    "message": "Fortsett til feeder"
   },
   "setupWizard_sections_preset": {
     "message": "Domeneforvalg"
@@ -96,22 +96,22 @@
     "message": "Start med en tom overvåkingsliste og konfigurer detaljene selv."
   },
   "setupWizard_startModes_sources_label": {
-    "message": "Start med kilder"
+    "message": "Start med feeder"
   },
   "setupWizard_startModes_sources_description": {
-    "message": "Opprett en overvåkingsliste med innledende strømmer og en valgfri monitor."
+    "message": "Opprett en overvåkingsliste med innledende feeder og en valgfri monitor."
   },
   "setupWizard_startModes_topic_label": {
     "message": "Start med emne"
   },
   "setupWizard_startModes_topic_description": {
-    "message": "Opprett først målet for listen, og legg til strømmer før innsamlingen starter."
+    "message": "Opprett først målet for listen, og legg til feeder før innsamlingen starter."
   },
   "setupWizard_startModes_report_goal_label": {
     "message": "Start med rapportmål"
   },
   "setupWizard_startModes_report_goal_description": {
-    "message": "Definer først målet for orienteringen, og koble deretter til kilder og maler."
+    "message": "Definer først målet for orienteringen, og koble deretter til feeder og maler."
   },
   "setupWizard_boundaries_alerts": {
     "message": "Varsler for innholdstreff kommer senere. Dette oppsettet definerer overvåkingslisten og det første innsamlingsomfanget."
@@ -126,7 +126,7 @@
     "message": "Trinn i oppsettet av orienteringen"
   },
   "overview_pipelineSetup_steps_sources": {
-    "message": "Kilder"
+    "message": "Feeder"
   },
   "overview_pipelineSetup_steps_cadence": {
     "message": "Frekvens"
@@ -144,34 +144,34 @@
     "message": "Fortsett til {{step}}"
   },
   "overview_pipelineSetup_source_existing": {
-    "message": "Bruk eksisterende kilder"
+    "message": "Bruk eksisterende feeder"
   },
   "overview_pipelineSetup_source_new": {
-    "message": "Legg til en ny kilde"
+    "message": "Legg til en ny feed"
   },
   "overview_pipelineSetup_source_fallback": {
-    "message": "Kilde {{id}}"
+    "message": "Feed {{id}}"
   },
   "overview_pipelineSetup_sources_help": {
-    "message": "Velg eksisterende kilder eller legg til en, og test deretter tilkoblingen."
+    "message": "Velg eksisterende feeder eller legg til en, og test deretter tilkoblingen."
   },
   "overview_pipelineSetup_sourcesLoading": {
-    "message": "Laster inn kilder..."
+    "message": "Laster inn feeder..."
   },
   "overview_pipelineSetup_sourcesError": {
-    "message": "Kunne ikke laste inn strømmer for oppsettet."
+    "message": "Kunne ikke laste inn feeder for oppsettet."
   },
   "overview_pipelineSetup_sourceTest_action": {
-    "message": "Test kilde"
+    "message": "Test feed"
   },
   "overview_pipelineSetup_sourceTest_ready": {
-    "message": "Kilden er klar."
+    "message": "Feeden er klar."
   },
   "overview_pipelineSetup_sourceTest_cancelled": {
-    "message": "Kildetest avbrutt."
+    "message": "Feedtest avbrutt."
   },
   "overview_pipelineSetup_sourceTest_failed": {
-    "message": "Kildetesten mislyktes. {{message}}"
+    "message": "Feedtesten mislyktes. {{message}}"
   },
   "overview_pipelineSetup_sourceTest_summary": {
     "message": "{{ready}} klare, {{filtered}} filtrert"
@@ -189,13 +189,13 @@
     "message": "Element uten tittel"
   },
   "overview_pipelineSetup_fields_sources": {
-    "message": "Kilder"
+    "message": "Feeder"
   },
   "overview_pipelineSetup_fields_sourceName": {
-    "message": "Kildenavn"
+    "message": "Feednavn"
   },
   "overview_pipelineSetup_fields_sourceUrl": {
-    "message": "Kilde-URL"
+    "message": "Feed-URL"
   },
   "overview_pipelineSetup_fields_monitorName": {
     "message": "Monitornavn"
@@ -327,7 +327,7 @@
     "message": "Hva lager du?"
   },
   "overview_pipelineSetup_briefing_help": {
-    "message": "Velg redaksjonell form. Alle alternativene er fortsatt forankret i de valgte kildene."
+    "message": "Velg redaksjonell form. Alle alternativene er fortsatt forankret i de valgte feedene."
   },
   "overview_pipelineSetup_briefing_advanced": {
     "message": "Avanserte innstillinger for orienteringen"
@@ -408,7 +408,7 @@
     "message": "Tidsplan"
   },
   "overview_pipelineSetup_receipt_labels_sources": {
-    "message": "Kilder"
+    "message": "Feeder"
   },
   "overview_pipelineSetup_receipt_labels_artifacts": {
     "message": "Artefakter"
@@ -435,7 +435,7 @@
     "message": "{{date}} ({{timezone}})"
   },
   "overview_pipelineSetup_receipt_sources": {
-    "message": "{{count}} kilder"
+    "message": "{{count}} feeder"
   },
   "overview_pipelineSetup_receipt_artifacts_textReport": {
     "message": "tekstrapport"
@@ -513,7 +513,7 @@
     "message": "Testfremdrift"
   },
   "overview_pipelineSetup_test_stages_collection": {
-    "message": "Samle kilder"
+    "message": "Hent feeder"
   },
   "overview_pipelineSetup_test_stages_selection": {
     "message": "Velg oppdateringer"
@@ -597,13 +597,13 @@
     "message": "Tidsplanen kunne ikke aktiveres. Utkastet er lagret. {{message}}"
   },
   "overview_pipelineSetup_validation_sourcesRequired": {
-    "message": "Velg minst én kilde før du fortsetter."
+    "message": "Velg minst én feed før du fortsetter."
   },
   "overview_pipelineSetup_validation_sourceNameRequired": {
-    "message": "Skriv inn et kildenavn."
+    "message": "Skriv inn et feednavn."
   },
   "overview_pipelineSetup_validation_sourceUrlInvalid": {
-    "message": "Skriv inn en gyldig HTTP- eller HTTPS-kilde-URL."
+    "message": "Skriv inn en gyldig HTTP- eller HTTPS-URL for feeden."
   },
   "overview_pipelineSetup_validation_monitorNameRequired": {
     "message": "Skriv inn et monitornavn."
@@ -648,10 +648,10 @@
     "message": "Se gjennom de uthevede feltene før du fortsetter."
   },
   "overview_pipelineSetup_receipt_sources_one": {
-    "message": "{{count}} kilde"
+    "message": "{{count}} feed"
   },
   "overview_pipelineSetup_receipt_sources_other": {
-    "message": "{{count}} kilder"
+    "message": "{{count}} feeder"
   },
   "overview_pipelineSetup_receipt_cast_one": {
     "message": "{{count}} deltaker"
@@ -696,22 +696,22 @@
     "message": "orientering: {{date}}."
   },
   "overview_latest_empty_manual": {
-    "message": "Ikke startet. Test nå."
+    "message": "Ingen briefing er laget ennå. Kjør overvåkingen når du er klar."
   },
   "overview_latest_generatedAt": {
     "message": "Generert {{date}}"
   },
   "overview_latest_untitled": {
-    "message": "orientering {{runId}}"
+    "message": "Kjøring {{runId}}"
   },
   "overview_latest_artifacts": {
-    "message": "rapport / lyd"
+    "message": "Status for artefakter"
   },
   "overview_latest_audio": {
-    "message": "lyd"
+    "message": "Lyd"
   },
   "overview_latest_audioFailed": {
-    "message": "lyd mislyktes"
+    "message": "Lyd mislyktes"
   },
   "overview_latest_ready": {
     "message": "Klar"
@@ -723,7 +723,7 @@
     "message": "Venter"
   },
   "overview_latest_script": {
-    "message": "lyd rapport"
+    "message": "Lydmanus"
   },
   "overview_latest_stageWithStatus": {
     "message": "{{stage}}: {{status}}"
@@ -735,10 +735,10 @@
     "message": "Neste kjøring: {{date}}"
   },
   "overview_latest_nextRunRelative": {
-    "message": "Neste kjøring: {{relative}}"
+    "message": "Starter {{relative}}"
   },
   "overview_latest_counts": {
-    "message": "orientering: Inkludert, Ulest, Ny"
+    "message": "Tall for orienteringen"
   },
   "overview_latest_count_included": {
     "message": "Inkludert {{count}}"
@@ -771,13 +771,13 @@
     "message": "{{count}} sporede kilder"
   },
   "overview_latest_delivery_reports": {
-    "message": "Se alle rapporter"
+    "message": "Rapporter"
   },
   "overview_latest_delivery_retryAria": {
-    "message": "Prøv igjen {{adapter}}: {{name}}"
+    "message": "Prøv igjen: levering via {{adapter}} for {{name}}"
   },
   "overview_latest_delivery_retryUnknownAria": {
-    "message": "Ukjent resultat. Prøv igjen {{adapter}}: {{name}}"
+    "message": "Se gjennom og prøv igjen: levering via {{adapter}} for {{name}}"
   },
   "overview_latest_delivery_reviewRetry": {
     "message": "Se gjennom og prøv igjen"
@@ -786,7 +786,7 @@
     "message": "Leverandøren bekreftet ikke levering via {{adapter}}. Et nytt forsøk kan sende en duplikat. Kontroller målet og fortsett bare hvis risikoen er akseptabel. ({{destination}})"
   },
   "overview_latest_playback_region": {
-    "message": "lyd: {{name}}"
+    "message": "Lydavspilling for {{name}}"
   },
   "overview_latest_playback_playAria": {
     "message": "Spill av {{name}}"
@@ -798,13 +798,13 @@
     "message": "Fortsett {{name}}"
   },
   "overview_latest_playback_seekAria": {
-    "message": "lyd: {{name}}"
+    "message": "Spol i {{name}}"
   },
   "overview_latest_playback_loading": {
     "message": "Laster lyd"
   },
   "overview_latest_playback_error": {
-    "message": "lyd mislyktes. Åpne rapport / Regenerer lyd."
+    "message": "Lyden kunne ikke spilles av. Åpne rapporten eller regenerer lyden."
   },
   "overview_latest_playback_play": {
     "message": "Spill av"
@@ -816,19 +816,19 @@
     "message": "Fortsett"
   },
   "overview_latest_actions_label": {
-    "message": "Siste orientering"
+    "message": "Handlinger for siste orientering"
   },
   "overview_latest_actions_openReport": {
     "message": "Åpne {{report}}"
   },
   "overview_latest_actions_openReportAria": {
-    "message": "Åpne {{report}}: {{name}}"
+    "message": "Åpne {{report}} for {{name}}"
   },
   "overview_latest_actions_regenerateAudio": {
     "message": "Regenerer lyd"
   },
   "overview_latest_actions_regenerateAudioAria": {
-    "message": "Regenerer {{style}} {{noun}} lyd: {{name}}"
+    "message": "Regenerer lyd for {{name}} ({{noun}} {{style}})"
   },
   "overview_latest_actions_retry": {
     "message": "Prøv igjen"
@@ -846,46 +846,46 @@
     "message": "Undersøk kjøring"
   },
   "overview_latest_actions_inspectAria": {
-    "message": "Undersøk kjøring {{runId}}: {{name}}"
+    "message": "Undersøk kjøring {{runId}} for {{name}}"
   },
   "overview_latest_actions_viewReports": {
     "message": "Se alle rapporter"
   },
   "overview_latest_actions_testNow": {
-    "message": "Test nå"
+    "message": "Kjør nå"
   },
   "overview_latest_announcements_blockingFailure": {
-    "message": "{{name}} mislyktes. Undersøk kjøring {{runId}}."
+    "message": "{{name}} mislyktes. Undersøk kjøring {{runId}} for å rette opp."
   },
   "overview_latest_announcements_delivered": {
-    "message": "{{name}}: levert."
+    "message": "{{name}} er levert."
   },
   "overview_latest_announcements_nextRunUpdated": {
-    "message": "{{name}}: neste kjøring."
+    "message": "{{name}}: neste kjøring er oppdatert."
   },
   "overview_latest_announcements_partialAudioFailure": {
-    "message": "{{name}}: shownotater klar, lyd mislyktes."
+    "message": "{{name}}: shownotatene er klare, men lyden mislyktes."
   },
   "overview_latest_announcements_readyText": {
-    "message": "{{name}}: rapport klar."
+    "message": "{{name}} er klar. Rapporten er tilgjengelig."
   },
   "overview_latest_announcements_readyWithAudio": {
-    "message": "{{name}}: Klar. lyd / shownotater."
+    "message": "{{name}} er klar. Lyd og shownotater er tilgjengelige."
   },
   "overview_latest_announcements_stageProgress": {
-    "message": "{{name}}: {{stage}} {{status}}."
+    "message": "{{name}}, {{stage}}: {{status}}."
   },
   "overview_latest_announcements_testQueued": {
-    "message": "Test nå: i kø."
+    "message": "Kjøringen er i kø. Fremdriften vises i den siste briefingen."
   },
   "overview_latest_retryError": {
-    "message": "Prøv igjen mislyktes. Undersøk kjøring."
+    "message": "Kunne ikke prøve dette trinnet i orienteringen på nytt. Undersøk kjøringen for detaljer."
   },
   "overview_latest_regenerateError": {
-    "message": "Regenerer lyd: mislyktes."
+    "message": "Kunne ikke regenerere lyden. Undersøk kjøringen for detaljer."
   },
   "overview_latest_testError": {
-    "message": "Test nå: mislyktes."
+    "message": "Kjøringen kunne ikke startes."
   },
   "overview_latest_status_ready": {
     "message": "Klar"
@@ -924,22 +924,22 @@
     "message": "Sender"
   },
   "overview_latest_stages_renderText": {
-    "message": "rapport"
+    "message": "Tekstrapport"
   },
   "overview_latest_stages_persistText": {
-    "message": "Lagret rapport"
+    "message": "Lagre rapport i Rapporter"
   },
   "overview_latest_stages_composeScript": {
-    "message": "lyd rapport"
+    "message": "Lydmanus"
   },
   "overview_latest_stages_persistScript": {
-    "message": "Lagret lyd rapport"
+    "message": "Lagre lydmanus"
   },
   "overview_latest_stages_generateAudio": {
-    "message": "lyd"
+    "message": "Lyd"
   },
   "overview_latest_stages_persistAudio": {
-    "message": "Lagret lyd"
+    "message": "Lagre lyd"
   },
   "overview_latest_nouns_briefing": {
     "message": "orientering"
@@ -1077,16 +1077,16 @@
     "message": "Kontroller nå: {{name}}"
   },
   "accessibilityHardening_source_openWebsite": {
-    "message": "Åpne kildens nettsted: {{name}}"
+    "message": "Åpne feedens nettsted: {{name}}"
   },
   "accessibilityHardening_source_openHealth": {
-    "message": "Åpne kildestatus: {{name}}"
+    "message": "Åpne feedstatus: {{name}}"
   },
   "accessibilityHardening_source_edit": {
-    "message": "Rediger kilde: {{name}}"
+    "message": "Rediger feed: {{name}}"
   },
   "accessibilityHardening_source_delete": {
-    "message": "Slett kilde: {{name}}"
+    "message": "Slett feed: {{name}}"
   },
   "accessibilityHardening_item_open": {
     "message": "Åpne oppdatering: {{title}}"
@@ -1138,5 +1138,5897 @@
   },
   "overview_pipelineSetup_test_audioTestRequired": {
     "message": "Lag en vellykket lydprøve eller full test før aktivering."
+  },
+  "overview_pipelineSetup_sourceTest_empty": {
+    "message": "Feeden kan nås, men returnerte ingen oppdateringer. Kontroller at adressen peker til en feed eller en listeside."
+  },
+  "overview_pipelineSetup_sources_urlsHelp": {
+    "message": "Én per linje. Lim inn feedadresser, eller en hjemmeside og test den for å finne feeden."
+  },
+  "overview_pipelineSetup_sources_nameOptional": {
+    "message": "Valgfritt"
+  },
+  "overview_pipelineSetup_sourceTest_results": {
+    "message": "Resultater fra feedtest"
+  },
+  "overview_pipelineSetup_sourceTest_useFeed": {
+    "message": "Bruk {{url}}"
+  },
+  "overview_pipelineSetup_test_turnOffAudio": {
+    "message": "Slå av lyd"
+  },
+  "setupWizard_actions_createOnly": {
+    "message": "Opprett uten briefing"
+  },
+  "tabs_itemsTooltip": {
+    "message": "Oppdateringer samlet inn fra feedene dine"
+  },
+  "mobileNav_sourcesDescription": {
+    "message": "Feeder, grupper, etiketter og import"
+  },
+  "overview_noWatchlist_description": {
+    "message": "Bruk oppsettet av overvåkingslisten ovenfor til å opprette prosjektet før du legger til feeder, monitorer eller rapporter."
+  },
+  "overview_attention_runs": {
+    "message": "Kjøringer å se gjennom ({{count}})"
+  },
+  "overview_attention_outputs": {
+    "message": "Rapporter å se gjennom ({{count}})"
+  },
+  "overview_attention_heading": {
+    "message": "Trenger oppfølging"
+  },
+  "overview_onboarding_quickSetup_candidatePreview_summary": {
+    "message": "{{ingestable}} samles inn, {{filtered}} utelates av filtre, av {{total}} eksempelelementer."
+  },
+  "overview_failedRuns_title": {
+    "message": "Nylige mislykkede kjøringer"
+  },
+  "overview_failedRuns_viewRunAria": {
+    "message": "Vis kjøring: {{monitor}}"
+  },
+  "overview_firstBriefing_help": {
+    "message": "Velg feeder, tidsplan og format for å få din første orientering."
+  },
+  "overview_nextRunReaderTime": {
+    "message": "{{time}} din tid"
+  },
+  "overview_runNow_confirmTitle": {
+    "message": "Kjøre og levere denne orienteringen?"
+  },
+  "overview_runNow_confirmBody": {
+    "message": "Denne kjøringen sendes også til:"
+  },
+  "overview_runNow_confirm": {
+    "message": "Kjør og lever"
+  },
+  "overview_firstRun_other": {
+    "message": "Eller start med feeder og sett opp orienteringen senere."
+  },
+  "overview_firstRun_addFeed": {
+    "message": "Legg til feed"
+  },
+  "overview_firstRun_importFeeds": {
+    "message": "Importer feeder"
+  },
+  "overview_allClear_scheduled": {
+    "message": "Ingen problemer funnet. {{nextRun}}."
+  },
+  "overview_allClear_manual": {
+    "message": "Ingen problemer funnet. Ingen monitorer er planlagt."
+  },
+  "overview_stats_feedProblems": {
+    "message": "{{count}} med problemer"
+  },
+  "overview_stats_monitorsActive": {
+    "message": "{{active}} av {{total}} aktive"
+  },
+  "overview_stats_unread": {
+    "message": "{{count}} uleste"
+  },
+  "overview_stats_running": {
+    "message": "{{count}} kjører"
+  },
+  "notifications_failureHints_auth": {
+    "message": "Feeden kan kreve autentisering. Kontroller påloggingsinformasjon eller tilgangsregler."
+  },
+  "notifications_failureHints_rateLimit": {
+    "message": "Feeden begrenser antall forespørsler. Reduser kjørehyppigheten og prøv igjen."
+  },
+  "notifications_failureHints_timeout": {
+    "message": "Forespørselen til feeden fikk tidsavbrudd. Prøv igjen, eller senk samtidigheten for denne feeden."
+  },
+  "notifications_failureHints_dns": {
+    "message": "Feedens vert kunne ikke slås opp. Kontroller feed-URL-en og at DNS er tilgjengelig."
+  },
+  "notifications_failureHints_network": {
+    "message": "Feeden kunne ikke nås. Kontroller tilkoblingen og at endepunktet er tilgjengelig."
+  },
+  "notifications_failureHints_unknown": {
+    "message": "Åpne kjøringsdetaljene for å se loggene, og juster feed- eller filterinnstillingene."
+  },
+  "notifications_stalledHint": {
+    "message": "Åpne Aktivitet for å se loggene, og avbryt eller prøv igjen."
+  },
+  "notifications_runPartialTitle": {
+    "message": "Kjøring fullført med problemer"
+  },
+  "notifications_runPartialDescription": {
+    "message": "Kjøring #{{id}}: {{hint}}"
+  },
+  "notifications_runPartialGroupedTitle": {
+    "message": "Kjøringer fullført med problemer"
+  },
+  "notifications_runPartialGroupedDescription": {
+    "message": "{{count}} kjøringer hadde feeder med problemer."
+  },
+  "notifications_runCompletedGroupedDescription_one": {
+    "message": "{{count}} kjøring ble fullført."
+  },
+  "notifications_runCompletedGroupedDescription_other": {
+    "message": "{{count}} kjøringer ble fullført."
+  },
+  "notifications_runFailedGroupedDescription_one": {
+    "message": "{{count}} kjøring mislyktes. {{hint}}"
+  },
+  "notifications_runFailedGroupedDescription_other": {
+    "message": "{{count}} kjøringer mislyktes. {{hint}}"
+  },
+  "notifications_runStalledDescription_one": {
+    "message": "{{count}} kjøring ser ut til å ha stoppet opp. {{hint}}"
+  },
+  "notifications_runStalledDescription_other": {
+    "message": "{{count}} kjøringer ser ut til å ha stoppet opp. {{hint}}"
+  },
+  "notifications_runPartialGroupedDescription_one": {
+    "message": "{{count}} kjøring hadde feeder med problemer."
+  },
+  "notifications_runPartialGroupedDescription_other": {
+    "message": "{{count}} kjøringer hadde feeder med problemer."
+  },
+  "errors_next_dns": {
+    "message": "Kontroller at feedens vert kan slås opp, og prøv igjen."
+  },
+  "commandPalette_commands_createFeed": {
+    "message": "Legg til feed"
+  },
+  "commandPalette_commands_createMonitor": {
+    "message": "Legg til monitor"
+  },
+  "commandPalette_commands_openOverview": {
+    "message": "Åpne Oversikt"
+  },
+  "commandPalette_commands_openAlerts": {
+    "message": "Åpne Varsler"
+  },
+  "commandPalette_keyHint": {
+    "message": "Trykk . på denne siden for å åpne kommandoer."
+  },
+  "commandPalette_categories_navigate": {
+    "message": "Naviger"
+  },
+  "commandPalette_categories_create": {
+    "message": "Opprett"
+  },
+  "commandPalette_categories_action": {
+    "message": "Handlinger"
+  },
+  "keyboardShortcuts_switchTab": {
+    "message": "Bytt fane"
+  },
+  "keyboardShortcuts_newEntity": {
+    "message": "Legg til en feed (eller en monitor, i Monitorer)"
+  },
+  "alerts_rulesDescription": {
+    "message": "Bli varslet når en ny oppdatering samsvarer med et nøkkelord, en deskriptor, klassifisering, entitet eller kilde. Mislykkede kjøringer og feedproblemer vises i Aktivitet."
+  },
+  "alerts_form_sourceTags": {
+    "message": "Feedetiketter"
+  },
+  "alerts_filters_feed": {
+    "message": "Feed"
+  },
+  "alerts_filters_allFeeds": {
+    "message": "Alle feeder"
+  },
+  "alerts_emptyInboxNoRules": {
+    "message": "Varsler vises her når en oppdatering samsvarer med en av reglene dine."
+  },
+  "alerts_totalItems_one": {
+    "message": "{{total}} varsel"
+  },
+  "alerts_totalItems_other": {
+    "message": "{{total}} varsler"
+  },
+  "healthBar_showAllViewsTooltip": {
+    "message": "Gi hver visning sin egen fane"
+  },
+  "healthBar_feedsSummary_one": {
+    "message": "{{count}} feed"
+  },
+  "healthBar_feedsSummary_other": {
+    "message": "{{count}} feeder"
+  },
+  "healthBar_monitorsActive_one": {
+    "message": "{{count}} aktiv monitor"
+  },
+  "healthBar_monitorsActive_other": {
+    "message": "{{count}} aktive monitorer"
+  },
+  "healthBar_articlesPending_one": {
+    "message": "{{count}} ventende oppdatering"
+  },
+  "healthBar_articlesPending_other": {
+    "message": "{{count}} ventende oppdateringer"
+  },
+  "healthBar_attentionTooltip_one": {
+    "message": "{{count}} element trenger oppfølging"
+  },
+  "healthBar_attentionTooltip_other": {
+    "message": "{{count}} elementer trenger oppfølging"
+  },
+  "sources_bulkDeleteConfirm": {
+    "message": "Slette valgte feeder?"
+  },
+  "sources_bulkUpdated": {
+    "message": "{{count}} feeder oppdatert"
+  },
+  "sources_bulkDeleted": {
+    "message": "{{count}} feeder slettet"
+  },
+  "sources_seenInfo": {
+    "message": "Feedstatus"
+  },
+  "sources_seenInfoForSourceAria": {
+    "message": "Feedstatus for {{name}}"
+  },
+  "sources_columns_lastScraped": {
+    "message": "Sist kontrollert"
+  },
+  "sources_form_testSourceError": {
+    "message": "Feedtesten mislyktes"
+  },
+  "sources_form_testSourceSummaryDescription": {
+    "message": "{{count}} elementer i forhåndsvisningen, {{ingestable}} samles inn, {{filtered}} utelates av filtre."
+  },
+  "sources_form_tagsHelp": {
+    "message": "Legg til etiketter for å organisere og filtrere feedene dine"
+  },
+  "sources_unchangedChecks": {
+    "message": "Ingen nye elementer på {{count}} kontroller"
+  },
+  "sources_nextCheck": {
+    "message": "Neste kontroll {{time}}"
+  },
+  "sources_setUpBriefingCta": {
+    "message": "Eller sett opp en orientering i én operasjon"
+  },
+  "sources_selectAllAria": {
+    "message": "Velg alle feeder på denne siden"
+  },
+  "sources_showAdvancedDetails": {
+    "message": "Vis etiketter"
+  },
+  "sources_hideAdvancedDetails": {
+    "message": "Skjul etiketter"
+  },
+  "sources_totalItems_one": {
+    "message": "{{total}} feed"
+  },
+  "sources_totalItems_other": {
+    "message": "{{total}} feeder"
+  },
+  "sources_undoBulkDeleteTitle_one": {
+    "message": "{{count}} feed slettet"
+  },
+  "sources_undoBulkDeleteTitle_other": {
+    "message": "{{count}} feeder slettet"
+  },
+  "sources_bulkUpdated_one": {
+    "message": "{{count}} feed oppdatert"
+  },
+  "sources_bulkUpdated_other": {
+    "message": "{{count}} feeder oppdatert"
+  },
+  "sources_bulkDeleted_one": {
+    "message": "{{count}} feed slettet"
+  },
+  "sources_bulkDeleted_other": {
+    "message": "{{count}} feeder slettet"
+  },
+  "sources_undoBulkMoveTitle_one": {
+    "message": "{{count}} feed flyttet"
+  },
+  "sources_undoBulkMoveTitle_other": {
+    "message": "{{count}} feeder flyttet"
+  },
+  "sources_undoBulkToggleTitle_one": {
+    "message": "{{count}} feed oppdatert"
+  },
+  "sources_undoBulkToggleTitle_other": {
+    "message": "{{count}} feeder oppdatert"
+  },
+  "sources_statusLabels_healthy": {
+    "message": "Fungerer"
+  },
+  "sources_statusLabels_unchanged": {
+    "message": "Ingen endringer"
+  },
+  "sources_statusLabels_running": {
+    "message": "Kjører"
+  },
+  "sources_statusLabels_pending": {
+    "message": "Venter"
+  },
+  "sources_statusLabels_queued": {
+    "message": "I kø"
+  },
+  "sources_statusLabels_backoff": {
+    "message": "Venter på nytt forsøk"
+  },
+  "sources_statusLabels_deferred": {
+    "message": "Utsatt"
+  },
+  "sources_statusLabels_stale": {
+    "message": "Utdatert"
+  },
+  "sources_statusLabels_warning": {
+    "message": "Advarsel"
+  },
+  "sources_statusLabels_error": {
+    "message": "Feil"
+  },
+  "sources_statusLabels_failed": {
+    "message": "Mislyktes"
+  },
+  "sources_statusLabels_unreachable": {
+    "message": "Kan ikke nås"
+  },
+  "sources_statusLabels_forumsOff": {
+    "message": "Forum er slått av"
+  },
+  "sources_statusLabels_partial": {
+    "message": "Noen artikler kunne ikke leses"
+  },
+  "sources_statusLabels_skipped": {
+    "message": "Hoppet over"
+  },
+  "sources_statusLabels_unreadable": {
+    "message": "Kunne ikke lese artikler"
+  },
+  "sources_statusLabels_notFound": {
+    "message": "Ikke funnet ({{code}})"
+  },
+  "sources_statusLabels_denied": {
+    "message": "Ingen tilgang ({{code}})"
+  },
+  "sources_statusLabels_tooManyRequests": {
+    "message": "For mange forespørsler ({{code}})"
+  },
+  "sources_statusLabels_serverError": {
+    "message": "Serverfeil ({{code}})"
+  },
+  "sources_statusLabels_errorCode": {
+    "message": "Feil ({{code}})"
+  },
+  "sources_statusLabels_paused": {
+    "message": "Satt på pause etter feil"
+  },
+  "sources_statusLabels_pausedReason": {
+    "message": "På pause: {{reason}}"
+  },
+  "sources_statusLabels_inactive": {
+    "message": "Inaktiv"
+  },
+  "sources_statusLabels_unknown": {
+    "message": "Ukjent"
+  },
+  "sources_health_lastSuccess": {
+    "message": "Siste vellykkede kontroll"
+  },
+  "sources_health_lastChecked": {
+    "message": "Sist kontrollert"
+  },
+  "sources_health_failedChecks": {
+    "message": "Mislykkede kontroller på rad"
+  },
+  "sources_health_nextCheck": {
+    "message": "Neste kontroll"
+  },
+  "sources_health_titleNamed": {
+    "message": "Feedstatus: {{name}}"
+  },
+  "sources_health_pausedHelp": {
+    "message": "Denne feeden mislyktes i {{count}} kontroller på rad og ble satt på pause. Rett adressen, eller gjenoppta for å prøve igjen."
+  },
+  "sources_health_pausedHelp_one": {
+    "message": "Denne feeden mislyktes i {{count}} kontroll og ble satt på pause. Rett adressen, eller gjenoppta for å prøve igjen."
+  },
+  "sources_resume": {
+    "message": "Gjenoppta feed"
+  },
+  "sources_resumeAria": {
+    "message": "Gjenoppta feed: {{name}}"
+  },
+  "groups_all": {
+    "message": "Alle feeder"
+  },
+  "groups_namePlaceholder": {
+    "message": "Nyhetsfeeder"
+  },
+  "groups_emptyHint": {
+    "message": "Sorter feeder i grupper for å filtrere dem sammen."
+  },
+  "jobs_showAdvancedDetails": {
+    "message": "Vis alle kolonner"
+  },
+  "jobs_hideAdvancedDetails": {
+    "message": "Vis færre kolonner"
+  },
+  "jobs_form_previewSummary": {
+    "message": "{{ingestable}} samles inn, {{filtered}} utelates av filtre, av {{total}} eksempelelementer."
+  },
+  "jobs_preview_summary": {
+    "message": "{{total}} eksempelelementer: {{ingestable}} samles inn, {{filtered}} utelates av filtre"
+  },
+  "jobs_outputLinkage_label": {
+    "message": "Utdata"
+  },
+  "jobs_outputLinkage_reportsTabOnly": {
+    "message": "Beholdes i Rapporter"
+  },
+  "jobs_outputLinkage_templateDefault": {
+    "message": "Standardoppsett"
+  },
+  "jobs_outputLinkage_templateNamed": {
+    "message": "Oppsett: {{name}}"
+  },
+  "jobs_totalItems_one": {
+    "message": "{{total}} monitor"
+  },
+  "jobs_totalItems_other": {
+    "message": "{{total}} monitorer"
+  },
+  "filters_preview_summary": {
+    "message": "{{ingestable}} samles inn, {{filtered}} utelates av filtre, av {{total}} eksempelelementer."
+  },
+  "schedule_overdue": {
+    "message": "Forsinket, skulle kjørt {{time}}"
+  },
+  "runs_showAdvancedFilters": {
+    "message": "Flere filtre"
+  },
+  "runs_hideAdvancedFilters": {
+    "message": "Færre filtre"
+  },
+  "runs_attention_title": {
+    "message": "Noen kjøringer trenger oppfølging"
+  },
+  "runs_attention_failed": {
+    "message": "{{count}} mislyktes."
+  },
+  "runs_attention_stalled": {
+    "message": "{{count}} har stoppet opp."
+  },
+  "runs_statusLabels_partial": {
+    "message": "Delvis fullført"
+  },
+  "runs_progressAria": {
+    "message": "Fremdrift for innsamlingen: {{percent}} prosent"
+  },
+  "runs_live_statusChangedMultiple_one": {
+    "message": "{{count}} kjøring endret status."
+  },
+  "runs_live_statusChangedMultiple_other": {
+    "message": "{{count}} kjøringer endret status."
+  },
+  "runs_detail_statsLabels_itemsIngested": {
+    "message": "Samlet inn"
+  },
+  "runs_detail_statsLabels_sourceErrors": {
+    "message": "Feeder med problemer"
+  },
+  "runs_detail_toggleReviewedAria": {
+    "message": "Merk som lest eller ulest: {{title}}"
+  },
+  "runs_detail_reviewed": {
+    "message": "Lest"
+  },
+  "runs_detail_needsReview": {
+    "message": "Ulest"
+  },
+  "runs_detail_remediationFallback": {
+    "message": "Åpne loggene, juster feed- eller monitorinnstillingene, og prøv igjen."
+  },
+  "runs_detail_openSources": {
+    "message": "Se gjennom feedinnstillinger"
+  },
+  "runs_detail_commonCauses_auth1": {
+    "message": "Feeden krever autentisering eller API-nøkkel"
+  },
+  "runs_detail_commonCauses_rateLimit1": {
+    "message": "Monitoren kjører for ofte for denne feeden"
+  },
+  "runs_detail_commonCauses_rateLimit2": {
+    "message": "Feeden har grenser for antall forespørsler per IP"
+  },
+  "runs_detail_commonCauses_timeout1": {
+    "message": "Feeden svarer tregt eller er midlertidig utilgjengelig"
+  },
+  "runs_detail_commonCauses_network1": {
+    "message": "Feedens vert kan ikke nås eller er endret"
+  },
+  "runs_detail_itemsColumns_reviewed": {
+    "message": "Lest"
+  },
+  "runs_detail_itemsColumns_created": {
+    "message": "Samlet inn"
+  },
+  "runs_detail_reportsProduced": {
+    "message": "Rapporter fra denne kjøringen: {{count}}"
+  },
+  "runs_detail_reportsTitle": {
+    "message": "Rapporter og innstillinger"
+  },
+  "runs_detail_remediationSources": {
+    "message": "Rediger eller fjern feedene som er merket ovenfor, og prøv igjen. Oppdateringer som allerede er samlet inn, beholdes."
+  },
+  "runs_detail_noLogsKept": {
+    "message": "Denne kjøringen lagret ingen logg. Se Statistikk for hva hver feed gjorde."
+  },
+  "runs_detail_itemsStatusCollected": {
+    "message": "Samlet inn"
+  },
+  "runs_detail_itemsStatusFiltered": {
+    "message": "Utelatt av filtre"
+  },
+  "runs_detail_itemsStatusSummaryOnly": {
+    "message": "Bare sammendrag"
+  },
+  "runs_detail_titleForMonitor": {
+    "message": "{{monitor}}, kjøring #{{id}}"
+  },
+  "runs_detail_titleForRun": {
+    "message": "Kjøring #{{id}}"
+  },
+  "runs_detail_itemsTotal_one": {
+    "message": "{{total}} element"
+  },
+  "runs_detail_itemsTotal_other": {
+    "message": "{{total}} elementer"
+  },
+  "runs_sources_title": {
+    "message": "Feeder i denne kjøringen"
+  },
+  "runs_sources_summary": {
+    "message": "{{items}} oppdateringer fra {{working}} av {{total}} feeder."
+  },
+  "runs_sources_feed": {
+    "message": "Feed"
+  },
+  "runs_sources_result": {
+    "message": "Resultat"
+  },
+  "runs_sources_collected": {
+    "message": "Samlet inn"
+  },
+  "runs_sources_actions": {
+    "message": "Handlinger"
+  },
+  "runs_sources_unknown": {
+    "message": "Ukjent feed"
+  },
+  "runs_sources_count": {
+    "message": "{{ingested}} av {{found}}"
+  },
+  "runs_sources_edit": {
+    "message": "Rediger feed"
+  },
+  "runs_sources_editAria": {
+    "message": "Rediger feed: {{name}}"
+  },
+  "runs_totalItems_one": {
+    "message": "{{total}} kjøring"
+  },
+  "runs_totalItems_other": {
+    "message": "{{total}} kjøringer"
+  },
+  "items_sourcesError": {
+    "message": "Kunne ikke laste inn feeder"
+  },
+  "items_unreadToday": {
+    "message": "Nye i dag"
+  },
+  "items_today": {
+    "message": "Samlet inn i dag"
+  },
+  "items_reviewedOnly": {
+    "message": "Lest"
+  },
+  "items_sourceCatalogCapHint": {
+    "message": "Viser de første {{count}} feedene. Bruk filtrene i Feeder for å avgrense listen."
+  },
+  "items_allFeedsHint": {
+    "message": "Bla gjennom elementer fra alle feeder"
+  },
+  "items_filters_ingested": {
+    "message": "Full tekst"
+  },
+  "items_filters_filtered": {
+    "message": "Filtrert bort"
+  },
+  "items_filters_error": {
+    "message": "Bare sammendrag"
+  },
+  "items_filters_label": {
+    "message": "Innsamlet tekst"
+  },
+  "items_filters_summary": {
+    "message": "Sammendrag"
+  },
+  "items_unknownSource": {
+    "message": "Ukjent feed"
+  },
+  "items_reviewed": {
+    "message": "Lest"
+  },
+  "items_rowStatusReviewed": {
+    "message": "Lest"
+  },
+  "items_markReviewed": {
+    "message": "Merk som lest"
+  },
+  "items_markUnreviewed": {
+    "message": "Merk som ulest"
+  },
+  "items_markedReviewed": {
+    "message": "Merket som lest"
+  },
+  "items_markedUnreviewed": {
+    "message": "Merket som ulest"
+  },
+  "items_batch_markSelected": {
+    "message": "Merk valgte som lest"
+  },
+  "items_batch_markPage": {
+    "message": "Merk siden som lest"
+  },
+  "items_batch_markAllFiltered": {
+    "message": "Merk alle treff som lest"
+  },
+  "items_batch_noSelected": {
+    "message": "Velg én eller flere uleste oppdateringer."
+  },
+  "items_batch_noPage": {
+    "message": "Alle oppdateringer på denne siden er allerede lest."
+  },
+  "items_batch_noFiltered": {
+    "message": "Ingen uleste oppdateringer samsvarer."
+  },
+  "items_batch_confirmSelectedTitle": {
+    "message": "Merke valgte oppdateringer som lest?"
+  },
+  "items_batch_confirmPageTitle": {
+    "message": "Merke oppdateringene på denne siden som lest?"
+  },
+  "items_batch_confirmAllFilteredTitle": {
+    "message": "Merke alle filtrerte oppdateringer som lest?"
+  },
+  "items_batch_confirmDescriptionScoped": {
+    "message": "Omfang: {{scope}}. Dette merker {{count}} oppdateringer som lest."
+  },
+  "items_batch_completedScoped": {
+    "message": "Merket {{count}} som lest ({{scope}})."
+  },
+  "items_batch_incompleteScoped": {
+    "message": "Merket {{success}} som lest ({{scope}}). Det kan finnes flere oppdateringer som samsvarer."
+  },
+  "items_batch_partialScoped": {
+    "message": "Merket {{success}} som lest ({{scope}}). {{failed}} mislyktes."
+  },
+  "items_batch_failedScoped": {
+    "message": "Kunne ikke merke {{scope}} som lest."
+  },
+  "items_batch_progressLabel": {
+    "message": "Merker oppdateringer som lest"
+  },
+  "items_batch_progressComplete": {
+    "message": "Ferdig: {{succeeded}} merket som lest, {{failed}} mislyktes."
+  },
+  "items_batch_progressIncomplete": {
+    "message": "{{succeeded}} merket som lest. Det kan finnes flere oppdateringer som samsvarer."
+  },
+  "items_batch_progressPartial": {
+    "message": "Ferdig: {{succeeded}} merket som lest, {{failed}} mislyktes."
+  },
+  "items_batch_progressFailed": {
+    "message": "Kunne ikke merke {{failed}} oppdateringer som lest."
+  },
+  "items_batch_failed": {
+    "message": "Kunne ikke merke oppdateringer som lest."
+  },
+  "items_savedViews_saveDescription": {
+    "message": "Lagre gjeldende filtre for feed, smart feed, status og søk."
+  },
+  "items_savedViews_defaults_needsReview": {
+    "message": "Alle uleste"
+  },
+  "items_shortcuts_hintStrip": {
+    "message": "Snarveier: j/k navigerer, mellomrom merker som lest eller ulest, o åpner original oppdatering, ? viser hjelp."
+  },
+  "items_shortcuts_toggleReviewed": {
+    "message": "Merk valgt oppdatering som lest eller ulest."
+  },
+  "items_shortcuts_newFlow": {
+    "message": "Start en ny feed ved å åpne Legg til feed."
+  },
+  "items_filtersToggle": {
+    "message": "Feeder og filtre: {{feed}}"
+  },
+  "items_toolsToggle": {
+    "message": "Lagrede visninger og massehandlinger"
+  },
+  "items_backToList": {
+    "message": "Tilbake til listen"
+  },
+  "items_summaryOnly_explain": {
+    "message": "Hele artikkelen kunne ikke leses, så dette er feedens sammendrag. Nettstedet kan blokkere automatisk lesing."
+  },
+  "items_summaryOnly_retry": {
+    "message": "Kontroller {{feed}} på nytt"
+  },
+  "items_summaryOnly_retried": {
+    "message": "Feeden er kontrollert. Ny tekst vises hvis den kunne leses."
+  },
+  "items_summaryOnly_retryError": {
+    "message": "Kunne ikke kontrollere denne feeden. Prøv igjen senere."
+  },
+  "items_totalItems_one": {
+    "message": "{{total}} element"
+  },
+  "items_totalItems_other": {
+    "message": "{{total}} elementer"
+  },
+  "items_stories_group": {
+    "message": "Grupper etter sak"
+  },
+  "items_stories_error": {
+    "message": "Sakene kunne ikke grupperes. Viser alle oppdateringer."
+  },
+  "items_stories_none": {
+    "message": "Ingen sak på denne siden finnes i mer enn én feed."
+  },
+  "items_stories_heading": {
+    "message": "Samme sak i {{count}} feeder"
+  },
+  "reports_builder_includeExcluded": {
+    "message": "List opp det som ble utelatt"
+  },
+  "reports_builder_generate": {
+    "message": "Generer rapport"
+  },
+  "reports_builder_created": {
+    "message": "Rapporten er generert."
+  },
+  "reports_builder_excludedTrail": {
+    "message": "Utelatt"
+  },
+  "reports_builder_noExcluded": {
+    "message": "Ingenting i denne kjøringen ble utelatt."
+  },
+  "reports_builder_runLabel": {
+    "message": "{{monitor}}, {{time}} (kjøring #{{id}})"
+  },
+  "reports_builder_notStarted": {
+    "message": "ikke startet"
+  },
+  "reports_builder_templateDefault": {
+    "message": "Standardoppsett"
+  },
+  "reports_builder_openUpdates": {
+    "message": "Velg oppdateringer som skal med"
+  },
+  "reports_readiness_legacyLiveOnly": {
+    "message": "Ingen lagret dokumentasjon"
+  },
+  "reports_table_sourceCount_one": {
+    "message": "{{count}} kilde"
+  },
+  "reports_table_sourceCount_other": {
+    "message": "{{count}} kilder"
+  },
+  "reports_table_alertCount_one": {
+    "message": "{{count}} varsel"
+  },
+  "reports_table_alertCount_other": {
+    "message": "{{count}} varsler"
+  },
+  "reports_evidence_legacyTitle": {
+    "message": "Ingen lagret dokumentasjon"
+  },
+  "reports_evidence_reviewed": {
+    "message": "Lest"
+  },
+  "reports_evidence_needsReview": {
+    "message": "Ulest"
+  },
+  "reports_evidence_columns_state": {
+    "message": "Lesestatus og kø"
+  },
+  "outputs_totalItems": {
+    "message": "{{total}} rapporter"
+  },
+  "outputs_showAdvancedFilters": {
+    "message": "Flere filtre"
+  },
+  "outputs_hideAdvancedFilters": {
+    "message": "Færre filtre"
+  },
+  "outputs_untitled": {
+    "message": "Rapport #{{id}}"
+  },
+  "outputs_totalItems_one": {
+    "message": "{{total}} rapport"
+  },
+  "outputs_totalItems_other": {
+    "message": "{{total}} rapporter"
+  },
+  "templates_description": {
+    "message": "Maler bestemmer hvordan orienteringer og rapporter ser ut."
+  },
+  "templates_versionOption": {
+    "message": "v{{version}}"
+  },
+  "templates_builtIn_briefing_markdown_name": {
+    "message": "Orientering"
+  },
+  "templates_builtIn_briefing_markdown_description": {
+    "message": "Nummerert liste over oppdateringer med korte sammendrag."
+  },
+  "templates_builtIn_cti_osint_report_markdown_name": {
+    "message": "Trusseletterretningsrapport"
+  },
+  "templates_builtIn_cti_osint_report_markdown_description": {
+    "message": "Lederoppsummering, funn, varseltreff og dokumentasjon."
+  },
+  "templates_builtIn_daily_md_name": {
+    "message": "Enkel liste"
+  },
+  "templates_builtIn_daily_md_description": {
+    "message": "Bare nummererte overskrifter."
+  },
+  "templates_builtIn_grouped_briefing_markdown_name": {
+    "message": "Gruppert orientering"
+  },
+  "templates_builtIn_grouped_briefing_markdown_description": {
+    "message": "Oppdateringer gruppert sammen, med lederoppsummering når den er tilgjengelig."
+  },
+  "templates_builtIn_mece_markdown_name": {
+    "message": "Orientering etter etikett"
+  },
+  "templates_builtIn_mece_markdown_description": {
+    "message": "Hver oppdatering vises én gang, under sin første etikett."
+  },
+  "templates_builtIn_news_briefing_markdown_name": {
+    "message": "Nyhetsorientering"
+  },
+  "templates_builtIn_news_briefing_markdown_description": {
+    "message": "Hva som er endret, deretter en tidslinje og kildene som er brukt."
+  },
+  "templates_builtIn_newsletter_html_name": {
+    "message": "Nyhetsbrev (HTML)"
+  },
+  "templates_builtIn_newsletter_html_description": {
+    "message": "Én del per oppdatering, klar til å sendes på e-post."
+  },
+  "templates_builtIn_newsletter_markdown_name": {
+    "message": "Nyhetsbrev (Markdown)"
+  },
+  "templates_builtIn_newsletter_markdown_description": {
+    "message": "Én del per oppdatering, med lenke til hele artikkelen."
+  },
+  "templates_builtIn_reading_digest_suggestions_name": {
+    "message": "Leseutvalg"
+  },
+  "templates_builtIn_reading_digest_suggestions_description": {
+    "message": "Elementene i utvalget, etterfulgt av leseforslag."
+  },
+  "settings_description": {
+    "message": "Hvor lenge rapporter beholdes, og hvilke emner orienteringene dine følger."
+  },
+  "settings_ttl_title": {
+    "message": "Hvor lenge rapporter beholdes"
+  },
+  "settings_ttl_defaultOutput": {
+    "message": "Rapporter"
+  },
+  "settings_ttl_temporaryOutput": {
+    "message": "Midlertidige rapporter og forhåndsvisninger"
+  },
+  "settings_ttl_note": {
+    "message": "Angitt på serveren av en administrator."
+  },
+  "settings_ttl_keepForever": {
+    "message": "Til du sletter dem"
+  },
+  "settings_clusters_title": {
+    "message": "Relaterte emner"
+  },
+  "settings_clusters_help": {
+    "message": "Et emne samler lignende påstander fra feedene dine. Slå på et emne for en monitor for å ta det med i monitorens orienteringer."
+  },
+  "settings_clusters_searchPlaceholder": {
+    "message": "Søk i emner"
+  },
+  "settings_clusters_selectJob": {
+    "message": "Velg en monitor for å slå emner av eller på."
+  },
+  "settings_clusters_fetchError": {
+    "message": "Kunne ikke laste inn emner"
+  },
+  "settings_clusters_updateError": {
+    "message": "Kunne ikke oppdatere emnet"
+  },
+  "settings_clusters_empty": {
+    "message": "Ingen emner ennå. De vises etter hvert som monitorene samler inn oppdateringer."
+  },
+  "settings_clusters_columns_cluster": {
+    "message": "Emne"
+  },
+  "settings_clusters_columns_members": {
+    "message": "Påstander"
+  },
+  "settings_clusters_columns_subscribed": {
+    "message": "Inkludert"
+  },
+  "documentTitle": {
+    "message": "{{name}} | Overvåkingslister"
+  },
+  "subViews_collect": {
+    "message": "Feeder og monitorer"
+  },
+  "subViews_review": {
+    "message": "Oppdateringer og aktivitet"
+  },
+  "subViews_reports": {
+    "message": "Rapporter og maler"
+  },
+  "containers_delete": {
+    "message": "Slett overvåkingsliste"
+  },
+  "containers_deleteTitle": {
+    "message": "Slette {{name}}?"
+  },
+  "containers_deleteBody": {
+    "message": "Monitorene slutter å kjøre, og listen fjernes herfra. Feeder, oppdateringer og rapporter beholdes, og du kan angre rett etter sletting."
+  },
+  "containers_deleted": {
+    "message": "Slettet {{name}}"
+  },
+  "containers_undoDelete": {
+    "message": "Angre"
+  },
+  "containers_deleteError": {
+    "message": "Kunne ikke slette overvåkingslisten"
+  },
+  "containers_restoreError": {
+    "message": "Kunne ikke gjenopprette overvåkingslisten"
+  },
+  "containers_all": {
+    "message": "Alle overvåkingslister"
+  },
+  "containers_problems": {
+    "message": "{{count}} problemer"
+  },
+  "containers_problems_one": {
+    "message": "{{count}} problem"
+  },
+  "containers_unread": {
+    "message": "{{count}} uleste"
+  },
+  "containers_feedProblems": {
+    "message": "Feeder med problemer: {{count}}"
+  },
+  "containers_failingMonitors": {
+    "message": "Monitorer med feil: {{count}}"
+  },
+  "containers_noNextRun": {
+    "message": "Ingen planlagt kjøring"
+  },
+  "audioProvider_title": {
+    "message": "Ingen taleleverandør er klar"
+  },
+  "audioProvider_action": {
+    "message": "Åpne taleinnstillinger"
+  },
+  "audioProvider_description": {
+    "message": "Lyd vil mislykkes til serveren har en fungerende taleleverandør. Skriftlige orienteringer påvirkes ikke."
+  },
+  "items_batch_scope_selected": {
+    "message": "valgte oppdateringer"
+  },
+  "items_batch_scope_selected_one": {
+    "message": "valgt oppdatering"
+  },
+  "items_batch_scope_page": {
+    "message": "oppdateringene på denne siden"
+  },
+  "items_batch_scope_allFiltered": {
+    "message": "alle filtrerte oppdateringer"
+  },
+  "items_batch_confirmDescriptionScoped_one": {
+    "message": "Omfang: {{scope}}. Dette merker {{count}} oppdatering som lest."
+  },
+  "sources_form_testSourceSummaryDescription_one": {
+    "message": "{{count}} element i forhåndsvisningen, {{ingestable}} samles inn, {{filtered}} utelates av filtre."
+  },
+  "items_queue_generated_one": {
+    "message": "Opprettet rapport fra {{count}} element i køen."
+  },
+  "title": {
+    "message": "Overvåkingslister"
+  },
+  "description": {
+    "message": "Overvåk RSS-feeder, nettsteder og forum. Opprett planlagte monitorer som automatisk henter og behandler innhold."
+  },
+  "offline": {
+    "message": "Serveren er frakoblet. Koble til for å bruke Overvåkingslister."
+  },
+  "betaNotice": {
+    "message": "Betafunksjon"
+  },
+  "betaDescription": {
+    "message": "Overvåkingslister er i beta. Noen funksjoner kan være ufullstendige eller endres."
+  },
+  "comingSoon": {
+    "message": "Kommer snart..."
+  },
+  "terminology_canonical_feeds": {
+    "message": "Feeder"
+  },
+  "terminology_canonical_monitors": {
+    "message": "Monitorer"
+  },
+  "terminology_canonical_activity": {
+    "message": "Aktivitet"
+  },
+  "terminology_canonical_article": {
+    "message": "Oppdatering"
+  },
+  "terminology_canonical_articles": {
+    "message": "Oppdateringer"
+  },
+  "terminology_canonical_report": {
+    "message": "Rapport"
+  },
+  "terminology_canonical_reports": {
+    "message": "Rapporter"
+  },
+  "terminology_aliases_sources": {
+    "message": "Feeder"
+  },
+  "terminology_aliases_jobs": {
+    "message": "Monitorer"
+  },
+  "terminology_aliases_runs": {
+    "message": "Aktivitet"
+  },
+  "terminology_aliases_items": {
+    "message": "Oppdateringer"
+  },
+  "terminology_aliases_alerts": {
+    "message": "Varsler"
+  },
+  "terminology_aliases_outputs": {
+    "message": "Rapporter"
+  },
+  "tabs_overview": {
+    "message": "Oversikt"
+  },
+  "tabs_sources": {
+    "message": "Feeder"
+  },
+  "tabs_jobs": {
+    "message": "Monitorer"
+  },
+  "tabs_runs": {
+    "message": "Aktivitet"
+  },
+  "tabs_items": {
+    "message": "Oppdateringer"
+  },
+  "tabs_alerts": {
+    "message": "Varsler"
+  },
+  "tabs_alertsTooltip": {
+    "message": "Innholdstreff fra varselreglene i overvåkingslisten"
+  },
+  "tabs_outputs": {
+    "message": "Rapporter"
+  },
+  "tabs_templates": {
+    "message": "Maler"
+  },
+  "tabs_settings": {
+    "message": "Innstillinger"
+  },
+  "tabs_moreViews": {
+    "message": "Flere visninger"
+  },
+  "tabs_attentionBadgeAria": {
+    "message": "{{count}} elementer trenger oppfølging"
+  },
+  "quickActions_label": {
+    "message": "Gå til"
+  },
+  "quickActions_repeatLabel": {
+    "message": "Gå til"
+  },
+  "quickActions_sources": {
+    "message": "Sett opp feeder"
+  },
+  "quickActions_jobs": {
+    "message": "Konfigurer monitorer"
+  },
+  "quickActions_runs": {
+    "message": "Kontroller aktivitet"
+  },
+  "quickActions_items": {
+    "message": "Se gjennom oppdateringer"
+  },
+  "quickActions_alerts": {
+    "message": "Se gjennom varsler"
+  },
+  "quickActions_outputs": {
+    "message": "Vis rapporter"
+  },
+  "taskViews_label": {
+    "message": "Oppgavevisninger"
+  },
+  "taskViews_collect": {
+    "message": "Samle inn"
+  },
+  "taskViews_collectHint": {
+    "message": "Feeder og monitorer"
+  },
+  "taskViews_review": {
+    "message": "Gjennomgå"
+  },
+  "taskViews_reviewHint": {
+    "message": "Varsler, aktivitet og oppdateringer"
+  },
+  "taskViews_briefings": {
+    "message": "Orienteringer"
+  },
+  "taskViews_briefingsHint": {
+    "message": "Rapporter og maler"
+  },
+  "mobileNav_title": {
+    "message": "Administrer overvåkingsliste"
+  },
+  "mobileNav_fallbackLabel": {
+    "message": "Administrer overvåkingsliste"
+  },
+  "mobileNav_navigationLabel": {
+    "message": "Områder for administrasjon av overvåkingslisten"
+  },
+  "mobileNav_overviewGroup": {
+    "message": "Oversikt"
+  },
+  "mobileNav_collectGroup": {
+    "message": "Samle inn"
+  },
+  "mobileNav_reviewGroup": {
+    "message": "Gjennomgå"
+  },
+  "mobileNav_reportsGroup": {
+    "message": "Rapporter"
+  },
+  "mobileNav_settingsGroup": {
+    "message": "Innstillinger"
+  },
+  "mobileNav_overviewDescription": {
+    "message": "Formål, status og neste steg"
+  },
+  "mobileNav_jobsDescription": {
+    "message": "Tidsplaner, omfang, filtre og kjør nå"
+  },
+  "mobileNav_alertsDescription": {
+    "message": "Innholdstreff og varselregler"
+  },
+  "mobileNav_itemsDescription": {
+    "message": "Sortering, lagrede visninger og rapportkø"
+  },
+  "mobileNav_runsDescription": {
+    "message": "Kjøringshistorikk, status og detaljer"
+  },
+  "mobileNav_outputsDescription": {
+    "message": "Genererte rapporter, dokumentasjon og nedlastinger"
+  },
+  "mobileNav_templatesDescription": {
+    "message": "Utforming og forhåndsvisning av rapportmaler"
+  },
+  "mobileNav_settingsDescription": {
+    "message": "Livssyklus, standardverdier og abonnementer"
+  },
+  "orientation_showTabGuidance": {
+    "message": "Vis veiledning for faner"
+  },
+  "orientation_actions_openOverview": {
+    "message": "Åpne Oversikt"
+  },
+  "orientation_actions_openFeeds": {
+    "message": "Åpne Feeder"
+  },
+  "orientation_actions_openMonitors": {
+    "message": "Åpne Monitorer"
+  },
+  "orientation_actions_openActivity": {
+    "message": "Åpne Aktivitet"
+  },
+  "orientation_actions_openArticles": {
+    "message": "Åpne Oppdateringer"
+  },
+  "orientation_actions_openReports": {
+    "message": "Åpne Rapporter"
+  },
+  "orientation_actions_openTemplates": {
+    "message": "Åpne Maler"
+  },
+  "orientation_overview_title": {
+    "message": "Oversikt: status for overvåkingslisten med ett blikk"
+  },
+  "orientation_overview_description": {
+    "message": "Se gjennom gjeldende status og varselsignaler, og start deretter med å legge til eller finjustere feeder."
+  },
+  "orientation_sources_title": {
+    "message": "Feeder: angi hva som skal samles inn"
+  },
+  "orientation_sources_description": {
+    "message": "Legg til eller rydd opp i feeder her. Konfigurer deretter monitorer for å planlegge innsamlingen."
+  },
+  "orientation_jobs_title": {
+    "message": "Monitorer: styr tidsplan og behandling"
+  },
+  "orientation_jobs_description": {
+    "message": "Monitorer kjører feedene dine gjennom hele kjeden. Kontroller deretter Aktivitet for å bekrefte at kjøringene fungerer."
+  },
+  "orientation_runs_title": {
+    "message": "Aktivitet: status og historikk for kjøringer"
+  },
+  "orientation_runs_description": {
+    "message": "Undersøk feil og logger her. Åpne deretter Rapporter for å se genererte orienteringer."
+  },
+  "orientation_items_title": {
+    "message": "Oppdateringer: sorter innsamlet innhold"
+  },
+  "orientation_items_description": {
+    "message": "Se gjennom og prioriter innsamlede oppdateringer. Juster deretter omfanget for monitorene eller åpne rapporter."
+  },
+  "orientation_alerts_title": {
+    "message": "Varsler: se gjennom innhold med treff"
+  },
+  "orientation_alerts_description": {
+    "message": "Opprett varselregler for innhold og sorter treff her. Mislykkede kjøringer vises i Aktivitet som statusproblemer."
+  },
+  "orientation_outputs_title": {
+    "message": "Rapporter: genererte orienteringer"
+  },
+  "orientation_outputs_description": {
+    "message": "Last ned, se gjennom eller generer orienteringer på nytt. Rediger deretter maler når formatet må endres."
+  },
+  "orientation_templates_title": {
+    "message": "Maler: bestem formatet på orienteringen"
+  },
+  "orientation_templates_description": {
+    "message": "Endringer i maler gjelder for rapporter som genereres fremover. Kjør deretter monitorer eller åpne rapporter."
+  },
+  "orientation_settings_title": {
+    "message": "Innstillinger: standardverdier for overvåkingslister i arbeidsområdet"
+  },
+  "orientation_settings_description": {
+    "message": "Juster standardverdier og integrasjonsinnstillinger for overvåkingslister. Gå tilbake til oversikten for å kontrollere statusen."
+  },
+  "overview_description": {
+    "message": "Status, aktivitet og feilsignaler for overvåkingslisten med ett blikk."
+  },
+  "overview_lastUpdated": {
+    "message": "Oppdatert {{time}}"
+  },
+  "overview_fetchError": {
+    "message": "Kunne ikke laste inn oversikten"
+  },
+  "overview_openSources": {
+    "message": "Åpne"
+  },
+  "overview_openJobs": {
+    "message": "Åpne"
+  },
+  "overview_openItems": {
+    "message": "Åpne"
+  },
+  "overview_openRuns": {
+    "message": "Åpne"
+  },
+  "overview_noWatchlist_title": {
+    "message": "Opprett en overvåkingsliste først"
+  },
+  "overview_health_healthyTitle": {
+    "message": "Systemet fungerer"
+  },
+  "overview_health_healthyDescription": {
+    "message": "Ingen nylige mislykkede kjøringer, og statusen for kildene er stabil."
+  },
+  "overview_health_degradedTitle": {
+    "message": "Systemet trenger oppfølging"
+  },
+  "overview_health_degradedDescription": {
+    "message": "Noen kilder eller nylige kjøringer viser feil. Åpne mislykkede kjøringer for å undersøke dem."
+  },
+  "overview_alertHealth_title": {
+    "message": "Varsler og status"
+  },
+  "overview_alertHealth_contentTitle": {
+    "message": "Innholdsvarsler"
+  },
+  "overview_alertHealth_unreadAlerts": {
+    "message": "Uleste innholdsvarsler"
+  },
+  "overview_alertHealth_noUnreadAlerts": {
+    "message": "Ingen uleste innholdsvarsler"
+  },
+  "overview_alertHealth_contentDescription": {
+    "message": "Nye oppdateringer som samsvarer med varselreglene i overvåkingslisten."
+  },
+  "overview_alertHealth_reviewAlerts": {
+    "message": "Se gjennom varsler"
+  },
+  "overview_alertHealth_createRule": {
+    "message": "Opprett varselregel for innhold"
+  },
+  "overview_alertHealth_healthTitle": {
+    "message": "Statusproblemer"
+  },
+  "overview_alertHealth_healthIssues": {
+    "message": "Statusproblemer"
+  },
+  "overview_alertHealth_noHealthIssues": {
+    "message": "Ingen statusproblemer"
+  },
+  "overview_alertHealth_healthDescription": {
+    "message": "Mislykkede kjøringer og kildeproblemer er statusproblemer, ikke innholdsvarsler."
+  },
+  "overview_alertHealth_openActivity": {
+    "message": "Åpne Aktivitet"
+  },
+  "overview_attention_title": {
+    "message": "Trenger oppfølging"
+  },
+  "overview_attention_description": {
+    "message": "Åpne områdene med høyest risiko direkte herfra."
+  },
+  "overview_attention_sources": {
+    "message": "Feeder å se gjennom ({{count}})"
+  },
+  "overview_attention_jobs": {
+    "message": "Monitorer med feil i tidsplanen ({{count}})"
+  },
+  "overview_onboarding_title": {
+    "message": "Legg til første innsamling"
+  },
+  "overview_onboarding_pipeline": {
+    "message": "Legg til feeder -> Konfigurer monitor -> Kontroller Aktivitet -> Se gjennom Oppdateringer -> Generer Rapporter"
+  },
+  "overview_onboarding_path_label": {
+    "message": "Introduksjonsmodus"
+  },
+  "overview_onboarding_path_beginner": {
+    "message": "Nybegynner (veiledet)"
+  },
+  "overview_onboarding_path_advanced": {
+    "message": "Avansert (skjemaer direkte)"
+  },
+  "overview_onboarding_path_beginnerHint": {
+    "message": "Det veiledede oppsettet avgrenser overvåkingslisten før du går videre til avanserte tidsplaner og maler."
+  },
+  "overview_onboarding_path_advancedHint": {
+    "message": "Avansert modus åpner skjemaene for feeder og monitorer direkte for denne overvåkingslisten."
+  },
+  "overview_onboarding_steps_addFeed_title": {
+    "message": "Legg til feeder i denne overvåkingslisten"
+  },
+  "overview_onboarding_steps_addFeed_description": {
+    "message": "Legg til RSS- og nettstedsfeeder i den valgte overvåkingslisten."
+  },
+  "overview_onboarding_steps_createMonitor_title": {
+    "message": "Opprett en monitor"
+  },
+  "overview_onboarding_steps_createMonitor_description": {
+    "message": "Velg feeder i overvåkingslisten, og angi deretter en tidsplan med forhåndsvalg."
+  },
+  "overview_onboarding_steps_reviewResults_title": {
+    "message": "Se gjennom resultater"
+  },
+  "overview_onboarding_steps_reviewResults_description": {
+    "message": "Åpne Aktivitet for status for monitorene, Oppdateringer for innsamlet innhold og Rapporter for genererte orienteringer."
+  },
+  "overview_onboarding_cta_addFeed": {
+    "message": "Legg til første feed"
+  },
+  "overview_onboarding_cta_createMonitor": {
+    "message": "Opprett første monitor"
+  },
+  "overview_onboarding_cta_reviewArticles": {
+    "message": "Åpne Oppdateringer"
+  },
+  "overview_onboarding_cta_guidedSetup": {
+    "message": "Legg til første innsamling"
+  },
+  "overview_onboarding_quickSetup_title": {
+    "message": "Legg til første innsamling"
+  },
+  "overview_onboarding_quickSetup_steps_review": {
+    "message": "Gjennomgang"
+  },
+  "overview_onboarding_quickSetup_help_feed": {
+    "message": "Legg til én eller flere feed-URL-er i denne overvåkingslisten. Du kan justere feedinnstillingene senere."
+  },
+  "overview_onboarding_quickSetup_help_monitor": {
+    "message": "Velg hvordan monitoren i denne overvåkingslisten kjører. Med forhåndsvalg slipper du å sette opp cron."
+  },
+  "overview_onboarding_quickSetup_help_review": {
+    "message": "Se gjennom de avgrensede feedene og monitoren før du legger dem til i denne overvåkingslisten."
+  },
+  "overview_onboarding_quickSetup_fields_sourceName": {
+    "message": "Feednavn"
+  },
+  "overview_onboarding_quickSetup_fields_sourceUrl": {
+    "message": "Feed-URL"
+  },
+  "overview_onboarding_quickSetup_fields_sourceType": {
+    "message": "Feedtype"
+  },
+  "overview_onboarding_quickSetup_fields_monitorName": {
+    "message": "Monitornavn"
+  },
+  "overview_onboarding_quickSetup_fields_schedule": {
+    "message": "Tidsplan"
+  },
+  "overview_onboarding_quickSetup_fields_intervalEvery": {
+    "message": "Hver"
+  },
+  "overview_onboarding_quickSetup_fields_intervalUnit": {
+    "message": "Intervallenhet"
+  },
+  "overview_onboarding_quickSetup_fields_weekday": {
+    "message": "Ukedag"
+  },
+  "overview_onboarding_quickSetup_fields_time": {
+    "message": "Tidspunkt"
+  },
+  "overview_onboarding_quickSetup_fields_cronExpression": {
+    "message": "Cron-uttrykk"
+  },
+  "overview_onboarding_quickSetup_fields_setupGoal": {
+    "message": "Mål for oppsettet"
+  },
+  "overview_onboarding_quickSetup_fields_audioBriefing": {
+    "message": "Lydorientering"
+  },
+  "overview_onboarding_quickSetup_fields_runNow": {
+    "message": "Kjør en testgenerering med en gang"
+  },
+  "overview_onboarding_quickSetup_hints_audioBriefing": {
+    "message": "Aktiver opplest orientering i tillegg til tekstrapporter."
+  },
+  "overview_onboarding_quickSetup_hints_runNow": {
+    "message": "Kjører én testgenerering etter oppsettet, slik at du kan kontrollere resultatet før neste planlagte kjøring."
+  },
+  "overview_onboarding_quickSetup_goal_briefing": {
+    "message": "Generer orienteringsrapporter"
+  },
+  "overview_onboarding_quickSetup_goal_triage": {
+    "message": "Bare gjennomgang av feeder"
+  },
+  "overview_onboarding_quickSetup_placeholders_sourceName": {
+    "message": "f.eks. Daglig teknologifeed"
+  },
+  "overview_onboarding_quickSetup_placeholders_monitorName": {
+    "message": "f.eks. Morgenorientering"
+  },
+  "overview_onboarding_quickSetup_validation_sourceNameRequired": {
+    "message": "Skriv inn et feednavn"
+  },
+  "overview_onboarding_quickSetup_validation_sourceUrlRequired": {
+    "message": "Skriv inn en feed-URL"
+  },
+  "overview_onboarding_quickSetup_validation_sourceUrlInvalid": {
+    "message": "Skriv inn en gyldig http(s)-URL"
+  },
+  "overview_onboarding_quickSetup_validation_sourceTypeRequired": {
+    "message": "Velg en feedtype"
+  },
+  "overview_onboarding_quickSetup_validation_monitorNameRequired": {
+    "message": "Skriv inn et monitornavn"
+  },
+  "overview_onboarding_quickSetup_schedule_none": {
+    "message": "Bare manuelt"
+  },
+  "overview_onboarding_quickSetup_schedule_hourly": {
+    "message": "Hver time"
+  },
+  "overview_onboarding_quickSetup_schedule_daily": {
+    "message": "Daglig kl. 08:00"
+  },
+  "overview_onboarding_quickSetup_schedule_weekdays": {
+    "message": "Hverdager kl. 08:00"
+  },
+  "overview_onboarding_quickSetup_schedule_interval": {
+    "message": "Hver N. time/minutt"
+  },
+  "overview_onboarding_quickSetup_schedule_dailySimple": {
+    "message": "Daglig"
+  },
+  "overview_onboarding_quickSetup_schedule_weekdaysSimple": {
+    "message": "Hverdager"
+  },
+  "overview_onboarding_quickSetup_schedule_weekly": {
+    "message": "Ukentlig"
+  },
+  "overview_onboarding_quickSetup_schedule_advanced": {
+    "message": "Avansert cron"
+  },
+  "overview_onboarding_quickSetup_schedule_dailyAt": {
+    "message": "Daglig kl. {{time}}"
+  },
+  "overview_onboarding_quickSetup_schedule_weekdaysAt": {
+    "message": "Hverdager kl. {{time}}"
+  },
+  "overview_onboarding_quickSetup_schedule_weeklyAt": {
+    "message": "{{weekday}} kl. {{time}}"
+  },
+  "overview_onboarding_quickSetup_schedule_customCron": {
+    "message": "Tilpasset cron: {{cron}}"
+  },
+  "overview_onboarding_quickSetup_intervalUnits_hours": {
+    "message": "Timer"
+  },
+  "overview_onboarding_quickSetup_intervalUnits_minutes": {
+    "message": "Minutter"
+  },
+  "overview_onboarding_quickSetup_weekdays_sun": {
+    "message": "Søndag"
+  },
+  "overview_onboarding_quickSetup_weekdays_mon": {
+    "message": "Mandag"
+  },
+  "overview_onboarding_quickSetup_weekdays_tue": {
+    "message": "Tirsdag"
+  },
+  "overview_onboarding_quickSetup_weekdays_wed": {
+    "message": "Onsdag"
+  },
+  "overview_onboarding_quickSetup_weekdays_thu": {
+    "message": "Torsdag"
+  },
+  "overview_onboarding_quickSetup_weekdays_fri": {
+    "message": "Fredag"
+  },
+  "overview_onboarding_quickSetup_weekdays_sat": {
+    "message": "Lørdag"
+  },
+  "overview_onboarding_quickSetup_review_schedule": {
+    "message": "Tidsplan"
+  },
+  "overview_onboarding_quickSetup_review_goal": {
+    "message": "Mål"
+  },
+  "overview_onboarding_quickSetup_review_audio": {
+    "message": "Lyd"
+  },
+  "overview_onboarding_quickSetup_review_runNow": {
+    "message": "Kjør test nå"
+  },
+  "overview_onboarding_quickSetup_review_destination": {
+    "message": "Etter oppretting"
+  },
+  "overview_onboarding_quickSetup_reviewDescription": {
+    "message": "Forhåndsvis eksempelkandidater og forventet orientering, og legg deretter til feeder og monitor i denne overvåkingslisten."
+  },
+  "overview_onboarding_quickSetup_candidatePreview_title": {
+    "message": "Forhåndsvisning av feedeksempler"
+  },
+  "overview_onboarding_quickSetup_candidatePreview_loading": {
+    "message": "Laster inn eksempelkandidater..."
+  },
+  "overview_onboarding_quickSetup_candidatePreview_empty": {
+    "message": "Ingen eksempelkandidater ennå. Du kan likevel legge til innsamlingen og kontrollere den med en testkjøring."
+  },
+  "overview_onboarding_quickSetup_candidatePreview_error": {
+    "message": "Kunne ikke laste inn forhåndsvisningen av feedeksempler akkurat nå. Du kan likevel legge til innsamlingen og kontrollere resultatet med en testkjøring."
+  },
+  "overview_onboarding_quickSetup_templatePreview_title": {
+    "message": "Forhåndsvisning av orientering (mal: {{template}})"
+  },
+  "overview_onboarding_quickSetup_templatePreview_none": {
+    "message": "Ingen orientering genereres når oppsettet bare gjelder gjennomgang av feeder."
+  },
+  "overview_onboarding_quickSetup_outcome_textOnly": {
+    "message": "Tekstorientering"
+  },
+  "overview_onboarding_quickSetup_outcome_textAndAudio": {
+    "message": "Orientering med tekst og lyd"
+  },
+  "overview_onboarding_quickSetup_outcome_triage": {
+    "message": "Bare sortering av oppdateringer"
+  },
+  "overview_onboarding_quickSetup_destinationHint_runNow": {
+    "message": "Starter én testkjøring med en gang og åpner detaljene i Aktivitet."
+  },
+  "overview_onboarding_quickSetup_destinationHint_briefing": {
+    "message": "Åpner Rapporter etter oppsettet. Bruk Kjør nå i Monitorer hvis du vil ha en orientering med en gang."
+  },
+  "overview_onboarding_quickSetup_destinationHint_triage": {
+    "message": "Åpner Monitorer etter oppsettet, slik at du kan kjøre kontroller når du er klar."
+  },
+  "overview_onboarding_quickSetup_actions_finish": {
+    "message": "Opprett innsamling"
+  },
+  "overview_onboarding_quickSetup_actions_finishWithTest": {
+    "message": "Opprett innsamling + kjør test"
+  },
+  "overview_onboarding_quickSetup_actions_retryPreview": {
+    "message": "Forhåndsvis på nytt"
+  },
+  "overview_onboarding_quickSetup_created": {
+    "message": "Første innsamling er lagt til. Feeder og monitor er klare."
+  },
+  "overview_onboarding_quickSetup_createdBriefing": {
+    "message": "Første innsamling er lagt til. Feeder og monitor er klare for orienteringsrapporter."
+  },
+  "overview_onboarding_quickSetup_createdAndRunning": {
+    "message": "Første innsamling er lagt til. Den første kjøringen har startet."
+  },
+  "overview_onboarding_quickSetup_testRunPending": {
+    "message": "Første innsamling er lagt til. Testkjøringen har startet. Åpne Aktivitet for fremdrift og Rapporter for genererte orienteringer."
+  },
+  "overview_onboarding_quickSetup_error": {
+    "message": "Kunne ikke legge til første innsamling."
+  },
+  "overview_setupComplete_title": {
+    "message": "Oppsettet er fullført"
+  },
+  "overview_setupComplete_nextRunDescription": {
+    "message": "Neste kjøring av monitoren er {{time}}. Nytt innhold vises i Oppdateringer og Aktivitet."
+  },
+  "overview_setupComplete_runNowDescription": {
+    "message": "Kjør en monitor fra Monitorer for å få de første oppdateringene og oppføringene i Aktivitet."
+  },
+  "overview_setupComplete_openActivity": {
+    "message": "Åpne Aktivitet"
+  },
+  "overview_cards_sources_title": {
+    "message": "Feeder"
+  },
+  "overview_cards_sources_total": {
+    "message": "Totalt"
+  },
+  "overview_cards_sources_healthy": {
+    "message": "Fungerer {{count}}"
+  },
+  "overview_cards_sources_degraded": {
+    "message": "Redusert {{count}}"
+  },
+  "overview_cards_sources_inactive": {
+    "message": "Inaktive {{count}}"
+  },
+  "overview_cards_jobs_title": {
+    "message": "Monitorer"
+  },
+  "overview_cards_jobs_active": {
+    "message": "Aktive"
+  },
+  "overview_cards_jobs_nextRun": {
+    "message": "Neste kjøring {{time}}"
+  },
+  "overview_cards_jobs_noNextRun": {
+    "message": "Ingen kommende planlagte kjøringer"
+  },
+  "overview_cards_items_title": {
+    "message": "Oppdateringer"
+  },
+  "overview_cards_items_unread": {
+    "message": "Uleste"
+  },
+  "overview_cards_runs_title": {
+    "message": "Aktivitet"
+  },
+  "overview_cards_runs_running": {
+    "message": "Kjører"
+  },
+  "overview_cards_runs_pending": {
+    "message": "Venter {{count}}"
+  },
+  "overview_failedRuns_empty": {
+    "message": "Ingen nylige feil"
+  },
+  "overview_failedRuns_viewRun": {
+    "message": "Vis kjøring"
+  },
+  "overview_failedRuns_failed": {
+    "message": "Mislyktes"
+  },
+  "overview_failedRuns_noError": {
+    "message": "Ingen feildetaljer tilgjengelig"
+  },
+  "guide_title": {
+    "message": "Omvisning i Overvåkingslister"
+  },
+  "guide_start": {
+    "message": "Start omvisning"
+  },
+  "guide_resume": {
+    "message": "Fortsett omvisningen"
+  },
+  "guide_restart": {
+    "message": "Start omvisningen på nytt"
+  },
+  "guide_skip": {
+    "message": "Hopp over"
+  },
+  "guide_finish": {
+    "message": "Fullfør"
+  },
+  "guide_progress": {
+    "message": "Trinn {{current}} av {{total}}"
+  },
+  "guide_completedTitle": {
+    "message": "Omvisningen er fullført"
+  },
+  "guide_completedDescription": {
+    "message": "Neste: følg statusen for monitorene i Aktivitet, se gjennom innsamlet innhold i Oppdateringer, og åpne genererte orienteringer i Rapporter."
+  },
+  "guide_openActivity": {
+    "message": "Åpne Aktivitet"
+  },
+  "guide_openArticles": {
+    "message": "Åpne Oppdateringer"
+  },
+  "guide_steps_sources_title": {
+    "message": "1. Legg til feeder"
+  },
+  "guide_steps_sources_description": {
+    "message": "Feeder er inndata for monitorer. Legg til RSS- og nettstedsfeeder før du planlegger kontroller."
+  },
+  "guide_steps_jobs_title": {
+    "message": "2. Opprett monitorer"
+  },
+  "guide_steps_jobs_description": {
+    "message": "Monitorer angir tidsplan, filtre og malbaserte rapporter, med valgfri lyd."
+  },
+  "guide_steps_runs_title": {
+    "message": "3. Kontroller aktivitet"
+  },
+  "guide_steps_runs_description": {
+    "message": "Aktivitet viser status, logger og feil for monitorene."
+  },
+  "guide_steps_items_title": {
+    "message": "4. Se gjennom oppdateringer"
+  },
+  "guide_steps_items_description": {
+    "message": "Oppdateringer er innhold samlet inn ved vellykkede kontroller, klart til sortering."
+  },
+  "guide_steps_outputs_title": {
+    "message": "5. Lever rapporter"
+  },
+  "guide_steps_outputs_description": {
+    "message": "Rapporter inneholder orienteringer generert fra monitorenes maler. Generer dem på nytt med en annen mal eller andre lydinnstillinger."
+  },
+  "teachPoints_jobs_title": {
+    "message": "Tips for oppsett av monitorer"
+  },
+  "teachPoints_jobs_description": {
+    "message": "Start med forhåndsvalgte tidsplaner. Bruk cron og avanserte filtre først etter den første vellykkede kontrollen."
+  },
+  "teachPoints_jobs_action": {
+    "message": "Åpne Maler"
+  },
+  "teachPoints_templates_title": {
+    "message": "Tips for oppsett av maler"
+  },
+  "teachPoints_templates_description": {
+    "message": "Start med en forhåndsvalgt mal, forhåndsvis endringene, og generer deretter rapporter på nytt for å sammenligne tekst og lyd."
+  },
+  "teachPoints_templates_action": {
+    "message": "Åpne Rapporter"
+  },
+  "notifications_viewRun": {
+    "message": "Vis kjøring"
+  },
+  "notifications_openActivity": {
+    "message": "Åpne Aktivitet"
+  },
+  "notifications_runCompletedTitle": {
+    "message": "Kjøringen er fullført"
+  },
+  "notifications_runCompletedDescription": {
+    "message": "Kjøring #{{id}} ble fullført."
+  },
+  "notifications_runCompletedGroupedTitle": {
+    "message": "Kjøringer fullført"
+  },
+  "notifications_runCompletedGroupedDescription": {
+    "message": "{{count}} kjøringer ble fullført."
+  },
+  "notifications_runFailedTitle": {
+    "message": "Kjøringen mislyktes"
+  },
+  "notifications_runFailedDescription": {
+    "message": "Kjøring #{{id}} mislyktes. {{hint}}"
+  },
+  "notifications_runFailedGroupedTitle": {
+    "message": "Flere kjøringer mislyktes"
+  },
+  "notifications_runFailedGroupedDescription": {
+    "message": "{{count}} kjøringer mislyktes. {{hint}}"
+  },
+  "notifications_retryTriggered": {
+    "message": "Nytt forsøk startet"
+  },
+  "notifications_retryFailed": {
+    "message": "Kunne ikke prøve kjøringen på nytt"
+  },
+  "notifications_runStalledTitle": {
+    "message": "Kjøringen ser ut til å ha stoppet opp"
+  },
+  "notifications_runStalledDescription": {
+    "message": "{{count}} kjøringer ser ut til å ha stoppet opp. {{hint}}"
+  },
+  "notifications_failureHints_tls": {
+    "message": "TLS/SSL-valideringen mislyktes. Kontroller sertifikatkjeden eller endepunktets URL."
+  },
+  "notifications_failureHints_stalled": {
+    "message": "Kjøringen ser ut til å ha stoppet opp etter {{minutes}} minutter. Åpne Aktivitet for å se loggene, og avbryt eller prøv igjen."
+  },
+  "notifications_failureHints_unknownEmpty": {
+    "message": "Åpne kjøringsdetaljene for å se loggene, og prøv igjen."
+  },
+  "errors_retry": {
+    "message": "Prøv igjen"
+  },
+  "errors_operation_load": {
+    "message": "laste inn"
+  },
+  "errors_operation_save": {
+    "message": "lagre"
+  },
+  "errors_operation_test": {
+    "message": "teste"
+  },
+  "errors_operation_retry": {
+    "message": "prøve på nytt med"
+  },
+  "errors_operation_delete": {
+    "message": "slette"
+  },
+  "errors_operation_cancel": {
+    "message": "avbryte"
+  },
+  "errors_operation_update": {
+    "message": "oppdatere"
+  },
+  "errors_title": {
+    "message": "Kunne ikke {{operation}} {{context}}."
+  },
+  "errors_details": {
+    "message": "Detaljer: {{message}}"
+  },
+  "errors_next_auth": {
+    "message": "Kontroller tillatelsene for innloggingen eller API-nøkkelen for {{context}}, og prøv igjen."
+  },
+  "errors_next_rateLimit": {
+    "message": "Kjør monitoren sjeldnere, eller vent litt før du prøver igjen."
+  },
+  "errors_next_timeout": {
+    "message": "Prøv igjen nå. Hvis dette fortsetter, reduser omfanget eller kjør sjeldnere."
+  },
+  "errors_next_validation": {
+    "message": "Se gjennom de uthevede verdiene for {{context}}, og prøv igjen."
+  },
+  "errors_next_tls": {
+    "message": "Kontroller TLS-sertifikatinnstillingene for endepunktet, og prøv igjen."
+  },
+  "errors_next_network": {
+    "message": "Kontroller servertilkoblingen og prøv igjen."
+  },
+  "errors_next_server": {
+    "message": "Prøv igjen om litt. Hvis det fortsetter å mislykkes, kontroller serverloggene."
+  },
+  "errors_next_notFound": {
+    "message": "Oppdater listen og kontroller at de forespurte postene fortsatt finnes."
+  },
+  "errors_next_generic": {
+    "message": "Prøv forespørselen på nytt. Hvis problemet fortsetter, se gjennom serverdiagnostikken."
+  },
+  "commandPalette_open": {
+    "message": "Kommandopalett"
+  },
+  "commandPalette_placeholder": {
+    "message": "Skriv en kommando eller søk..."
+  },
+  "commandPalette_noResults": {
+    "message": "Ingen samsvarende kommandoer"
+  },
+  "commandPalette_commands_openFeeds": {
+    "message": "Åpne Feeder"
+  },
+  "commandPalette_commands_openArticles": {
+    "message": "Åpne Oppdateringer"
+  },
+  "commandPalette_commands_openReports": {
+    "message": "Åpne Rapporter"
+  },
+  "commandPalette_commands_openMonitors": {
+    "message": "Åpne Monitorer"
+  },
+  "commandPalette_commands_openActivity": {
+    "message": "Åpne Aktivitet"
+  },
+  "commandPalette_commands_openTemplates": {
+    "message": "Åpne Maler"
+  },
+  "commandPalette_commands_refresh": {
+    "message": "Oppdater gjeldende visning"
+  },
+  "commandPalette_commands_openSettings": {
+    "message": "Åpne innstillinger"
+  },
+  "commandPalette_commands_startTour": {
+    "message": "Start omvisning"
+  },
+  "keyboardShortcuts_title": {
+    "message": "Tastatursnarveier"
+  },
+  "keyboardShortcuts_commandPalette": {
+    "message": "Kommandopalett"
+  },
+  "keyboardShortcuts_refresh": {
+    "message": "Oppdater"
+  },
+  "keyboardShortcuts_focusSearch": {
+    "message": "Gå til søkefeltet"
+  },
+  "keyboardShortcuts_showHelp": {
+    "message": "Vis snarveier"
+  },
+  "emptyState_feeds_description": {
+    "message": "Feeder er kildene monitorene dine sjekker for nytt innhold."
+  },
+  "emptyState_feeds_primaryCta": {
+    "message": "Legg til din første feed"
+  },
+  "emptyState_feeds_secondaryCta": {
+    "message": "Importer fra OPML"
+  },
+  "emptyState_monitors_description": {
+    "message": "Monitorer kjører etter en tidsplan og henter og behandler innhold fra feedene dine."
+  },
+  "emptyState_monitors_primaryCta": {
+    "message": "Opprett din første monitor"
+  },
+  "emptyState_activity_description": {
+    "message": "Aktivitet viser historikken for kjøringer av monitorer. Sett opp en monitor for å se aktivitet her."
+  },
+  "emptyState_activity_primaryCta": {
+    "message": "Sett opp en monitor"
+  },
+  "emptyState_articles_title": {
+    "message": "Ingen oppdateringer ennå"
+  },
+  "emptyState_articles_description": {
+    "message": "Oppdateringer er innhold samlet inn ved vellykkede kjøringer, klart til gjennomgang."
+  },
+  "emptyState_articles_primaryCta": {
+    "message": "Sett opp en monitor for å begynne å samle inn oppdateringer"
+  },
+  "emptyState_reports_description": {
+    "message": "Rapporter er orienteringer generert fra kjøringer av monitorer med malene dine."
+  },
+  "emptyState_reports_primaryCta": {
+    "message": "Kjør en monitor for å generere din første rapport"
+  },
+  "emptyState_templates_description": {
+    "message": "Maler bestemmer formatet og strukturen på rapportene du genererer."
+  },
+  "emptyState_templates_primaryCta": {
+    "message": "Opprett en mal"
+  },
+  "alerts_rulesTitle": {
+    "message": "Varselregler for innhold"
+  },
+  "alerts_inboxTitle": {
+    "message": "Innboks for varsler"
+  },
+  "alerts_inboxDescription": {
+    "message": "Se hvorfor et nytt element ga treff, og merk det som lest eller fjern det fra den aktive køen."
+  },
+  "alerts_createRule": {
+    "message": "Opprett regel"
+  },
+  "alerts_saveRule": {
+    "message": "Lagre regel"
+  },
+  "alerts_emptyRules": {
+    "message": "Ingen varselregler for innhold ennå."
+  },
+  "alerts_emptyInbox": {
+    "message": "Ingen innholdsvarsler samsvarer med disse filtrene."
+  },
+  "alerts_disabled": {
+    "message": "Deaktivert"
+  },
+  "alerts_enabledTooltip": {
+    "message": "Aktiver eller sett denne varselregelen på pause"
+  },
+  "alerts_sourceLink": {
+    "message": "Kilde"
+  },
+  "alerts_itemLink": {
+    "message": "Element"
+  },
+  "alerts_untitled": {
+    "message": "Varsel uten tittel"
+  },
+  "alerts_noWatchlist": {
+    "message": "Velg en overvåkingsliste for å administrere varselregler og se gjennom elementer med treff."
+  },
+  "alerts_loadRulesError": {
+    "message": "Kunne ikke laste inn varselreglene"
+  },
+  "alerts_loadAlertsError": {
+    "message": "Kunne ikke laste inn innholdsvarslene"
+  },
+  "alerts_updateRuleSuccess": {
+    "message": "Varselregelen er oppdatert."
+  },
+  "alerts_updateRuleError": {
+    "message": "Kunne ikke oppdatere varselregelen."
+  },
+  "alerts_deleteConfirmTitle": {
+    "message": "Slette varselregelen?"
+  },
+  "alerts_deleteConfirmContent": {
+    "message": "Regelen fjernes, men eksisterende varselhistorikk beholdes."
+  },
+  "alerts_deleteSuccess": {
+    "message": "Varselregelen er slettet."
+  },
+  "alerts_deleteError": {
+    "message": "Kunne ikke slette varselregelen."
+  },
+  "alerts_updateAlertSuccess": {
+    "message": "Varselet er oppdatert."
+  },
+  "alerts_updateAlertError": {
+    "message": "Kunne ikke oppdatere varselet."
+  },
+  "alerts_totalItems": {
+    "message": "{{total}} varsler"
+  },
+  "alerts_validation_required": {
+    "message": "Navn og mønster er påkrevd"
+  },
+  "alerts_validation_saveFailed": {
+    "message": "Kunne ikke lagre varselregelen"
+  },
+  "alerts_form_name": {
+    "message": "Regelnavn"
+  },
+  "alerts_form_kind": {
+    "message": "Regeltype"
+  },
+  "alerts_form_matchMode": {
+    "message": "Samsvarsmodus"
+  },
+  "alerts_form_severity": {
+    "message": "Alvorlighetsgrad"
+  },
+  "alerts_form_pattern": {
+    "message": "Mønster"
+  },
+  "alerts_filters_status": {
+    "message": "Varselstatus"
+  },
+  "alerts_filters_severity": {
+    "message": "Alvorlighetsgrad"
+  },
+  "alerts_filters_rule": {
+    "message": "Regel"
+  },
+  "alerts_filters_search": {
+    "message": "Søk i varsler"
+  },
+  "alerts_filters_allRules": {
+    "message": "Alle regler"
+  },
+  "alerts_filters_allSeverity": {
+    "message": "Alle alvorlighetsgrader"
+  },
+  "alerts_actions_markRead": {
+    "message": "Merk som lest"
+  },
+  "alerts_actions_markUnread": {
+    "message": "Merk som ulest"
+  },
+  "alerts_actions_dismiss": {
+    "message": "Avvis"
+  },
+  "alerts_ids_item": {
+    "message": "Element #{{id}}"
+  },
+  "alerts_ids_run": {
+    "message": "Kjøring #{{id}}"
+  },
+  "healthBar_toggleLabel": {
+    "message": "Vis/skjul statuslinjen"
+  },
+  "healthBar_refresh": {
+    "message": "Oppdater"
+  },
+  "healthBar_noData": {
+    "message": "Ingen data for overvåkingslisten ennå"
+  },
+  "healthBar_feedsSummary": {
+    "message": "{{count}} feeder"
+  },
+  "healthBar_monitorsActive": {
+    "message": "{{count}} aktive monitorer"
+  },
+  "healthBar_lastRun": {
+    "message": "Siste kjøring {{time}}"
+  },
+  "healthBar_nextRun": {
+    "message": "Neste kjøring {{time}}"
+  },
+  "healthBar_lastChecked": {
+    "message": "Kontrollert {{time}}"
+  },
+  "healthBar_runningNow": {
+    "message": "kjører nå"
+  },
+  "healthBar_articlesPending": {
+    "message": "{{count}} ventende oppdateringer"
+  },
+  "healthBar_attentionTooltip": {
+    "message": "{{count}} elementer trenger oppfølging"
+  },
+  "healthBar_feedsDegraded": {
+    "message": "{{count}} å se gjennom"
+  },
+  "healthBar_monitorsAttention": {
+    "message": "{{count}} må rettes"
+  },
+  "healthBar_runsRunning": {
+    "message": "{{count}} kjører"
+  },
+  "healthBar_runsFailed": {
+    "message": "{{count}} mislyktes"
+  },
+  "healthBar_runsFailedDetail": {
+    "message": "{{count}} nylige feil"
+  },
+  "healthBar_openActivityFailures": {
+    "message": "Åpne Aktivitet ({{count}} mislykkede)"
+  },
+  "healthBar_articlesUnread": {
+    "message": "uleste"
+  },
+  "healthBar_showAllViews": {
+    "message": "Vis alle visninger"
+  },
+  "help_docs": {
+    "message": "Dokumentasjon for Overvåkingslister"
+  },
+  "help_learnMore": {
+    "message": "Les mer"
+  },
+  "help_learnMoreTab": {
+    "message": "Les mer: {{tab}}"
+  },
+  "help_reportIssue": {
+    "message": "Rapporter et problem"
+  },
+  "help_openTopic": {
+    "message": "Åpne hjelp for {{topic}}"
+  },
+  "help_tabs_overview": {
+    "message": "Veiledning for Oversikt"
+  },
+  "help_tabs_sources": {
+    "message": "Oppsett av feeder"
+  },
+  "help_tabs_jobs": {
+    "message": "Planlegging av monitorer"
+  },
+  "help_tabs_runs": {
+    "message": "Veiledning for Aktivitet"
+  },
+  "help_tabs_items": {
+    "message": "Gjennomgang av oppdateringer"
+  },
+  "help_tabs_alerts": {
+    "message": "Veiledning for varsler"
+  },
+  "help_tabs_outputs": {
+    "message": "Veiledning for rapporter"
+  },
+  "help_tabs_templates": {
+    "message": "Utforming av maler"
+  },
+  "help_tabs_settings": {
+    "message": "Innstillinger for arbeidsområdet"
+  },
+  "help_topics_opml_label": {
+    "message": "Import av feeder fra OPML"
+  },
+  "help_topics_opml_title": {
+    "message": "Importer mange feeder raskt"
+  },
+  "help_topics_opml_description": {
+    "message": "Bruk OPML når du flytter feedlister fra en annen leser, så tar oppsettet noen minutter i stedet for manuell registrering."
+  },
+  "help_topics_cron_label": {
+    "message": "planlegging med cron"
+  },
+  "help_topics_cron_title": {
+    "message": "Angi en pålitelig tidsplan for monitoren"
+  },
+  "help_topics_cron_description": {
+    "message": "Start med forhåndsvalg for daglige kjøringer eller kjøringer på hverdager. Bruk cron bare når du trenger et nøyaktig tilpasset tidspunkt."
+  },
+  "help_topics_ttl_label": {
+    "message": "oppbevaringstid"
+  },
+  "help_topics_ttl_title": {
+    "message": "Styr hvor lenge rapporter er tilgjengelige"
+  },
+  "help_topics_ttl_description": {
+    "message": "Angi oppbevaringstiden slik at orienteringer bare beholdes så lenge gjennomgangen din trenger dem, før de ryddes automatisk."
+  },
+  "help_topics_jinja2_label": {
+    "message": "Jinja2-maler"
+  },
+  "help_topics_jinja2_title": {
+    "message": "Tilpass formatet på orienteringen"
+  },
+  "help_topics_jinja2_description": {
+    "message": "Start med en forhåndsvalgt rapportmal, og rediger deretter delene for å forme tonen, strukturen og lydmanuset i orienteringen."
+  },
+  "help_topics_claimClusters_label": {
+    "message": "sporing av påstander"
+  },
+  "help_topics_claimClusters_title": {
+    "message": "Spor gjentatte påstander på tvers av kilder"
+  },
+  "help_topics_claimClusters_description": {
+    "message": "Abonner på grupper av påstander for å følge hvordan samme påstand utvikler seg på tvers av feeder uten manuell merking."
+  },
+  "sources_title": {
+    "message": "Feeder"
+  },
+  "sources_addSource": {
+    "message": "Legg til feed"
+  },
+  "sources_editSource": {
+    "message": "Rediger feed"
+  },
+  "sources_searchPlaceholder": {
+    "message": "Søk i feeder..."
+  },
+  "sources_filterByTag": {
+    "message": "Filtrer etter etikett"
+  },
+  "sources_filterByType": {
+    "message": "Filtrer etter type"
+  },
+  "sources_totalItems": {
+    "message": "{{total}} feeder"
+  },
+  "sources_fetchError": {
+    "message": "Kunne ikke laste inn feeder"
+  },
+  "sources_saveError": {
+    "message": "Kunne ikke lagre feeden"
+  },
+  "sources_deleteError": {
+    "message": "Kunne ikke slette feeden"
+  },
+  "sources_toggleError": {
+    "message": "Kunne ikke oppdatere feeden"
+  },
+  "sources_created": {
+    "message": "Feeden er opprettet"
+  },
+  "sources_updated": {
+    "message": "Feeden er oppdatert"
+  },
+  "sources_deleted": {
+    "message": "Feeden er slettet"
+  },
+  "sources_undoDeleteTitle": {
+    "message": "Feeden er slettet"
+  },
+  "sources_undoDeleteDescription": {
+    "message": "Du kan angre i {{seconds}} sekunder og gjenopprette feedens etiketter, grupper og aktive status."
+  },
+  "sources_undoBulkDeleteTitle": {
+    "message": "{{count}} feeder slettet"
+  },
+  "sources_undoBulkDeleteDescription": {
+    "message": "Du kan angre i {{seconds}} sekunder og gjenopprette slettede feeder, etiketter, grupper og aktiv status."
+  },
+  "sources_undoBulkDeleteVariableWindowHint": {
+    "message": "Noen feeder utløper tidligere. Bruk Angre før tiden går ut."
+  },
+  "sources_undoBulkRestorePartialError": {
+    "message": "{{restored}} gjenopprettet, {{failed}} kunne ikke gjenopprettes. Oppdater Feeder og prøv igjen mens det fortsatt er mulig å angre."
+  },
+  "sources_undoRestoreError": {
+    "message": "Kunne ikke gjenopprette denne feeden. Oppdater Feeder og prøv igjen mens det fortsatt er mulig å angre."
+  },
+  "sources_enabled": {
+    "message": "Feeden er aktivert"
+  },
+  "sources_disabled": {
+    "message": "Feeden er deaktivert"
+  },
+  "sources_toggleActiveAria": {
+    "message": "Bytt aktiv status for {{name}}"
+  },
+  "sources_selectSourceAria": {
+    "message": "Velg {{name}}"
+  },
+  "sources_deleteConfirm": {
+    "message": "Slette denne feeden?"
+  },
+  "sources_deleteConfirmDescription": {
+    "message": "Du kan angre slettingen i {{seconds}} sekunder."
+  },
+  "sources_deleteConfirmForce": {
+    "message": "Slett likevel"
+  },
+  "sources_deleteConfirmInUseTitle": {
+    "message": "Feeden brukes av aktive monitorer"
+  },
+  "sources_deleteUsageLookupError": {
+    "message": "Kunne ikke kontrollere om aktive monitorer bruker feeden før sletting."
+  },
+  "sources_never": {
+    "message": "Aldri"
+  },
+  "sources_groupFilterError": {
+    "message": "Kunne ikke laste inn gruppefilteret"
+  },
+  "sources_export": {
+    "message": "Eksporter OPML"
+  },
+  "sources_exported": {
+    "message": "OPML er eksportert"
+  },
+  "sources_exportError": {
+    "message": "Kunne ikke eksportere OPML"
+  },
+  "sources_import": {
+    "message": "Importer OPML"
+  },
+  "sources_importTitle": {
+    "message": "Importer OPML"
+  },
+  "sources_importDrop": {
+    "message": "Slipp OPML-filen her eller klikk for å laste opp"
+  },
+  "sources_importHint": {
+    "message": "Støtter vanlige OPML-eksporter"
+  },
+  "sources_imported": {
+    "message": "OPML er importert"
+  },
+  "sources_importError": {
+    "message": "Kunne ikke importere OPML"
+  },
+  "sources_importGroup": {
+    "message": "Tilordne gruppe"
+  },
+  "sources_importGroupPlaceholder": {
+    "message": "Ingen"
+  },
+  "sources_importTags": {
+    "message": "Legg til etiketter"
+  },
+  "sources_importTagsPlaceholder": {
+    "message": "Velg etiketter"
+  },
+  "sources_importActive": {
+    "message": "Sett som aktive"
+  },
+  "sources_importSelectedFile": {
+    "message": "Valgt: {{file}}"
+  },
+  "sources_importPreviewError": {
+    "message": "Kunne ikke forhåndsvise OPML-filen"
+  },
+  "sources_importPreviewLookupError": {
+    "message": "Kunne ikke laste inn eksisterende feeder for duplikatkontroll."
+  },
+  "sources_importPreviewLoadingExisting": {
+    "message": "Laster inn eksisterende feeder for duplikatkontroll..."
+  },
+  "sources_importPreviewSummaryTitle": {
+    "message": "Sammendrag av forhåndskontroll"
+  },
+  "sources_importPreviewSummary": {
+    "message": "{{ready}} klare, {{duplicateExisting}} duplikater av eksisterende, {{duplicateFile}} duplikater i filen, {{invalidUrl}} ugyldige URL-er, {{missingUrl}} manglende URL-er."
+  },
+  "sources_importPreviewParseError": {
+    "message": "Kunne ikke tolke denne OPML-filen. Kontroller at den inneholder outline-noder med xmlUrl-attributter."
+  },
+  "sources_importPreviewNothingToImport": {
+    "message": "Ingen gyldige feeder å importere."
+  },
+  "sources_importPreviewStatusTitle": {
+    "message": "Status for forhåndskontroll"
+  },
+  "sources_importPreviewStatus_ready": {
+    "message": "Klar"
+  },
+  "sources_importPreviewStatus_duplicate_existing": {
+    "message": "Duplikat (eksisterende)"
+  },
+  "sources_importPreviewStatus_duplicate_file": {
+    "message": "Duplikat (fil)"
+  },
+  "sources_importPreviewStatus_missing_url": {
+    "message": "Mangler URL"
+  },
+  "sources_importPreviewStatus_invalid_url": {
+    "message": "Ugyldig URL"
+  },
+  "sources_importSummary": {
+    "message": "Sammendrag av import"
+  },
+  "sources_importSummaryDesc": {
+    "message": "{{created}} opprettet, {{skipped}} hoppet over, {{errors}} feil"
+  },
+  "sources_importRetryFailed": {
+    "message": "Prøv bare mislykkede på nytt"
+  },
+  "sources_importRetryFailedNone": {
+    "message": "Ingen mislykkede feeder kan prøves på nytt."
+  },
+  "sources_importRetryFailedError": {
+    "message": "Kunne ikke prøve mislykkede feeder på nytt."
+  },
+  "sources_importExportFailedCsv": {
+    "message": "Eksporter mislykkede som CSV"
+  },
+  "sources_importExportFailedJson": {
+    "message": "Eksporter mislykkede som JSON"
+  },
+  "sources_importReasonCode": {
+    "message": "Årsakskode"
+  },
+  "sources_selectedCount": {
+    "message": "{{count}} valgt"
+  },
+  "sources_bulkEnable": {
+    "message": "Aktiver"
+  },
+  "sources_bulkEnableConfirmTitle": {
+    "message": "Aktivere valgte feeder?"
+  },
+  "sources_bulkDisable": {
+    "message": "Deaktiver"
+  },
+  "sources_bulkDisableConfirmTitle": {
+    "message": "Deaktivere valgte feeder?"
+  },
+  "sources_bulkToggleConfirmDescription": {
+    "message": "{{total}} valgt ({{active}} aktive, {{inactive}} inaktive). {{impacted}} endrer status."
+  },
+  "sources_moveSelectGroup": {
+    "message": "Flytt til gruppe"
+  },
+  "sources_moveTargetNone": {
+    "message": "Ingen gruppe"
+  },
+  "sources_moveUnknownGroup": {
+    "message": "Valgt gruppe"
+  },
+  "sources_bulkMove": {
+    "message": "Flytt"
+  },
+  "sources_bulkMoveConfirmTitle": {
+    "message": "Flytte {{count}} valgte feeder?"
+  },
+  "sources_bulkMoveConfirmDescription": {
+    "message": "Feedene tilordnes {{group}}."
+  },
+  "sources_bulkMoveError": {
+    "message": "Kunne ikke flytte feedene"
+  },
+  "sources_bulkMovePartial": {
+    "message": "Flyttet {{success}} feeder, {{failed}} mislyktes"
+  },
+  "sources_undoBulkMoveTitle": {
+    "message": "{{count}} feeder flyttet"
+  },
+  "sources_undoBulkMoveDescription": {
+    "message": "Du kan angre i {{seconds}} sekunder og gjenopprette tidligere grupper."
+  },
+  "sources_undoBulkMovePartialError": {
+    "message": "{{restored}} gjenopprettet, {{failed}} kunne ikke gjenopprettes"
+  },
+  "sources_bulkDelete": {
+    "message": "Slett"
+  },
+  "sources_bulkDeleteConfirmTitle": {
+    "message": "Slette {{count}} valgte feeder?"
+  },
+  "sources_bulkDeleteConfirmDescription": {
+    "message": "Dette sletter {{count}} feeder ({{active}} aktive, {{inactive}} inaktive). Du kan angre i {{seconds}} sekunder."
+  },
+  "sources_bulkUpdatePartial": {
+    "message": "Oppdaterte {{success}} feeder, {{failed}} mislyktes"
+  },
+  "sources_bulkDeletePartial": {
+    "message": "Slettet {{success}} feeder, {{failed}} mislyktes"
+  },
+  "sources_bulkDeleteError": {
+    "message": "Kunne ikke slette feedene"
+  },
+  "sources_bulkError": {
+    "message": "Kunne ikke oppdatere feedene"
+  },
+  "sources_undoBulkToggleTitle": {
+    "message": "{{count}} feeder oppdatert"
+  },
+  "sources_undoBulkToggleDescription": {
+    "message": "Du kan angre i {{seconds}} sekunder og gjenopprette feedenes tidligere status."
+  },
+  "sources_undoBulkTogglePartialError": {
+    "message": "{{restored}} gjenopprettet, {{failed}} kunne ikke gjenopprettes"
+  },
+  "sources_checkNowForSourceAria": {
+    "message": "Kontroller nå: {{name}}"
+  },
+  "sources_editSourceAria": {
+    "message": "Rediger {{name}}"
+  },
+  "sources_deleteSourceAria": {
+    "message": "Slett {{name}}"
+  },
+  "sources_columns_name": {
+    "message": "Navn"
+  },
+  "sources_columns_tags": {
+    "message": "Etiketter"
+  },
+  "sources_columns_active": {
+    "message": "Aktiv"
+  },
+  "sources_columns_error": {
+    "message": "Feil"
+  },
+  "sources_columns_actions": {
+    "message": "Handlinger"
+  },
+  "sources_types_rss": {
+    "message": "RSS-feed"
+  },
+  "sources_types_site": {
+    "message": "Nettsted"
+  },
+  "sources_types_forumComingSoon": {
+    "message": "Forum (kommer snart)"
+  },
+  "sources_form_name": {
+    "message": "Navn"
+  },
+  "sources_form_nameRequired": {
+    "message": "Skriv inn et navn"
+  },
+  "sources_form_nameTooLong": {
+    "message": "Navnet må være kortere enn 200 tegn"
+  },
+  "sources_form_namePlaceholder": {
+    "message": "f.eks. Daglige teknologinyheter"
+  },
+  "sources_form_urlRequired": {
+    "message": "Skriv inn en URL"
+  },
+  "sources_form_urlInvalid": {
+    "message": "Skriv inn en gyldig URL"
+  },
+  "sources_form_urlPlaceholder": {
+    "message": "f.eks. https://example.com/feed.xml"
+  },
+  "sources_form_testSource": {
+    "message": "Test feed"
+  },
+  "sources_form_testSourceHint": {
+    "message": "Henter en rask forhåndsvisning av denne feeden. Ulagrede endringer av URL eller type testes også."
+  },
+  "sources_form_testSourceDraftHint": {
+    "message": "Kjør Test feed for å kontrollere tilkoblingen med URL og type før du lagrer."
+  },
+  "sources_form_testSourceRequiresSave": {
+    "message": "Opprett feeden først, og kjør deretter Test feed for å kontrollere at den kan nås."
+  },
+  "sources_form_testSourceNoItems": {
+    "message": "Testen er fullført, men ingen elementer ble returnert til forhåndsvisningen."
+  },
+  "sources_form_testSourceErrorHintForumDisabled": {
+    "message": "Forumfeeder er ikke aktivert ennå. Bytt type til RSS-feed eller Nettsted."
+  },
+  "sources_form_testSourceErrorHintYoutube": {
+    "message": "Bruk en kanonisk URL for YouTube-feeden (channel_id eller playlist_id), og prøv igjen."
+  },
+  "sources_form_testSourceErrorHintNotFound": {
+    "message": "Denne lagrede feeden finnes ikke lenger. Oppdater feedene og åpne den på nytt."
+  },
+  "sources_form_testSourceErrorHintNetwork": {
+    "message": "Kontroller servertilkoblingen, og kjør deretter Test feed på nytt."
+  },
+  "sources_form_testSourceErrorHintGeneric": {
+    "message": "Se gjennom URL og feedtype, og prøv igjen. Hvis problemet vedvarer, kontroller serverloggene."
+  },
+  "sources_form_testSourceSummary": {
+    "message": "Testsammendrag"
+  },
+  "sources_form_typeRequired": {
+    "message": "Velg en type"
+  },
+  "sources_form_forumDisabledHelp": {
+    "message": "Overvåking av forum kommer snart. Bruk RSS-feed eller Nettsted inntil videre."
+  },
+  "sources_form_tags": {
+    "message": "Etiketter"
+  },
+  "sources_form_tagsPlaceholder": {
+    "message": "Legg til eller velg etiketter"
+  },
+  "groups_title": {
+    "message": "Grupper"
+  },
+  "groups_create": {
+    "message": "Opprett gruppe"
+  },
+  "groups_edit": {
+    "message": "Rediger gruppe"
+  },
+  "groups_created": {
+    "message": "Gruppen er opprettet"
+  },
+  "groups_updated": {
+    "message": "Gruppen er oppdatert"
+  },
+  "groups_createError": {
+    "message": "Kunne ikke opprette gruppen"
+  },
+  "groups_updateError": {
+    "message": "Kunne ikke oppdatere gruppen"
+  },
+  "groups_deleteConfirm": {
+    "message": "Slette denne gruppen?"
+  },
+  "groups_deleted": {
+    "message": "Gruppen er slettet"
+  },
+  "groups_deleteError": {
+    "message": "Kunne ikke slette gruppen"
+  },
+  "groups_parentCycleError": {
+    "message": "En gruppe kan ikke flyttes inn i seg selv eller i en av undergruppene sine."
+  },
+  "groups_nameRequired": {
+    "message": "Skriv inn et navn"
+  },
+  "groups_descriptionPlaceholder": {
+    "message": "Valgfri beskrivelse"
+  },
+  "groups_none": {
+    "message": "Ingen"
+  },
+  "groups_fields_name": {
+    "message": "Navn"
+  },
+  "groups_fields_description": {
+    "message": "Beskrivelse"
+  },
+  "groups_fields_parent": {
+    "message": "Overordnet gruppe"
+  },
+  "jobs_title": {
+    "message": "Monitorer"
+  },
+  "jobs_description": {
+    "message": "Opprett monitorer som automatisk henter og behandler oppdateringer fra feedene dine."
+  },
+  "jobs_addJob": {
+    "message": "Legg til monitor"
+  },
+  "jobs_editJob": {
+    "message": "Rediger monitor"
+  },
+  "jobs_totalItems": {
+    "message": "{{total}} monitorer"
+  },
+  "jobs_fetchError": {
+    "message": "Kunne ikke laste inn monitorer"
+  },
+  "jobs_saveError": {
+    "message": "Kunne ikke lagre monitoren"
+  },
+  "jobs_deleteError": {
+    "message": "Kunne ikke slette monitoren"
+  },
+  "jobs_toggleError": {
+    "message": "Kunne ikke oppdatere monitoren"
+  },
+  "jobs_runError": {
+    "message": "Kunne ikke starte kjøringen"
+  },
+  "jobs_created": {
+    "message": "Monitoren er opprettet"
+  },
+  "jobs_updated": {
+    "message": "Monitoren er oppdatert"
+  },
+  "jobs_deleted": {
+    "message": "Monitoren er slettet"
+  },
+  "jobs_undoDeleteTitle": {
+    "message": "Monitoren er slettet"
+  },
+  "jobs_undoDeleteDescription": {
+    "message": "Du kan angre i {{seconds}} sekunder og gjenopprette monitorens tidsplan, feeder og leveringsinnstillinger."
+  },
+  "jobs_undoRestoreError": {
+    "message": "Kunne ikke gjenopprette denne monitoren. Oppdater Monitorer og prøv igjen mens det fortsatt er mulig å angre."
+  },
+  "jobs_enabled": {
+    "message": "Monitoren er aktivert"
+  },
+  "jobs_disabled": {
+    "message": "Monitoren er deaktivert"
+  },
+  "jobs_toggleActiveAria": {
+    "message": "Bytt aktiv status for {{name}}"
+  },
+  "jobs_runTriggered": {
+    "message": "Kjøringen er startet"
+  },
+  "jobs_deleteConfirm": {
+    "message": "Slette denne monitoren?"
+  },
+  "jobs_deleteConfirmDescription": {
+    "message": "Du kan angre slettingen i {{seconds}} sekunder."
+  },
+  "jobs_deleteConfirmDeliveryWarning": {
+    "message": "Denne monitoren har konfigurerte leveringsinnstillinger (e-post, Chatbook). Hvis du sletter den, fjernes planlagte leveranser."
+  },
+  "jobs_runNow": {
+    "message": "Kjør nå"
+  },
+  "jobs_runNowDisabledHint": {
+    "message": "Aktiver monitoren for å kjøre den manuelt"
+  },
+  "jobs_compactSummary": {
+    "message": "{{scope}} • {{filters}} filtre"
+  },
+  "jobs_audioEnabledChip": {
+    "message": "Lyd på"
+  },
+  "jobs_previewForMonitorAria": {
+    "message": "Forhåndsvis {{name}}"
+  },
+  "jobs_editMonitorAria": {
+    "message": "Rediger {{name}}"
+  },
+  "jobs_deleteMonitorAria": {
+    "message": "Slett {{name}}"
+  },
+  "jobs_noFilters": {
+    "message": "Ingen filtre"
+  },
+  "jobs_never": {
+    "message": "Aldri"
+  },
+  "jobs_pending": {
+    "message": "Venter"
+  },
+  "jobs_notScheduled": {
+    "message": "Ikke planlagt"
+  },
+  "jobs_columns_name": {
+    "message": "Navn"
+  },
+  "jobs_columns_schedule": {
+    "message": "Tidsplan"
+  },
+  "jobs_columns_scope": {
+    "message": "Feeder"
+  },
+  "jobs_columns_filters": {
+    "message": "Filtre"
+  },
+  "jobs_columns_lastRun": {
+    "message": "Siste kjøring"
+  },
+  "jobs_columns_nextRun": {
+    "message": "Neste kjøring"
+  },
+  "jobs_columns_active": {
+    "message": "Aktiv"
+  },
+  "jobs_columns_actions": {
+    "message": "Handlinger"
+  },
+  "jobs_form_name": {
+    "message": "Navn"
+  },
+  "jobs_form_nameRequired": {
+    "message": "Skriv inn et navn"
+  },
+  "jobs_form_nameTooLong": {
+    "message": "Navnet må være kortere enn 200 tegn"
+  },
+  "jobs_form_namePlaceholder": {
+    "message": "f.eks. Daglige teknologinyheter"
+  },
+  "jobs_form_description": {
+    "message": "Beskrivelse"
+  },
+  "jobs_form_descriptionPlaceholder": {
+    "message": "Valgfri beskrivelse av hva monitoren gjør"
+  },
+  "jobs_form_active": {
+    "message": "Aktiv"
+  },
+  "jobs_form_scope": {
+    "message": "Feeder som skal tas med"
+  },
+  "jobs_form_scopeRequired": {
+    "message": "Velg minst én feed, gruppe eller etikett"
+  },
+  "jobs_form_scopeRemediation": {
+    "message": "Velg minst én feed, gruppe eller etikett før du lagrer."
+  },
+  "jobs_form_modeLabel": {
+    "message": "Oppsettsmodus"
+  },
+  "jobs_form_modeBasic": {
+    "message": "Enkel"
+  },
+  "jobs_form_modeAdvanced": {
+    "message": "Avansert"
+  },
+  "jobs_form_modeHelpBasic": {
+    "message": "Enkel modus skjuler valgfrie filtre og finjustering av levering, slik at du kan sette opp en monitor raskere."
+  },
+  "jobs_form_modeHelpAdvanced": {
+    "message": "Avansert modus viser alle innstillinger for tidsplan, filtrering, oppbevaring og levering."
+  },
+  "jobs_form_modeHiddenSettingsNotice": {
+    "message": "Avanserte innstillinger beholdes og gjelder fortsatt, men de er skjult i enkel modus."
+  },
+  "jobs_form_scheduleTooFrequent": {
+    "message": "Tidsplanen er for hyppig. Korteste intervall er {{minutes}} minutter."
+  },
+  "jobs_form_scheduleRequiredForBasic": {
+    "message": "Angi en tidsplan før du går videre til gjennomgangen."
+  },
+  "jobs_form_schedule": {
+    "message": "Tidsplan"
+  },
+  "jobs_form_emailRecipientsInvalidInline": {
+    "message": "Ugyldige adresser: {{emails}}"
+  },
+  "jobs_form_emailRecipientsInvalidSubmit": {
+    "message": "Rett ugyldige e-postmottakere før du lagrer."
+  },
+  "jobs_form_emailRecipientsRemediation": {
+    "message": "Fjern eller rett ugyldige mottakeradresser."
+  },
+  "jobs_form_audioBriefing": {
+    "message": "Lydorientering"
+  },
+  "jobs_form_audioVoice": {
+    "message": "Stemme"
+  },
+  "jobs_form_audioSpeed": {
+    "message": "Hastighet"
+  },
+  "jobs_form_audioTargetMinutes": {
+    "message": "Målvarighet (minutter)"
+  },
+  "jobs_form_audioHint": {
+    "message": "Aktiver opplest orientering i tillegg til tekstrapporter. Behold standardverdiene for raskest oppsett."
+  },
+  "jobs_form_audioPracticalHint": {
+    "message": "Praktisk standard: stemmen Alloy med hastighet 1.0 og 8 minutters målvarighet. Juster etter den første kjøringen."
+  },
+  "jobs_form_audioItemCapHint": {
+    "message": "Lydorienteringer inneholder for øyeblikket opptil 100 elementer per kjøring. Stram inn filtrene for en mer fokusert opplesning."
+  },
+  "jobs_form_showAudioAdvanced": {
+    "message": "Vis avanserte lydalternativer"
+  },
+  "jobs_form_hideAudioAdvanced": {
+    "message": "Skjul avanserte lydalternativer"
+  },
+  "jobs_form_audioBackgroundTrack": {
+    "message": "URI for bakgrunnsspor"
+  },
+  "jobs_form_audioBackgroundTrackInvalid": {
+    "message": "Bakgrunnssporet må begynne med https://, http:// eller file://."
+  },
+  "jobs_form_audioVoiceMap": {
+    "message": "Stemmetilordning (JSON)"
+  },
+  "jobs_form_audioVoiceMapInvalid": {
+    "message": "Stemmetilordningen må være gyldig JSON med strengpar av markør og stemme."
+  },
+  "jobs_form_audioAdvancedHint": {
+    "message": "Bruk avanserte alternativer bare hvis du trenger å mikse inn et lydspor eller tilordne stemmer til deltakere."
+  },
+  "jobs_form_audioTestButton": {
+    "message": "Test lydinnstillinger"
+  },
+  "jobs_form_audioTestHint": {
+    "message": "Generer en kort prøve slik at du kan kontrollere stemme og hastighet før du lagrer."
+  },
+  "jobs_form_audioTestLoading": {
+    "message": "Genererer lydprøve..."
+  },
+  "jobs_form_audioTestReady": {
+    "message": "Prøven er klar. Lytt før du lagrer."
+  },
+  "jobs_form_audioTestError": {
+    "message": "Kunne ikke generere lydprøven. Kontroller stemme og hastighet, og prøv igjen."
+  },
+  "jobs_form_audioTestSampleText": {
+    "message": "Eksempel på en orientering med de viktigste sakene. Dette er en rask lydsjekk før du lagrer monitoren."
+  },
+  "jobs_form_audioTestContext": {
+    "message": "lydprøven"
+  },
+  "jobs_form_filters": {
+    "message": "Filtre"
+  },
+  "jobs_form_presetMeceMd": {
+    "message": "Strukturert gjennomgang (Markdown)"
+  },
+  "jobs_form_retentionDefault": {
+    "message": "Standard oppbevaringstid"
+  },
+  "jobs_form_retentionTemporary": {
+    "message": "Midlertidig oppbevaringstid"
+  },
+  "jobs_form_retentionDefaultPlaceholder": {
+    "message": "Serverens standardverdi"
+  },
+  "jobs_form_retentionTemporaryPlaceholder": {
+    "message": "Serverens midlertidige standardverdi"
+  },
+  "jobs_form_retentionDefaultPreview": {
+    "message": "Lagres internt som {{seconds}} sekunder"
+  },
+  "jobs_form_retentionTemporaryPreview": {
+    "message": "Lagres internt som {{seconds}} sekunder"
+  },
+  "jobs_form_retentionUnit_seconds": {
+    "message": "Sekunder"
+  },
+  "jobs_form_retentionUnit_minutes": {
+    "message": "Minutter"
+  },
+  "jobs_form_retentionUnit_hours": {
+    "message": "Timer"
+  },
+  "jobs_form_retentionUnit_days": {
+    "message": "Dager"
+  },
+  "jobs_form_retentionUnit_weeks": {
+    "message": "Uker"
+  },
+  "jobs_form_presetHint": {
+    "message": "Forhåndsvalg fyller ut mal og leveringsinnstillinger. Strukturert gjennomgang deler innholdet inn i deler som ikke overlapper, slik at det blir lettere å få oversikt."
+  },
+  "jobs_form_previewLoadError": {
+    "message": "Kunne ikke laste inn eksempelkandidater for denne monitoren."
+  },
+  "jobs_form_previewCreateHint": {
+    "message": "Lagre monitoren én gang for å laste inn eksempelkandidater til forhåndsvisningen av filtre."
+  },
+  "jobs_form_liveSummaryTitle": {
+    "message": "Sammendrag av oppsettet"
+  },
+  "jobs_form_liveSummary_unnamed": {
+    "message": "Monitor uten navn"
+  },
+  "jobs_form_liveSummary_scope": {
+    "message": "Omfang"
+  },
+  "jobs_form_liveSummary_schedule": {
+    "message": "Tidsplan"
+  },
+  "jobs_form_liveSummary_filters": {
+    "message": "Filtre"
+  },
+  "jobs_form_liveSummary_notScheduled": {
+    "message": "Ikke planlagt"
+  },
+  "jobs_form_liveSummary_filtersConfigured": {
+    "message": "{{count}} filtre konfigurert"
+  },
+  "jobs_form_liveSummary_noFilters": {
+    "message": "Ingen filtre konfigurert"
+  },
+  "jobs_form_steps_scope": {
+    "message": "Omfang"
+  },
+  "jobs_form_steps_schedule": {
+    "message": "Tidsplan"
+  },
+  "jobs_form_steps_output": {
+    "message": "Utdata"
+  },
+  "jobs_form_steps_review": {
+    "message": "Gjennomgang"
+  },
+  "jobs_form_steps_back": {
+    "message": "Tilbake"
+  },
+  "jobs_form_steps_next": {
+    "message": "Neste"
+  },
+  "jobs_form_steps_reviewTitle": {
+    "message": "Se gjennom oppsettet av monitoren"
+  },
+  "jobs_form_steps_reviewScope": {
+    "message": "Omfang"
+  },
+  "jobs_form_steps_reviewSchedule": {
+    "message": "Tidsplan"
+  },
+  "jobs_form_steps_reviewOutput": {
+    "message": "Rapportmal"
+  },
+  "jobs_form_steps_reviewAudio": {
+    "message": "Lydorientering"
+  },
+  "jobs_form_steps_reviewHint": {
+    "message": "Bruk Opprett/Lagre for å fullføre monitoren."
+  },
+  "jobs_noFeeds": {
+    "message": "Ingen feeder valgt"
+  },
+  "jobs_scope_sources": {
+    "message": "Feeder"
+  },
+  "jobs_scope_groups": {
+    "message": "Grupper"
+  },
+  "jobs_scope_tags": {
+    "message": "Etiketter"
+  },
+  "jobs_scope_selectSources": {
+    "message": "Velg feeder som skal tas med"
+  },
+  "jobs_scope_selectGroups": {
+    "message": "Velg grupper som skal tas med"
+  },
+  "jobs_scope_selectTags": {
+    "message": "Velg etiketter som skal tas med"
+  },
+  "jobs_scope_sourcesHelp": {
+    "message": "Monitoren henter direkte fra valgte feeder"
+  },
+  "jobs_scope_groupsHelp": {
+    "message": "Monitoren henter fra alle feeder i valgte grupper"
+  },
+  "jobs_scope_tagsHelp": {
+    "message": "Monitoren henter fra alle feeder med valgte etiketter"
+  },
+  "jobs_preview_button": {
+    "message": "Forhåndsvis"
+  },
+  "jobs_preview_title": {
+    "message": "Forhåndsvisning av monitor"
+  },
+  "jobs_preview_empty": {
+    "message": "Ingen forhåndsvisningsdata tilgjengelig"
+  },
+  "jobs_preview_columns_title": {
+    "message": "Tittel"
+  },
+  "jobs_preview_columns_decision": {
+    "message": "Beslutning"
+  },
+  "jobs_preview_columns_action": {
+    "message": "Handling"
+  },
+  "jobs_preview_columns_source": {
+    "message": "Kilde"
+  },
+  "filters_noFilters": {
+    "message": "Ingen filtre konfigurert. Alle elementer tas med."
+  },
+  "filters_addFilter": {
+    "message": "Legg til filter"
+  },
+  "filters_previewImpact": {
+    "message": "Forhåndsvis virkning"
+  },
+  "filters_keywordsPlaceholder": {
+    "message": "Skriv inn nøkkelord"
+  },
+  "filters_authorsPlaceholder": {
+    "message": "Skriv inn forfatternavn"
+  },
+  "filters_regexPlaceholder": {
+    "message": "Mønster for regulært uttrykk"
+  },
+  "filters_regexFlags": {
+    "message": "Flagg"
+  },
+  "filters_regexExamples": {
+    "message": "Eksempler: sponsored|promo, (?i)breaking, \\bAI\\b"
+  },
+  "filters_regexInvalid": {
+    "message": "Regex-mønsteret er ugyldig: {{error}}"
+  },
+  "filters_matchAny": {
+    "message": "Treff på minst ett"
+  },
+  "filters_matchAll": {
+    "message": "Treff på alle"
+  },
+  "filters_fieldTitle": {
+    "message": "Tittel"
+  },
+  "filters_fieldSummary": {
+    "message": "Sammendrag"
+  },
+  "filters_fieldContent": {
+    "message": "Innhold"
+  },
+  "filters_fieldAuthor": {
+    "message": "Forfatter"
+  },
+  "filters_startDate": {
+    "message": "Startdato"
+  },
+  "filters_endDate": {
+    "message": "Sluttdato"
+  },
+  "filters_preview_title": {
+    "message": "Forhåndsvisning av filter med eksempler"
+  },
+  "filters_preview_loading": {
+    "message": "Laster inn eksempelkandidater..."
+  },
+  "filters_preview_empty": {
+    "message": "Ingen eksempelkandidater tilgjengelig."
+  },
+  "filters_preview_unavailable": {
+    "message": "Forhåndsvisningen av eksempler er ikke tilgjengelig."
+  },
+  "filters_summary_matchAny": {
+    "message": "minst ett ord"
+  },
+  "filters_summary_matchAll": {
+    "message": "alle ord"
+  },
+  "filters_summary_keyword": {
+    "message": "{{action}} elementer som inneholder {{keywords}} ({{matchLabel}})."
+  },
+  "filters_summary_keywordEmpty": {
+    "message": "{{action}} elementer, ingen nøkkelord er angitt ennå."
+  },
+  "filters_summary_author": {
+    "message": "{{action}} elementer av {{authors}}."
+  },
+  "filters_summary_authorEmpty": {
+    "message": "{{action}} elementer, ingen forfattere er angitt ennå."
+  },
+  "filters_summary_regex": {
+    "message": "{{action}} når {{field}} samsvarer med {{pattern}}."
+  },
+  "filters_summary_regexMissingPattern": {
+    "message": "(mangler mønster)"
+  },
+  "filters_summary_dateRange": {
+    "message": "{{action}} elementer publisert fra {{since}} til {{until}}."
+  },
+  "filters_summary_anyDate": {
+    "message": "hvilken som helst dato"
+  },
+  "filters_summary_fallback": {
+    "message": "{{action}} med filteret {{type}}."
+  },
+  "filters_help": {
+    "message": "Filtre avgjør hvilke elementer som tas med, utelates eller flagges når monitorer kjører. Inkluderingsfiltre krever minst ett treff."
+  },
+  "schedule_presets": {
+    "message": "Forhåndsvalgte tidsplaner"
+  },
+  "schedule_custom": {
+    "message": "Tilpasset tidsplan"
+  },
+  "schedule_cronPlaceholder": {
+    "message": "Cron-uttrykk (avansert), f.eks. 0 9 * * MON"
+  },
+  "schedule_apply": {
+    "message": "Bruk"
+  },
+  "schedule_clear": {
+    "message": "Tøm"
+  },
+  "schedule_preview": {
+    "message": "Forhåndsvis"
+  },
+  "schedule_timezone": {
+    "message": "Tidssone"
+  },
+  "schedule_hour": {
+    "message": "Time"
+  },
+  "schedule_minute": {
+    "message": "Minutt"
+  },
+  "schedule_weekday": {
+    "message": "Ukedag"
+  },
+  "schedule_weekdayOption_MON": {
+    "message": "Mandag"
+  },
+  "schedule_weekdayOption_TUE": {
+    "message": "Tirsdag"
+  },
+  "schedule_weekdayOption_WED": {
+    "message": "Onsdag"
+  },
+  "schedule_weekdayOption_THU": {
+    "message": "Torsdag"
+  },
+  "schedule_weekdayOption_FRI": {
+    "message": "Fredag"
+  },
+  "schedule_weekdayOption_SAT": {
+    "message": "Lørdag"
+  },
+  "schedule_weekdayOption_SUN": {
+    "message": "Søndag"
+  },
+  "schedule_preset_hourly_label": {
+    "message": "Hver time"
+  },
+  "schedule_preset_hourly_description": {
+    "message": "Kjører én gang i timen på valgt minutt."
+  },
+  "schedule_preset_every6hours_label": {
+    "message": "Hver 6. time"
+  },
+  "schedule_preset_every6hours_description": {
+    "message": "Kjører fire ganger om dagen på valgt minutt."
+  },
+  "schedule_preset_daily_label": {
+    "message": "Daglig"
+  },
+  "schedule_preset_daily_description": {
+    "message": "Kjører hver dag på valgt tidspunkt."
+  },
+  "schedule_preset_weekly_label": {
+    "message": "Ukentlig"
+  },
+  "schedule_preset_weekly_description": {
+    "message": "Kjører én gang i uken på valgt ukedag og tidspunkt."
+  },
+  "schedule_beginnerHint": {
+    "message": "De fleste bør bruke forhåndsvalg. Slå på cron bare for uvanlige tidspunkter."
+  },
+  "schedule_advancedLabel": {
+    "message": "Bruk tilpasset cron (avansert)"
+  },
+  "schedule_advancedOptionalHint": {
+    "message": "De fleste bør bruke forhåndsvalg. Slå på cron bare for uvanlige tidspunkter."
+  },
+  "schedule_cronFieldOrderHint": {
+    "message": "Feltrekkefølge: minutt time dag-i-måneden måned ukedag."
+  },
+  "schedule_cronBeginnerHint": {
+    "message": "Hvis cron er nytt for deg, start med et av eksemplene nedenfor og endre ett felt om gangen."
+  },
+  "schedule_cronFieldCountError": {
+    "message": "Bruk nøyaktig 5 cron-felt: minutt time dag-i-måneden måned ukedag."
+  },
+  "schedule_cronInvalidTokenError": {
+    "message": "Cron-feltene kan bare inneholde bokstaver, tall, *, /, -, ? og komma."
+  },
+  "schedule_examplesTitle": {
+    "message": "Raske eksempler"
+  },
+  "schedule_examplesHint": {
+    "message": "Velg ett, og juster deretter verdiene hvis du trenger en annen frekvens."
+  },
+  "schedule_examples_daily0900": {
+    "message": "Daglig 09:00"
+  },
+  "schedule_examples_weekdays0800": {
+    "message": "Hverdager 08:00"
+  },
+  "schedule_examples_every6hours": {
+    "message": "Hver 6. time"
+  },
+  "schedule_tooFrequent": {
+    "message": "Tidsplanen er for hyppig. Korteste intervall er {{minutes}} minutter."
+  },
+  "schedule_tooFrequentRemediation": {
+    "message": "Øk intervallet slik at det oppfyller minste tillatte frekvens."
+  },
+  "schedule_helpSimple": {
+    "message": "Bruk et forhåndsvalg ovenfor for de fleste tidsplaner. Slå på Avansert cron bare hvis du trenger uvanlige tidsmønstre."
+  },
+  "schedule_helpAdvanced": {
+    "message": "Cron-format: minutt time dag-i-måneden måned ukedag. Eksempel: 0 9 * * MON kjører hver mandag kl. 09:00."
+  },
+  "runs_title": {
+    "message": "Aktivitet"
+  },
+  "runs_description": {
+    "message": "Se kjøringshistorikk og logger for monitorene i overvåkingslistene dine."
+  },
+  "runs_totalItems": {
+    "message": "{{total}} kjøringer"
+  },
+  "runs_fetchError": {
+    "message": "Kunne ikke laste inn kjøringer"
+  },
+  "runs_triggerError": {
+    "message": "Kunne ikke starte kjøringen"
+  },
+  "runs_runTriggered": {
+    "message": "Kjøringen er startet"
+  },
+  "runs_viewDetails": {
+    "message": "Vis detaljer"
+  },
+  "runs_openReports": {
+    "message": "Åpne Rapporter"
+  },
+  "runs_includedInBriefing": {
+    "message": "Inkludert i orienteringen"
+  },
+  "runs_cancelRun": {
+    "message": "Avbryt kjøring"
+  },
+  "runs_cancelling": {
+    "message": "Avbryter..."
+  },
+  "runs_cancelFailedRetry": {
+    "message": "Kunne ikke avbryte. Prøv igjen."
+  },
+  "runs_cancelRunSuccess": {
+    "message": "Kjøringen er avbrutt"
+  },
+  "runs_cancelRunError": {
+    "message": "Kunne ikke avbryte kjøringen"
+  },
+  "runs_openRunOutputs": {
+    "message": "Vis rapporter for denne kjøringen"
+  },
+  "runs_openOutputsShort": {
+    "message": "Rapporter"
+  },
+  "runs_filterByJob": {
+    "message": "Filtrer etter monitor"
+  },
+  "runs_filterByStatus": {
+    "message": "Filtrer etter status"
+  },
+  "runs_activeFilters": {
+    "message": "Aktive filtre"
+  },
+  "runs_attention_viewFailedRun": {
+    "message": "Vis nyeste mislykkede kjøring"
+  },
+  "runs_attention_filterFailed": {
+    "message": "Vis mislykkede kjøringer"
+  },
+  "runs_autoRefreshing": {
+    "message": "Oppdateres automatisk"
+  },
+  "runs_lastRefreshed": {
+    "message": "Sist oppdatert {{time}}"
+  },
+  "runs_tableAria": {
+    "message": "Tabell over kjøringer"
+  },
+  "runs_statusLabels_pending": {
+    "message": "Venter"
+  },
+  "runs_statusLabels_running": {
+    "message": "Kjører"
+  },
+  "runs_statusLabels_completed": {
+    "message": "Fullført"
+  },
+  "runs_statusLabels_succeeded": {
+    "message": "Fullført"
+  },
+  "runs_statusLabels_failed": {
+    "message": "Mislyktes"
+  },
+  "runs_statusLabels_cancelled": {
+    "message": "Avbrutt"
+  },
+  "runs_statusLabels_unknown": {
+    "message": "Ukjent"
+  },
+  "runs_statusAria": {
+    "message": "Kjøringsstatus: {{status}}"
+  },
+  "runs_live_loadError": {
+    "message": "Kunne ikke oppdatere Aktivitet."
+  },
+  "runs_live_statusChangedSingle": {
+    "message": "Status for kjøring #{{id}} ble endret til {{status}}."
+  },
+  "runs_live_statusChangedMultiple": {
+    "message": "{{count}} kjøringer endret status."
+  },
+  "runs_live_cancelRunSuccess": {
+    "message": "Kjøring #{{id}} ble avbrutt."
+  },
+  "runs_live_cancelRunError": {
+    "message": "Kunne ikke avbryte kjøring #{{id}}."
+  },
+  "runs_exportOptions": {
+    "message": "Eksportalternativer"
+  },
+  "runs_columns_started": {
+    "message": "Startet"
+  },
+  "runs_columns_duration": {
+    "message": "Varighet"
+  },
+  "runs_columns_itemsFound": {
+    "message": "Funnet"
+  },
+  "runs_columns_itemsProcessed": {
+    "message": "Behandlet"
+  },
+  "runs_columns_itemsFiltered": {
+    "message": "Filtrert"
+  },
+  "runs_columns_itemsErrored": {
+    "message": "Feil"
+  },
+  "runs_columns_actions": {
+    "message": "Handlinger"
+  },
+  "runs_detail_title": {
+    "message": "Kjøringsdetaljer"
+  },
+  "runs_detail_loadError": {
+    "message": "Kunne ikke laste inn detaljer"
+  },
+  "runs_detail_openMonitor": {
+    "message": "Åpne monitorinnstillinger"
+  },
+  "runs_detail_openRunOutputs": {
+    "message": "Åpne rapporter for denne kjøringen"
+  },
+  "runs_detail_stats": {
+    "message": "Statistikk"
+  },
+  "runs_detail_statsLabels_duration": {
+    "message": "Varighet"
+  },
+  "runs_detail_statsLabels_started": {
+    "message": "Startet"
+  },
+  "runs_detail_statsLabels_finished": {
+    "message": "Avsluttet"
+  },
+  "runs_detail_statsLabels_itemsFound": {
+    "message": "Elementer funnet"
+  },
+  "runs_detail_statsLabels_itemsFiltered": {
+    "message": "Elementer filtrert"
+  },
+  "runs_detail_statsLabels_outputs": {
+    "message": "Rapporter"
+  },
+  "runs_detail_logs": {
+    "message": "Logger"
+  },
+  "runs_detail_items": {
+    "message": "Innhentede elementer"
+  },
+  "runs_detail_itemsTableAria": {
+    "message": "Tabell over elementer i kjøringen"
+  },
+  "runs_detail_itemsTotal": {
+    "message": "{{total}} elementer"
+  },
+  "runs_detail_noLogs": {
+    "message": "Ingen logger tilgjengelig"
+  },
+  "runs_detail_noItems": {
+    "message": "Ingen elementer funnet"
+  },
+  "runs_detail_itemsError": {
+    "message": "Kunne ikke laste inn elementer"
+  },
+  "runs_detail_itemsUpdateError": {
+    "message": "Kunne ikke oppdatere elementet"
+  },
+  "runs_detail_openSource": {
+    "message": "Åpne kilde"
+  },
+  "runs_detail_retryTriggered": {
+    "message": "Nytt forsøk startet som kjøring #{{id}}."
+  },
+  "runs_detail_retryError": {
+    "message": "Kunne ikke prøve kjøringen på nytt"
+  },
+  "runs_detail_remediationTitle": {
+    "message": "Foreslåtte tiltak"
+  },
+  "runs_detail_retryRun": {
+    "message": "Kjør på nytt"
+  },
+  "runs_detail_editMonitor": {
+    "message": "Rediger monitorens tidsplan"
+  },
+  "runs_detail_openOutputs": {
+    "message": "Åpne rapporter for denne kjøringen"
+  },
+  "runs_detail_commonCausesTitle": {
+    "message": "Vanlige årsaker"
+  },
+  "runs_detail_commonCauses_auth2": {
+    "message": "Påloggingsinformasjonen er utløpt, eller tillatelsene er endret"
+  },
+  "runs_detail_commonCauses_timeout2": {
+    "message": "For mange samtidige forespørsler – reduser antallet"
+  },
+  "runs_detail_commonCauses_network2": {
+    "message": "Problem med lokalt nettverk eller DNS-konfigurasjon"
+  },
+  "runs_detail_commonCauses_tls1": {
+    "message": "SSL-sertifikatet er utløpt eller selvsignert"
+  },
+  "runs_detail_commonCauses_tls2": {
+    "message": "Sertifikatkjeden er ufullstendig"
+  },
+  "runs_detail_itemsUntitled": {
+    "message": "Uten tittel"
+  },
+  "runs_detail_errorMessage": {
+    "message": "Feilmelding"
+  },
+  "runs_detail_filteredSampleTitle": {
+    "message": "Eksempel på filtrerte elementer"
+  },
+  "runs_detail_filteredSampleHelp": {
+    "message": "Bruk eksempelet sammen med filtertellingene nedenfor for å finjustere reglene for hva som tas med og utelates."
+  },
+  "runs_detail_filterMatches": {
+    "message": "Filtertreff"
+  },
+  "runs_detail_logsTruncated": {
+    "message": "Loggene er avkortet"
+  },
+  "runs_detail_logsTruncatedDesc": {
+    "message": "Viser de nyeste loggradene."
+  },
+  "runs_detail_logsPath": {
+    "message": "Loggene er lagret i {{path}}"
+  },
+  "runs_detail_audioStatusTitle": {
+    "message": "Lydorientering"
+  },
+  "runs_detail_audioStatusLoading": {
+    "message": "Laster inn..."
+  },
+  "runs_detail_audioStatusUnavailable": {
+    "message": "Ukjent"
+  },
+  "runs_detail_audioTask": {
+    "message": "Oppgave {{taskId}}"
+  },
+  "runs_detail_audioNoTask": {
+    "message": "Ingen lydoppgave er opprettet"
+  },
+  "runs_detail_audioArtifactsLabel": {
+    "message": "Lydartefakter"
+  },
+  "runs_detail_audioStale": {
+    "message": "Utdatert"
+  },
+  "runs_detail_audioSupersededBy": {
+    "message": "Erstattet av {{requestId}}"
+  },
+  "runs_detail_audioFallback": {
+    "message": "Reserveløsning: {{reason}}"
+  },
+  "runs_detail_audioReason": {
+    "message": "Årsak: {{reason}}"
+  },
+  "runs_detail_audioFinalAvailable": {
+    "message": "Endelig lyd tilgjengelig"
+  },
+  "runs_detail_audioDownloadFinal": {
+    "message": "Last ned endelig lyd"
+  },
+  "runs_detail_openAudioArtifact": {
+    "message": "Åpne"
+  },
+  "runs_detail_openAudioArtifactAria": {
+    "message": "Åpne {{label}}"
+  },
+  "runs_detail_retryAudio": {
+    "message": "Prøv lyden på nytt"
+  },
+  "runs_detail_duration_lessThanSecond": {
+    "message": "<1 sekund"
+  },
+  "runs_detail_duration_seconds": {
+    "message": "{{count}} sekunder"
+  },
+  "runs_detail_duration_minutes": {
+    "message": "{{count}} minutter"
+  },
+  "runs_detail_duration_hours": {
+    "message": "{{count}} timer"
+  },
+  "runs_detail_stream": {
+    "message": "Direktestrøm"
+  },
+  "runs_detail_lastStreamEvent": {
+    "message": "Siste hendelse {{time}}"
+  },
+  "runs_detail_liveOn": {
+    "message": "Direkte"
+  },
+  "runs_detail_liveOff": {
+    "message": "Av"
+  },
+  "runs_detail_streamError": {
+    "message": "Feil i direktestrømmen"
+  },
+  "runs_detail_streamErrorTitle": {
+    "message": "Strømmefeil"
+  },
+  "runs_detail_streamSetupError": {
+    "message": "Kunne ikke koble til direktestrømmen"
+  },
+  "runs_detail_streamState_connecting": {
+    "message": "Kobler til"
+  },
+  "runs_detail_streamState_connected": {
+    "message": "Tilkoblet"
+  },
+  "runs_detail_streamState_reconnecting": {
+    "message": "Kobler til på nytt"
+  },
+  "runs_detail_streamState_disconnected": {
+    "message": "Frakoblet"
+  },
+  "runs_detail_streamState_error": {
+    "message": "Feil"
+  },
+  "runs_detail_itemsColumns_title": {
+    "message": "Tittel"
+  },
+  "runs_detail_itemsColumns_source": {
+    "message": "Kilde"
+  },
+  "runs_detail_itemsColumns_published": {
+    "message": "Publisert"
+  },
+  "items_description": {
+    "message": "Se gjennom innsamlede oppdateringer, varseltreff og kandidater til orienteringer i alle overvåkingslistene dine."
+  },
+  "items_fetchError": {
+    "message": "Kunne ikke laste inn oppdateringer"
+  },
+  "items_smartFeeds": {
+    "message": "Smarte feeder"
+  },
+  "items_feeds": {
+    "message": "Feeder"
+  },
+  "items_unread": {
+    "message": "Alle uleste"
+  },
+  "items_alertMatches": {
+    "message": "Varseltreff"
+  },
+  "items_unreadCount": {
+    "message": "{{count}} uleste"
+  },
+  "items_sourceSearchPlaceholder": {
+    "message": "Søk i feeder..."
+  },
+  "items_sourceWindowHint": {
+    "message": "Viser {{visible}} av {{total}} feeder. Rull for å laste inn flere."
+  },
+  "items_allFeeds": {
+    "message": "Alle feeder"
+  },
+  "items_noFeeds": {
+    "message": "Ingen feeder funnet"
+  },
+  "items_searchPlaceholder": {
+    "message": "Søk i oppdateringer..."
+  },
+  "items_filters_all": {
+    "message": "Alle"
+  },
+  "items_sort_label": {
+    "message": "Sorter"
+  },
+  "items_sort_newest": {
+    "message": "Nyeste først"
+  },
+  "items_sort_oldest": {
+    "message": "Eldste først"
+  },
+  "items_sort_unreadFirst": {
+    "message": "Uleste først"
+  },
+  "items_empty": {
+    "message": "Ingen oppdateringer funnet"
+  },
+  "items_untitled": {
+    "message": "Element uten tittel"
+  },
+  "items_noSummary": {
+    "message": "Ikke noe sammendrag tilgjengelig"
+  },
+  "items_totalItems": {
+    "message": "{{total}} elementer"
+  },
+  "items_selectPrompt": {
+    "message": "Velg et element for å se innholdet"
+  },
+  "items_rowStatusUnread": {
+    "message": "Ulest"
+  },
+  "items_rowAriaLabel": {
+    "message": "{{title}}. {{state}}. Kilde: {{source}}."
+  },
+  "items_published": {
+    "message": "Publisert: {{date}}"
+  },
+  "items_unknownDate": {
+    "message": "Ukjent"
+  },
+  "items_openOriginal": {
+    "message": "Åpne original"
+  },
+  "items_openMonitor": {
+    "message": "Åpne monitor"
+  },
+  "items_openRunActivity": {
+    "message": "Åpne kjøring"
+  },
+  "items_openRunOutputs": {
+    "message": "Vis rapporter"
+  },
+  "items_updateError": {
+    "message": "Kunne ikke oppdatere elementet"
+  },
+  "items_noUrlHint": {
+    "message": "Dette elementet har ingen opprinnelig URL."
+  },
+  "items_pageSizeLabel": {
+    "message": "Elementer per side"
+  },
+  "items_batch_selectPage": {
+    "message": "Velg siden"
+  },
+  "items_batch_selectedCount": {
+    "message": "{{count}} valgt"
+  },
+  "items_batch_scopeSummary": {
+    "message": "Valgt: {{selected}} uleste • Denne siden: {{page}} uleste • Alle filtrerte: {{allFiltered}} uleste."
+  },
+  "items_batch_collectingAllFiltered": {
+    "message": "Forbereder uleste oppdateringer som samsvarer med gjeldende filtre..."
+  },
+  "items_batch_progressRunning": {
+    "message": "Behandler {{processed}} av {{total}} elementer ({{succeeded}} vellykket, {{failed}} mislyktes)."
+  },
+  "items_batch_retryFailed": {
+    "message": "Prøv {{count}} mislykkede på nytt"
+  },
+  "items_batch_dismissProgress": {
+    "message": "Lukk"
+  },
+  "items_batch_progress_label": {
+    "message": "Fremdrift for massehandling"
+  },
+  "items_batch_progress_count": {
+    "message": "{{processed}} av {{total}}"
+  },
+  "items_batch_progress_running": {
+    "message": "Kjører {{scope}}..."
+  },
+  "items_batch_progress_completed": {
+    "message": "Fullførte {{success}} av {{total}}. {{failed}} mislyktes."
+  },
+  "items_batch_progress_retryFailed": {
+    "message": "Prøv mislykkede på nytt"
+  },
+  "items_savedViews_label": {
+    "message": "Lagrede visninger"
+  },
+  "items_savedViews_placeholder": {
+    "message": "Velg en lagret visning"
+  },
+  "items_savedViews_defaultsHint": {
+    "message": "Standardvisningene for sortering er festet. Lagre endringer som en tilpasset visning."
+  },
+  "items_savedViews_save": {
+    "message": "Lagre visning"
+  },
+  "items_savedViews_update": {
+    "message": "Oppdater visning"
+  },
+  "items_savedViews_delete": {
+    "message": "Slett visning"
+  },
+  "items_savedViews_saveTitle": {
+    "message": "Lagre gjeldende visning"
+  },
+  "items_savedViews_namePlaceholder": {
+    "message": "Daglig sortering"
+  },
+  "items_savedViews_defaultName": {
+    "message": "Min visning"
+  },
+  "items_savedViews_nameRequired": {
+    "message": "Navn på den lagrede visningen er påkrevd."
+  },
+  "items_savedViews_created": {
+    "message": "Den lagrede visningen er opprettet."
+  },
+  "items_savedViews_updated": {
+    "message": "Den lagrede visningen er oppdatert."
+  },
+  "items_savedViews_deleted": {
+    "message": "Den lagrede visningen er slettet."
+  },
+  "items_savedViews_loadError": {
+    "message": "Kunne ikke laste inn lagrede visninger."
+  },
+  "items_savedViews_createError": {
+    "message": "Kunne ikke opprette den lagrede visningen."
+  },
+  "items_savedViews_updateError": {
+    "message": "Kunne ikke oppdatere den lagrede visningen."
+  },
+  "items_savedViews_importLocal": {
+    "message": "Importer lokale visninger"
+  },
+  "items_savedViews_importError": {
+    "message": "Kunne ikke importere lagrede visninger."
+  },
+  "items_savedViews_deleteTitle": {
+    "message": "Slette lagret visning?"
+  },
+  "items_savedViews_deleteDescription": {
+    "message": "Slette den lagrede visningen «{{name}}»?"
+  },
+  "items_savedViews_defaults_unreadToday": {
+    "message": "Uleste i dag"
+  },
+  "items_savedViews_defaults_highPriority": {
+    "message": "Høy prioritet"
+  },
+  "items_shortcuts_button": {
+    "message": "Snarveier"
+  },
+  "items_shortcuts_title": {
+    "message": "Tastatursnarveier"
+  },
+  "items_shortcuts_helpHint": {
+    "message": "Tastatursnarveier (?)"
+  },
+  "items_shortcuts_openPanel": {
+    "message": "Vis alle"
+  },
+  "items_shortcuts_dismissHint": {
+    "message": "Lukk"
+  },
+  "items_shortcuts_restoreHint": {
+    "message": "Vis tips om snarveier"
+  },
+  "items_shortcuts_nextPrevious": {
+    "message": "Gå til neste eller forrige oppdatering i listen."
+  },
+  "items_shortcuts_openOriginal": {
+    "message": "Åpne den valgte oppdateringen i en ny fane."
+  },
+  "items_shortcuts_refresh": {
+    "message": "Oppdater feeder, oppdateringer og smarte tellere."
+  },
+  "items_shortcuts_help": {
+    "message": "Åpne denne hjelpen for snarveier."
+  },
+  "items_live_selectionChanged": {
+    "message": "Valgte {{title}} fra {{source}} ({{state}})."
+  },
+  "items_live_selectionCleared": {
+    "message": "Ingen oppdatering er valgt."
+  },
+  "items_alertSummary_openAlerts": {
+    "message": "Åpne Varsler"
+  },
+  "reports_builder_title": {
+    "message": "Opprett rapport"
+  },
+  "reports_builder_createReport": {
+    "message": "Opprett rapport"
+  },
+  "reports_builder_preset": {
+    "message": "Forhåndsvalg for rapport"
+  },
+  "reports_builder_run": {
+    "message": "Kjøring"
+  },
+  "reports_builder_runRequired": {
+    "message": "Velg en kjøring for å generere en rapport."
+  },
+  "reports_builder_reportTitle": {
+    "message": "Rapporttittel"
+  },
+  "reports_builder_titlePlaceholder": {
+    "message": "Valgfri tittel"
+  },
+  "reports_builder_template": {
+    "message": "Mal"
+  },
+  "reports_builder_includeEvidence": {
+    "message": "Ta med dokumentasjonstabell"
+  },
+  "reports_builder_includedUpdates": {
+    "message": "Inkluderte oppdateringer"
+  },
+  "reports_builder_readiness": {
+    "message": "Klar til rapport"
+  },
+  "reports_builder_proceedWithWarnings": {
+    "message": "Fortsett tross advarsler"
+  },
+  "reports_builder_createError": {
+    "message": "Kunne ikke generere rapporten."
+  },
+  "reports_builder_loadingQueue": {
+    "message": "Laster inn køede oppdateringer"
+  },
+  "reports_builder_emptyQueue": {
+    "message": "Ingen køede oppdateringer funnet for denne kjøringen."
+  },
+  "reports_builder_ready": {
+    "message": "Klar"
+  },
+  "reports_presets_cti": {
+    "message": "CTI / OSINT"
+  },
+  "reports_presets_news": {
+    "message": "Nyhetsorientering"
+  },
+  "reports_presets_general": {
+    "message": "Generell research"
+  },
+  "reports_readiness_ready": {
+    "message": "Klar"
+  },
+  "reports_readiness_needsReview": {
+    "message": "Må gjennomgås"
+  },
+  "reports_readiness_blocked": {
+    "message": "Blokkert"
+  },
+  "reports_table_sourceCount": {
+    "message": "{{count}} kilder"
+  },
+  "reports_table_alertCount": {
+    "message": "{{count}} varsler"
+  },
+  "reports_table_weakWarningCount": {
+    "message": "{{count}} advarsler om svak dokumentasjon"
+  },
+  "reports_evidence_title": {
+    "message": "Øyeblikksbilde av dokumentasjon"
+  },
+  "reports_evidence_tableAria": {
+    "message": "Dokumentasjonstabell"
+  },
+  "reports_evidence_snapshotAvailable": {
+    "message": "Et uforanderlig øyeblikksbilde av dokumentasjonen er tilgjengelig"
+  },
+  "reports_evidence_snapshotShort": {
+    "message": "Dokumentasjon"
+  },
+  "reports_evidence_capturedAt": {
+    "message": "Uforanderlig øyeblikksbilde tatt {{time}}"
+  },
+  "reports_evidence_uniqueSources": {
+    "message": "Unike kilder: {{count}}"
+  },
+  "reports_evidence_alertCount": {
+    "message": "Varsler: {{count}}"
+  },
+  "reports_evidence_missingSources": {
+    "message": "Mangler opprinnelse: {{count}}"
+  },
+  "reports_evidence_legacyDescription": {
+    "message": "Denne eldre rapporten ble opprettet før øyeblikksbilder av dokumentasjon var tilgjengelige."
+  },
+  "reports_evidence_errorTitle": {
+    "message": "Øyeblikksbildet av dokumentasjonen er ikke tilgjengelig"
+  },
+  "reports_evidence_empty": {
+    "message": "Ingen dokumentasjon for rapporten er tilgjengelig"
+  },
+  "reports_evidence_queued": {
+    "message": "I kø"
+  },
+  "reports_evidence_excludedTrail": {
+    "message": "Utelatt"
+  },
+  "reports_evidence_noExcluded": {
+    "message": "Ingen utelatte oppdateringer ble registrert."
+  },
+  "reports_evidence_openSource": {
+    "message": "Åpne kilde"
+  },
+  "reports_evidence_columns_update": {
+    "message": "Oppdatering"
+  },
+  "reports_evidence_columns_source": {
+    "message": "Kilde"
+  },
+  "reports_evidence_columns_published": {
+    "message": "Publisert"
+  },
+  "reports_evidence_columns_alerts": {
+    "message": "Varseldokumentasjon"
+  },
+  "reports_evidence_columns_link": {
+    "message": "Lenke"
+  },
+  "outputs_title": {
+    "message": "Rapporter"
+  },
+  "outputs_description": {
+    "message": "Orienteringer og rapporter generert av monitorene i overvåkingslistene dine."
+  },
+  "outputs_fetchError": {
+    "message": "Kunne ikke laste inn rapporter"
+  },
+  "outputs_downloadError": {
+    "message": "Kunne ikke laste ned rapporten"
+  },
+  "outputs_downloaded": {
+    "message": "Rapporten er lastet ned"
+  },
+  "outputs_preview": {
+    "message": "Forhåndsvis"
+  },
+  "outputs_download": {
+    "message": "Last ned"
+  },
+  "outputs_filterByJob": {
+    "message": "Filtrer etter monitor"
+  },
+  "outputs_filterByRun": {
+    "message": "Filtrer etter kjørings-ID"
+  },
+  "outputs_filterByDelivery": {
+    "message": "Filtrer etter leveringsstatus"
+  },
+  "outputs_activeFilters": {
+    "message": "Aktive filtre"
+  },
+  "outputs_activeFiltersRun": {
+    "message": "Kjøring: #{{id}}"
+  },
+  "outputs_activeFiltersDelivery": {
+    "message": "Levering: {{status}}"
+  },
+  "outputs_deliveryIssuesBannerDescription": {
+    "message": "Se gjennom mislykkede eller delvise leveranser, og åpne Aktivitet for å undersøke feil i monitorer og kjøringer."
+  },
+  "outputs_deliveryIssuesShowFailed": {
+    "message": "Vis bare mislykkede"
+  },
+  "outputs_deliveryIssuesOpenRuns": {
+    "message": "Åpne mislykkede kjøringer"
+  },
+  "outputs_tableAria": {
+    "message": "Rapporttabell"
+  },
+  "outputs_expired": {
+    "message": "Utløpt"
+  },
+  "outputs_never": {
+    "message": "Aldri"
+  },
+  "outputs_live_loadError": {
+    "message": "Kunne ikke oppdatere Rapporter."
+  },
+  "outputs_live_downloaded": {
+    "message": "Lastet ned {{title}}."
+  },
+  "outputs_live_downloadError": {
+    "message": "Kunne ikke laste ned {{title}}."
+  },
+  "outputs_live_regenerated": {
+    "message": "{{title}} ble generert på nytt."
+  },
+  "outputs_live_regenerateError": {
+    "message": "Kunne ikke generere {{title}} på nytt."
+  },
+  "outputs_live_deliveryChangedSingle": {
+    "message": "Leveringsstatus oppdatert for {{title}}."
+  },
+  "outputs_live_deliveryChangedMultiple": {
+    "message": "Leveringsstatus oppdatert for {{count}} rapporter."
+  },
+  "outputs_deliveryOverflowTitle": {
+    "message": "Flere leveringsstatuser"
+  },
+  "outputs_deliveryOverflowAria": {
+    "message": "Vis flere leveringsstatuser"
+  },
+  "outputs_deliveryOverflowCount": {
+    "message": "+{{count}} til"
+  },
+  "outputs_deliveryStatus_failed": {
+    "message": "Mislyktes"
+  },
+  "outputs_deliveryStatus_partial": {
+    "message": "Delvis"
+  },
+  "outputs_deliveryStatus_pending": {
+    "message": "Venter"
+  },
+  "outputs_deliveryStatus_sent": {
+    "message": "Sendt"
+  },
+  "outputs_deliveryStatus_stored": {
+    "message": "Lagret"
+  },
+  "outputs_audioStatus_completed": {
+    "message": "Fullført"
+  },
+  "outputs_audioStatus_ready": {
+    "message": "Klar"
+  },
+  "outputs_audioStatus_fallback": {
+    "message": "Reserveløsning"
+  },
+  "outputs_audioStatus_partial": {
+    "message": "Delvis"
+  },
+  "outputs_audioStatus_queued": {
+    "message": "I kø"
+  },
+  "outputs_audioStatus_pending": {
+    "message": "Venter"
+  },
+  "outputs_audioStatus_running": {
+    "message": "Kjører"
+  },
+  "outputs_audioStatus_inProgress": {
+    "message": "Pågår"
+  },
+  "outputs_audioStatus_failed": {
+    "message": "Mislyktes"
+  },
+  "outputs_audioStatus_skipped": {
+    "message": "Hoppet over"
+  },
+  "outputs_audioStatus_disabled": {
+    "message": "Deaktivert"
+  },
+  "outputs_audioStatus_skippedNoItems": {
+    "message": "Hoppet over: ingen elementer"
+  },
+  "outputs_audioStatus_configurationRequired": {
+    "message": "Konfigurasjon kreves"
+  },
+  "outputs_audioStatus_queueUnavailable": {
+    "message": "Køen er utilgjengelig"
+  },
+  "outputs_audioStatus_dead": {
+    "message": "Død"
+  },
+  "outputs_audioStatus_cancelled": {
+    "message": "Avbrutt"
+  },
+  "outputs_audioStatus_enqueueFailed": {
+    "message": "Kunne ikke settes i kø"
+  },
+  "outputs_audioStatus_error": {
+    "message": "Feil"
+  },
+  "outputs_audioStatus_unknown": {
+    "message": "Ukjent"
+  },
+  "outputs_audioArtifactsLabel": {
+    "message": "Lydartefakter"
+  },
+  "outputs_audioStale": {
+    "message": "Utdatert"
+  },
+  "outputs_audioSupersededBy": {
+    "message": "Erstattet av {{requestId}}"
+  },
+  "outputs_audioFallback": {
+    "message": "Reserveløsning: {{reason}}"
+  },
+  "outputs_audioError": {
+    "message": "Feil: {{error}}"
+  },
+  "outputs_audioTaskId": {
+    "message": "Oppgave: {{taskId}}"
+  },
+  "outputs_audioQueueName": {
+    "message": "Kø: {{queue}}"
+  },
+  "outputs_openAudioArtifact": {
+    "message": "Åpne"
+  },
+  "outputs_openAudioArtifactAria": {
+    "message": "Åpne {{label}}"
+  },
+  "outputs_noContent": {
+    "message": "Ikke noe innhold tilgjengelig"
+  },
+  "outputs_openInNewTab": {
+    "message": "Åpne i ny fane"
+  },
+  "outputs_storagePath": {
+    "message": "Lagret fil"
+  },
+  "outputs_audioPlayerLabel": {
+    "message": "Lydavspilling"
+  },
+  "outputs_audioPlayerUnsupported": {
+    "message": "Nettleseren din støtter ikke lydavspilling."
+  },
+  "outputs_rendered": {
+    "message": "Gjengitt"
+  },
+  "outputs_source": {
+    "message": "Kildetekst"
+  },
+  "outputs_regenerate": {
+    "message": "Generer på nytt"
+  },
+  "outputs_regenerated": {
+    "message": "Rapporten er generert på nytt"
+  },
+  "outputs_regenerateError": {
+    "message": "Kunne ikke generere rapporten på nytt"
+  },
+  "outputs_regenerateTitle": {
+    "message": "Generer rapport på nytt"
+  },
+  "outputs_templateLabel": {
+    "message": "Mal"
+  },
+  "outputs_templateVersionLabel": {
+    "message": "Malversjon"
+  },
+  "outputs_templateVersionPlaceholder": {
+    "message": "Nyeste/standard"
+  },
+  "outputs_templateUnknown": {
+    "message": "Ukjent"
+  },
+  "outputs_deliveryStatusLabel": {
+    "message": "Leveringsstatus"
+  },
+  "outputs_provenanceLabel": {
+    "message": "Opprinnelse"
+  },
+  "outputs_provenanceDescription": {
+    "message": "Monitor #{{job}} • Kjøring #{{run}} • Artefakt: {{artifact}}"
+  },
+  "outputs_regenerateAudioTemplateHint": {
+    "message": "Lydrapporter genereres på nytt med kjøringens lydinnstillinger. Det er ikke mulig å overstyre malen."
+  },
+  "outputs_templatePlaceholder": {
+    "message": "Velg en mal"
+  },
+  "outputs_titleLabel": {
+    "message": "Tittel"
+  },
+  "outputs_titlePlaceholder": {
+    "message": "Valgfri erstatningstittel"
+  },
+  "outputs_columns_title": {
+    "message": "Tittel"
+  },
+  "outputs_columns_run": {
+    "message": "Kjøring"
+  },
+  "outputs_columns_created": {
+    "message": "Opprettet"
+  },
+  "outputs_columns_delivery": {
+    "message": "Levering"
+  },
+  "outputs_columns_readiness": {
+    "message": "Klar"
+  },
+  "outputs_columns_expires": {
+    "message": "Utløper"
+  },
+  "outputs_columns_actions": {
+    "message": "Handlinger"
+  },
+  "templates_title": {
+    "message": "Maler"
+  },
+  "templates_fetchError": {
+    "message": "Kunne ikke laste inn maler"
+  },
+  "templates_loadError": {
+    "message": "Kunne ikke laste inn malen"
+  },
+  "templates_saveError": {
+    "message": "Kunne ikke lagre malen"
+  },
+  "templates_deleteError": {
+    "message": "Kunne ikke slette malen"
+  },
+  "templates_deleteUsageLookupError": {
+    "message": "Kunne ikke kontrollere om aktive monitorer bruker malen før sletting."
+  },
+  "templates_created": {
+    "message": "Malen er opprettet"
+  },
+  "templates_updated": {
+    "message": "Malen er oppdatert"
+  },
+  "templates_deleted": {
+    "message": "Malen er slettet"
+  },
+  "templates_create": {
+    "message": "Opprett mal"
+  },
+  "templates_createFirst": {
+    "message": "Opprett din første mal"
+  },
+  "templates_edit": {
+    "message": "Rediger"
+  },
+  "templates_delete": {
+    "message": "Slett"
+  },
+  "templates_deleteConfirm": {
+    "message": "Slette denne malen?"
+  },
+  "templates_deleteConfirmDescription": {
+    "message": "Dette kan ikke angres."
+  },
+  "templates_deleteConfirmForce": {
+    "message": "Slett likevel"
+  },
+  "templates_deleteConfirmInUseTitle": {
+    "message": "Malen brukes av aktive monitorer"
+  },
+  "templates_empty": {
+    "message": "Ingen maler ennå"
+  },
+  "templates_tableAria": {
+    "message": "Maltabell"
+  },
+  "templates_noDescription": {
+    "message": "Ingen beskrivelse"
+  },
+  "templates_versionLabel": {
+    "message": "Versjon"
+  },
+  "templates_latestVersion": {
+    "message": "Nyeste"
+  },
+  "templates_historyLabel": {
+    "message": "Historikk"
+  },
+  "templates_createTitle": {
+    "message": "Opprett mal"
+  },
+  "templates_editTitle": {
+    "message": "Rediger mal"
+  },
+  "templates_nameRequired": {
+    "message": "Navn er påkrevd"
+  },
+  "templates_contentRequired": {
+    "message": "Malinnhold er påkrevd"
+  },
+  "templates_contentPlaceholder": {
+    "message": "Start med ren tekst eller Markdown. Avanserte brukere kan legge til Jinja2-tagger senere."
+  },
+  "templates_namePlaceholder": {
+    "message": "min-orienteringsmal"
+  },
+  "templates_descriptionPlaceholder": {
+    "message": "Valgfri beskrivelse..."
+  },
+  "templates_modeLabel": {
+    "message": "Redigeringsmodus"
+  },
+  "templates_modeBasic": {
+    "message": "Enkel"
+  },
+  "templates_modeAdvanced": {
+    "message": "Avansert"
+  },
+  "templates_modeHelpBasic": {
+    "message": "Enkel modus krever ingen kode: velg en oppskrift, rediger teksten og forhåndsvis resultatet."
+  },
+  "templates_modeHelpAdvanced": {
+    "message": "Avansert modus legger til Jinja2-kodesnutter, dokumentasjon av variabler og versjonsverktøy."
+  },
+  "templates_modeHiddenToolsNotice": {
+    "message": "Avanserte malverktøy er skjult i enkel modus. Innholdet og versjonskonteksten din beholdes."
+  },
+  "templates_modeVersionToolsHidden": {
+    "message": "Versjonsverktøy er tilgjengelige i avansert modus."
+  },
+  "templates_visualOutOfSyncTitle": {
+    "message": "Det visuelle oppsettet kan være usynkronisert"
+  },
+  "templates_visualOutOfSyncDescription": {
+    "message": "Malen ble redigert i kodemodus, og det visuelle blokkoppsettet må kanskje repareres."
+  },
+  "templates_repairVisualLayout": {
+    "message": "Reparer oppsett"
+  },
+  "templates_repairVisualLayoutSuccess": {
+    "message": "Det visuelle oppsettet er synkronisert på nytt fra gjeldende malkode."
+  },
+  "templates_modeBasicEditorHint": {
+    "message": "Start i enkel modus med ren tekst eller Markdown. Bytt til avansert modus bare hvis du trenger variabler, løkker eller versjonsverktøy."
+  },
+  "templates_syntaxErrorBeforeSave": {
+    "message": "Kunne ikke lagre malen. Rett syntaksfeilene, og prøv igjen."
+  },
+  "templates_recipe_title": {
+    "message": "Oppskriftsbygger"
+  },
+  "templates_recipe_recipeType": {
+    "message": "Maloppskrift"
+  },
+  "templates_recipe_apply": {
+    "message": "Bruk oppskrift"
+  },
+  "templates_recipe_applied": {
+    "message": "Maloppskriften er brukt."
+  },
+  "templates_recipe_briefingMd": {
+    "message": "Orientering (Markdown)"
+  },
+  "templates_recipe_briefingMdDescription": {
+    "message": "Daglig oversikt med sammendrag og én oppføring per element."
+  },
+  "templates_recipe_newsletterHtml": {
+    "message": "Nyhetsbrev (HTML)"
+  },
+  "templates_recipe_newsletterHtmlDescription": {
+    "message": "E-postvennlig HTML-orientering med lenkede deler for hver sak."
+  },
+  "templates_recipe_meceMd": {
+    "message": "MECE-analyse (Markdown)"
+  },
+  "templates_recipe_meceMdDescription": {
+    "message": "Grupperer hendelser i tydelig adskilte kategorier for analyse."
+  },
+  "templates_recipe_options_includeExecutiveSummary": {
+    "message": "Ta med del med lederoppsummering"
+  },
+  "templates_recipe_options_includeLinks": {
+    "message": "Ta med lenker til kilder"
+  },
+  "templates_recipe_options_includePublishedAt": {
+    "message": "Ta med publiseringstidspunkt"
+  },
+  "templates_recipe_options_includeTags": {
+    "message": "Ta med elementenes etiketter"
+  },
+  "templates_columns_name": {
+    "message": "Navn"
+  },
+  "templates_columns_description": {
+    "message": "Beskrivelse"
+  },
+  "templates_columns_updated": {
+    "message": "Oppdatert"
+  },
+  "templates_columns_actions": {
+    "message": "Handlinger"
+  },
+  "templates_fields_name": {
+    "message": "Malnavn"
+  },
+  "templates_fields_description": {
+    "message": "Beskrivelse"
+  },
+  "templates_fields_format": {
+    "message": "Utdataformat"
+  },
+  "templates_quickInsert": {
+    "message": "Kodesnutter for rask innsetting"
+  },
+  "templates_openDocs": {
+    "message": "Åpne variabler og eksempelkontekst"
+  },
+  "templates_snippetLoop": {
+    "message": "Løkke over elementer"
+  },
+  "templates_snippetTallies": {
+    "message": "Filtertellinger"
+  },
+  "templates_snippetSummary": {
+    "message": "Sammendragsblokk"
+  },
+  "templates_snippetGeneratedAt": {
+    "message": "Tidspunkt for generering"
+  },
+  "templates_editor_tab": {
+    "message": "Redigering"
+  },
+  "templates_preview_tab": {
+    "message": "Forhåndsvisning"
+  },
+  "templates_preview_note": {
+    "message": "Forhåndsvisningen viser bare gjengitt markering. Jinja2-logikk evalueres ikke."
+  },
+  "templates_preview_empty": {
+    "message": "Ingenting å forhåndsvise ennå."
+  },
+  "templates_preview_mode_static": {
+    "message": "Statisk markering"
+  },
+  "templates_preview_mode_live": {
+    "message": "Direkte (gjengis med data fra en kjøring)"
+  },
+  "templates_preview_runPlaceholder": {
+    "message": "Velg en kjøring…"
+  },
+  "templates_preview_staticNote": {
+    "message": "Statisk forhåndsvisning gjengir Markdown/HTML lokalt og evaluerer ikke Jinja2-kontrollflyt."
+  },
+  "templates_preview_liveNote": {
+    "message": "Direkte forhåndsvisning gjengis med data fra en fullført kjøring for å kontrollere løkker, variabler og betingelser."
+  },
+  "templates_preview_noRunsTitle": {
+    "message": "Ingen fullførte kjøringer er tilgjengelige for direkte forhåndsvisning."
+  },
+  "templates_preview_noRunsDescription": {
+    "message": "Kjør en monitor én gang fra Aktivitet, og kom deretter tilbake hit for å forhåndsvise maler med ekte data."
+  },
+  "templates_preview_selectRunTitle": {
+    "message": "Velg en kjøring for å forhåndsvise malen med ekte data."
+  },
+  "templates_preview_renderWarningsTitle": {
+    "message": "Gjengivelsesadvarsler"
+  },
+  "templates_preview_renderErrorTitle": {
+    "message": "Direkte forhåndsvisning mislyktes"
+  },
+  "templates_preview_renderErrorHint": {
+    "message": "Kontroller malsyntaksen eller velg en annen kjøring, og prøv direkte forhåndsvisning på nytt."
+  },
+  "templates_preview_liveEmpty": {
+    "message": "Ikke noe innhold å forhåndsvise ennå. Malen gjengis etter en kort stund."
+  },
+  "templates_docs_tab": {
+    "message": "Variabler"
+  },
+  "templates_docs_title": {
+    "message": "Tilgjengelige variabler"
+  },
+  "templates_docs_description": {
+    "message": "Disse variablene er tilgjengelige i Jinja2-malen din."
+  },
+  "templates_docs_sampleContextTitle": {
+    "message": "Eksempel på kontekstdata"
+  },
+  "templates_docs_hint": {
+    "message": "Bruk Jinja2-syntaks: {% for item in items %}, {{ item.title }}, {% if condition %} osv."
+  },
+  "settings_title": {
+    "message": "Innstillinger"
+  },
+  "settings_fetchError": {
+    "message": "Kunne ikke laste inn innstillingene"
+  },
+  "settings_unavailable": {
+    "message": "Innstillingene er utilgjengelige"
+  },
+  "settings_unavailableDesc": {
+    "message": "Kunne ikke laste inn serverinnstillingene. Kontroller at serveren kjører."
+  },
+  "settings_diagnostics_title": {
+    "message": "Intern diagnostikk"
+  },
+  "settings_diagnostics_forumsEnabled": {
+    "message": "Forum aktivert"
+  },
+  "settings_diagnostics_forumsDefaultTopN": {
+    "message": "Standardverdi for topp N i forum"
+  },
+  "settings_diagnostics_sharingMode": {
+    "message": "Delingsmodus"
+  },
+  "settings_diagnostics_backend": {
+    "message": "Serverdel for Overvåkingslister"
+  },
+  "settings_diagnostics_note": {
+    "message": "Intern diagnostikk er aktivert for dette miljøet."
+  },
+  "settings_clusters_jobPlaceholder": {
+    "message": "Velg monitor"
+  },
+  "settings_clusters_toggleAria": {
+    "message": "Slå abonnement av/på for {{cluster}}"
+  },
+  "settings_clusters_columns_updated": {
+    "message": "Oppdatert"
+  },
+  "items_savedViews_imported_one": {
+    "message": "Importerte {{count}} lagret visning."
+  },
+  "items_savedViews_imported_other": {
+    "message": "Importerte {{count}} lagrede visninger."
+  },
+  "items_savedViews_importPartialError_one": {
+    "message": "{{count}} lagret visning kunne ikke importeres. Du kan prøve igjen."
+  },
+  "items_savedViews_importPartialError_other": {
+    "message": "{{count}} lagrede visninger kunne ikke importeres. Du kan prøve igjen."
+  },
+  "items_alertSummary_total_one": {
+    "message": "{{count}} treff"
+  },
+  "items_alertSummary_total_other": {
+    "message": "{{count}} treff"
+  },
+  "jobs_form_confirmationEmail_one": {
+    "message": "E-postlevering sender hver kjøring til {{count}} mottaker."
+  },
+  "jobs_form_confirmationEmail_other": {
+    "message": "E-postlevering sender hver kjøring til {{count}} mottakere."
+  },
+  "jobs_form_liveSummary_deliveryEmail_one": {
+    "message": "Lever via e-post ({{count}} mottaker)"
+  },
+  "jobs_form_liveSummary_deliveryEmail_other": {
+    "message": "Lever via e-post ({{count}} mottakere)"
+  },
+  "jobs_deleteConfirmActiveRunsWarning_one": {
+    "message": "Denne monitoren har {{count}} aktiv eller ventende kjøring. Pågående kjøringer avbrytes ikke hvis du sletter den."
+  },
+  "jobs_deleteConfirmActiveRunsWarning_other": {
+    "message": "Denne monitoren har {{count}} aktive eller ventende kjøringer. Pågående kjøringer avbrytes ikke hvis du sletter den."
+  },
+  "outputs_deliveryIssuesBannerTitle_one": {
+    "message": "Leveringsproblemer oppdaget i {{count}} rapport."
+  },
+  "outputs_deliveryIssuesBannerTitle_other": {
+    "message": "Leveringsproblemer oppdaget i {{count}} rapporter."
+  },
+  "runs_detail_filteredSampleSummary_one": {
+    "message": "Viser {{count}} nylig filtrert element for rask feilsøking."
+  },
+  "runs_detail_filteredSampleSummary_other": {
+    "message": "Viser {{count}} nylig filtrerte elementer for rask feilsøking."
+  },
+  "sources_form_testSourceSuccess_one": {
+    "message": "Testen var vellykket: fant {{count}} element i forhåndsvisningen."
+  },
+  "sources_form_testSourceSuccess_other": {
+    "message": "Testen var vellykket: fant {{count}} elementer i forhåndsvisningen."
+  },
+  "sources_importRetryFailedSuccess_one": {
+    "message": "Prøvde {{count}} mislykket feed på nytt."
+  },
+  "sources_importRetryFailedSuccess_other": {
+    "message": "Prøvde {{count}} mislykkede feeder på nytt."
+  },
+  "sources_importFailedCount_one": {
+    "message": "{{count}} mislykket feed kan nå gjenopprettes."
+  },
+  "sources_importFailedCount_other": {
+    "message": "{{count}} mislykkede feeder kan nå gjenopprettes."
+  },
+  "sources_importConfirm_one": {
+    "message": "Importer {{count}} feed"
+  },
+  "sources_importConfirm_other": {
+    "message": "Importer {{count}} feeder"
+  },
+  "sources_deleteConfirmInUseDescription_one": {
+    "message": "Denne feeden brukes av {{count}} aktiv monitor. Hvis du sletter den, kan planlagte kjøringer slutte å fungere."
+  },
+  "sources_deleteConfirmInUseDescription_other": {
+    "message": "Denne feeden brukes av {{count}} aktive monitorer. Hvis du sletter den, kan planlagte kjøringer slutte å fungere."
+  },
+  "sources_deleteConfirmInUseMore_one": {
+    "message": "+{{count}} aktiv monitor til"
+  },
+  "sources_deleteConfirmInUseMore_other": {
+    "message": "+{{count}} aktive monitorer til"
+  },
+  "sources_bulkDeleteConfirmInUseSummary_one": {
+    "message": "{{count}} valgt feed brukes av {{monitors}}."
+  },
+  "sources_bulkDeleteConfirmInUseSummary_other": {
+    "message": "{{count}} valgte feeder brukes av {{monitors}}."
+  },
+  "sources_activeMonitorCount_one": {
+    "message": "{{count}} aktiv monitor"
+  },
+  "sources_activeMonitorCount_other": {
+    "message": "{{count}} aktive monitorer"
+  },
+  "sources_bulkDeleteConfirmInUseMore_one": {
+    "message": "+{{count}} aktiv monitor til"
+  },
+  "sources_bulkDeleteConfirmInUseMore_other": {
+    "message": "+{{count}} aktive monitorer til"
+  },
+  "sources_checkNowSuccess_one": {
+    "message": "Kontrollerte {{count}} feed"
+  },
+  "sources_checkNowSuccess_other": {
+    "message": "Kontrollerte {{count}} feeder"
+  },
+  "sources_groupCount_one": {
+    "message": "{{count}} gruppe"
+  },
+  "sources_groupCount_other": {
+    "message": "{{count}} grupper"
+  },
+  "sources_tagCount_one": {
+    "message": "{{count}} etikett"
+  },
+  "sources_tagCount_other": {
+    "message": "{{count}} etiketter"
+  },
+  "templates_deleteConfirmInUseDescription_one": {
+    "message": "Denne malen brukes av {{count}} aktiv monitor. Hvis du sletter den, kan planlagte rapporter bli påvirket."
+  },
+  "templates_deleteConfirmInUseDescription_other": {
+    "message": "Denne malen brukes av {{count}} aktive monitorer. Hvis du sletter den, kan planlagte rapporter bli påvirket."
+  },
+  "templates_deleteConfirmInUseMore_one": {
+    "message": "+{{count}} aktiv monitor til"
+  },
+  "templates_deleteConfirmInUseMore_other": {
+    "message": "+{{count}} aktive monitorer til"
+  },
+  "templates_versionCount_one": {
+    "message": "{{count}} versjon"
+  },
+  "templates_versionCount_other": {
+    "message": "{{count}} versjoner"
+  },
+  "sources_checkNowPartial_one": {
+    "message": "Kontrollerte {{count}} feed, {{failed}} mislyktes"
+  },
+  "sources_checkNowPartial_other": {
+    "message": "Kontrollerte {{count}} feeder, {{failed}} mislyktes"
+  },
+  "reports_builder_queuedCount_one": {
+    "message": "{{count}} oppdatering i kø"
+  },
+  "reports_builder_queuedCount_other": {
+    "message": "{{count}} oppdateringer i kø"
+  },
+  "reports_builder_sourceCount_one": {
+    "message": "{{count}} kilde"
+  },
+  "reports_builder_sourceCount_other": {
+    "message": "{{count}} kilder"
+  },
+  "reports_builder_excludedCount_one": {
+    "message": "{{count}} oppdatering ikke i kø"
+  },
+  "reports_builder_excludedCount_other": {
+    "message": "{{count}} oppdateringer ikke i kø"
+  },
+  "jobs_scope_summary_feedCount_other": {
+    "message": "{{count}} feeder"
+  },
+  "jobs_scope_summary_groupCount_one": {
+    "message": "{{count}} gruppe"
+  },
+  "jobs_scope_summary_groupCount_other": {
+    "message": "{{count}} grupper"
+  },
+  "jobs_scope_summary_tagCount_one": {
+    "message": "{{count}} etikett"
+  },
+  "jobs_scope_summary_tagCount_other": {
+    "message": "{{count}} etiketter"
+  },
+  "terminology_canonical_feed": {
+    "message": "Feed"
+  },
+  "terminology_canonical_monitor": {
+    "message": "Monitor"
+  },
+  "overview_onboarding_quickSetup_steps_feed": {
+    "message": "Feed"
+  },
+  "overview_onboarding_quickSetup_steps_monitor": {
+    "message": "Monitor"
+  },
+  "overview_onboarding_quickSetup_placeholders_sourceUrl": {
+    "message": "https://example.com/feed.xml"
+  },
+  "overview_onboarding_quickSetup_placeholders_cronExpression": {
+    "message": "0 8 * * MON-FRI"
+  },
+  "overview_onboarding_quickSetup_review_feed": {
+    "message": "Feed"
+  },
+  "overview_onboarding_quickSetup_review_monitor": {
+    "message": "Monitor"
+  },
+  "overview_failedRuns_jobFallback": {
+    "message": "Monitor #{{id}}"
+  },
+  "alerts_form_sourceTagsPlaceholder": {
+    "message": "advisory, cti"
+  },
+  "alerts_ids_job": {
+    "message": "Monitor #{{id}}"
+  },
+  "healthBar_runsOk": {
+    "message": "OK"
+  },
+  "sources_columns_url": {
+    "message": "URL"
+  },
+  "sources_columns_type": {
+    "message": "Type"
+  },
+  "sources_columns_status": {
+    "message": "Status"
+  },
+  "sources_types_forum": {
+    "message": "Forum"
+  },
+  "sources_form_url": {
+    "message": "URL"
+  },
+  "sources_form_type": {
+    "message": "Type"
+  },
+  "jobs_form_audioBackgroundTrackPlaceholder": {
+    "message": "file:///path/to/bed.mp3"
+  },
+  "jobs_form_audioVoiceMapPlaceholder": {
+    "message": "{ \"HOST\": \"af_heart\", \"REPORTER\": \"am_adam\" }"
+  },
+  "jobs_form_liveSummary_name": {
+    "message": "Monitor"
+  },
+  "runs_activeFiltersJob": {
+    "message": "Monitor: {{name}}"
+  },
+  "runs_activeFiltersStatus": {
+    "message": "Status: {{status}}"
+  },
+  "runs_columns_job": {
+    "message": "Monitor"
+  },
+  "runs_columns_status": {
+    "message": "Status"
+  },
+  "runs_detail_statsLabels_status": {
+    "message": "Status"
+  },
+  "runs_detail_statsLabels_monitor": {
+    "message": "Monitor"
+  },
+  "runs_detail_filteredSampleStatus": {
+    "message": "Status: {{status}}"
+  },
+  "runs_detail_itemsColumns_status": {
+    "message": "Status"
+  },
+  "runs_detail_itemsSourceReference": {
+    "message": "#{{id}}"
+  },
+  "reports_builder_format": {
+    "message": "Format"
+  },
+  "outputs_activeFiltersJob": {
+    "message": "Monitor: {{name}}"
+  },
+  "outputs_columns_job": {
+    "message": "Monitor"
+  },
+  "outputs_columns_format": {
+    "message": "Format"
+  },
+  "templates_columns_format": {
+    "message": "Format"
+  },
+  "settings_diagnostics_adminCrossUser": {
+    "message": "admin_cross_user"
+  },
+  "settings_clusters_idLabel": {
+    "message": "ID {{id}}"
+  },
+  "sources_compactSummary": {
+    "message": "{{groups}} • {{tags}}"
+  },
+  "jobs_scope_summary_feedCount_one": {
+    "message": "{{count}} feed"
+  },
+  "commandPalette_commands_exportRuns": {
+    "message": "Eksporter aktivitet som CSV"
+  },
+  "commandPalette_commands_exportSources": {
+    "message": "Eksporter feeder som OPML"
+  },
+  "containers_create": {
+    "message": "Opprett overvåkingsliste"
+  },
+  "containers_createTitle": {
+    "message": "Opprett overvåkingsliste"
+  },
+  "containers_created": {
+    "message": "Overvåkingslisten er opprettet"
+  },
+  "containers_descriptionLabel": {
+    "message": "Beskrivelse"
+  },
+  "containers_domainLabel": {
+    "message": "Domene"
+  },
+  "containers_editTitle": {
+    "message": "Rediger overvåkingsliste"
+  },
+  "containers_emptyDescription": {
+    "message": "Bruk en overvåkingsliste som arbeidsområde for feeder, monitorer, aktivitet, oppdateringer og rapporter."
+  },
+  "containers_emptyTitle": {
+    "message": "Opprett en overvåkingsliste"
+  },
+  "containers_errorTitle": {
+    "message": "Overvåkingslister er ikke tilgjengelige"
+  },
+  "containers_fetchError": {
+    "message": "Kunne ikke laste inn overvåkingslister"
+  },
+  "containers_loading": {
+    "message": "Laster inn overvåkingslister"
+  },
+  "containers_loadingDescription": {
+    "message": "Klargjør arbeidsområdene dine for overvåking."
+  },
+  "containers_nameLabel": {
+    "message": "Navn"
+  },
+  "containers_namePlaceholder": {
+    "message": "Løsepengevirus i helsesektoren"
+  },
+  "containers_nameRequired": {
+    "message": "Skriv inn et navn på overvåkingslisten"
+  },
+  "containers_objectiveLabel": {
+    "message": "Mål"
+  },
+  "containers_objectivePlaceholder": {
+    "message": "Følg nye oppdateringer og endringer som bør varsles, i denne undersøkelsen."
+  },
+  "containers_priorityLabel": {
+    "message": "Prioritet"
+  },
+  "containers_saveError": {
+    "message": "Kunne ikke lagre overvåkingslisten"
+  },
+  "containers_selectorLabel": {
+    "message": "Overvåkingsliste"
+  },
+  "containers_shellAria": {
+    "message": "Valgt overvåkingsliste"
+  },
+  "containers_statusLabel": {
+    "message": "Status"
+  },
+  "containers_tagsLabel": {
+    "message": "Etiketter"
+  },
+  "containers_tagsPlaceholder": {
+    "message": "løsepengevirus, sykehus"
+  },
+  "containers_updated": {
+    "message": "Overvåkingslisten er oppdatert"
+  },
+  "emptyState_activity_title": {
+    "message": "Ingen aktivitet ennå"
+  },
+  "emptyState_feeds_title": {
+    "message": "Ingen feeder ennå"
+  },
+  "emptyState_monitors_title": {
+    "message": "Ingen monitorer ennå"
+  },
+  "emptyState_reports_title": {
+    "message": "Ingen rapporter ennå"
+  },
+  "emptyState_templates_title": {
+    "message": "Ingen maler ennå"
+  },
+  "errors_operation_apply": {
+    "message": "bruke"
+  },
+  "filters_addPreset": {
+    "message": "Legg til forhåndsvalg"
+  },
+  "filters_advancedApplied": {
+    "message": "Avansert JSON er brukt"
+  },
+  "filters_advancedHelp": {
+    "message": "Rediger filtre som rå JSON"
+  },
+  "filters_advancedMode": {
+    "message": "Avansert JSON"
+  },
+  "filters_applyJson": {
+    "message": "Bruk JSON"
+  },
+  "filters_arrayRequired": {
+    "message": "Filter-JSON må være en matrise"
+  },
+  "filters_formatJson": {
+    "message": "Formater JSON"
+  },
+  "filters_invalidAction": {
+    "message": "Ugyldig filterhandling ved indeks {{index}}"
+  },
+  "filters_invalidEntry": {
+    "message": "Filteret ved indeks {{index}} må være et objekt"
+  },
+  "filters_invalidJson": {
+    "message": "Ugyldig JSON"
+  },
+  "filters_invalidPriority": {
+    "message": "Filterprioriteten må være et ikke-negativt tall"
+  },
+  "filters_invalidType": {
+    "message": "Ugyldig filtertype ved indeks {{index}}"
+  },
+  "filters_invalidValue": {
+    "message": "Filterverdien ved indeks {{index}} må være et objekt"
+  },
+  "filters_moveDown": {
+    "message": "Flytt ned"
+  },
+  "filters_moveUp": {
+    "message": "Flytt opp"
+  },
+  "filters_presets": {
+    "message": "Forhåndsvalg"
+  },
+  "filters_priority": {
+    "message": "Prioritet"
+  },
+  "filters_selectPreset": {
+    "message": "Velg et forhåndsvalg"
+  },
+  "items_articleListAria": {
+    "message": "Liste over oppdateringer"
+  },
+  "items_articleListRegionAria": {
+    "message": "Liste over oppdateringer og sorteringskontroller"
+  },
+  "items_batch_chatSelected": {
+    "message": "Chat om valgte ({{count}})"
+  },
+  "items_batch_watchlistRequired": {
+    "message": "Velg en overvåkingsliste først."
+  },
+  "items_chatAbout": {
+    "message": "Chat om denne oppdateringen"
+  },
+  "items_chatAboutButton": {
+    "message": "Chat"
+  },
+  "items_chatSizeWarningCancel": {
+    "message": "Avbryt"
+  },
+  "items_chatSizeWarningContent": {
+    "message": "De valgte oppdateringene inneholder {{chars}} tegn. Dette kan bruke mange tokens. Vil du fortsette med hele innholdet?"
+  },
+  "items_chatSizeWarningOk": {
+    "message": "Bruk hele innholdet"
+  },
+  "items_chatSizeWarningTitle": {
+    "message": "Advarsel om stort innhold"
+  },
+  "items_createWatchlist": {
+    "message": "Opprett en overvåkingsliste"
+  },
+  "items_emptyNoWatchlists": {
+    "message": "Ingen feeder i overvåkingslister ennå. Opprett en overvåkingsliste for å begynne å samle inn oppdateringer."
+  },
+  "items_feedFiltersRegionAria": {
+    "message": "Feedfiltre"
+  },
+  "items_feedListAria": {
+    "message": "Liste over feeder"
+  },
+  "items_readerRegionAria": {
+    "message": "Lesevisning for oppdateringer"
+  },
+  "items_sourceCapHint": {
+    "message": "Viser de første {{limit}} feedene. Bruk filtrene i Feeder for å avgrense listen."
+  },
+  "jobs_clone": {
+    "message": "Dupliser"
+  },
+  "jobs_cloneError": {
+    "message": "Kunne ikke duplisere monitoren"
+  },
+  "jobs_cloneMonitorAria": {
+    "message": "Dupliser {{name}}"
+  },
+  "jobs_cloneSuccess": {
+    "message": "Monitoren er duplisert som en kopi på pause. Se gjennom og aktiver den når den er klar."
+  },
+  "jobs_filters_action_exclude": {
+    "message": "Utelat"
+  },
+  "jobs_filters_action_flag": {
+    "message": "Flagg"
+  },
+  "jobs_filters_action_include": {
+    "message": "Ta med"
+  },
+  "jobs_filters_type_all": {
+    "message": "alle"
+  },
+  "jobs_filters_type_author": {
+    "message": "forfatter"
+  },
+  "jobs_filters_type_dateRange": {
+    "message": "datoperiode"
+  },
+  "jobs_filters_type_keyword": {
+    "message": "nøkkelord"
+  },
+  "jobs_filters_type_regex": {
+    "message": "regex"
+  },
+  "jobs_form_applyPreset": {
+    "message": "Bruk forhåndsvalg"
+  },
+  "jobs_form_applySavedOutputPreset": {
+    "message": "Bruk lagret"
+  },
+  "jobs_form_chatbookConversationId": {
+    "message": "Samtale-ID (valgfritt)"
+  },
+  "jobs_form_chatbookDelivery": {
+    "message": "Levering til Chatbook"
+  },
+  "jobs_form_chatbookDescription": {
+    "message": "Beskrivelse (valgfritt)"
+  },
+  "jobs_form_chatbookTitle": {
+    "message": "Dokumenttittel (valgfritt)"
+  },
+  "jobs_form_confidenceChecks": {
+    "message": "{{complete}}/{{total}} kontroller fullført"
+  },
+  "jobs_form_confidenceNeedsAttention": {
+    "message": "Trenger oppfølging"
+  },
+  "jobs_form_confidenceNoRisks": {
+    "message": "Ingen uløste risikoer."
+  },
+  "jobs_form_confidenceReady": {
+    "message": "Klar til å lagres"
+  },
+  "jobs_form_confidenceRiskEmail": {
+    "message": "Rett ugyldige e-postmottakere før du lagrer."
+  },
+  "jobs_form_confidenceRiskHiddenAdvanced": {
+    "message": "Avanserte innstillinger beholdes og er skjult i enkel modus."
+  },
+  "jobs_form_confidenceRiskName": {
+    "message": "Legg til et navn på monitoren."
+  },
+  "jobs_form_confidenceRiskSchedule": {
+    "message": "Ingen tidsplan er angitt, så denne monitoren kjører bare manuelt."
+  },
+  "jobs_form_confidenceRiskScope": {
+    "message": "Velg minst én feed, gruppe eller etikett."
+  },
+  "jobs_form_confidenceTitle": {
+    "message": "Kontroll av konfigurasjonen"
+  },
+  "jobs_form_confirmationAudio": {
+    "message": "En lydorientering genereres ved hver kjøring ({{voice}}, mål {{minutes}} min)."
+  },
+  "jobs_form_confirmationChatbook": {
+    "message": "Levering til Chatbook publiserer utdataartefakter ved hver kjøring."
+  },
+  "jobs_form_confirmationDescription": {
+    "message": "Se gjennom disse gjentakende handlingene før du lagrer monitoren."
+  },
+  "jobs_form_confirmationTitle": {
+    "message": "Bekreft innstillinger for gjentakende levering"
+  },
+  "jobs_form_createScheduledOutput": {
+    "message": "Lagring i Rapporter"
+  },
+  "jobs_form_createScheduledOutputHint": {
+    "message": "Hver orientering inneholder en obligatorisk tekstrapport som lagres i Rapporter."
+  },
+  "jobs_form_defaultTemplate": {
+    "message": "Standardmal"
+  },
+  "jobs_form_defaultTemplateFormat": {
+    "message": "Standard utdataformat"
+  },
+  "jobs_form_defaultTemplateFormatAuto": {
+    "message": "Mal/standard"
+  },
+  "jobs_form_defaultTemplateName": {
+    "message": "Malnavn"
+  },
+  "jobs_form_defaultTemplatePlaceholder": {
+    "message": "Velg en mal"
+  },
+  "jobs_form_defaultTemplateVersion": {
+    "message": "Malversjon"
+  },
+  "jobs_form_defaultTemplateVersionAuto": {
+    "message": "Nyeste"
+  },
+  "jobs_form_deleteOutputPreset": {
+    "message": "Slett valgt"
+  },
+  "jobs_form_deleteOutputPresetDescription": {
+    "message": "Dette fjerner {{name}} for fremtidige monitorer. Innstillingene for eksisterende monitorer endres ikke."
+  },
+  "jobs_form_deleteOutputPresetTitle": {
+    "message": "Slette forhåndsvalget for utdata?"
+  },
+  "jobs_form_emailAttachFile": {
+    "message": "Legg ved utdatafil"
+  },
+  "jobs_form_emailBodyAuto": {
+    "message": "Automatisk"
+  },
+  "jobs_form_emailBodyFormat": {
+    "message": "Format for meldingstekst"
+  },
+  "jobs_form_emailBodyHtml": {
+    "message": "HTML"
+  },
+  "jobs_form_emailBodyText": {
+    "message": "Tekst"
+  },
+  "jobs_form_emailDelivery": {
+    "message": "Levering via e-post"
+  },
+  "jobs_form_emailRecipients": {
+    "message": "Mottakere"
+  },
+  "jobs_form_emailRecipientsPlaceholder": {
+    "message": "Skriv inn e-postadresser"
+  },
+  "jobs_form_emailSubject": {
+    "message": "Standardemne"
+  },
+  "jobs_form_emailSubjectPlaceholder": {
+    "message": "Tittelen på utdataene som standard"
+  },
+  "jobs_form_guidedPresets": {
+    "message": "Veiledede forhåndsvalg"
+  },
+  "jobs_form_liveSummary_audio": {
+    "message": "Lydorientering"
+  },
+  "jobs_form_liveSummary_audioDisabled": {
+    "message": "Bare tekstrapport"
+  },
+  "jobs_form_liveSummary_audioEnabled": {
+    "message": "Lydorientering med målvarighet {{minutes}} minutter ({{voice}})"
+  },
+  "jobs_form_liveSummary_delivery": {
+    "message": "Levering"
+  },
+  "jobs_form_liveSummary_deliveryChatbook": {
+    "message": "Lagre i Chatbook"
+  },
+  "jobs_form_liveSummary_deliveryReportsOnly": {
+    "message": "Rapporter (obligatorisk)"
+  },
+  "jobs_form_liveSummary_hiddenAdvanced": {
+    "message": "Avanserte innstillinger er aktive og skjult i enkel modus."
+  },
+  "jobs_form_liveSummary_manualOutput": {
+    "message": "Lagre en tekstrapport etter hver manuelle kjøring eller testkjøring"
+  },
+  "jobs_form_liveSummary_output": {
+    "message": "Utdata"
+  },
+  "jobs_form_liveSummary_outputTemplate": {
+    "message": "Mal"
+  },
+  "jobs_form_liveSummary_scheduledOutput": {
+    "message": "Lagre en tekstrapport etter hver planlagte kjøring"
+  },
+  "jobs_form_outputPrefs": {
+    "message": "Utdata og levering"
+  },
+  "jobs_form_outputPresetApplied": {
+    "message": "Det lagrede forhåndsvalget er brukt"
+  },
+  "jobs_form_outputPresetApplyError": {
+    "message": "Kunne ikke bruke forhåndsvalget for utdata."
+  },
+  "jobs_form_outputPresetDeleteError": {
+    "message": "Kunne ikke slette forhåndsvalget for utdata."
+  },
+  "jobs_form_outputPresetDeleted": {
+    "message": "Forhåndsvalget for utdata er slettet"
+  },
+  "jobs_form_outputPresetName": {
+    "message": "Navn på forhåndsvalg"
+  },
+  "jobs_form_outputPresetNameRequired": {
+    "message": "Skriv inn et navn på forhåndsvalget før du lagrer."
+  },
+  "jobs_form_outputPresetSaveError": {
+    "message": "Kunne ikke lagre forhåndsvalget for utdata."
+  },
+  "jobs_form_outputPresetSaved": {
+    "message": "Forhåndsvalget for utdata er lagret"
+  },
+  "jobs_form_outputPresetUpdateError": {
+    "message": "Kunne ikke oppdatere forhåndsvalget for utdata."
+  },
+  "jobs_form_outputPresetUpdated": {
+    "message": "Forhåndsvalget for utdata er oppdatert"
+  },
+  "jobs_form_outputPresetsContext": {
+    "message": "forhåndsvalgene for utdata"
+  },
+  "jobs_form_outputPresetsLoadError": {
+    "message": "Kunne ikke laste inn lagrede forhåndsvalg for utdata."
+  },
+  "jobs_form_presetApplied": {
+    "message": "Forhåndsvalget er brukt"
+  },
+  "jobs_form_presetBriefingMd": {
+    "message": "Daglig orientering (Markdown)"
+  },
+  "jobs_form_presetNewsletterHtml": {
+    "message": "Nyhetsbrev (HTML + e-post)"
+  },
+  "jobs_form_presetPlaceholder": {
+    "message": "Velg et forhåndsvalg"
+  },
+  "jobs_form_previewContext": {
+    "message": "forhåndsvisningen av monitoren"
+  },
+  "jobs_form_retentionDefaults": {
+    "message": "Standard oppbevaringstid"
+  },
+  "jobs_form_retentionHint": {
+    "message": "Angi 0 for ingen utløp. La feltet stå tomt for å bruke serverens standardverdier. Verdiene konverteres trygt til sekunder når de lagres."
+  },
+  "jobs_form_saveContext": {
+    "message": "monitoren"
+  },
+  "jobs_form_saveOutputPreset": {
+    "message": "Lagre gjeldende oppsett"
+  },
+  "jobs_form_savedOutputPresetHint": {
+    "message": "Forhåndsvalg gjenbruker bare innstillinger for utdata, levering og lyd. Omfang, filtre, feedregler, deduplisering og frekvens forblir uendret."
+  },
+  "jobs_form_savedOutputPresetPlaceholder": {
+    "message": "Velg lagret forhåndsvalg"
+  },
+  "jobs_form_savedOutputPresets": {
+    "message": "Lagrede forhåndsvalg for utdata"
+  },
+  "jobs_form_steps_reviewDelivery": {
+    "message": "Levering"
+  },
+  "jobs_form_templateSource_current": {
+    "message": "Gjeldende valg"
+  },
+  "jobs_form_templateSource_legacy": {
+    "message": "Eldre mal for overvåkingslister"
+  },
+  "jobs_form_templateSource_outputs": {
+    "message": "Rapportmal"
+  },
+  "jobs_form_updateOutputPreset": {
+    "message": "Oppdater valgt"
+  },
+  "jobs_outputLinkage_audioTextOnly": {
+    "message": "Bare tekstrapport"
+  },
+  "jobs_outputLinkage_chatbook": {
+    "message": "Lagre i Chatbook"
+  },
+  "jobs_outputLinkage_email": {
+    "message": "Lever via e-post"
+  },
+  "jobs_outputLinkage_manualReports": {
+    "message": "Bare manuelle rapporter og testrapporter"
+  },
+  "jobs_preview_columns_reason": {
+    "message": "Årsak"
+  },
+  "jobs_tableAria": {
+    "message": "Tabell over monitorer"
+  },
+  "outputs_chatAbout": {
+    "message": "Chat om dette"
+  },
+  "runs_detail_audioRetryError": {
+    "message": "Kunne ikke gjøre et nytt lydforsøk"
+  },
+  "runs_detail_audioRetrySkipped": {
+    "message": "Nytt lydforsøk ble ikke startet."
+  },
+  "runs_detail_audioRetrySuccess": {
+    "message": "Nytt lydforsøk er satt i kø."
+  },
+  "runs_detail_audioStatusError": {
+    "message": "Kunne ikke laste inn lydstatus"
+  },
+  "runs_detail_context": {
+    "message": "kjøringsdetaljene"
+  },
+  "runs_detail_deliveryRetryError": {
+    "message": "Kunne ikke gjøre et nytt leveringsforsøk"
+  },
+  "runs_detail_deliveryRetrySkipped": {
+    "message": "Nytt leveringsforsøk ble ikke startet."
+  },
+  "runs_detail_deliveryRetrySuccess": {
+    "message": "Nytt leveringsforsøk er fullført for utdata #{{id}}."
+  },
+  "runs_detail_diagnosticsExportError": {
+    "message": "Kunne ikke laste ned diagnostikk"
+  },
+  "runs_detail_diagnosticsExported": {
+    "message": "Diagnostikk er lastet ned"
+  },
+  "runs_detail_downloadDiagnostics": {
+    "message": "Last ned diagnostikk"
+  },
+  "runs_detail_downloadTalliesCsv": {
+    "message": "Last ned tellinger som CSV"
+  },
+  "runs_detail_retryDelivery": {
+    "message": "Prøv leveringen på nytt"
+  },
+  "runs_detail_talliesEmpty": {
+    "message": "Ingen tellinger å eksportere"
+  },
+  "runs_detail_talliesExportError": {
+    "message": "Kunne ikke eksportere tellinger som CSV"
+  },
+  "runs_detail_talliesExported": {
+    "message": "Tellinger er eksportert som CSV"
+  },
+  "runs_exportCsv": {
+    "message": "Eksporter CSV"
+  },
+  "runs_exportCsvWithMode": {
+    "message": "{{label}} ({{mode}})"
+  },
+  "runs_exportEmpty": {
+    "message": "Ingen kjøringer å eksportere"
+  },
+  "runs_exportMode_aggregate": {
+    "message": "Samlet sammendrag av tellinger"
+  },
+  "runs_exportMode_perRun": {
+    "message": "Tellinger per kjøring"
+  },
+  "runs_exportMode_standard": {
+    "message": "Standard-CSV"
+  },
+  "runs_statusLabels_queued": {
+    "message": "I kø"
+  },
+  "schedule_cronInvalidValueError": {
+    "message": "Verdiene i cron-feltene er utenfor de støttede områdene."
+  },
+  "schedule_hourA11y": {
+    "message": "Time"
+  },
+  "schedule_intervalUnit": {
+    "message": "Enhet"
+  },
+  "schedule_intervalUnitA11y": {
+    "message": "Intervallenhet"
+  },
+  "schedule_intervalValue": {
+    "message": "Hver"
+  },
+  "schedule_intervalValueA11y": {
+    "message": "Intervallverdi"
+  },
+  "schedule_minuteA11y": {
+    "message": "Minutt"
+  },
+  "schedule_preset_interval_description": {
+    "message": "Kjører gjentatte ganger med intervallet du velger."
+  },
+  "schedule_preset_interval_label": {
+    "message": "Hver N. time/minutt"
+  },
+  "schedule_preset_weekdays_description": {
+    "message": "Kjører mandag til fredag på valgt tidspunkt."
+  },
+  "schedule_preset_weekdays_label": {
+    "message": "Hverdager"
+  },
+  "schedule_weekdayA11y": {
+    "message": "Ukedag"
+  },
+  "setupRequired": {
+    "message": "Overvåkingslister krever at tldw-serveren din er tilkoblet for å overvåke feeder, kjøre planlagte jobber og lagre utdata."
+  },
+  "setupWizard_errors_sources": {
+    "message": "Kunne ikke opprette alle feedene i overvåkingslisten"
+  },
+  "sources_checkNow": {
+    "message": "Kontroller nå"
+  },
+  "sources_checkNowError": {
+    "message": "Kunne ikke kontrollere de valgte feedene"
+  },
+  "sources_checkNowMultiConfirmDescription": {
+    "message": "Dette tvinger frem en manuell oppdatering av alle valgte feeder."
+  },
+  "sources_clone": {
+    "message": "Dupliser"
+  },
+  "sources_cloneFeedAria": {
+    "message": "Dupliser {{name}}"
+  },
+  "sources_cloneSuccess": {
+    "message": "Feeden er duplisert som en inaktiv kopi. Se gjennom og aktiver den når den er klar."
+  },
+  "sources_delete": {
+    "message": "Slett"
+  },
+  "sources_emptyInitialDescription": {
+    "message": "Legg til en feed, eller importer feedene du allerede følger."
+  },
+  "sources_emptyInitialTitle": {
+    "message": "Ingen feeder ennå"
+  },
+  "sources_form_advancedRules": {
+    "message": "Avanserte regler for henting og uttrekk"
+  },
+  "sources_form_contentSelector": {
+    "message": "Innholdsvelger"
+  },
+  "sources_form_contentSelectorPlaceholder": {
+    "message": "css:.article-body"
+  },
+  "sources_form_dateSelector": {
+    "message": "Velger for publiseringsdato"
+  },
+  "sources_form_dateSelectorPlaceholder": {
+    "message": "css:time"
+  },
+  "sources_form_dedupePreviewKeyLine": {
+    "message": "Forhåndsvist dedupliseringsnøkkel: {{value}}"
+  },
+  "sources_form_discoverAuto": {
+    "message": "Automatisk"
+  },
+  "sources_form_discoverFrontpage": {
+    "message": "Lenker på forsiden"
+  },
+  "sources_form_discoverMethod": {
+    "message": "Oppdagelsesmetode"
+  },
+  "sources_form_discoverSearch": {
+    "message": "Søkeleverandør"
+  },
+  "sources_form_fetchErrorLine": {
+    "message": "Problem ved henting: {{value}}"
+  },
+  "sources_form_fetchModeLine": {
+    "message": "Hentemodus: {{value}}"
+  },
+  "sources_form_fetchStatusLine": {
+    "message": "Hentestatus: HTTP {{value}}"
+  },
+  "sources_form_guidSelector": {
+    "message": "XPath for dedupliseringsidentitet"
+  },
+  "sources_form_guidSelectorHelp": {
+    "message": "Valgfri stabil identitet per element når URL-er alene ikke er pålitelige."
+  },
+  "sources_form_guidSelectorPlaceholder": {
+    "message": ".//@data-id"
+  },
+  "sources_form_itemSelector": {
+    "message": "Elementvelger"
+  },
+  "sources_form_itemSelectorPlaceholder": {
+    "message": "css:article"
+  },
+  "sources_form_linkSelector": {
+    "message": "Lenke-XPath"
+  },
+  "sources_form_linkSelectorPlaceholder": {
+    "message": ".//a/@href"
+  },
+  "sources_form_scrapeLimit": {
+    "message": "Maks. antall elementer ved skraping"
+  },
+  "sources_form_scrapeLimitPlaceholder": {
+    "message": "f.eks. 20"
+  },
+  "sources_form_scrapeListUrl": {
+    "message": "URL til listeside"
+  },
+  "sources_form_scrapeListUrlPlaceholder": {
+    "message": "Feedens URL som standard"
+  },
+  "sources_form_summarySelector": {
+    "message": "Sammendragsvelger"
+  },
+  "sources_form_summarySelectorPlaceholder": {
+    "message": "css:.summary"
+  },
+  "sources_form_testSourceContext": {
+    "message": "forhåndskontrollen av feeden"
+  },
+  "sources_form_titleSelector": {
+    "message": "Tittelvelger"
+  },
+  "sources_form_titleSelectorPlaceholder": {
+    "message": "css:h2"
+  },
+  "sources_form_topN": {
+    "message": "Maks. antall topplenker"
+  },
+  "sources_form_topNHelp": {
+    "message": "For nettsteder uten skraperegler: velg hvor mange oppdagede lenker som skal undersøkes."
+  },
+  "sources_form_topNPlaceholder": {
+    "message": "f.eks. 10"
+  },
+  "sources_form_validationDiagnostics": {
+    "message": "Valideringsdiagnostikk"
+  },
+  "sources_importTooltip": {
+    "message": "Importer feeder fra en OPML-fil (standard eksportformat for RSS-lesere)"
+  },
+  "sources_seen_activeBackoff": {
+    "message": "Aktiv ({{n}})"
+  },
+  "sources_seen_adminSection": {
+    "message": "Admin: Undersøk en annen bruker"
+  },
+  "sources_seen_backoffDetails": {
+    "message": "Backoff-detaljer"
+  },
+  "sources_seen_backoffStatus": {
+    "message": "Backoff-status"
+  },
+  "sources_seen_clearAll": {
+    "message": "Tøm alt + tilbakestill backoff"
+  },
+  "sources_seen_clearAllConfirm": {
+    "message": "Tømme sette elementer OG tilbakestille backoff-tilstanden?"
+  },
+  "sources_seen_clearConfirm": {
+    "message": "Tømme alle sette elementer for denne feeden?"
+  },
+  "sources_seen_clearSeen": {
+    "message": "Tøm sette elementer"
+  },
+  "sources_seen_consecNotModified": {
+    "message": "Uendret på rad"
+  },
+  "sources_seen_deferUntil": {
+    "message": "Utsatt til"
+  },
+  "sources_seen_highBackoff": {
+    "message": "Høy ({{n}})"
+  },
+  "sources_seen_latestSeen": {
+    "message": "Sist sett"
+  },
+  "sources_seen_loadUser": {
+    "message": "Last inn"
+  },
+  "sources_seen_never": {
+    "message": "Aldri"
+  },
+  "sources_seen_noBackoff": {
+    "message": "Ingen"
+  },
+  "sources_seen_recentKeys": {
+    "message": "Nylige nøkler ({{count}})"
+  },
+  "sources_seen_resetControls": {
+    "message": "Tilbakestilling"
+  },
+  "sources_seen_resetError": {
+    "message": "Kunne ikke tilbakestille data om sette elementer"
+  },
+  "sources_seen_seenCount": {
+    "message": "Antall sett"
+  },
+  "sources_seen_targetUserId": {
+    "message": "Bruker-ID"
+  },
+  "sources_tableAria": {
+    "message": "Tabell over feeder"
+  },
+  "sources_viewRuns": {
+    "message": "Vis kjøringer"
+  },
+  "tabs_jobsTooltip": {
+    "message": "Planlagte oppgaver som sjekker feedene dine for nytt innhold"
+  },
+  "tabs_outputsTooltip": {
+    "message": "Genererte rapporter og sammendrag fra feedene dine"
+  },
+  "tabs_runsTooltip": {
+    "message": "Oppføringer for hver enkelt kjøring av monitorene dine"
+  },
+  "tabs_sourcesTooltip": {
+    "message": "RSS-feeder, nettsteder eller forum du vil overvåke"
+  },
+  "templates_docs_snippets": {
+    "message": "Kodebiter"
+  },
+  "templates_docs_variables": {
+    "message": "Variabler"
+  },
+  "templates_latestLoadError": {
+    "message": "Kunne ikke laste inn den nyeste malen"
+  },
+  "templates_latestLoaded": {
+    "message": "Nyeste malversjon er lastet inn"
+  },
+  "templates_loadLatest": {
+    "message": "Last inn nyeste"
+  },
+  "templates_loadVersion": {
+    "message": "Last inn versjon"
+  },
+  "templates_loadedVersionHint": {
+    "message": "Lastet inn nå: v{{version}}. Når du lagrer, gjenopprettes dette innholdet som en ny nyeste versjon."
+  },
+  "templates_selectVersion": {
+    "message": "Velg en tidligere versjon"
+  },
+  "templates_snippetBriefingSummary": {
+    "message": "Sammendrag av orienteringen"
+  },
+  "templates_snippetGroupsLoop": {
+    "message": "Løkke over grupper"
+  },
+  "templates_unsavedDrift": {
+    "message": "Gjeldende innhold i redigeringsprogrammet avviker fra den innlastede versjonen."
+  },
+  "templates_versionCurrent": {
+    "message": "v{{version}} (gjeldende)"
+  },
+  "templates_versionLoadError": {
+    "message": "Kunne ikke laste inn malversjonen"
+  },
+  "templates_versionLoaded": {
+    "message": "Malversjon {{version}} er lastet inn"
+  },
+  "templates_versionTools": {
+    "message": "Versjonsverktøy"
+  },
+  "templates_visual_tab": {
+    "message": "Visuell"
+  },
+  "jobs_outputLinkage_audioRequested": {
+    "message": "Lyd ({{format}}) med målvarighet {{minutes}} minutter"
+  },
+  "jobs_outputLinkage_scheduledReport": {
+    "message": "Lagre i Rapporter etter hver kjøring: {{outcome}}"
+  },
+  "runs_exportError": {
+    "message": "Kunne ikke eksportere aktivitet som CSV"
+  },
+  "runs_exported": {
+    "message": "Aktivitet er eksportert som CSV"
+  },
+  "sources_emptyTableDescription": {
+    "message": "Ingen feeder ennå. Legg til en feed eller importer OPML for å komme i gang"
+  },
+  "sources_emptyTableFiltered": {
+    "message": "Ingen feeder samsvarer med gjeldende filtre"
+  },
+  "healthBar_runsSourceErrors_one": {
+    "message": "{{count}} feedfeil"
+  },
+  "healthBar_runsSourceErrors_other": {
+    "message": "{{count}} feedfeil"
+  },
+  "healthBar_runsZeroItemSourceErrors_one": {
+    "message": "{{count}} kjøring uten elementer på grunn av feedfeil"
+  },
+  "healthBar_runsZeroItemSourceErrors_other": {
+    "message": "{{count}} kjøringer uten elementer på grunn av feedfeil"
+  },
+  "sources_checkNowMultiConfirmTitle_one": {
+    "message": "Kontrollere {{count}} feed nå?"
+  },
+  "sources_checkNowMultiConfirmTitle_other": {
+    "message": "Kontrollere {{count}} feeder nå?"
+  },
+  "sources_checkNowSelectedTooltip_one": {
+    "message": "Kontroller {{count}} valgt feed nå"
+  },
+  "sources_checkNowSelectedTooltip_other": {
+    "message": "Kontroller {{count}} valgte feeder nå"
+  },
+  "sources_seen_resetSuccess_one": {
+    "message": "Tømte {{count}} sett element"
+  },
+  "sources_seen_resetSuccess_other": {
+    "message": "Tømte {{count}} sette elementer"
+  },
+  "catalog_pageOf": {
+    "message": "Side {{page}} av {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "Sider med overvåkingslister"
+  },
+  "catalog_rulePages": {
+    "message": "Sider med regler"
+  },
+  "jobs_preview_loadError": {
+    "message": "Kunne ikke laste inn forhåndsvisningen av monitoren."
   }
 }

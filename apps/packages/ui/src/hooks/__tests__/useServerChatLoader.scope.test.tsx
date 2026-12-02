@@ -4,6 +4,7 @@ import { useSelectServerChat } from "@/hooks/chat/useSelectServerChat"
 import { resolveHistorySelection } from "@/utils/history-selection"
 import { hasCurrentServerChatSelection } from "@/store/playground-session"
 import type { ServerChatMessage } from "@/services/tldw/TldwApiClient"
+import type { HistorySelectionSnapshotV1 } from "@/types/history-selection"
 // @vitest-environment jsdom
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react"
 import { t as translate, type TFunction } from "i18next"
@@ -251,6 +252,23 @@ describe("useServerChatLoader scoped local history", () => {
     expect(merged.find(row => row.id === local.id)).toEqual(local)
     expect(merged.find(row => row.id === local.id)?.serverMessageId).toBeUndefined()
     expect(merged.find(row => row.serverMessageId === "canonical-image")?.id).not.toBe(local.id)
+  })
+
+  it("shows a legacy branched chat's newest path, without its older alternative replies (CM-N2)", async () => {
+    mocks.store.serverChatAssistantKind = null
+    const at = (second: number) => `2026-11-01T00:00:0${second}Z`
+    mocks.listChatMessages.mockResolvedValue([
+      { id: "u1", role: "user", content: "Question", version: 1, created_at: at(0), parent_message_id: null },
+      { id: "a1", role: "assistant", content: "First answer", version: 1, created_at: at(1), parent_message_id: "u1" },
+      { id: "a1b", role: "assistant", content: "Regenerated answer", version: 1, created_at: at(2), parent_message_id: "u1" },
+      { id: "u2", role: "user", content: "Follow-up", version: 1, created_at: at(3), parent_message_id: null }
+    ])
+    renderHook(() => useServerChatLoader({ ensureServerChatHistoryId: vi.fn().mockResolvedValue("history-a"), notification: { error: vi.fn() }, t: ((_key: string) => "Assistant") as unknown as TFunction }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(mocks.setMessages.mock.calls[0][0].map((row: { serverMessageId?: string }) => row.serverMessageId))
+      .toEqual(["u1", "a1b", "u2"])
+    expect(mocks.setHistory.mock.calls[0][0].map((row: { content: string }) => row.content))
+      .toEqual(["Question", "Regenerated answer", "Follow-up"])
   })
 
   it("reconciles a nonempty local mirror using acknowledged server identity", async () => {
@@ -770,7 +788,7 @@ it("reads saved history through the actual Temporary selector without granting o
     useServerChatLoader({ ensureServerChatHistoryId: vi.fn(), notification: { error: vi.fn() }, t: ((key: string) => key) as TFunction })
     return { control, select: useSelectServerChat() }
   }, { wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter> })
-  act(() => mounted.result.current.select({ id: "saved", title: "Saved" }))
+  act(() => mounted.result.current.select({ id: "saved", title: "Saved", created_at: "2026-01-01T00:00:00Z" }))
   await act(async () => { await vi.advanceTimersByTimeAsync(300) })
   expect(mocks.setMessages).toHaveBeenCalledWith([expect.objectContaining({ message: "Saved answer" })])
   expect(mocks.store.setServerChatLoadState).toHaveBeenLastCalledWith("loaded")
@@ -827,7 +845,12 @@ it("reloads canonical metadata after a successful deliberate selection unmounts 
   mocks.getChat.mockResolvedValue({ id: "B", title: "Before departure", scope_type: "global", version: 1 })
   mocks.captureHistorySnapshot.mockImplementation(async (owner, incoming) => {
     const view = { ...incoming, owner_key: "native-B" }
-    const snapshot = { version: 1, owner_key: "native-B", conversation_id: owner.conversation_id, nodes: [], source_digest: "source", storage_context_digest: "storage", fences: {}, interpretation_status: { kind: "parent_graph_v1" } }
+    const snapshot: HistorySelectionSnapshotV1 = {
+      version: 1, owner_key: "native-B", conversation_id: owner.conversation_id,
+      nodes: [], source_digest: "source", storage_context_digest: "storage",
+      fences: { conversation: "1", history: "1", settings: "1" },
+      interpretation_status: { kind: "parent_graph_v1" }
+    }
     const result = resolveHistorySelection(snapshot, view, "send", "")
     if (result.status !== "ready") return { ...result, view, snapshot }
     return { status: "captured", view, snapshot, rows: result.rows, selected_content: [], storage_context_digest: "storage", purpose: "send" }
@@ -840,7 +863,7 @@ it("reloads canonical metadata after a successful deliberate selection unmounts 
     return { control, select: useSelectServerChat() }
   }, { wrapper: MemoryRouter })
   let mounted = mount()
-  act(() => mounted.result.current.select({ id: "B", title: "B" }))
+  act(() => mounted.result.current.select({ id: "B", title: "B", created_at: "2026-01-01T00:00:00Z" }))
   await act(async () => { await vi.advanceTimersByTimeAsync(300) })
   expect(mocks.store.setServerChatTitle).toHaveBeenCalledWith("Before departure")
   const address = actual.useStoreMessageOption.getState().chatDraftAddress

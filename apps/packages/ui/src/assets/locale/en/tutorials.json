@@ -50,12 +50,12 @@
     },
     "tools": {
       "label": "Tools & Attachments",
-      "description": "Discover knowledge search, file uploads, and advanced tools",
+      "description": "Discover Search & Context, file uploads, and advanced tools",
       "toolsButtonTitle": "Tools & Attachments",
-      "toolsButtonContent": "Access knowledge search, upload files, configure MCP tools, and more advanced features here.",
-      "knowledgeTitle": "Knowledge Search",
-      "knowledgeContent": "Enable knowledge search to let the AI reference your ingested documents, notes, and media. Great for research and fact-checking.",
-      "webSearchTitle": "Web Search",
+      "toolsButtonContent": "Open Search & Context, upload files, configure MCP tools, and more advanced features here.",
+      "knowledgeTitle": "Search & Context",
+      "knowledgeContent": "Search your documents, notes and media, and add what you find to the chat as context. Great for research and fact-checking.",
+      "webSearchTitle": "Web search",
       "webSearchContent": "Toggle web search to let the AI search the internet for current information. Perfect for recent news or topics not in your knowledge base.",
       "uploadTitle": "Attach Files",
       "uploadContent": "Upload images or documents to discuss them with the AI. Vision-capable models can analyze images directly.",
@@ -268,15 +268,15 @@
   "watchlists": {
     "basics": {
       "label": "Watchlists Basics",
-      "description": "Learn how to add feeds, create monitors, and review collected articles",
-      "setupTitle": "Quick Setup",
-      "setupContent": "Start here to add your first feed and create a monitor. The guided setup walks you through it step by step.",
+      "description": "Learn how to add feeds, create monitors, and review collected updates",
+      "setupTitle": "Your Watchlist",
+      "setupContent": "Pick a Watchlist here. Create Watchlist walks you through sources, schedule, format and delivery.",
       "feedsTitle": "Add Feeds",
       "feedsContent": "Feeds are sources like RSS feeds or websites that your monitors check for new content.",
       "monitorsTitle": "Create Monitors",
-      "monitorsContent": "Monitors run on a schedule to fetch and process content from your feeds. Choose a preset schedule like daily or hourly.",
-      "articlesTitle": "Review Articles",
-      "articlesContent": "Articles are collected content from successful monitor runs. Switch to the Articles tab to browse and read them."
+      "monitorsContent": "Monitors run on a schedule to fetch and process content from your feeds. Find them beside your feeds, and choose a preset schedule like daily or hourly.",
+      "articlesTitle": "Review Updates",
+      "articlesContent": "Updates are what your monitors collected. Open Updates to read and triage them."
     }
   },
   "monitoring": {

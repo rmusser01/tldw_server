@@ -1,3 +1,4 @@
+import type { ChatDropResult } from "@/components/Chat/composer/hooks/useComposerAttachments";
 import { useCasualComposerDisclosure } from "./hooks/useCasualComposerDisclosure";
 import { useModelSelectorOpenRequests } from "./hooks/useModelSelectorOpenRequests";
 import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
@@ -81,6 +82,7 @@ import {
 } from "@/hooks/playground";
 // TldwButton moved to extracted sub-components
 import { useAntdNotification } from "@/hooks/useAntdNotification";
+import { startSavedChat } from "@/hooks/chat/start-saved-chat";
 import { useAudioSourceCatalog } from "@/hooks/useAudioSourceCatalog";
 import { usePlaygroundSessionStore } from "@/store/playground-session";
 import { useHomeMilestoneScope } from "@/hooks/useHomeMilestoneScope";
@@ -232,6 +234,7 @@ import { isFreshChatSelectionPending } from "~/hooks/chat/fresh-chat-selection";
 import { useMessageOption } from "~/hooks/useMessageOption";
 import { useTabMentions } from "~/hooks/useTabMentions";
 import { composerMentionsAvailable } from "./composer-shortcut-hint";
+import { sendablePins } from "@/utils/note-pins";
 import { isAwaitingFirstConnectionCheck, notifySendNeedsConnection } from "./composer-connection";
 import { hasSendableDraft } from "./composer-draft-content";
 import { useWebUI } from "~/store/webui";
@@ -252,6 +255,7 @@ import {
   usePlaygroundChatErrorBanner,
 } from "./PlaygroundChatErrorBanner";
 import { PlaygroundKnowledgeSection } from "./PlaygroundKnowledgeSection";
+import { SHORT_VIEWPORT_COMPOSER_ROW, SHORT_VIEWPORT_INPUT, SHORT_VIEWPORT_TOOLBAR_SLOT } from "./composer-short-viewport";
 import { PlaygroundMcpControl } from "./PlaygroundMcpControl";
 import { PlaygroundModelCatalogControls } from "./PlaygroundModelCatalogControls";
 import { PlaygroundModeLauncher } from "./PlaygroundModeLauncher";
@@ -324,6 +328,7 @@ export type ApplyCharacterRoute = (characterId: string, isCurrent: () => boolean
 
 type Props = {
   droppedFiles: File[];
+  onDroppedFilesProcessed?: (result: ChatDropResult | null) => void;
   onCharacterRouteApplyReady?: (apply: ApplyCharacterRoute | null) => void;
   attachedResearchContext?: AttachedResearchContext | null;
   attachedResearchContextBaseline?: AttachedResearchContext | null;
@@ -527,6 +532,7 @@ const useIsomorphicLayoutEffect =
 
 export const PlaygroundForm = ({
   droppedFiles,
+  onDroppedFilesProcessed,
   onCharacterRouteApplyReady,
   attachedResearchContext = null,
   attachedResearchContextBaseline = null,
@@ -882,12 +888,15 @@ export const PlaygroundForm = ({
     setVoiceChatTriggerInput((prev) => (prev === next ? prev : next));
   }, [voiceChatTriggerPhrases]);
 
-  const connectionState = useConnectionState();
-  const { phase, isConnected } = connectionState;
-  const connectionUxState = React.useMemo(
-    () => deriveConnectionUxState(connectionState),
-    [connectionState],
-  );
+  // Derive inside the selector: isChecking and lastCheckedAt change on every
+  // health poll, so select what the form reads, not the raw fields.
+  const { phase, isConnected, connectionUxState, connectionPending } =
+    useConnectionState((s) => ({
+      phase: s.phase,
+      isConnected: s.isConnected,
+      connectionUxState: deriveConnectionUxState(s),
+      connectionPending: isAwaitingFirstConnectionCheck(s),
+    }));
   const setOptionalPanelVisible = useChatSurfaceCoordinatorStore(
     (state) => state.setPanelVisible,
   );
@@ -901,7 +910,6 @@ export const PlaygroundForm = ({
     shouldEnableOptionalResource(state, "audio-health"),
   );
   const isConnectionReady = isConnected && phase === ConnectionPhase.CONNECTED;
-  const connectionPending = isAwaitingFirstConnectionCheck(connectionState);
   const needsConnectionSetup = ["unconfigured", "configuring_url", "configuring_auth"].includes(connectionUxState);
   const { capabilities, loading: capsLoading } = useServerCapabilities();
   const {
@@ -3769,7 +3777,7 @@ export const PlaygroundForm = ({
       ),
       description: t(
         "playground:attachments.imageDisabledBody",
-        "Disable Knowledge Search to attach images.",
+        "Images can't be attached while answers come from Search & Context. Type /search to turn that off.",
       ),
     });
   }, [notificationApi, t]);
@@ -3795,7 +3803,11 @@ export const PlaygroundForm = ({
   } = attachments;
 
   // Process dropped files
-  useDroppedFiles(droppedFiles);
+  const dropPending = useDroppedFiles(droppedFiles, {
+    hasImage: () => Boolean(form.getValues().image),
+    captureOwner: () => captureDraftOwnership().isOwnerCurrent,
+    onComplete: onDroppedFilesProcessed,
+  });
 
   const handlePaste = React.useCallback(
     async (e: React.ClipboardEvent) => {
@@ -4271,6 +4283,8 @@ export const PlaygroundForm = ({
     closeComposerPopoversExcept("model");
     setOpenModelSettings(true);
   }, [closeComposerPopoversExcept, setOpenModelSettings]);
+  // `/new` takes the header's New chat path (CC-11).
+  const startNewChat = React.useCallback(() => void startSavedChat({ clearChat, setTemporaryChat, setSelectedCharacter }), [clearChat, setSelectedCharacter, setTemporaryChat]);
   const {
     showSlashMenu,
     slashActiveIndex,
@@ -4279,15 +4293,10 @@ export const PlaygroundForm = ({
     resolveSubmissionIntent,
     activeImageCommand,
     handleSlashCommandSelect: slashHandleSelect,
+    runStandaloneCommand,
   } = useSlashCommands({
-    chatMode,
-    setChatMode,
-    webSearch,
-    setWebSearch,
-    handleImageUpload,
-    imageBackendDefaultTrimmed,
-    imageBackendLabel,
-    currentMessage: form.values.message,
+    chatMode, setChatMode, webSearch, setWebSearch, handleImageUpload, imageBackendDefaultTrimmed, imageBackendLabel,
+    currentMessage: form.values.message, onNewChat: startNewChat, clearSourceDraft: composerInput.clearDraft,
   });
 
   const handleSlashCommandSelect = React.useCallback(
@@ -4346,6 +4355,7 @@ export const PlaygroundForm = ({
   );
 
   const { submitForm, submitFormRef, isPreparingDocuments } = usePlaygroundSubmit({
+    dropPending,
     historySelection,
     captureCompletionGuard,
     form,
@@ -4395,6 +4405,7 @@ export const PlaygroundForm = ({
     setLastSubmittedContext,
     estimateTokensForText: estimateTokensForText as any,
     resolveSubmissionIntent,
+    runStandaloneCommand,
     queueSubmission,
     getSubmitDisabledReason,
     validateSelectedChatModelsAvailability,
@@ -5108,7 +5119,7 @@ export const PlaygroundForm = ({
     navigate("/settings");
   }, [navigate]);
 
-  const composerDraftSendable = hasSendableDraft({ message: form.values.message, image: form.values.image, attachmentCount: selectedDocuments.length + uploadedFiles.length, hasImportedContext: Boolean(importedSidepanelContext), pinnedResultCount: fileRetrievalEnabled ? 0 : ragPinnedResults.length });
+  const composerDraftSendable = hasSendableDraft({ message: form.values.message, image: form.values.image, attachmentCount: selectedDocuments.length + uploadedFiles.length, hasImportedContext: Boolean(importedSidepanelContext), pinnedResultCount: sendablePins(ragPinnedResults, { fileRetrievalEnabled }).length });
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (!isFirefoxTarget) {
       if (e.key === "Process" || e.key === "229") return;
@@ -5607,16 +5618,6 @@ export const PlaygroundForm = ({
       onToggleCompare={toggleCompareMode}
       selectedCharacterName={selectedCharacter?.name || null}
       onOpenActorSettings={() => setOpenActorSettings(true)}
-      contextToolsOpen={contextToolsOpen}
-      onToggleKnowledgePanel={toggleKnowledgePanel}
-      voiceChatEnabled={voiceChatEnabled}
-      voiceChatAvailable={voiceChatAvailable}
-      voiceChatUnavailableReason={voiceChatUnavailableReason}
-      isSending={isSending}
-      onVoiceChatToggle={handleVoiceChatToggle}
-      webSearch={webSearch}
-      hasWebSearch={!!capabilities?.hasWebSearch}
-      onToggleWebSearch={handleToggleWebSearch}
       onModeAnnouncement={setModeAnnouncement}
       t={t}
     />
@@ -6000,12 +6001,9 @@ export const PlaygroundForm = ({
       onToolsPopoverChange={handleToolsPopoverChange}
       isProMode={isProMode}
       onOpenImageGenerate={openImageGenerateModal}
-      onOpenKnowledgePanel={openKnowledgePanel}
       useOCR={useOCR}
       onUseOCRChange={setUseOCR}
       hasWebSearch={!!capabilities?.hasWebSearch}
-      webSearch={webSearch}
-      onWebSearchChange={setWebSearch}
       simpleInternetSearch={simpleInternetSearch}
       onSimpleInternetSearchChange={setSimpleInternetSearch}
       defaultInternetSearchOn={defaultInternetSearchOn}
@@ -6038,7 +6036,6 @@ export const PlaygroundForm = ({
   const attachmentButton = (
     <PlaygroundAttachmentButton
       isProMode={isProMode}
-      isMobileViewport={isMobileViewport}
       chatMode={chatMode}
       onImageUpload={handleImageUpload}
       onDocumentUpload={handleDocumentUpload}
@@ -6067,7 +6064,7 @@ export const PlaygroundForm = ({
       onStopListening={stopListening}
       onSubmitForm={handleComposerSend}
       characterChatSendBlocker={characterChatSendBlocker}
-      submitDisabledReason={personaSubmitDisabledReason ?? modelCatalogSubmitDisabledReason}
+      submitDisabledReason={dropPending ? t("playground:drop.preparing", "Preparing dropped files…") : personaSubmitDisabledReason ?? modelCatalogSubmitDisabledReason}
       hasDraftContent={composerDraftSendable}
       connectionPending={connectionPending}
       sendMenuOpen={sendMenuOpen}
@@ -6971,7 +6968,6 @@ export const PlaygroundForm = ({
                           setFileRetrievalEnabled(enabled);
                         }}
                         wrapComposerProfile={wrapComposerProfile}
-                        t={t}
                       />
                       {(() => {
                         const replyTargetNode =
@@ -7004,7 +7000,7 @@ export const PlaygroundForm = ({
                           ) : null;
 
                         const composerTextareaNode = (
-                          <div className="relative min-w-0">
+                          <div className={`relative min-w-0 ${SHORT_VIEWPORT_INPUT}`}>
                             {replyTargetNode}
                                 {wrapComposerProfile(
                                   "composer-textarea",
@@ -7030,19 +7026,13 @@ export const PlaygroundForm = ({
                                     isMobile={isMobileViewport}
                                     isConnectionReady={isConnectionReady}
                                     isCollapsed={isMessageCollapsed}
-                                    compactWhenInactive={
-                                      shouldCompactComposerTextarea
-                                    }
-                                    formInputProps={form.getInputProps(
-                                      "message",
-                                    )}
+                                    compactWhenInactive={shouldCompactComposerTextarea}
+                                    formInputProps={form.getInputProps("message")}
                                     showSlashMenu={showSlashMenu}
                                     slashCommands={filteredSlashCommands}
                                     slashActiveIndex={slashActiveIndex}
                                     onSlashSelect={handleSlashCommandSelect}
-                                    onSlashActiveIndexChange={
-                                      setSlashActiveIndex
-                                    }
+                                    onSlashActiveIndexChange={setSlashActiveIndex}
                                     slashEmptyLabel={t(
                                       "common:commandPalette.noResults",
                                       "No results found",
@@ -7055,6 +7045,7 @@ export const PlaygroundForm = ({
                                     onMentionRefetch={handleMentionRefetch}
                                     onMentionsOpen={handleMentionsOpen}
                                     draftSaved={draftSaved}
+                                    onSetMessage={setMessageValue}
                                   />,
                                 )}
                           </div>
@@ -7268,14 +7259,14 @@ export const PlaygroundForm = ({
                         );
 
                         const composerToolbarNode = (
-                          <div className="w-full">
+                          <div className={`w-full ${SHORT_VIEWPORT_TOOLBAR_SLOT}`}>
                             {wrapComposerProfile(
                               "composer-toolbar",
                               <ComposerToolbar
                                 isProMode={isProMode}
                                 isMobile={isMobileViewport}
                                 isConnectionReady={isConnectionReady}
-                                mentionsAvailable={composerMentionsAvailable(tabMentionsEnabled)}
+                                mentionsAvailable={composerMentionsAvailable(tabMentionsEnabled, undefined, Boolean(capabilities?.hasNotes))}
                                 isSending={isSending}
                                 optionsExpanded={composerOptionsExpanded}
                                 optionsLoading={composerOptionsLoading}
@@ -7437,7 +7428,7 @@ export const PlaygroundForm = ({
                                   uploadedFiles.length >
                                 0,
                               onClick: () => toggleKnowledgePanel(),
-                              "aria-label": "Open knowledge panel",
+                              "aria-label": "Open Search & Context",
                             },
                             {
                               id: "web",
@@ -7531,8 +7522,10 @@ export const PlaygroundForm = ({
 
                         return (
                           <>
-                            {composerTextareaNode}
-                            {composerToolbarSlot}
+                            <div data-composer-row className={`flex w-full min-w-0 flex-col ${SHORT_VIEWPORT_COMPOSER_ROW}`}>
+                              {composerTextareaNode}
+                              {composerToolbarSlot}
+                            </div>
                             {composerInlineMessagesNode}
                             {composerNoticesNode}
                           </>

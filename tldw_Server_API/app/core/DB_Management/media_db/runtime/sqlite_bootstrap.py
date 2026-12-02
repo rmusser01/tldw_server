@@ -29,6 +29,13 @@ def apply_sqlite_connection_pragmas(db: Any, conn: Any) -> None:
     if db.backend_type != BackendType.SQLITE:
         return
     try:
+        # SQLite's built-in lower() only converts ASCII. Media reads use both
+        # short-lived file connections and persistent in-memory connections.
+        conn.create_function(
+            "media_unicode_lower", 1,
+            lambda value: value.lower() if isinstance(value, str) else value,
+            deterministic=True,
+        )
         cfg = getattr(db.backend, "config", None)
         wal_mode = True
         foreign_keys = True

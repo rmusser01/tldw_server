@@ -76,94 +76,49 @@ def test_nothing_else_in_the_workflow_depends_on_who_dispatched_it():
     assert "triggering_actor" not in rendered
 
 
-# --- 4.9: a gate whose change detection failed must be red -----------------------------------
+# --- 4.9: the lane's gate must be red when its shards did not pass ---------------------------
+#
+# Since TASK-15788 this workflow is a lane of required-checks.yml. The orchestrator's aggregate
+# turns a license wait that did not pass, or change detection that did not succeed, red
+# (test_required_checks_workflow.py); this gate still judges its own unit shards.
 
 
-def test_gate_job_is_not_skipped_when_change_detection_did_not_succeed():
-    """GitHub counts a skipped required job as satisfied, so `changes` must stay out of the `if`.
-
-    The gate runs whenever `changes` was started, so it always has a result to judge, and also
-    when the license wait did not pass, so that case goes red too (TASK-13502).
-    """
+def test_gate_job_judges_its_unit_shards_whatever_they_concluded():
     jobs = _jobs()
-    gate_if = _normalized(jobs[GATE]["if"])
-    changes_if = _normalized(jobs["changes"]["if"])
-    assert "needs.changes" not in gate_if
-    license_arm = _normalized(
-        "(github.event_name != 'workflow_run' && needs.await_license.result != 'skipped' && "
-        "needs.await_license.outputs.license_passed != 'true')"
-    )
-    assert changes_if.endswith("))")
-    assert gate_if == changes_if[:-1] + "||" + license_arm + ")"
-    assert gate_if.startswith("always()&&!cancelled()&&")
-    assert "changes" in _needs(jobs[GATE])
+    assert _normalized(jobs[GATE]["if"]) == "always()&&!cancelled()"
+    assert _needs(jobs[GATE]) == ["frontend-unit-tests"]
     assert "continue-on-error" not in jobs[GATE]
+    assert not {"changes", "await_license", "admission"} & set(jobs)
+    names = [step.get("name") for step in jobs[GATE]["steps"]]
+    assert names[0] == SHARD_GUARD
+    assert CHANGES_GUARD not in names and LICENSE_GUARD not in names
 
 
-def _changes_guard() -> dict:
-    steps = _jobs()[GATE]["steps"]
-    names = [step.get("name") for step in steps]
-    # Only the license refusal comes before it: when that fails, the guard is skipped with the rest.
-    assert names.index(CHANGES_GUARD) == 1 and names[0] == LICENSE_GUARD
-    return steps[1]
-
-
-def test_gate_first_step_refuses_a_license_wait_that_did_not_pass():
-    refusal = _jobs()[GATE]["steps"][0]
-    assert refusal["name"] == LICENSE_GUARD
-    assert _normalized(refusal["if"]) == _normalized(
-        "github.event_name != 'workflow_run' && needs.await_license.result != 'skipped' && "
-        "needs.await_license.outputs.license_passed != 'true'"
-    )
-    assert "exit 1" in refusal["run"] and "::error::" in refusal["run"]
-
-
-def test_gate_change_guard_judges_the_changes_result():
-    step = _changes_guard()
-    assert step["name"] == CHANGES_GUARD
-    assert step["env"] == {"CHANGES_RESULT": "${{ needs.changes.result }}"}
-    assert step["shell"] == "bash"
-    assert "if" not in step, "the judgement happens in the script, for every run of the job"
-    assert "continue-on-error" not in step
-
-
-@pytest.mark.parametrize("result", ["failure", "cancelled", "skipped", ""])
-def test_gate_change_guard_fails_when_change_detection_did_not_succeed(result: str):
-    done = _run_step(_changes_guard(), CHANGES_RESULT=result)
-    assert done.returncode == 1, done.stdout + done.stderr
-    assert done.stdout.startswith("::error::"), done.stdout
-    assert f"changes job result: {result})" in done.stdout
-
-
-def test_gate_change_guard_passes_when_change_detection_succeeded():
-    done = _run_step(_changes_guard(), CHANGES_RESULT="success")
-    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
-
-
-def test_gate_ends_red_when_failed_change_detection_skipped_the_unit_shards():
-    """`frontend-unit-tests` needs a successful `changes`, so a failed detection skips it; the
-    gate must not read "skipped" as "nothing to test"."""
+def test_gate_ends_red_when_the_unit_shards_did_not_succeed():
     jobs = _jobs()
-    assert "needs.changes.result == 'success'" in jobs["frontend-unit-tests"]["if"]
     steps = jobs[GATE]["steps"]
-    names = [step.get("name") for step in steps]
-    assert names.index(CHANGES_GUARD) == 1 < names.index(SHARD_GUARD)
-    # Second line of defence: the shard guard also refuses the empty outputs of a failed `changes`.
-    done = _run_step(steps[names.index(SHARD_GUARD)], TLDW_FRONTEND_CHANGED="", UNIT_SHARDS_RESULT="skipped")
-    assert done.returncode == 1, done.stdout + done.stderr
-    # Nothing later in the job runs once a guard failed, unless it is itself gated on an output
-    # that a failed `changes` leaves empty.
-    for step in steps[2:]:
+    guard = steps[0]
+    assert guard["name"] == SHARD_GUARD
+    for changed, result, ok in [
+        ("true", "success", True), ("false", "skipped", True),
+        ("true", "failure", False), ("true", "cancelled", False), ("true", "skipped", False),
+        ("false", "success", False), ("", "skipped", False),
+    ]:
+        done = _run_step(guard, TLDW_FRONTEND_CHANGED=changed, UNIT_SHARDS_RESULT=result)
+        assert (done.returncode == 0) is ok, (changed, result, done.stdout + done.stderr)
+    # Nothing later in the job runs once a guard failed, unless it is itself gated on an input
+    # that would have kept it from mattering.
+    for step in steps[1:]:
         condition = str(step.get("if", ""))
         if "always()" in condition or "failure()" in condition:
-            assert "needs.changes.outputs." in condition, step.get("name")
+            assert "inputs." in condition, step.get("name")
 
 
-# --- 4.6: the failure-only queue-tick ---------------------------------------------------------
+# --- 4.6: the queue-tick moved to the orchestrator ------------------------------------------------
 
 
-def test_queue_tick_holds_only_actions_write_checks_nothing_out_and_nothing_waits_on_it():
+def test_the_lane_holds_no_queue_tick_and_no_write_permissions():
+    """A called workflow cannot ask for more permissions than its caller grants (TASK-15788)."""
     jobs = _jobs()
-    assert jobs[TICK]["permissions"] == {"actions": "write"}
-    assert not any("uses" in step for step in jobs[TICK]["steps"])
-    assert all(TICK not in _needs(job) for job in jobs.values())
+    assert TICK not in jobs
+    assert all("write" not in json.dumps(job.get("permissions", {})) for job in jobs.values())

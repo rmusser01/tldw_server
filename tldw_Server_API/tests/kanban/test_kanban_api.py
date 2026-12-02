@@ -176,6 +176,47 @@ def test_board_list_pagination_legacy_page_params(client_with_kanban_db):
     assert len(payload["boards"]) <= 2
 
 
+def test_board_name_and_archive_pages_scope_counts_and_literal_matches(monkeypatch, request):
+    """Gallery and archive filters apply before paging and counting."""
+    monkeypatch.setenv("KANBAN_MAX_BOARDS_PER_USER", "250")
+    client, db = request.getfixturevalue("client_with_kanban_db")
+    archived = db.create_board("Older 100%_archive", "older-archive")
+    db.archive_board(archived["id"])
+    target = db.create_board("Older 100%_active", "older-active")
+    other = db.create_board("Older 100XXactive", "other-active")
+    removed = db.create_board("Deleted 100%_active", "removed")
+    db.delete_board(removed["id"])
+    for idx in range(200):
+        db.create_board(f"Recent board {idx}", f"recent-{idx}")
+
+    other_id = "another-board-owner"
+    other_owner = KanbanDB(str(DatabasePaths.get_kanban_db_path(other_id)), user_id=other_id)
+    try:
+        foreign = other_owner.create_board("Private 100%_archive", "foreign-archive")
+        other_owner.archive_board(foreign["id"])
+        other_owner.create_board("Private 100%_active", "foreign-active")
+    finally:
+        other_owner.close()
+
+    path = "/api/v1/kanban/boards"
+    assert client.get(f"{path}/{removed['id']}").status_code == 404  # nosec B101 - deleted-board contract.
+    active = client.get(path, params={"name": "100%_A", "limit": 1}).json()
+    assert [row["id"] for row in active["boards"]] == [target["id"]]  # nosec B101 - pytest contract assertion.
+    assert active["pagination"] == {"limit": 1, "offset": 0, "total": 1, "has_more": False}  # nosec B101 - pytest contract assertion.
+    assert client.get(path, params={"name": "missing"}).json()["pagination"]["total"] == 0  # nosec B101 - pytest contract assertion.
+
+    mixed = client.get(path, params={"include_archived": True, "limit": 200}).json()
+    assert len(mixed["boards"]) == 200  # nosec B101 - pytest contract assertion.
+    assert mixed["pagination"]["total"] == 203  # nosec B101 - pytest contract assertion.
+    assert archived["id"] not in {row["id"] for row in mixed["boards"]}  # nosec B101 - pytest contract assertion.
+    archive = client.get(path, params={"archived_only": True, "name": "100%_"}).json()
+    assert [row["id"] for row in archive["boards"]] == [archived["id"]]  # nosec B101 - pytest contract assertion.
+    assert archive["pagination"]["total"] == 1  # nosec B101 - pytest contract assertion.
+    last = client.get(path, params={"limit": 100, "offset": 200}).json()
+    assert {row["id"] for row in last["boards"]} == {other["id"], target["id"]}  # nosec B101 - pytest contract assertion.
+    assert last["pagination"] == {"limit": 100, "offset": 200, "total": 202, "has_more": False}  # nosec B101 - pytest contract assertion.
+
+
 def test_board_create_db_error_is_sanitized(client_with_kanban_db, monkeypatch):
 
     client, db = client_with_kanban_db

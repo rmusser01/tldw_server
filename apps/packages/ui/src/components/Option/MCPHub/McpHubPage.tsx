@@ -317,6 +317,8 @@ export const McpHubPage = () => {
     "capability-mappings": <CapabilityMappingsTab />,
     "workspace-sets": (
       <WorkspaceSetsTab
+        focusWorkspaceId={searchParams.get("workspace_id")?.trim()}
+        focusSource={searchParams.get("source")?.trim()}
         drillTarget={drillTarget}
         onDrillHandled={handleDrillHandled}
       />

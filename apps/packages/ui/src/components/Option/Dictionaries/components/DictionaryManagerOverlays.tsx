@@ -237,6 +237,7 @@ export const DictionaryManagerOverlays: React.FC<DictionaryManagerOverlaysProps>
       {statsFor && (
         <React.Suspense fallback={null}>
           <LazyDictionaryStatsModal
+            key={statsFor.dictionary_id}
             open={Boolean(statsFor)}
             stats={statsFor}
             onClose={() => setStatsFor(null)}

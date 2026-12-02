@@ -72,9 +72,10 @@ def test_dimensions_reduce_policy(client, monkeypatch):
         _ = cache_scope_sensitive
         return [[0.1] * 384 for _ in texts]
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
-    monkeypatch.setattr(mod, "create_embeddings_batch_async", fake_batch_async, raising=True)
-    monkeypatch.setattr(mod, "embedding_dimension_adjustments_total", _MC(), raising=False)
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async, raising=True)
+    monkeypatch.setattr(emb_policy, "embedding_dimension_adjustments_total", _MC())
 
     app.dependency_overrides[get_request_user] = _override_user()
     r = client.post(
@@ -108,9 +109,10 @@ def test_dimensions_pad_policy(client, monkeypatch):
         _ = cache_scope_sensitive
         return [[0.2] * 384 for _ in texts]
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
-    monkeypatch.setattr(mod, "create_embeddings_batch_async", fake_batch_async, raising=True)
-    monkeypatch.setattr(mod, "embedding_dimension_adjustments_total", _MC(), raising=False)
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async, raising=True)
+    monkeypatch.setattr(emb_policy, "embedding_dimension_adjustments_total", _MC())
 
     app.dependency_overrides[get_request_user] = _override_user()
     r = client.post(
@@ -142,9 +144,10 @@ def test_dimensions_ignore_policy(client, monkeypatch):
         _ = cache_scope_sensitive
         return [[0.3] * 384 for _ in texts]
 
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
-    monkeypatch.setattr(mod, "create_embeddings_batch_async", fake_batch_async, raising=True)
-    monkeypatch.setattr(mod, "embedding_dimension_adjustments_total", _MC(), raising=False)
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async, raising=True)
+    monkeypatch.setattr(emb_policy, "embedding_dimension_adjustments_total", _MC())
 
     app.dependency_overrides[get_request_user] = _override_user()
     r = client.post(

@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from math import ceil
-from typing import Any
+from typing import Any, NoReturn
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.dedupe_urls import (
     media_dedupe_url_candidates,
     media_owner_identity,
@@ -16,6 +17,21 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
     MediaDbLike,
     require_media_database_like,
 )
+
+
+def _reject_non_json_constant(token: str) -> NoReturn:
+    """Reject nonstandard numeric constants accepted by the Python JSON decoder."""
+    message = f"Invalid JSON constant: {token}"
+    raise ValueError(message)
+
+
+def visible_trash_filter(db: MediaDbLike) -> tuple[str, tuple[str, ...]]:
+    """Limit personal trash listings and empty-trash operations to the same rows."""
+    where = "deleted = 0 AND is_trash = 1 AND system_operation_id IS NULL"
+    if getattr(db, "backend_type", None) == BackendType.POSTGRESQL:
+        where += " AND COALESCE(CAST(owner_user_id AS TEXT), client_id) = ?"
+        return where, (media_owner_identity(db.client_id),)
+    return where, ()
 
 
 class MediaLookupRepository:
@@ -40,9 +56,75 @@ class MediaLookupRepository:
             return None
         try:
             parsed = json.loads(raw_value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return None
         return parsed if isinstance(parsed, dict) else None
+
+    def local_upload_id_by_source_hash(
+        self,
+        url: str,
+        source_hash: str,
+        *,
+        source_hash_column_available: bool,
+    ) -> int | None:
+        """Find an active local upload, consulting version metadata only for legacy rows."""
+        db = self.session
+        media_filter = "m.url = ? AND m.is_trash = 0 AND m.deleted = 0"
+        params = (url,)
+        is_postgres = getattr(db, "backend_type", None) == BackendType.POSTGRESQL
+        if is_postgres:
+            media_filter += (
+                " AND COALESCE(CAST(m.owner_user_id AS TEXT), m.client_id) = ?"
+                " AND m.system_operation_id IS NULL"
+            )
+            params += (media_owner_identity(db.client_id),)
+
+        if source_hash_column_available:
+            query = "SELECT m.id FROM Media m WHERE "
+            query += media_filter
+            query += " AND m.source_hash = ? LIMIT 1"
+            row = db.execute_query(query, (*params, source_hash)).fetchone()
+            if row is not None:
+                return row["id"]
+            media_filter += " AND m.source_hash IS NULL"
+
+        query = "SELECT m.id, dv.id AS version_id, "
+        if is_postgres:
+            query += "dv.safe_metadata"
+        else:
+            query += (
+                "CAST(dv.safe_metadata AS BLOB) AS safe_metadata, "
+                "(SELECT encoding FROM pragma_encoding) AS metadata_encoding"
+            )
+            media_filter += " AND typeof(dv.safe_metadata) = 'text'"
+        query += """
+            FROM Media m
+            JOIN DocumentVersions dv ON dv.media_id = m.id
+            WHERE dv.deleted = 0 AND dv.safe_metadata IS NOT NULL AND
+        """
+        query += media_filter
+        page_size = 64
+        page_filter = ""
+        page_params = params
+        while True:
+            page = db.execute_query(
+                query + page_filter + " ORDER BY dv.id LIMIT ?",
+                (*page_params, page_size),
+            ).fetchall()
+            for version in page:
+                try:
+                    raw_metadata = version["safe_metadata"]
+                    if not is_postgres:
+                        raw_metadata = raw_metadata.decode(version["metadata_encoding"])
+                    metadata = json.loads(raw_metadata, parse_constant=_reject_non_json_constant)
+                except (TypeError, ValueError, RecursionError):
+                    metadata = None
+                if isinstance(metadata, dict) and metadata.get("source_hash") == source_hash:
+                    return version["id"]
+            if len(page) < page_size:
+                return None
+            page_filter = " AND dv.id > ?"
+            page_params = (*params, page[-1]["version_id"])
 
     def by_id(
         self,
@@ -446,6 +528,7 @@ class MediaLookupRepository:
         *,
         include_deleted: bool = False,
         include_trash: bool = False,
+        limit: int | None = None,
     ) -> list[str]:
         conditions = ["system_operation_id IS NULL", "type IS NOT NULL AND type != ''"]
         if not include_deleted:
@@ -454,10 +537,14 @@ class MediaLookupRepository:
             conditions.append("is_trash = 0")
 
         query = f"SELECT DISTINCT type FROM Media WHERE {' AND '.join(conditions)} ORDER BY type ASC"  # nosec B608
+        if limit is not None:
+            if limit < 1:
+                raise InputError("Media type limit must be positive.")
+            query += " LIMIT ?"
 
         db = self.session
         try:
-            cursor = db.execute_query(query)
+            cursor = db.execute_query(query, (limit,) if limit is not None else ())
             return [row["type"] for row in cursor.fetchall() if row["type"]]
         except (DatabaseError, sqlite3.Error) as exc:
             logger.error("Error fetching distinct media types: {}", exc, exc_info=True)
@@ -549,6 +636,7 @@ class MediaLookupRepository:
         *,
         page: int = 1,
         results_per_page: int = 10,
+        search: str | None = None,
     ) -> tuple[list[dict[str, Any]], int, int, int]:
         if page < 1:
             raise ValueError("Page number must be 1 or greater.")  # noqa: TRY003
@@ -557,10 +645,20 @@ class MediaLookupRepository:
 
         offset = (page - 1) * results_per_page
         db = self.session
+        where, params = visible_trash_filter(db)
+        term = (search or "").strip()
+        if term:
+            is_postgres = getattr(db, "backend_type", None) == BackendType.POSTGRESQL
+            lower = "lower" if is_postgres else "media_unicode_lower"
+            position = "strpos" if is_postgres else "instr"
+            columns = ("title", "type", "CAST(id AS TEXT)", "url")
+            matches = " OR ".join(f"{position}({lower}({column}), {lower}(?)) > 0" for column in columns)
+            where += f" AND ({matches})"
+            params += (term,) * len(columns)
         try:
             count_cursor = db.execute_query(
-                "SELECT COUNT(*) AS total_items FROM Media WHERE deleted = 0 "
-                "AND is_trash = 1 AND system_operation_id IS NULL"
+                f"SELECT COUNT(*) AS total_items FROM Media WHERE {where}",  # nosec B608 -- Fixed predicates.
+                params,
             )
             count_row = count_cursor.fetchone()
             total_items = count_row["total_items"] if count_row else 0
@@ -568,16 +666,9 @@ class MediaLookupRepository:
             results: list[dict[str, Any]] = []
             if total_items > 0:
                 items_cursor = db.execute_query(
-                    """
-                    SELECT id, title, type, uuid, trash_date
-                    FROM Media
-                    WHERE deleted = 0
-                      AND is_trash = 1
-                      AND system_operation_id IS NULL
-                    ORDER BY trash_date DESC, last_modified DESC, id DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    (results_per_page, offset),
+                    f"SELECT id, title, type, uuid, trash_date FROM Media WHERE {where} "  # nosec B608 -- Fixed predicates.
+                    "ORDER BY trash_date DESC, last_modified DESC, id DESC LIMIT ? OFFSET ?",
+                    (*params, results_per_page, offset),
                 )
                 results = [dict(row) for row in items_cursor.fetchall()]
 
@@ -593,4 +684,4 @@ class MediaLookupRepository:
             raise DatabaseError(f"Unexpected error during trash pagination: {exc}") from exc  # noqa: TRY003
 
 
-__all__ = ["MediaLookupRepository"]
+__all__ = ["MediaLookupRepository", "visible_trash_filter"]

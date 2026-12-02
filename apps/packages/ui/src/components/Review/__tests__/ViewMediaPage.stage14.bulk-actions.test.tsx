@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import ViewMediaPage from '../ViewMediaPage'
+import { mediaSearchPageFixture } from './mediaSearchPageFixture'
 import { MEDIA_REVIEW_SELECTION_SETTING } from '@/services/settings/ui-settings'
 
 const mocks = vi.hoisted(() => ({
@@ -52,7 +53,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => mocks.queryClient,
   useQuery: () => ({
-    data: mocks.queryData,
+    data: mediaSearchPageFixture(mocks.queryData),
     refetch: mocks.refetch,
     isLoading: false,
     isFetching: false
@@ -327,7 +328,7 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
       }
     ]
     mocks.refetch.mockReset()
-    mocks.refetch.mockResolvedValue({ data: mocks.queryData })
+    mocks.refetch.mockResolvedValue({ data: mediaSearchPageFixture(mocks.queryData) })
     mocks.getSetting.mockReset()
     mocks.getSetting.mockResolvedValue(undefined)
     mocks.setSetting.mockReset()
@@ -489,7 +490,7 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     await enableBulkMode()
     await selectBulkItems(1, 2)
     mocks.queryData = []
-    mocks.refetch.mockResolvedValue({ data: [] })
+    mocks.refetch.mockResolvedValue({ data: mediaSearchPageFixture([]) })
     view.rerender(
       <MemoryRouter initialEntries={['/media']}>
         <Routes>
@@ -658,28 +659,28 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
   it('B08 creates an empty collection, edits its metadata and deletes only the collection', async () => {
     mocks.queryData = []
     renderMediaPage()
-    fireEvent.click(screen.getByRole('button', { name: 'Manage collections', exact: true }))
-    expect(screen.getByRole('combobox', { name: 'Managed collection', exact: true })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Manage collections' }))
+    expect(screen.getByRole('combobox', { name: 'Managed collection' })).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Collection name'), { target: { value: 'Rowan research' } })
     fireEvent.change(screen.getByLabelText('Collection description'), { target: { value: 'Observatory sources' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Create collection', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create collection' }))
     await screen.findByText('0 saved references')
     expect(screen.getByLabelText('Collection name')).toHaveValue('Rowan research')
     fireEvent.change(screen.getByLabelText('Collection name'), { target: { value: 'Revised Rowan' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save collection', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save collection' }))
     await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('option', { name: 'Revised Rowan (0)' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Delete collection', exact: true }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete collection only', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete collection' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete collection only' }))
     await waitFor(() => expect(within(screen.getByRole('dialog')).queryByRole('option', { name: 'Revised Rowan (0)' })).not.toBeInTheDocument())
     expect(mocks.bgRequest.mock.calls.filter(([request]) => request.method === 'DELETE')).toEqual([])
   })
 
   it('B08 keeps a failed collection save out of the displayed membership count', async () => {
     renderMediaPage()
-    fireEvent.click(screen.getByRole('button', { name: 'Manage collections', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Manage collections' }))
     fireEvent.change(screen.getByLabelText('Collection name'), { target: { value: 'Cannot persist' } })
     mocks.storageFailure = true
-    fireEvent.click(screen.getByRole('button', { name: 'Create collection', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create collection' }))
     await waitFor(() => expect(mocks.messageError).toHaveBeenCalled())
     expect(within(screen.getByRole('dialog')).queryByRole('option', { name: 'Cannot persist (0)' })).not.toBeInTheDocument()
     expect(screen.getByLabelText('Collection name')).toHaveValue('Cannot persist')
@@ -693,9 +694,9 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     fireEvent.click(screen.getByTestId('media-bulk-add-collection'))
     await waitFor(() => expect(screen.getByRole('option', { name: 'Retained sources (2)' })).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('media-bulk-add-collection'))
-    fireEvent.click(screen.getByRole('button', { name: 'Manage collections', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Manage collections' }))
     await screen.findByText('2 saved references')
-    fireEvent.click(screen.getByRole('button', { name: 'Remove media:1 from collection', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove media:1 from collection' }))
     await screen.findByText('1 saved reference')
     expect(within(screen.getByRole('dialog')).getByRole('option', { name: 'Retained sources (1)' })).toBeInTheDocument()
     expect(mocks.bgRequest.mock.calls.filter(([request]) => request.method === 'DELETE')).toEqual([])
@@ -703,8 +704,7 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
 
   it('counts only visible collection members in the footer and restores the full count when cleared', async () => {
     renderMediaPage()
-    // This existing query fixture leaves the server total at zero; only the visible count changes.
-    expect(screen.getByText('2 of 0 results')).toBeInTheDocument()
+    expect(screen.getByText('2 of 2 results')).toBeInTheDocument()
     await enableBulkMode()
     await selectBulkItems(1)
     fireEvent.change(screen.getByTestId('media-bulk-collection-name'), {
@@ -713,13 +713,13 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     fireEvent.click(screen.getByTestId('media-bulk-add-collection'))
     await waitFor(() => {
       expect(screen.queryByTestId('result-2')).not.toBeInTheDocument()
-      expect(screen.getByText('1 of 0 results')).toBeInTheDocument()
+      expect(screen.getByText('1 of 2 results')).toBeInTheDocument()
     })
     fireEvent.change(screen.getByTestId('media-collection-filter'), {
       target: { value: '' }
     })
     expect(screen.getByTestId('result-2')).toBeInTheDocument()
-    expect(screen.getByText('2 of 0 results')).toBeInTheDocument()
+    expect(screen.getByText('2 of 2 results')).toBeInTheDocument()
   })
 
   it('creates a collection from bulk selection and opens it in multi-review', async () => {

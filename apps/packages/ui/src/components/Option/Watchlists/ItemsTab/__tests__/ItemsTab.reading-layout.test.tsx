@@ -1,0 +1,372 @@
+// @vitest-environment jsdom
+
+import React from "react"
+import i18next from "i18next"
+import { beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
+import userEvent from "@testing-library/user-event"
+import { ItemsTab } from "../ItemsTab"
+import { useWatchlistsStore } from "@/store/watchlists"
+import commonEn from "@/assets/locale/en/common.json"
+import watchlistsEn from "@/assets/locale/en/watchlists.json"
+
+const serviceMocks = vi.hoisted(() => ({
+  fetchScrapedItemSmartCounts: vi.fn(),
+  fetchWatchlistSources: vi.fn(),
+  fetchWatchlistRuns: vi.fn(),
+  fetchScrapedItems: vi.fn(),
+  updateScrapedItem: vi.fn(),
+  checkWatchlistSourcesNow: vi.fn(),
+  fetchItemStories: vi.fn()
+}))
+
+const uiMocks = vi.hoisted(() => ({
+  messageSuccess: vi.fn(),
+  messageInfo: vi.fn(),
+  messageWarning: vi.fn(),
+  messageError: vi.fn(),
+  i18nRef: { current: null as ReturnType<typeof i18next.createInstance> | null },
+  translate: (
+    key: string,
+    fallbackOrOptions?: string | { defaultValue?: string },
+    maybeOptions?: Record<string, unknown>
+  ) => {
+    const fallback = typeof fallbackOrOptions === "string"
+      ? fallbackOrOptions
+      : fallbackOrOptions?.defaultValue
+    return uiMocks.i18nRef.current?.t(key, { defaultValue: fallback, ...maybeOptions }) ?? key
+  }
+}))
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: uiMocks.translate
+  })
+}))
+
+vi.mock("antd", async () => {
+  const actual = await vi.importActual<typeof import("antd")>("antd")
+  return {
+    ...actual,
+    message: {
+      success: (...args: unknown[]) => uiMocks.messageSuccess(...args),
+      info: (...args: unknown[]) => uiMocks.messageInfo(...args),
+      warning: (...args: unknown[]) => uiMocks.messageWarning(...args),
+      error: (...args: unknown[]) => uiMocks.messageError(...args)
+    }
+  }
+})
+
+vi.mock("@/services/watchlists", () => ({
+  fetchScrapedItemSmartCounts: (...args: unknown[]) =>
+    serviceMocks.fetchScrapedItemSmartCounts(...args),
+  fetchWatchlistSources: (...args: unknown[]) => serviceMocks.fetchWatchlistSources(...args),
+  fetchWatchlistRuns: (...args: unknown[]) => serviceMocks.fetchWatchlistRuns(...args),
+  fetchScrapedItems: (...args: unknown[]) => serviceMocks.fetchScrapedItems(...args),
+  updateScrapedItem: (...args: unknown[]) => serviceMocks.updateScrapedItem(...args),
+  checkWatchlistSourcesNow: (...args: unknown[]) => serviceMocks.checkWatchlistSourcesNow(...args),
+  fetchItemStories: (...args: unknown[]) => serviceMocks.fetchItemStories(...args)
+}))
+
+describe("ItemsTab reading layout", () => {
+  beforeAll(async () => {
+    const instance = i18next.createInstance()
+    await instance.init({
+      lng: "en",
+      fallbackLng: false,
+      resources: { en: { common: commonEn, watchlists: watchlistsEn } },
+      ns: ["watchlists", "common"],
+      defaultNS: "watchlists",
+      interpolation: { escapeValue: false }
+    })
+    uiMocks.i18nRef.current = instance
+  })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.localStorage.clear()
+    useWatchlistsStore.getState().resetStore()
+    ;(serviceMocks.fetchScrapedItemSmartCounts as Mock).mockResolvedValue({
+      all: 2,
+      today: 2,
+      today_unread: 2,
+      unread: 2,
+      reviewed: 0,
+      queued: 0
+    })
+    ;(serviceMocks.fetchWatchlistRuns as Mock).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      size: 200,
+      has_more: false
+    })
+
+    if (!window.matchMedia) {
+      Object.defineProperty(window, "matchMedia", {
+        writable: true,
+        value: vi.fn().mockImplementation((query: string) => ({
+          matches: false,
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn()
+        }))
+      })
+    }
+
+    serviceMocks.fetchWatchlistSources.mockResolvedValue({
+      items: [
+        {
+          id: 1,
+          name: "BBC",
+          url: "https://bbc.example/rss.xml",
+          source_type: "rss",
+          active: true,
+          tags: ["tech"],
+          created_at: "2026-02-18T07:00:00Z",
+          updated_at: "2026-02-18T07:00:00Z",
+          last_scraped_at: "2026-02-18T08:00:00Z",
+          status: "healthy"
+        },
+        {
+          id: 2,
+          name: "NPR",
+          url: "https://npr.example/rss.xml",
+          source_type: "rss",
+          active: true,
+          tags: ["news"],
+          created_at: "2026-02-18T07:00:00Z",
+          updated_at: "2026-02-18T07:00:00Z",
+          last_scraped_at: "2026-02-18T08:00:00Z",
+          status: "healthy"
+        },
+        {
+          id: 3,
+          name: "The Guardian",
+          url: "https://guardian.example/rss.xml",
+          source_type: "rss",
+          active: true,
+          tags: ["news"],
+          created_at: "2026-02-18T07:00:00Z",
+          updated_at: "2026-02-18T07:00:00Z",
+          last_scraped_at: "2026-02-18T08:00:00Z",
+          status: "healthy"
+        }
+      ],
+      total: 3,
+      page: 1,
+      size: 200,
+      has_more: false
+    })
+
+    const reviewedItemIds = new Set<number>()
+    ;(serviceMocks.fetchScrapedItems as Mock).mockImplementation(async (params?: Record<string, unknown>) => {
+      if (params?.size === 1) {
+        if (params?.reviewed === false) return { items: [], total: 2, page: 1, size: 1, has_more: false }
+        if (params?.reviewed === true) return { items: [], total: 0, page: 1, size: 1, has_more: false }
+        return { items: [], total: 2, page: 1, size: 1, has_more: false }
+      }
+      return {
+        items: [
+          {
+            id: 101,
+            run_id: 1,
+            job_id: 1,
+            source_id: 1,
+            url: "https://example.com/one",
+            title: "BBC title",
+            summary: "Summary one",
+            tags: ["tech"],
+            status: "ingested",
+            reviewed: reviewedItemIds.has(101),
+            created_at: "2026-02-18T08:00:00Z",
+            published_at: "2026-02-18T08:00:00Z"
+          },
+          {
+            id: 102,
+            run_id: 1,
+            job_id: 1,
+            source_id: 2,
+            url: "https://example.com/two",
+            title: "NPR title",
+            summary: "Summary two",
+            tags: ["tech"],
+            status: "error",
+            reviewed: false,
+            created_at: "2026-02-18T08:10:00Z",
+            published_at: "2026-02-18T08:10:00Z"
+          },
+          {
+            id: 103,
+            run_id: 1,
+            job_id: 1,
+            source_id: 3,
+            url: "https://example.com/three",
+            title: "Guardian title",
+            summary: "Summary three",
+            tags: ["news"],
+            status: "ingested",
+            reviewed: false,
+            created_at: "2026-02-18T08:20:00Z",
+            published_at: "2026-02-18T08:20:00Z"
+          }
+        ],
+        total: 3,
+        page: Number(params?.page || 1),
+        size: Number(params?.size || 25),
+        has_more: false
+      }
+    })
+
+    ;(serviceMocks.updateScrapedItem as Mock).mockImplementation(async (itemId: number, { reviewed }: { reviewed: boolean }) => {
+      if (reviewed) reviewedItemIds.add(itemId)
+      else reviewedItemIds.delete(itemId)
+      return { id: itemId, reviewed }
+    })
+  })
+
+  const setNarrow = (narrow: boolean) => {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: narrow,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    }))
+  }
+  const scrolled: Element[] = []
+  beforeEach(() => {
+    scrolled.length = 0
+    Element.prototype.scrollIntoView = function scrollIntoView() { scrolled.push(this) }
+    setNarrow(false)
+  })
+
+  it("hides its narrow-screen controls from a wrapper, because antd buttons override display utilities", async () => {
+    render(<ItemsTab />)
+    const toggle = await screen.findByTestId("watchlists-items-filters-toggle")
+    expect(toggle).not.toHaveClass("xl:hidden")
+    expect(toggle.parentElement).toHaveClass("xl:hidden")
+    const back = await screen.findByText("Back to list", {}, { timeout: 5000 }).then((label) => label.closest("button")!)
+    expect(back).not.toHaveClass("lg:hidden")
+    expect(back.parentElement).toHaveClass("lg:hidden")
+  })
+
+  it("keeps the selected update in view when moving with j and k", async () => {
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+
+    fireEvent.keyDown(document.body, { key: "j" })
+    await waitFor(() => expect(scrolled).toContain(screen.getByTestId("watchlists-item-row-102")))
+    scrolled.length = 0
+    fireEvent.keyDown(document.body, { key: "k" })
+    await waitFor(() => expect(scrolled).toContain(screen.getByTestId("watchlists-item-row-101")))
+  })
+
+  it("brings the article into view when one is opened on a narrow screen", async () => {
+    setNarrow(true)
+    render(<ItemsTab />)
+
+    fireEvent.click(within(await screen.findByTestId("watchlists-item-row-102")).getByRole("button", { name: "Open update: NPR title" }))
+    await waitFor(() => expect(scrolled).toContain(screen.getByTestId("watchlists-items-reader-pane")))
+
+    scrolled.length = 0
+    fireEvent.click(screen.getByRole("button", { name: "Back to list" }))
+    expect(scrolled).toContain(screen.getByTestId("watchlists-item-row-102"))
+  })
+
+  it("does not scroll the page when an article is opened beside the list", async () => {
+    render(<ItemsTab />)
+    fireEvent.click(within(await screen.findByTestId("watchlists-item-row-102")).getByRole("button", { name: "Open update: NPR title" }))
+    await screen.findByRole("heading", { name: "NPR title", level: 3 })
+    expect(scrolled).not.toContain(screen.getByTestId("watchlists-items-reader-pane"))
+  })
+
+  it("keeps views and bulk actions folded until something is selected", async () => {
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+    const tools = screen.getByTestId("watchlists-items-tools")
+    expect(tools).not.toHaveAttribute("open")
+
+    fireEvent.click(screen.getByTestId("watchlists-item-select-101"))
+    await waitFor(() => expect(tools).toHaveAttribute("open"))
+  })
+
+  it("explains an update whose article could not be read, and retries its feed", async () => {
+    serviceMocks.checkWatchlistSourcesNow.mockResolvedValue({ items: [] })
+    render(<ItemsTab />)
+    fireEvent.click(within(await screen.findByTestId("watchlists-item-row-102")).getByRole("button", { name: "Open update: NPR title" }))
+
+    const reader = await screen.findByTestId("watchlists-item-reader")
+    expect(reader).toHaveTextContent("Summary only")
+    expect(reader).toHaveTextContent("The full article could not be read")
+    expect(within(reader).queryByText("error")).not.toBeInTheDocument()
+
+    fireEvent.click(within(reader).getByRole("button", { name: "Check NPR again" }))
+    await waitFor(() => expect(serviceMocks.checkWatchlistSourcesNow).toHaveBeenCalledWith([2]))
+  })
+
+  it("filters by how much of an article was collected", async () => {
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+
+    fireEvent.click(screen.getByText("Summary"))
+    await waitFor(() =>
+      expect(serviceMocks.fetchScrapedItems).toHaveBeenCalledWith(
+        expect.objectContaining({ status: "error" }),
+        expect.any(AbortSignal)
+      )
+    )
+    expect(screen.getByText("Full text")).toBeInTheDocument()
+  })
+
+  it("shows feeds by site, not by full feed address", async () => {
+    render(<ItemsTab />)
+    const feed = await screen.findByTestId("watchlists-items-source-row-1")
+    expect(feed).toHaveTextContent("bbc.example")
+    expect(feed).not.toHaveTextContent("rss.xml")
+  })
+
+  const rowOrder = () =>
+    screen.getAllByTestId(/^watchlists-item-row-\d+$/).map((row) => row.getAttribute("data-testid")?.split("-").pop())
+
+  it("groups updates by story when asked, remembers it, and moves through them in that order", async () => {
+    serviceMocks.fetchItemStories.mockResolvedValue([[101, 103]])
+    const view = render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+    expect(serviceMocks.fetchItemStories).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Group by story" }))
+
+    expect(await screen.findByText("Same story in 2 feeds")).toBeInTheDocument()
+    expect(serviceMocks.fetchItemStories).toHaveBeenCalledWith([101, 102, 103], expect.any(AbortSignal))
+    expect(rowOrder()).toEqual(["101", "103", "102"])
+
+    fireEvent.keyDown(document, { key: "j" })
+    await waitFor(() =>
+      expect(within(screen.getByTestId("watchlists-item-row-103")).getByRole("button")).toHaveAttribute("aria-pressed", "true")
+    )
+
+    view.unmount()
+    render(<ItemsTab />)
+    expect(await screen.findByText("Same story in 2 feeds")).toBeInTheDocument()
+    expect(screen.getByRole("checkbox", { name: "Group by story" })).toBeChecked()
+  })
+
+  it("keeps the list when stories cannot be loaded, and says when there are none", async () => {
+    window.localStorage.setItem("watchlists:items:group-stories", "1")
+    serviceMocks.fetchItemStories.mockRejectedValueOnce(new Error("offline"))
+    const view = render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+    expect(await screen.findByText("Stories could not be grouped. Showing every update.")).toBeInTheDocument()
+    expect(rowOrder()).toEqual(["101", "102", "103"])
+    view.unmount()
+
+    serviceMocks.fetchItemStories.mockResolvedValue([])
+    render(<ItemsTab />)
+    expect(await screen.findByText("No story on this page is in more than one feed.")).toBeInTheDocument()
+  })
+})

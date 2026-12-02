@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef } from 'react';
 
 import { useOptionalNotificationLifecycle } from '@web/components/notifications/NotificationLifecycleProvider';
 import { useToast } from '@web/components/ui/ToastProvider';
-import type { NotificationItem } from '@web/lib/api/notifications';
+import { NEW_SIGN_IN_KIND } from '@/services/sign-in-alert';
+import { notificationItemFromStream, type NotificationItem } from '@/services/notifications';
 
 const TOAST_COALESCE_MS = 800;
 
@@ -10,23 +11,6 @@ function severityToVariant(severity?: string): 'info' | 'success' | 'warning' | 
   if (severity === 'error') return 'danger';
   if (severity === 'warning') return 'warning';
   return 'info';
-}
-
-function toNotificationFromStream(payload: unknown): NotificationItem | null {
-  if (!payload || typeof payload !== 'object') return null;
-  const data = payload as Record<string, unknown>;
-  const rawId = Number(data.notification_id ?? data.event_id);
-  if (!Number.isFinite(rawId) || rawId <= 0) return null;
-  return {
-    id: rawId,
-    kind: String(data.kind ?? 'notification'),
-    title: String(data.title ?? 'Notification'),
-    message: String(data.message ?? ''),
-    severity: String(data.severity ?? 'info'),
-    created_at: String(data.created_at ?? new Date().toISOString()),
-    read_at: null,
-    dismissed_at: null,
-  };
 }
 
 export function NotificationToastBridge() {
@@ -94,8 +78,9 @@ export function NotificationToastBridge() {
     for (const { sequence, event } of pendingEvents) {
       handledEventSequenceRef.current = sequence;
       if (event.event === 'notification') {
-        const nextItem = toNotificationFromStream(event.payload);
-        if (nextItem) queueToast(nextItem, 1);
+        const nextItem = notificationItemFromStream(event.payload);
+        // The new-sign-in alert has its own banner; a toast would be a second, weaker one.
+        if (nextItem && nextItem.kind !== NEW_SIGN_IN_KIND) queueToast(nextItem, 1);
         continue;
       }
       if (event.event === 'notifications_coalesced') {

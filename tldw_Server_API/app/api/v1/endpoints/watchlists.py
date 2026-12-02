@@ -55,7 +55,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user, try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota_on_own_key
 from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import get_watchlists_db_for_user
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
@@ -104,8 +104,10 @@ from tldw_Server_API.app.core.Watchlists.report_evidence import (
     build_legacy_live_only_readiness,
     build_report_evidence_snapshot,
 )
+from tldw_Server_API.app.core.Watchlists.stories import group_stories
 from tldw_Server_API.app.core.Web_Scraping.selectors import validate_selector_rules
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as _DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as _MediaDatabaseError
 from tldw_Server_API.app.services.outputs_service import (
     _build_output_filename,
     _ingest_output_to_media_db,
@@ -188,6 +190,7 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     ScrapedItemBatchUpdateResponse,
     ScrapedItemSortMode,
     ScrapedItemSmartCountsResponse,
+    ScrapedItemStoriesResponse,
     ScrapedItemsListResponse,
     ScrapedItemUpdateRequest,
     Source,
@@ -251,6 +254,7 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     WatchlistReportReadiness,
     WatchlistSchedulePreviewRequest,
     WatchlistSchedulePreviewResponse,
+    WatchlistSummary,
     WatchlistsListResponse,
     WatchlistUpdateRequest,
     WatchlistTemplateCreateRequest,
@@ -277,6 +281,7 @@ import tldw_Server_API.app.core.Watchlists.briefing_delivery as _briefing_delive
 import tldw_Server_API.app.core.Watchlists.briefing_fulfillment as _briefing_fulfillment
 import tldw_Server_API.app.core.Watchlists.fetchers as _fetchers
 import tldw_Server_API.app.core.Watchlists.output_enrichment_handler as _output_enrichment_handler
+import tldw_Server_API.app.core.Watchlists.output_policy as _output_policy
 import tldw_Server_API.app.core.Watchlists.pipeline as _pipeline
 import tldw_Server_API.app.core.Watchlists.watchlists_telemetry_metrics as _watchlists_telemetry_metrics
 import tldw_Server_API.app.services.outputs_service as _outputs_service
@@ -697,7 +702,9 @@ def _list_watchlist_job_ids(db: WatchlistsDatabase, watchlist_id: int) -> list[i
     return job_ids
 
 
-def _source_response_from_row(db: WatchlistsDatabase, row: Any) -> Source:
+def _source_response_from_row(
+    db: WatchlistsDatabase, row: Any, *, group_ids: list[int] | None = None
+) -> Source:
     settings = None
     try:
         settings = json.loads(row.settings_json) if getattr(row, "settings_json", None) else None
@@ -710,10 +717,14 @@ def _source_response_from_row(db: WatchlistsDatabase, row: Any) -> Source:
         source_type=row.source_type,  # type: ignore[assignment]
         active=bool(row.active),
         tags=list(getattr(row, "tags", []) or []),
-        group_ids=_get_group_ids(db, row.id),
+        group_ids=_get_group_ids(db, row.id) if group_ids is None else group_ids,
         watchlist_ids=_get_source_watchlist_ids(db, row.id),
         settings=settings,
         last_scraped_at=row.last_scraped_at,
+        last_success_at=row.last_success_at,
+        consec_errors=int(row.consec_errors or 0),
+        consec_not_modified=int(row.consec_not_modified or 0),
+        defer_until=row.defer_until,
         status=row.status,
         created_at=row.created_at,
         updated_at=row.updated_at,
@@ -729,6 +740,7 @@ def _source_response_from_row(db: WatchlistsDatabase, row: Any) -> Source:
 async def list_watchlists(
     status_filter: str | None = Query(None, alias="status"),
     include_deleted: bool = Query(False),
+    include_summary: bool = Query(False, description="Add unread and health counts to each Watchlist."),
     page: int = Query(1, ge=1),
     size: int = Query(50, ge=1, le=200),
     current_user: User = Depends(get_request_user),
@@ -736,7 +748,7 @@ async def list_watchlists(
 ) -> WatchlistsListResponse:
     _ = current_user
     try:
-        db.ensure_default_watchlist()
+        db.ensure_default_watchlist_for_unscoped_content()
         limit = size
         offset = (page - 1) * limit
         rows, total = db.list_watchlists(
@@ -747,8 +759,13 @@ async def list_watchlists(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    items = [_watchlist_response_from_row(row) for row in rows]
+    if include_summary:
+        summaries = db.get_watchlist_summaries([item.id for item in items])
+        for item in items:
+            item.summary = WatchlistSummary(**summaries[item.id])
     return WatchlistsListResponse(
-        items=[_watchlist_response_from_row(row) for row in rows],
+        items=items,
         total=total,
         pagination=build_offset_pagination_meta(
             total=total,
@@ -2092,25 +2109,9 @@ async def list_sources(
         groups_map = target_db.get_source_group_ids_batch(source_ids) if source_ids else {}
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
         groups_map = {}
-    items: list[Source] = []
-    for r in rows:
-        items.append(
-            Source(
-                id=r.id,
-                name=r.name,
-                url=r.url,
-                source_type=r.source_type,  # type: ignore[assignment]
-                active=bool(r.active),
-                tags=r.tags,
-                group_ids=groups_map.get(int(r.id), []),
-                watchlist_ids=_get_source_watchlist_ids(target_db, int(r.id)),
-                settings=(json.loads(r.settings_json) if r.settings_json else None),
-                last_scraped_at=r.last_scraped_at,
-                status=r.status,
-                created_at=r.created_at,
-                updated_at=r.updated_at,
-            )
-        )
+    items = [
+        _source_response_from_row(target_db, r, group_ids=groups_map.get(int(r.id), [])) for r in rows
+    ]
     return SourcesListResponse(
         items=items,
         total=total,
@@ -2356,7 +2357,7 @@ async def check_sources_now(
                 try:
                     refreshed = db.get_source(source_id)
                     status_value = str(getattr(refreshed, "status", "") or "").lower()
-                    if status_value.startswith(("error", "partial:")) or status_value in {"deferred", "forum_disabled"}:
+                    if status_value.startswith(("error", "partial:", "paused")) or status_value in {"deferred", "forum_disabled"}:
                         active_results[source_id] = SourceCheckNowItem(
                             source_id=source_id,
                             status="error",
@@ -2703,7 +2704,10 @@ async def _build_source_preview_response(
                 if isinstance(status, int):
                     diagnostics.fetch_status = status
                     if status // 100 != 2 and status != 304:
-                        diagnostics.fetch_error = f"HTTP {status}"
+                        diagnostics.fetch_error = (
+                            _format_fetch_diagnostic_error(res.get("error")) or f"HTTP {status}"
+                        )
+                diagnostics.suggested_feed_urls = list(res.get("feed_links") or [])
             items = res.get("items", []) if isinstance(res, dict) else []
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"watchlists.test_source: rss fetch failed: {exc}")
@@ -4658,7 +4662,7 @@ async def cancel_run(
         raise HTTPException(status_code=404, detail="run_not_found") from None
 
     status_now = str(run.status or "").strip().lower()
-    terminal_statuses = {"completed", "succeeded", "failed", "cancelled"}
+    terminal_statuses = {"completed", "succeeded", "partial", "failed", "cancelled"}
     cancellable_statuses = {"queued", "pending", "running"}
 
     if status_now == "cancelled":
@@ -6508,6 +6512,32 @@ async def batch_update_scraped_items(
     return ScrapedItemBatchUpdateResponse(**result)
 
 
+@router.get(
+    "/items/stories",
+    response_model=ScrapedItemStoriesResponse,
+    summary="Group items from different feeds that report the same story",
+)
+async def list_item_stories(
+    item_ids: list[int] = Query(..., min_length=1, max_length=200),
+    db: WatchlistsDatabase = Depends(get_watchlists_db_for_user),
+    media_db: Any | None = Depends(try_get_media_db_for_user),
+) -> ScrapedItemStoriesResponse:
+    def grouped() -> list[list[int]]:
+        by_id = {item.id: item for item in db.get_items_by_ids(item_ids)}
+        items = [by_id[item_id] for item_id in dict.fromkeys(item_ids) if item_id in by_id]
+        clusters: dict[int, set[int]] = {}
+        media_ids = [item.media_id for item in items if item.media_id]
+        if media_db is not None and media_ids:
+            try:
+                clusters = media_db.list_claim_cluster_ids_for_media(media_ids)
+            except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _MediaDatabaseError) as exc:
+                # Clusters only add links; headlines still group without them.
+                logger.warning("Claim clusters unavailable for story grouping: {}", type(exc).__name__)
+        return group_stories(items, clusters)
+
+    return ScrapedItemStoriesResponse(stories=await run_in_threadpool(grouped))
+
+
 @router.get("/items/{item_id}", response_model=ScrapedItem, summary="Get a scraped item")
 async def get_scraped_item(
     item_id: int = Path(..., ge=1),
@@ -6789,7 +6819,7 @@ async def create_output(
     collections_db=Depends(get_collections_db_for_user),
     media_db=Depends(get_media_db_for_user),
 ):
-    collections_db.purge_expired_outputs()
+    _output_policy.purge_expired_outputs(collections_db)
     try:
         run = db.get_run(payload.run_id)
     except KeyError:
@@ -6888,20 +6918,16 @@ async def create_output(
     if not payload.allow_weak_evidence and report_snapshot.get("readiness", {}).get("state") == "warning":
         raise HTTPException(status_code=422, detail="report_readiness_warning")
     tts_generate_explicit = "generate_tts" in payload.model_fields_set
-    tts_brief_enabled = bool(tts_brief_defaults.get("enabled", False))
-    tts_brief_max_items = _safe_int(tts_brief_defaults.get("max_items"), DEFAULT_TTS_BRIEF_MAX_ITEMS)
-    if tts_brief_max_items < 0:
-        tts_brief_max_items = 0
-    effective_generate_tts = bool(payload.generate_tts)
-    tts_brief_auto = False
-    if (
-        not tts_generate_explicit
-        and tts_brief_enabled
-        and tts_brief_max_items > 0
-        and len(item_models) <= tts_brief_max_items
-    ):
-        effective_generate_tts = True
-        tts_brief_auto = True
+    _tts_brief = _output_policy.resolve_tts_brief(
+        enabled=bool(tts_brief_defaults.get("enabled", False)),
+        max_items=_safe_int(tts_brief_defaults.get("max_items"), DEFAULT_TTS_BRIEF_MAX_ITEMS),
+        generate_tts=bool(payload.generate_tts),
+        generate_tts_explicit=tts_generate_explicit,
+        item_count=len(item_models),
+    )
+    effective_generate_tts = _tts_brief.generate
+    tts_brief_auto = _tts_brief.auto
+    tts_brief_max_items = _tts_brief.max_items
 
     configured_tts_template_name = tts_brief_defaults.get("template_name")
     configured_tts_model = tts_brief_defaults.get("model")
@@ -7705,7 +7731,7 @@ async def list_outputs(
 ):
     limit = size
     offset = (page - 1) * limit
-    collections_db.purge_expired_outputs()
+    _output_policy.purge_expired_outputs(collections_db)
     scoped_job_ids: list[int] | None = None
     if watchlist_id is not None:
         _ensure_watchlist_exists(db, watchlist_id)
@@ -7748,7 +7774,7 @@ async def get_output(
     current_user: User = Depends(get_request_user),
     collections_db=Depends(get_collections_db_for_user),
 ):
-    collections_db.purge_expired_outputs()
+    _output_policy.purge_expired_outputs(collections_db)
     try:
         row = collections_db.get_output_artifact(output_id)
     except KeyError as exc:
@@ -7764,7 +7790,7 @@ async def get_output(
     )
     output = await _row_to_output(row, user_id=user_id)
     if output.expired:
-        collections_db.purge_expired_outputs()
+        _output_policy.purge_expired_outputs(collections_db)
         raise HTTPException(status_code=404, detail="output_not_found")
     return output
 
@@ -7789,7 +7815,7 @@ async def download_output(
     current_user: User = Depends(get_request_user),
     collections_db=Depends(get_collections_db_for_user),
 ):
-    collections_db.purge_expired_outputs()
+    _output_policy.purge_expired_outputs(collections_db)
     try:
         row = collections_db.get_output_artifact(output_id)
     except KeyError as exc:
@@ -7805,7 +7831,7 @@ async def download_output(
     )
     output = await _row_to_output(row, user_id=user_id)
     if output.expired:
-        collections_db.purge_expired_outputs()
+        _output_policy.purge_expired_outputs(collections_db)
         raise HTTPException(status_code=404, detail="output_not_found")
     fmt = output.format or "md"
     filename = (output.title or f"watchlist-output-{output_id}").replace("/", "_")
@@ -7890,11 +7916,11 @@ async def get_output_evidence(
     current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
 ) -> dict[str, Any]:
-    collections_db.purge_expired_outputs()
+    _output_policy.purge_expired_outputs(collections_db)
     row, metadata = _get_watchlist_output_row_or_404(collections_db, output_id)
     output = await _row_to_output(row)
     if output.expired:
-        collections_db.purge_expired_outputs()
+        _output_policy.purge_expired_outputs(collections_db)
         raise HTTPException(status_code=404, detail="output_not_found")
     user_id = resolve_user_id_for_request(
         current_user,
@@ -7916,11 +7942,11 @@ async def get_output_readiness(
     current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
 ) -> dict[str, Any]:
-    collections_db.purge_expired_outputs()
+    _output_policy.purge_expired_outputs(collections_db)
     row, metadata = _get_watchlist_output_row_or_404(collections_db, output_id)
     output = await _row_to_output(row)
     if output.expired:
-        collections_db.purge_expired_outputs()
+        _output_policy.purge_expired_outputs(collections_db)
         raise HTTPException(status_code=404, detail="output_not_found")
     user_id = resolve_user_id_for_request(
         current_user,

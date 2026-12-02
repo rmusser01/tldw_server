@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from typing import Any
 
@@ -22,6 +23,21 @@ from tldw_Server_API.app.core.Usage.quota_checks import (
     rag_queries_decision,
     seconds_until_utc_midnight,
 )
+
+
+class MediaAnalysisQuotaDeniedBeforeSave(HTTPException):
+    """Only the analysis admission check ran; provider execution and media storage have not started."""
+
+
+@contextmanager
+def media_analysis_quota_before_save() -> Iterator[None]:
+    """Preserve the existing HTTP refusal while identifying a retryable, unpublished attempt."""
+    try:
+        yield
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_402_PAYMENT_REQUIRED:
+            raise
+        raise MediaAnalysisQuotaDeniedBeforeSave(exc.status_code, exc.detail, headers=exc.headers) from exc
 
 
 async def enforce_rag_query_quota(user_id: Any, units: int) -> None:
@@ -88,12 +104,17 @@ async def users_own_key_serves(user_id: Any, provider: str) -> bool:
         return False
 
 
-async def users_own_key_credentials(user_id: Any, provider: str | None, *, model: str | None = None) -> Any:
+async def users_own_key_credentials(
+    user_id: Any, provider: str | None, *, model: str | None = None, policy: bool = True
+) -> Any:
     """A runtime-issued credential handle for the user's own stored key for ``provider``, or None (TASK-15426).
 
     None unless ``users_own_key_serves`` holds, so a user without such a key keeps the server's key and
     the call path it had. So does a resolution that fails or no longer finds the key. The runtime is
     closed once the handle is issued: the handle keeps its key for the caller's calls.
+
+    ``policy=False`` is for the provider listing only (TASK-15583): it skips the admin override check, which the
+    listing applies itself to what it lists. Never pass it for a call.
     """
     if not provider or not await users_own_key_serves(user_id, provider):
         return None
@@ -111,7 +132,7 @@ async def users_own_key_credentials(user_id: Any, provider: str | None, *, model
             team_ids=None,
             org_ids=None,
             trusted_base_url_override=False,
-            override_snapshot_resolver=capture_provider_override_call_snapshot,
+            override_snapshot_resolver=capture_provider_override_call_snapshot if policy else None,
         )
         try:
             handle = await runtime.resolve(provider, model=model)

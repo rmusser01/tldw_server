@@ -3,6 +3,7 @@ import { Button, Checkbox, Modal, Tag } from "antd"
 import { AlertCircle, Download, FileText, Headphones, Play, Pause, RotateCcw, ScrollText } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
+import { READY_STATE_LABEL, UNAVAILABLE_STATE_LABEL } from "@/design-system"
 import type {
   WatchlistBriefingProjection,
   WatchlistBriefingRetryStage,
@@ -15,6 +16,7 @@ import {
   revokeWatchlistArtifactObjectUrl,
   type WatchlistArtifactErrorKind
 } from "@/services/watchlists-artifacts"
+import { describeNextRun, isOverdue } from "../shared/next-run"
 import { hasCurrentBriefingAudio } from "../shared/watchlists-announcements"
 
 type RetryOptions = { confirm_unknown_delivery_retry?: boolean }
@@ -171,8 +173,8 @@ const statusLabel = (status: string, t: TFunction): string => {
     not_started: ["notStarted", "Not started"],
     queued: ["queued", "Queued"],
     running: ["running", "Running"],
-    ready: ["ready", "Ready"],
-    completed: ["ready", "Ready"],
+    ready: ["ready", READY_STATE_LABEL],
+    completed: ["ready", READY_STATE_LABEL],
     failed: ["failed", "Failed"],
     skipped: ["notSelected", "Not selected"],
     cancelled: ["cancelled", "Cancelled"],
@@ -236,6 +238,11 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
   const effectiveNextRun = projection?.next_run_at ?? nextRunAt
   const effectiveTimezone = projection?.timezone || timezone || "UTC"
   const nextRunLabel = formatWatchlistOccurrenceDate(effectiveNextRun, effectiveTimezone, locale)
+  const readerTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const readerNextRun = effectiveNextRun && effectiveTimezone !== readerTimezone
+    ? new Intl.DateTimeFormat(locale, { weekday: "short", hour: "numeric", minute: "2-digit" })
+        .format(new Date(effectiveNextRun))
+    : null
   const projectedAudio = projection?.audio
   const scriptArtifact = projectedAudio?.script_artifact
   const scriptArtifactPath = stringValue(scriptArtifact?.download_url)
@@ -336,7 +343,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
 
   if (!projection) {
     return (
-      <section className="@container rounded-xl border border-border bg-surface p-4" aria-labelledby="latest-briefing-heading">
+      <section className="rounded-xl border border-border bg-surface p-4" aria-labelledby="latest-briefing-heading">
         <div className="max-w-[72ch] space-y-3">
           <h2 id="latest-briefing-heading" className="text-lg font-semibold text-text">
             {t("watchlists:overview.latest.heading.briefing", "Latest briefing")}
@@ -344,11 +351,15 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           <p className="text-sm text-text-muted">
             {nextRunLabel
               ? t("watchlists:overview.latest.empty.scheduled", "Your first briefing is scheduled for {{date}}.", { date: nextRunLabel })
-              : t("watchlists:overview.latest.empty.manual", "No briefing has been generated yet. Run a safe test when you are ready.")}
+              : emptyJobId
+                ? t("watchlists:overview.latest.empty.manual", "No briefing has been generated yet. Run the monitor when you are ready.")
+                : t("watchlists:overview.firstBriefing.help", "Choose sources, a schedule and a format to get your first briefing.")}
           </p>
-          <div className="flex flex-col gap-2 @lg:flex-row">
+          <div className="flex flex-col gap-2 sm:flex-row">
             <Button type="primary" className={ACTION_CLASS} onClick={() => onTestNow(emptyJobId)}>
-              {t("watchlists:overview.latest.actions.testNow", "Test now")}
+              {emptyJobId
+                ? t("watchlists:overview.latest.actions.testNow", "Run now")
+                : t("watchlists:overview.pipelineSetup.open", "Set up briefing")}
             </Button>
           </div>
         </div>
@@ -382,7 +393,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
       ? ["stale", "Stale"]
       : projectedAudio.superseded_by
         ? ["superseded", "Superseded"]
-        : ["unavailable", "Unavailable"]
+        : ["unavailable", UNAVAILABLE_STATE_LABEL]
     : null
   const textReady = Boolean(projection.output) || projection.stages.persist_text?.status === "ready"
   const overallArtifactStatus = audioUnavailable && textReady
@@ -418,7 +429,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
   )
   const generatedAt = formatWatchlistOccurrenceDate(
     stringValue(output.created_at),
-    effectiveTimezone,
+    readerTimezone,
     locale,
     true
   )
@@ -565,9 +576,9 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
 
   return (
     <>
-    <section className="@container rounded-xl border border-border bg-surface p-4" aria-labelledby={`latest-briefing-heading-${projection.occurrence_id}`}>
+    <section className="rounded-xl border border-border bg-surface p-4" aria-labelledby={`latest-briefing-heading-${projection.occurrence_id}`}>
       <div
-        className="grid min-w-0 grid-cols-1 gap-5 @3xl:grid-cols-[minmax(0,1fr)_minmax(13rem,0.35fr)]"
+        className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(13rem,0.35fr)]"
         data-testid="latest-briefing-layout"
       >
         <div className="min-w-0 space-y-5">
@@ -650,7 +661,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                   setAudioError(true)
                 }}
               />
-              <div className="flex flex-col gap-3 @lg:flex-row @lg:items-center">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <Button
                   type="primary"
                   className={ACTION_CLASS}
@@ -692,7 +703,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             </div>
           )}
 
-          <div className="grid gap-x-6 gap-y-2 text-sm @lg:grid-cols-2" aria-label={t("watchlists:overview.latest.artifacts", "Artifact status")}>
+          <div className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2" aria-label={t("watchlists:overview.latest.artifacts", "Artifact status")}>
             <div className="flex items-center justify-between gap-3 border-b border-border py-2">
               <span className="inline-flex min-w-0 items-center gap-2"><FileText className="h-4 w-4 shrink-0" />{sentenceCase(reportNoun)}</span>
               <span className={textReady ? "text-success" : "text-text-muted"}>{textReady ? statusLabel("ready", t) : statusLabel(projection.stages.persist_text?.status || "not_started", t)}</span>
@@ -714,11 +725,11 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 {audioFailedStage
                   ? t("watchlists:overview.latest.audioFailed", "Audio failed")
                   : audioUnavailable
-                    ? t("watchlists:overview.latest.status.unavailable", "Unavailable")
+                    ? t("watchlists:overview.latest.status.unavailable", UNAVAILABLE_STATE_LABEL)
                   : noncurrentAudioStatus
                     ? t(`watchlists:overview.latest.status.${noncurrentAudioStatus[0]}`, noncurrentAudioStatus[1])
                     : audioReady
-                    ? t("watchlists:overview.latest.ready", "Ready")
+                    ? t("watchlists:overview.latest.ready", READY_STATE_LABEL)
                     : statusLabel(projection.audio?.status || projection.stages.generate_audio?.status || "not_started", t)}
               </span>
             </div>
@@ -771,9 +782,16 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 </p>
                 {effectiveNextRun && relativeDate(effectiveNextRun, locale) && (
                   <p className="text-xs">
-                    {t("watchlists:overview.latest.nextRunRelative", "Schedule timing: {{relative}}", {
-                      relative: relativeDate(effectiveNextRun, locale)
-                    })}
+                    {isOverdue(effectiveNextRun)
+                      ? describeNextRun(effectiveNextRun, t)
+                      : t("watchlists:overview.latest.nextRunRelative", "Next run: {{relative}}", {
+                          relative: relativeDate(effectiveNextRun, locale)
+                        })}
+                  </p>
+                )}
+                {readerNextRun && (
+                  <p className="text-xs">
+                    {t("watchlists:overview.nextRunReaderTime", "{{time}} your time", { time: readerNextRun })}
                   </p>
                 )}
               </div>
@@ -781,7 +799,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           </div>
         </div>
 
-        <aside className="min-w-0 space-y-2 border-t border-border pt-4 @3xl:border-s @3xl:border-t-0 @3xl:ps-4 @3xl:pt-0" aria-label={t("watchlists:overview.latest.actions.label", "Latest outcome actions")}>
+        <aside className="min-w-0 space-y-2 border-t border-border pt-4 lg:border-s lg:border-t-0 lg:ps-4 lg:pt-0" aria-label={t("watchlists:overview.latest.actions.label", "Latest outcome actions")}>
           {textReady && numberValue(output.id) !== undefined && (
             <Button
               type={audioReady ? "default" : "primary"}
@@ -857,10 +875,10 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           <Button
             block
             className={ACTION_CLASS}
-            aria-label={`${t("watchlists:overview.latest.actions.testNow", "Test now")}: ${objectName}`}
+            aria-label={`${t("watchlists:overview.latest.actions.testNow", "Run now")}: ${objectName}`}
             onClick={() => onTestNow(projection.job_id)}
           >
-            {t("watchlists:overview.latest.actions.testNow", "Test now")}
+            {t("watchlists:overview.latest.actions.testNow", "Run now")}
           </Button>
           <Button block type="link" className={ACTION_CLASS} onClick={onViewReports}>
             {t("watchlists:overview.latest.actions.viewReports", "View all reports")}

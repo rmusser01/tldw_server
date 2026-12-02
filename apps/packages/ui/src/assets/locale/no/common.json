@@ -554,12 +554,36 @@
     "agoShort": "siden",
     "minutesAgoShort": "{{count}}m siden",
     "hoursAgoShort": "{{count}}t siden",
-    "daysAgoShort": "{{count}}d siden"
+    "daysAgoShort": "{{count}}d siden",
+    "inMinutesShort": "om {{count}}m",
+    "inHoursShort": "om {{count}}t",
+    "inDaysShort": "om {{count}}d",
+    "minutesAgo_one": "for {{count}} minutt siden",
+    "minutesAgo_other": "for {{count}} minutter siden",
+    "inMinutes_one": "om {{count}} minutt",
+    "inMinutes_other": "om {{count}} minutter",
+    "hoursAgo_one": "for {{count}} time siden",
+    "hoursAgo_other": "for {{count}} timer siden",
+    "inHours_one": "om {{count}} time",
+    "inHours_other": "om {{count}} timer",
+    "daysAgo_one": "for {{count}} dag siden",
+    "daysAgo_other": "for {{count}} dager siden",
+    "inDays_one": "om {{count}} dag",
+    "inDays_other": "om {{count}} dager"
   },
   "help": {
     "loadFailed": "Kunne ikke laste inn hjelpen. Koble til igjen, lagre endringene dine og last siden på nytt.",
     "loading": "Laster inn hjelp…",
     "confirmReload": "Laste denne siden på nytt? Ulagrede endringer kan gå tapt.",
     "reload": "Last siden på nytt"
+  },
+  "back": "Tilbake",
+  "clear": "Tøm",
+  "disabled": "Deaktivert",
+  "enabled": "Aktivert",
+  "no": "Nei",
+  "yes": "Ja",
+  "pagination": {
+    "itemsPerPage": "{{count}} / side"
   }
 }
