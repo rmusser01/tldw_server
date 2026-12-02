@@ -73,6 +73,13 @@ def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _retention_cutoff(now: datetime, days: int) -> str | None:
+    """Return a SQLite timestamp, or None if the cutoff predates all supported dates."""
+    if days >= now.toordinal():
+        return None
+    return (now - timedelta(days=days)).replace(tzinfo=None).isoformat(sep=" ", timespec="seconds")
+
+
 def _generate_uuid() -> str:
     """Generate a lowercase hex UUID."""
     return uuid_module.uuid4().hex.lower()
@@ -5226,7 +5233,9 @@ END;
                         return 0
 
                     retention_days = board.get("activity_retention_days") or self.DEFAULT_ACTIVITY_RETENTION_DAYS
-                    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).strftime("%Y-%m-%d %H:%M:%S")
+                    cutoff = _retention_cutoff(datetime.now(timezone.utc), retention_days)
+                    if cutoff is None:
+                        return 0
 
                     cur = conn.execute(
                         "DELETE FROM kanban_activities WHERE board_id = ? AND created_at < ?",
@@ -5247,7 +5256,9 @@ END;
                         retention_days = int(row["retention_days"]) if row["retention_days"] else self.DEFAULT_ACTIVITY_RETENTION_DAYS
                         if retention_days <= 0:
                             retention_days = self.DEFAULT_ACTIVITY_RETENTION_DAYS
-                        cutoff = (now - timedelta(days=retention_days)).strftime("%Y-%m-%d %H:%M:%S")
+                        cutoff = _retention_cutoff(now, retention_days)
+                        if cutoff is None:
+                            continue
                         cur = conn.execute(
                             "DELETE FROM kanban_activities WHERE board_id = ? AND created_at < ?",
                             (row["id"], cutoff)
@@ -5379,7 +5390,9 @@ END;
         Returns:
             Dictionary with counts of items purged per entity type.
         """
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days_old)).strftime("%Y-%m-%d %H:%M:%S")
+        cutoff = _retention_cutoff(datetime.now(timezone.utc), days_old)
+        if cutoff is None:
+            return {"cards": 0, "lists": 0, "boards": 0}
 
         with self._lock:
             conn = self._connect()

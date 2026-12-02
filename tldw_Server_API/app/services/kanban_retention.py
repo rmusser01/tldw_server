@@ -40,9 +40,11 @@ async def run_retention_pass(
     discover: Callable[[], list[int]], maintain: Callable[[int], dict[str, int]], log, failure_message: str
 ) -> Counter[str]:
     """Run serial SQLite maintenance off-loop and join the active operation on cancellation."""
+    started = threading.Event()
     stopping = threading.Event()
 
     def sweep() -> Counter[str]:
+        started.set()
         totals: Counter[str] = Counter()
         if not stopping.is_set():
             for owner in discover():
@@ -62,6 +64,10 @@ async def run_retention_pass(
             await asyncio.wait({worker})
         except asyncio.CancelledError:
             stopping.set()
+            if not started.is_set():
+                # A queued sweep cannot touch storage after observing the stop flag.
+                worker.cancel()
+                raise
     if stopping.is_set():
         if not worker.cancelled():
             worker.exception()
