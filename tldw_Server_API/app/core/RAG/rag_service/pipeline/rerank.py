@@ -229,6 +229,7 @@ async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
         )
     ]
     try:
+        limit = rcfg.rerank.rerank_top_k or state.top_k
         if state.include_rerank_snapshots and isinstance(state.result.metadata, dict):
             state.result.metadata["pre_rerank_documents"] = up._serialize_rerank_debug_documents(
                 state.result.documents,

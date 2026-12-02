@@ -422,26 +422,17 @@ async def _run_unified_rag_request(
     errors = response.get("errors") or response.get("error")
     if errors:
         raise ValueError("Live recipe retrieval reported a pipeline error")
-    if "pre_rerank_documents" not in rankings or "reranked_documents" not in rankings:
-        raise RetrievalStageRankingsUnavailable("Live recipe retrieval stage rankings unavailable")
     return {**response, "metadata": rankings}
 
 
 def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    documents = [
-        dict(doc)
-        for doc in (response_payload.get("documents") or [])
-        if isinstance(doc, dict)
-    ]
     metadata = response_payload.get("metadata") or {}
     first_pass_docs = metadata.get("pre_rerank_documents")
     if not isinstance(first_pass_docs, list):
         first_pass_docs = metadata.get("first_pass_documents")
     reranked_docs = metadata.get("reranked_documents")
-    if not isinstance(first_pass_docs, list):
-        first_pass_docs = documents
-    if not isinstance(reranked_docs, list):
-        reranked_docs = documents
+    if not isinstance(first_pass_docs, list) or not isinstance(reranked_docs, list):
+        raise RetrievalStageRankingsUnavailable("Live recipe retrieval stage rankings unavailable")
     return (
         [dict(doc) for doc in first_pass_docs if isinstance(doc, dict)],
         [dict(doc) for doc in reranked_docs if isinstance(doc, dict)],
