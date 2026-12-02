@@ -1,9 +1,12 @@
 """Check XML standardization through the exported improver and stored version."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
 from defusedxml.ElementTree import fromstring
 
-from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError
+from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError, PromptStudioDatabase
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import PromptImprover
 from tldw_Server_API.tests.prompt_studio.test_structured_prompt_versions import _make_prompt_definition_payload
 
@@ -75,3 +78,44 @@ def test_standardize_uses_rendered_text_from_a_structured_source(isolated_db):
     assert fromstring(child["system_prompt"]).findtext("capabilities") == parent["system_prompt"]
     assert fromstring(child["user_prompt"]).text == parent["user_prompt"]
     assert isolated_db.get_prompt(parent["id"]) == parent
+
+
+def test_repeated_standardization_versions_the_requested_parent(prompt_studio_dual_backend_db):
+    _, db = prompt_studio_dual_backend_db
+    project = db.create_project("Revisions", user_id="owner")
+    source = db.create_prompt(project["id"], "Original", user_prompt="Keep this source", client_id="original-writer")
+    db.create_prompt_version(source["id"], change_description="Edit", user_prompt="An independent edit")
+    improver = PromptImprover(db)
+
+    for version in (3, 4):
+        child = db.get_prompt(improver.standardize_to_xml(source["id"])["id"])
+        assert child["version_number"] == version
+        assert child["parent_version_id"] == source["id"]
+        assert child["client_id"] == db.client_id
+        assert fromstring(child["user_prompt"]).text == "Keep this source"
+
+
+def test_concurrent_conversions_keep_both_versions(tmp_path, monkeypatch):
+    path = str(tmp_path / "conversions.sqlite")
+    first = PromptStudioDatabase(path, "first")
+    second = PromptStudioDatabase(path, "second")
+    ready = Barrier(2, timeout=10)
+    create_version = PromptStudioDatabase.create_prompt_version
+
+    def create_at_same_time(db, *args, **kwargs):
+        ready.wait()
+        return create_version(db, *args, **kwargs)
+
+    try:
+        project = first.create_project("Concurrent conversions", user_id="owner")
+        source = first.create_prompt(project["id"], "Parallel", user_prompt="Directions")
+        monkeypatch.setattr(PromptStudioDatabase, "create_prompt_version", create_at_same_time)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(PromptImprover(db).standardize_to_xml, source["id"]) for db in (first, second)]
+            children = [first.get_prompt(f.result()["id"]) for f in futures]
+        assert {p["version_number"] for p in children} == {2, 3}
+        assert [p["client_id"] for p in children] == ["first", "second"]
+        assert {p["parent_version_id"] for p in children} == {source["id"]}
+    finally:
+        second.close()
+        first.close()
