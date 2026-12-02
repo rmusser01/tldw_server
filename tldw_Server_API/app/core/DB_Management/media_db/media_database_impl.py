@@ -401,6 +401,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.tts_history_ops imp
     count_tts_history,
     create_tts_history_entry,
     get_tts_history_entry,
+    get_tts_history_output_watermark,
+    has_tts_history_table,
     list_tts_history,
     list_tts_history_user_ids,
     mark_tts_history_artifacts_deleted_for_file_id,
@@ -555,6 +557,7 @@ class MediaDatabase:
     """Canonical package-native Media DB runtime class."""
 
     client_id: str
+    db_path_str: str
     backend_type: BackendType
     backend: DatabaseBackend
     _persistent_conn: sqlite3.Connection | None
@@ -2281,6 +2284,8 @@ class MediaDatabase:
     get_tts_history_entry = get_tts_history_entry
     update_tts_history_favorite = update_tts_history_favorite
     soft_delete_tts_history_entry = soft_delete_tts_history_entry
+    get_tts_history_output_watermark = get_tts_history_output_watermark
+    has_tts_history_table = has_tts_history_table
     mark_tts_history_artifacts_deleted_for_output = mark_tts_history_artifacts_deleted_for_output
     mark_tts_history_artifacts_deleted_for_file_id = mark_tts_history_artifacts_deleted_for_file_id
     purge_tts_history_for_user = purge_tts_history_for_user

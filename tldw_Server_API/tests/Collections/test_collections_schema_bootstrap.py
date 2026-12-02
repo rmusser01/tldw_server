@@ -65,17 +65,8 @@ def test_schema_memo_verifier_accepts_sqlite_mapping_rows(
             sqlite_path=str(tmp_path / "memo.db"),
         )
     )
-    for table in (
-        "output_templates",
-        "outputs",
-        "reminder_tasks",
-        "file_artifacts",
-        "audio_studio_idempotency_keys",
-        "quick_ingest_plans",
-        "quick_ingest_plan_sources",
-        "quick_ingest_plan_attempts",
-    ):
-        backend.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+    # Use the installed schema, including the indexes that distinguish an older restore.
+    CollectionsDatabase.from_backend(user_id="1", backend=backend).close()
 
     ensure_calls: list[int] = []
     monkeypatch.setattr(

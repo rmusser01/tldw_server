@@ -3,7 +3,7 @@
 import contextlib
 import json
 from collections.abc import Iterator, Sequence
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from loguru import logger
 
@@ -60,6 +60,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.services import (
 )
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
     from tldw_Server_API.app.core.Sharing.clone_models import MediaCloneSnapshot
 
 
@@ -112,9 +113,9 @@ def create_media_database(
     backend: Any = None,
     config: Any = None,
     existing_only: bool = False,
-) -> MediaDbLike:
+) -> "MediaDatabase":
     """Create a MediaDatabase, optionally opening only existing, unmodified schema."""
-    return runtime_create_media_database(
+    db = runtime_create_media_database(
         client_id,
         db_path=db_path,
         backend=backend,
@@ -122,6 +123,7 @@ def create_media_database(
         runtime=build_media_runtime_config(),
         **({"existing_only": True} if existing_only else {}),
     )
+    return cast("MediaDatabase", db)
 
 
 @contextlib.contextmanager
@@ -135,7 +137,7 @@ def managed_media_database(
     existing_only: bool = False,
     suppress_init_exceptions: tuple[type[BaseException], ...] = (),
     suppress_close_exceptions: tuple[type[BaseException], ...] = (),
-) -> Iterator[MediaDbLike]:
+) -> Iterator["MediaDatabase"]:
     """Manage a MediaDatabase; existing-only sessions never bootstrap its schema."""
     db = create_media_database(
         client_id,
