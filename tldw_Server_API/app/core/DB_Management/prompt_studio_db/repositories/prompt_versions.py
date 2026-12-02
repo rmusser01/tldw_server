@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Optional
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.prompt_studio_db.prompt_fields import (
     _prepare_prompt_record_fields as prepare_prompt_record_fields,
 )
@@ -29,15 +30,47 @@ _INSERT_VERSION_SQL = """
 _SELECT_LIVE_PROMPT_SQL = "SELECT * FROM prompt_studio_prompts WHERE id = ? AND deleted = FALSE LIMIT 1"
 
 
+class _SourceVersionChanged(ConflictError):
+    """The immutable source being improved is no longer the latest live version."""
+
+
 class PromptVersionsRepository:
     def __init__(self, session: Any):
         self.session = session
 
-    def _load_live_prompt(self, conn: Any, prompt_id: int) -> dict[str, Any]:
+    def source_snapshot(self, prompt_id: int) -> dict[str, Any]:
+        """Read one immutable version without retaining a pooled connection."""
         db = self.session
-        cursor = db._cursor_exec(conn, _SELECT_LIVE_PROMPT_SQL, (prompt_id,))
+        if db.backend_type == BackendType.SQLITE:
+            conn = db.get_connection()
+            if conn.in_transaction:
+                raise InputError("Stored prompt improvement must start outside a database transaction.")
+            return self._load_live_prompt(conn, prompt_id)
+        with db.transaction() as conn:
+            return self._load_live_prompt(conn, prompt_id)
+
+    def _load_live_prompt(
+        self, conn: Any, prompt_id: int, *, expected_version: int | None = None,
+    ) -> dict[str, Any]:
+        db = self.session
+        if expected_version is None:
+            cursor = db._cursor_exec(conn, _SELECT_LIVE_PROMPT_SQL, (prompt_id,))
+        else:
+            query = """
+                SELECT p.* FROM prompt_studio_prompts p
+                WHERE p.id = ? AND p.version_number = ? AND p.deleted = FALSE
+                  AND NOT EXISTS (
+                    SELECT 1 FROM prompt_studio_prompts v
+                    WHERE v.project_id = p.project_id AND v.name = p.name AND v.version_number > p.version_number
+                  )
+            """
+            if db.backend_type == BackendType.POSTGRESQL:
+                query += " FOR SHARE OF p"
+            cursor = db._cursor_exec(conn, query, (prompt_id, expected_version))
         row = cursor.fetchone()
         if not row:
+            if expected_version is not None:
+                raise _SourceVersionChanged("The source prompt changed. Reopen the latest version and reapply your changes.")
             raise InputError(f"Prompt {prompt_id} not found or already deleted")  # noqa: TRY003
         return db._row_to_dict(cursor, row) or {}
 
@@ -71,6 +104,8 @@ class PromptVersionsRepository:
     def _run(self, fn: Any, failure: str) -> dict[str, Any]:
         try:
             return run_with_contention_retry(fn)
+        except _SourceVersionChanged:
+            raise
         except (*DB_ERRORS, ConflictError) as exc:
             if is_unique_violation(exc):
                 raise ConflictError(
@@ -83,6 +118,7 @@ class PromptVersionsRepository:
         prompt_id: int,
         *,
         change_description: str,
+        expected_version: int | None = None,
         name: Optional[str] = None,
         system_prompt: Optional[str] = None,
         user_prompt: Optional[str] = None,
@@ -99,7 +135,7 @@ class PromptVersionsRepository:
 
         def _create() -> dict[str, Any]:
             with db._write_lock, db.transaction() as conn:
-                current = self._load_live_prompt(conn, prompt_id)
+                current = self._load_live_prompt(conn, prompt_id, expected_version=expected_version)
                 fields = prepare_prompt_record_fields(
                     prompt_format=prompt_format,
                     prompt_schema_version=prompt_schema_version,

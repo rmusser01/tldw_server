@@ -1686,11 +1686,16 @@ class PromptStudioDatabase:
             client_id=client_id,
         )
 
+    def get_prompt_version_snapshot(self, prompt_id: int) -> dict[str, Any]:
+        """Return the live source row for detached editing."""
+        return PromptVersionsRepository(self._impl).source_snapshot(prompt_id)
+
     def create_prompt_version(
         self,
         prompt_id: int,
         *,
         change_description: str,
+        expected_version: int | None = None,
         name: Optional[str] = None,
         system_prompt: Optional[str] = None,
         user_prompt: Optional[str] = None,
@@ -1703,6 +1708,7 @@ class PromptStudioDatabase:
     ) -> dict[str, Any]:
         return PromptVersionsRepository(self._impl).create(
             prompt_id,
+            expected_version=expected_version,
             change_description=change_description,
             name=name,
             system_prompt=system_prompt,
