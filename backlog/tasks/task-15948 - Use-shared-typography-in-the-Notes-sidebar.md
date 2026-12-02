@@ -28,6 +28,7 @@ Continue N25 in GitHub #3132 by adopting the shared caption and section-label to
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The Notes sidebar adopts existing role-based typography tokens.
 Verified on dev at b86fc7bbe4. The three targeted assertions failed on missing typography tokens before the migration. All 58 focused Notes tests passed afterward, including sidebar, responsive layout, organization, and Connections coverage. Chromium verified List and Collection text, including the collapsed filter count, at 360 and 1280 px with default and enlarged typography in both clients. Scoped ESLint, WebUI typechecking, the Impeccable scan, and git diff --check passed. Shared UI typechecking and the product-state verifier matched the existing dev diagnostics. Bandit scanned zero Python lines in the touched TypeScript scope.
+Pull request: https://github.com/rmusser01/tldw_server/pull/4047
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
