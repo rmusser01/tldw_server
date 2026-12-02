@@ -29,6 +29,7 @@ Address the composer typography portion of GitHub #3132 N25. The shared controls
 ADR required: no. Use the existing shared typography tokens in composer primitives and cover the computed styles in the existing preview regression suite.
 The Chromium typography regression failed before the migration because desktop Send stayed at 13 px while the test changed the body token to 16 px.
 Verification on dev at 4d4f8ecc0b passed all 559 composer unit tests, five preview and mobile Chromium tests, a 312 px palette overflow check, WebUI typecheck, and scoped ESLint. Bandit found no Python in the changed scope. The shared UI typecheck reproduced the six baseline test diagnostics.
+Combined review PR: https://github.com/rmusser01/tldw_server/pull/3994
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

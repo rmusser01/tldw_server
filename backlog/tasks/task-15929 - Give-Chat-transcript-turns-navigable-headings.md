@@ -30,6 +30,7 @@ Implement the heading outline from GitHub #3132 (N23). Give each turn in the Cha
 Plan: Add regression checks for transcript turn labels and both Markdown modes, implement heading levels in the shared renderers, and verify Chat and side-panel entry points. ADR required: no. This applies existing heading semantics inside the current transcript components and changes no architecture or public API.
 Verified on remote dev at 99bb66c1ae. All 240 focused Vitest tests passed. Chromium exposed native heading levels 2 through 6 and matched the existing computed prose styles in both Markdown modes. Scoped ESLint, Tailwind config syntax, locale parity and the WebUI typecheck passed. Scoped Bandit completed with zero Python files. The shared UI typecheck reproduced the two existing Watchlists diagnostics in pipeline-wizard-sources.test.ts and run-notifications.test.ts. Review confirmed that the web and extension typography rules match and the optional user Markdown path participates in the heading hierarchy.
 Renumbered the Chat transcript heading task when combining the unpublished changes because dev already uses TASK-15761.
+Combined review PR: https://github.com/rmusser01/tldw_server/pull/3994
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

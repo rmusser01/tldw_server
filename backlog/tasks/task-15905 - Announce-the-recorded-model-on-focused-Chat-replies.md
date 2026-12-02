@@ -30,6 +30,7 @@ Implement the focused-reply model label from GitHub #3132 (N23). Include a recor
 Plan: Test the accessible names on focused replies, then use the same recorded model already rendered in the reply badge. ADR required: no. This extends an existing localized label within the shared message article.
 Verified on remote dev at 2c2b659ce8. All 201 focused Vitest tests passed across reply rendering, both Chat entry points, model labels, and recovery. The default role and position remain for missing models, Auto, Unknown, and system messages. The English locale mirror matches the generator, and the app ICU formatter correctly uses each reply's model and position. Scoped ESLint, WebUI typecheck, and diff checks passed. Shared UI typecheck matched the six existing test diagnostics from clean dev. Scoped Bandit completed with zero Python files.
 The combined keyboard-navigation regression verifies the recorded-model label on the actual focused reply in the WebUI transcript.
+Combined review PR: https://github.com/rmusser01/tldw_server/pull/3994
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
