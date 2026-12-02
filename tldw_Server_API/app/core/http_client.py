@@ -38,6 +38,7 @@ from collections.abc import (  # noqa: E402
     Sequence,
 )
 from contextlib import (  # noqa: E402
+    AbstractContextManager,
     AsyncExitStack,
     ExitStack,
     asynccontextmanager,
@@ -886,6 +887,7 @@ class TransportAdapter(Protocol):
         max_response_bytes: int | None = None,
         on_response_chunk: Callable[[int], None] | None = None,
         deadline: float | None = None,
+        request_slot: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> SyncResponseLike: ...
 
     async def arequest(
@@ -984,6 +986,7 @@ class HttpxAdapter:
         max_response_bytes: int | None = None,
         on_response_chunk: Callable[[int], None] | None = None,
         deadline: float | None = None,
+        request_slot: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> httpx.Response:
         response_limit_kwargs: dict[str, Any] = (
             {"max_response_bytes": max_response_bytes}
@@ -992,6 +995,8 @@ class HttpxAdapter:
         )
         if deadline is not None:
             response_limit_kwargs["deadline"] = deadline
+        if request_slot is not None:
+            response_limit_kwargs["request_slot"] = request_slot
         if on_response_chunk is not None:
             response_limit_kwargs["on_response_chunk"] = on_response_chunk
         return _fetch_httpx_response(
@@ -4674,8 +4679,11 @@ def _fetch_httpx_response(
     max_response_bytes: int | None = None,
     on_response_chunk: Callable[[int], None] | None = None,
     deadline: float | None = None,
+    request_slot: Callable[[], AbstractContextManager[None]] | None = None,
 ) -> httpx.Response:
     """Sync httpx request with retries and egress enforcement.
+
+    A provider may supply a request slot to pace each transport attempt, including retries.
 
     ``max_response_bytes`` bounds successful raw bodies, requests identity
     encoding, and skips non-success bodies, matching the async response API.
@@ -4773,24 +4781,25 @@ def _fetch_httpx_response(
                 raise
             except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as e:
                 return None, e.__class__.__name__
-            r = request_io(
-                client=sc,
-                method=method_upper,
-                url=target_url,
-                headers=req_headers,
-                cookies=req_cookies,
-                params=params,
-                json=json,
-                data=data,
-                files=files,
-                timeout=timeout,
-                follow_redirects=False,
-                accepted_resolved_ips=_accepted_ips_for_url(
-                    dns_pin_cache,
-                    target_url,
-                ),
-                **response_limit_kwargs,
-            )
+            with request_slot() if request_slot is not None else nullcontext():
+                r = request_io(
+                    client=sc,
+                    method=method_upper,
+                    url=target_url,
+                    headers=req_headers,
+                    cookies=req_cookies,
+                    params=params,
+                    json=json,
+                    data=data,
+                    files=files,
+                    timeout=timeout,
+                    follow_redirects=False,
+                    accepted_resolved_ips=_accepted_ips_for_url(
+                        dns_pin_cache,
+                        target_url,
+                    ),
+                    **response_limit_kwargs,
+                )
             return r, "ok"  # noqa: TRY300
         except (EgressPolicyError, NetworkError):
             raise
