@@ -72,7 +72,20 @@
 - [x] Verify both backends, registry publication races, and the existing nullable API behavior. The PostgreSQL suite and affected final rerun reconcile to 63 distinct live passes; 234 SQLite, Workspace API, structure, and pool cases and 181 MCP catalog and compatibility cases passed. Independent reviews checked stale reads, migration and policy continuity, scope and checkout handling, definition conflicts, and ordinary registry interactions; addressed findings were rechecked. No public preview, binding writes, dispatch, or activation in this slice.
 - Run Docs/Backlog and configured pre-commit checks in the draft handoff.
 
+## Stage 7: Internal Read-Only Preview Resolver
+
+**Status:** Internal resolver implemented and verified; preview remains unmounted
+
+**ADR check:** No new ADR. This composes the dormant inputs already specified in [Proposed ADR-121](../../ADR/121-workspace-tool-profile-admission.md), without adding a route, enabling a binding, or granting dispatch authority.
+
+- [x] Re-read the existing owned conversation's scope and saved assistant together. Read the current unbound Workspace revision and, for a saved Persona, the current active owner-scoped rule rows and stored versions through committed reads. Refuse unavailable evidence, foreign state, stale scope, and disabled or unavailable saved Personas rather than falling back to plain Assistant.
+- [x] Read the effective Hub ceiling without bootstrapping or dispatch. Revalidate only the personal user's claimed org and team memberships in the Hub read-only transaction, preserving active scope precedence. Reject malformed policy data and include linked approval posture in the comparison without looking up or consuming decisions. An optional active owned Hub profile is a hypothetical restriction, not a saved binding, grant, or substitute for the ceiling.
+- [x] Use the bounded native MCP catalog and the pure narrowing evaluator. Expose only visible tool names and redacted posture. Unknown arguments, approval conditions, and live limits remain conditional. Recheck scope, Workspace, Hub/Persona inputs and visible definitions; fail closed on observed changes. Distinguish observed definition changes from an empty visible catalog. The result is an observation, not a cross-store transaction or portable authorization.
+- [x] Cover both backends and stale authority, policy and registration changes, redaction, and no-effect paths using isolated tests. The broad SQLite and compatibility run passed 302 cases. The live PostgreSQL run and final affected rerun reconcile to 81 distinct passes. The 87 workflow contract cases passed, including registration in the existing `chacha-content-persona` shard. Compilation, Ruff and raw touched-scope Bandit checks show no new production findings. Record the evidence under TASK-13246.
+- Run Docs/Backlog and configured pre-commit checks for the draft handoff.
+
 ## Before Exposing Preview
 
 - Plan the operator rollout for the actual AuthNZ database. Do not treat a historical database restore or a period without revision triggers as covered by a successful comparison.
-- Compose the Stage 6 evidence with the authenticated principal, verified native conversation scope, current Hub/Persona revisions and the narrowing-only policy calculation. Do not treat separate reads as atomic or move process-local tool evidence across workers. A conditional registry name or matching revision never grants permission to bind or dispatch.
+- Keep the Stage 7 resolver internal until the route's trusted principal and read-only permission adapter are independently reviewed. Do not treat separate reads as atomic or move process-local tool evidence across workers. A conditional registry name or matching revision never grants permission to bind or dispatch.
+- Review how the route schedules the bounded, synchronous ChaCha reads without blocking the request event loop or bypassing the caller's transaction-state checks.

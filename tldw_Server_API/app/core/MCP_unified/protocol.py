@@ -2024,7 +2024,7 @@ class MCPProtocol:
         revisions = await self.discover_workspace_tool_revisions_read_only(
             context, principal_kind=principal_kind, effective_policy=effective_policy, rbac_check=rbac_check,
         )
-        return tuple(revisions)
+        return tuple(revisions or ())
 
     async def discover_workspace_tool_revisions_read_only(
         self,
@@ -2033,11 +2033,13 @@ class MCPProtocol:
         principal_kind: Literal["user", "api_key"],
         effective_policy: dict[str, Any] | None,
         rbac_check: Callable[[str | None, Resource, Action, str | None], Awaitable[bool]],
-    ) -> dict[str, WorkspaceToolDefinitionRevision]:
+        require_stable: bool = False,
+    ) -> dict[str, WorkspaceToolDefinitionRevision] | None:
         """Return revision evidence only for conditionally visible native tools.
 
         An internal caller must supply the verified principal kind and scoped
         context, current Hub policy, and an initialized, read-only RBAC adapter.
+        Strict callers receive None if the native catalog changes during discovery.
         """
         if (
             not isinstance(effective_policy, dict)
@@ -2085,10 +2087,12 @@ class MCPProtocol:
             module_visibility: dict[str, bool] = {}
             snapshot = getattr(self.module_registry, "snapshot_workspace_tool_definition_revisions", None)
             if not callable(snapshot):
-                return {}
-            registered = await snapshot()
+                return None if require_stable else {}
+            registered = {
+                key: revision for key, revision in (await snapshot()).items() if key in WORKSPACE_PREVIEW_TOOLS
+            }
             for (module_id, name), revision in registered.items():
-                if (module_id, name) not in WORKSPACE_PREVIEW_TOOLS or type(revision) is not WorkspaceToolDefinitionRevision:
+                if type(revision) is not WorkspaceToolDefinitionRevision:
                     continue
                 if module_id not in module_visibility:
                     module_visibility[module_id] = await self._tool_execution_security.has_module_permission(
@@ -2109,17 +2113,21 @@ class MCPProtocol:
                     )
                 ):
                     visible[(module_id, name)] = revision
-            if not visible:
+            if not visible and not require_stable:
                 return {}
             # Permission I/O can race a new publication even when the name is unchanged.
             current = await snapshot()
+            if require_stable and registered != {
+                key: revision for key, revision in current.items() if key in WORKSPACE_PREVIEW_TOOLS
+            }:
+                return None
             return {
                 name: revision
                 for (module_id, name), revision in sorted(visible.items(), key=lambda item: item[0][1])
                 if current.get((module_id, name)) == revision
             }
         except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
-            return {}
+            return None if require_stable else {}
 
     async def _handle_tools_list(
         self,

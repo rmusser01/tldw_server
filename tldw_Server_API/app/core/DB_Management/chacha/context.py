@@ -166,8 +166,9 @@ class ChaChaContext:
         self, query: str, *, postgres_guard: str, sqlite_guard: str, target_id: str, owner_id: str,
         postgres_guard_params: tuple[str, ...] = (),
         sqlite_guard_params: tuple[str, ...] = (),
+        all_rows: bool = False,
     ) -> Any:
-        """Read one revision with no backend refresh, writes, or caller-transaction borrowing."""
+        """Read committed revision evidence without backend refresh or caller-transaction borrowing."""
         backend = self._db.backend_for_revision_read()
         if backend is None:
             return None
@@ -198,7 +199,7 @@ class ChaChaContext:
                         result = backend.execute(
                             query + postgres_guard, (*params, *postgres_guard_params), connection=reader, log_errors=False,
                         )
-                        return next(iter(result.rows), None)
+                        return result.rows if all_rows else next(iter(result.rows), None)
             except (AttributeError, DatabaseError):
                 raise CharactersRAGDBError("Query execution failed.") from None
 
@@ -211,7 +212,8 @@ class ChaChaContext:
                 return None
             with closing(sqlite3.connect(_sqlite_readonly_uri(Path(path)), uri=True, timeout=1.0)) as reader:
                 reader.row_factory = sqlite3.Row
-                return reader.execute(query + sqlite_guard, (*params, *sqlite_guard_params)).fetchone()
+                cursor = reader.execute(query + sqlite_guard, (*params, *sqlite_guard_params))
+                return cursor.fetchall() if all_rows else cursor.fetchone()
         except sqlite3.Error as exc:
             if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CANTOPEN:
                 return None
