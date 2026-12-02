@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDat
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_jobs_worker as worker
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_service as service
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import EmbeddingsABTestConfig
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 
 
 class Vectors:
@@ -95,7 +96,7 @@ def cleanup(db, test, *, owner="17", explicit=False):
 
 
 @pytest.mark.parametrize("policy", ["on_complete", "ttl_hours"])
-def test_automatic_cleanup_preserves_status_results_export_and_replay(db, vectors, monkeypatch, policy):
+def test_automatic_cleanup_preserves_status_results_export_and_replay(db, vectors, tmp_path, monkeypatch, policy):
     name = "owned_collection"
     test, arm = ready(db, vectors, name)
     second_arm = db.upsert_abtest_arm(
@@ -112,19 +113,22 @@ def test_automatic_cleanup_preserves_status_results_export_and_replay(db, vector
     svc = SimpleNamespace(db=db)
     monkeypatch.setattr(worker, "get_unified_evaluation_service_for_user", lambda owner: svc)
     monkeypatch.setattr(route._unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda owner: svc)
-    if policy == "on_complete":
+    async def built(*args):
+        return [{"arm_id": arm, "collection_name": name}]
 
-        async def built(*args):
-            return [{"arm_id": arm, "collection_name": name}]
+    async def scored(*args):
+        return {arm: {"ndcg": 1.0}, second_arm: {"ndcg": 0.5}}
 
-        async def scored(*args):
-            return {arm: {"ndcg": 1.0}}
-
-        monkeypatch.setattr(service, "build_collections_vector_only", built)
-        monkeypatch.setattr(service, "run_vector_search_and_score", scored)
-        asyncio.run(service.run_abtest_full(db, config(cleanup_policy={policy: True}), test, "17", None))
-    else:
-        job = {"job_type": worker.ABTEST_JOBS_CLEANUP_TYPE, "owner_user_id": "17", "payload": {"test_id": test}}
+    jobs = JobManager(db_path=tmp_path / "jobs.db", backend="sqlite")
+    monkeypatch.setattr(service, "abtest_jobs_manager", lambda: jobs)
+    monkeypatch.setattr(service, "build_collections_vector_only", built)
+    monkeypatch.setattr(service, "run_vector_search_and_score", scored)
+    policy_options = {"on_complete": True} if policy == "on_complete" else {"ttl_hours": 2}
+    asyncio.run(service.run_abtest_full(db, config(cleanup_policy=policy_options), test, "17", None))
+    if policy == "ttl_hours":
+        (job,) = jobs.list_jobs(domain="evaluations", job_type=worker.ABTEST_JOBS_CLEANUP_TYPE, owner_user_id="17")
+        assert job["available_at"] > job["created_at"]  # nosec B101
+        assert set(vectors.collections) == {name, "second_collection"}  # nosec B101
         asyncio.run(worker.handle_abtest_job(job))
         asyncio.run(worker.handle_abtest_job(job))
 
