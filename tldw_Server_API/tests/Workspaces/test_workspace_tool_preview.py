@@ -1,9 +1,11 @@
 """Read-only Workspace preview composition on owned SQLite and PostgreSQL state."""
 
 import json
+import os
 import sqlite3
+import sys
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, closing, nullcontext
+from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
@@ -23,8 +25,9 @@ from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import (
     WorkspaceToolProfileRevision,
     WorkspaceToolProfileSnapshot,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.chacha.runtime import ChaChaRuntimeManager
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
@@ -153,22 +156,83 @@ async def test_unmounted_preview_does_not_initialize_missing_services(preview_ma
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
-def chat_db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[CharactersRAGDB]:
-    config = request.getfixturevalue("pg_database_config") if request.param == "postgres" else None
-    backend = DatabaseBackendFactory.create_backend(config) if config else None
-    db = CharactersRAGDB(tmp_path / "preview.db", client_id=OWNER, backend=backend)
+def chat_db(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[CharactersRAGDB]:
+    if request.param.startswith("shared-postgres-"):
+        with _configured_shared_postgres(request, tmp_path, monkeypatch) as db:
+            yield db
+        return
+    path = tmp_path / "preview.db"
+    if request.param == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        db = CharactersRAGDB(path, client_id=OWNER, backend=backend)
+    else:
+        db = _preview_sqlite_db(path)
     try:
         yield db
     finally:
         db.close_all_connections()
 
 
-@pytest.fixture
-def preview(chat_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    from tldw_Server_API.app.core.Workspaces import tool_policy_preview
+def _preview_sqlite_db(path: Path) -> CharactersRAGDB:
+    backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path)))
+    return CharactersRAGDB(path, client_id=OWNER, backend=backend)
 
-    async def forbidden(*_args: Any, **_kwargs: Any) -> Any:
-        pytest.fail("The preview must not initialize, execute, rate-limit, approve, or reserve quota")
+
+@contextmanager
+def _configured_shared_postgres(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[CharactersRAGDB]:
+    from configparser import ConfigParser
+
+    from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
+    from tldw_Server_API.app.core.DB_Management import content_backend
+
+    fixture = request.getfixturevalue("pg_temp_db")
+    size = request.param.rsplit("-", 1)[1]
+    config = ConfigParser()
+    config.read_dict({"Database": {"pg_pool_size": size, "pg_pool_timeout": "5"}})
+    with monkeypatch.context() as patch:
+        patch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
+        patch.setenv("TLDW_CONTENT_PG_DSN", fixture["dsn"])
+        patch.setattr(content_backend, "_cached_backend", None)
+        patch.setattr(content_backend, "_cached_backend_signature", None)
+        patch.setattr(chacha_module, "load_comprehensive_config", lambda: config)
+        backend = content_backend.get_content_backend(config)
+        assert backend is not None
+        try:
+            db = CharactersRAGDB(tmp_path / "shared-preview.db", client_id=OWNER, config=config)
+            try:
+                assert db.backend is backend and db.ctx.idle_revision_backend(for_worker=True) is None
+                pool = backend.initialized_pool
+                assert pool is not None and pool.config.pool_size == int(size)
+                yield db
+            finally:
+                db.close_all_connections()
+        finally:
+            if (pool := backend.initialized_pool) is not None:
+                pool.close_all()
+
+
+async def _forbid_preview_effect(*_args: Any, **_kwargs: Any) -> Any:
+    pytest.fail("The preview must not initialize, execute, rate-limit, approve, or reserve quota")
+
+
+def _preview_protocol(registry: ModuleRegistry) -> MCPProtocol:
+    forbidden = _forbid_preview_effect
+    return MCPProtocol(dependencies=SimpleNamespace(
+        module_registry=registry,
+        rbac_policy=SimpleNamespace(check_permission=forbidden),
+        rate_limiter=SimpleNamespace(check_rate_limit=forbidden),
+        metrics_collector=object(), telemetry_provider=object(), redis_client_factory=forbidden,
+        tool_catalog_provider=object(), effective_policy_resolver=SimpleNamespace(resolve_for_context=forbidden),
+        approval_evaluator=SimpleNamespace(evaluate_tool_call=forbidden),
+        path_scope_enforcer=SimpleNamespace(evaluate_tool_call=forbidden), external_access_evaluator=object(),
+    ))
+
+
+@pytest.fixture
+def seeded_preview(chat_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    from tldw_Server_API.app.core.Workspaces import tool_policy_preview
 
     chat_db.workspace_store.upsert_workspace("actual", "Owned")
     chat_db.workspace_store.upsert_workspace("elsewhere", "Other")
@@ -178,8 +242,6 @@ def preview(chat_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch) -> Simple
         "id": "saved-chat", "scope_type": "workspace", "workspace_id": "actual",
         "assistant_kind": "persona", "assistant_id": persona_id,
     })
-    scope = chat_db.conversation_store.get_scope_revision("saved-chat", owner_id=OWNER)
-    assert scope is not None
     chat_db.close_connection()
 
     state = SimpleNamespace(
@@ -216,34 +278,37 @@ def preview(chat_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch) -> Simple
 
     registry = ModuleRegistry()
     monkeypatch.setattr(registry, "snapshot_workspace_tool_definition_revisions", catalog_reader)
-    monkeypatch.setattr(registry, "get_all_modules", forbidden)
-    monkeypatch.setattr(registry, "find_module_for_tool", forbidden)
-    protocol = MCPProtocol(dependencies=SimpleNamespace(
-        module_registry=registry,
-        rbac_policy=SimpleNamespace(check_permission=forbidden),
-        rate_limiter=SimpleNamespace(check_rate_limit=forbidden),
-        metrics_collector=object(), telemetry_provider=object(), redis_client_factory=forbidden,
-        tool_catalog_provider=object(), effective_policy_resolver=SimpleNamespace(resolve_for_context=forbidden),
-        approval_evaluator=SimpleNamespace(evaluate_tool_call=forbidden),
-        path_scope_enforcer=SimpleNamespace(evaluate_tool_call=forbidden), external_access_evaluator=object(),
-    ))
+    monkeypatch.setattr(registry, "get_all_modules", _forbid_preview_effect)
+    monkeypatch.setattr(registry, "find_module_for_tool", _forbid_preview_effect)
+    protocol = _preview_protocol(registry)
     monkeypatch.setattr(tool_policy_preview, "read_workspace_hub_preview_policy", hub_reader)
-    monkeypatch.setattr(protocol, "execute_prepared_tool_call", forbidden)
-    principal = AuthPrincipal(kind="user", user_id=42, org_ids=[3], team_ids=[5])
+    monkeypatch.setattr(protocol, "execute_prepared_tool_call", _forbid_preview_effect)
+    state.allow, state.protocol = allow, protocol
+    state.principal = AuthPrincipal(kind="user", user_id=42, org_ids=[3], team_ids=[5])
+    return state
+
+
+@pytest.fixture
+def preview(seeded_preview: SimpleNamespace, chat_db: CharactersRAGDB) -> SimpleNamespace:
+    from tldw_Server_API.app.core.Workspaces import tool_policy_preview
+
+    scope = chat_db.conversation_store.get_scope_revision("saved-chat", owner_id=OWNER)
+    assert scope is not None
+    state = seeded_preview
 
     async def run(**overrides):
-        check = overrides.pop("rbac_check", allow)
+        check = overrides.pop("rbac_check", state.allow)
 
         @asynccontextmanager
         async def permissions():
             yield check
 
         return await tool_policy_preview.resolve_workspace_tool_preview(**{
-            "db": chat_db, "hub_repo": object(), "protocol": protocol, "principal": principal,
+            "db": chat_db, "hub_repo": object(), "protocol": state.protocol, "principal": state.principal,
             "conversation_scope": scope, "permission_snapshot": permissions, "candidate_profile_id": 7,
         } | overrides)
 
-    state.run, state.allow, state.principal, state.protocol = run, allow, principal, protocol
+    state.run = run
     return state
 
 
@@ -501,7 +566,7 @@ async def test_stably_hidden_tools_return_an_empty_preview(preview: SimpleNamesp
 
 @pytest.fixture
 async def initialized_workspace_preview(
-    preview: SimpleNamespace, chat_db: CharactersRAGDB, request: pytest.FixtureRequest,
+    seeded_preview: SimpleNamespace, chat_db: CharactersRAGDB, request: pytest.FixtureRequest,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[SimpleNamespace]:
     import secrets
@@ -582,7 +647,7 @@ async def initialized_workspace_preview(
         monkeypatch.setattr(pool, "initialize", unexpected)
         monkeypatch.setattr(pool, "fetchone", unexpected)
         monkeypatch.setattr(McpHubRepo, "ensure_tables", unexpected)
-        monkeypatch.setattr(tool_policy_preview, "read_workspace_hub_preview_policy", preview.live_hub_reader)
+        monkeypatch.setattr(tool_policy_preview, "read_workspace_hub_preview_policy", seeded_preview.live_hub_reader)
         yield SimpleNamespace(pool=pool, repo=repo, profile=candidate["id"], permission_ids=permission_ids,
                               is_postgres=is_postgres, alter_owned_hub_schema=alter_owned_hub_schema)
     finally:
@@ -641,7 +706,9 @@ async def test_request_preview_composes_real_hub_and_rbac(
 
 
 @pytest.fixture
-async def initialized_preview_app_services(initialized_workspace_preview, preview, chat_db) -> AsyncIterator[AppServices]:
+async def initialized_preview_app_services(
+    initialized_workspace_preview, seeded_preview, chat_db,
+) -> AsyncIterator[AppServices]:
     from asyncio import Event as AsyncEvent
 
     runtime = ChaChaRuntimeManager()
@@ -650,7 +717,7 @@ async def initialized_preview_app_services(initialized_workspace_preview, previe
         yield AppServices(
             db_pool=initialized_workspace_preview.pool,
             chacha_runtime=runtime,
-            mcp_server=SimpleNamespace(initialized=True, shutdown_event=AsyncEvent(), protocol=preview.protocol),
+            mcp_server=SimpleNamespace(initialized=True, shutdown_event=AsyncEvent(), protocol=seeded_preview.protocol),
         )
     finally:
         await runtime.aclose()
@@ -667,6 +734,66 @@ async def test_unmounted_preview_returns_only_visible_posture_for_owned_chat(
     assert json.loads(response.body) == {"tools": [{
         "name": "media.search", "disposition": "conditional", "max_calls_per_turn": 2, "requires_confirmation": True,
     }]}
+
+
+async def _probe_worker_without_warmed_owner(auth_path: str, content_path: str) -> None:
+    # This function runs in a fresh Python process; nothing is inherited from the warm fixture.
+    from asyncio import Event as AsyncEvent
+
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.settings import Settings
+    from tldw_Server_API.app.core.DB_Management.chacha.runtime import get_chacha_runtime
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+
+    assert Path(auth_path).is_file() and Path(content_path).is_file()
+    services = app_services()
+    assert services.db_pool is None and services.chacha_runtime is None and services.mcp_server is None
+    pool = DatabasePool(Settings(_env_file=None, AUTH_MODE="single_user", DATABASE_URL=f"sqlite:///{auth_path}"))
+    runtime = get_chacha_runtime()
+    catalog = ModuleRegistry()
+    try:
+        await pool.initialize()
+        assert pool.backend_type == "sqlite"
+        services.db_pool = pool
+        services.mcp_server = SimpleNamespace(
+            initialized=True, shutdown_event=AsyncEvent(), protocol=_preview_protocol(catalog),
+        )
+        assert pool._initialized and catalog.workspace_publication_available
+        body = b'{"conversation_id":"saved-chat"}'
+        cold = await _serve_http(_http_request(body, services=services))
+        assert runtime.cached_instances() == ()
+        await runtime.get_db("isolated-owner", lambda: _preview_sqlite_db(Path(content_path)), user_id=42)
+        warm = await _serve_http(_http_request(body, services=services))
+        print(json.dumps({"pid": os.getpid(), "cold": cold.status_code, "warm": warm.status_code}))
+    finally:
+        await runtime.aclose()
+        await pool.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_db", ["sqlite"], indirect=True)
+async def test_unmounted_preview_requires_the_owner_to_be_warm_on_this_worker(
+    initialized_preview_app_services, chat_db, preview_maintenance, tmp_path,
+) -> None:
+    services = initialized_preview_app_services
+    warm = await _serve_http(_http_request(b'{"conversation_id":"saved-chat"}', services=services))
+    assert warm.status_code == 200
+
+    with anyio.fail_after(30):
+        completed = await anyio.run_process(
+            [sys.executable, "-B", "-c", """
+import asyncio
+import sys
+from tldw_Server_API.tests.Workspaces.test_workspace_tool_preview import _probe_worker_without_warmed_owner
+asyncio.run(_probe_worker_without_warmed_owner(*sys.argv[1:]))
+""", services.db_pool.db_path, chat_db.db_path_str],
+            cwd=Path(__file__).resolve().parents[3],
+            env={**os.environ, "SYSTEM_OPS_STORE_PATH": str(tmp_path / "isolated-system-ops.json")},
+        )
+    worker = json.loads(completed.stdout.splitlines()[-1])
+    assert worker["pid"] != os.getpid()
+    assert (worker["cold"], worker["warm"]) == (503, 200)
+    assert len(services.chacha_runtime.cached_instances()) == 1
 
 
 @pytest.mark.asyncio
@@ -835,6 +962,97 @@ async def test_unmounted_preview_shared_postgres_requires_an_existing_operation_
 
         patch.setattr(chat_db.ctx, "idle_revision_backend", only_in_request)
         assert (await _serve_http(request())).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+@pytest.mark.parametrize("chat_db", ["shared-postgres-1", "shared-postgres-2"], indirect=True)
+async def test_unmounted_preview_shared_postgres_http_operation_needs_idle_pin_and_spare_checkout(
+    initialized_preview_app_services, chat_db, preview_maintenance, monkeypatch,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
+        ChaChaOperationMiddleware,
+        current_connection_state,
+        current_operation_holds_connection,
+        current_operation_is_open,
+    )
+
+    pool = chat_db.backend.initialized_pool
+    size = pool.config.pool_size
+    get_connection = pool.get_connection
+    checkouts = []
+
+    def record_checkout(**kwargs):
+        connection = None
+        try:
+            connection = get_connection(**kwargs)
+            return connection
+        finally:
+            checkouts.append((get_ident(), kwargs.get("timeout"), connection))
+
+    monkeypatch.setattr(pool, "get_connection", record_checkout)
+
+    async def run(mode: str) -> int:
+        checkout_start = len(checkouts)
+        request = _http_request(b'{"conversation_id":"saved-chat"}', services=initialized_preview_app_services)
+        responses = []
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                assert current_operation_is_open()
+                responses.append(message["status"])
+
+        async def terminal(scope, receive, send):
+            assert current_operation_is_open() and not current_operation_holds_connection(chat_db)
+            incoming = Request(scope, receive)
+            with scoped_context(user_id=42):
+                if mode == "unpinned":
+                    response = await workspace_tool_preview.serve_workspace_tool_preview(incoming)
+                    assert not current_operation_holds_connection(chat_db)
+                else:
+                    pin = chat_db.get_connection()._connection
+                    request_thread = get_ident()
+                    assert pin.info.transaction_status.name == "IDLE"
+                    if mode == "transaction":
+                        with chat_db.transaction():
+                            pin.execute("SELECT 1")
+                            assert pin.info.transaction_status.name == "INTRANS"
+                            response = await workspace_tool_preview.serve_workspace_tool_preview(incoming)
+                    elif mode == "driver-transaction":
+                        with pin.transaction():
+                            pin.execute("SELECT 1")
+                            assert pin.info.transaction_status.name == "INTRANS"
+                            assert current_connection_state(chat_db).tx_depth == 0
+                            response = await workspace_tool_preview.serve_workspace_tool_preview(incoming)
+                    else:
+                        with pool.connection(timeout=1.0) if mode == "saturated" else nullcontext():
+                            response = await workspace_tool_preview.serve_workspace_tool_preview(incoming)
+                    assert current_connection_state(chat_db).conn is pin
+                    assert pin.info.transaction_status.name == "IDLE"
+                    readers = [(timeout, con) for thread, timeout, con in checkouts[checkout_start:]
+                               if thread != request_thread]
+                    if response.status_code == 200:
+                        assert readers and all(timeout == 1.0 and con is not None and con is not pin
+                                               for timeout, con in readers)
+                    elif mode == "saturated" or (mode == "idle" and size == 1):
+                        assert readers == [(1.0, None)]
+                    else:
+                        assert not readers
+                await response(scope, receive, send)
+
+        await ChaChaOperationMiddleware(terminal)(request.scope, request.receive, send)
+        assert not current_operation_is_open()
+        assert len(responses) == 1
+        return responses[0]
+
+    assert await run("unpinned") == 503
+    assert checkouts == []  # Opening the ASGI operation must not acquire a connection.
+    assert await run("transaction") == 503
+    assert await run("driver-transaction") == 503
+    assert await run("idle") == (200 if size == 2 else 503)
+    if size == 2:
+        assert await run("saturated") == 503
+        assert await run("idle") == 200  # The request pins and the reader checkout were returned.
 
 
 @pytest.mark.asyncio

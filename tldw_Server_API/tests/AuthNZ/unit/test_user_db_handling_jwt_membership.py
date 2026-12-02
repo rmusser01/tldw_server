@@ -322,9 +322,12 @@ async def test_verify_jwt_accepts_valid_membership_claims(monkeypatch):
     from tldw_Server_API.app.api.v1.API_Deps.workspace_tool_preview import (
         _request_principal,
         serve_workspace_tool_preview,
+        workspace_preview_bearer,
     )
+    from tldw_Server_API.app.core.AuthNZ import jwt_service
     from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
     from tldw_Server_API.app.core.AuthNZ.settings import Settings
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import current_operation_is_open
     from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
     from tldw_Server_API.app.services import admin_system_ops_service
 
@@ -389,11 +392,7 @@ async def test_verify_jwt_accepts_valid_membership_claims(monkeypatch):
     monkeypatch.setattr(user_handling, "_enrich_user_with_rbac", lambda *_args, **_kwargs: (["user"], [], False))
 
     jwt_value = jwt.create_access_token(1, "tester", "user", additional_claims=claims)
-    scope = {
-        **_build_request().scope,
-        "method": "POST",
-        "headers": [(b"authorization", f"Bearer {jwt_value}".encode()), (b"content-type", b"application/json")],
-    }
+    headers = [(b"authorization", f"Bearer {jwt_value}".encode()), (b"content-type", b"application/json")]
     body_read = False
 
     async def receive():
@@ -401,27 +400,93 @@ async def test_verify_jwt_accepts_valid_membership_claims(monkeypatch):
         body_read = True
         return {"type": "http.request", "body": b'{"conversation_id":"saved-chat"}'}
 
-    request = Request(scope, receive)
+    monkeypatch.setattr(jwt_service, "get_jwt_service", lambda: jwt)
+    monkeypatch.setattr(user_handling.get_settings(), "AUTH_MODE", "multi_user")
     monkeypatch.setattr(admin_system_ops_service, "get_maintenance_state", lambda **_: {"enabled": False})
-    with scoped_context(user_id=None):
-        user = await user_handling.verify_jwt_and_fetch_user(request, token=jwt_value)
-        principal = _request_principal(request)
-        assert principal is request.state.auth.principal
-        assert request.state._verified_unscoped_access_bearer_digest == sha256(jwt_value.encode()).digest()
-        assert (principal.org_ids, principal.active_org_id) == ([1], 1)
-        assert (principal.team_ids, principal.active_team_id) == ([10], 10)
-        response = await serve_workspace_tool_preview(request)
-        assert response.status_code == 503 and body_read  # Auth passed; this request has no published services.
 
-    assert user.id == 1
-    assert user.username == "tester"
-    assert "media.read" in list(user.permissions or [])
-    assert user.org_ids == [1]
-    assert user.team_ids == [10]
-    assert user.active_org_id == 1
-    assert user.active_team_id == 10
-    assert request.state.org_ids == [1]
-    assert request.state.team_ids == [10]
+    async def terminal(scope, receive, send):
+        request = Request(scope, receive)
+        assert current_operation_is_open()
+        assert request.state.rg_ingress_entity == "user:1"
+        assert (await serve_workspace_tool_preview(request)).status_code == 401
+        assert not body_read
+
+        bearer = workspace_preview_bearer(request)
+        assert bearer == jwt_value
+        with scoped_context(user_id=None):
+            user = await user_handling.verify_jwt_and_fetch_user(request, token=bearer)
+            principal = _request_principal(request)
+            assert principal is request.state.auth.principal
+            assert request.state._verified_unscoped_access_bearer_digest == sha256(bearer.encode()).digest()
+            assert (principal.org_ids, principal.active_org_id) == ([1], 1)
+            assert (principal.team_ids, principal.active_team_id) == ([10], 10)
+            response = await serve_workspace_tool_preview(request)
+        assert body_read  # Canonical auth passed. This worker has no preview stores.
+        assert user.id == 1 and user.username == "tester" and "media.read" in list(user.permissions or [])
+        assert (user.org_ids, user.active_org_id) == ([1], 1)
+        assert (user.team_ids, user.active_team_id) == ([10], 10)
+        assert (request.state.org_ids, request.state.team_ids) == ([1], [10])
+        await response(scope, receive, send)
+
+    assert await _call_preview_ingress(terminal, headers, receive, monkeypatch) == 503
+
+
+async def _call_preview_ingress(terminal, headers, receive, monkeypatch) -> int:
+    """Run the two admission layers in their assembled order, with no router or socket."""
+    from starlette.applications import Starlette
+
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
+    from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor
+    from tldw_Server_API.app.core.Resource_Governance.middleware_simple import RGSimpleMiddleware
+
+    monkeypatch.delenv("RG_POLICY_PATH", raising=False)
+    path = "/api/v1/__verification__"
+    loader = SimpleNamespace(
+        get_snapshot=lambda: SimpleNamespace(route_map={"by_path": {path: "probe"}}, tenant={}, policies={}),
+        get_policy=lambda _: {"requests": {"rpm": 60, "burst": 60}, "scopes": ["user", "ip"]},
+    )
+    app = Starlette()
+    app.state.rg_policy_loader = loader
+    app.state.rg_governor = MemoryResourceGovernor(policy_loader=loader)
+    status_codes = []
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            status_codes.append(message["status"])
+
+    await ChaChaOperationMiddleware(RGSimpleMiddleware(terminal))({
+        **_build_request().scope, "method": "POST", "app": app, "path": path,
+        "scheme": "http", "headers": headers,
+    }, receive, send)
+    assert len(status_codes) == 1
+    return status_codes[0]
+
+
+@pytest.mark.asyncio
+async def test_preview_bearer_gate_is_later_than_ingress_key_resolution(monkeypatch):
+    from tldw_Server_API.app.api.v1.API_Deps.workspace_tool_preview import serve_workspace_tool_preview
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    monkeypatch.setattr(user_handling.get_settings(), "AUTH_MODE", "multi_user")
+    events = []
+
+    async def rejected_key_lookup(request, _key):
+        assert getattr(request.state, user_handling.API_KEY_USAGE_DEFERRED)
+        events.append("ingress lookup")
+        raise HTTPException(status_code=401)
+
+    async def receive():
+        pytest.fail("The unsupported credential must be rejected before reading its body")
+
+    async def terminal(scope, receive, send):
+        events.append("bearer gate")
+        response = await serve_workspace_tool_preview(Request(scope, receive))
+        await response(scope, receive, send)
+
+    monkeypatch.setattr(user_handling, "authenticate_api_key_user", rejected_key_lookup)
+    with scoped_context(user_id=None):
+        assert await _call_preview_ingress(terminal, [(b"x-api-key", b"test-only-key")], receive, monkeypatch) == 401
+    assert events == ["ingress lookup", "bearer gate"]
 
 
 @pytest.mark.asyncio
