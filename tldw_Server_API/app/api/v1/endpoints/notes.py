@@ -180,6 +180,8 @@ from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
 )
 from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
     legacy_attachment_base_directory,
+    legacy_attachment_has_ambiguous_sidecar,
+    legacy_attachment_is_payload_name,
     legacy_attachment_metadata_path,
     legacy_attachment_note_directory,
     safe_legacy_note_attachment_dirname,
@@ -1329,8 +1331,8 @@ def _publish_legacy_attachment(staged: Path, note_dir: Path, file_name: str, met
         suffix = f"-{index}" if index else ""
         stem_limit = max(1, _NOTES_ATTACHMENT_MAX_FILENAME_LEN - len(extension) - len(suffix))
         target = note_dir / f"{stem[:stem_limit]}{suffix}{extension}"
-        if target.exists():
-            continue  # Historical files can have no metadata.
+        if target.exists() or legacy_attachment_has_ambiguous_sidecar(target):
+            continue  # Preserve historical files and any ambiguous sidecars.
         metadata = _attachment_metadata_path(target)
         _write_attachment_metadata(staged, serialized=metadata_json)
         try:
@@ -1389,14 +1391,6 @@ async def _store_legacy_attachment(
         return _publish_legacy_attachment(staged, note_dir, file_name, metadata_json)
 
 
-def _is_legacy_attachment(file_path: Path) -> bool:
-    # An older upload with a sidecar-like display name still has its own metadata.
-    return file_path.is_file() and (
-        not file_path.name.casefold().endswith(_NOTES_ATTACHMENT_META_SUFFIX)
-        or _attachment_metadata_path(file_path).is_file()
-    )
-
-
 def _attachment_metadata_path(file_path: Path) -> Path:
     return legacy_attachment_metadata_path(file_path)
 
@@ -1423,7 +1417,7 @@ def _parse_uploaded_at(value: Any, fallback: datetime) -> datetime:
 
 def _read_attachment_metadata(file_path: Path) -> dict[str, Any]:
     metadata_path = _attachment_metadata_path(file_path)
-    if not metadata_path.exists():
+    if not metadata_path.exists() or legacy_attachment_has_ambiguous_sidecar(file_path):
         return {}
     try:
         payload = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -6020,9 +6014,7 @@ async def list_note_attachments(
             return {"note_id": note_id, "attachments": [], "count": 0}
         attachments: list[dict[str, Any]] = []
         for item in sorted(attachment_dir.iterdir(), key=lambda p: p.name.lower()):
-            if not item.is_file():
-                continue
-            if item.name.endswith(_NOTES_ATTACHMENT_META_SUFFIX):
+            if not item.is_file() or not legacy_attachment_is_payload_name(item):
                 continue
             attachments.append(_to_attachment_response(note_id, item))
         return {
@@ -6761,7 +6753,7 @@ async def download_note_attachment(
             file_path.relative_to(attachment_dir)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid attachment path") from exc
-        if not _is_legacy_attachment(file_path):
+        if not file_path.is_file() or not legacy_attachment_is_payload_name(file_path):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
 
         metadata = _read_attachment_metadata(file_path)
@@ -6865,7 +6857,7 @@ async def delete_note_attachment(
             file_path.relative_to(attachment_dir)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid attachment path") from exc
-        if not _is_legacy_attachment(file_path):
+        if not file_path.is_file() or not legacy_attachment_is_payload_name(file_path):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
 
         metadata_path = _attachment_metadata_path(file_path).resolve(strict=False)
@@ -6873,6 +6865,11 @@ async def delete_note_attachment(
             metadata_path.relative_to(attachment_dir)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid attachment metadata path") from exc
+        if metadata_path.exists() and legacy_attachment_has_ambiguous_sidecar(file_path):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Ambiguous historical attachment metadata prevents deletion",
+            )
         file_path.unlink(missing_ok=False)
         if metadata_path.exists():
             metadata_path.unlink(missing_ok=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import heapq
 import json
@@ -90,6 +91,45 @@ def legacy_attachment_metadata_path(file_path: Path) -> Path:
     """Return the legacy sidecar path for an attachment path."""
 
     return file_path.with_name(f"{file_path.name}{LEGACY_ATTACHMENT_META_SUFFIX}")
+
+
+def _entry_stat(path: Path, dir_fd: int | None) -> os.stat_result | None:
+    try:
+        return os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            return None
+        raise
+
+
+def legacy_attachment_is_payload_name(path: Path, *, dir_fd: int | None = None) -> bool:
+    """An old metadata-like filename is data only when its own sidecar is unambiguous."""
+    if not path.name.casefold().endswith(LEGACY_ATTACHMENT_META_SUFFIX):
+        return True
+    base = path.name[: -len(LEGACY_ATTACHMENT_META_SUFFIX)]
+    if base in {"", ".", ".."}:
+        return False
+    own_sidecar = _entry_stat(legacy_attachment_metadata_path(path), dir_fd)
+    if own_sidecar is None or not stat.S_ISREG(own_sidecar.st_mode):
+        return False
+    base_path = path.with_name(base)
+    if _entry_stat(base_path, dir_fd) is None:
+        return True
+    private_path = legacy_attachment_metadata_path(base_path)
+    if private_path.name == path.name:
+        return False
+    # A mixed-case suffix can refer to a different file on a case-sensitive volume.
+    private = _entry_stat(private_path, dir_fd)
+    candidate = _entry_stat(path, dir_fd)
+    return candidate is not None and (private is None or not os.path.samestat(private, candidate))
+
+
+def legacy_attachment_has_ambiguous_sidecar(path: Path, *, dir_fd: int | None = None) -> bool:
+    """A sidecar with metadata of its own may contain a historical user's document."""
+    sidecar = legacy_attachment_metadata_path(path)
+    return _entry_stat(legacy_attachment_metadata_path(sidecar), dir_fd) is not None
 
 
 class LegacyAttachmentSource:
@@ -204,6 +244,8 @@ class LegacyAttachmentSource:
                 dir_fd=base_fd,
             )
             try:
+                if not legacy_attachment_is_payload_name(Path(candidate.file_name), dir_fd=note_fd):
+                    raise LegacyAttachmentSourceError("notes_attachment_source_changed")
                 file_fd = self._open_regular(candidate.file_name, dir_fd=note_fd)
                 try:
                     before = os.fstat(file_fd)
@@ -272,7 +314,7 @@ class LegacyAttachmentSource:
                     )
                 if not entry.is_file(follow_symlinks=False):
                     continue
-                if entry.name.endswith(LEGACY_ATTACHMENT_META_SUFFIX):
+                if not legacy_attachment_is_payload_name(Path(entry.name), dir_fd=note_fd):
                     continue
                 source_key = self._source_key(note_id, entry.name)
                 if after_source_key is None or source_key > after_source_key:
@@ -298,6 +340,8 @@ class LegacyAttachmentSource:
         file_name: str,
         source_key: str,
     ) -> LegacyAttachmentCandidate:
+        if not legacy_attachment_is_payload_name(Path(file_name), dir_fd=note_fd):
+            raise LegacyAttachmentSourceError("notes_attachment_source_changed")
         file_fd = self._open_regular(file_name, dir_fd=note_fd)
         try:
             before = os.fstat(file_fd)
@@ -322,6 +366,8 @@ class LegacyAttachmentSource:
         )
 
     def _read_sidecar(self, note_fd: int, file_name: str) -> dict[str, Any]:
+        if legacy_attachment_has_ambiguous_sidecar(Path(file_name), dir_fd=note_fd):
+            return {}
         sidecar_name = f"{file_name}{LEGACY_ATTACHMENT_META_SUFFIX}"
         try:
             sidecar_fd = self._open_regular(sidecar_name, dir_fd=note_fd)
