@@ -24,6 +24,22 @@ from tldw_Server_API.app.core.Persona.visual_service import MAX_VISUAL_UPLOAD_BY
 from tldw_Server_API.app.core.Persona.visual_starter_catalog import PersonaVisualStarterCatalogService
 from tldw_Server_API.app.core.Persona.visuals import validate_visual_manifest
 
+# Keep imported metadata within the API response serializer's nesting limit.
+_MAX_MANIFEST_DEPTH = 64
+
+
+def _check_manifest_depth(value: object, depth: int = 1) -> None:
+    if depth > _MAX_MANIFEST_DEPTH:
+        raise ValueError("The avatar manifest is nested too deeply.")
+    if isinstance(value, dict):
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return
+    for item in children:
+        _check_manifest_depth(item, depth + 1)
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -195,6 +211,7 @@ class BuddyService:
         manifest: dict[str, Any],
         source_assets: list[tuple[str, bytes, str]],
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        _check_manifest_depth(manifest)
         if (
             not source_assets
             or len(source_assets) > MAX_BUDDY_ASSETS
@@ -222,15 +239,12 @@ class BuddyService:
                     "checksum_sha256": hashlib.sha256(content).hexdigest(),
                 }
             )
-        try:
-            validation = validate_visual_manifest(
-                remap_visual_manifest_assets(manifest, mapped_ids),
-                available_asset_ids=set(mapped_ids.values()),
-                available_asset_dimensions={asset["id"]: (asset["width"], asset["height"]) for asset in assets},
-                require_activatable=True,
-            )
-        except RecursionError as exc:
-            raise ValueError("The avatar manifest is nested too deeply.") from exc
+        validation = validate_visual_manifest(
+            remap_visual_manifest_assets(manifest, mapped_ids),
+            available_asset_ids=set(mapped_ids.values()),
+            available_asset_dimensions={asset["id"]: (asset["width"], asset["height"]) for asset in assets},
+            require_activatable=True,
+        )
         try:
             json.dumps(validation.manifest, ensure_ascii=False, allow_nan=False).encode("utf-8")
         except (TypeError, ValueError, RecursionError) as exc:

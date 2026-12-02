@@ -1682,11 +1682,12 @@ def test_buddy_snapshot_rejects_invalid_json_metadata(db_instance, tmp_path, mon
     assert not list((tmp_path / "user-1").rglob("*.png"))
 
 
-def test_buddy_snapshot_rejects_excessive_manifest_nesting(db_instance):
+@pytest.mark.parametrize("depth", [300, 800])
+def test_buddy_snapshot_rejects_excessive_manifest_nesting(db_instance, depth):
     from tldw_Server_API.app.core.Buddy.service import BuddyService
 
     nested = {}
-    for _ in range(800):
+    for _ in range(depth):
         nested = {"child": nested}
     manifest = {**_valid_manifest("asset"), "extensions": nested}
 
