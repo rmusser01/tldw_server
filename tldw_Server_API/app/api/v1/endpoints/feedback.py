@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -141,13 +143,19 @@ def _build_dedupe_key(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="query is required when message_id is not provided",
         )
-    doc_key = ",".join(sorted(document_ids)) if document_ids else ""
-    chunk_key = ",".join(sorted(chunk_ids)) if chunk_ids else ""
-    corpus = request.corpus or ""
-    return (
-        f"rag:{user_key}:{normalized_query}:{request.feedback_type}:"
-        f"{request.helpful}:{request.relevance_score}:{doc_key}:{chunk_key}:{corpus}"
-    )
+    identity = {
+        "user": user_key,
+        "conversation": conversation_id or "",
+        "query": normalized_query,
+        "feedback_type": request.feedback_type,
+        "helpful": request.helpful,
+        "relevance_score": request.relevance_score,
+        "documents": sorted(document_ids),
+        "chunks": sorted(chunk_ids),
+        "corpus": request.corpus or "",
+    }
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return f"rag:v2:{hashlib.sha256(encoded).hexdigest()}"
 
 
 def _ensure_conversation_owner(conversation: dict, current_user: User) -> None:
