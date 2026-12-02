@@ -268,3 +268,47 @@ def test_tag_edge_same_text_resolves_in_current_owner_repository(owners):
     assert [row["keyword"] for row in keywords.json()["items"]] == ["Shared text"]
     assert {row["client_id"] for row in keywords.json()["items"]} == {"3"}
     assert owners.alice.flashcard_store.get_keywords_for_flashcard(owners.card) == alice_keywords
+
+
+def test_deck_total_matches_each_owners_visible_decks(owners):
+    store = owners.bob.flashcard_store
+    assert store.list_decks_with_total()[1] == 1
+    owners.bob.workspace_store.upsert_workspace("study", "Study")
+    store.add_deck("Scoped", workspace_id="study")
+    assert store.list_decks_with_total()[1] == 1
+    assert store.list_decks_with_total(include_workspace_items=True)[1] == 2
+    assert store.list_decks_with_total(workspace_id="study")[1] == 1
+
+
+def test_invalid_cloze_edit_preserves_owned_card_and_tags(owners):
+    store = owners.bob.flashcard_store
+    before = store.get_flashcard(owners.bob_card)
+    with pytest.raises(ValueError, match="Cloze"):
+        store.update_flashcard(owners.bob_card, {"model_type": "cloze"}, tags=["Rejected"])
+    assert store.get_flashcard(owners.bob_card) == before
+    assert store.get_keywords_for_flashcard(owners.bob_card) == []
+
+
+def test_deck_page_and_total_share_a_read_snapshot(owners, monkeypatch):
+    """An insert between reading an empty page and counting cannot create a self-loop."""
+    db = owners.bob
+    observed = db.execute_query
+    inserted = False
+
+    def insert_after_first_deck_read(query, *args, **kwargs):
+        nonlocal inserted
+        cursor = observed(query, *args, **kwargs)
+        if not inserted and kwargs.get("read_only") and "FROM decks" in query:
+            inserted = True
+            db.flashcard_store.add_deck("New deck")
+        return cursor
+
+    monkeypatch.setattr(db, "execute_query", insert_after_first_deck_read)
+    from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
+    from tldw_Server_API.app.core.MCP_unified.modules.implementations.flashcards_module import FlashcardsModule
+
+    module = FlashcardsModule(ModuleConfig(name="flashcards"))
+    monkeypatch.setattr(module, "_open_db", lambda _: db)
+    page = module._list_decks_sync(SimpleNamespace(), 1, 1, False)
+    assert inserted
+    assert page == {"decks": [], "total": 1, "has_more": False, "next_offset": None}
