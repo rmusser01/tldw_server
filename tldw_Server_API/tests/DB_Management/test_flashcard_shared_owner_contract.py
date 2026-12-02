@@ -1,5 +1,6 @@
 """Private deck/card access must agree with the owner-scoped database instance."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -7,9 +8,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import flashcards
+from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as db_module
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
+from tldw_Server_API.app.core.MCP_unified.modules.implementations.flashcards_module import FlashcardsModule
 
 pytestmark = pytest.mark.integration
 
@@ -54,6 +58,27 @@ def _raw_card(db, card):
 def _raw_deck(db, deck):
     row = db.execute_query("SELECT * FROM decks WHERE id = ?", (deck,), read_only=True).fetchone()
     return dict(row) if row else None
+
+
+@pytest.mark.asyncio
+async def test_created_tag_mirrors_use_each_owners_keyword_spelling(owners, monkeypatch):
+    if owners.postgres:
+        monkeypatch.setattr(db_module, "get_content_backend", lambda _config: owners.alice.backend)
+    module = FlashcardsModule(ModuleConfig(name="flashcards"))
+    for db, display in ((owners.alice, "Straße"), (owners.bob, "STRASSE")):
+        db.add_keyword(display)
+        card = {"front": "Question", "back": "Answer", "tags": ["strasse", "STRASSE"]}
+        context = SimpleNamespace(user_id=db.client_id, db_paths={"chacha": db.db_path_str})
+        single = await module.execute_tool("flashcards.create", card, context)
+        batch = await module.execute_tool("flashcards.create_bulk", {"cards": [card, card]}, context)
+        with _client(db) as client:
+            for uid in [single["card_uuid"], *batch["card_uuids"]]:
+                row = db.flashcard_store.get_flashcard(uid)
+                assert row["client_id"] == db.client_id  # nosec B101
+                assert json.loads(row["tags_json"]) == [display]  # nosec B101
+                response = client.get(f"/api/v1/flashcards/{uid}/tags")
+                assert response.status_code == 200  # nosec B101
+                assert [kw["keyword"] for kw in response.json()["items"]] == [display]  # nosec B101
 
 
 @pytest.mark.parametrize("route", ["decks", "cards", "cards-by-deck", "card-detail", "cards-search"])
