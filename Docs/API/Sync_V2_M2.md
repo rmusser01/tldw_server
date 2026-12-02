@@ -214,6 +214,14 @@ none and are capped at 100. Samples expose only source-key hashes, stable
 attachment IDs, and blocker codes—not legacy paths or filenames. Legacy source
 files remain rollback evidence and are never automatically removed.
 
+While attachment Sync is inactive, ordinary Notes uploads stage their bytes in
+the note directory. The filesystem must support hard links within that directory.
+Each completed upload gets its own filename and URL, even when two workers receive
+the same name. Clients should use the returned URL. For example, a second
+`report.tar.gz` can become `report-1.tar.gz`. An uploaded `report.meta.json`
+becomes `report.meta-1.json` so readers can distinguish it from a metadata
+sidecar. Web Clipper retries continue to update their named attachment slots.
+
 Every dataset receives an opaque physical storage namespace. New blobs are
 written and verified inside that namespace. A legacy global-digest blob is
 relocated lazily under descriptor-anchored, no-follow filesystem checks; the
