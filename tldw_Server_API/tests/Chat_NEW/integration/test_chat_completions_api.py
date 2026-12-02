@@ -1059,22 +1059,30 @@ class TestParameterValidation:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("window, stream, source_length, prompt, expected_status, error_code", [
-    (1_000_000, False, 1_405_967, "", 200, None),
-    (1_000_000, True, 1_405_967, "", 200, None),
-    (16_384, True, 1_405_967, "", 413, "media_analysis_context_too_large"),
-    (1_000_000, True, 0, "", 422, "media_analysis_no_content"),
-    (1_000_000, False, 100, "/time", 200, None),
+@pytest.mark.parametrize("window, stream, source_length, prompt, completion_cap, expected_status, error_code", [
+    (1_000_000, False, 1_405_967, "", None, 200, None),
+    (1_000_000, True, 1_405_967, "", None, 200, None),
+    (16_384, True, 1_405_967, "", None, 413, "media_analysis_context_too_large"),
+    (1_000_000, True, 0, "", None, 422, "media_analysis_no_content"),
+    (1_000_000, False, 100, "/time", None, 200, None),
+    (16_384, False, 100, "", 32_768, 413, "media_analysis_context_too_large"),
+    (2_048, False, 100, "", 32, 200, None),
 ])
 def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
-    monkeypatch, test_client, auth_headers, window, stream, source_length, prompt, expected_status, error_code
+    monkeypatch, test_client, auth_headers, window, stream, source_length, prompt, completion_cap, expected_status, error_code
 ):
     from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-    from tldw_Server_API.app.core.Chat import chat_service, rate_limiter
+    from tldw_Server_API.app.core.Chat import chat_service, completion_execution, rate_limiter
 
-    monkeypatch.setattr(rate_limiter.get_rate_limiter().config, "per_user_tokens_per_minute", 1_000_000)
+    token_cap = 1 if error_code == "media_analysis_context_too_large" else 1_000_000
+    monkeypatch.setattr(rate_limiter.get_rate_limiter().config, "per_user_tokens_per_minute", token_cap)
     text = "x" * source_length
     dispatched = []
+    execute_completion = completion_execution.execute_chat_completion
+
+    async def execute_without_fallback(state, *args, **kwargs):
+        assert not state.allow_provider_fallback_for_request
+        return await execute_completion(state, *args, **kwargs)
 
     async def media_db(_request, current_user):
         assert current_user.id == 1
@@ -1092,6 +1100,9 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
     monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
     monkeypatch.setenv("CHAT_COMMAND_INJECTION_MODE", "system")
+    monkeypatch.setattr(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True)
+    monkeypatch.setattr(chat_endpoint, "_should_enforce_strict_model_selection", lambda: False)
+    monkeypatch.setattr(completion_execution, "execute_chat_completion", execute_without_fallback)
     monkeypatch.setattr(chat_endpoint, "get_media_db_for_user", media_db)
     monkeypatch.setattr(chat_endpoint, "read_saved_media_text", lambda _db, media_id, **_kwargs: text if media_id == 42 else "")
     monkeypatch.setattr(chat_endpoint, "resolve_model_context_window", lambda *_args: window)
@@ -1104,6 +1115,7 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
         json={
             "model": "openai/gpt-4o-mini", "stream": stream,
             "messages": [{"role": "user", "content": prompt}],
+            **({"max_completion_tokens": completion_cap} if completion_cap is not None else {}),
         },
     )
     assert response.status_code == expected_status, response.text

@@ -759,6 +759,31 @@ describe('AnalysisModal stage 3 regression coverage', () => {
     expect(onGenerated).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { event: 'stream_transport_interrupted' },
+    { error: { code: 'provider_error', message: 'The stream failed' } },
+  ])('discards partial analysis after a terminal frame %j', async (event) => {
+    mocks.bgStream.mockImplementation(async function* () {
+      yield streamChunk('Incomplete prefix')
+      yield JSON.stringify(event)
+    })
+    mocks.bgRequest.mockRejectedValue(new Error('Fallback unavailable'))
+    const onGenerated = vi.fn()
+    render(<AnalysisModal open onClose={vi.fn()} mediaId={42} onAnalysisGenerated={onGenerated} />)
+    const button = screen.getByRole('button', { name: 'Generate Analysis' })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+
+    await waitFor(() => expect(mocks.messageError).toHaveBeenCalled())
+    expect(mocks.bgStream).toHaveBeenCalledWith(expect.objectContaining({ expectDoneSentinel: true }))
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/api/v1/chat/completions/media/42',
+      body: expect.objectContaining({ stream: false }),
+    }))
+    expect(mocks.bgRequest.mock.calls.some(([request]) => request.path.endsWith('/versions'))).toBe(false)
+    expect(onGenerated).not.toHaveBeenCalled()
+  })
+
   it('B09 cancellation aborts a fallback request before it can save a version', async () => {
     mocks.bgStream.mockImplementation(() => ({ [Symbol.asyncIterator]: () => ({ next: async () => { throw new Error('Stream unavailable') } }) }));
     let request: { abortSignal?: AbortSignal } | undefined;

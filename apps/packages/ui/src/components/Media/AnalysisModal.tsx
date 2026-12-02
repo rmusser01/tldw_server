@@ -57,6 +57,7 @@ const normalizePersistedModelSelection = (value: unknown): string => {
 const readAnalysisFrame = (chunk: string): {
   delta: string | null
   sourceHash?: string
+  terminalError: boolean
 } | null => {
   let payload = chunk.trim()
   if (payload.startsWith('data:')) payload = payload.slice(5).trim()
@@ -71,6 +72,7 @@ const readAnalysisFrame = (chunk: string): {
     return {
       delta: typeof delta === 'string' ? delta : null,
       sourceHash: parsed?.tldw_media_source_sha256,
+      terminalError: parsed?.event === 'stream_transport_interrupted' || Boolean(parsed?.error),
     }
   } catch {
     return null
@@ -454,6 +456,7 @@ function OwnedAnalysisModal({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: { ...requestBody, stream: true },
+          expectDoneSentinel: true,
           streamIdleTimeoutMs,
           abortSignal: signal
         })) {
@@ -462,6 +465,7 @@ function OwnedAnalysisModal({
           }
           const frame = readAnalysisFrame(chunk)
           if (!frame) continue
+          if (frame.terminalError) throw new Error('Analysis stream ended before completion')
           if (firstFrame) {
             sourceHash = frame.sourceHash
             firstFrame = false

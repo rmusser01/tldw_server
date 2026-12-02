@@ -31,6 +31,7 @@ Saved-analysis prompts remain literal when optional chat commands are enabled. T
 Public CI follow-up corrected the stale AnalysisModal lint suppression and registered the existing guarded saved-media POST in the expected-user route inventory. The exact ESLint rule counts and focused AuthNZ test passed. The previously failing Service Prompts case passed locally.
 Renumbered from TASK-15559 after it collided with the offline network baseline task already on dev.
 Current-dev port for #3503: merged dev without rewriting the PR’s history, ported saved-media admission and output metadata to the current split chat pipeline, and regenerated the OpenAPI artifacts. Kept user-supplied payload validation separate from the server-side source bound and shared full-prompt accounting. 246 focused Python tests passed with nine skips, 33 AnalysisModal tests passed, and Bandit found no issues in touched app code. The maintainer waived the Change summary.
+Independent current-dev review identified context limit precedence and reservation order, fallback exclusion, interrupted SSE persistence, and typed response documentation. The follow-up preserves the selected provider, rejects context overflow before reservations using the actual completion token cap, requires stream completion before saving, and publishes both the JSON digest and SSE media type. Eight targeted Python regressions and 35 UI tests passed; rechecked OpenAPI drift and touched app code with Bandit.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

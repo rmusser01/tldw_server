@@ -314,6 +314,15 @@ def _assert_raw_response_content(operation: dict[str, Any], media_types: set[str
 
 
 @pytest.mark.integration
+def test_openapi_saved_media_analysis_declares_source_digest_and_stream(openapi_spec: dict[str, Any]) -> None:
+    operation = openapi_spec["paths"]["/api/v1/chat/completions/media/{media_analysis_id}"]["post"]
+    content = operation["responses"]["200"]["content"]
+    assert "text/event-stream" in content  # nosec B101 -- Clients can detect the SSE response type.
+    schema_ref = content["application/json"]["schema"]["$ref"].rsplit("/", 1)[-1]
+    schema = openapi_spec["components"]["schemas"][schema_ref]
+    assert "tldw_media_source_sha256" in schema["required"]  # nosec B101 -- Saving requires the source digest.
+
+
 def test_openapi_internal_refs_resolve(openapi_spec: dict[str, Any]) -> None:
     """Every internal OpenAPI JSON pointer must resolve inside the generated spec."""
     missing: list[str] = []

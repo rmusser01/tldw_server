@@ -128,6 +128,7 @@ from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import (
     ChatCompletionSystemMessageParam,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     ChatCompletionUserMessageParam,
     RagContext,
+    SavedMediaAnalysisResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.chat_validators import (
     validate_character_id,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
@@ -2836,6 +2837,18 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
     message.content = prepare_analysis_text(message.content, text)
     state.analyzed_source_sha256 = media_source_sha256(text)
     state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
+    model = state.selected_model
+    if not state.request_model_was_explicit:
+        model = _get_default_model_for_provider_name(state.selected_provider) or model
+    context_window = resolve_model_context_window(state.selected_provider, model)
+    completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
+    if isinstance(context_window, int) and context_window > 0 and (
+        estimate_tokens_from_json(state.request_json) + completion_cap > context_window
+    ):
+        raise HTTPException(413, detail={
+            "code": "media_analysis_context_too_large",
+            "message": "This item is too large for the selected model. Choose a larger context window or split the item.",
+        })
 
 
 def _chat_completion_dependencies(endpoint_id: str) -> list:
@@ -2852,8 +2865,12 @@ def _chat_completion_dependencies(endpoint_id: str) -> list:
 
 @router.post(
     "/completions/media/{media_analysis_id:int}",
-    response_model=ChatCompletionResponse,
+    response_model=SavedMediaAnalysisResponse,
     summary="Analyze a saved media item",
+    responses={200: {
+        "description": "Analysis and source digest as JSON, or an SSE stream starting with the source digest.",
+        "content": {"text/event-stream": {}},
+    }},
     tags=["chat"],
     dependencies=_chat_completion_dependencies("media.analysis"),
     openapi_extra={"parameters": [
@@ -2944,7 +2961,7 @@ async def create_chat_completion(
         ):
             raise HTTPException(400, "Media analysis requires a standalone completion.")
         request_data.save_to_db = False
-        if request_data.max_tokens is None:
+        if request_data.max_tokens is None and request_data.max_completion_tokens is None:
             request_data.max_tokens = 4096
 
     state.current_loop = asyncio.get_running_loop()
@@ -2973,6 +2990,7 @@ async def create_chat_completion(
     state.strict_model_selection = _should_enforce_strict_model_selection()
     state.allow_provider_fallback_for_request = (
         ENABLE_PROVIDER_FALLBACK
+        and state.media_analysis_id is None
         and not (state.strict_model_selection and state.explicit_model_requested)
     )
     state.routing_decision = None
@@ -3117,15 +3135,6 @@ async def create_chat_completion(
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=state.override_error)
 
             state.selected_model = state.model
-            if state.media_analysis_id is not None:
-                context_window = resolve_model_context_window(state.provider, state.model)
-                if isinstance(context_window, int) and context_window > 0 and (
-                    _estimated_request_tokens + (state.request_data.max_tokens or 0) > context_window
-                ):
-                    raise HTTPException(413, detail={
-                        "code": "media_analysis_context_too_large",
-                        "message": "This item is too large for the selected model. Choose a larger context window or split the item.",
-                    })
 
             if (
                 early := await _completion_admission.finish_chat_completion_admission(state, _CHAT_COMPLETION_DEPS)
