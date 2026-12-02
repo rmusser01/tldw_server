@@ -93,7 +93,7 @@ class _TrackingStreamResponse:
     def raise_for_status(self):
         return None
 
-    def aiter_raw(self):
+    def aiter_bytes(self):
         return self
 
     def __aiter__(self):
@@ -394,6 +394,20 @@ async def test_prepare_native_stream_iterator_preserves_cancel_and_cleans_entere
 
     assert client_cm.exit_calls == 1
     assert stream_cm.exit_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_preflight_stream_can_be_closed_before_reading(monkeypatch):
+    response = _TrackingStreamResponse([])
+    stream_cm = _TrackingStreamContext(response)
+    client_cm = _TrackingStreamClient(stream_cm)
+    monkeypatch.setattr(messages_endpoint._http_client, "create_async_client", lambda **_: client_cm)
+
+    stream = await _open_native_stream()
+    await stream.aclose()
+    await stream.aclose()
+
+    assert (response.next_calls, stream_cm.exit_calls, client_cm.exit_calls) == (0, 1, 1)
 
 
 @pytest.mark.asyncio
