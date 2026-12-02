@@ -4915,3 +4915,55 @@ Re-run the affected runtime tests and verify a normal successor push.
 - Local follow-up qualification is scoped to the affected code; the PR
   still requires the actual successor's hosted checks and applicable
   acceptance. No queue arm, PR merge or protected-resource cleanup.
+
+## Stage 73: Correct the Three Hosted Failures on 6de74a58
+**Goal**: Fix the two Collections/Watchlists ratchets, missing published ADR
+artifacts and history fixture abort race without changing runtime contracts.
+**Success Criteria**: Current ratchets pass without raised ceilings, docs
+refresh reproduces the tracked tree, and the shared UI fixture awaits actual
+settlement while requiring its history listener and ownership cleanup.
+**Status**: Complete
+
+- The exact published head finished 27 Actions runs and 172 jobs with
+  three failed jobs. Backend-required (138207213539) failed two enforced
+  ratchets after 1,440 passing contract cases; its advisory mypy output is
+  distinct. The shared UI coverage shard (138152014413) failed one test
+  despite the frontend gate passing. The onboarding docs gate
+  (138081576484) failed the generated-versus-tracked ADR manifest.
+- The two ratchets and the docs manifest mismatch reproduced on the
+  unmodified published source. Stage 73 changes tests, one stale allowance,
+  and generated docs only; no new ADR is required. The tracked ADR-097
+  decides the journal rule and is not changed by generating its mirror.
+- Seventy selected backend/docs cases and the 99-case UI file passed.
+  Independent review found two log fixture gaps and a blocked-teardown
+  path in the companion UI case. The corrected log fixture passed its
+  full 10-case file; both selected history tests passed after follow-up.
+  The timer-based original did not fail in the selected local run.
+
+## Stage 74: Reconcile Latest Dev's Chat Catalog and Integration Conflicts
+**Goal**: Converge the two different SQLite 86 and PostgreSQL 92 catalogs
+and preserve both branches' behavior through the latest dev integration.
+**Success Criteria**: A new ordered catalog step reconciles both prior
+shapes without changing rows, owner/RLS authority, or verified startup
+and runtime role contracts. Both engines pass fresh, upgrade, rollback and
+reopen tests. Remaining conflicts and full owning qualification complete
+before normal publication.
+**Status**: In Progress
+
+- Exact dev `35f50512` adds 2,742 changed files relative to `2aa1f81c`;
+  the published-head merge preview has 39 conflicts. Its SQLite 86 and
+  PostgreSQL 92 add document Chat links, whereas our same-numbered catalogs
+  reconcile Chat receipts, provenance, and insertion order. Neither catalog
+  alone satisfies the other branch's contract. Preserve dev's older
+  WebClipper migration and our startup/order compatibility; never relabel
+  or replay either version marker.
+- The live ruleset still requires the seven legacy contexts and the
+  trusted license status. The current dev source adds a required-check
+  orchestrator with transition jobs; check the effective rules and queue
+  again before publication or landing. Queue mode is on and this PR is
+  unarmed. No native acceptance is established by the CI corrections.
+- Explicit refs and the independent branch API agree on newer dev
+  `13f78742`; its four additional commits do not change the colliding
+  database catalogs. Converge on SQLite 87 and PostgreSQL 93 under
+  existing ADR-020/080. The Docker daemon socket is unavailable, so live
+  PostgreSQL validation of this integration is not yet possible.

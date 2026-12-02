@@ -762,28 +762,30 @@ describe("ServicePromptsSettings", () => {
     }
   })
 
-  it("settles and removes its history listener when the fixture operation aborts", async () => {
+  it("settles and removes its history listener when the fixture operation aborts", async ({ signal }) => {
     const controller = new AbortController()
+    const reason = new Error("Expired history fixture")
     const added = vi.spyOn(window, "addEventListener")
     const removed = vi.spyOn(window, "removeEventListener")
     vi.spyOn(window.history, "back").mockImplementation(() => {
       window.dispatchEvent(new PopStateEvent("popstate"))
     })
-    let result: string | undefined
     const moving = traverseHistory("back", 2, controller.signal).then(
-      () => { result = "resolved" },
-      error => { result = error.message }
+      () => undefined,
+      (error: unknown) => error
     )
-    controller.abort(new Error("Expired history fixture"))
+    const release = () => window.dispatchEvent(new PopStateEvent("popstate"))
+    signal.addEventListener("abort", release, { once: true })
     try {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(result).toBe("Expired history fixture")
+      controller.abort(reason)
+      const result = await moving
+      signal.throwIfAborted()
+      expect(result).toBe(reason)
       const listener = added.mock.calls.find(([name]) => name === "popstate")![1]
       expect(removed).toHaveBeenCalledWith("popstate", listener)
       expect(pendingHistory.size).toBe(0)
     } finally {
-      window.dispatchEvent(new PopStateEvent("popstate"))
-      await moving
+      signal.removeEventListener("abort", release)
     }
   })
 
@@ -797,7 +799,7 @@ describe("ServicePromptsSettings", () => {
     expect(clicked).not.toHaveBeenCalled()
   })
 
-  it("drains the entire aborted history operation before fixture cleanup", async () => {
+  it("drains the entire aborted history operation before fixture cleanup", async ({ signal }) => {
     const controller = new AbortController()
     const removed = vi.spyOn(window, "removeEventListener")
     vi.spyOn(window.history, "back").mockImplementation(() => {
@@ -805,13 +807,17 @@ describe("ServicePromptsSettings", () => {
     })
     const moving = traverseHistory("back", 2, controller.signal)
       .catch(() => undefined)
-    controller.abort(new Error("Expired history fixture"))
+    const release = () => window.dispatchEvent(new PopStateEvent("popstate"))
+    signal.addEventListener("abort", release, { once: true })
     try {
+      controller.abort(new Error("Expired history fixture"))
       await Promise.allSettled(pendingHistory)
+      signal.throwIfAborted()
       expect(removed.mock.calls.some(([name]) => name === "popstate")).toBe(true)
       expect(pendingHistory.size).toBe(0)
     } finally {
-      window.dispatchEvent(new PopStateEvent("popstate"))
+      signal.removeEventListener("abort", release)
+      release()
       await moving
     }
   })

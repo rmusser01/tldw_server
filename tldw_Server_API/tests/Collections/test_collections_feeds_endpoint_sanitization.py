@@ -1,8 +1,10 @@
+from datetime import timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
+from loguru import logger
 
 from tldw_Server_API.app.api.v1.endpoints import collections_feeds
 from tldw_Server_API.app.api.v1.schemas.collections_feeds_schemas import (
@@ -11,6 +13,24 @@ from tldw_Server_API.app.api.v1.schemas.collections_feeds_schemas import (
 )
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def collections_debug_messages():
+    messages: list[tuple[str, bool]] = []
+    sink = logger.add(
+        lambda message: messages.append(
+            (message.record["message"], message.record["exception"] is not None)
+        ),
+        level="DEBUG",
+        filter=lambda record: (
+            record["name"] == collections_feeds.__name__ and record["level"].name == "DEBUG"
+        ),
+    )
+    try:
+        yield messages
+    finally:
+        logger.remove(sink)
 
 
 class _FakeFeedDb:
@@ -170,20 +190,20 @@ def test_register_schedule_sanitizes_db_fallback_failure_log(monkeypatch):
     assert fake_db.attachments == []
 
 
-def test_sync_job_schedule_sanitizes_scheduler_update_failure_log(monkeypatch):
+def test_sync_job_schedule_sanitizes_scheduler_update_failure_log(monkeypatch, collections_debug_messages):
     from tldw_Server_API.app.services import workflows_scheduler
 
     class _UnavailableOwnerSchedulerDb:
         def __init__(self, *, user_id: int):
-            assert user_id == 42
+            if user_id != 42:
+                pytest.fail("Schedule update used a different owner")
 
         def get_schedule(self, schedule_id: str):
-            assert schedule_id == "schedule-private"
+            if schedule_id != "schedule-private":
+                pytest.fail("Schedule update used a different schedule")
             raise RuntimeError("scheduler update exploded at /private/scheduler-update.db")
 
-    fake_logger = MagicMock()
     monkeypatch.setattr(workflows_scheduler, "WorkflowsSchedulerDB", _UnavailableOwnerSchedulerDb)
-    monkeypatch.setattr(collections_feeds, "logger", fake_logger)
 
     fake_db = _FakeFeedDb()
     collections_feeds._sync_job_schedule(
@@ -195,7 +215,7 @@ def test_sync_job_schedule_sanitizes_scheduler_update_failure_log(monkeypatch):
 
     assert fake_db.retirement_lookups == [9]
     assert fake_db.attachments == []
-    fake_logger.debug.assert_called_once_with("Collections feeds schedule update failed")
+    assert collections_debug_messages == [("Collections feeds schedule update failed", False)]
 
 
 async def test_create_feed_subscription_source_failure_log_is_sanitized(monkeypatch):
@@ -366,7 +386,7 @@ async def test_update_feed_subscription_job_failure_log_is_sanitized(monkeypatch
     assert "exploded" not in rendered
 
 
-async def test_create_feed_subscription_first_run_failure_log_is_sanitized(monkeypatch):
+async def test_create_feed_subscription_first_run_failure_log_is_sanitized(monkeypatch, collections_debug_messages):
     from tldw_Server_API.app.core.Watchlists import pipeline as pipeline_module
 
     class _CreateFeedDb:
@@ -397,11 +417,17 @@ async def test_create_feed_subscription_first_run_failure_log_is_sanitized(monke
     async def _raise_first_run(*_args, **_kwargs):
         raise RuntimeError("watchlist pipeline exploded at /private/feeds-first-run.db")
 
-    fake_logger = MagicMock()
     background_tasks = BackgroundTasks()
-    monkeypatch.setattr(collections_feeds, "logger", fake_logger)
-    monkeypatch.setattr(collections_feeds, "_compute_next_run", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(collections_feeds, "_register_schedule", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "apscheduler.triggers.cron.CronTrigger.from_crontab",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            timezone=timezone.utc, get_next_fire_time=lambda *_args: None,
+        ),
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.services.workflows_scheduler.register_watchlist_schedule",
+        lambda *_args, **_kwargs: None,
+    )
     monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_created", lambda **_kwargs: None)
     monkeypatch.setattr(pipeline_module, "run_watchlist_job", _raise_first_run)
 
@@ -414,8 +440,8 @@ async def test_create_feed_subscription_first_run_failure_log_is_sanitized(monke
     await background_tasks()
 
     assert response.id == 7
-    fake_logger.debug.assert_called_once_with("collections_feeds_first_run_failed")
-    rendered = " ".join(str(part) for call_args in fake_logger.debug.call_args_list for part in call_args.args)
+    assert collections_debug_messages == [("collections_feeds_first_run_failed", False)]
+    rendered = " ".join(message for message, _ in collections_debug_messages)
     assert "/private/feeds-first-run.db" not in rendered
     assert "exploded" not in rendered
     assert "9" not in rendered

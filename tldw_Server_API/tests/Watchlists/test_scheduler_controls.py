@@ -297,7 +297,7 @@ async def test_clear_schedule_removes_persisted_cron_and_preserves_manual_runs(t
         assert (user_id, job_id) == (user.id, created.id)
         return {"run_id": db.create_run(job_id).id}
 
-    monkeypatch.setattr(watchlists._pipeline, "run_watchlist_job", run_now)
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.pipeline.run_watchlist_job", run_now)
     manual = await watchlists.trigger_run(created.id, current_user=user, db=db)
     assert manual.job_id == created.id
 
@@ -676,7 +676,7 @@ async def test_collections_replacement_preserves_link_until_retired_cron_is_dele
     monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "collections-schedule.db"))
     scheduler = workflows_scheduler._WFRecurringScheduler()
     monkeypatch.setattr(workflows_scheduler, "_INSTANCE", scheduler)
-    monkeypatch.setattr(collections_feeds._Personalization, "record_watchlist_source_updated", lambda **_: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_updated", lambda **_: None)
     schedule_id = scheduler.create(
         tenant_id="default", user_id=job.user_id, workflow_id=None, name=f"watchlist:{job.id}:Feed",
         cron=job.schedule_expr, timezone="UTC", inputs={"watchlist_job_id": job.id},
@@ -990,8 +990,11 @@ async def test_collections_combined_edit_rolls_back_when_tag_write_fails(schedul
     source = db.get_source(source.id)
     job = _bind_collections_job(db, job, source)
     sync_calls = []
-    monkeypatch.setattr(collections_feeds, "_sync_job_schedule", lambda *_args, **_kwargs: sync_calls.append(True))
-    monkeypatch.setattr(collections_feeds._Personalization, "record_watchlist_source_updated", lambda **_: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.services.workflows_scheduler.register_watchlist_schedule",
+        lambda *_args, **_kwargs: sync_calls.append(True),
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_updated", lambda **_: None)
     set_tags = db.set_source_tags
 
     def fail_after_write(*args, **kwargs):
@@ -1706,8 +1709,8 @@ async def test_new_feed_binding_survives_edit_and_undo(scheduled_collections_mon
 
     db, unrelated = scheduled_collections_monitor
     user = User(id=int(unrelated.user_id), username="scheduler-user", email=None, is_active=True)
-    monkeypatch.setattr(collections_feeds, "_register_schedule", lambda *_, **__: None)
-    monkeypatch.setattr(collections_feeds._Personalization, "record_watchlist_source_created", lambda **_: None)
+    monkeypatch.setattr("tldw_Server_API.app.services.workflows_scheduler.register_watchlist_schedule", lambda *_, **__: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_created", lambda **_: None)
     monkeypatch.setattr(collections_feeds, "record_watchlist_source_deleted", lambda **_: None)
     bg = BackgroundTasks()
     created = await collections_feeds.create_feed_subscription(
