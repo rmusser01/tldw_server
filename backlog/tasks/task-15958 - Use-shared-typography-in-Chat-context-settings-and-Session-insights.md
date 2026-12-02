@@ -28,6 +28,7 @@ Continue N25 in GitHub #3132 by applying shared typography to the context window
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 No ADR is required because the dialogs use the existing shared type roles.
 Both typography checks failed before the shared roles were applied. Rebased onto remote dev at 890c7a59aa after the branch advanced. All 13 focused tests across five suites passed on that base. Chromium verified 48 cases covering context settings, the insights overview and model detail, both client styles, default and enlarged type, and dialog widths from 224 to 608 px. Totals reflow to one, two, or three columns, and long model identifiers wrap beside visible token counts and in the drilldown. WebUI typechecking, extension compilation, and diff checks passed. Scoped lint, shared UI typechecking, and the product-state guard matched the updated dev baseline. Bandit found zero Python lines in the touched TypeScript scope.
+Pull request: https://github.com/rmusser01/tldw_server/pull/4083
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
