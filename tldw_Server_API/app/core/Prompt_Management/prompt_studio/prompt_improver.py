@@ -813,6 +813,8 @@ Format as JSON.
                 prompt_format="legacy",
                 system_prompt=xml_system,
                 user_prompt=xml_user,
+                client_id=self.client_id,
+                allow_historical_parent=True,
             )
             return {
                 "id": child["id"],
