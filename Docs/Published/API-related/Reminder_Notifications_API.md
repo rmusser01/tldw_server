@@ -219,7 +219,7 @@ data: {"reason":"cursor_too_old","min_event_id":700,"latest_event_id":1205}
 - `REMINDERS_SCHEDULER_ENABLED` (default: disabled)
 - `REMINDERS_SCHEDULER_TZ` (default: `UTC`)
 - `REMINDERS_SCHEDULER_RESCAN_SEC` (default: `300`, minimum `30`)
-- Task create/update/delete requests attempt immediate in-process scheduler reconciliation when a scheduler instance is running; periodic rescan remains as safety sync.
+- Task create/update/delete requests attempt immediate in-process scheduler reconciliation when a scheduler instance is running; periodic rescan remains as safety sync. An unreadable owner store keeps its registered timers until a successful scan confirms a deletion or disabled schedule. Other readable stores continue to reconcile.
 - `REMINDER_JOBS_WORKER_ENABLED` (default: disabled)
 - `REMINDER_JOBS_QUEUE` (default: `default`)
 
