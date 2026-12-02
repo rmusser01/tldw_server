@@ -369,3 +369,119 @@ async def test_empty_optional_processing_keeps_generated_narration(workflow, mon
     assert _runs(result["audio_path"]) == [(110, 480)]
     assert result["normalized"] is False
     assert result["background_mixed"] is False
+
+
+@ffmpeg
+@pytest.mark.parametrize("pause", [0, 0.25])
+@pytest.mark.parametrize(
+    "primary, alternate",
+    [
+        ((24000, 1), (44100, 1)),
+        ((44100, 1), (24000, 1)),
+        ((24000, 1), (44100, 2)),
+        ((44100, 2), (24000, 1)),
+        ((44100, 2), (44100, 2)),
+        ((24000, 1), (24000, 1)),
+    ],
+)
+async def test_fallback_wavs_and_pauses_preserve_time_pitch_and_channels(
+    workflow, monkeypatch, primary, alternate, pause
+):
+    import numpy as np
+
+    run, artifacts, _, _ = workflow
+
+    class LocalTones:
+        async def generate_speech(self, request, provider=None, fallback=False):
+            if request.input == "alternate" and provider == "kokoro":
+                raise TTSProviderUnavailableError("temporarily unavailable")
+            rate, channels = primary if provider == "kokoro" else alternate
+            frequency = 320 if provider == "kokoro" else 600
+            t = np.arange(rate) / rate
+            tones = [np.sin(2 * np.pi * frequency * (index + 1) * t) for index in range(channels)]
+            data = io.BytesIO()
+            with wave.open(data, "wb") as output:
+                output.setparams((channels, 2, rate, 0, "NONE", "not compressed"))
+                output.writeframes((6000 * np.column_stack(tones)).astype("<i2").tobytes())
+            yield data.getvalue()
+
+    monkeypatch.setattr(tts_service_v2, "get_tts_service_v2", AsyncMock(return_value=LocalTones()))
+    await run([("Host", "primary"), ("Host", "alternate")], fallback_provider="openai", pause_duration_seconds=pause)
+    stem, final = artifacts
+    for artifact, gap in [(stem, 0), (final, pause)]:
+        with wave.open(artifact["uri"].removeprefix("file://"), "rb") as audio:
+            rate, channels = audio.getframerate(), audio.getnchannels()
+            assert audio.getnframes() == pytest.approx((2 + gap) * rate, abs=1)
+            assert channels == max(primary[1], alternate[1])
+            samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2").reshape(-1, channels)
+        if gap:
+            assert not samples[round(1.05 * rate) : round((1 + gap - 0.05) * rate)].any()
+        for offset, frequency, original_channels in [(0, 320, primary[1]), (1 + gap, 600, alternate[1])]:
+            window = samples[round((offset + 0.25) * rate) : round((offset + 0.75) * rate)]
+            for channel in range(channels):
+                signal = window[:, channel]
+                cycles = np.count_nonzero((signal[:-1] <= 0) & (signal[1:] > 0))
+                observed = cycles * rate / len(signal)
+                assert observed == pytest.approx(frequency * (1 + channel % original_channels), abs=3)
+
+
+@ffmpeg
+async def test_long_briefing_concatenates_in_bounded_batches_without_changing_pcm(workflow, monkeypatch):
+    run, artifacts, _, _ = workflow
+    decoder_counts = []
+    run_command = multi_voice_tts.run_checked_async
+
+    async def observe(argv, **options):
+        if "-filter_complex" in argv:
+            decoder_counts.append(argv.count("-i"))
+        return await run_command(argv, **options)
+
+    monkeypatch.setattr(multi_voice_tts, "run_checked_async", observe)
+    sections = [("HOST", value) for value in ["first", "second"] * 17 + ["third"]]
+    await run(sections)
+    expected = [(value, 480) for value in [110, 220] * 17 + [330]]
+    for record in artifacts:
+        path = Path(record["uri"].removeprefix("file://"))
+        assert _runs(path) == expected
+        assert all(item.is_file() for item in path.parent.iterdir())
+    assert len(decoder_counts) > 2
+    assert max(decoder_counts) <= 32
+
+
+@ffmpeg
+async def test_ffprobe_recovers_dimensions_for_aac_and_encodes_the_full_briefing(workflow, monkeypatch, tmp_path):
+    run, _, _, _ = workflow
+    import soundfile
+
+    # Exercise the documented FFmpeg-only codec path on all libsndfile builds.
+    def cannot_read_adts(_path):
+        raise RuntimeError("ADTS unsupported")
+
+    monkeypatch.setattr(soundfile, "info", cannot_read_adts)
+    source = tmp_path / "provider.aac"
+    await multi_voice_tts.run_checked_async(
+        [
+            shutil.which("ffmpeg"),
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=300:duration=0.5",
+            "-c:a",
+            "aac",
+            str(source),
+        ],
+        timeout=10,
+        check=True,
+    )
+
+    class LocalAAC:
+        async def generate_speech(self, request, provider=None, fallback=False):
+            yield source.read_bytes()
+
+    monkeypatch.setattr(tts_service_v2, "get_tts_service_v2", AsyncMock(return_value=LocalAAC()))
+    result = await run([("Host", "first"), ("Host", "second")], response_format="aac")
+    duration = await multi_voice_tts._probe_duration_seconds(Path(result["audio_path"]))
+    assert duration == pytest.approx(1.0, abs=0.15)
+    assert result["sections_generated"] == 2
