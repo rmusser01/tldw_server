@@ -149,7 +149,18 @@
 - **Separate bounded checkout:** The reader uses a different PostgreSQL backend PID under the same direct non-owner login and effective role, verifies owner scope with row security on, and reads the real Workspace readiness guards in a read-only transaction. It requests a one-second checkout timeout and sets a one-second statement timeout. With both connections already checked out, the read fails and recovers after one is returned.
 - **Before exposure:** In an approved serving worker, verify that the same request already owns the idle pin before preview, and that its configured role and pool can supply the separate bounded reader at expected concurrency. A separate database session, a global idle session count, or an isolated two-slot test does not establish this. Do not use preview to create the pin, use the migration login as a substitute, or force pool saturation on a serving deployment.
 
+## Stage 14: Request Pin Source
+
+**Status:** The unmounted preview call path has no pin source. Configured-role mechanics were verified on disposable PostgreSQL, not on a deployed worker.
+
+**ADR check:** No new ADR. [ADR-080](../../ADR/080-chacha-postgres-checkouts-owned-by-entry-points.md) still governs checkout ownership; preview remains dormant under [Proposed ADR-121](../../ADR/121-workspace-tool-profile-admission.md).
+
+- `ChaChaOperationMiddleware` opens an independent operation but checks out nothing. Startup and cached-store health probes do not donate a connection to this request. Canonical bearer authentication resolves AuthNZ state, and the unmounted adapter only looks up the published owner handle and checks for an idle pin. None of these steps attaches a ChaCha connection to the request. Even with warm services, the adapter returns `503` before Hub readiness if the pin is absent.
+- An ordinary Workspace list queries the content backend through `CharactersRAGDB.execute_query`. Its first ordinary checkout attaches the connection to the same operation; the completed read ends its own transaction and leaves the pin idle. A read in another request cannot provide that pin.
+- The regression selects the disposable non-owner login through `TLDW_CONTENT_PG_DSN` and the real content backend loader, rather than substituting a backend. With a pin acquired by the actual Workspace list read, PostgreSQL confirms the same login and effective role on both sessions and a different backend PID for the read-only, one-second-bounded checkout. The test does not qualify any deployment's configured role, pool capacity, or same-request ingress wiring.
+
 ## Before Exposing Preview
 
 - Plan the operator rollout for the actual AuthNZ database. Do not treat a historical database restore or a period without revision triggers as covered by a successful comparison.
 - Keep the resolver, trusted caller, and HTTP adapter internal. Before any separately approved mount, verify that the reserved path and redirects belong only to this handler and have explicit governance policy coverage. On the actual serving stack, establish owner-store and registry readiness without preview-triggered initialization and verify the Stage 13 PostgreSQL prerequisites. Do not treat separate reads as atomic or move process-local tool evidence across workers. A conditional registry name or matching revision never grants permission to bind or dispatch.
+- Resolve the Stage 14 pin source before mounting. Observe the same authorized request inside an approved serving worker; do not infer ownership from an idle session, add a checkout to preview, or use an unrelated request to hold the pin.

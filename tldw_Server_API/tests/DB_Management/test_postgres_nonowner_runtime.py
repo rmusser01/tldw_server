@@ -204,13 +204,14 @@ def test_migrated_chacha_supports_nonowner_runtime_as_connected_control(migrated
 
 @pytest.mark.asyncio
 @pytest.mark.postgres
-async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login(migrated_runtime, monkeypatch):
+async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login(migrated_runtime, monkeypatch, request):
     from threading import Event
 
     from anyio import CancelScope
     from psycopg_pool import PoolTimeout
 
     from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
+    from tldw_Server_API.app.core.DB_Management import content_backend
     from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
         chacha_operation,
         current_connection_state,
@@ -219,11 +220,19 @@ async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login
     from tldw_Server_API.app.core.Workspaces import tool_policy_preview
 
     runtime = migrated_runtime
-    pool = runtime.backend.get_pool()
+    config = configparser.ConfigParser()
+    config.read_dict({"Database": {"pg_pool_size": "2"}})
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
+    monkeypatch.setenv("TLDW_CONTENT_PG_DSN", runtime.backend.config.postgres_connection_string())
+    monkeypatch.setattr(content_backend, "_cached_backend", None)
+    monkeypatch.setattr(content_backend, "_cached_backend_signature", None)
+    monkeypatch.setattr(chacha_module, "load_comprehensive_config", lambda: config)
+    backend = content_backend.get_content_backend(config)
+    assert backend is not None
+    pool = backend.get_pool()
+    request.addfinalizer(pool.close_all)
     assert pool.config.pool_size == 2
-    # Supply the test's published backend through the shared-content selection path.
-    monkeypatch.setattr(chacha_module, "get_content_backend", lambda _config: runtime.backend)
-    db = CharactersRAGDB(":memory:", client_id="101", config=configparser.ConfigParser())
+    db = CharactersRAGDB(":memory:", client_id="101", config=config)
 
     def read_ready():
         return db.workspace_store.preview_storage_ready(owner_id="101")
@@ -285,10 +294,18 @@ async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login
                 assert await read_revision(db, read_ready) is None
                 assert not current_operation_holds_connection(db) and take_checkouts() == []
 
-                pin = db.get_connection()._connection
+                # An ordinary Workspace query, not preview or startup, acquires the pin.
+                db.workspace_store.list_workspaces()
+                pin = current_connection_state(db).conn
                 pin_pid = pin.info.backend_pid
                 assert take_checkouts() == [(None, pin_pid)]
                 assert pin.info.user == runtime.role and pin.info.transaction_status.name == "IDLE"
+                with pin.transaction():
+                    pin_roles = pin.execute(
+                        "SELECT session_user::text AS login, current_user::text AS effective_role"
+                    ).fetchone()
+                assert pin_roles == {"login": runtime.role, "effective_role": runtime.role}
+                assert pin.info.transaction_status.name == "IDLE"
                 session = await read_revision(db, read_session)
                 assert session is not None and session.pop("pid") == check_reader(pin_pid)
                 assert session == {
