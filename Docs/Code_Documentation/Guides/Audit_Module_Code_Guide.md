@@ -225,7 +225,7 @@ async with audit_operation(service, AuditEventType.DATA_READ, ctx,
 - The service enforces owner‑loop shutdown; DI helpers schedule safe cross‑loop shutdown.
 - `UnifiedAuditService.stop()` attempts a final durable spill of buffered events to the fallback queue before raising
   if the last flush still cannot be persisted cleanly.
-- Successful shutdown commits events accepted during the drain. Subsequent writes raise `AuditShutdownError` until the service is initialized again.
+- After a successful shutdown, events accepted during the drain are in SQLite or the durable fallback queue. Subsequent writes raise `AuditShutdownError` until the service is initialized again.
 
 ## Performance & Scaling
 
