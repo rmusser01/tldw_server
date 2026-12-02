@@ -1,11 +1,22 @@
 from __future__ import annotations
 
 import inspect
+from unittest.mock import AsyncMock
 
 import pytest
 
 from tldw_Server_API.app.core.External_Sources.sync_adapter import FileSyncChange
 from tldw_Server_API.app.core.External_Sources.sync_coordinator import SyncReconcileResult
+
+
+@pytest.fixture(autouse=True)
+def page_receipts(monkeypatch):
+    """This module supplies an in-memory connector double; native ledger tests use real stores."""
+    from tldw_Server_API.app.core.DB_Management import Connectors_DB
+
+    monkeypatch.setattr(Connectors_DB, "read_file_page_items", AsyncMock(return_value=set()))
+    monkeypatch.setattr(Connectors_DB, "acknowledge_file_page_item", AsyncMock())
+    monkeypatch.setattr(Connectors_DB, "clear_file_page_items", AsyncMock())
 
 
 @pytest.mark.unit
@@ -37,6 +48,7 @@ async def test_worker_drive_incremental_sync_uses_delta_feed_and_advances_cursor
             worker_id=None,
             lease_id=None,
             completion_token=None,
+            enforce=None,
         ):
             self.completed = {"jid": jid, "result": result}
 
@@ -265,6 +277,7 @@ async def test_worker_drive_created_delta_without_binding_still_reconciles(monke
             worker_id=None,
             lease_id=None,
             completion_token=None,
+            enforce=None,
         ):
             self.completed = {"jid": jid, "result": result}
 
@@ -438,6 +451,7 @@ async def test_worker_drive_content_update_for_archived_binding_reconciles_as_re
             worker_id=None,
             lease_id=None,
             completion_token=None,
+            enforce=None,
         ):
             self.completed = {"jid": jid, "result": result}
 
@@ -623,6 +637,7 @@ async def test_worker_drive_incremental_policy_block_marks_existing_binding_degr
             worker_id=None,
             lease_id=None,
             completion_token=None,
+            enforce=None,
         ):
             self.completed = {"jid": jid, "result": result}
 
@@ -799,7 +814,7 @@ async def test_worker_drive_incremental_policy_block_marks_existing_binding_degr
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_worker_drive_bootstrap_reconcile_failure_is_nonfatal(monkeypatch):
+async def test_worker_drive_bootstrap_reconcile_failure_retains_snapshot(monkeypatch):
     import tldw_Server_API.app.services.connectors_worker as worker
 
     class FakeJM:
@@ -816,6 +831,7 @@ async def test_worker_drive_bootstrap_reconcile_failure_is_nonfatal(monkeypatch)
             worker_id=None,
             lease_id=None,
             completion_token=None,
+            enforce=None,
         ):
             self.completed = {"jid": jid, "result": result}
 
@@ -948,22 +964,16 @@ async def test_worker_drive_bootstrap_reconcile_failure_is_nonfatal(monkeypatch)
 
     jm = FakeJM()
 
-    await worker._process_import_job(
-        jm,
-        jid=91011,
-        lease_id="lease-1",
-        worker_id="worker-1",
-        source_id=99,
-        user_id=42,
-    )
-
-    assert jm.completed is not None
-    assert jm.completed["result"]["processed"] == 0
-    assert jm.completed["result"]["failed"] == 1
-    assert jm.completed["result"]["degraded"] == 0
+    with pytest.raises(worker._FileSyncIncomplete) as pending:
+        await worker._process_import_job(
+            jm, jid=91011, lease_id="lease-1", worker_id="worker-1", source_id=99, user_id=42,
+        )
+    assert jm.completed is None
+    assert pending.value.counts["processed"] == 0
+    assert pending.value.counts["failed"] == 1
+    assert pending.value.counts["degraded"] == 0
     assert len(reconcile_calls) == 1
     assert reconcile_calls[0]["change"].event_type == "created"
     assert reconcile_calls[0]["job_id"] == "91011"
     assert sync_state_updates[0]["last_sync_started_at"] is not None
-    assert sync_state_updates[-1]["cursor"] == "cursor-bootstrap"
-    assert sync_state_updates[-1]["last_sync_succeeded_at"] is not None
+    assert all(not row.get("last_bootstrap_at") and not row.get("last_sync_succeeded_at") for row in sync_state_updates)

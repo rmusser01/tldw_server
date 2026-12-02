@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from fnmatch import fnmatch
 from typing import TYPE_CHECKING, Any
+from uuid import NAMESPACE_URL, uuid5
 
 from loguru import logger
 
@@ -22,6 +23,7 @@ try:
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 except ImportError:  # pragma: no cover - optional
     JobManager = None  # type: ignore
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import file_item_connection
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,
     get_media_repository,
@@ -49,6 +51,24 @@ _CONNECTOR_NONCRITICAL_EXCEPTIONS = (
 DOMAIN = "connectors"
 _EMAIL_SYNC_METRICS_REGISTERED = False
 _FILE_SYNC_RESTORABLE_STATUSES = frozenset({"archived_upstream_removed", "orphaned"})
+
+
+class _FileSyncLeaseLost(Exception):
+    """An earlier worker no longer owns this file publication."""
+
+
+class _FileSyncIncomplete(Exception):
+    """A file run retained its checkpoint and can be retried by Jobs."""
+
+    def __init__(self, counts: dict[str, int]) -> None:
+        self.counts = counts
+        super().__init__(f"File sync incomplete: {counts['failed']} failed, {counts['processed']} processed")
+
+
+def _file_effect_key(*identity: object) -> str:
+    """Give one provider effect an immutable document-version and acknowledgment identity."""
+    encoded = json.dumps(identity, separators=(",", ":"), sort_keys=True, default=str)
+    return str(uuid5(NAMESPACE_URL, "tldw:connector-file:v1:" + encoded))
 
 
 def _email_sync_metric_labels(
@@ -556,7 +576,9 @@ def _file_sync_skip_reason(
     return None
 
 
-async def _convert_document_bytes_to_text(*, raw: bytes, name: str, effective_mime: str) -> str:
+async def _convert_document_bytes_to_text(
+    *, raw: bytes, name: str, effective_mime: str, require_success: bool = False,
+) -> str:
     content_text = ""
     try:
         if effective_mime == "application/pdf" or (not effective_mime and name.lower().endswith(".pdf")):
@@ -568,12 +590,16 @@ async def _convert_document_bytes_to_text(*, raw: bytes, name: str, effective_mi
                 from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
 
                 res = await asyncio.to_thread(process_pdf, file_input=raw, filename=name, parser="pymupdf4llm")
+            if require_success and (not isinstance(res, dict) or res.get("error")):
+                raise ValueError("File document conversion failed")  # noqa: TRY003, TRY301
             if isinstance(res, dict):
                 content_text = (res.get("content") or "").strip()
         else:
             if raw:
                 content_text = raw.decode("utf-8", errors="replace")
     except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
+        if require_success:
+            raise
         logger.warning("content conversion failed for {}: {}", name, exc)
     return content_text
 
@@ -668,6 +694,24 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                 jm.fail_job(jid, error=str(_e), retryable=False, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id)
         except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
             await asyncio.sleep(poll_sleep)
+        except _FileSyncLeaseLost:
+            continue
+        except _FileSyncIncomplete as partial:
+            try:
+                if not jm.update_job_progress(jid, lease_id=lease_id, progress_message=json.dumps(partial.counts)):
+                    continue
+                if not jm.fail_job(
+                    jid, error=str(partial), retryable=True, backoff_seconds=30,
+                    worker_id=worker_id, lease_id=lease_id, completion_token=lease_id, enforce=True,
+                ):
+                    continue
+                async with pool.transaction() as db:
+                    await finish_source_sync_job(
+                        db, source_id=source_id, job_id=str(jid), outcome="failure", error=str(partial),
+                    )
+            except Exception as settle_error:
+                # A fresh attempt can reclaim the same job and its source reservation.
+                logger.warning("File sync {} retry settlement failed: {}", jid, type(settle_error).__name__)
 
 
 async def start_connectors_worker(stop_event: asyncio.Event | None = None) -> asyncio.Task | None:
@@ -696,6 +740,7 @@ async def _process_import_job(
     from tldw_Server_API.app.core.External_Sources.connectors_service import (
         FILE_SYNC_PROVIDERS,
         REFERENCE_MANAGER_PROVIDERS,
+        _is_postgres_connection,
         get_external_item_binding,
         get_account_for_user,
         get_account_tokens,
@@ -1089,6 +1134,8 @@ async def _process_import_job(
     total = 1
     failed = 0
     degraded = 0
+    deferred = 0
+    retryable_files = 0
     bootstrap_sync_storage_enabled = False
     # Policy helpers
     allowed_export_formats = [str(f).lower() for f in (policy.get("allowed_export_formats") or [])]
@@ -1174,39 +1221,39 @@ async def _process_import_job(
         )
         return True
 
+    def require_file_lease() -> None:
+        if jm.renew_job_lease(jid, seconds=120, worker_id=worker_id, lease_id=lease_id, enforce=True) is False:
+            raise _FileSyncLeaseLost
+
     async def _process_file_sync_changes() -> bool:
         nonlocal processed
         nonlocal total
         nonlocal failed
-        nonlocal degraded
+        nonlocal degraded, deferred, retryable_files
 
-        if provider not in FILE_SYNC_PROVIDERS:
+        if provider not in FILE_SYNC_PROVIDERS or not callable(getattr(conn, "list_changes", None)):
             return False
 
-        try:
-            async with pool.transaction() as db:
-                sync_state = await get_source_sync_state(db, source_id=source_id)
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
-            return False
+        async with pool.transaction() as db:
+            sync_state = await get_source_sync_state(db, source_id=source_id)
         file_cursor = str((sync_state or {}).get("cursor") or "").strip() or None
         if not file_cursor:
             return False
         if bool((sync_state or {}).get("needs_full_rescan")):
             return False
 
+        from tldw_Server_API.app.core.DB_Management.Connectors_DB import (
+            acknowledge_file_page_item,
+            clear_file_page_items,
+            read_file_page_items,
+        )
         from tldw_Server_API.app.core.External_Sources import sync_coordinator
 
-        cursor_kind = str((sync_state or {}).get("cursor_kind") or "").strip() or _file_sync_cursor_kind(provider)
-        async with pool.transaction() as db:
-            await upsert_source_sync_state(
-                db,
-                source_id=source_id,
-                cursor=file_cursor,
-                cursor_kind=cursor_kind,
-                last_sync_started_at=_utc_now_db_text(),
-                last_error=None,
-            )
+        page_key = hashlib.sha256(file_cursor.encode()).hexdigest()
+        blocked: set[str] = set()
+        occurrences: dict[str, int] = {}
 
+        cursor_kind = str((sync_state or {}).get("cursor_kind") or "").strip() or _file_sync_cursor_kind(provider)
         try:
             changes, next_cursor, cursor_hint = await _attempt_with_refresh(
                 conn.list_changes,
@@ -1215,7 +1262,33 @@ async def _process_import_job(
                 page_size=100,
             )
             total = max(1, len(changes))
+            async with pool.transaction() as db:
+                postgres = _is_postgres_connection(db)
+                acknowledged = await read_file_page_items(db, source_id, page_key, postgres=postgres)
             for idx, change in enumerate(changes):
+                metadata = change.metadata or {}
+                effect = _file_effect_key(
+                    provider, source_id, page_key, change.event_type, change.remote_id,
+                    change.remote_revision, change.remote_hash, change.remote_name,
+                    change.remote_parent_id, change.remote_path, metadata.get("change_time"),
+                    metadata.get("modified_time") or metadata.get("last_modified"),
+                )
+                occurrence = occurrences.get(effect, 0)
+                occurrences[effect] = occurrence + 1
+                event_key = _file_effect_key(effect, occurrence)
+                if event_key in acknowledged:
+                    continue
+                if change.remote_id in blocked:
+                    deferred += 1
+                    continue
+                # Both file providers supply an opaque revision when available. A
+                # revision can be repeated on another page after newer revisions.
+                version_key = event_key
+                if change.remote_revision:
+                    version_key = _file_effect_key(provider, source_id, change.remote_id, "revision", change.remote_revision)
+                elif metadata.get("change_time"):
+                    version_key = _file_effect_key(provider, source_id, change.remote_id, "change_time", metadata["change_time"])
+                change = replace(change, replay_key=version_key)
                 try:
                     pct = int((idx / total) * 100)
                     jm.renew_job_lease(
@@ -1246,6 +1319,7 @@ async def _process_import_job(
                     )
                     continue
 
+                terminal_policy = False
                 try:
                     content_payload = None
                     if change.event_type in {"created", "content_updated"}:
@@ -1265,6 +1339,7 @@ async def _process_import_job(
                         )
                         if skip_reason:
                             if binding:
+                                terminal_policy = True
                                 raise ValueError(f"File sync change blocked by policy: {skip_reason}")  # noqa: TRY003
                             logger.info(
                                 "Skipping file sync change for provider={} source_id={} remote_id={} reason={}",
@@ -1293,6 +1368,7 @@ async def _process_import_job(
                             raw=raw,
                             name=name,
                             effective_mime=(export_mime or mime or "").lower(),
+                            require_success=True,
                         )
                         content_payload = sync_coordinator.FileSyncContentPayload(
                             text=content_text,
@@ -1300,8 +1376,9 @@ async def _process_import_job(
                         )
 
                     async with pool.transaction() as db:
+                        require_file_lease()
                         reconcile_result = await sync_coordinator.reconcile_file_change(
-                            db,
+                            file_item_connection(db, postgres=postgres),
                             mdb,
                             source_id=source_id,
                             provider=provider,
@@ -1309,9 +1386,12 @@ async def _process_import_job(
                             content=content_payload,
                             job_id=str(jid),
                         )
+                        await acknowledge_file_page_item(db, source_id, page_key, event_key, postgres=postgres)
                     if reconcile_result.action:
                         processed += 1
-                except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
+                except _FileSyncLeaseLost:
+                    raise
+                except Exception as exc:
                     failed += 1
                     logger.warning(
                         "File sync item reconcile failed for provider={} source_id={} remote_id={}: {}",
@@ -1320,16 +1400,27 @@ async def _process_import_job(
                         change.remote_id,
                         exc,
                     )
-                    if await _mark_file_binding_degraded(
-                        binding=binding,
-                        change=change,
-                        error=exc,
-                    ):
-                        degraded += 1
+                    require_file_lease()
+                    async with pool.transaction() as db:
+                        if await _mark_file_binding_degraded(
+                            file_item_connection(db, postgres=postgres), binding=binding, change=change, error=exc,
+                        ):
+                            degraded += 1
+                        if terminal_policy:
+                            await acknowledge_file_page_item(db, source_id, page_key, event_key, postgres=postgres)
+                    if not terminal_policy:
+                        blocked.add(change.remote_id)
+                        retryable_files += 1
                     continue
 
+            if retryable_files:
+                return True
             final_cursor = str(cursor_hint or next_cursor or file_cursor).strip() or file_cursor
             async with pool.transaction() as db:
+                require_file_lease()
+                # Clearing receipts and replacing their cursor share one commit.
+                if final_cursor != file_cursor:
+                    await clear_file_page_items(db, source_id, page_key, postgres=postgres)
                 await upsert_source_sync_state(
                     db,
                     source_id=source_id,
@@ -1338,17 +1429,12 @@ async def _process_import_job(
                     last_sync_succeeded_at=_utc_now_db_text(),
                     last_error=None,
                 )
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
-            async with pool.transaction() as db:
-                await upsert_source_sync_state(
-                    db,
-                    source_id=source_id,
-                    cursor=file_cursor,
-                    cursor_kind=cursor_kind,
-                    last_sync_failed_at=_utc_now_db_text(),
-                    last_error=str(exc),
-                )
+        except _FileSyncLeaseLost:
             raise
+        except Exception as exc:
+            logger.warning("File delta page failed for provider={} source_id={}: {}", provider, source_id, type(exc).__name__)
+            failed += 1
+            retryable_files += 1
         return True
 
     async def _resolve_post_bootstrap_cursor() -> tuple[str | None, str | None]:
@@ -1390,7 +1476,7 @@ async def _process_import_job(
     def _supports_connector_sync_storage(db: Any) -> bool:
         return callable(getattr(db, "execute", None))
 
-    async def _mark_file_binding_degraded(*, binding: dict[str, Any] | None, change, error: Exception) -> bool:
+    async def _mark_file_binding_degraded(db, *, binding: dict[str, Any] | None, change, error: Exception) -> bool:
         if not binding or binding.get("id") is None:
             return False
 
@@ -1407,40 +1493,41 @@ async def _process_import_job(
             }
         )
 
-        async with pool.transaction() as db:
-            updated = await upsert_external_item_binding(
-                db,
-                source_id=source_id,
-                provider=provider,
-                external_id=change.remote_id,
-                name=change.remote_name or binding.get("name"),
-                mime=change_metadata.get("mime_type") or binding.get("mime"),
-                size=change_metadata.get("size") or binding.get("size"),
-                version=binding.get("version"),
-                modified_at=change_metadata.get("modified_at") or binding.get("modified_at"),
-                content_hash=binding.get("hash"),
-                media_id=binding.get("media_id"),
-                sync_status="degraded",
-                current_version_number=binding.get("current_version_number"),
-                remote_parent_id=change.remote_parent_id or binding.get("remote_parent_id"),
-                remote_path=change.remote_path or binding.get("remote_path"),
-                last_seen_at=_utc_now_db_text(),
-                last_metadata_sync_at=_utc_now_db_text(),
-                provider_metadata=provider_metadata,
-            )
-            await record_item_event(
-                db,
-                external_item_id=int(updated["id"]),
-                event_type="ingest_failed",
-                job_id=str(jid),
-                payload={
-                    "error": str(error),
-                    "change_event_type": change.event_type,
-                    "remote_revision": change.remote_revision,
-                    "remote_hash": change.remote_hash,
-                },
-            )
-        return True
+        # A failed restoration must still normalize to "restored" on retry.
+        status = binding.get("sync_status") if change.event_type == "restored" else "degraded"
+        updated = await upsert_external_item_binding(
+            db,
+            source_id=source_id,
+            provider=provider,
+            external_id=change.remote_id,
+            name=change.remote_name or binding.get("name"),
+            mime=change_metadata.get("mime_type") or binding.get("mime"),
+            size=change_metadata.get("size") or binding.get("size"),
+            version=binding.get("version"),
+            modified_at=change_metadata.get("modified_at") or binding.get("modified_at"),
+            content_hash=binding.get("hash"),
+            media_id=binding.get("media_id"),
+            sync_status=status,
+            current_version_number=binding.get("current_version_number"),
+            remote_parent_id=change.remote_parent_id or binding.get("remote_parent_id"),
+            remote_path=change.remote_path or binding.get("remote_path"),
+            last_seen_at=_utc_now_db_text(),
+            last_metadata_sync_at=_utc_now_db_text(),
+            provider_metadata=provider_metadata,
+        )
+        await record_item_event(
+            db,
+            external_item_id=int(updated["id"]),
+            event_type="ingest_failed",
+            job_id=str(jid),
+            payload={
+                "error": str(error),
+                "change_event_type": change.event_type,
+                "remote_revision": change.remote_revision,
+                "remote_hash": change.remote_hash,
+            },
+        )
+        return status == "degraded"
 
     try:
         if await _process_subscription_renewal():
@@ -1788,7 +1875,7 @@ async def _process_import_job(
                 modified_at = it.get("modifiedTime") or it.get("last_edited_time")
                 size = it.get("size")
                 mime = it.get("mimeType") or ("text/markdown" if provider == "notion" else None)
-                version = it.get("md5Checksum") or None
+                version = it.get("remote_revision") or it.get("md5Checksum") or None
 
                 skip_reason = _file_sync_skip_reason(
                     name=name,
@@ -1824,28 +1911,38 @@ async def _process_import_job(
                     logger.warning(f"download failed for {provider}:{fid}: {e}")
                     if provider in FILE_SYNC_PROVIDERS and bootstrap_sync_storage_enabled:
                         failed += 1
+                        retryable_files += 1
                         continue
                     raw = b""
 
                 effective_mime = (export_mime or mime or "").lower()
-                content_text = await _convert_document_bytes_to_text(
-                    raw=raw,
-                    name=name,
-                    effective_mime=effective_mime,
-                )
-                # Hash for dedup
-                content_hash = hashlib.sha256(content_text.encode()).hexdigest() if content_text else None
-                # Dedup check
-                async with pool.transaction() as db:
-                    should = await should_ingest_item(
-                        db,
-                        source_id=source_id,
-                        provider=provider,
-                        external_id=fid,
-                        version=version,
-                        modified_at=modified_at,
-                        content_hash=content_hash,
+                try:
+                    content_text = await _convert_document_bytes_to_text(
+                        raw=raw,
+                        name=name,
+                        effective_mime=effective_mime,
+                        require_success=bootstrap_sync_storage_enabled,
                     )
+                    # Hash for dedup
+                    content_hash = hashlib.sha256(content_text.encode()).hexdigest() if content_text else None
+                    # Dedup check
+                    async with pool.transaction() as db:
+                        should = await should_ingest_item(
+                            db,
+                            source_id=source_id,
+                            provider=provider,
+                            external_id=fid,
+                            version=version,
+                            modified_at=modified_at,
+                            content_hash=content_hash,
+                        )
+                except Exception as e:
+                    if not bootstrap_sync_storage_enabled:
+                        raise
+                    logger.warning("File snapshot conversion or deduplication failed for source={} item={}: {}", source_id, fid, type(e).__name__)
+                    failed += 1
+                    retryable_files += 1
+                    continue
                 if not should:
                     continue
                 if provider in FILE_SYNC_PROVIDERS and bootstrap_sync_storage_enabled:
@@ -1886,13 +1983,22 @@ async def _process_import_job(
                                 },
                             )
 
+                        if it.get("remote_revision"):
+                            version_key = _file_effect_key(provider, source_id, fid, "revision", it["remote_revision"])
+                        else:
+                            version_key = _file_effect_key(
+                                provider, source_id, "bootstrap", fid, content_hash, version, modified_at,
+                                (existing_binding or {}).get("current_version_number"),
+                            )
+                        change = replace(change, replay_key=version_key)
                         reconcile_content = sync_coordinator.FileSyncContentPayload(
                             text=content_text,
                             safe_metadata={"export_mime": export_mime} if export_mime else None,
                         )
                         async with pool.transaction() as db:
+                            require_file_lease()
                             reconcile_result = await sync_coordinator.reconcile_file_change(
-                                db,
+                                file_item_connection(db, postgres=_is_postgres_connection(db)),
                                 mdb,
                                 source_id=source_id,
                                 provider=provider,
@@ -1902,8 +2008,11 @@ async def _process_import_job(
                             )
                         if reconcile_result.action:
                             processed += 1
-                    except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
+                    except _FileSyncLeaseLost:
+                        raise
+                    except Exception as e:
                         failed += 1
+                        retryable_files += 1
                         logger.warning(
                             "Bootstrap file sync reconcile failed for provider={} source_id={} remote_id={}: {}",
                             provider,
@@ -1911,12 +2020,13 @@ async def _process_import_job(
                             fid,
                             e,
                         )
-                        if await _mark_file_binding_degraded(
-                            binding=existing_binding,
-                            change=change,
-                            error=e,
-                        ):
-                            degraded += 1
+                        require_file_lease()
+                        async with pool.transaction() as db:
+                            if await _mark_file_binding_degraded(
+                                file_item_connection(db, postgres=_is_postgres_connection(db)),
+                                binding=existing_binding, change=change, error=e,
+                            ):
+                                degraded += 1
                     continue
 
                 # Ingest minimal record
@@ -1953,9 +2063,10 @@ async def _process_import_job(
                             content_hash=content_hash,
                         )
 
-            if bootstrap_file_sync_scan and bootstrap_sync_storage_enabled:
+            if bootstrap_file_sync_scan and bootstrap_sync_storage_enabled and not retryable_files:
                 resolved_cursor, resolved_cursor_kind = await _resolve_post_bootstrap_cursor()
                 async with pool.transaction() as db:
+                    require_file_lease()
                     await upsert_source_sync_state(
                         db,
                         source_id=source_id,
@@ -1965,7 +2076,29 @@ async def _process_import_job(
                         last_sync_succeeded_at=_utc_now_db_text(),
                         last_error=None,
                     )
-    except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
+        if provider in FILE_SYNC_PROVIDERS:
+            counts = {"processed": processed, "total": total, "failed": failed, "degraded": degraded}
+            if retryable_files:
+                raise _FileSyncIncomplete({**counts, "deferred": deferred})
+            if jm.complete_job(
+                jid, result=counts, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id, enforce=True,
+            ) is False:
+                raise _FileSyncLeaseLost
+            _close_connector_media_db(mdb)
+            return
+    except (asyncio.CancelledError, _FileSyncLeaseLost, _FileSyncIncomplete):
+        _close_connector_media_db(mdb)
+        raise
+    except Exception as e:
+        if provider in FILE_SYNC_PROVIDERS and job_type != "subscription_renewal":
+            _close_connector_media_db(mdb)
+            raise _FileSyncIncomplete({
+                "processed": processed, "total": total, "failed": failed + 1,
+                "degraded": degraded, "deferred": deferred,
+            }) from e
+        if not isinstance(e, _CONNECTOR_NONCRITICAL_EXCEPTIONS):
+            _close_connector_media_db(mdb)
+            raise
         if gmail_sync_state_supported and gmail_sync_state_started:
             with contextlib.suppress(_CONNECTOR_NONCRITICAL_EXCEPTIONS):
                 mdb.mark_email_sync_run_failed(
