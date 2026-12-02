@@ -3505,19 +3505,44 @@ async def ensure_mcp_permission_profile_revisions_pg(conn: asyncpg.Connection, *
     """
     if hub_schema != "public":
         raise SchemaReadinessError("MCP Hub revision migration only supports the public schema")
+    # tgtype 23 is a row-level BEFORE INSERT OR UPDATE trigger.
     trigger_ready = """
         SELECT EXISTS (
-            SELECT 1 FROM pg_catalog.pg_trigger
-            WHERE tgrelid = pg_catalog.to_regclass('public.mcp_permission_profiles')
-              AND tgname = 'mcp_permission_profiles_revision_guard'
-              AND tgenabled IN ('O', 'A')
+            SELECT 1 FROM pg_catalog.pg_trigger AS t
+            WHERE t.tgrelid = pg_catalog.to_regclass('public.mcp_permission_profiles')
+              AND t.tgname = 'mcp_permission_profiles_revision_guard'
+              AND t.tgfoid = pg_catalog.to_regprocedure('public.mcp_permission_profiles_advance_revisions()')
+              AND t.tgenabled IN ('O', 'A') AND t.tgtype = 23 AND NOT t.tgisinternal
+              AND t.tgqual IS NULL AND t.tgnargs = 0
+              AND 6 = (
+                  SELECT count(*) FROM pg_catalog.pg_attribute AS a
+                  WHERE a.attrelid = t.tgrelid AND NOT a.attisdropped
+                    AND a.attnum = ANY(t.tgattr::pg_catalog.int2[])
+                    AND a.attname IN ('is_active', 'owner_scope_type', 'owner_scope_id', 'path_scope_object_id',
+                                      'mode', 'policy_document_json')
+              )
+              AND 2 = (
+                  SELECT count(*) FROM pg_catalog.pg_attribute AS a
+                  WHERE a.attrelid = t.tgrelid AND NOT a.attisdropped AND a.attnotnull
+                    AND ((a.attname = 'eligibility_epoch' AND a.atttypid = 'pg_catalog.text'::pg_catalog.regtype)
+                      OR (a.attname = 'review_revision' AND a.atttypid = 'pg_catalog.int8'::pg_catalog.regtype))
+              )
         )
         """
     async with conn.transaction():
         target = await conn.fetchrow("""
             SELECT pg_catalog.current_schema() AS selected_schema,
                    pg_catalog.to_regclass('mcp_permission_profiles')::pg_catalog.oid AS visible_profile_oid,
-                   pg_catalog.to_regclass('public.mcp_permission_profiles')::pg_catalog.oid AS public_profile_oid
+                   c.oid AS public_profile_oid,
+                   pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE')
+                       AND pg_catalog.has_schema_privilege(current_user, c.relnamespace, 'CREATE') AS can_migrate,
+                   COALESCE((
+                       SELECT pg_catalog.pg_has_role(current_user, p.proowner, 'USAGE')
+                       FROM pg_catalog.pg_proc AS p
+                       WHERE p.oid = pg_catalog.to_regprocedure('public.mcp_permission_profiles_advance_revisions()')
+                   ), TRUE) AS can_repair_function
+            FROM pg_catalog.pg_class AS c
+            WHERE c.oid = pg_catalog.to_regclass('public.mcp_permission_profiles') AND c.relkind = 'r'
             """)
         if (
             target is None
@@ -3528,13 +3553,18 @@ async def ensure_mcp_permission_profile_revisions_pg(conn: asyncpg.Connection, *
             raise SchemaReadinessError(
                 "MCP Hub revision migration requires current schema and visible profile table in public"
             )
+        if not target["can_migrate"]:
+            raise SchemaReadinessError("MCP Hub revision migration requires migration authority on the public profile table")
         if await conn.fetchval(trigger_ready):
             return
+        if not target["can_repair_function"]:
+            raise SchemaReadinessError("MCP Hub revision migration requires authority on the existing revision function")
         await conn.execute("LOCK TABLE public.mcp_permission_profiles IN ACCESS EXCLUSIVE MODE")
         if await conn.fetchval(trigger_ready):
             return
         # Backfill and install the guard under one lock. Without a guard, existing epochs are not trusted.
         await conn.execute("""
+            DROP TRIGGER IF EXISTS mcp_permission_profiles_revision_guard ON public.mcp_permission_profiles;
             ALTER TABLE public.mcp_permission_profiles
                 ADD COLUMN IF NOT EXISTS eligibility_epoch TEXT,
                 ADD COLUMN IF NOT EXISTS review_revision BIGINT NOT NULL DEFAULT 1 CHECK (review_revision > 0);
@@ -3562,12 +3592,13 @@ async def ensure_mcp_permission_profile_revisions_pg(conn: asyncpg.Connection, *
             END;
             $$;
 
-            DROP TRIGGER IF EXISTS mcp_permission_profiles_revision_guard ON public.mcp_permission_profiles;
             CREATE TRIGGER mcp_permission_profiles_revision_guard
             BEFORE INSERT OR UPDATE OF is_active, owner_scope_type, owner_scope_id, path_scope_object_id,
                 mode, policy_document_json ON public.mcp_permission_profiles
             FOR EACH ROW EXECUTE FUNCTION public.mcp_permission_profiles_advance_revisions();
             """)
+        if not await conn.fetchval(trigger_ready):
+            raise SchemaReadinessError("MCP Hub revision migration did not establish the expected columns and trigger")
 
 
 async def ensure_mcp_hub_tables_pg(pool: DatabasePool | None = None) -> bool:

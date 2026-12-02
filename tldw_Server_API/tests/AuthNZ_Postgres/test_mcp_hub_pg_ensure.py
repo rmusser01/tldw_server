@@ -1,15 +1,130 @@
 from __future__ import annotations
 
+import asyncio
+import builtins
 import re
+import runpy
 import secrets
+import sys
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
 
 
+@pytest.mark.parametrize(
+    ("dsn", "extra", "message"),
+    [
+        (None, [], "TLDW_AUTHNZ_MIGRATION_DSN"),
+        ("postgresql://owner@127.0.0.1", [], "explicit PostgreSQL host, user, and database"),
+        ("postgresql://owner@127.0.0.1:invalid/example", [], "explicit PostgreSQL host, user, and database"),
+        ("sqlite:///unused.db", [], "explicit PostgreSQL host, user, and database"),
+        ("postgresql://owner@127.0.0.1/example?port=65432", [], "target options in query parameters"),
+        (None, ["--status"], "cannot be combined"),
+    ],
+)
+def test_hub_revision_cli_requires_an_explicit_postgres_target(monkeypatch, capsys, dsn, extra, message) -> None:
+    from tldw_Server_API.app.core.AuthNZ import run_migrations
+
+    async def unexpected_install(*_args: Any) -> None:
+        pytest.fail("invalid arguments must not connect")
+
+    monkeypatch.setattr(sys, "argv", ["run_migrations", "--mcp-hub-revisions", *extra])
+    monkeypatch.setattr(run_migrations, "_resolve_sqlite_db_path", lambda _: pytest.fail("must not use the SQLite path"))
+    monkeypatch.setattr(run_migrations, "_install_hub_revisions", unexpected_install)
+    if dsn is None:
+        monkeypatch.delenv("TLDW_AUTHNZ_MIGRATION_DSN", raising=False)
+    else:
+        monkeypatch.setenv("TLDW_AUTHNZ_MIGRATION_DSN", dsn)
+    with pytest.raises(SystemExit) as exc:
+        run_migrations.main()
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_hub_revision_cli_validates_process_env_before_app_imports(monkeypatch, capsys) -> None:
+    from tldw_Server_API.app.core.AuthNZ import run_migrations
+
+    original_import = builtins.__import__
+
+    def checked_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name in {
+            "tldw_Server_API.app.core.AuthNZ.database",
+            "tldw_Server_API.app.core.AuthNZ.migrations",
+            "tldw_Server_API.app.core.AuthNZ.settings",
+        }:
+            pytest.fail("missing deployment DSN must be rejected before loading app configuration")
+        return original_import(name, *args, **kwargs)
+
+    with monkeypatch.context() as launch:
+        launch.setattr(builtins, "__import__", checked_import)
+        launch.setattr(sys, "argv", ["run_migrations", "--mcp-hub-revisions"])
+        launch.setattr(sys, "path", sys.path.copy())
+        launch.delenv("TLDW_AUTHNZ_MIGRATION_DSN", raising=False)
+        with pytest.raises(SystemExit) as exc:
+            runpy.run_path(run_migrations.__file__, run_name="__main__")
+    assert exc.value.code == 2
+    assert "requires TLDW_AUTHNZ_MIGRATION_DSN" in capsys.readouterr().err
+
+
+def test_hub_revision_cli_redacts_connection_errors(monkeypatch) -> None:
+    from tldw_Server_API.app.core.AuthNZ import run_migrations
+
+    target = "postgresql://owner:synthetic@127.0.0.1/example"
+    errors: list[str] = []
+
+    async def fail(dsn: str, port: int) -> None:
+        assert dsn == target
+        assert port == 5432
+        raise ConnectionError(dsn)
+
+    monkeypatch.setattr(sys, "argv", ["run_migrations", "--mcp-hub-revisions"])
+    monkeypatch.setenv("TLDW_AUTHNZ_MIGRATION_DSN", target)
+    monkeypatch.setenv("PGPORT", "65432")
+    monkeypatch.setattr(run_migrations, "_install_hub_revisions", fail)
+    monkeypatch.setattr(run_migrations, "logger", SimpleNamespace(error=lambda s, *args: errors.append(s.format(*args))))
+    with pytest.raises(SystemExit) as exc:
+        run_migrations.main()
+    assert exc.value.code == 1
+    assert errors == ["MCP Hub revision migration failed (ConnectionError)"]
+
+
 @pytest.mark.asyncio
-async def test_ensure_mcp_hub_tables_pg_backfills_workspace_profile_revisions(pg_temp_db, monkeypatch) -> None:
+async def test_hub_revision_repair_checks_function_authority_before_locking() -> None:
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_mcp_permission_profile_revisions_pg
+    from tldw_Server_API.app.core.exceptions import SchemaReadinessError
+
+    @asynccontextmanager
+    async def transaction():
+        yield
+
+    connection = SimpleNamespace(
+        transaction=transaction,
+        fetchrow=AsyncMock(
+            return_value={
+                "selected_schema": "public",
+                "public_profile_oid": 1,
+                "visible_profile_oid": 1,
+                "can_migrate": True,
+                "can_repair_function": False,
+            }
+        ),
+        fetchval=AsyncMock(return_value=False),
+        execute=AsyncMock(),
+    )
+    with pytest.raises(SchemaReadinessError, match="revision function"):
+        await ensure_mcp_permission_profile_revisions_pg(connection, hub_schema="public")
+    connection.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ensure_mcp_hub_tables_pg_backfills_workspace_profile_revisions(
+    pg_temp_db, monkeypatch,
+) -> None:
+    from tldw_Server_API.app.core.AuthNZ import run_migrations
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, _convert_question_mark_to_dollar
     from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
         ensure_mcp_hub_tables_pg,
@@ -69,13 +184,35 @@ async def test_ensure_mcp_hub_tables_pg_backfills_workspace_profile_revisions(pg
             assert await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7) is None
             await schema_owner.execute("DROP TABLE pg_temp.mcp_permission_profiles")
 
-            await ensure_mcp_permission_profile_revisions_pg(schema_owner, hub_schema="public")
+            monkeypatch.setattr(sys, "argv", ["run_migrations", "--mcp-hub-revisions"])
+            monkeypatch.setenv("TLDW_AUTHNZ_MIGRATION_DSN", pg_temp_db["dsn"])
+            with monkeypatch.context() as restricted:
+                restricted.setenv("TLDW_AUTHNZ_MIGRATION_DSN", pg_temp_db["dsn"] + "?role=pg_read_all_data")
+                with pytest.raises(SystemExit) as refused:
+                    await asyncio.to_thread(run_migrations.main)
+                assert refused.value.code == 1
+            assert await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7) is None
+
+            await asyncio.to_thread(run_migrations.main)
             snapshot = await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7)
             assert snapshot is not None
             assert re.fullmatch(r"[0-9a-f]{32}", snapshot.revision.eligibility_epoch)
             assert snapshot.revision.review_revision == 1
-            await ensure_mcp_permission_profile_revisions_pg(schema_owner, hub_schema="public")
+            await asyncio.to_thread(run_migrations.main)
             assert await repo.is_workspace_tool_profile_revision_current(snapshot.revision, owner_user_id=7)
+
+            async with schema_owner.transaction():
+                await schema_owner.execute("SET LOCAL ROLE pg_read_all_data")
+                with pytest.raises(SchemaReadinessError, match="migration authority"):
+                    await ensure_mcp_permission_profile_revisions_pg(schema_owner, hub_schema="public")
+            assert await repo.is_workspace_tool_profile_revision_current(snapshot.revision, owner_user_id=7)
+
+            await schema_owner.execute("ALTER TABLE public.mcp_permission_profiles DROP COLUMN review_revision")
+            await asyncio.to_thread(run_migrations.main)
+            repaired = await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7)
+            assert repaired is not None
+            assert repaired.revision.review_revision == 1
+            assert repaired.revision.eligibility_epoch != snapshot.revision.eligibility_epoch
 
             await schema_owner.execute("""
                 CREATE TEMP TABLE mcp_permission_profiles (LIKE public.mcp_permission_profiles INCLUDING ALL);
