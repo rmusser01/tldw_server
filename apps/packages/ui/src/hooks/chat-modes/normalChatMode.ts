@@ -1477,7 +1477,7 @@ const captureNormalHistoryTurn = async (
       endReplyWrite?.(turn.persistence === "server" ? "unknown" : data.content.trim() ? "failed" : "unknown")
       const failure = !data.outcome && !data.stoppedBeforeReply && error != null
         ? decodeChatErrorPayload(
-            buildFriendlyErrorMessage(error, { modelLabel: turn.replyModel?.label })
+            buildFriendlyErrorMessage(error, { modelLabel: turn.replyModel?.label, provider: turn.replyModel?.provider })
           )
         : null
       // A server-settled turn stopped before any text (whitespace counts as none, as in
