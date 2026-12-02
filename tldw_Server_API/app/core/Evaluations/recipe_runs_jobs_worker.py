@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 import contextlib
 import json
 import os
@@ -11,6 +12,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
     ABTestArm,
@@ -24,7 +26,6 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import get_content_backen
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
-    get_user_chacha_db_path,
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
@@ -35,6 +36,7 @@ from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution
 )
 from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality_execution import (
     execute_rag_answer_quality_recipe_run,
+    run_live_retrieval_request,
 )
 from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import (
     RECIPE_RUN_JOB_DOMAIN,
@@ -54,7 +56,6 @@ from tldw_Server_API.app.core.Persona.robustness_eval import (
     PersonaRobustnessCase,
     PersonaRobustnessEval,
 )
-from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _LOCAL_SUMMARIZATION_PROVIDERS = {
@@ -397,10 +398,7 @@ async def _run_unified_rag_request(
     user_id: str | None,
 ) -> dict[str, Any]:
     payload = request.model_dump(exclude_none=True) if hasattr(request, "model_dump") else dict(request)
-    response = await run_rag_pipeline(RagRunConfig.from_kwargs(
-        **payload,
-        media_db_path=get_user_media_db_path(user_id) if user_id else None,
-        notes_db_path=get_user_chacha_db_path(user_id) if user_id else None,
+    payload.update(
         enable_generation=False,
         enable_streaming=False,
         enable_intent_routing=False,
@@ -411,10 +409,10 @@ async def _run_unified_rag_request(
         enable_post_verification=False,
         adaptive_hybrid_weights=False,
         track_cost=False,
-    ))
-    if hasattr(response, "model_dump"):
-        return dict(response.model_dump(mode="json"))
-    return dict(response)
+        enable_cache=False,
+        evaluation_fixed_base=payload.get("evaluation_corpus_index") is None,
+    )
+    return await run_live_retrieval_request(request_payload=payload, user_id=user_id)
 
 
 def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -440,39 +438,35 @@ def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[di
 
 def _extract_doc_identity(doc: dict[str, Any]) -> dict[str, Any]:
     metadata = doc.get("metadata") or {}
-    source = str(
-        doc.get("source")
-        or metadata.get("source")
-        or doc.get("sql_target_id")
-        or metadata.get("sql_target_id")
-        or ""
-    ).strip()
-    media_id = doc.get("media_id")
-    if media_id is None:
-        media_id = metadata.get("media_id")
-    note_id = doc.get("note_id")
-    if note_id is None:
-        note_id = metadata.get("note_id")
-    record_id = doc.get("record_id")
-    if record_id is None:
-        record_id = metadata.get("record_id")
-    chunk_id = doc.get("chunk_id")
-    if chunk_id is None:
-        chunk_id = metadata.get("chunk_id")
-    if chunk_id is None:
-        chunk_id = doc.get("id")
+
+    def field(*aliases: str) -> Any:
+        for alias in aliases:
+            value = doc.get(alias)
+            if value is None:
+                value = metadata.get(alias)
+            if value is not None:
+                return value
+        return None
+
+    source = str(field("source", "sql_target_id") or "").strip()
+    if source == "notes_db":
+        source = "notes"
+    media_id, note_id = field("media_id"), field("note_id")
+    if not source:
+        if media_id is not None and note_id is None:
+            source = "media_db"
+        elif note_id is not None and media_id is None:
+            source = "notes"
+    record_id = field("record_id", "source_id")
+    if source == "media_db" and media_id is None:
+        media_id = record_id
+    if source == "notes" and note_id is None:
+        note_id = record_id
     if record_id is None:
         record_id = media_id if media_id is not None else note_id
-    start = doc.get("start")
-    if start is None:
-        start = metadata.get("start")
-    if start is None:
-        start = metadata.get("chunk_start")
-    end = doc.get("end")
-    if end is None:
-        end = metadata.get("end")
-    if end is None:
-        end = metadata.get("chunk_end")
+    chunk_id = field("chunk_id", "id")
+    start = field("start", "chunk_start", "start_char")
+    end = field("end", "chunk_end", "end_char")
     return {
         "source": source,
         "media_id": str(media_id).strip() if media_id is not None else None,
@@ -882,6 +876,20 @@ def _execute_rag_retrieval_tuning_recipe_run(
     user_id: str | None,
     service: RecipeRunsService | Any,
 ) -> dict[str, Any]:
+    with ExitStack() as cleanup:
+        return _score_retrieval_tuning(
+            record=record, db=db, user_id=user_id, service=service, cleanup=cleanup,
+        )
+
+
+def _score_retrieval_tuning(
+    *,
+    record: Any,
+    db: EvaluationsDatabase,
+    user_id: str | None,
+    service: RecipeRunsService | Any,
+    cleanup: ExitStack,
+) -> dict[str, Any]:
     dataset = _resolve_inline_or_persisted_dataset(record, db, user_id)
     run_config = _run_config_for_execution(record)
     recipe = service.recipe_registry.get_recipe(record.recipe_id)
@@ -889,6 +897,8 @@ def _execute_rag_retrieval_tuning_recipe_run(
     candidates = list(run_config.get("candidates") or [])
     if not candidates:
         raise ValueError("RAG retrieval tuning run_config.candidates must be populated before execution.")
+
+    from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_indexes import CandidateIndexes
 
     dataset_content_hash = str(record.dataset_content_hash or record.metadata.get("dataset_content_hash") or "").strip()
     owner_user_id = str(user_id or record.metadata.get("owner_user_id") or "").strip()
@@ -900,6 +910,7 @@ def _execute_rag_retrieval_tuning_recipe_run(
     )
 
     candidate_results: list[dict[str, Any]] = []
+    indexes = CandidateIndexes(cleanup, owner_user_id, corpus_scope, candidates, index_plans)
     serialized_index_plans = {
         candidate_id: serialize_index_plan(plan)
         for candidate_id, plan in index_plans.items()
@@ -907,6 +918,17 @@ def _execute_rag_retrieval_tuning_recipe_run(
     for candidate in candidates:
         candidate_id = str(candidate.get("candidate_id") or "").strip()
         plan = index_plans[candidate_id]
+        candidate_index = indexes.resolve(plan, candidate)
+        serialized_index_plans[candidate_id].update(
+            storage="owner_base" if plan.index_key == plan.base_index_key else "attempt_snapshot",
+            source_modes={
+                source: "empty_selection" if source not in indexes.scope["sources"]
+                else "lexical" if candidate_index is None and source == "notes"
+                else candidate["retrieval_config"]["search_mode"]
+                for source in corpus_scope["sources"]
+            },
+            materialized_chunks=None if candidate_index is None else candidate_index.chunk_count,
+        )
         query_results: list[dict[str, Any]] = []
         candidate_latency_values: list[float] = []
         for index, sample in enumerate(dataset):
@@ -914,17 +936,22 @@ def _execute_rag_retrieval_tuning_recipe_run(
             sample_id = _extract_rag_sample_id(sample, index)
             request = recipe.build_unified_rag_request(
                 query=query,
-                corpus_scope=corpus_scope,
+                corpus_scope=indexes.scope if indexes.scope["sources"] else corpus_scope,
                 candidate=candidate,
-                index_key=plan.index_key,
+                index_key=plan.index_key if candidate_index is not None else None,
             )
             started = time.perf_counter()
             response_payload = asyncio.run(
                 _run_unified_rag_request(
-                    request=request,
+                    request=request if candidate_index is None else {
+                        **request.model_dump(exclude_none=True),
+                        "evaluation_corpus_index": candidate_index,
+                    },
                     user_id=owner_user_id or None,
                 )
             )
+            if response_payload.get("errors") or response_payload.get("error"):
+                raise ValueError("Retrieval tuning could not read the selected candidate index")
             latency_ms = (time.perf_counter() - started) * 1000.0
             candidate_latency_values.append(latency_ms)
             first_pass_docs, reranked_docs = _extract_ranked_documents(response_payload)
@@ -1130,7 +1157,17 @@ def handle_recipe_run_job(
 ) -> dict[str, Any]:
     """Execute one queued recipe run and persist a normalized report shell."""
     payload = parse_recipe_run_job_payload(job.get("payload") or {})
-    resolved_user_id = user_id or payload.get("owner_user_id")
+    row_owner = str(job.get("owner_user_id") or "").strip()
+    injected_owner = str(user_id or "").strip()
+    resolved_user_id = row_owner or injected_owner
+    if not resolved_user_id:
+        # Legacy unowned Jobs may only use the configured single-user account.
+        settings = get_settings()
+        if settings.AUTH_MODE != "single_user":
+            raise RecipeRunJobError("recipe_job_owner_required", retryable=False)
+        resolved_user_id = str(settings.SINGLE_USER_FIXED_ID)
+    if any(owner and owner != resolved_user_id for owner in (injected_owner, payload["owner_user_id"])):
+        raise RecipeRunJobError("recipe_job_owner_mismatch", retryable=False)
     db = db or _get_db(user_id=resolved_user_id)
     service = service or _get_service(user_id=resolved_user_id, db=db)
     run_id = payload["run_id"]

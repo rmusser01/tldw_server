@@ -493,6 +493,7 @@ class RetrievalConfig:
     chunk_size: Optional[int] = None
     chunk_overlap: Optional[int] = None
     chunk_language: Optional[str] = None
+    require_existing_index: bool = False
 
 
 _SLIDES_SOURCE_TRUNCATED = "_standalone_source_projection_truncated"
@@ -2070,7 +2071,9 @@ class MediaDBRetriever(BaseRetriever):
             return None
 
         get_collection = getattr(manager, "get_collection", None)
-        get_or_create_collection = getattr(manager, "get_or_create_collection", None)
+        get_or_create_collection = (
+            None if self.config.require_existing_index else getattr(manager, "get_or_create_collection", None)
+        )
         if not callable(get_collection) and not callable(get_or_create_collection):
             return None
 
@@ -2262,6 +2265,8 @@ class MediaDBRetriever(BaseRetriever):
                     )
 
                     if not embeddings or not embeddings[0]:
+                        if self.config.require_existing_index:
+                            raise ValueError("Fixed vector retrieval received no query embedding")
                         if handle is not None:
                             raise ChatProviderError(
                                 "Embedding provider returned no query vector.",
@@ -2274,7 +2279,7 @@ class MediaDBRetriever(BaseRetriever):
                     if hasattr(query_vector, "tolist"):
                         query_vector = query_vector.tolist()
                 except (ByokResolutionError, ChatAPIError):
-                    if getattr(self, "credential_runtime", None) is not None:
+                    if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
                         raise
                     logger.error("Failed to generate query embedding")
                     return []
@@ -2288,6 +2293,8 @@ class MediaDBRetriever(BaseRetriever):
                     TypeError,
                     ValueError,
                 ) as exc:
+                    if self.config.require_existing_index:
+                        raise
                     from tldw_Server_API.app.core.Embeddings.async_embeddings import (
                         EmbeddingCredentialError,
                         EmbeddingEndpointError,
@@ -2407,6 +2414,8 @@ class MediaDBRetriever(BaseRetriever):
                         include_metadata=True,
                     )
                 except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                    if self.config.require_existing_index:
+                        raise
                     logger.debug(f"Vector search with filter {f} failed, reason={exc}")
                     return []
 
@@ -2573,11 +2582,13 @@ class MediaDBRetriever(BaseRetriever):
             return _finalize_docs(documents)
 
         except (ByokResolutionError, ChatAPIError):
-            if getattr(self, "credential_runtime", None) is not None:
+            if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
                 raise
             logger.error("Vector search failed")
             return await self._retrieve_fts(query, media_type, **kwargs)
         except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as e:
+            if self.config.require_existing_index:
+                raise
             logger.error(f"Vector search failed: {e}")
             # Fallback to FTS
             return await self._retrieve_fts(query, media_type, **kwargs)
@@ -2602,6 +2613,8 @@ class MediaDBRetriever(BaseRetriever):
             try:
                 return await search
             except RAGDatabaseError as error:
+                if self.config.require_existing_index:
+                    raise
                 return error
 
         # Retain usable documents across database failures. Provider/credential
@@ -5042,6 +5055,8 @@ class MultiDatabaseRetriever:
             ):
                 raise res
             if isinstance(res, Exception):
+                if config is not None and config.require_existing_index:
+                    raise res
                 # Keep diagnostics useful without logging SQL, credentials, or queries
                 # carried in exception messages or traceback locals.
                 logger.bind(

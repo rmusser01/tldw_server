@@ -2556,6 +2556,8 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             ValueError,
             asyncio.TimeoutError,
         ):
+            if rcfg.runtime.evaluation_fixed_base or rcfg.runtime.evaluation_corpus_index is not None:
+                raise
             state.result.errors.append("pipeline_failed")
             logger.error("Unified pipeline failed")
             if rcfg.resilience.fallback_on_error:

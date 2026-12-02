@@ -307,12 +307,11 @@ Recipe execution must never overwrite or mutate the live serving index used by n
 - user id / tenant scope
 - recipe run or reusable artifact id
 
-The implementation should define:
+The Jobs worker resolves the base from the job owner's serving stores. A fixed Media vector or hybrid candidate requires its existing Media collection. Fixed Notes uses the serving text retriever, including its selected-note behavior. Each persisted candidate index plan records the actual mode per source in `source_modes` and distinguishes `owner_base` from `attempt_snapshot`.
 
-- when a prior candidate index can be reused
-- when a new temporary index must be built
-- how temporary indexes are cleaned up or expired
-- how index build failures surface without corrupting other candidates
+On first rebuild, the worker copies active, selected Media and Notes into private temporary SQLite storage. It reads each owner's SQLite source under a read transaction, or reads the shared PostgreSQL content database in a repeatable-read transaction scoped to that owner. The baseline and compact presets use 256 words with 32 words of overlap and 96 with 12, respectively. Each passage retains its original record identity and half-open character offsets. Rebuilt candidates search the private FTS5 index, an in-process Chroma collection using the configured embedder, or both. Hybrid retrieval combines the word and vector rankings using the requested weight.
+
+Candidates with the same index signature share one build within an attempt. The index key in the report identifies that plan, and `materialized_chunks` gives its actual passage count. A fresh attempt reads a fresh source snapshot. The worker closes temporary files and removes its own Chroma collections on success or failure, and neither resource survives process termination. A successful search against an empty rebuilt corpus returns zero hits.
 
 The supported V1 candidate surface should be explicitly whitelisted rather than inferred from the full RAG API. The first implementation should choose a small supported subset such as:
 
