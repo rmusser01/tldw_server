@@ -6,7 +6,9 @@ EBU R128 normalization for podcast/briefing-style audio output.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import json
 import shutil
 import subprocess
 import tempfile
@@ -283,41 +285,93 @@ async def _system_speech_written(text: str, fmt: str, speed: float, path: Path) 
     return size > 0 and _has_audio(path)
 
 
+# Each input to the concat filter owns a decoder and file descriptor.
+_MAX_CONCAT_INPUTS = 32
+
+
+async def _audio_dimensions(path: Path) -> tuple[int, int]:
+    """Read the input rate and channel count without decoding the recording."""
+    try:
+        import soundfile
+
+        info = await asyncio.to_thread(soundfile.info, path)
+        return info.samplerate, info.channels
+    except (ImportError, OSError, RuntimeError):
+        # Some FFmpeg encodings, such as AAC, are unavailable in libsndfile.
+        ffprobe = shutil.which("ffprobe")
+        if not ffprobe:
+            raise ValueError("audio_stream_info_unavailable") from None
+        probe = await run_checked_async(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=sample_rate,channels",
+                "-of",
+                "json",
+                str(path),
+            ],
+            timeout=30,
+            check=False,
+        )
+        streams = json.loads(probe.stdout).get("streams") if probe.returncode == 0 else None
+        if not streams:
+            raise ValueError("audio_stream_info_unavailable") from None
+        return int(streams[0]["sample_rate"]), int(streams[0]["channels"])
+
+
 async def _concat_files(file_paths: list[Path], output_path: Path, fmt: str = "mp3") -> bool:
-    """Concatenate audio files using ffmpeg concat demuxer."""
+    """Decode each input with its own stream parameters before concatenating."""
     ffmpeg_path = shutil.which("ffmpeg")
-    if not ffmpeg_path:
+    if not ffmpeg_path or not file_paths:
         return False
 
-    codec_args = _codec_args_for_format(fmt)
-
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
-        concat_file = f.name
-        for p in file_paths:
-            f.write(f"file '{p}'\n")
-
-    cmd = [
-        ffmpeg_path,
-        "-y",
-        "-nostdin",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        concat_file,
-        *codec_args,
-        str(output_path),
-    ]
+    async def concatenate(paths: list[Path], output: Path, codec_args: list[str]) -> bool:
+        args = [ffmpeg_path, "-y", "-nostdin"]
+        for path in paths:
+            args.extend(("-i", str(path)))
+        inputs = [f"[{index}:a:0]{audio_format},asetpts=PTS-STARTPTS[a{index}]" for index in range(len(paths))]
+        streams = "".join(f"[a{index}]" for index in range(len(paths)))
+        graph = ";".join([*inputs, f"{streams}concat=n={len(paths)}:v=0:a=1[audio]"])
+        args.extend(("-filter_complex", graph, "-map", "[audio]", *codec_args, str(output)))
+        proc = await run_checked_async(args, timeout=600, check=False)
+        return proc.returncode == 0 and _has_audio(output)
 
     try:
-        proc = await run_checked_async(cmd, timeout=600, check=False)
-        return proc.returncode == 0
+        dimensions = [await _audio_dimensions(path) for path in dict.fromkeys(file_paths)]
+        audio_format = f"aformat=sample_rates={max(rate for rate, _ in dimensions)}"
+        channels = {count for _, count in dimensions}
+        if len(channels) > 1:
+            # Otherwise a mono first input can downmix a later stereo speaker.
+            audio_format += f":channel_layouts={max(channels)}c"
+        codec = _codec_args_for_format(fmt)
+        if len(file_paths) <= _MAX_CONCAT_INPUTS:
+            return await concatenate(file_paths, output_path, codec)
+
+        # Keep large briefings bounded. Float PCM intermediates avoid repeated
+        # lossy encoding and preserve channel layout across successive batches.
+        with tempfile.TemporaryDirectory(dir=output_path.parent) as working_dir:
+            paths = file_paths
+            generation = 0
+            while len(paths) > _MAX_CONCAT_INPUTS:
+                merged = []
+                for start in range(0, len(paths), _MAX_CONCAT_INPUTS):
+                    batch = paths[start : start + _MAX_CONCAT_INPUTS]
+                    if len(batch) == 1:
+                        merged.append(batch[0])
+                        continue
+                    intermediate = Path(working_dir) / f"{generation}_{start}.wav"
+                    if not await concatenate(batch, intermediate, ["-c:a", "pcm_f32le"]):
+                        return False
+                    merged.append(intermediate)
+                paths = merged
+                generation += 1
+            return await concatenate(paths, output_path, codec)
     except _MULTI_TTS_NONCRITICAL_EXCEPTIONS:
         return False
-    finally:
-        with contextlib.suppress(OSError):
-            Path(concat_file).unlink()
 
 
 async def _normalize_audio(input_path: Path, output_path: Path, target_lufs: float = -16.0) -> bool:
