@@ -526,7 +526,7 @@ async def test_original_storage_cleanup_failure_is_logged_without_masking_regist
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_stage", [None, "registration", "source", "supersede", "supersede-ignored", "cleanup", "snapshot", "retirement"])
+@pytest.mark.parametrize("failure_stage", [None, "registration", "source", "supersede", "supersede-ignored", "rename-cancel", "cleanup", "snapshot", "retirement"])
 @pytest.mark.parametrize("previous_filename", ["original.pdf", "original-previous.pdf"])
 async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure_stage: str | None, previous_filename: str
@@ -612,7 +612,20 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
         elif failure_stage == "snapshot":
             monkeypatch.setattr(ingestion_persistence, "cleanup_superseded_original_files", fail_cleanup)
 
-        response = await ingestion_persistence.add_media_orchestrate(
+        renamed, finish = asyncio.Event(), asyncio.Event()
+        if failure_stage == "rename-cancel":
+            from tldw_Server_API.app.core.Storage import filesystem_storage
+
+            replace = filesystem_storage.aiofiles.os.replace
+
+            async def hold_committed_rename(source, dest):
+                await replace(source, dest)
+                renamed.set()
+                await finish.wait()
+
+            monkeypatch.setattr(filesystem_storage.aiofiles.os, "replace", hold_committed_rename)
+
+        ingest = ingestion_persistence.add_media_orchestrate(
             background_tasks=BackgroundTasks(),
             form_data=SimpleNamespace(
                 media_type="pdf", urls=[], keep_original_file=True,
@@ -622,6 +635,19 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
             usage_log=SimpleNamespace(log_event=lambda *_args, **_kwargs: None),
         )
 
+        if failure_stage == "rename-cancel":
+            pending = asyncio.create_task(ingest)
+            try:
+                await asyncio.wait_for(renamed.wait(), 5)
+                pending.cancel()
+            finally:
+                finish.set()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            assert db.get_media_file(media_id)["storage_path"] == previous_path  # nosec B101
+            assert [p for p in storage.base_path.rglob("*") if p.is_file()] == [storage.base_path / previous_path]  # nosec B101
+            return
+        response = await ingest
         if failure_stage and failure_stage != "retirement":
             assert (storage.base_path / previous_path).read_bytes() == b"previous original"
         else:

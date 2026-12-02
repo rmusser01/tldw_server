@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
+import anyio
 from fastapi import BackgroundTasks, HTTPException, Request, UploadFile, status
 from loguru import logger
 from starlette.responses import JSONResponse
@@ -88,7 +89,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
 )
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.Metrics.stt_metrics import emit_stt_run_write_total
-from tldw_Server_API.app.core.Storage.storage_interface import StorageError
+from tldw_Server_API.app.core.Storage.storage_interface import PublishedFileCancelled, StorageError
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled,
     is_explicit_pytest_runtime,
@@ -3503,6 +3504,16 @@ async def add_media_orchestrate(
                                     data=handle,
                                     mime_type=mime_type,
                                 )
+                            except PublishedFileCancelled as cancelled:
+                                # This upload allocated a fresh key. A cancellation after
+                                # its rename owns only that unregistered blob.
+                                with anyio.CancelScope(shield=True):
+                                    try:
+                                        await storage.delete(cancelled.path)
+                                    except Exception as exc:  # noqa: BLE001 - preserve cancellation on cleanup failure
+                                        logger.warning("Could not remove cancelled upload for media_id={} ({})",
+                                                       media_id, type(exc).__name__)
+                                raise
                             finally:
                                 try:
                                     handle.close()

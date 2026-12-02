@@ -47,7 +47,9 @@ Storage defines shared storage abstractions and local filesystem helpers used by
   registration and retirement of earlier originals commit together. A cleanup
   failure leaves the superseded registration available for a later cleanup.
   New requests select the latest original. An in-flight download keeps its
-  opened reader until the response finishes or the client disconnects.
+  opened reader until the response finishes or the client disconnects. If a
+  filesystem rename finishes during cancellation, `PublishedFileCancelled.path`
+  identifies the newly written key so ingestion can remove its unregistered bytes.
 - Backends may implement `retrieve_range(path, start, length)` for byte ranges.
   The filesystem backend seeks once and reads only the requested extent.
   Existing backends can continue to supply their sequential stream.

@@ -21,6 +21,7 @@ import anyio
 from loguru import logger
 
 from tldw_Server_API.app.core.Storage.storage_interface import (
+    PublishedFileCancelled,
     StorageBackend,
     StorageError,
 )
@@ -164,10 +165,20 @@ class FileSystemStorage(StorageBackend):
                 if hasattr(data, 'seek'):
                     data.seek(0)  # Reset position for potential re-use
 
-            await aiofiles.os.replace(temp_path, file_path)
-
-            # Return relative path for storage in database
             relative_path = str(file_path.relative_to(self.base_path))
+            # An executor rename keeps running if its awaiter is cancelled. Settle
+            # that operation so the caller knows whether its new key needs cleanup.
+            publish = asyncio.create_task(aiofiles.os.replace(temp_path, file_path))
+            try:
+                await asyncio.shield(publish)
+            except asyncio.CancelledError as cancelled:
+                with anyio.CancelScope(shield=True):
+                    try:
+                        await publish
+                    except OSError:
+                        raise cancelled from None
+                raise PublishedFileCancelled(relative_path) from cancelled
+
             logger.info(
                 f"Stored file: {relative_path} ({total_bytes} bytes)"
             )

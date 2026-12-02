@@ -187,6 +187,14 @@ class StorageBackend(ABC):
         return None
 
 
+class PublishedFileCancelled(asyncio.CancelledError):
+    """A store was cancelled after publishing this key, before returning it."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__()
+        self.path = path
+
+
 class StorageError(Exception):
     """Exception raised for storage-related errors."""
 
