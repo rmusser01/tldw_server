@@ -419,7 +419,9 @@ def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[di
         if isinstance(doc, dict)
     ]
     metadata = response_payload.get("metadata") or {}
-    first_pass_docs = metadata.get("pre_rerank_documents") or metadata.get("first_pass_documents")
+    first_pass_docs = metadata.get("pre_rerank_documents")
+    if not isinstance(first_pass_docs, list):
+        first_pass_docs = metadata.get("first_pass_documents")
     reranked_docs = metadata.get("reranked_documents")
     if not isinstance(first_pass_docs, list):
         first_pass_docs = documents
@@ -921,11 +923,11 @@ def _execute_rag_retrieval_tuning_recipe_run(
             first_pass_docs, reranked_docs = _extract_ranked_documents(response_payload)
             normalized_targets = _normalize_rag_targets(sample)
             first_pass_hits = [
-                {"grade": _grade_rag_document(doc, normalized_targets)}
+                {**_extract_doc_identity(doc), "grade": _grade_rag_document(doc, normalized_targets)}
                 for doc in first_pass_docs
             ]
             reranked_hits = [
-                {"grade": _grade_rag_document(doc, normalized_targets)}
+                {**_extract_doc_identity(doc), "grade": _grade_rag_document(doc, normalized_targets)}
                 for doc in reranked_docs
             ]
             query_results.append(
@@ -936,6 +938,7 @@ def _execute_rag_retrieval_tuning_recipe_run(
                     "metrics": recipe.summarize_candidate_metrics(
                         first_pass_hits=first_pass_hits,
                         reranked_hits=reranked_hits,
+                        observed_rankings=True,
                     )["metrics"],
                     "first_pass_hits": first_pass_hits,
                     "reranked_hits": reranked_hits,

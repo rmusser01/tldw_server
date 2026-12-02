@@ -209,11 +209,13 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
         *,
         first_pass_hits: list[Mapping[str, Any]],
         reranked_hits: list[Mapping[str, Any]],
+        observed_rankings: bool = False,
     ) -> dict[str, Any]:
         """Summarize first-pass and post-rerank metrics for a candidate."""
         return summarize_candidate_metrics_helper(
             first_pass_hits=first_pass_hits,
             reranked_hits=reranked_hits,
+            observed_rankings=observed_rankings,
         )
 
     def build_report(
