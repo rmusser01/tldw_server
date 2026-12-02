@@ -479,6 +479,31 @@ export class PageAssistDatabase {
     });
   }
 
+  async deleteMatchingChatHistories(matches: (history: HistoryInfo) => boolean): Promise<string[]> {
+    return withLegacyChatErasure((legacy, waitForErase) =>
+      db.transaction('rw', [db.chatHistories, db.messages, db.compareStates, db.sessionFiles, db.searchTokens], async () => {
+        const histories = (await this.getChatHistories()).filter(matches);
+        if (!histories.length) return [];
+        histories.forEach(assertNoPendingLocalSettingsWrite);
+        const ids = histories.map(history => history.id);
+        const selected = new Set(ids);
+        await db.chatHistories.bulkDelete(ids);
+        await db.messages.where('history_id').anyOf(ids).delete();
+        await db.searchTokens.filter(row => selected.has(row.history_id)).delete();
+        await db.compareStates.bulkDelete(ids);
+        await db.sessionFiles.bulkDelete(ids);
+        // Chrome storage commits separately. Finish the local writes before touching
+        // any retained source, and keep the Dexie transaction open until erasure settles.
+        if (legacy) {
+          for (const history of histories) {
+            if (history.tldw_history_legacy_source) await waitForErase(eraseLegacyChatSource(legacy, history));
+          }
+        }
+        return ids;
+      })
+    );
+  }
+
   async clearDB() {
     await db.delete();
     await db.open();
