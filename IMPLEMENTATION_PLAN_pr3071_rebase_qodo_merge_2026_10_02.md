@@ -5052,9 +5052,9 @@ pass before publication.
 integration without rewriting published history or dropping either receipt.
 **Success Criteria**: Inspect and preserve both request authorities, regenerate
 the official API contract, and verify the combined runtime and frontend gates
-before publishing to PR #3071. The last completed intermediate source checks
-do not automatically qualify a successor.
-**Status**: In Progress
+for this local checkpoint. Those checks do not automatically qualify a
+successor, the published PR, or native acceptance.
+**Status**: Complete
 
 - Explicit GitHub refs and the independent branch API agreed on
   `b33c9324a03d6411074f98a4e14dcc8a7ebaf47d`. The existing PR remains open
@@ -5071,3 +5071,40 @@ do not automatically qualify a successor.
   overwrite, and a content write silently ignoring an explicit hash.
   Use a single admitted provider and independent media-source authority;
   keep the selected stream's existing cleanup and settlement ownership.
+- Local merge `332a605366b559bf66db0e0d8b875d48c8c7e15a` preserves both
+  feature and dev histories. Both saved-media and selected-turn routes
+  are present in the official 2165-path/3374-schema OpenAPI and the
+  privilege snapshot. The combined runtime and contract selection passed
+  71 cases (one existing ratchet applicability skip). A distinct 28-case
+  follow-up passed, including both fixed teardown fixtures and rejecting
+  model alternatives before lookup or dispatch. The affected five UI files
+  passed 457 cases with coverage, and the production build passed unchanged
+  token and bundle checks. The 489-file preflight passed. These results
+  are not hosted or native results.
+
+## Stage 77: Verify the Latest Research Workspace Merge and Publish
+**Goal**: Resolve the final overlapping test insertion and publish only a
+verified normal integration to the existing PR.
+**Success Criteria**: Keep both hydration and alias ownership cases; pass
+their suites, WebUI build/types, carried CI failure checks and normal
+preflight. Verify live head, dev, merge mode, and human summary before
+publication. Inspect actual checks and jobs on the new head.
+**Status**: In Progress
+
+- The independently verified `bba23ef6f1e5b9a3b33c39237d8e96be7044b80a`
+  adds Research Workspace canonical source IDs and docs/task closeouts.
+  Neither migration registry, backend, schema nor governing CI policy
+  changed. The one Research Workspace test conflict keeps both cases;
+  the implementation keeps the existing no-write baseline and dev's
+  server-ID reconciliation.
+- ADR assessment: no new durable architecture decision. Keep the
+  existing workspace authority, migration and scope decisions, including
+  ADR-020, ADR-068 and ADR-080; use ADR-059 for task records.
+- Both Research Workspace suites passed: 83 cases, no skips or failures.
+  WebUI and strict TypeScript checks and a fresh production build passed.
+  Unchanged token sync and bundle budgets passed (shared 563.8 KB gzip;
+  heaviest /research 609.3 KB gzip); the artifact was not served. The
+  carried docs, Collections, Watchlists and singleton selection passed
+  119 cases with six skips (three unrelated live-PostgreSQL cases and
+  three ratchet applicability checks). The seven migration inputs are
+  byte-identical to the dedicated successful 15-case live run.
