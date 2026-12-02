@@ -12,10 +12,12 @@ from pathlib import Path
 import click
 from loguru import logger
 
+from tldw_Server_API.cli.utils.config import ConfigError, edit_cli_config, merge_config
 from tldw_Server_API.cli.utils.output import print_error, print_info, print_success
 
 _EXPORT_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
+    ConfigError,
     csv.Error,
     json.JSONDecodeError,
     OSError,
@@ -164,13 +166,13 @@ def export_metrics(ctx, output_file):
 @click.option('--dry-run', is_flag=True, help='Show what would be imported without importing')
 @click.pass_context
 def import_data(ctx, input_file, import_type, dry_run):
-    """Import evaluation data or configuration."""
+    """Import evaluation data or merge settings into the selected evaluation YAML file."""
     cli_context = ctx.obj['cli_context']
 
     try:
-        cli_context.load_config()
-
         # Load data from file
+        if import_type == "evaluations":
+            cli_context.load_config()
         with open(input_file, encoding='utf-8') as f:
             data = json.load(f)
 
@@ -195,11 +197,10 @@ def import_data(ctx, input_file, import_type, dry_run):
             print_success(f"Imported {imported_count} evaluations")
 
         elif import_type == 'config':
-            from tldw_Server_API.cli.utils.config import save_config
-
-            # Merge with existing config
-            cli_context.config.update(data)
-            save_config(cli_context.config)
+            if not isinstance(data, dict):
+                raise ConfigError("A configuration import must contain a JSON object")
+            with edit_cli_config(cli_context.config_path) as document:
+                document.update(merge_config(document, data))
 
             print_success("Configuration imported and saved")
 
