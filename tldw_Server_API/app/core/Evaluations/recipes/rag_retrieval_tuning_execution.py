@@ -111,6 +111,7 @@ def summarize_candidate_metrics(
     *,
     first_pass_hits: list[Mapping[str, Any]],
     reranked_hits: list[Mapping[str, Any]],
+    observed_rankings: bool = False,
     target_grades: list[int] | None = None,
     first_pass_k: int | None = None,
     rerank_k: int | None = None,
@@ -118,7 +119,9 @@ def summarize_candidate_metrics(
     """Score judged rankings; grade-only historical callers retain version 1 semantics."""
     if target_grades is None:
         first = _extract_grades(first_pass_hits)
-        second = _extract_grades(reranked_hits) or first
+        second = _extract_grades(reranked_hits)
+        if not observed_rankings and not second:
+            second = first
         recall, quality = _normalized_grade_average(first), _ndcg(second)
         first_count, second_count = len(first), len(second)
         version = 1

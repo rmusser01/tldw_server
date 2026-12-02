@@ -203,6 +203,7 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
         *,
         first_pass_hits: list[Mapping[str, Any]],
         reranked_hits: list[Mapping[str, Any]],
+        observed_rankings: bool = False,
         target_grades: list[int] | None = None,
         first_pass_k: int | None = None,
         rerank_k: int | None = None,
@@ -211,6 +212,7 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
         return summarize_candidate_metrics_helper(
             first_pass_hits=first_pass_hits,
             reranked_hits=reranked_hits,
+            observed_rankings=observed_rankings,
             target_grades=target_grades,
             first_pass_k=first_pass_k,
             rerank_k=rerank_k,

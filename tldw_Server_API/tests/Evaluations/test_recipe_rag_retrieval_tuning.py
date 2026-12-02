@@ -557,6 +557,11 @@ def test_execution_report_falls_back_to_first_pass_quality_when_no_rerank_hits()
     assert result["post_rerank_quality_score"] == 1.0
 
 
+def test_observed_grade_only_empty_stage_preserves_zero_hits() -> None:
+    result = summarize_candidate_metrics(first_pass_hits=[{"grade": 3}], reranked_hits=[], observed_rankings=True)
+    assert result["metrics"]["post_rerank_hit_count"] == result["post_rerank_quality_score"] == 0  # nosec B101
+
+
 def test_build_unified_rag_request_maps_corpus_scope_and_candidate_settings() -> None:
     request = build_unified_rag_request(
         query="find the architecture note",
