@@ -470,6 +470,16 @@ class WorkflowsBackendConnection:
 
 
 @dataclass
+class WorkflowEventSummary:
+    """Run-wide totals and the last five event types in replay order."""
+
+    event_count: int
+    latest_event_seq: int
+    webhook_delivery_count: int
+    latest_event_types: list[str]
+
+
+@dataclass
 class WorkflowDefinition:
     id: int
     tenant_id: str
@@ -2536,6 +2546,38 @@ class WorkflowsDatabase:
             raise
         finally:
             self._release_sqlite(conn)
+
+    def get_event_summary(self, run_id: str) -> WorkflowEventSummary:
+        """Read totals and the five newest event types from the same database snapshot."""
+        sql = """
+            WITH totals AS (
+                SELECT COUNT(*) AS event_count, COALESCE(MAX(event_seq), 0) AS latest_event_seq,
+                       COUNT(CASE WHEN event_type = 'webhook_delivery' THEN 1 END) AS webhook_delivery_count
+                FROM workflow_events WHERE run_id = ?
+            ), recent AS (
+                SELECT event_seq, event_id, event_type FROM workflow_events WHERE run_id = ?
+                ORDER BY event_seq DESC, event_id DESC LIMIT 5
+            )
+            SELECT totals.*, recent.event_type FROM totals LEFT JOIN recent ON 1 = 1
+            ORDER BY recent.event_seq, recent.event_id
+            """
+        params = (run_id, run_id)
+        if self._using_backend():
+            with self.backend.transaction() as conn:
+                rows = self._rows_from_result(self._execute_backend(sql, params, connection=conn))
+        else:
+            conn = self._acquire_sqlite()
+            try:
+                rows = conn.execute(sql, params).fetchall()
+            finally:
+                self._release_sqlite(conn)
+        totals = rows[0]
+        return WorkflowEventSummary(
+            event_count=totals["event_count"],
+            latest_event_seq=totals["latest_event_seq"],
+            webhook_delivery_count=totals["webhook_delivery_count"],
+            latest_event_types=[row["event_type"] for row in rows if row["event_type"] is not None],
+        )
 
     def get_events(self, run_id: str, since: int | None = None, limit: int = 500, types: list[str] | None = None) -> list[dict[str, Any]]:
         sql = "SELECT * FROM workflow_events WHERE run_id = ?"
