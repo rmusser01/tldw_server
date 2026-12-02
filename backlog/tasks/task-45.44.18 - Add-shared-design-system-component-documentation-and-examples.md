@@ -49,11 +49,11 @@ Base commit 2053ec5ad4, fetched after #3657 merged. ADR required: no. The guide 
 
 The guide includes working examples for loading, empty, blocked, recovery, and compact status UI, with links to shipping code and migration verification. Independent review confirmed the supported exports and led to a visible initial loading label, a text-only recovery alert, and an epic link that works in a GitHub issue body.
 
-Passed 27 focused component tests and five rendered example checks. Typechecked all three TSX blocks against the shared UI and verified 14 repository link targets. The product-state verifier exits 1 with byte-identical output on this branch and on clean dev, including 132 blocked findings, 28 stale entries, and 35 active baseline exceptions. The base update leaves all verifier inputs byte-identical. Bandit is inapplicable to Markdown changes.
+Original #3668 verification passed 27 focused component tests and five rendered example checks. Typechecked all three TSX blocks against the shared UI and verified 14 repository link targets. The product-state verifier exits 1 with byte-identical output on this branch and on clean dev, including 132 blocked findings, 28 stale entries, and 35 active baseline exceptions. The base update leaves all verifier inputs byte-identical. Bandit is inapplicable to Markdown changes.
 
-The implementation is ready for a PR. Retain the open GitHub status and leave the PR-link criterion unchecked until publication. The repository copy of the epic links to the guide.
+Before #3668 opened, the PR-link criterion remained pending. The repository copy of the epic links to the guide.
 Pull request: https://github.com/rmusser01/tldw_server/pull/3668. GitHub retains the public issue status.
-Consolidated with the advisory styling drift delivery record from PR #3670. PR #3668 remains the source of the contributor examples and their original verification. No new ADR is required for documenting shipped components.
+PR #4033 combines this guide with the advisory styling drift delivery record from PR #3670. Independent review clarified that the LoadingState example applies to first load, so a refresh can keep existing data visible. PR #3668 remains the source of the contributor examples and their original verification. No new ADR is required for documenting shipped components.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

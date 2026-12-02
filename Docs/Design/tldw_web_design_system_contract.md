@@ -434,10 +434,11 @@ Git `skip-worktree` or `assume-unchanged` flags on relevant inputs produce a
 `limited-git-provenance` error: `status` is `incomplete` and `dirtySource` is
 `null` (unknown), never falsely clean, including sparse-checkout inputs.
 
-The `UI Design-System Drift Report` workflow runs independently on UI/reporting
-pull requests to `dev`/`main` and manual dispatch. It waits for the existing
-license verdict before executing PR code, checks out the PR head (or selected
-manual SHA), and uses read-only permissions without persisted checkout credentials.
+The `UI Design-System Drift Report` workflow runs on UI and reporter changes in
+pull requests targeting `main` and on manual dispatch. For `dev` changes, use
+the local command above. Before executing PR code the workflow waits for the
+license verdict, checks out the PR head (or selected manual SHA), and uses
+read-only permissions without persisted checkout credentials. [ADR-106](../ADR/106-dev-pr-sanity-only.md)
 The reporter job is advisory (`continue-on-error: true`), not required by any
 build or merge gate. The full JSON is uploaded as
 `ui-design-system-drift-<source SHA>` and the job summary shows at most 25 findings,

@@ -22,25 +22,26 @@ severity. [Design-system contract](tldw_web_design_system_contract.md) ·
 Show the empty state after a successful load confirms there are no items. For
 filtered results, explain how to change or clear the filters. Keep usable data
 visible during a background refresh and announce progress close to that data.
-Show a visible loading label on first render. A status element that stays
-mounted can also announce later updates. [WCAG status technique](https://www.w3.org/WAI/WCAG22/Techniques/aria/ARIA22) ·
+This example shows the initial load before any data is available. Show a visible
+loading label on first render. A status element that stays mounted can also
+announce later updates. [WCAG status technique](https://www.w3.org/WAI/WCAG22/Techniques/aria/ARIA22) ·
 [Recent Study Sessions](../../apps/packages/ui/src/components/Flashcards/components/RecentStudySessions.tsx)
 
 ```tsx
 import type { ReactNode } from "react"
 import { EmptyState, LoadingState } from "@/components/ui"
 
-export function SourcesLoading({ loading, children }: {
-  loading: boolean
+export function SourcesLoading({ initialLoading, children }: {
+  initialLoading: boolean
   children: ReactNode
 }) {
   return (
     <>
       <p role="status">
-        {loading ? "Loading workspace sources" : ""}
+        {initialLoading ? "Loading workspace sources" : ""}
       </p>
-      <div aria-busy={loading}>
-        {loading ? <LoadingState mode="skeleton" rows={3} /> : children}
+      <div aria-busy={initialLoading}>
+        {initialLoading ? <LoadingState mode="skeleton" rows={3} /> : children}
       </div>
     </>
   )

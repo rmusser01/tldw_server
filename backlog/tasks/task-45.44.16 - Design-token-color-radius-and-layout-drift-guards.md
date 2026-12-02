@@ -63,6 +63,8 @@ Fresh local verification on clean 2053ec5ad4 used Node 24.6.0 and Bun 1.3.2. The
 Hosted validation: verified the report generation, upload, and job-summary steps and downloaded the resulting JSON from https://github.com/rmusser01/tldw_server/actions/runs/46053191753/job/140694788637. The artifact reports complete and clean provenance at ed36f29369, a post-delivery PR head, with 3,863 analyzed files and zero operational errors. Five documentation links or anchors and git diff --check passed. Bandit is inapplicable because the closeout changes only Markdown.
 Closeout pull request: https://github.com/rmusser01/tldw_server/pull/3670
 Consolidated with the shared component examples from PR #3668. PR #3670 remains the source of this historical closeout and PR #3294 remains the implementation. ADR-098 remains proposed and the report stays advisory.
+Combined replacement: https://github.com/rmusser01/tldw_server/pull/4033
+The replacement updates the usage guide to match ADR-106 and the current workflow: the hosted report runs for matching main PRs or manual dispatch. The older hosted run remains delivery evidence.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
