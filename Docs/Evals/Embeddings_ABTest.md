@@ -5,7 +5,7 @@ A/B testing of embeddings compares two or more embedding models on the same corp
 
 ## v2 Delivery Summary
 - Queued execution via Jobs backend with retry/backoff and explicit per-arm build states.
-- Deterministic collection hashing + reuse within a test lifecycle; cleanup removes collections and A/B DB/idempotency rows.
+- Automatic cleanup releases vector collections. Completed test status, results, exports and replay keys remain available until the owner deletes the experiment.
 - Governance enforcement (allowlists + quotas) at API and worker boundaries.
 - Observability via structured logs and Prometheus metrics for arm builds and run durations.
 - Export tooling with stable JSON/CSV schema and contract coverage.
@@ -111,9 +111,11 @@ Idempotency:
 - Allowlist violations return HTTP 403; quota violations return HTTP 429. Worker runs fail fast with a non-retryable policy error.
 
 ## Storage & Audit
-- Per-arm collections stored under user namespace: `user_{user_id}_abtest_{test_id}_arm_{i}`
+- New arms use the collection name `user_{user_id}_abtest_{test_id}_arm_{i}`. Rebuilding an arm can add a generation suffix so experiments using its previous vectors can keep searching them.
 - Collection metadata includes `embedding_model`, `embedding_provider`, `embedding_dim`, and when applicable, `hf_revision` or `onnx_sha`.
-- When `reuse_existing` is enabled, collections may be reused across tests created by the same actor; reused arms record `shared_collection=true` with `shared_origin_test_id` in metadata. Cleanup skips shared collections to avoid deleting active reuse targets.
+- With `reuse_existing`, experiments created by the same actor can share one collection. The stored arm's `collection_name` identifies its current vectors. Historical `shared_collection` and `shared_origin_test_id` metadata describe reuse.
+- `cleanup_policy.on_complete` releases an experiment's collection references after scoring. `ttl_hours` schedules the same operation for later. Both clear the arm's collection name and retain the scores, query history, status and idempotency records. The last referencing arm releases the physical collection. An explicit DELETE also removes the experiment and its replay keys.
+- Collection publication and final deletion serialize with other reference changes for that owner. A failed vector deletion leaves the reference available for retry. Immediate cleanup requests a cleanup job on failure, and an operator can retry an explicit DELETE after the vector store recovers.
 
 ## Exports
 - CSV export includes: `result_id, arm_id, query_id, ranked_ids, latency_ms, metrics_json`.
