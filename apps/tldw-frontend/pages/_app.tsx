@@ -90,6 +90,8 @@ const SECONDARY_WARM_PREFETCH_ROUTES = [
 ] as const
 
 const DEGRADED_READINESS_ROUTES = new Set(["/chat", "/research-workspace"])
+// Signed-out pages: no login redirect, no layout, no first-run gate.
+const PUBLIC_AUTH_ROUTES = new Set(["/login", "/auth/magic-link", "/auth/reset-password"])
 
 const PREFETCH_STEP_DELAY_MS = 250
 const PREFETCH_IDLE_TIMEOUT_MS = 2000
@@ -273,7 +275,7 @@ export default function App({ Component, pageProps }: AppProps) {
     pathname.length > 1 && pathname.endsWith("/")
       ? pathname.slice(0, -1)
       : pathname
-  const isPublicAuthRoute = routePath === "/login"
+  const isPublicAuthRoute = PUBLIC_AUTH_ROUTES.has(routePath)
   const isSetupRoute = routePath === "/setup"
   const isDebugRoute =
     routePath === "/__debug__" || routePath.startsWith("/__debug__/")

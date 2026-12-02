@@ -316,6 +316,24 @@ describe("background STT audio protocol", () => {
     })
   })
 
+  it.each(["auth", "config"])("closes the STT socket when sending the initial %s frame fails", async (failedFrame) => {
+    const port = connectRuntimePort("tldw:stt")
+    port.postMessage({ action: "connect" })
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1))
+
+    const ws = MockWebSocket.instances[0]
+    const send = ws.send.bind(ws)
+    vi.spyOn(ws, "send").mockImplementation((payload) => {
+      if (JSON.parse(payload).type === failedFrame) throw new Error("Socket send failed")
+      send(payload)
+    })
+    ws.open()
+
+    expect(port.messages).toContainEqual(expect.objectContaining({ event: "error" }))
+    expect(port.messages).not.toContainEqual({ event: "open" })
+    expect(ws.readyState).toBe(MockWebSocket.CLOSED)
+  })
+
   it("uses matching extension session auth in the STT first frame and ignores cookie markers", async () => {
     storageState.tldwConfig = {
       serverUrl: "https://api.example.test",

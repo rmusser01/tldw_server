@@ -5,9 +5,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 
 pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_full_fixtures"]
 
@@ -56,6 +56,18 @@ def test_collections_postgres_round_trip(request: pytest.FixtureRequest, monkeyp
     )
     assert item.id > 0
     assert item.is_new is True
+
+    saved = db.create_highlight(
+        item_id=item.id, quote="ÉTUDE%_", note="Bridge", color=None, start_offset=None, end_offset=None
+    )
+    other = CollectionsDatabase.from_backend(user_id="2", backend=backend)
+    other.create_highlight(
+        item_id=item.id, quote="ÉTUDE%_", note="Bridge", color="yellow", start_offset=None, end_offset=None
+    )
+    rows, total = db.list_reading_highlights(q="étude%_ bridge", color="yellow", size=1)
+    assert (total, [(h.id, h.item_title) for h in rows]) == (1, [(saved.id, "Postgres Collections")])
+    assert db.list_reading_highlights(q="%x", size=1) == ([], 0)
+    assert db.list_reading_highlights(page=2, size=1) == ([], 1)
 
     tpl = db.create_output_template(
         name="Default Summary",

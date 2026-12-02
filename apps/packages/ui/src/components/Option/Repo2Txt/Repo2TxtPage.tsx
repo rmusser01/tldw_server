@@ -42,16 +42,21 @@ export function Repo2TxtPage() {
   const [provider, setProvider] = useState<IProvider | null>(null)
   const [githubUrl, setGithubUrl] = useState("")
   const [filterText, setFilterText] = useState("")
+  const [filePage, setFilePage] = useState(1)
   const [output, setOutput] = useState("")
   const [busy, setBusy] = useState(false)
   const [statusMessage, setStatusMessage] = useState<string>("")
   const [sourceLoaded, setSourceLoaded] = useState(false)
 
-  const filteredNodes = useMemo(() => {
+  const files = useMemo(
+    () => nodes.filter((node) => node.type === "blob"),
+    [nodes]
+  )
+  const filteredFiles = useMemo(() => {
     const query = filterText.trim().toLowerCase()
-    if (!query) return nodes
-    return nodes.filter((node) => node.path.toLowerCase().includes(query))
-  }, [nodes, filterText])
+    if (!query) return files
+    return files.filter((file) => file.path.toLowerCase().includes(query))
+  }, [files, filterText])
 
   const activeOperation = useRef<AbortController | null>(null)
   useEffect(() => () => activeOperation.current?.abort(), [])
@@ -59,6 +64,7 @@ export function Repo2TxtPage() {
   const resetSource = () => {
     setProvider(null)
     setSourceLoaded(false)
+    setFilePage(1)
     setOutput("")
     setStatusMessage("")
     store.getState().setNodes([])
@@ -172,8 +178,8 @@ export function Repo2TxtPage() {
 
   const handleGenerate = async () => {
     if (!provider) return
-    const selectedNodes = nodes
-      .filter((node) => node.type === "blob" && selectedPaths.has(node.path))
+    const selectedNodes = files
+      .filter((node) => selectedPaths.has(node.path))
       .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     if (selectedNodes.length === 0) {
       setOutput("")
@@ -264,12 +270,17 @@ export function Repo2TxtPage() {
         />
         <AdvancedFilters
           filterText={filterText}
-          onFilterTextChange={setFilterText}
-          totalCount={nodes.filter((node) => node.type === "blob").length}
+          onFilterTextChange={(text) => {
+            setFilterText(text)
+            setFilePage(1)
+          }}
+          totalCount={files.length}
           selectedCount={selectedPaths.size}
         />
         <FileTree
-          nodes={filteredNodes}
+          files={filteredFiles}
+          page={filePage}
+          onPageChange={setFilePage}
           selectedPaths={selectedPaths}
           onTogglePath={handleTogglePath}
           disabled={busy}

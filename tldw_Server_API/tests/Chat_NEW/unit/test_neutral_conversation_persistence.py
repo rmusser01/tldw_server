@@ -19,7 +19,7 @@ async def test_fallback_assistant_preserves_neutral_conversation_and_history(
     """Two persisted turns must stay on the caller's neutral conversation."""
     db = populated_chacha_db
     if scope_type == "workspace":
-        db.upsert_workspace("workspace-continuity", "Continuity workspace")
+        db.workspace_store.upsert_workspace("workspace-continuity", "Continuity workspace")
     conversation_id = db.add_conversation(
         {
             "title": "Neutral chat",

@@ -21,9 +21,16 @@ from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
 from tldw_Server_API.app.core.Embeddings import media_embeddings as _media_embeddings
 from tldw_Server_API.app.core.Embeddings.media_embeddings import _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS
+from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 import tldw_Server_API.app.api.v1.utils.rag_cache as _rag_cache
 import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as _ChromaDB_Library
 import tldw_Server_API.app.core.Embeddings.jobs_adapter as _jobs_adapter
+
+def _refuse_unimplemented_provider(provider: str) -> None:
+    message = unimplemented_provider_message(provider)
+    if message:
+        raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=message)
+
 
 router = APIRouter(prefix="/media", tags=["media-embeddings"])
 
@@ -206,6 +213,7 @@ async def generate_embeddings(
         request.embedding_model,
         request.embedding_provider,
     )
+    _refuse_unimplemented_provider(embedding_provider)
 
     try:
         # Generate embeddings in per-user collection
@@ -296,6 +304,7 @@ async def generate_embeddings_batch(
         request.embedding_model,
         request.embedding_provider,
     )
+    _refuse_unimplemented_provider(embedding_provider)
 
     user_id = resolve_user_id_for_request(
         current_user,
@@ -392,9 +401,10 @@ async def search_embeddings(
         request.embedding_model,
         request.embedding_provider,
     )
+    _refuse_unimplemented_provider(embedding_provider)
 
     try:
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import create_embeddings_batch_async
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async
         query_metadata = {"user_id": user_id}
 
         query_embeddings = await create_embeddings_batch_async(

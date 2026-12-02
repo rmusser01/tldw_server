@@ -3,6 +3,7 @@ import {
   ChatMessage,
   ChatCompletionRequest,
   type ChatCompletionContentPart,
+  type ChatCompletionToolCall,
   type ChatResearchContext
 } from "./TldwApiClient"
 import { extractTokenFromChunk } from "@/utils/extract-token-from-chunk"
@@ -400,6 +401,11 @@ export type { ChatCompletionDebugSnapshot }
 export interface ChatStreamChunk {
   tldw_history_admission_v1?: unknown
   tldw_history_result_v1?: unknown
+  tldw_conversation_id?: string
+  tldw_user_message_id?: string
+  tldw_message_id?: string
+  success?: boolean
+  error?: unknown
   additional_kwargs?: { reasoning_content?: string }
   id?: string
   object?: string
@@ -415,6 +421,7 @@ export interface ChatStreamChunk {
         index?: number
         id?: string
         type?: "function"
+        extra_content?: ChatCompletionToolCall["extra_content"]
         function?: {
           name?: string
           arguments?: string

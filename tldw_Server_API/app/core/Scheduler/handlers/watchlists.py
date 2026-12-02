@@ -23,6 +23,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.Scheduler.base.registry import task
 from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
@@ -63,6 +64,9 @@ async def watchlist_run(payload: dict[str, Any]) -> dict[str, Any]:
         uid_int = int(user_id)
     except Exception:
         raise ValueError("watchlist_run: user_id must be int-like") from None
+
+    if await blocked_owners.owner_blocked_async(uid_int):
+        return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
 
     tenant_id = payload.get("tenant_id")
     if tenant_id is not None:
@@ -105,6 +109,12 @@ async def watchlists_enrich_output(payload: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         raise ValueError("watchlists_enrich_output: output_id and user_id must be int-like") from None
 
+    if await blocked_owners.owner_blocked_async(user_id_int):
+        output_enrichment_handler.mark_enrichment_skipped(
+            output_id=output_id_int, user_id=user_id_int, reason=blocked_owners.OWNER_BLOCKED_REASON
+        )
+        return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
+
     grouping_config = payload.get("grouping_config")
     if grouping_config is not None and not isinstance(grouping_config, dict):
         raise ValueError("watchlists_enrich_output: grouping_config must be a dict when provided")
@@ -134,6 +144,14 @@ async def watchlists_deliver_briefing(payload: dict[str, Any]) -> dict[str, Any]
     confirmed = payload.get("confirmed_unknown_adapters") or []
     if not isinstance(requested, list) or not isinstance(confirmed, list):
         raise ValueError("watchlists_deliver_briefing: adapter lists must be lists")
+    if await blocked_owners.owner_blocked_async(user_id):
+        briefing_delivery.record_delivery_skipped(
+            user_id=user_id,
+            occurrence_id=occurrence_id,
+            requested_adapters={str(adapter) for adapter in requested},
+            reason=blocked_owners.OWNER_BLOCKED_REASON,
+        )
+        return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
     audio_dependency_task_id = payload.get("audio_dependency_task_id")
     if audio_dependency_task_id:
         briefing_delivery.assert_audio_dependency_ready(

@@ -133,6 +133,12 @@ const nextConfig = {
           },
         ],
       },
+      // Mailed links put a token in the /auth page URL: no request the page
+      // makes may carry it in Referer. The last matching rule wins for a key.
+      {
+        source: '/auth/:path*',
+        headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
+      },
     ];
   },
   async redirects() {

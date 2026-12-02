@@ -895,6 +895,60 @@ def test_receipt_is_server_owned_verified_atomic_result(
         assert "tldw_history_result_v1" not in events[0]
 
 
+@pytest.mark.parametrize("scenario", ["null-error", "token-limit"])
+def test_selected_stream_receipt_keeps_provider_terminal_meaning(selected_api, monkeypatch, scenario):
+    client, db, cid, headers = selected_api
+    body = body_for(client, cid, headers, True)
+    delta = {"choices": [{"delta": {"content": "Answer"}}]}
+    if scenario == "null-error":
+        delta["error"] = None
+    frames_before_done = ["data: " + json.dumps(delta) + "\n\n"]
+    if scenario == "token-limit":
+        frames_before_done.append('data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n')
+    monkeypatch.setattr(
+        chat_service, "perform_chat_api_call", lambda *args, **kwargs: iter([*frames_before_done, "data: [DONE]\n\n"])
+    )
+
+    response = client.post("/api/v1/chat/completions", headers=headers, json=body)
+
+    assert response.status_code == 200, response.text
+    events = frames(response, True)
+    verified = [event for event in events if "tldw_history_result_v1" in event]
+    assert len(verified) == 1, response.text
+    receipt = verified[0]["tldw_history_result_v1"]
+    assert db.get_message_by_id(receipt["result_message_id"])["content"] == "Answer"
+    assert db.count_messages_for_conversation(cid) == 2
+    if scenario == "token-limit":
+        assert [
+            choice["finish_reason"] for event in events for choice in event.get("choices", []) if "finish_reason" in choice
+        ] == ["length"]
+        assert db.get_message_metadata(receipt["result_message_id"])["extra"]["finish_reason"] == "length"
+
+
+@pytest.mark.parametrize("same_chunk", [False, True], ids=["separate-chunk", "same-chunk"])
+def test_selected_stream_validates_unsupported_projection_after_done(selected_api, monkeypatch, same_chunk):
+    client, db, cid, headers = selected_api
+    body = body_for(client, cid, headers, True)
+    prefix = 'data: {"choices":[{"delta":{"content":"prefix"}}]}\n\n'
+    done = "data: [DONE]\n\n"
+    malformed = 'data: {"choices":[{"delta":{"role":"user","content":"invalid"}}]}\n\n'
+    tail = [done + malformed] if same_chunk else [done, malformed]
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", lambda *args, **kwargs: iter([prefix, *tail]))
+
+    response = client.post("/api/v1/chat/completions", headers=headers, json=body)
+
+    assert response.status_code == 200, response.text
+    events = frames(response, True)
+    assert any(
+        choice.get("delta", {}).get("content") == "prefix"
+        for event in events
+        for choice in event.get("choices", [])
+    )
+    assert any(event.get("error") is not None for event in events), response.text
+    assert not any("tldw_history_result_v1" in event or "tldw_message_id" in event for event in events)
+    assert db.count_messages_for_conversation(cid) == 1
+
+
 @pytest.fixture
 def raw_output_moderation(monkeypatch, redacted_text):
     """Exercise output redaction with the actual evaluator and a local-only policy."""

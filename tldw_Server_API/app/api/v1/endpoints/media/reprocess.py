@@ -10,6 +10,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, rbac
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.core.Embeddings import ChromaDB_Library, media_embeddings as _media_embeddings
+from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.api.v1.schemas.media_request_models import ReprocessMediaRequest
 from tldw_Server_API.app.api.v1.schemas.media_response_models import ReprocessMediaResponse
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
@@ -140,6 +141,18 @@ def _delete_embeddings_for_media(media_id: int, user_id: str) -> None:
         logger.warning("Failed to verify embeddings delete")
 
 
+def _embedding_model_and_provider(request: ReprocessMediaRequest) -> tuple[Any, Any]:
+    embedding_model = request.embedding_model or settings.get(
+        "embedding_model",
+        _media_embeddings.DEFAULT_EMBEDDING_MODEL,
+    )
+    embedding_provider = request.embedding_provider or settings.get(
+        "embedding_provider",
+        _media_embeddings.DEFAULT_EMBEDDING_PROVIDER,
+    )
+    return embedding_model, embedding_provider
+
+
 async def _generate_embeddings(
     *,
     media_id: int,
@@ -150,14 +163,7 @@ async def _generate_embeddings(
     cache_namespaces: list[str] | None = None,
 ) -> None:
     try:
-        embedding_model = request.embedding_model or settings.get(
-            "embedding_model",
-            _media_embeddings.DEFAULT_EMBEDDING_MODEL,
-        )
-        embedding_provider = request.embedding_provider or settings.get(
-            "embedding_provider",
-            _media_embeddings.DEFAULT_EMBEDDING_PROVIDER,
-        )
+        embedding_model, embedding_provider = _embedding_model_and_provider(request)
         result = await _media_embeddings.generate_embeddings_for_media(
             media_id=media_id,
             media_content=media_payload,
@@ -226,6 +232,11 @@ async def reprocess_media_item(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Nothing to reprocess (chunking and embeddings both disabled).",
         )
+    if payload.generate_embeddings:
+        model_name, provider_name = _embedding_model_and_provider(payload)
+        unimplemented = unimplemented_provider_message(provider_name, model_name)
+        if unimplemented:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=unimplemented)
 
     chunks_created: int | None = None
     if payload.perform_chunking:

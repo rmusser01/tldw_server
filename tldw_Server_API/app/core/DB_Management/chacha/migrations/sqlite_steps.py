@@ -2424,6 +2424,44 @@ def _migrate_from_v85_to_v86(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_from_v86_to_v87_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Reconcile the two V86 catalogs without rebuilding existing link rows."""
+    message_order_schema.ensure_sqlite_chat_catalog(
+        ctx.backend, conn, schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_SQLITE,
+    )
+    if not ctx.backend.table_exists("document_chat_links", connection=conn):
+        for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA:
+            conn.execute(statement)
+    verify_sqlite_v87_catalog(conn)
+    conn.execute(
+        "UPDATE db_schema_version SET version = 87 WHERE schema_name = ? AND version = 86",
+        (ctx.schema_name,),
+    )
+    if sqlite_schema._get_db_version(ctx, conn) != 87:
+        raise SchemaError("Chat catalog convergence failed SQLite version verification.")  # noqa: TRY003
+
+
+def verify_sqlite_v87_catalog(conn: sqlite3.Connection) -> None:
+    """Verify the link catalog and active insertion-order triggers without DDL."""
+    rows = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE (type = 'table' AND name = 'document_chat_links') "
+        "OR (type = 'index' AND name = 'idx_document_chat_links_owner_media')"
+    ).fetchall()
+    actual = {" ".join(row[0].split()) for row in rows}
+    expected = {" ".join(statement.split()) for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA}
+    if actual != expected:
+        raise SchemaError("Document chat links SQLite schema is missing or unsafe.")  # noqa: TRY003
+    order_objects = conn.execute(
+        "SELECT count(*) FROM sqlite_master "
+        "WHERE (type = 'table' AND name = 'message_insertion_order') "
+        "OR (type = 'trigger' AND ("
+        "(tbl_name = 'messages' AND name = 'messages_record_insertion_order') OR "
+        "(tbl_name = 'message_insertion_order' AND name = 'message_insertion_order_immutable')))"
+    ).fetchone()
+    if order_objects[0] != 3:
+        raise SchemaError("Message insertion order SQLite catalog is incomplete.")  # noqa: TRY003
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2511,4 +2549,5 @@ SQLITE_STEPS: dict[int, str] = {
     83: "_migrate_from_v83_to_v84_sqlite",
     84: "migrate_sqlite_transcripts",
     85: "_migrate_from_v85_to_v86",
+    86: "_migrate_from_v86_to_v87_sqlite",
 }

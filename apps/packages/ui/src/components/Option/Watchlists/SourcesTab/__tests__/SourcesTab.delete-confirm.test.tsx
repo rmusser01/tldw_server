@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { SourcesTab } from "../SourcesTab"
 
@@ -32,19 +33,13 @@ const mocks = vi.hoisted(() => ({
   updateWatchlistSourceMock: vi.fn(),
   showUndoNotificationMock: vi.fn(),
   modalConfirmMock: vi.fn(),
-  storeStateRef: { current: {} as Record<string, any> },
-  tMock: (key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-    if (typeof defaultValue !== "string") return key
-    if (!options) return defaultValue
-    return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options[token] ?? ""))
-  }
+  storeStateRef: { current: {} as Record<string, any> }
 }))
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: mocks.tMock
-  })
-}))
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return { useTranslation: () => ({ t: watchlistsT }) }
+})
 
 vi.mock("antd", () => {
   const Button = ({ children, onClick, loading, disabled, danger: _danger, ...rest }: any) => (
@@ -178,6 +173,7 @@ vi.mock("@/utils/dateFormatters", () => ({
 }))
 
 vi.mock("@/services/watchlists", () => ({
+  getWatchlistSettings: vi.fn().mockResolvedValue({ forums_enabled: false }),
   checkWatchlistSourcesNow: (...args: any[]) => mocks.checkWatchlistSourcesNowMock(...args),
   createWatchlistSource: (...args: any[]) => mocks.createWatchlistSourceMock(...args),
   deleteWatchlistSource: (...args: any[]) => mocks.deleteWatchlistSourceMock(...args),
@@ -290,7 +286,7 @@ describe("SourcesTab delete confirmation copy", () => {
   it("shows undo-window copy for single-feed delete confirmation", async () => {
     render(<SourcesTab />)
 
-    fireEvent.click(screen.getByLabelText("Delete source: Feed 101"))
+    fireEvent.click(await screen.findByLabelText("Delete feed: Feed 101"))
 
     await waitFor(() => {
       expect(mocks.modalConfirmMock).toHaveBeenCalledTimes(1)
@@ -317,7 +313,7 @@ describe("SourcesTab delete confirmation copy", () => {
 
     render(<SourcesTab />)
 
-    fireEvent.click(screen.getByLabelText("Delete source: Feed 101"))
+    fireEvent.click(await screen.findByLabelText("Delete feed: Feed 101"))
 
     await waitFor(() => {
       expect(mocks.modalConfirmMock).toHaveBeenCalledTimes(1)
@@ -341,7 +337,7 @@ describe("SourcesTab delete confirmation copy", () => {
   it("surfaces undo-window timing in bulk delete confirmation", async () => {
     render(<SourcesTab />)
 
-    fireEvent.click(screen.getByTestId("select-source-101"))
+    fireEvent.click(await screen.findByTestId("select-source-101"))
     fireEvent.click(screen.getByText("Delete"))
 
     await waitFor(() => {
@@ -361,7 +357,7 @@ describe("SourcesTab delete confirmation copy", () => {
   it("keeps partial bulk-undo failure guidance actionable", async () => {
     render(<SourcesTab />)
 
-    fireEvent.click(screen.getByTestId("select-source-101"))
+    fireEvent.click(await screen.findByTestId("select-source-101"))
     fireEvent.click(screen.getByTestId("select-source-202"))
     fireEvent.click(screen.getByText("Delete"))
 

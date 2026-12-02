@@ -204,7 +204,7 @@ From `apps/tldw-frontend/` (scripts live in `apps/tldw-frontend/package.json`; u
 
 - `lint` – run ESLint against the codebase.
 - `test` – run Vitest unit tests (for example, auth error mapping).
-- `test:integration` – start the backend (optional) and run frontend tests + smoke checks (runs `Helper_Scripts/run-frontend-integration.sh` for flags and env).
+- `test:integration` – check backend readiness, run the backend integration tests, then run this WebUI's Vitest suite once.
 - `build` – branch-aware artifact build. On `main` it produces the production quickstart artifact; on other branches it produces the development artifact.
 - `build:prod` / `build:dev` – explicit production or development artifact overrides.
 - `compile` – branch-aware webpack validation build using the same profile contract.
@@ -220,6 +220,8 @@ bun run test:integration
 # npm fallback:
 # npm run test:integration
 ```
+
+To run the standalone admin suite through the same harness, run `bash Helper_Scripts/run-frontend-integration.sh` from the repository root.
 
 Common options:
 

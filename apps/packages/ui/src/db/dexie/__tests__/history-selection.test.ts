@@ -102,9 +102,9 @@ const row = (id: string, parent?: string | null) => ({
   ...(parent !== undefined ? { parent_message_id: parent } : {})
 })
 const view = (
-  owner: any,
-  cursor: any = { kind: "empty" },
-  interpretation: any = { kind: "parent_graph_v1" }
+  owner: Pick<HistoryViewSelectionV1, "owner_key">,
+  cursor: HistoryViewSelectionV1["cursor"] = { kind: "empty" },
+  interpretation: HistoryViewSelectionV1["interpretation"] = { kind: "parent_graph_v1" }
 ): HistoryViewSelectionV1 => ({
   owner_key: owner.owner_key,
   conversation_id: "chat",
@@ -1976,7 +1976,10 @@ it("a native Continue recovery keeps its own action, like a regeneration", async
 })
 it.each(["client", "before_message"])("regeneration recovery refuses unsupported %s persistence or boundary", async boundary => {
   const owner = await history.getLocalHistoryOwner("chat")
-  const origin = view(owner, { kind: boundary === "client" ? "after_message" : "before_message", message_id: "original-assistant" })
+  const origin = view(owner, {
+    kind: boundary === "client" ? "after_message" : "before_message",
+    message_id: "original-assistant"
+  })
   const pending = regenerationRecovery(origin)
   if (boundary === "client") Object.assign(pending, { persistence: "client", input_id: "u", assistant_id: "a" })
   await expect(history.saveHistoryTurnRecovery(bookmark, origin, pending)).rejects.toThrow("unsupported_history_action")
@@ -2526,7 +2529,7 @@ describe("genuine Roleplay recovery receipt arm", () => {
 
   it("drops unused nested completion diagnostics before durable recovery", async () => {
     const { owner, origin, turn } = await pending()
-    const diagnosticCompletion = {
+    const completionWithDiagnostics = {
       ...completion,
       lorebook_diagnostics: [
         { apiKey: "never-store", nested: { credential: "never-store" } }
@@ -2540,11 +2543,7 @@ describe("genuine Roleplay recovery receipt arm", () => {
       state: "generated_unsaved",
       outcome: "complete",
       settled_message_id: original.assistant_message_id,
-      roleplay_resume: {
-        intent: original,
-        append,
-        completion: diagnosticCompletion
-      }
+      roleplay_resume: { intent: original, append, completion: completionWithDiagnostics }
     })
     const [entry] = await history.loadHistoryTurnRecoveries(bookmark, owner)
     expect(JSON.stringify(entry.turn)).not.toContain("never-store")

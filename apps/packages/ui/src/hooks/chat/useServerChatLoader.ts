@@ -791,7 +791,7 @@ export const useServerChatLoader = ({
   }, [clearOwnedLoading])
 
   React.useEffect(() => {
-    if (!enabled) {
+    if (!enabled || !serverChatId) {
       serverChatLoadRef.current.controller?.abort()
       clearOwnedLoading(ownedLoadingControllerRef.current)
       serverChatLoadRef.current = {
@@ -802,7 +802,7 @@ export const useServerChatLoader = ({
       }
       return
     }
-    if (!serverChatId || assistantMeta?.isLoading) return
+    if (assistantMeta?.isLoading) return
     const deliberateSelection = selectionIntent?.chatId === serverChatId &&
       selectionIntent !== handledSelectionIntent.current
     if (
@@ -811,7 +811,7 @@ export const useServerChatLoader = ({
       shouldSkipLoadedServerChatReload({
         activeServerChatId: serverChatId,
         loadedChatId: serverChatLoadRef.current.chatId,
-        loaded: serverChatLoadRef.current.loaded,
+        loaded: serverChatLoadRef.current.loaded && serverChatMetaLoaded,
         currentMessages: messagesRef.current
       })
     ) {

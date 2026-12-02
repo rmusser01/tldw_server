@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
@@ -17,14 +18,26 @@ from urllib.parse import urlsplit, urlunsplit
 
 #
 # 3rd-party imports
+import asyncpg
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from loguru import logger
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, SecretStr
 
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
     get_or_create_audit_service_for_user_id,
+)
+from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import (
+    get_current_session_id,
+    require_interactive_session,
+)
+from tldw_Server_API.app.core.AuthNZ.device_label import device_label
+from tldw_Server_API.app.core.AuthNZ.interactive_session import (
+    InteractiveSession,
+    install_id_or_none,
+    interactive_required_http_exception,
+    resolve_current_session_id,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
@@ -49,6 +62,8 @@ from tldw_Server_API.app.api.v1.API_Deps.federation_deps import (
 #
 # Local imports
 from tldw_Server_API.app.api.v1.schemas.auth_schemas import (
+    AccountLockResponse,
+    LockAvailabilityResponse,
     DeprecatedUserResponse,
     MagicLinkRequest,
     MagicLinkVerifyRequest,
@@ -69,11 +84,28 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditEventType,
     MandatoryAuditWriteError,
 )
+from tldw_Server_API.app.core.AuthNZ.account_lock import (
+    UNLOCK_PURPOSE,
+    AccountSecurityLockedError,
+    lock_account,
+    lock_availability_for_user,
+    StaleCredentialError,
+    TakeBackUnavailableError,
+    assert_account_not_locked,
+    assert_identity_write_allowed,
+    find_locked_user_by_previous_address,
+    is_security_locked,
+    magic_link_email_allowed,
+    magic_link_email_current,
+    redeem_unlock,
+    resend_unlock_link,
+    take_back_address,
+)
 from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_credential
 from tldw_Server_API.app.core.AuthNZ.csrf_protection import (
     resolve_effective_csrf_enabled,
 )
-from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, is_postgres_backend
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, is_postgres_backend
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
@@ -86,6 +118,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     InvalidTokenError,
     RegistrationError,
     SessionError,
+    SessionReplacedError,
     SessionRevokedException,
     TokenExpiredError,
     WeakPasswordError,
@@ -107,13 +140,19 @@ from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.identity_provider_repo import IdentityProviderRepo
-from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
+from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import SESSION_CAP_REVOKE_REASON
+from tldw_Server_API.app.core.AuthNZ.session_manager import (
+    SessionManager,
+    request_device_id,
+    session_replaced_http_exception,
+)
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.AuthNZ.single_user_session import (
     clear_single_user_session_cookie,
     mint_single_user_session,
     set_single_user_session_cookie,
 )
+from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import get_authnz_transaction_policy
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor, RGRequest
@@ -159,6 +198,7 @@ import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
 import tldw_Server_API.app.core.AuthNZ.auth_governor as _auth_governor
 import tldw_Server_API.app.core.AuthNZ.jwt_service as _jwt_service
 import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
+import tldw_Server_API.app.core.AuthNZ.password_service as _password_service
 import tldw_Server_API.app.core.AuthNZ.settings as __settings
 import tldw_Server_API.app.core.AuthNZ.single_user_session as _single_user_session
 import tldw_Server_API.app.core.AuthNZ.token_blacklist as _token_blacklist
@@ -192,6 +232,8 @@ _AUTH_NONCRITICAL_EXCEPTIONS = (
     TokenExpiredError,
     WeakPasswordError,
 )
+# What storing a password-reset token raises on each backend (aiosqlite re-raises sqlite3 errors).
+_RESET_TOKEN_STORE_ERRORS = (sqlite3.Error, asyncpg.PostgresError)
 
 #######################################################################################################################
 #
@@ -338,6 +380,19 @@ def _mfa_setup_cache_key(user_id: int) -> str:
     return f"mfa:setup:{user_id}"
 
 
+# Why turning MFA on was refused, by the code of ``password_service.current_password_refusal``.
+_MFA_PASSWORD_REFUSALS = {
+    "current_password_required": (
+        "Enter your current password to turn on two-factor authentication. If you sign in with SSO or an email "
+        "link, use Forgot password to set one first."
+    ),
+    "current_password_invalid": (
+        "Current password is incorrect. If you sign in with SSO or an email link, use Forgot password to set one "
+        "first."
+    ),
+}
+
+
 def _get_mfa_setup_ttl_seconds() -> int:
     try:
         ttl = int(os.getenv("MFA_SETUP_TTL_SECONDS", "600"))
@@ -399,7 +454,9 @@ async def _issue_multi_user_tokens(
     jwt_service: JWTService,
     session_manager: SessionManager,
     settings: Settings,
+    credential_checked_at: int | None,
 ) -> TokenResponse:
+    """Create the session and its tokens; ``StaleCredentialError`` when the account was read before an unlock."""
     user_id = int(user["id"])
     username = str(user.get("username") or "")
     client_ip = _auth_request_client_ip(request)
@@ -413,32 +470,36 @@ async def _issue_multi_user_tokens(
         refresh_token=temp_refresh,
         ip_address=client_ip,
         user_agent=user_agent,
+        device_id=request_device_id(request),
+        alert_new_sign_in=True,
+        credential_checked_at=credential_checked_at,
     )
     session_id = int(temp_session_info["session_id"])
 
-    if settings.AUTH_MODE == "multi_user":
-        await _ensure_user_org_membership(user_id, user.get("username"))
+    async with session_manager.revoke_on_failure(session_id, user_id):
+        if settings.AUTH_MODE == "multi_user":
+            await _ensure_user_org_membership(user_id, user.get("username"))
 
-    scope_claims = await _build_scope_claims(user_id)
-    add_claims = dict(scope_claims)
-    add_claims["session_id"] = session_id
-    access_token = jwt_service.create_access_token(
-        user_id=user_id,
-        username=username,
-        role=str(user.get("role") or settings.DEFAULT_USER_ROLE),
-        additional_claims=add_claims,
-    )
-    refresh_token = jwt_service.create_refresh_token(
-        user_id=user_id,
-        username=username,
-        additional_claims=add_claims,
-    )
-    await session_manager.update_session_tokens(
-        session_id=session_id,
-        access_token=access_token,
-        refresh_token=refresh_token,
-    )
-    await _auth_service.update_user_last_login(db, user_id, datetime.utcnow())
+        scope_claims = await _build_scope_claims(user_id)
+        add_claims = dict(scope_claims)
+        add_claims["session_id"] = session_id
+        access_token = jwt_service.create_access_token(
+            user_id=user_id,
+            username=username,
+            role=str(user.get("role") or settings.DEFAULT_USER_ROLE),
+            additional_claims=add_claims,
+        )
+        refresh_token = jwt_service.create_refresh_token(
+            user_id=user_id,
+            username=username,
+            additional_claims=add_claims,
+        )
+        await session_manager.update_session_tokens(
+            session_id=session_id,
+            access_token=access_token,
+            refresh_token=refresh_token,
+        )
+        await _auth_service.update_user_last_login(db, user_id, datetime.utcnow())
     await _safe_audit_log_login_event(
         user_id=user_id,
         username=username,
@@ -639,6 +700,7 @@ async def federation_callback(
         )
 
     db_pool = provisioning_service.db_pool
+    credential_checked_at = int(time.time())  # before the read: a take-back after it refuses the session
     user = await provisioning_service.resolve_user_for_login(
         provider=provider,
         mapped_claims=mapped_claims,
@@ -660,6 +722,7 @@ async def federation_callback(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is inactive. Please contact support.",
         )
+    assert_account_not_locked(user)
 
     await provisioning_service.upsert_identity_link(
         provider=provider,
@@ -676,14 +739,21 @@ async def federation_callback(
     # Autocommit, like get_login_db_connection: the session manager writes on
     # its own connection, which a SQLite BEGIN IMMEDIATE here would block.
     async with db_pool.acquire_statement_autocommit() as db:
-        return await _issue_multi_user_tokens(
-            request=request,
-            db=db,
-            user=user,
-            jwt_service=jwt_service,
-            session_manager=session_manager,
-            settings=settings,
-        )
+        try:
+            return await _issue_multi_user_tokens(
+                request=request,
+                db=db,
+                user=user,
+                jwt_service=jwt_service,
+                session_manager=session_manager,
+                settings=settings,
+                credential_checked_at=credential_checked_at,
+            )
+        except StaleCredentialError:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Sign-in expired. Please sign in again.",
+            ) from None
 
 
 def _current_user_value(user: Any, key: str, default: Any = None) -> Any:
@@ -1236,6 +1306,9 @@ class MFASetupResponse(BaseModel):
 class MFAVerifyRequest(BaseModel):
     """Request to verify MFA setup."""
     token: str = Field(..., description="6-digit TOTP token")
+    current_password: SecretStr | None = Field(
+        default=None, description="The account's current password; required to turn MFA on"
+    )
 
 
 class MFALoginRequest(BaseModel):
@@ -1653,6 +1726,7 @@ async def login(
                 )
 
         # Fetch user from database using sanitized identifier
+        credential_checked_at = int(time.time())  # before the read: a take-back after it refuses the session
         user = await _auth_service.fetch_user_by_login_identifier(db, login_identifier)
 
         # Check if user exists
@@ -1806,11 +1880,12 @@ async def login(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Account is inactive. Please contact support."
             )
+        assert_account_not_locked(user)
 
         # If password needs rehashing, update it
         if needs_rehash:
             new_hash = password_service.hash_password(form_data.password)
-            await update_user_password_hash(db, int(user['id']), new_hash)
+            await update_user_password_hash(db, int(user['id']), new_hash, verified_hash=user['password_hash'])
             logger.info(f"Updated password hash for user {user['username']} with new parameters")
 
         # Attach user_id for downstream middleware (e.g., CSRF binding) on successful auth.
@@ -1832,7 +1907,6 @@ async def login(
                     exc,
                 )
 
-        # Create session first to get session_id
         user_agent = request.headers.get("User-Agent", "Unknown")
 
         # Generate tokens based on auth mode
@@ -1855,97 +1929,84 @@ async def login(
                 )
             access_token = single_user_key
             refresh_token = single_user_key
-
-            # Create session with tokens
-            await session_manager.create_session(
-                user_id=user['id'],
-                access_token=access_token,
-                refresh_token=refresh_token,
-                ip_address=client_ip,
-                user_agent=user_agent
+        elif mfa_required:
+            # No session row (and no cap eviction) until mfa_login verifies the second factor.
+            await _ensure_mfa_cache_available(session_manager, settings)
+            session_token = secrets.token_urlsafe(32)
+            ttl_seconds = _get_mfa_login_ttl_seconds()
+            payload = {
+                "user_id": int(user["id"]),
+                "login_lockout_key": client_login_lockout_key,
+                "issued_at": credential_checked_at,
+            }
+            try:
+                await session_manager.store_ephemeral_value(
+                    _mfa_login_cache_key(session_token),
+                    json.dumps(payload),
+                    ttl_seconds,
+                )
+            except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
+                logger.error("Failed to cache MFA login session: {}", exc)
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to initiate MFA login",
+                ) from exc
+            response.status_code = status.HTTP_202_ACCEPTED
+            log_counter("auth_login_mfa_required")
+            with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
+                _finalize_login_diag(request, response)
+            return MFAChallengeResponse(
+                session_token=session_token,
+                mfa_required=True,
+                expires_in=ttl_seconds,
+                message="MFA required. Submit your TOTP or backup code.",
             )
         else:
             # For multi-user mode, create a temporary session first
             # Use unique placeholders to avoid duplicate token hash constraints
             temp_access = f"temp_access_{secrets.token_urlsafe(16)}"
             temp_refresh = f"temp_refresh_{secrets.token_urlsafe(16)}"
-            mfa_expires_at = None
-            mfa_ttl_seconds = None
-            if mfa_required:
-                mfa_ttl_seconds = _get_mfa_login_ttl_seconds()
-                mfa_expires_at = datetime.now(timezone.utc) + timedelta(seconds=mfa_ttl_seconds)
-
             temp_session_info = await session_manager.create_session(
                 user_id=user['id'],
                 access_token=temp_access,  # Will update with actual token
                 refresh_token=temp_refresh,  # Will update with actual token
                 ip_address=client_ip,
                 user_agent=user_agent,
-                expires_at_override=mfa_expires_at,
-                refresh_expires_at_override=mfa_expires_at,
+                device_id=request_device_id(request),
+                alert_new_sign_in=True,
+                credential_checked_at=credential_checked_at,
             )
 
             session_id = temp_session_info['session_id']
 
-            if mfa_required:
-                await _ensure_mfa_cache_available(session_manager, settings)
-                session_token = secrets.token_urlsafe(32)
-                ttl_seconds = mfa_ttl_seconds or _get_mfa_login_ttl_seconds()
-                payload = {
-                    "user_id": int(user["id"]),
-                    "session_id": int(session_id),
-                    "login_lockout_key": client_login_lockout_key,
-                }
-                try:
-                    await session_manager.store_ephemeral_value(
-                        _mfa_login_cache_key(session_token),
-                        json.dumps(payload),
-                        ttl_seconds,
-                    )
-                except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.error("Failed to cache MFA login session: {}", exc)
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail="Failed to initiate MFA login",
-                    ) from exc
-                response.status_code = status.HTTP_202_ACCEPTED
-                log_counter("auth_login_mfa_required")
-                with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
-                    _finalize_login_diag(request, response)
-                return MFAChallengeResponse(
-                    session_token=session_token,
-                    mfa_required=True,
-                    expires_in=ttl_seconds,
-                    message="MFA required. Submit your TOTP or backup code.",
+            # Ensure org membership before issuing tokens (so claims include org_id)
+            async with session_manager.revoke_on_failure(session_id, int(user["id"])):
+                if settings.AUTH_MODE == "multi_user":
+                    await _ensure_user_org_membership(int(user["id"]), user.get("username"))
+
+                # Create JWT tokens with session_id
+                scope_claims = await _build_scope_claims(int(user["id"]))
+                add_claims = dict(scope_claims)
+                add_claims["session_id"] = session_id
+                access_token = jwt_service.create_access_token(
+                    user_id=user['id'],
+                    username=user['username'],
+                    role=user['role'],
+                    additional_claims=add_claims
                 )
 
-            # Ensure org membership before issuing tokens (so claims include org_id)
-            if settings.AUTH_MODE == "multi_user":
-                await _ensure_user_org_membership(int(user["id"]), user.get("username"))
+                refresh_token = jwt_service.create_refresh_token(
+                    user_id=user['id'],
+                    username=user['username'],
+                    additional_claims=add_claims
+                )
 
-            # Create JWT tokens with session_id
-            scope_claims = await _build_scope_claims(int(user["id"]))
-            add_claims = dict(scope_claims)
-            add_claims["session_id"] = session_id
-            access_token = jwt_service.create_access_token(
-                user_id=user['id'],
-                username=user['username'],
-                role=user['role'],
-                additional_claims=add_claims
-            )
-
-            refresh_token = jwt_service.create_refresh_token(
-                user_id=user['id'],
-                username=user['username'],
-                additional_claims=add_claims
-            )
-
-            # Update session with actual tokens
-            await session_manager.update_session_tokens(
-                session_id=session_id,
-                access_token=access_token,
-                refresh_token=refresh_token
-            )
+                # Update session with actual tokens
+                await session_manager.update_session_tokens(
+                    session_id=session_id,
+                    access_token=access_token,
+                    refresh_token=refresh_token
+                )
 
 
         # Update last login time
@@ -1991,6 +2052,12 @@ async def login(
         log_counter("auth_login_http_error")
         log_histogram("auth_login_duration", time.perf_counter() - start_time)
         raise
+    except StaleCredentialError:  # the session insert: an unlock or take-back finished after the account was read
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
     except _AUTH_NONCRITICAL_EXCEPTIONS:
         logger.exception("Login error")
         log_counter("auth_login_unexpected_error")
@@ -2045,6 +2112,8 @@ async def logout(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid user context")
 
         if all_devices:
+            if await resolve_current_session_id(request, current_user, session_manager) is None:
+                raise interactive_required_http_exception()
             try:
                 count = int(
                     await session_manager.revoke_all_user_sessions(
@@ -2067,7 +2136,6 @@ async def logout(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Current-session logout requires a bearer token. Use all_devices=true to revoke all sessions.",
                 )
-            blacklist = _token_blacklist.get_token_blacklist()
             payload = {}
             try:
                 # NOTE: Using sync verify_token() here is acceptable - we're extracting
@@ -2076,6 +2144,12 @@ async def logout(
                 payload = jwt_service.verify_token(token)
             except _AUTH_NONCRITICAL_EXCEPTIONS:
                 payload = {}
+
+            session_id = payload.get("session_id")
+            if session_id is None:
+                # An API key or service token carries no session; it must not end any.
+                raise interactive_required_http_exception()
+            blacklist = _token_blacklist.get_token_blacklist()
 
             try:
                 jti = jwt_service.extract_jti(token)
@@ -2098,30 +2172,18 @@ async def logout(
                         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                         detail="Failed to revoke access token during logout",
                     ) from revoke_exc
-            session_id = payload.get("session_id")
-            if session_id is not None:
-                try:
-                    await session_manager.revoke_session(
-                        session_id=session_id,
-                        revoked_by=user_id,
-                        reason="User logout",
-                    )
-                except _AUTH_NONCRITICAL_EXCEPTIONS as cleanup_exc:
-                    logger.error(f"Failed to revoke session {session_id} during logout: {cleanup_exc}")
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail="Failed to revoke session during logout",
-                    ) from cleanup_exc
-            else:
-                # Fallback to full session revoke if the token lacks a session id.
-                try:
-                    await session_manager.revoke_all_user_sessions(user_id=user_id)
-                except _AUTH_NONCRITICAL_EXCEPTIONS as cleanup_exc:
-                    logger.error(f"Failed to revoke user sessions during logout: {cleanup_exc}")
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail="Failed to revoke sessions during logout",
-                    ) from cleanup_exc
+            try:
+                await session_manager.revoke_session(
+                    session_id=session_id,
+                    revoked_by=user_id,
+                    reason="User logout",
+                )
+            except _AUTH_NONCRITICAL_EXCEPTIONS as cleanup_exc:
+                logger.error(f"Failed to revoke session {session_id} during logout: {cleanup_exc}")
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to revoke session during logout",
+                ) from cleanup_exc
 
             message = "Successfully logged out"
 
@@ -2160,7 +2222,8 @@ async def logout(
 @router.get("/sessions", response_model=list[SessionResponse])
 async def list_user_sessions(
     current_user: AuthPrincipal = Depends(get_auth_principal),
-    session_manager: SessionManager = Depends(get_session_manager_dep)
+    session_manager: SessionManager = Depends(get_session_manager_dep),
+    current_session_id: Optional[int] = Depends(get_current_session_id),
 ) -> list[SessionResponse]:
     """
     List all active sessions for the current user.
@@ -2173,6 +2236,10 @@ async def list_user_sessions(
                 detail="Invalid credentials",
             )
         sessions = await session_manager.get_user_sessions(user_id)
+        current_install = next(
+            (install_id_or_none(s.get('device_id')) for s in sessions if s['id'] == current_session_id),
+            None,
+        )
 
         return [
             SessionResponse(
@@ -2181,7 +2248,11 @@ async def list_user_sessions(
                 user_agent=session.get('user_agent'),
                 created_at=session['created_at'],
                 last_activity=session['last_activity'],
-                expires_at=session['expires_at']
+                expires_at=session['expires_at'],
+                is_current=session['id'] == current_session_id,
+                device_label=device_label(session.get('user_agent')),
+                same_install=current_install is not None
+                and install_id_or_none(session.get('device_id')) == current_install,
             )
             for session in sessions
         ]
@@ -2198,7 +2269,8 @@ async def list_user_sessions(
 async def revoke_session(
     session_id: int,
     current_user: AuthPrincipal = Depends(get_auth_principal),
-    session_manager: SessionManager = Depends(get_session_manager_dep)
+    session_manager: SessionManager = Depends(get_session_manager_dep),
+    interactive: InteractiveSession = Depends(require_interactive_session),
 ) -> MessageResponse:
     """
     Revoke a specific session for the current user.
@@ -2230,7 +2302,8 @@ async def revoke_session(
         await session_manager.revoke_session(
             session_id,
             revoked_by=user_id,
-            reason="User requested revocation"
+            reason="User requested revocation",
+            expected_user_id=user_id,
         )
 
         logger.info(f"User {username} revoked session {session_id}")
@@ -2259,7 +2332,9 @@ async def revoke_session(
 @router.post("/sessions/revoke-all", response_model=MessageResponse)
 async def revoke_all_sessions(
     current_user: AuthPrincipal = Depends(get_auth_principal),
-    session_manager: SessionManager = Depends(get_session_manager_dep)
+    session_manager: SessionManager = Depends(get_session_manager_dep),
+    keep_current: bool = Query(False, description="Keep the caller's own session."),
+    interactive: InteractiveSession = Depends(require_interactive_session),
 ) -> MessageResponse:
     """
     Revoke all sessions for the current user.
@@ -2275,7 +2350,8 @@ async def revoke_all_sessions(
 
         count = await session_manager.revoke_all_user_sessions(
             user_id=user_id,
-            reason="User requested logout from all devices"
+            reason="User requested logout from all devices",
+            except_session_id=interactive.session_id if keep_current else None,
         )
         revoked_count = int(count)
 
@@ -2292,6 +2368,30 @@ async def revoke_all_sessions(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to revoke sessions"
         ) from e
+
+
+@router.get("/account/lock-availability", response_model=LockAvailabilityResponse)
+async def account_lock_availability(
+    interactive: InteractiveSession = Depends(require_interactive_session),
+) -> LockAvailabilityResponse:
+    """Whether the caller can lock their own account, and the masked addresses the unlock link would go to."""
+    result = await lock_availability_for_user(interactive.user_id)
+    return LockAvailabilityResponse(available=result.available, reason=result.reason, sent_to=result.sent_to)
+
+
+@router.post("/account/lock", response_model=AccountLockResponse)
+async def lock_own_account(
+    http_request: Request,
+    interactive: InteractiveSession = Depends(require_interactive_session),
+) -> AccountLockResponse:
+    """Lock the caller's own account: every session is signed out and only the mailed link unlocks it."""
+    result = await lock_account(
+        user_id=interactive.user_id,
+        acting_session_id=interactive.session_id,
+        ip_address=_auth_request_client_ip(http_request),
+        user_agent=http_request.headers.get("User-Agent"),
+    )
+    return AccountLockResponse(locked=True, email_sent=result.email_sent, sent_to=result.sent_to)
 
 
 #######################################################################################################################
@@ -2379,6 +2479,11 @@ async def refresh_token(
                         response.headers["X-TLDW-Refresh-Reason"] = "revoked"
                     except _AUTH_NONCRITICAL_EXCEPTIONS:
                         pass
+                revoke_reason = await session_manager.get_revoke_reason(payload.refresh_token)
+                if revoke_reason == SESSION_CAP_REVOKE_REASON:
+                    raise SessionReplacedError()
+                if await session_manager.revoked_by_current_lock(payload.refresh_token, revoke_reason):
+                    raise AccountSecurityLockedError()
                 raise InvalidTokenError("Refresh token has been revoked")
 
             # JWT standard uses 'sub' for subject (user ID)
@@ -2444,6 +2549,7 @@ async def refresh_token(
             new_access_token = single_user_key
             new_refresh_token = single_user_key
         else:
+            assert_account_not_locked(user, token_iat=token_payload.get("iat"))
             # Access token always refreshed; preserve session_id claim when available
             scope_claims = await _build_scope_claims(int(user["id"]))
             add_claims = dict(scope_claims)
@@ -2526,6 +2632,8 @@ async def refresh_token(
 
     except asyncio.CancelledError:
         raise
+    except AccountSecurityLockedError:
+        raise  # an HTTPException, which the noncritical clause below would turn into a 500
     except (DatabaseLockError, ConnectionPoolExhaustedError, DatabaseConcurrencyConflict) as e:
         log_counter("auth_refresh_database_busy")
         log_histogram("auth_refresh_duration", time.perf_counter() - start_time)
@@ -2542,6 +2650,8 @@ async def refresh_token(
                 response.headers.setdefault("X-TLDW-Refresh-Reason", type(e).__name__)
             except _AUTH_NONCRITICAL_EXCEPTIONS:
                 pass
+        if isinstance(e, SessionReplacedError):
+            raise session_replaced_http_exception() from e
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired refresh token",
@@ -2603,7 +2713,12 @@ async def forgot_password(
         # Check if user exists
         user = await _fetch_user_by_email_for_password_reset(db, data.email)
 
-        if user and user["is_active"]:
+        if user and user["is_active"] and is_security_locked(user):
+            # A locked account gets its unlock link, to the typed address, never a reset link.
+            await resend_unlock_link(
+                user, data.email, ip_address=client_ip, user_agent=request.headers.get("User-Agent")
+            )
+        elif user and user["is_active"]:
             # Generate reset token
             reset_token = jwt_service.create_password_reset_token(
                 user_id=user["id"],
@@ -2612,13 +2727,19 @@ async def forgot_password(
             )
 
             # Store token in database for validation
-            await _store_password_reset_token(
-                db,
-                user_id=int(user["id"]),
-                token_hash=jwt_service.hash_password_reset_token(reset_token),
-                expires_at=datetime.utcnow() + timedelta(hours=1),
-                ip_address=client_ip,
-            )
+            try:
+                await _store_password_reset_token(
+                    db,
+                    user_id=int(user["id"]),
+                    token_hash=jwt_service.hash_password_reset_token(reset_token),
+                    expires_at=datetime.utcnow() + timedelta(hours=1),
+                    ip_address=client_ip,
+                )
+            except _RESET_TOKEN_STORE_ERRORS as exc:
+                # The same answer the locked branch gives, so a failure here cannot tell the two apart
+                # (TASK-15679).
+                logger.error("Password reset token not stored for user {}: {}", user["id"], type(exc).__name__)
+                return {"message": "If the email exists, a reset link has been sent"}
 
             # Send email
             email_service = _get_email_service()
@@ -2716,6 +2837,19 @@ async def reset_password(
                 detail="This reset token has already been used",
             )
 
+        # Lock the user's row until this reset commits, then refuse a locked account (423), a token from
+        # before the last unlock, or one for an address the account no longer has (400).
+        is_pg = await is_postgres_backend()
+        try:
+            await assert_identity_write_allowed(db, user_id, is_postgres=is_pg, token_iat=payload.get("iat"))
+        except StaleCredentialError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired reset token"
+            ) from None
+        user = await _auth_service.fetch_active_user_by_id(db, user_id)  # no row (an inactive user): as before
+        if user and str(payload.get("email") or "").strip().lower() != str(user.get("email") or "").strip().lower():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired reset token")
+
         # Validate new password (service raises WeakPasswordError on failure)
         try:
             password_service.validate_password_strength(data.new_password)
@@ -2737,9 +2871,13 @@ async def reset_password(
             now_utc=now_utc,
         )
 
-        # Revoke all existing sessions for security
-        blacklist = _token_blacklist.get_token_blacklist()
-        await blacklist.revoke_all_user_tokens(user_id, "Password reset")
+        # Sign every session out: on PostgreSQL inside the request (an error it raises rolls the reset back),
+        # on SQLite once the reset commits (this request holds the write lock until then).
+        async def _revoke_sessions() -> None:
+            await _token_blacklist.get_token_blacklist().revoke_all_user_tokens(user_id, "Password reset")
+
+        if is_pg or not defer_until_after_commit(_revoke_sessions):
+            await _revoke_sessions()
 
         if __settings.get_settings().PII_REDACT_LOGS:
             logger.info("Password reset completed for authenticated user (details redacted)")
@@ -2930,6 +3068,11 @@ async def request_magic_link(
         return MessageResponse(message="If the account exists, a sign-in link has been sent", details=None)
 
     user = await _auth_service.fetch_user_by_login_identifier(db, email)
+    user = user or await find_locked_user_by_previous_address(email)
+    if user and is_security_locked(user):
+        # A locked account gets its unlock link again, to the typed address only, never a sign-in link.
+        await resend_unlock_link(user, email, ip_address=client_ip, user_agent=request.headers.get("User-Agent"))
+        return MessageResponse(message="If the account exists, a sign-in link has been sent", details=None)
     user_id = int(user["id"]) if user and user.get("id") is not None else None
 
     # If registration is disabled and user doesn't exist, do not send an email.
@@ -3033,6 +3176,74 @@ async def request_admin_reauth(
     return MessageResponse(message="Admin reauthentication link sent", details=None)
 
 
+async def _mfa_code_valid(mfa_service: Any, user_id: int, code: str) -> bool:
+    """Whether ``code`` is the user's current TOTP code, or else an unused backup code, which this spends."""
+    secret = await mfa_service.get_user_totp_secret(user_id)
+    if secret and mfa_service.verify_totp(secret, code):
+        return True
+    return bool(await mfa_service.verify_backup_code(user_id, code))
+
+
+async def _magic_link_mfa_step(
+    request: Request,
+    db: Any,
+    *,
+    db_pool: DatabasePool,
+    user: dict[str, Any],
+    jti: str,
+    mfa_token: str | None,
+) -> None:
+    """The second factor of an emailed link, checked before the link is spent (TASK-15680).
+
+    Returns when the account has MFA off or the code is right. Every refusal leaves the link unspent. A link that
+    was already spent is answered as a used link before any code is looked at, so it cannot be used to test
+    codes. A status or a secret that cannot be read fails closed (503). A backup code accepted here is spent even
+    when the claim that follows loses to a concurrent redemption.
+    """
+    user_id = int(user["id"])
+    try:
+        # A service on the current pool, never the process singleton, which can hold an older pool.
+        mfa_service = import_module("tldw_Server_API.app.core.AuthNZ.mfa_service").MFAService(db_pool=db_pool)
+        if not (await mfa_service.get_user_mfa_status(user_id, strict=True)).get("enabled"):
+            return
+        if await _auth_service.magic_link_spent(db, jti=jti):
+            raise HTTPException(status_code=400, detail="Invalid magic link token")
+        code = (mfa_token or "").strip()
+        if not code:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={
+                    "code": "mfa_required",
+                    "message": "Enter the code from your authenticator app or a backup code.",
+                },
+            )
+        allowed, retry_after = await _reserve_auth_rg_requests(
+            request,
+            policy_id="authnz.mfa.login",
+            entity=f"user:{user_id}",
+            tags={"auth_endpoint": "magic_link_mfa"},
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many MFA attempts. Please try again later.",
+                headers={"Retry-After": str(int(retry_after or 1))},
+            )
+        if not await _mfa_code_valid(mfa_service, user_id, code):
+            log_counter("auth_mfa_login_invalid_token")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "mfa_invalid", "message": "Invalid MFA token"},
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a failed MFA read must never grant credentials
+        logger.error(
+            "Magic link sign-in: the MFA step could not be checked for user {} ({})", user_id, type(exc).__name__
+        )
+        raise HTTPException(status_code=503, detail="Magic link sign-in is temporarily unavailable") from None
+
+
 @router.post(
     "/magic-link/verify",
     response_model=TokenResponse,
@@ -3045,11 +3256,16 @@ async def verify_magic_link(
     jwt_service: JWTService = Depends(get_jwt_service_dep),
     session_manager: SessionManager = Depends(get_session_manager_dep),
     registration_service: RegistrationService = Depends(get_registration_service_dep),
+    db_pool: DatabasePool = Depends(get_db_pool),
 ) -> TokenResponse:
     """Redeem a one-time sign-in link for access and refresh tokens.
 
     An already consumed link returns 400. If storage cannot confirm consumption,
     the server returns 503. Request a fresh link if sign-in fails after consumption.
+
+    For an account with MFA on, the link also needs ``mfa_token``: 401 with code ``mfa_required`` without it and
+    ``mfa_invalid`` with a wrong one, the link unspent both times. A take-back link asks for no code: it turns
+    MFA off.
     """
     settings = __settings.get_settings()
     if settings.AUTH_MODE != "multi_user":
@@ -3112,6 +3328,11 @@ async def verify_magic_link(
         )
     if user and user.get("is_active") in (False, 0):
         raise HTTPException(status_code=401, detail="Invalid or inactive user")
+    if user:  # refused before the link is spent
+        if not await magic_link_email_allowed(user, payload):  # an address the account no longer has
+            raise HTTPException(status_code=400, detail="Invalid magic link token")
+        if is_security_locked(user) and payload.get("purpose") != UNLOCK_PURPOSE:
+            raise AccountSecurityLockedError()
 
     jti, expiry = payload.get("jti"), payload.get("exp")
     try:
@@ -3126,6 +3347,12 @@ async def verify_magic_link(
     except (ValueError, OverflowError, OSError):
         raise HTTPException(status_code=400, detail="Invalid magic link token") from None
 
+    # The second factor, before the link is spent. Not for a take-back: the authenticator may be the intruder's,
+    # and the take-back turns MFA off (owner decision, 2026-11-29).
+    is_take_back = payload.get("purpose") == UNLOCK_PURPOSE and take_back_address(user or {}, payload) is not None
+    if user and not is_take_back:
+        await _magic_link_mfa_step(request, db, db_pool=db_pool, user=user, jti=jti, mfa_token=data.mfa_token)
+
     try:
         claimed = await _auth_service.consume_magic_link(
             db, jti=jti, expires_at=expires_at, actor_id=int(user["id"]) if user else None,
@@ -3136,6 +3363,17 @@ async def verify_magic_link(
         raise HTTPException(status_code=503, detail="Magic link sign-in is temporarily unavailable") from None
     if not claimed or expires_at <= datetime.now(timezone.utc):
         raise HTTPException(status_code=400, detail="Invalid magic link token")
+    if user and payload.get("purpose") == UNLOCK_PURPOSE:
+        try:  # when it unlocked nothing and the account is still locked, create_session refuses with the 423
+            await redeem_unlock(
+                user,
+                payload,
+                via="magic_link",
+                ip_address=_auth_request_client_ip(request),
+                user_agent=request.headers.get("User-Agent"),
+            )
+        except TakeBackUnavailableError:  # another account took the address after the check above
+            raise HTTPException(status_code=400, detail="Invalid magic link token") from None
 
     if not user:
         # Create a new user on first magic-link sign-in
@@ -3203,30 +3441,35 @@ async def verify_magic_link(
         refresh_token=temp_refresh,
         ip_address=_auth_request_client_ip(request),
         user_agent=user_agent,
+        device_id=request_device_id(request),
+        alert_new_sign_in=True,
     )
     session_id = temp_session_info["session_id"]
 
-    scope_claims = await _build_scope_claims(int(user["id"]))
-    add_claims = dict(scope_claims)
-    add_claims["session_id"] = session_id
-    access_token = jwt_service.create_access_token(
-        user_id=user["id"],
-        username=user["username"],
-        role=user["role"],
-        additional_claims=add_claims,
-    )
-    refresh_token = jwt_service.create_refresh_token(
-        user_id=user["id"],
-        username=user["username"],
-        additional_claims=add_claims,
-    )
-    await session_manager.update_session_tokens(
-        session_id=session_id,
-        access_token=access_token,
-        refresh_token=refresh_token,
-    )
-
-    await _auth_service.update_user_last_login(db, int(user["id"]), datetime.utcnow())
+    async with session_manager.revoke_on_failure(session_id, int(user["id"])):
+        # A take-back that committed since the check above moved the email; this session is revoked.
+        if not await magic_link_email_current(int(user["id"]), payload):
+            raise HTTPException(status_code=400, detail="Invalid magic link token")
+        scope_claims = await _build_scope_claims(int(user["id"]))
+        add_claims = dict(scope_claims)
+        add_claims["session_id"] = session_id
+        access_token = jwt_service.create_access_token(
+            user_id=user["id"],
+            username=user["username"],
+            role=user["role"],
+            additional_claims=add_claims,
+        )
+        refresh_token = jwt_service.create_refresh_token(
+            user_id=user["id"],
+            username=user["username"],
+            additional_claims=add_claims,
+        )
+        await session_manager.update_session_tokens(
+            session_id=session_id,
+            access_token=access_token,
+            refresh_token=refresh_token,
+        )
+        await _auth_service.update_user_last_login(db, int(user["id"]), datetime.utcnow())
 
     return TokenResponse(
         access_token=access_token,
@@ -3324,11 +3567,14 @@ async def verify_mfa_setup(
     request: Request,
     current_user: AuthPrincipal = Depends(get_auth_principal),
     session_manager: SessionManager = Depends(get_session_manager_dep),
+    db_pool: DatabasePool = Depends(get_db_pool),
 ) -> dict[str, Any]:
     """
     Verify and enable MFA with TOTP token.
 
-    Completes MFA setup by verifying the user can generate valid tokens.
+    Completes MFA setup by verifying the user can generate valid tokens. Needs ``current_password``: a stolen
+    session must not be able to add an authenticator (403 ``current_password_required`` or
+    ``current_password_invalid``; 423 for a locked account).
     """
     try:
         await _ensure_mfa_available()
@@ -3373,29 +3619,43 @@ async def verify_mfa_setup(
                 detail="Too many attempts",
                 headers={"Retry-After": str(int(retry_after or 1))},
             )
-        # Verify TOTP token
-        if not mfa_service.verify_totp(secret, data.token):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid TOTP token",
+        is_pg = await is_postgres_backend()
+        password = data.current_password.get_secret_value() if data.current_password is not None else None
+        # One transaction for the row guard, the password check and the write (TASK-15680). A lock or a take-back
+        # that starts meanwhile waits for it and then clears what it wrote; one that committed first is seen here
+        # as the lock (423) or as the new password hash.
+        async with db_pool.transaction() as conn:
+            await assert_identity_write_allowed(conn, user_id, is_postgres=is_pg)
+            refusal = await _password_service.current_password_refusal(conn, user_id, password, is_postgres=is_pg)
+            if refusal is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"code": refusal, "message": _MFA_PASSWORD_REFUSALS[refusal]},
+                )
+            # Verify TOTP token
+            if not mfa_service.verify_totp(secret, data.token):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid TOTP token",
+                )
+
+            # Generate final backup codes if none were staged during setup
+            if not isinstance(backup_codes, list) or not backup_codes:
+                backup_codes = mfa_service.generate_backup_codes()
+
+            # Enable MFA
+            success = await mfa_service.enable_mfa(
+                user_id=user_id,
+                secret=secret,
+                backup_codes=backup_codes,
+                conn=conn,
             )
 
-        # Generate final backup codes if none were staged during setup
-        if not isinstance(backup_codes, list) or not backup_codes:
-            backup_codes = mfa_service.generate_backup_codes()
-
-        # Enable MFA
-        success = await mfa_service.enable_mfa(
-            user_id=user_id,
-            secret=secret,
-            backup_codes=backup_codes,
-        )
-
-        if not success:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to enable MFA",
-            )
+            if not success:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to enable MFA",
+                )
 
         await session_manager.delete_ephemeral_value(_mfa_setup_cache_key(user_id))
 
@@ -3522,7 +3782,7 @@ async def mfa_login(
         except json.JSONDecodeError:
             payload = {}
 
-        session_id = payload.get("session_id")
+        # A legacy payload's session_id named the removed pre-MFA row; it is ignored.
         user_id = payload.get("user_id")
         login_lockout_key = None
         if "login_lockout_key" in payload:
@@ -3532,14 +3792,13 @@ async def mfa_login(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="MFA session expired or invalid",
                 )
-        if not session_id or not user_id:
+        if not user_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="MFA session expired or invalid",
             )
 
         user_id = int(user_id)
-        session_id = int(session_id)
 
         allowed, retry_after = await _reserve_auth_rg_requests(
             request,
@@ -3565,6 +3824,14 @@ async def mfa_login(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid credentials",
             )
+        try:
+            # A challenge cached before issued_at existed carries none and is checked for the lock only.
+            assert_account_not_locked(user, token_iat=payload.get("issued_at"))
+        except StaleCredentialError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="MFA session expired or invalid",
+            ) from None
 
         mfa_service = _get_mfa_service()
         mfa_status = await mfa_service.get_user_mfa_status(user_id)
@@ -3574,14 +3841,7 @@ async def mfa_login(
                 detail="MFA is not enabled for this account",
             )
 
-        secret = await mfa_service.get_user_totp_secret(user_id)
-        token_ok = False
-        if secret and mfa_service.verify_totp(secret, data.mfa_token):
-            token_ok = True
-        else:
-            token_ok = await mfa_service.verify_backup_code(user_id, data.mfa_token)
-
-        if not token_ok:
+        if not await _mfa_code_valid(mfa_service, user_id, data.mfa_token):
             log_counter("auth_mfa_login_invalid_token")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -3589,64 +3849,29 @@ async def mfa_login(
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        if settings.AUTH_MODE == "multi_user":
-            await _ensure_user_org_membership(user_id, user.get("username"))
+        # Single use: the atomic consume lets one completion through. A wrong code
+        # (rejected above) leaves the challenge usable until it expires.
+        if not await session_manager.consume_ephemeral_value(cache_key):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="MFA session expired or invalid",
+            )
 
-        scope_claims = await _build_scope_claims(user_id)
-        add_claims = dict(scope_claims)
-        add_claims["session_id"] = session_id
-        access_token = jwt_service.create_access_token(
-            user_id=user_id,
-            username=user.get("username", ""),
-            role=user.get("role", "user"),
-            additional_claims=add_claims,
-        )
-        refresh_token = jwt_service.create_refresh_token(
-            user_id=user_id,
-            username=user.get("username", ""),
-            additional_claims=add_claims,
-        )
-
-        await session_manager.update_session_tokens(
-            session_id=session_id,
-            access_token=access_token,
-            refresh_token=refresh_token,
-        )
-
-        await _auth_service.update_user_last_login(db, user_id, datetime.utcnow())
-
-        # Audit log successful login
-        client_ip = _auth_request_client_ip(request)
-        user_agent = request.headers.get("User-Agent", "Unknown")
-        async def _safe_audit_log_login(user_id: int, username: str, ip: str, ua: str, success: bool):
-            try:
-                svc = await get_or_create_audit_service_for_user_id(user_id)
-                await svc.log_login(
-                    user_id=user_id,
-                    username=username,
-                    ip_address=ip,
-                    user_agent=ua,
-                    success=success,
-                )
-                flush_on_login = _env_flag_enabled("AUDIT_FLUSH_ON_LOGIN")
-                test_mode = _testing.is_test_mode()
-                if flush_on_login or test_mode:
-                    await svc.flush()
-            except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(
-                    "MFA login audit failed for user_id={}: {}",
-                    user_id,
-                    exc,
-                    exc_info=True,
-                )
-
-        await _safe_audit_log_login(
-            user_id=user_id,
-            username=str(user.get("username", "")),
-            ip=client_ip,
-            ua=user_agent,
-            success=True,
-        )
+        try:
+            tokens = await _issue_multi_user_tokens(
+                request=request,
+                db=db,
+                user=user,
+                jwt_service=jwt_service,
+                session_manager=session_manager,
+                settings=settings,
+                credential_checked_at=payload.get("issued_at"),  # when the password step read the account
+            )
+        except StaleCredentialError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="MFA session expired or invalid",
+            ) from None
 
         # Reset failed login attempts on successful MFA login
         if getattr(rate_limiter, 'enabled', False):
@@ -3657,19 +3882,10 @@ async def mfa_login(
             except _AUTH_NONCRITICAL_EXCEPTIONS as rl_exc:
                 logger.debug(f"rate_limiter.reset_failed_attempts failed: {rl_exc}")
 
-        with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
-            await session_manager.delete_ephemeral_value(cache_key)
-
         log_counter("auth_login_success")
         log_counter("auth_mfa_login_success")
         log_histogram("auth_login_duration", time.perf_counter() - start_time)
-
-        return TokenResponse(
-            access_token=access_token,
-            refresh_token=refresh_token,
-            token_type="bearer",
-            expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
-        )
+        return tokens
 
     except HTTPException:
         log_counter("auth_mfa_login_http_error")

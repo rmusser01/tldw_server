@@ -105,7 +105,7 @@ import {
   CHAT_WINDOW_OPACITY_SETTING,
   resolveOpacityAlpha,
 } from "@/services/settings/ui-settings";
-import { otherUnsupportedTypes } from "../Knowledge/utils/unsupported-types";
+import { usePlaygroundDropTarget } from "./hooks/usePlaygroundDropTarget";
 import { useTranslation } from "react-i18next";
 import { useStoreMessageOption, type Message } from "@/store/option";
 import { useArtifactsStore } from "@/store/artifacts";
@@ -406,7 +406,6 @@ const PlaygroundContent = () => {
     followUpMountedRef.current = true;
     return () => { followUpMountedRef.current = false; followUpAttemptRef.current = null; };
   }, []);
-  const drop = React.useRef<HTMLDivElement>(null);
   const artifactsTriggerRef = React.useRef<HTMLButtonElement>(null);
   const artifactsEdgeExpandRef = React.useRef<HTMLButtonElement>(null);
   const pendingArtifactsPanelFocusRef = React.useRef(false);
@@ -416,7 +415,6 @@ const PlaygroundContent = () => {
   const composerDockScrollRef = React.useRef<HTMLDivElement>(null);
   useKeepFocusedComposerControlInView(composerDockScrollRef, composerDockHeight);
 
-  const [droppedFiles, setDroppedFiles] = React.useState<File[]>([]);
   const researchAttachmentIntentRef = React.useRef(0);
   const [attachedResearchContext, setAttachedResearchContext] =
     React.useState<AttachedResearchContext | null>(null);
@@ -444,8 +442,9 @@ const PlaygroundContent = () => {
   const onCharacterRouteApplyReady = React.useCallback((apply: ApplyCharacterRoute | null) => {
     setApplyCharacterRoute(() => apply);
   }, []);
-  const catalogConnection = useConnectionState();
-  const catalogConnectionReady = catalogConnection.isConnected && catalogConnection.phase === ConnectionPhase.CONNECTED;
+  const { catalogConnectionReady } = useConnectionState((s) => ({
+    catalogConnectionReady: s.isConnected && s.phase === ConnectionPhase.CONNECTED,
+  }));
   const { data: readinessChatModels, isFetching: chatModelsFetching, isError: chatModelsError, refetch: refreshCharacterChatModels } = useChatModelCatalog(catalogConnectionReady);
   const [composerKeyboardInsetPx, setComposerKeyboardInsetPx] =
     React.useState(0)
@@ -716,9 +715,7 @@ const PlaygroundContent = () => {
     bottomOffsetPx: composerBottomOffsetPx,
   });
 
-  const [dropState, setDropState] = React.useState<
-    "idle" | "dragging" | "error"
-  >("idle");
+  const { dragging, droppedFiles, dropFeedback, dropHandlers, onDropComplete } = usePlaygroundDropTarget(t);
   const [threadSearchOpen, setThreadSearchOpen] = React.useState(false);
   const {
     rememberFocus: rememberThreadSearchOpener,
@@ -732,14 +729,7 @@ const PlaygroundContent = () => {
   const [debouncedSearchQuery, setDebouncedSearchQuery] = React.useState("");
   const [threadSearchActiveIndex, setThreadSearchActiveIndex] =
     React.useState(0);
-  const [dropFeedback, setDropFeedback] = React.useState<{
-    type: "info" | "error" | "warning";
-    message: string;
-  } | null>(null);
   const [playgroundReady, setPlaygroundReady] = React.useState(false);
-  const feedbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  );
   const initializePlaygroundRef = React.useRef(false);
   const initializePlaygroundCallbackRef = React.useRef<
     (signal: AbortSignal) => Promise<void>
@@ -1308,130 +1298,8 @@ const PlaygroundContent = () => {
     return () => clearTimeout(timer);
   }, [threadSearchQuery]);
 
-  const showDropFeedback = React.useCallback(
-    (feedback: { type: "info" | "error" | "warning"; message: string }) => {
-      setDropFeedback(feedback);
-      if (feedbackTimerRef.current) {
-        clearTimeout(feedbackTimerRef.current);
-      }
-      feedbackTimerRef.current = setTimeout(() => {
-        setDropFeedback(null);
-        feedbackTimerRef.current = null;
-      }, 6000);
-    },
-    [],
-  );
-
-  React.useEffect(() => {
-    if (!drop.current) {
-      return;
-    }
-    const handleDragOver = (e: DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-    };
-
-    const handleDrop = (e: DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-
-      setDropState("idle");
-
-      const files = Array.from(e.dataTransfer?.files || []);
-
-      const hasUnsupportedFiles = files.some((file) =>
-        otherUnsupportedTypes.includes(file.type),
-      );
-
-      if (hasUnsupportedFiles) {
-        setDropState("error");
-        showDropFeedback({
-          type: "error",
-          message: t(
-            "playground:drop.unsupported",
-            "That file type isn’t supported. Try images or text-based files.",
-          ),
-        });
-        return;
-      }
-
-      const FILE_LIMIT = 5;
-      const allFiles = Array.from(e.dataTransfer?.files || []).filter(
-        (file) => !otherUnsupportedTypes.includes(file.type),
-      );
-      const newFiles = allFiles.slice(0, FILE_LIMIT);
-      const droppedExtra = allFiles.length - newFiles.length;
-
-      if (newFiles.length > 0) {
-        setDroppedFiles(newFiles);
-
-        // Show warning if files were truncated
-        if (droppedExtra > 0) {
-          showDropFeedback({
-            type: "warning",
-            message: t("playground:drop.limitWarning", {
-              count: newFiles.length,
-              extra: droppedExtra,
-              limit: FILE_LIMIT,
-              defaultValue: `Attached first ${newFiles.length} files. ${droppedExtra} additional file(s) were not attached (limit: ${FILE_LIMIT}).`,
-            }),
-          });
-        } else {
-          showDropFeedback({
-            type: "info",
-            message:
-              newFiles.length > 1
-                ? t("playground:drop.readyMultiple", {
-                    count: newFiles.length,
-                  })
-                : t("playground:drop.readySingle", {
-                    name:
-                      newFiles[0]?.name ||
-                      t("playground:drop.defaultFileName", "File"),
-                  }),
-          });
-        }
-      }
-    };
-    const handleDragEnter = (e: DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setDropState("dragging");
-      showDropFeedback({
-        type: "info",
-        message: t(
-          "playground:drop.hint",
-          "Drop files to attach them to your message",
-        ),
-      });
-    };
-
-    const handleDragLeave = (e: DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setDropState("idle");
-    };
-
-    drop.current.addEventListener("dragover", handleDragOver);
-    drop.current.addEventListener("drop", handleDrop);
-    drop.current.addEventListener("dragenter", handleDragEnter);
-    drop.current.addEventListener("dragleave", handleDragLeave);
-
-    return () => {
-      if (drop.current) {
-        drop.current.removeEventListener("dragover", handleDragOver);
-        drop.current.removeEventListener("drop", handleDrop);
-        drop.current.removeEventListener("dragenter", handleDragEnter);
-        drop.current.removeEventListener("dragleave", handleDragLeave);
-      }
-    };
-  }, [showDropFeedback, t]);
-
   React.useEffect(() => {
     return () => {
-      if (feedbackTimerRef.current) {
-        clearTimeout(feedbackTimerRef.current);
-      }
       pendingTimelineActionRef.current = null;
     };
   }, []);
@@ -3712,8 +3580,8 @@ const PlaygroundContent = () => {
 
   return (
     <div
-      ref={drop}
-      data-is-dragging={dropState === "dragging"}
+      {...dropHandlers}
+      data-is-dragging={dragging}
       className="relative flex h-full min-h-0 w-full flex-col items-center bg-bg text-text data-[is-dragging=true]:bg-surface2"
       style={{
         "--chat-message-opacity": String(chatMessageOpacityAlpha),
@@ -3740,7 +3608,7 @@ const PlaygroundContent = () => {
         />
       )}
 
-      {dropState === "dragging" && (
+      {dragging && (
         <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center">
           <div className="rounded-2xl border border-dashed border-border bg-elevated px-6 py-4 text-center text-sm font-medium text-text shadow-card">
             {t(
@@ -3757,9 +3625,7 @@ const PlaygroundContent = () => {
             role="status"
             aria-live="polite"
             className={`max-w-lg rounded-full px-4 py-2 text-sm shadow-lg backdrop-blur-sm ${
-              dropFeedback.type === "error"
-                ? "border border-danger bg-danger text-white"
-                : dropFeedback.type === "warning"
+              dropFeedback.type === "warning"
                   ? "border border-warn bg-warn/10 text-warn"
                   : "border border-border bg-elevated text-text"
             }`}
@@ -4138,7 +4004,7 @@ const PlaygroundContent = () => {
               >
                 <div className={`mx-auto w-full ${chatContentWidthClassName} pb-6`}>
                   <ChatErrorBoundary>
-                    <HistorySelectionReview selection={historySelection} hideRecovery={hideKeptHistoryTurn} getRetryContext={getRecoveryRetryContext} onRetryRecovery={retryRecoveredHistoryTurn} getSavedQuestionReview={!compareActive && serverChatCharacterId ? getSavedQuestionReview : undefined} onRetrySavedQuestion={!compareActive && serverChatCharacterId ? retrySavedQuestion : undefined} onBind={() => void historySelection.bindUnavailableConversation()} />
+                    <HistorySelectionReview selection={historySelection} hideRecovery={hideKeptHistoryTurn} getRetryContext={getRecoveryRetryContext} onRetryRecovery={retryRecoveredHistoryTurn} getSavedQuestionReview={!compareActive ? getSavedQuestionReview : undefined} onRetrySavedQuestion={!compareActive ? retrySavedQuestion : undefined} onBind={() => void historySelection.bindUnavailableConversation()} />
                     <PlaygroundChat
                       messageView={messageView}
                       scrollParentRef={containerRef}
@@ -4193,6 +4059,7 @@ const PlaygroundContent = () => {
                   connectionSetupInTimeline={showStarterDeck && !characterWorkflowActive}
                   onCharacterRouteApplyReady={onCharacterRouteApplyReady}
                   droppedFiles={droppedFiles}
+                  onDroppedFilesProcessed={onDropComplete}
                   stickyDockEnabled={stickyChatInput}
                   mobileCockpitModeActive={mobileCockpitComposerConstrained}
                   forceWideMode={cockpitRailCollapsedWideContent}

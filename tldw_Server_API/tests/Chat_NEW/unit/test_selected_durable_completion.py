@@ -9,12 +9,15 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
+from starlette.responses import StreamingResponse
 
 from tldw_Server_API.app.api.v1.endpoints import chat as endpoint
 from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import ChatCompletionRequest
 from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import HistoryAdmissionReferenceV1, HistorySelectionV1
-from tldw_Server_API.app.core.Chat import chat_service
+from tldw_Server_API.app.core.Chat import chat_service, completion_admission, completion_execution
+from tldw_Server_API.app.core.Chat import moderation_pipeline, streaming_pipeline
 from tldw_Server_API.app.core.Chat.history_selection import resolve_history_selection, snapshot_to_wire
+from tldw_Server_API.app.core.Chat.streaming_utils import StopStreamWithError
 from tldw_Server_API.app.core.exceptions import SanitizedProviderStreamError
 
 pytestmark = pytest.mark.unit
@@ -213,9 +216,9 @@ async def test_accepted_retry_revalidates_admitted_path_not_latest_leaf(populate
 @pytest.mark.asyncio
 async def test_inherited_persona_default_cannot_become_neutral_context(populated_chacha_db):
     db = populated_chacha_db
-    db.upsert_workspace("persona-default", "Persona default")
-    workspace = db.get_workspace("persona-default")
-    db.update_workspace(
+    db.workspace_store.upsert_workspace("persona-default", "Persona default")
+    workspace = db.workspace_store.get_workspace("persona-default")
+    db.workspace_store.update_workspace(
         "persona-default",
         {
             "assistant_defaults_json": {
@@ -287,6 +290,139 @@ async def test_wire_verifier_reads_body_not_model_defaults():
         await verify(request, data)
     assert rejected.value.status_code == 409
     assert rejected.value.detail["code"] == "request_context_digest_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_admission_serializes_the_full_envelope_but_estimates_only_inference():
+    payload = {
+        "model": "local",
+        "messages": [{"role": "user", "content": "question"}],
+        "tldw_turn": {"result_v1": {"sources": [{"pageContent": "persist only"}]}},
+        "tldw_history_selection_v1": None,
+    }
+    state = SimpleNamespace(
+        validation_request_data=SimpleNamespace(model_dump=lambda: payload),
+        metrics=MagicMock(),
+        enforce_image_size=False,
+        max_image_bytes=None,
+    )
+    deps = SimpleNamespace(
+        validate_request_payload=AsyncMock(return_value=(True, "")),
+        validate_request_size=MagicMock(),
+        MAX_MESSAGES_PER_REQUEST=32,
+        MAX_IMAGES_PER_REQUEST=4,
+        MAX_TEXT_LENGTH=1024,
+    )
+    await completion_admission._revalidate_injected_request(state, deps)
+    (serialized,), kwargs = deps.validate_request_size.call_args
+    assert not kwargs
+    assert json.loads(serialized) == payload
+    assert json.loads(state.request_json) == {
+        "model": "local",
+        "messages": payload["messages"],
+        "tldw_history_selection_v1": None,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asgi_disconnect", [False, True])
+@pytest.mark.parametrize(("selected", "usage_claimed"), [(False, False), (True, False), (True, True)])
+async def test_admission_only_disconnect_closes_the_already_primed_source(monkeypatch, asgi_disconnect, selected, usage_claimed):
+    lifecycle = []
+
+    async def upstream():
+        try:
+            yield "data: upstream\n\n"
+            await asyncio.Event().wait()
+        finally:
+            lifecycle.append("upstream_close")
+
+    async def close_runtime():
+        lifecycle.append("runtime_close")
+
+    source = upstream()
+    primed = await anext(source)
+    runtime = SimpleNamespace(close=close_runtime)
+    governor = SimpleNamespace(commit=AsyncMock())
+    state = SimpleNamespace(
+        stream_response=StreamingResponse(source),
+        persona_debug_requested=False,
+        persona_alias_used=False,
+        credential_runtime=runtime,
+        primed_chunks=(primed,),
+        stream_error_state={},
+        trusted_terminal_local_response=False,
+        history_admission={"input_message_id": "selected-user"},
+        selected_durable=selected,
+        final_conversation_id="chat",
+        continuation_runtime={},
+        _rg_handle_id="owned-reservation",
+        rg_finalized=usage_claimed,
+        request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(rg_governor=governor))),
+    )
+    deps = SimpleNamespace(_attach_credential_runtime_cleanup=endpoint._attach_credential_runtime_cleanup)
+    monkeypatch.setattr(completion_execution, "_prepare_chat_stream_branch", lambda *_: None)
+    monkeypatch.setattr(completion_execution, "_prime_chat_stream_with_failover", AsyncMock())
+    response = await completion_execution._run_chat_stream_branch(state, deps, "chat.completions")
+    body = response.body_iterator
+    try:
+        if asgi_disconnect:
+            async def send(message):
+                if message["type"] == "http.response.body":
+                    assert b"tldw_history_admission_v1" in message["body"]
+                    raise OSError("client disconnected")
+
+            with pytest.raises(OSError, match="client disconnected"):
+                await response.stream_response(send)
+        else:
+            assert "tldw_history_admission_v1" in await anext(body)
+            await body.aclose()
+        assert lifecycle == ["upstream_close", "runtime_close"]
+        if selected and not usage_claimed:
+            governor.commit.assert_awaited_once_with("owned-reservation", actuals={"tokens": 0})
+        else:
+            governor.commit.assert_not_awaited()
+    finally:
+        await body.aclose()
+        await source.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["block", "redact"])
+async def test_late_selected_output_moderation_requires_durable_audit(monkeypatch, action):
+    moderation = SimpleNamespace(
+        get_effective_policy=lambda *_args, **_kwargs: SimpleNamespace(enabled=True, output_enabled=True),
+        evaluate_action_with_match=lambda *_: (action, "safe text", None),
+        check_text=lambda *_: (True, None),
+        redact_text=lambda *_: "safe text",
+    )
+    audit = SimpleNamespace(log_event=AsyncMock(), flush=AsyncMock(side_effect=OSError("audit disk unavailable")))
+    call = SimpleNamespace(
+        native_persistence="selected_durable_text",
+        moderation_getter=lambda: moderation,
+        self_monitoring_service=None,
+        request=None,
+        client_id="owner",
+        final_conversation_id="chat",
+        metrics=MagicMock(),
+        audit_service=audit,
+        audit_context=object(),
+        stream_mod_state={
+            "block_logged": False, "block_capture_logged": False,
+            "redact_logged": False, "redact_capture_logged": False,
+        },
+        mandatory_moderation_audit_tasks=[],
+    )
+    monkeypatch.setattr(chat_service, "_capture_moderation_review_item_safely_async", AsyncMock())
+    text, blocked = await moderation_pipeline._apply_stream_output_policies(
+        call, "answer", enforce_resolved_action=True
+    )
+    assert (text, blocked) == ((None, True) if action == "block" else ("safe text", False))
+    with pytest.raises(StopStreamWithError) as error:
+        await streaming_pipeline._await_mandatory_moderation_audits(call)
+    assert error.value.error_type == "audit_persistence_failure"
+    audit.log_event.assert_awaited_once()
+    audit.flush.assert_awaited_once_with(raise_on_failure=True)
 
 
 @pytest.mark.asyncio

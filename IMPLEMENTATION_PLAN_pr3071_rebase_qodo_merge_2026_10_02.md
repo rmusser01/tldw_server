@@ -4967,3 +4967,107 @@ before normal publication.
   database catalogs. Converge on SQLite 87 and PostgreSQL 93 under
   existing ADR-020/080. The Docker daemon socket is unavailable, so live
   PostgreSQL validation of this integration is not yet possible.
+- Local CI-repair checkpoint `a69211dafd` retains published `6de74a58`
+  as its parent; the open normal integration has `13f78742` as MERGE_HEAD.
+  The three runnable SQLite regressions showed the two missing catalogs and
+  the absent refusal before the new steps. The final 66-check SQLite,
+  historical startup, pin, and PostgreSQL-dispatch-double selection passed,
+  including unchanged rows and the transactional rollback readback.
+  This is not a live PostgreSQL run. The original collision's lack of
+  ownership cannot be repaired by changing a past version marker.
+- Independent review identified coordinated rollout and role grants as
+  prerequisites. `Docs/Database_Migrations.md` records when to drain,
+  restore from backup and verify narrow runtime grants. Missing link index
+  and order trigger reopen cases failed before the read-only catalog
+  checks; the revised selection passed 68 local checks, including exact
+  fixture DDL, readable retained links and both drift refusals. Actual
+  PostgreSQL catalog, policy and split-role checks still require the
+  official isolated fixture, not recording doubles.
+- The Notes and Study Pack conflicts retain the post-success draft discard,
+  per-editor keys, and both media selection controls. The ingest poll
+  conflict retains typed failures and forbids per-job fallback; five tests
+  passed. These and the Watchlists, Evaluations and bounded HTTP conflict
+  resolutions still require owning verification on the complete integration.
+
+## Stage 75: Port Chat Completion Through Dev's Extracted Runtime
+**Goal**: Preserve selected-turn admission and completion on dev's actual
+route, preparation and execution modules.
+**Success Criteria**: Selection digest and fixed routing survive admission;
+full envelopes retain size bounds while proof bytes do not count as
+inference; the assistant result is verified before receipt publication;
+streaming writes and usage settle exactly once; Document Chat and the
+upstream Moonshot paths retain their existing contracts. Remaining
+frontend conflicts, official fingerprint and the final live Chat selection
+pass before publication.
+**Status**: In Progress
+
+- The immutable comparison found that choosing either whole endpoint or
+  chat service would leave behaviors disconnected. Use dev's extracted
+  admission, history-context, preparation and runners. Move selected-turn
+  state, input authority, exact routing, durable settlement and cleanup to
+  those actual owners. Do not refresh the fingerprint until the advertised
+  capability really works through both runners.
+- The attempted provider-free Chat run ended 106 passed, 3 failed and 185
+  setup errors while route/service conflict markers still prevented imports.
+  The failed cases point to those imports; it is an incomplete qualification,
+  not evidence of a runtime behavior regression. Do not rerun unchanged.
+- The selected durable and plain runtime now use dev's separated admission,
+  history, preparation, execution and workspace stores. The full local
+  Chat selection passed 179 cases. Later scoped selections passed 155 cleanup,
+  accounting and structure cases and 51 raw-output, moderation and settlement
+  cases. Counts overlap and these are finite provider doubles, not native UAT.
+  Keep earlier failed runs: the later corrections independently verified
+  closing after admission, malformed output after a valid prefix, and an
+  audit failure before selected settlement.
+- The first required PostgreSQL run failed all 15 cases at fixture setup
+  because no isolated server was reachable. After Docker became reachable,
+  the official fixture used a unique container, test role, port and per-test
+  databases. The live upgrade selection passed all 15 cases with no skips,
+  including both same-version starting catalogs, released lineages, rollback,
+  reopen, and the restricted runtime's order-writer and document policy checks.
+  Keep the original failed setup distinct. Exact registry and test hashes
+  matched before and after:
+  `/private/tmp/pr3071-6de-ci-20261201.d2jfk2/live-official-postgres-upgrades.3yUOJt`.
+- Seven additional Document Chat PostgreSQL cases passed with no skips in
+  new test databases under the same dedicated fixture. Only that owned
+  container was stopped after both runs. The seven bound migration inputs
+  must still match the final integration before reusing the result.
+- The selected-stream review reproduced missing receipts for `error: null`,
+  acceptance of invalid projections after provider DONE, a lost token-limit
+  finish reason, and two forbidden core-to-API imports. The corrected full
+  selected-chat and structure selection passed 256 cases, including all
+  four new runtime cases, with the existing import rule unchanged.
+- UI resolution retains draft and source ownership, quiet-load cancellation,
+  Document Chat client-managed writes, and plain saved-question retry with
+  navigation authority. Focused IndexedDB/workspace and history load/Markdown
+  selections passed 262 and 331 cases. The combined mode selection's two
+  outdated retry assertions were verified by a later 442-case chat-actions
+  pass. The separate selected-source RAG suite passed its 26 cases after
+  supplementing the synthetic history owner. The package-wide typecheck
+  still reports diagnostics; it is not green. Canonical export and check
+  agree on 2162 paths and 3370 schemas for this intermediate integration.
+
+## Stage 76: Preserve Saved-Media Admission on Current Dev
+**Goal**: Reconcile the independently verified dev tip with the tested Chat
+integration without rewriting published history or dropping either receipt.
+**Success Criteria**: Inspect and preserve both request authorities, regenerate
+the official API contract, and verify the combined runtime and frontend gates
+before publishing to PR #3071. The last completed intermediate source checks
+do not automatically qualify a successor.
+**Status**: In Progress
+
+- Explicit GitHub refs and the independent branch API agreed on
+  `b33c9324a03d6411074f98a4e14dcc8a7ebaf47d`. The existing PR remains open
+  and unarmed at `6de74a58`. The 27-commit advance does not change the
+  migration registries or fixture; it does change shared chat admission,
+  prepared media analysis, stream metadata ownership and the API contract.
+- ADR assessment: no new downgrade or persistence rule. Continue using the
+  existing migration and native capture ADRs (020, 080 and 068), with the
+  existing saved-media route scoped separately from protected history turns.
+  Do not publish, land, or clean the PR while qualification remains open.
+- Finite replay at the exact incoming source reproduced five failures:
+  automatic routing before saved-item admission, context and dispatched
+  provider mismatch, raw JSON response handling, SSE source digest
+  overwrite, and a content write silently ignoring an explicit hash.
+  Use a single admitted provider and independent media-source authority;
+  keep the selected stream's existing cleanup and settlement ownership.

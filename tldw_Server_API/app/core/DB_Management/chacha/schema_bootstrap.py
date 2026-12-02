@@ -1010,6 +1010,8 @@ def _postgres_schema_is_current(ctx, conn: Any) -> bool:
         verify_postgres_skill_registry(
             ctx.backend, getattr(conn, "_connection", conn), ctx.normalize_postgres_catalog_expression
         )
+    if current_version >= 93:
+        postgres_steps.verify_postgres_v93_catalog(ctx, conn)
     if current_version >= 92:
         message_order_schema.verify_postgres_message_order_privileges(ctx.backend, conn)
     for fts_table, source_table, _ in schema_sql._FTS_CONFIG:

@@ -73,7 +73,7 @@ def test_lorebook_diagnostics_enforces_requested_scope_and_owner(
     """Only the owning principal's matching scope may expose stored diagnostics."""
     db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
     try:
-        db.upsert_workspace("ws-1", "Workspace One")
+        db.workspace_store.upsert_workspace("ws-1", "Workspace One")
         character_id = db.add_character_card({"name": "Scope Character", "client_id": "user-1"})
         chat_id = db.add_conversation(
             {

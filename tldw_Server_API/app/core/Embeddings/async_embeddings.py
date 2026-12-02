@@ -1288,28 +1288,6 @@ async def create_embedding_async(
     return await service.create_embedding(text, model, provider, user_id)
 
 
-async def create_embeddings_batch_async(
-    texts: list[str],
-    model: Optional[str] = None,
-    provider: Optional[str] = None,
-    user_id: Optional[str] = None
-) -> list[list[float]]:
-    """
-    Create embeddings for multiple texts asynchronously.
-
-    Args:
-        texts: List of input texts
-        model: Model to use
-        provider: Provider to use
-        user_id: User identifier
-
-    Returns:
-        List of embedding vectors
-    """
-    service = get_async_embedding_service()
-    return await service.create_embeddings_batch(texts, model, provider, user_id)
-
-
 # FastAPI integration example
 async def startup_event():
     """FastAPI startup event handler"""

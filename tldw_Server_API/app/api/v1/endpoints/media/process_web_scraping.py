@@ -94,7 +94,8 @@ async def process_web_scraping_endpoint(
                         "warnings": [DUPLICATE_ANALYSIS_WARNING],
                     }
             # Summaries may use a default provider. Admit analysis before any page is fetched.
-            await usage_quota_deps.enforce_llm_quota(current_user.id)
+            with usage_quota_deps.media_analysis_quota_before_save():
+                await usage_quota_deps.enforce_llm_quota(current_user.id)
 
         # Usage logging is best-effort; never fail the request.
         with contextlib.suppress(Exception):
@@ -133,6 +134,7 @@ async def process_web_scraping_endpoint(
             temperature=payload.temperature,
             custom_cookies=payload.custom_cookies,
             mode=payload.mode,
+            **({"include_extracted_content": True} if payload.include_extracted_content else {}),
             user_id=current_user.id,
             user_agent=payload.user_agent,
             custom_headers=payload.custom_headers,

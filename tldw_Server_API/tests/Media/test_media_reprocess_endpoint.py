@@ -870,3 +870,62 @@ def test_reprocess_embeddings_retries_mark_processed_conflicts(tmp_path, monkeyp
     assert attempts["processed"] == 2
     assert vector_status == 1
     assert not str(chunking_status).startswith("embeddings_error: ConflictError")
+
+
+def test_reprocess_refuses_an_unimplemented_provider_before_deleting(tmp_path, monkeypatch):
+    from tldw_Server_API.app.main import app as fastapi_app
+    from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+
+    monkeypatch.setenv("TEST_MODE", "1")
+
+    writes: list[str] = []
+
+    def _must_not_run(*_args, **_kwargs):
+        # recorded, not raised: the route swallows exceptions around some of these writes
+        writes.append("write")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _must_not_run)
+    for name in ("clear_unvectorized_chunks", "process_unvectorized_chunks", "update_media_reprocess_state"):
+        monkeypatch.setattr(MediaDatabase, name, _must_not_run)
+    monkeypatch.setattr("fastapi.BackgroundTasks.add_task", _must_not_run)
+
+    db_path = tmp_path / "media.db"
+    seed_db = MediaDatabase(db_path=str(db_path), client_id="test_client")
+    media_id = create_test_media(seed_db, title="Embeddings Doc", content="Some content to embed.")
+    seed_db.close_connection()
+
+    async def _override_user() -> User:
+        return User(id=1, username="tester", email=None, is_active=True)
+
+    async def _override_db() -> AsyncGenerator[MediaDatabase, None]:
+        override_db = MediaDatabase(db_path=str(db_path), client_id="test_client")
+        try:
+            yield override_db
+        finally:
+            override_db.close_connection()
+
+    fastapi_app.dependency_overrides[get_request_user] = _override_user
+    fastapi_app.dependency_overrides[get_auth_principal] = _principal_override()
+    fastapi_app.dependency_overrides[get_media_db_for_user] = _override_db
+
+    try:
+        with TestClient(fastapi_app) as client:
+            resp = client.post(
+                f"/api/v1/media/{media_id}/reprocess",
+                json={
+                    "perform_chunking": True,
+                    "generate_embeddings": True,
+                    "force_regenerate_embeddings": True,
+                    "embedding_provider": "voyage",
+                    "embedding_model": "voyage-3",
+                },
+            )
+            assert resp.status_code == 400, resp.text
+            assert resp.json()["detail"] == "Provider 'voyage' not implemented"
+            assert writes == []
+    finally:
+        fastapi_app.dependency_overrides.pop(get_request_user, None)
+        fastapi_app.dependency_overrides.pop(get_auth_principal, None)
+        fastapi_app.dependency_overrides.pop(get_media_db_for_user, None)

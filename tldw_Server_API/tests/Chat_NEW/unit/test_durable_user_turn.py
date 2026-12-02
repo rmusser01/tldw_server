@@ -74,7 +74,7 @@ def test_durable_request_normalizes_text_parts_without_trimming():
 @pytest.fixture
 def durable_conversation(populated_chacha_db):
     db = populated_chacha_db
-    db.upsert_workspace("durable-workspace", "Durable workspace")
+    db.workspace_store.upsert_workspace("durable-workspace", "Durable workspace")
     return db.add_conversation(
         {
             "title": "Durable turn",
@@ -216,7 +216,7 @@ async def test_foreign_workspace_is_rejected_before_reusing_user(populated_chach
     db = populated_chacha_db
     foreign = CharactersRAGDB(db.db_path_str, client_id="other-owner")
     try:
-        foreign.upsert_workspace("foreign-workspace", "Foreign")
+        foreign.workspace_store.upsert_workspace("foreign-workspace", "Foreign")
     finally:
         foreign.close_all_connections()
     cid = db.add_conversation(

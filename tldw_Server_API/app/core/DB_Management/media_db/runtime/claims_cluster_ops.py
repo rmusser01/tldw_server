@@ -248,6 +248,24 @@ def list_claim_cluster_members(
     return [dict(row) for row in rows]
 
 
+def list_claim_cluster_ids_for_media(self, media_ids: list[int]) -> dict[int, set[int]]:
+    """Return the claim clusters each media item's claims belong to."""
+    ids = sorted({int(media_id) for media_id in media_ids})
+    if not ids:
+        return {}
+    placeholders = ",".join("?" * len(ids))
+    rows = self.execute_query(
+        "SELECT DISTINCT c.media_id, cm.cluster_id "  # nosec B608
+        "FROM claim_cluster_membership cm JOIN Claims c ON c.id = cm.claim_id "
+        f"WHERE c.media_id IN ({placeholders})",
+        tuple(ids),
+    ).fetchall()
+    clusters: dict[int, set[int]] = {}
+    for row in rows:
+        clusters.setdefault(int(row["media_id"]), set()).add(int(row["cluster_id"]))
+    return clusters
+
+
 def create_claim_cluster(
     self,
     *,

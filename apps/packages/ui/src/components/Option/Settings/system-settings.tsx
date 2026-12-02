@@ -95,6 +95,7 @@ export const DataManagementSettings = () => {
     }
   }
 
+  const exportDataMutation = useMutation({ mutationFn: exportPageAssistData })
   const importDataMutation = useMutation({
     mutationFn: async (file: File) => {
       await importPageAssistData(file)
@@ -258,16 +259,23 @@ export const DataManagementSettings = () => {
           <p className="max-w-xl text-xs text-text-muted">
             {t(
               "generalSettings.systemData.export.description",
-              "Exports a JSON backup of local chat history, prompts, model nicknames, and custom models."
+              "Exports a JSON backup of local chats, their attached files, prompts, model nicknames, and custom models."
             )}
           </p>
         </div>
         <button
-          onClick={exportPageAssistData}
+          type="button"
+          disabled={exportDataMutation.isPending}
+          onClick={() => exportDataMutation.mutate()}
           className="cursor-pointer rounded-md bg-primaryStrong px-4 py-2 text-white transition hover:brightness-95 w-full sm:w-auto">
           {t("generalSettings.systemData.export.button", { defaultValue: t("generalSettings.system.export.button", { defaultValue: "Export Data" }) as string })}
         </button>
       </div>
+      {exportDataMutation.isError && (
+        <p role="alert" className="mb-4 text-sm text-danger">
+          {t("generalSettings.systemData.export.error", "Backup failed. Select Export Data to try again.")}
+        </p>
+      )}
 
       <div className="flex flex-col sm:flex-row mb-4 gap-3 sm:gap-0 sm:justify-between sm:items-center">
         <div className="space-y-1">

@@ -1,17 +1,16 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { WatchlistsHealthBar } from "../WatchlistsHealthBar"
+import { render } from "./render-with-watchlists-query"
 import type { WatchlistsOverviewData } from "@/services/watchlists-overview"
 
 const healthBarMocks = vi.hoisted(() => ({
   fetchOverviewMock: vi.fn(),
-  setOverviewHealth: vi.fn(),
-  setActiveTab: vi.fn(),
-  overviewHealth: null as WatchlistsOverviewData["health"] | null
+  setActiveTab: vi.fn()
 }))
 
 vi.mock("react-i18next", () => ({
@@ -40,15 +39,14 @@ vi.mock("antd", () => ({
 }))
 
 vi.mock("@/services/watchlists-overview", () => ({
-  fetchWatchlistsOverviewData: () => healthBarMocks.fetchOverviewMock()
+  fetchWatchlistsOverviewData: (...args: unknown[]) => healthBarMocks.fetchOverviewMock(...args)
 }))
 
 vi.mock("@/store/watchlists", () => ({
   useWatchlistsStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
-      setOverviewHealth: healthBarMocks.setOverviewHealth,
       setActiveTab: healthBarMocks.setActiveTab,
-      overviewHealth: healthBarMocks.overviewHealth
+      selectedWatchlistId: 5
     })
 }))
 
@@ -119,8 +117,17 @@ const buildOverviewData = (
 describe("WatchlistsHealthBar", () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    healthBarMocks.overviewHealth = null
     healthBarMocks.fetchOverviewMock.mockResolvedValue(buildOverviewData())
+  })
+
+  it("shares one request between health views and refreshes on a principal change", async () => {
+    render(<><WatchlistsHealthBar /><WatchlistsHealthBar /></>)
+
+    expect(await screen.findAllByText("No watchlist data yet")).toHaveLength(2)
+    expect(healthBarMocks.fetchOverviewMock).toHaveBeenCalledTimes(1)
+
+    act(() => { window.dispatchEvent(new Event("tldw:auth-principal-changed")) })
+    await waitFor(() => expect(healthBarMocks.fetchOverviewMock).toHaveBeenCalledTimes(2))
   })
 
   it("turns the empty health summary into concrete setup actions", async () => {
@@ -139,11 +146,9 @@ describe("WatchlistsHealthBar", () => {
 
   it("names global health controls and offers one setup recovery action", async () => {
     const onNavigate = vi.fn()
-    const onOpenSettings = vi.fn()
     render(
       <WatchlistsHealthBar
         onNavigate={onNavigate}
-        onOpenSettings={onOpenSettings}
       />
     )
 
@@ -154,13 +159,19 @@ describe("WatchlistsHealthBar", () => {
     })
     expect(disclosure).toHaveAttribute("aria-describedby", "watchlists-health-bar-summary")
     expect(screen.getByRole("button", { name: "Refresh Watchlists health" })).toBeVisible()
-    expect(screen.getByRole("button", { name: "Open Watchlists settings" })).toBeVisible()
     expect(screen.getByTestId("watchlists-health-setup-feeds")).toBeVisible()
     expect(screen.queryByTestId("watchlists-health-setup-monitors")).not.toBeInTheDocument()
   })
 
+  it("reports on the selected Watchlist only", async () => {
+    render(<WatchlistsHealthBar />)
+
+    await screen.findByText("No watchlist data yet")
+    expect(healthBarMocks.fetchOverviewMock.mock.calls[0][0]).toEqual({ watchlist_id: 5 })
+  })
+
   it("places failed run recovery next to the Activity health state", async () => {
-    healthBarMocks.overviewHealth = buildHealth({
+    const health = buildHealth({
       statuses: {
         sources: "healthy",
         jobs: "healthy",
@@ -182,6 +193,7 @@ describe("WatchlistsHealthBar", () => {
     })
     healthBarMocks.fetchOverviewMock.mockResolvedValue(
       buildOverviewData({
+        health,
         sources: {
           total: 3,
           healthy: 3,

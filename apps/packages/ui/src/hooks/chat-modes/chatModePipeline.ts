@@ -1,4 +1,5 @@
 import { WORKSPACE_RAG_SOURCES_KEY, projectWorkspaceRagSources } from "@/utils/workspace-rag-sources"
+import { DOCUMENT_CHAT_SOURCES, projectDocumentChatCitations } from "@/utils/document-chat-citations"
 import { NativeHistoryBranchChoice, NativeHistoryBranchRefusal, NativeHistoryEditRefusal } from "@/hooks/chat/native-character-preflight"
 import type { BaseMessage } from "@/types/messages"
 import {
@@ -795,6 +796,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     if (historyTurn?.serverOwned && preflight?.handled)
       throw new Error(preflight.fullText)
     if (preflight?.handled) {
+      if (mode.id === "rag" && historyTurn?.owner.kind === "native" && historyTurn.owner.documentTarget)
+        throw new Error(preflight.fullText)
       dispatched = isImageGenerationTurn
       fullText = preflight.fullText
       const sources = preflight.sources ?? []
@@ -944,6 +947,10 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     promptContent = promptData.promptContent
     promptId = promptData.promptId
     const sources = promptData.sources ?? []
+    const documentTarget = historyTurn?.owner.kind === "native" ? historyTurn.owner.documentTarget : undefined
+    const documentCitations = documentTarget && sources.length
+      ? projectDocumentChatCitations(sources, documentTarget)
+      : null
     const humanMessage = promptData.humanMessage
     const outgoingMessages = humanMessage
       ? [...promptData.chatHistory, humanMessage]
@@ -951,9 +958,9 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
 
     const requestProvider =
       selectedModelSelection.provider ?? context.currentChatModelSettings?.apiProvider
-    const nativeCompletion = Boolean(!historyTurn?.serverOwned && historyTurn?.owner.kind === "native" &&
+    const nativeCompletion = Boolean(!historyTurn?.serverOwned && historyTurn?.owner.kind === "native" && !documentTarget &&
       historyTurn.capture.status === "captured" && historyTurn.capture.native_completion_v1?.supported === true &&
-      !historyTurn.retryAdmission && !historyTurn.existingSelection && !historyTurn.historyEdit && promptData.nativeCurrentInput !== undefined && humanMessage && mode.id === "normal")
+      !historyTurn.retryAdmission && !historyTurn.existingSelection && promptData.nativeCurrentInput !== undefined && humanMessage && mode.id === "normal")
     if (nativeCompletion || historyTurn?.serverOwned) historyTurn!.persistence = "server"
     modelClient = await pageAssistModel({
       model: rawSelectedModel,
@@ -1004,7 +1011,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       : [...promptData.chatHistory]
     let preparedRequest: ChatCompletionRequest | undefined
     if (historyTurn) {
-      if (historyTurn.owner.kind === "native" && !historyTurn.serverOwned && sources.length)
+      if (historyTurn.owner.kind === "native" && !historyTurn.serverOwned && sources.length && !documentCitations)
         throw new Error("unsupported_history_native_result_metadata")
       const wire = historyTurn.serverOwned
         ? modelClient.prepareSelectedDurableRequest(
@@ -1013,7 +1020,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
           )
         : nativeCompletion
           ? modelClient.prepareNativeHistoryRequest([...promptData.nativeCurrentInput!, humanMessage] as BaseMessage[])
-          : modelClient.prepareClientManagedRequest(finalMessages as BaseMessage[])
+          : modelClient.prepareClientManagedRequest(finalMessages as BaseMessage[],
+              historyTurn.owner.kind === "unavailable" ? undefined : historyTurn.owner.kind)
       preparedRequest = await admitHistoryInput(wire, undefined, sources.length ? "rag" : "plain")
     }
 
@@ -1250,23 +1258,24 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         ? buildDynamicUIEnvelope("openui", fullText)
         : null
     const sourceProvenance =
-      mode.id === "rag" && params.saveToDb === false && sources.length
+      !documentTarget && mode.id === "rag" && params.saveToDb === false && sources.length
         ? projectWorkspaceRagSources(sources)
         : null;
     if (
-      mode.id === "rag" &&
+      !documentTarget && mode.id === "rag" &&
       params.saveToDb === false &&
       sources.length &&
       !sourceProvenance
     )
       throw new Error("Source history is invalid or too large to save");
     const assistantMetadataExtra =
-      dynamicUIEnvelope || sourceProvenance
+      dynamicUIEnvelope || sourceProvenance || documentCitations
         ? {
             ...(dynamicUIEnvelope ? { dynamic_ui: dynamicUIEnvelope } : {}),
             ...(sourceProvenance
               ? { [WORKSPACE_RAG_SOURCES_KEY]: sourceProvenance }
               : {}),
+            ...(documentCitations ? { [DOCUMENT_CHAT_SOURCES]: documentCitations } : {})
           }
         : undefined;
     setMessagesWithTransition((prev) =>

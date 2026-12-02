@@ -1,3 +1,4 @@
+import type { ChatDropResult } from "@/components/Chat/composer/hooks/useComposerAttachments";
 import { useCasualComposerDisclosure } from "./hooks/useCasualComposerDisclosure";
 import { useModelSelectorOpenRequests } from "./hooks/useModelSelectorOpenRequests";
 import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
@@ -327,6 +328,7 @@ export type ApplyCharacterRoute = (characterId: string, isCurrent: () => boolean
 
 type Props = {
   droppedFiles: File[];
+  onDroppedFilesProcessed?: (result: ChatDropResult | null) => void;
   onCharacterRouteApplyReady?: (apply: ApplyCharacterRoute | null) => void;
   attachedResearchContext?: AttachedResearchContext | null;
   attachedResearchContextBaseline?: AttachedResearchContext | null;
@@ -530,6 +532,7 @@ const useIsomorphicLayoutEffect =
 
 export const PlaygroundForm = ({
   droppedFiles,
+  onDroppedFilesProcessed,
   onCharacterRouteApplyReady,
   attachedResearchContext = null,
   attachedResearchContextBaseline = null,
@@ -885,12 +888,15 @@ export const PlaygroundForm = ({
     setVoiceChatTriggerInput((prev) => (prev === next ? prev : next));
   }, [voiceChatTriggerPhrases]);
 
-  const connectionState = useConnectionState();
-  const { phase, isConnected } = connectionState;
-  const connectionUxState = React.useMemo(
-    () => deriveConnectionUxState(connectionState),
-    [connectionState],
-  );
+  // Derive inside the selector: isChecking and lastCheckedAt change on every
+  // health poll, so select what the form reads, not the raw fields.
+  const { phase, isConnected, connectionUxState, connectionPending } =
+    useConnectionState((s) => ({
+      phase: s.phase,
+      isConnected: s.isConnected,
+      connectionUxState: deriveConnectionUxState(s),
+      connectionPending: isAwaitingFirstConnectionCheck(s),
+    }));
   const setOptionalPanelVisible = useChatSurfaceCoordinatorStore(
     (state) => state.setPanelVisible,
   );
@@ -904,7 +910,6 @@ export const PlaygroundForm = ({
     shouldEnableOptionalResource(state, "audio-health"),
   );
   const isConnectionReady = isConnected && phase === ConnectionPhase.CONNECTED;
-  const connectionPending = isAwaitingFirstConnectionCheck(connectionState);
   const needsConnectionSetup = ["unconfigured", "configuring_url", "configuring_auth"].includes(connectionUxState);
   const { capabilities, loading: capsLoading } = useServerCapabilities();
   const {
@@ -3798,7 +3803,11 @@ export const PlaygroundForm = ({
   } = attachments;
 
   // Process dropped files
-  useDroppedFiles(droppedFiles);
+  const dropPending = useDroppedFiles(droppedFiles, {
+    hasImage: () => Boolean(form.getValues().image),
+    captureOwner: () => captureDraftOwnership().isOwnerCurrent,
+    onComplete: onDroppedFilesProcessed,
+  });
 
   const handlePaste = React.useCallback(
     async (e: React.ClipboardEvent) => {
@@ -4346,6 +4355,7 @@ export const PlaygroundForm = ({
   );
 
   const { submitForm, submitFormRef, isPreparingDocuments } = usePlaygroundSubmit({
+    dropPending,
     historySelection,
     captureCompletionGuard,
     form,
@@ -6054,7 +6064,7 @@ export const PlaygroundForm = ({
       onStopListening={stopListening}
       onSubmitForm={handleComposerSend}
       characterChatSendBlocker={characterChatSendBlocker}
-      submitDisabledReason={personaSubmitDisabledReason ?? modelCatalogSubmitDisabledReason}
+      submitDisabledReason={dropPending ? t("playground:drop.preparing", "Preparing dropped files…") : personaSubmitDisabledReason ?? modelCatalogSubmitDisabledReason}
       hasDraftContent={composerDraftSendable}
       connectionPending={connectionPending}
       sendMenuOpen={sendMenuOpen}

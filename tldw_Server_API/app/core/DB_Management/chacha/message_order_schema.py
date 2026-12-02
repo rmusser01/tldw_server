@@ -91,13 +91,8 @@ def ensure_message_order_postgres(backend: DatabaseBackend, conn: Any, fingerpri
             backend.execute(statement, connection=conn)
 
 
-def migrate_sqlite_chat_catalog(
-    conn: sqlite3.Connection,
-    *,
-    backend: DatabaseBackend,
-    fingerprint_sql: str,
-    schema_name: str,
-    get_version: Callable[[sqlite3.Connection], int],
+def ensure_sqlite_chat_catalog(
+    backend: DatabaseBackend, conn: sqlite3.Connection, fingerprint_sql: str,
 ) -> None:
     """Complete missing catalog pieces without deriving history or quota identities."""
     from tldw_Server_API.app.core.DB_Management.chacha.note_provenance_store import (
@@ -107,8 +102,6 @@ def migrate_sqlite_chat_catalog(
     from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_schema import (
         workspace_chat_startup_schema_statements,
     )
-    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
-
     if not backend.table_exists("workspace_chat_startup_receipts", connection=conn):
         for statement in workspace_chat_startup_schema_statements(postgres=False):
             conn.execute(statement)
@@ -118,6 +111,20 @@ def migrate_sqlite_chat_catalog(
     columns = backend.get_table_info("native_chat_quota_intents", connection=conn)
     if not any(column["name"] == "quota_owner_json" for column in columns):
         conn.execute("ALTER TABLE native_chat_quota_intents ADD COLUMN quota_owner_json TEXT")
+
+
+def migrate_sqlite_chat_catalog(
+    conn: sqlite3.Connection,
+    *,
+    backend: DatabaseBackend,
+    fingerprint_sql: str,
+    schema_name: str,
+    get_version: Callable[[sqlite3.Connection], int],
+) -> None:
+    """Advance the original published Chat catalog step."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
+
+    ensure_sqlite_chat_catalog(backend, conn, fingerprint_sql)
     conn.execute(
         "UPDATE db_schema_version SET version = 86 WHERE schema_name = ? AND version = 85", (schema_name,)
     )
@@ -125,13 +132,8 @@ def migrate_sqlite_chat_catalog(
         raise SchemaError("Chat/provenance catalog SQLite migration failed version verification.")  # noqa: TRY003
 
 
-def migrate_postgres_chat_catalog(
-    conn: Any,
-    *,
-    backend: DatabaseBackend,
-    fingerprint_sql: str,
-    schema_name: str,
-    get_version: Callable[[Any], int],
+def ensure_postgres_chat_catalog(
+    backend: DatabaseBackend, conn: Any, fingerprint_sql: str,
 ) -> None:
     """Complete both catalogs under the schema lock with forced owner RLS."""
     from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import (
@@ -146,8 +148,6 @@ def migrate_postgres_chat_catalog(
     from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_schema import (
         workspace_chat_startup_schema_statements,
     )
-    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
-
     if not backend.table_exists("workspace_chat_startup_receipts", connection=conn):
         for statement in (
             *workspace_chat_startup_schema_statements(postgres=True),
@@ -165,6 +165,20 @@ def migrate_postgres_chat_catalog(
     columns = backend.get_table_info("native_chat_quota_intents", connection=conn)
     if not any(column["name"] == "quota_owner_json" for column in columns):
         backend.execute("ALTER TABLE native_chat_quota_intents ADD COLUMN quota_owner_json TEXT", connection=conn)
+
+
+def migrate_postgres_chat_catalog(
+    conn: Any,
+    *,
+    backend: DatabaseBackend,
+    fingerprint_sql: str,
+    schema_name: str,
+    get_version: Callable[[Any], int],
+) -> None:
+    """Advance the original published Chat catalog step."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
+
+    ensure_postgres_chat_catalog(backend, conn, fingerprint_sql)
     backend.execute(
         "UPDATE db_schema_version SET version = %s WHERE schema_name = %s AND version = 91",
         (92, schema_name), connection=conn,

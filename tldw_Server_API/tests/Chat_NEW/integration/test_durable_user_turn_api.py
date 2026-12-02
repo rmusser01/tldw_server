@@ -21,7 +21,7 @@ def durable_workspace_api(credentialed_test_client, populated_chacha_db, auth_he
         owner_user_id="1",
     )
     workspace_id = "durable-settings-workspace"
-    db.upsert_workspace(workspace_id, "Durable settings workspace")
+    db.workspace_store.upsert_workspace(workspace_id, "Durable settings workspace")
     cid = db.add_conversation({
         "title": "Durable settings",
         "scope_type": "workspace",

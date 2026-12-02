@@ -19,7 +19,7 @@ try:
     from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
 except ImportError:  # pragma: no cover - fallback for limited test imports
 
-    async def perform_chat_api_call_async(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    async def perform_chat_api_call_async(*args: Any, llm_surface: str | None = None, **kwargs: Any) -> dict[str, Any]:
         raise ImportError("chat_service_unavailable")
 
 
@@ -140,7 +140,7 @@ def build_flashcard_assistant_context(
     max_field_chars: int = DEFAULT_MAX_FIELD_CHARS,
 ) -> dict[str, Any]:
     """Build server-side assistant context for a single flashcard."""
-    flashcard = db.get_flashcard(flashcard_uuid)
+    flashcard = db.flashcard_store.get_flashcard(flashcard_uuid)
     if not flashcard:
         raise ConflictError("Flashcard not found", entity="flashcards", identifier=flashcard_uuid)  # noqa: TRY003
 
@@ -478,6 +478,7 @@ async def generate_study_assistant_reply(
         call_policy=ProviderCallPolicy(privacy_safe_errors=True),
         max_tokens=1000,
         temperature=0.3,
+        llm_surface="study.assistant",
         **({PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials} if provider_credentials is not None else {}),
     )
     response_text = (extract_openai_content(response) or "").strip()

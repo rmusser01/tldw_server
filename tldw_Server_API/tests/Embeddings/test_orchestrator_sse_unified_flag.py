@@ -79,6 +79,7 @@ async def test_embeddings_orchestrator_events_unified_normal_close_cancels_produ
 
     try:
         from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as endpoint
+        import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
         from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
         created_tasks: list[asyncio.Task] = []
@@ -115,8 +116,8 @@ async def test_embeddings_orchestrator_events_unified_normal_close_cancels_produ
             return task
 
         monkeypatch.setattr("tldw_Server_API.app.core.Streaming.streams.SSEStream", _FakeSSEStream)
-        monkeypatch.setattr(endpoint, "_get_redis_client", _fake_get_redis_client)
-        monkeypatch.setattr(endpoint, "_build_orchestrator_snapshot", _fake_build_snapshot)
+        monkeypatch.setattr(emb_requests, "_get_redis_client", _fake_get_redis_client)
+        monkeypatch.setattr(emb_requests, "_build_orchestrator_snapshot", _fake_build_snapshot)
         monkeypatch.setattr("tldw_Server_API.app.core.Infrastructure.redis_factory.ensure_async_client_closed", _fake_close)
         monkeypatch.setattr(endpoint.asyncio, "create_task", _tracked_create_task)
 

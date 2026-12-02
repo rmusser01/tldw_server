@@ -125,6 +125,7 @@ vi.mock("@/models", async () => {
 const preparation = vi.hoisted(() => ({ beforeModel: vi.fn(), defaultPrompt: vi.fn(async () => ""), multimodal: false, realFactory: false }))
 
 import { normalChatMode } from "../normalChatMode"
+import { ragMode } from "../ragMode"
 import { createEditMessage } from "@/hooks/handlers/messageHandlers"
 import { protectedEditRequestSchema } from "@/services/__tests__/history-edit-fixture"
 import { useChatActions } from "@/hooks/chat/useChatActions"
@@ -147,7 +148,7 @@ import { saveMessageOnSuccess, saveMessageOnError } from "@/hooks/chat-helper"
 import { captureHistorySnapshot } from "@/services/chat-history-selection"
 import { assertHistoryConversationTarget, type NativeHistoryOwnerV1 } from "@/services/chat-history-selection"
 import { linkServerChatMirror } from "@/db/dexie/server-chat-mirror"
-import { tldwChat, tldwModels } from "@/services/tldw"
+import { tldwChat, tldwModels, type ChatStreamChunk } from "@/services/tldw"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { HistoryLoadReceipt, HistorySelectionController } from "@/hooks/chat/useHistorySelection"
 import type { HistorySelectionCaptureV1 } from "@/types/history-selection"
@@ -240,6 +241,7 @@ const send = (
     setStreaming?: Parameters<typeof normalChatMode>[6]["setStreaming"]
     saveOnSuccess?: typeof saveMessageOnSuccess
     surface?: "playground" | "sidepanel"
+    documentRag?: boolean
   } = {}
 ) => {
   const params: Parameters<typeof normalChatMode>[6] = {
@@ -286,6 +288,18 @@ const send = (
     saveMessageOnError,
     userMessageId: options.userMessageId ?? "first-user",
     assistantMessageId: options.assistantMessageId ?? "first-answer"
+  }
+  if (options.documentRag) {
+    return ragMode(options.message ?? "First question", "", false, [], [], new AbortController().signal, {
+      ...params,
+      selectedKnowledge: null,
+      ragMediaIds: [999],
+      ragSearchMode: "fts",
+      ragTopK: 3,
+      ragEnableGeneration: false,
+      ragEnableCitations: true,
+      ragSources: ["other"]
+    })
   }
   return normalChatMode(
     options.message ?? "First question",
@@ -1235,6 +1249,43 @@ describe("normal Chat owned history creation and H1 admission", () => {
     })
     expect(tldwChat.streamMessage).not.toHaveBeenCalled()
     expect(await savedMessages()).toEqual([])
+    mounted.unmount()
+  })
+
+  it("continues a verified linked document through ragMode", async () => {
+    const target = { mediaId: 77, mediaUuid: "b679f16d-b053-4f9d-9f39-a6153d2d3cab" }
+    const citation = { media_uuid: target.mediaUuid, title: "Sample PDF", excerpt: "A quoted passage.", page: 2 }
+    const definitions = Object.fromEntries(["chat.rag.answer", "chat.rag.question_rewrite"].map(id => [id, {
+      definition: { id, parts: [{ key: "template", mode: "template", required_variables: ["context", "question"] }] },
+      parts: { template: "{context}\n{question}" }, source: "packaged", revision: null
+    }])) as ServicePromptSnapshot["definitions"]
+    const capture = vi.spyOn(tldwClient, "captureHistorySelection").mockImplementation(async (_id, request) =>
+      emptyServerCapture(request))
+    const retrieve = vi.spyOn(tldwClient, "ragSearch").mockResolvedValue({ results: [{
+      text: citation.excerpt, metadata: { title: citation.title, page: citation.page, media_id: target.mediaId }
+    }] } as never)
+    const write = vi.spyOn(tldwClient, "addChatMessage").mockImplementation(async (_id, body) => {
+      const selection = body.tldw_history_selection_v1
+      return { id: body.id, ...(selection ? { tldw_history_admission_v1: {
+        version: 1, owner_key: "server-owner", conversation_id: newServerId, input_message_id: body.id,
+        input_message_revision: "1", selection_digest: selection.selection_digest,
+        messages: selection.messages, originating_selection_revision: selection.selection_revision
+      } } : {}) } as never
+    })
+    const mounted = renderHook(() => useHistorySelection())
+    await act(async () => {
+      await mounted.result.current.loadConversation({ serverChatId: newServerId, documentTarget: target })
+    })
+    await act(async () => {
+      await expect(send(mounted.result.current, {
+        serverChatId: newServerId, documentRag: true, snapshot: { ...snapshot(), definitions }
+      })).resolves.toEqual({ status: "submitted" })
+    })
+    expect(capture.mock.calls[0][2]).toMatchObject({ documentTarget: target })
+    expect(retrieve.mock.calls[0][1]).toMatchObject({ include_media_ids: [target.mediaId], sources: ["media_db"] })
+    expect(write.mock.calls[0][1]).toMatchObject({ tldw_history_branch: false })
+    expect(write.mock.calls[0][2]).toMatchObject({ documentTarget: target })
+    expect(write.mock.calls[1][1]).toMatchObject({ document_chat_sources_v1: [citation] })
     mounted.unmount()
   })
 
@@ -2356,10 +2407,9 @@ it.each(["cleanup", "navigation", "account"])("retains an acknowledged local ass
   const mounted = renderHook(() => useHistorySelection())
   await act(async () => { await mounted.result.current.loadConversation({ historyId: source.id }) })
   const origin = mounted.result.current.getCurrent()
-  const scoped = snapshot()
   const invalidation = new AbortController()
   // Explicit account-signal I/O double; real event/controller retirement is covered by root ownership checks.
-  scoped.scopeInvalidatedSignal = invalidation.signal
+  const scoped = { ...snapshot(), scopeInvalidatedSignal: invalidation.signal }
   let acknowledgedId: string | undefined
   const save = vi.fn(async (data: Parameters<typeof saveMessageOnSuccess>[0]) => {
     const turn = data.historyTurn!
@@ -2385,7 +2435,7 @@ it.each(["cleanup", "navigation", "account"])("retains an acknowledged local ass
   if (boundary === "cleanup") {
     expect(mounted.result.current.getCurrent().view?.cursor).toEqual({ kind: "after_message", message_id: "first-answer" })
   } else {
-    expect(mounted.result.current.getCurrent().owner?.conversation_id).toBe(other.id)
+    expect(mounted.result.current.getCurrent().owner).toMatchObject({ conversation_id: other.id })
     expect(mounted.result.current.getCurrent().view?.cursor).toEqual({ kind: "empty" })
     const retained = await loadHistoryTurnRecoveries(origin.bookmarkScope!, origin.view!)
     if (boundary === "navigation") {
@@ -2461,7 +2511,7 @@ it.each(
         preview: "Original answer"
       }
     ]
-    const serverCapture = async (_id: unknown, request: any) => {
+    const serverCapture: OmitThisParameter<typeof tldwClient.captureHistorySelection> = async (_id, request) => {
       const view = { ...request.view, owner_key: "server-owner" }
       const snapshot = {
         version: 1 as const,
@@ -2642,6 +2692,173 @@ it.each(
     mounted.unmount()
   }
 )
+
+// CM-14 (#3101): a send that creates a server chat shows its question before
+// the create and the new chat's quiet first load. Any other first load replaces
+// the transcript, so those sends show the question only when the turn draws it.
+describe("early question (CM-14)", () => {
+  type Rows = import("@/store/option").Message[]
+  type SetRows = Parameters<typeof normalChatMode>[6]["setMessages"]
+  const firstSendParams = (
+    controller: HistorySelectionController,
+    setMessages: SetRows,
+    {
+      surface = "playground",
+      createServerChat = true,
+      serverChatId
+    }: { surface?: "playground" | "sidepanel"; createServerChat?: boolean; serverChatId?: string } = {}
+  ): Parameters<typeof normalChatMode>[6] => ({
+    selectedModel: "test",
+    selectedSystemPrompt: "",
+    useOCR: false,
+    currentChatModelSettings: {},
+    toolChoice: "none",
+    servicePromptSnapshot: snapshot(),
+    historyId: null,
+    serverChatId,
+    ...{ surface },
+    historySelection: { controller, originIsCurrent: controller.fence(), createServerChat },
+    setServerChatId: publishFixtureServerChatId,
+    setHistoryId: publishFixtureHistoryId,
+    setMessages,
+    setHistory: () => {},
+    setIsProcessing: () => {},
+    setStreaming: () => {},
+    setAbortController: () => {},
+    saveMessageOnSuccess,
+    saveMessageOnError
+  })
+  /** A setter that only records what each call would publish. */
+  const recordingSetter = () => {
+    let rows: Rows = []
+    const published: Rows[] = []
+    const setMessages: SetRows = (next) => {
+      rows = typeof next === "function" ? next(rows) : next
+      published.push(rows)
+    }
+    return { setMessages, published }
+  }
+  const startSend = (message: string, params: Parameters<typeof normalChatMode>[6]) => {
+    let attempt!: Promise<unknown>
+    act(() => {
+      attempt = normalChatMode(message, "", false, [], [], new AbortController().signal, params)
+    })
+    return attempt
+  }
+  afterEach(() => {
+    useStoreMessageOption.getState().setMessages([])
+  })
+
+  it.each(["playground", "sidepanel"] as const)(
+    "removes its question from the live transcript, past the retired view setter, when the new chat's first load fails (%s)",
+    async (surface) => {
+      vi.spyOn(tldwClient, "createChat").mockImplementation(createdServerChat)
+      vi.spyOn(tldwClient, "captureHistorySelection").mockRejectedValue(new Error("load failed"))
+      useStoreMessageOption.getState().setMessages([])
+      const hook = renderHook(() => useHistorySelection())
+      // Both surfaces guard a turn's view setters with the selection's origin
+      // fence, which the new chat's load breaks as soon as it starts.
+      const origin = hook.result.current.fence()
+      const params = firstSendParams(hook.result.current, (next) => {
+        if (origin()) useStoreMessageOption.getState().setMessages(next)
+      }, { surface })
+
+      const attempt = startSend("Load fails", params)
+      expect(useStoreMessageOption.getState().messages.map((row) => row.message)).toEqual(["Load fails"])
+      await act(async () => {
+        await attempt.catch(() => undefined)
+      })
+
+      expect(origin()).toBe(false)
+      expect(useStoreMessageOption.getState().messages).toEqual([])
+      hook.unmount()
+    }
+  )
+
+  it.each([
+    { path: "server create", createServerChat: true, quiet: true },
+    { path: "local create", createServerChat: false, quiet: false }
+  ])("after a $path, the first load is quiet and the question shows early only for a new server chat", async ({ createServerChat, quiet }) => {
+    vi.spyOn(tldwClient, "createChat").mockImplementation(createdServerChat)
+    vi.spyOn(tldwClient, "captureHistorySelection").mockImplementation(
+      async (_id, request) => emptyServerCapture(request)
+    )
+    const hook = renderHook(() => useHistorySelection())
+    const load = vi.spyOn(hook.result.current, "loadConversation")
+    const { setMessages, published } = recordingSetter()
+
+    const attempt = startSend("First question", firstSendParams(hook.result.current, setMessages, { createServerChat }))
+    expect(published.map((rows) => rows.map((row) => row.message))).toEqual(quiet ? [["First question"]] : [])
+    await act(async () => {
+      await attempt.catch(() => undefined)
+    })
+
+    expect(load).toHaveBeenCalled()
+    expect(load.mock.calls[0][0].quietLoad).toBe(quiet ? true : undefined)
+    hook.unmount()
+  })
+
+  // The early question and the turn's create are one decision. A tools change
+  // after the question is shown can't send it down the local-create path (whose
+  // non-quiet first load replaces the transcript): the dispatch fence refuses
+  // the turn first, and the question is withdrawn.
+  it("refuses a send whose tools change after its early question, without creating or loading a chat", async () => {
+    const create = vi.spyOn(tldwClient, "createChat").mockImplementation(createdServerChat)
+    vi.spyOn(tldwClient, "captureHistorySelection").mockImplementation(
+      async (_id, request) => emptyServerCapture(request)
+    )
+    const hook = renderHook(() => useHistorySelection())
+    const load = vi.spyOn(hook.result.current, "loadConversation")
+    const histories = storage.tables.chatHistories.rows.size
+    const setMessages: SetRows = (next) => {
+      useStoreMessageOption.getState().setMessages(next)
+      // A tool becomes available just after the question is shown.
+      useMcpToolsStore.setState({ healthState: "healthy", chatTools: buildChatToolFilterState({ tools: [{
+        name: "lookup", canExecute: true, inputSchema: { type: "object", properties: {} }
+      }] }).chatTools })
+    }
+    const tools = useMcpToolsStore.getState().chatTools
+    try {
+      const attempt = startSend("First question", { ...firstSendParams(hook.result.current, setMessages), toolChoice: "auto" })
+      expect(useStoreMessageOption.getState().messages.map((row) => row.message)).toEqual(["First question"])
+      let outcome: unknown
+      await act(async () => {
+        outcome = await attempt.catch((error) => error)
+      })
+
+      expect(outcome).toEqual(new Error("stale_selection"))
+      expect(create).not.toHaveBeenCalled()
+      expect(storage.tables.chatHistories.rows.size).toBe(histories)
+      expect(load).not.toHaveBeenCalled()
+      expect(useStoreMessageOption.getState().messages).toEqual([])
+    } finally {
+      useMcpToolsStore.setState({ chatTools: tools })
+      hook.unmount()
+    }
+  })
+
+  it("shows no early question when the turn first loads an existing chat", async () => {
+    vi.spyOn(tldwClient, "captureHistorySelection").mockImplementation(
+      async (_id, request) => emptyServerCapture(request, "existing-server")
+    )
+    const hook = renderHook(() => useHistorySelection())
+    const load = vi.spyOn(hook.result.current, "loadConversation")
+    const { setMessages, published } = recordingSetter()
+
+    const attempt = startSend(
+      "Existing question",
+      firstSendParams(hook.result.current, setMessages, { createServerChat: false, serverChatId: "existing-server" })
+    )
+    expect(published).toEqual([])
+    await act(async () => {
+      await attempt.catch(() => undefined)
+    })
+
+    expect(load).toHaveBeenCalled()
+    expect(load.mock.calls[0][0].quietLoad).toBeUndefined()
+    hook.unmount()
+  })
+})
 
 describe("native latest intent and owned refusal", () => {
   it.each(
@@ -2881,7 +3098,7 @@ describe("real full and compact Scene consumers across persistence and steering"
     regenerateLastMessage?: FullActions["regenerateLastMessage"]
     createChatBranch?: FullActions["createChatBranch"]
     stopStreamingRequest: ReturnType<typeof useMessage>["stopStreamingRequest"]
-    clearChat?: ReturnType<typeof useMessage>["clearChat"]
+    clearChat?: () => boolean
     composer?: ReturnType<typeof useComposerText>
   }
   let initialCore: ReturnType<typeof useStoreMessageOption.getState>
@@ -3290,7 +3507,7 @@ describe("real full and compact Scene consumers across persistence and steering"
         return { id: childId } as never
       })
       const append = vi.spyOn(tldwClient, "addChatMessage").mockImplementation(async (id, body) => {
-        const rows = graphs.get(id)!
+        const rows = graphs.get(String(id))!
         if (outcome === "partial" && rows.length === 1) throw new Error("Declared second ACK loss")
         const row = { id: id + "-" + (rows.length + 1), role: body.role, content: body.content!, parent_message_id: body.parent_message_id ?? null }
         rows.push(row)
@@ -3336,7 +3553,7 @@ describe("real full and compact Scene consumers across persistence and steering"
         expect(refresh).toHaveBeenCalledTimes(outcome === "ABA" || outcome === "unmount" ? 0 : 2)
         expect(graphs.get("copy-source")).toEqual(source)
         if (outcome === "saved") {
-          expect(consumer.selection.getCurrent().owner?.conversation_id).toBe(childId)
+          expect(consumer.selection.getCurrent().owner).toMatchObject({ conversation_id: childId })
           expect(account.isCurrent()).toBe(true)
           expect(original.kind !== "unavailable" && original.validate_lease?.()).toBe(false)
           expect(append).toHaveBeenCalledTimes(2)
@@ -3348,7 +3565,7 @@ describe("real full and compact Scene consumers across persistence and steering"
           expect(account.isCurrent()).toBe(false)
           expect(append).not.toHaveBeenCalled()
         } else {
-          expect(consumer.selection.getCurrent().owner?.conversation_id).toBe("copy-source")
+          expect(consumer.selection.getCurrent().owner).toMatchObject({ conversation_id: "copy-source" })
           let recorded!: typeof copied
           await act(async () => { recorded = await consumer.mounted.result.current.createChatBranch!("copy-a") })
           expect(recorded.operation_id).toBe(copied.operation_id)
@@ -3485,13 +3702,11 @@ describe("real full and compact Scene consumers across persistence and steering"
         if (boundary === "admitted") {
           const selection = options.preparedRequest!.tldw_history_selection_v1!;
           rows.push({ id: "refused-input", role: "user", content: "Retain refused Model question", parent_message_id: null });
-          const admission = { version: 1, owner_key: "server-owner", conversation_id: newServerId,
+          await onChunk?.({ tldw_history_admission_v1: {
+            version: 1, owner_key: "server-owner", conversation_id: newServerId,
             input_message_id: "refused-input", input_message_revision: "1", selection_digest: selection.selection_digest,
-            messages: selection.messages, originating_selection_revision: selection.selection_revision };
-          const chunk: Parameters<NonNullable<typeof onChunk>>[0] & { tldw_history_admission_v1: typeof admission } = {
-            tldw_history_admission_v1: admission
-          };
-          await onChunk?.(chunk);
+            messages: selection.messages, originating_selection_revision: selection.selection_revision
+          } });
         }
         if (boundary === "unknown") throw new TypeError("Network response lost");
         if (boundary === "message-only") throw new Error("provider_disabled");
@@ -3583,7 +3798,7 @@ describe("real full and compact Scene consumers across persistence and steering"
           rows.push({ id: "canonical-input", role: "user", content: "Original native completion question", parent_message_id: null })
           const admission = { tldw_history_admission_v1: { version: 1, owner_key: "server-owner", conversation_id: newServerId,
             input_message_id: "canonical-input", input_message_revision: "1", selection_digest: selection.selection_digest,
-            messages: selection.messages, originating_selection_revision: selection.selection_revision } }
+            messages: selection.messages, originating_selection_revision: selection.selection_revision } } satisfies ChatStreamChunk
           if (boundary === "Stop before admission") {
             consumer.mounted.result.current.stopStreamingRequest()
             throw new DOMException("Stopped before admission receipt", "AbortError")
@@ -3959,9 +4174,8 @@ describe("real full and compact Scene consumers across persistence and steering"
   )(
     "actual mounted $surface native mirror refuses $boundary during its original link",
     async ({ surface, boundary }) => {
-      const scoped = answerSnapshot()
       const auth = new AbortController()
-      scoped.scopeInvalidatedSignal = auth.signal
+      const scoped = { ...answerSnapshot(), scopeInvalidatedSignal: auth.signal }
       // Declared snapshot IO retains its parent's Stop, as the production lease does.
       vi.spyOn(servicePrompts, "loadServicePromptSnapshot").mockImplementation(
         async (_ids, options) => ({
@@ -5050,7 +5264,8 @@ describe("real full and compact Scene consumers across persistence and steering"
       })
       const initial = consumer.selection.getCurrent()
       expect(initial.owner?.kind).toBe("local")
-      const owner = initial.owner!
+      const owner = initial.owner
+      if (owner?.kind !== "local") throw new Error("Missing accepted local owner")
       const view = initial.view!
       await act(async () => {
         useStoreMessageOption
@@ -5546,7 +5761,8 @@ describe("real full and compact Scene consumers across persistence and steering"
           })
         ).toEqual({ status: "submitted" })
       })
-      const originalOwner = consumer.selection.getCurrent().owner!
+      const originalOwner = consumer.selection.getCurrent().owner
+      if (originalOwner?.kind !== "local") throw new Error("Missing original local owner")
       const originalReplyRow = useStoreMessageOption.getState().messages.at(-1)!
       await act(async () => {
         useStoreMessageOption.getState().setReplyTarget({
@@ -5616,7 +5832,8 @@ describe("real full and compact Scene consumers across persistence and steering"
           })
         ).toEqual({ status: "submitted" })
       })
-      const laterOwner = consumer.selection.getCurrent().owner!
+      const laterOwner = consumer.selection.getCurrent().owner
+      if (laterOwner?.kind !== "local") throw new Error("Missing later local owner")
       expect(laterOwner.kind).toBe("local")
       expect(laterOwner).not.toBe(originalOwner)
       const laterAddress = useStoreMessageOption.getState().chatDraftAddress
@@ -6847,15 +7064,7 @@ it.each(["unsupported", "changed", "uncertain"])(
       }
     ]
     vi.spyOn(tldwClient, "captureHistorySelection").mockImplementation(
-      async (
-        _id,
-        request: {
-          tldw_history_selection_v1: {
-            conversation_id: string
-            selection_digest: string
-          }
-        }
-      ) => {
+      async (_id, request) => {
         const view = { ...request.view, owner_key: "server-owner" }
         const state = {
           version: 1 as const,
@@ -7007,6 +7216,146 @@ it.each(["unsupported", "changed", "uncertain"])(
     }
   }
 )
+// D7 P5: on a server that settles turns, the edit goes out on /chat/completions,
+// and TldwChat wraps the server's 409 as the cause of "Stream completion failed".
+it("server-settled protected Edit keeps the edited text when the wrapped completion refuses the edit", async () => {
+  const graph = [
+    { id: "original-user", revision: "u1", parent_id: null, role: "user", settled: true, preview: "Original" },
+    { id: "original-answer", revision: "a1", parent_id: "original-user", role: "assistant", settled: true, preview: "Original answer" }
+  ]
+  vi.spyOn(tldwClient, "captureHistorySelection").mockImplementation(async (_id, request) => {
+    const view = { ...request.view, owner_key: "server-owner" }
+    const state = {
+      version: 1 as const,
+      owner_key: "server-owner",
+      conversation_id: newServerId,
+      nodes: graph,
+      fences: { conversation: "1", history: "1", settings: "1" },
+      source_digest: "source",
+      storage_context_digest: "storage",
+      interpretation_status: { kind: "parent_graph_v1" as const }
+    }
+    const { resolveHistorySelection } = await import("@/utils/history-selection")
+    const result = resolveHistorySelection(state, view, request.purpose, "")
+    if (result.status !== "ready") throw new Error(result.code)
+    return {
+      status: "captured",
+      view,
+      snapshot: state,
+      rows: result.rows,
+      purpose: request.purpose,
+      storage_context_digest: "storage",
+      ...(request.purpose === "send"
+        ? { native_completion_v1: { policy: "selected_history_v1", supported: true, storage_context_digest: "storage" } }
+        : {}),
+      selected_content: result.rows.map((row) => ({
+        id: row.id,
+        revision: row.revision,
+        message: graph.find((item) => item.id === row.id)!.preview,
+        images: []
+      }))
+    } as never
+  })
+  const append = vi.spyOn(tldwClient, "addChatMessage")
+  vi.mocked(tldwChat.streamMessage).mockImplementation(async function* (_messages, options) {
+    yield* []
+    options.onDispatch?.()
+    const selection = options.preparedRequest!.tldw_history_selection_v1!
+    throw new Error("Stream completion failed", {
+      cause: Object.assign(new Error("target changed"), {
+        status: 409,
+        details: {
+          detail: {
+            status: "stale_selection",
+            code: "history_edit_target_changed",
+            conversation_id: selection.conversation_id,
+            message_id: "original-user",
+            message_revision: "u1",
+            selection_digest: selection.selection_digest
+          }
+        }
+      })
+    })
+  })
+  const mounted = renderHook(() => useHistorySelection())
+  const native: NativeHistoryOwnerV1 = {
+    kind: "native",
+    conversation_id: newServerId,
+    request_scope: snapshot().requestScope,
+    validate_lease: () => true
+  }
+  await act(async () => {
+    expect(await mounted.result.current.open(native)).toBe(true)
+  })
+  const origin = mounted.result.current.getCurrent()
+  const source = mounted.result.current.fence()
+  const setMessages = vi.fn(),
+    setHistory = vi.fn()
+  const params: Parameters<typeof normalChatMode>[6] = {
+    selectedModel: "test",
+    selectedSystemPrompt: "",
+    useOCR: false,
+    currentChatModelSettings: {},
+    toolChoice: "none",
+    servicePromptSnapshot: snapshot(),
+    historyId: null,
+    serverChatId: newServerId,
+    historySelection: {
+      controller: mounted.result.current,
+      originIsCurrent: source,
+      editResend: {
+        owner_key: origin.view!.owner_key,
+        conversation_id: origin.view!.conversation_id,
+        message_id: "original-user",
+        message_revision: "u1",
+        isCurrent: () => true,
+        isOriginCurrent: source
+      }
+    },
+    setHistoryId: () => {},
+    setMessages,
+    setHistory,
+    setIsProcessing: vi.fn(),
+    setStreaming: vi.fn(),
+    setAbortController: vi.fn(),
+    saveMessageOnSuccess,
+    saveMessageOnError
+  }
+  try {
+    let error: unknown
+    await act(async () => {
+      error = await normalChatMode(
+        "  Edited\nExact proposal.  ",
+        "",
+        false,
+        [],
+        [],
+        new AbortController().signal,
+        params
+      ).catch((value) => value)
+    })
+    expect(error).toMatchObject({ status: "failed", errorMessage: "native_history_edit_target_changed" })
+    // The server was asked to settle the edit; the client appended nothing.
+    expect(append).not.toHaveBeenCalled()
+    expect(tldwChat.streamMessage).toHaveBeenCalledOnce()
+    expect(vi.mocked(tldwChat.streamMessage).mock.calls[0][1]?.preparedRequest).toMatchObject({
+      save_to_db: true,
+      tldw_history_branch: true,
+      tldw_history_edit_v1: { version: 1, message_id: "original-user", message_revision: "u1" }
+    })
+    const kept = await loadHistoryTurnRecoveries(origin.bookmarkScope!, origin.view!)
+    expect(kept[0]?.turn).toMatchObject({
+      state: "refused",
+      input_text: "  Edited\nExact proposal.  ",
+      result_text: ""
+    })
+    expect(setMessages).not.toHaveBeenCalled()
+    expect(setHistory).not.toHaveBeenCalled()
+    expect(graph.map((row) => row.preview)).toEqual(["Original", "Original answer"])
+  } finally {
+    mounted.unmount()
+  }
+})
 it.each(["navigation", "selection"])("a no-output provider failure does not move a newer %s", async boundary => {
   const mounted = renderHook(() => useHistorySelection())
   vi.mocked(tldwChat.streamMessage).mockImplementationOnce(async function* () {

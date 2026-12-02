@@ -97,6 +97,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_ops 
     delete_claim_cluster_link,
     get_claim_cluster,
     get_claim_cluster_link,
+    list_claim_cluster_ids_for_media,
     list_claim_cluster_links,
     list_claim_cluster_members,
     list_claim_clusters,
@@ -2201,6 +2202,7 @@ class MediaDatabase:
     create_claim_cluster_link = create_claim_cluster_link
     delete_claim_cluster_link = delete_claim_cluster_link
     list_claim_cluster_members = list_claim_cluster_members
+    list_claim_cluster_ids_for_media = list_claim_cluster_ids_for_media
     create_claim_cluster = create_claim_cluster
     add_claim_to_cluster = add_claim_to_cluster
     rebuild_claim_clusters_exact = rebuild_claim_clusters_exact

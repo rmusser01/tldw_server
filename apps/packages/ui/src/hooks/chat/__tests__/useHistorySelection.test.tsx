@@ -16,10 +16,12 @@ import type {
   HistoryViewSelectionV1,
   HistorySelectionSnapshotV1
 } from "@/types/history-selection"
+import type { NativeHistoryOwnerV1 } from "@/services/chat-history-selection"
+import { deriveSingleUserApiKeyCredentialScope } from "@/services/chat-surface-scope"
 import { resolveHistorySelection, selectionDigest } from "@/utils/history-selection"
 
 const mocks = vi.hoisted(() => ({
-  openButtons: [] as Array<() => void>,
+  openButtons: [] as (() => void)[],
   bookmarks: new Map<string, any>(),
   saveBookmark: vi.fn<() => Promise<void>>(async () => {}),
   configChanged: null as null | (() => void),
@@ -286,7 +288,6 @@ it.each([false, true])(
       pending = mounted.result.current.loadConversation(
         {
           serverChatId: 'chat',
-          resetOnCancel: true,
           isCurrent: () => current,
         },
         null
@@ -518,6 +519,34 @@ it.each([
   expect(result.current.status).toBe("ready")
   expect(result.current.owner).toMatchObject({ kind: "local", conversation_id: "chat" })
   expect(onCapture).toHaveBeenCalled()
+})
+
+// CM-14 (#3101): a new chat's first send renders its own question; its empty
+// load must neither flash a loading panel nor replace that question.
+it.each([true, false])("publishes a quiet load as quiet and installs it without onCapture: quiet=%s", async (quiet) => {
+  const capture = mocks.capture.getMockImplementation()!
+  let finish!: () => void
+  const held = new Promise<void>((resolve) => { finish = resolve })
+  mocks.capture.mockImplementationOnce(async (...args) => {
+    await held
+    return capture(...args)
+  })
+  const onCapture = vi.fn()
+  const { result } = renderHook(() => useHistorySelection({ onCapture }))
+  let pending!: Promise<boolean>
+  act(() => {
+    pending = result.current.loadConversation({ serverChatId: "chat", ...(quiet ? { quietLoad: true as const } : {}) })
+  })
+  await waitFor(() => expect(mocks.capture).toHaveBeenCalledTimes(1))
+  expect(result.current.status).toBe("loading")
+  expect(result.current.quietLoad).toBe(quiet ? true : undefined)
+  await act(async () => {
+    finish()
+    expect(await pending).toBe(true)
+  })
+  expect(result.current.status).toBe("ready")
+  expect(result.current.quietLoad).toBeUndefined()
+  expect(onCapture).toHaveBeenCalledTimes(quiet ? 0 : 1)
 })
 
 it("does not install ownership on an unowned local cache", async () => {
@@ -1650,13 +1679,21 @@ const savedEditedRecovery = (view: HistoryViewSelectionV1) => ({
     }
   }
 })
-const editedRecoveryOwner = {
-  kind: "native" as const,
+const makeNativeOwner = () => ({
+  kind: "native",
   owner_key: "owner",
   conversation_id: "chat",
-  request_scope: {} as never,
-  validate_lease: () => true
-}
+  request_scope: {
+    config: {
+      serverUrl: "https://chat.test",
+      authMode: "single-user",
+      expectedSingleUserApiKeyScope: deriveSingleUserApiKeyCredentialScope("single-user", "synthetic")
+    },
+    userId: null
+  },
+  validate_lease: (): boolean => true
+} satisfies NativeHistoryOwnerV1)
+const editedRecoveryOwner = makeNativeOwner()
 
 it("explicit recovery opens a freshly reread completed edit result and dismisses only after capture", async () => {
   const hook = renderHook(() => useHistorySelection())
@@ -1983,19 +2020,7 @@ it.each(["regenerate", "continue"] as const)("explicit %s recovery opens the act
 
 
 describe("owned native stale-send choices", () => {
-  const nativeOwner = {
-    kind: "native" as const,
-    owner_key: "owner",
-    conversation_id: "chat",
-    request_scope: {
-      userId: 1,
-      config: {
-        serverUrl: "https://chat.test",
-        authMode: "single-user" as const
-      }
-    },
-    validate_lease: () => true
-  }
+  const nativeOwner = makeNativeOwner()
   const mountedAtEarlierAnswer = async () => {
     const hook = renderHook(() => useHistorySelection())
     await act(async () => {
@@ -2490,19 +2515,7 @@ describe("owned native stale-send choices", () => {
 })
 
 it("an actual H1 branch survives a held compact focus capture and subsequent focus checks", async () => {
-  const nativeOwner = {
-    kind: "native" as const,
-    owner_key: "owner",
-    conversation_id: "chat",
-    request_scope: {
-      userId: 1,
-      config: {
-        serverUrl: "https://chat.test",
-        authMode: "single-user" as const
-      }
-    },
-    validate_lease: () => true
-  }
+  const nativeOwner = makeNativeOwner()
   const hook = renderHook(() => {
     const selection = useHistorySelection()
     const freshness = useSidepanelChatFreshness({
@@ -2558,19 +2571,7 @@ it("an actual H1 branch survives a held compact focus capture and subsequent foc
 
 
 describe("shared proactive native freshness", () => {
-  const nativeOwner = {
-    kind: "native" as const,
-    owner_key: "owner",
-    conversation_id: "chat",
-    request_scope: {
-      userId: 1,
-      config: {
-        serverUrl: "https://chat.test",
-        authMode: "single-user" as const
-      }
-    },
-    validate_lease: () => true
-  }
+  const nativeOwner = makeNativeOwner()
   const mount = async () => {
     const { useStoreMessageOption } = await import("@/store/option")
     useStoreMessageOption.setState({
@@ -3031,8 +3032,9 @@ describe("acknowledged recovery controller", () => {
           owner_key: "owner",
           conversation_id: "chat",
           origin_view: hook.result.current.view!,
+          persistence: "client",
           input_id: "input",
-          assistant_id: "assistant",
+          assistant_id: "unsaved-answer",
           created_at: 1,
           input_text: "  exact input\n  ",
           input_images: [],
@@ -3182,7 +3184,9 @@ it("explicitly refreshes empty native history after settlement without widening 
   settled = true
   await act(async () => { expect(await hook.result.current.refresh()).toBe(true) })
   expect(hook.result.current.capture?.snapshot.nodes).toHaveLength(snapshot.nodes.length)
-  expect(hook.result.current.capture).toMatchObject({ rows: [] })
+  const refreshed = hook.result.current.capture
+  if (refreshed?.status !== "captured") throw new Error("Expected refreshed history capture")
+  expect(refreshed.rows).toEqual([])
   expect(hook.result.current.view).toEqual(originalView)
   expect(hook.result.current.view?.cursor).toEqual({ kind: "empty" })
   expect(hook.result.current.owner).toBe(native)

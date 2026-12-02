@@ -1,11 +1,12 @@
-import React, { useCallback, useMemo, useState } from "react"
+import React, { useCallback, useEffect, useMemo, useState } from "react"
 import { Input, Modal } from "antd"
 import {
+  BellRing,
   CalendarClock,
-  Copy,
   Download,
   FileOutput,
   FileText,
+  LayoutDashboard,
   Newspaper,
   Play,
   Plus,
@@ -22,7 +23,6 @@ export interface CommandPaletteCommand {
   icon: React.ReactNode
   category: "navigate" | "create" | "action"
   keywords?: string[]
-  disabledReason?: string
   onExecute: () => void
 }
 
@@ -32,17 +32,14 @@ interface WatchlistsCommandPaletteProps {
   commands: CommandPaletteCommand[]
 }
 
-const categoryOrder: Record<string, number> = {
-  navigate: 0,
-  create: 1,
-  action: 2
-}
-
-const categoryLabels: Record<string, string> = {
+const CATEGORIES = ["navigate", "create", "action"] as const
+const CATEGORY_LABELS: Record<(typeof CATEGORIES)[number], string> = {
   navigate: "Navigate",
   create: "Create",
   action: "Actions"
 }
+const LISTBOX_ID = "watchlists-command-list"
+const optionId = (command: CommandPaletteCommand): string => `watchlists-command-${command.id}`
 
 export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> = ({
   open,
@@ -51,49 +48,55 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
 }) => {
   const { t } = useTranslation(["watchlists"])
   const [query, setQuery] = useState("")
+  const [activeIndex, setActiveIndex] = useState(0)
 
-  const filtered = useMemo(() => {
-    if (!query.trim()) return commands
-    const q = query.toLowerCase()
-    return commands.filter(
-      (cmd) =>
-        cmd.label.toLowerCase().includes(q) ||
-        cmd.id.toLowerCase().includes(q) ||
-        cmd.keywords?.some((kw) => kw.toLowerCase().includes(q))
-    )
+  // Grouped order is also keyboard order.
+  const results = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const matches = q
+      ? commands.filter((command) =>
+          [command.label, command.id, ...(command.keywords ?? [])].some((text) => text.toLowerCase().includes(q))
+        )
+      : commands
+    return CATEGORIES.flatMap((category) => matches.filter((command) => command.category === category))
   }, [commands, query])
 
-  const grouped = useMemo(() => {
-    const groups = new Map<string, CommandPaletteCommand[]>()
-    for (const cmd of filtered) {
-      const list = groups.get(cmd.category) || []
-      list.push(cmd)
-      groups.set(cmd.category, list)
-    }
-    return [...groups.entries()].sort(
-      ([a], [b]) => (categoryOrder[a] ?? 99) - (categoryOrder[b] ?? 99)
-    )
-  }, [filtered])
+  useEffect(() => setActiveIndex(0), [query, open])
 
-  const handleSelect = useCallback(
-    (cmd: CommandPaletteCommand) => {
-      if (cmd.disabledReason) return
+  const active = results[Math.min(activeIndex, results.length - 1)]
+
+  useEffect(() => {
+    if (!open || !active) return
+    document.getElementById(optionId(active))?.scrollIntoView?.({ block: "nearest" })
+  }, [active, open])
+
+  const execute = useCallback(
+    (command: CommandPaletteCommand | undefined) => {
+      if (!command) return
       onClose()
       setQuery("")
-      cmd.onExecute()
+      command.onExecute()
     },
     [onClose]
   )
 
-  const handleAfterClose = useCallback(() => {
-    setQuery("")
-  }, [])
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === "Enter") {
+      event.preventDefault()
+      execute(active)
+      return
+    }
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0
+    if (step === 0 || results.length === 0) return
+    event.preventDefault()
+    setActiveIndex((index) => (Math.min(index, results.length - 1) + step + results.length) % results.length)
+  }
 
   return (
     <Modal
       open={open}
       onCancel={onClose}
-      afterClose={handleAfterClose}
+      afterClose={() => setQuery("")}
       footer={null}
       closable={false}
       width={480}
@@ -103,151 +106,117 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
       <div className="p-3 pb-0">
         <Input
           prefix={<Search className="h-4 w-4 text-text-muted" />}
-          placeholder={t(
-            "watchlists:commandPalette.placeholder",
-            "Type a command or search..."
-          )}
+          placeholder={t("watchlists:commandPalette.placeholder", "Type a command or search...")}
+          aria-label={t("watchlists:commandPalette.placeholder", "Type a command or search...")}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={handleKeyDown}
+          role="combobox"
+          aria-expanded
+          aria-controls={LISTBOX_ID}
+          aria-activedescendant={active ? optionId(active) : undefined}
           autoFocus
           allowClear
           data-testid="watchlists-command-palette-input"
         />
       </div>
       <div className="max-h-[300px] overflow-y-auto p-3">
-        {grouped.length === 0 ? (
-          <div className="py-4 text-center text-sm text-text-muted">
+        {results.length === 0 ? (
+          <div className="py-4 text-center text-sm text-text-muted" role="status">
             {t("watchlists:commandPalette.noResults", "No matching commands")}
           </div>
         ) : (
-          grouped.map(([category, cmds]) => (
-            <div key={category} className="mb-2">
-              <div className="mb-1 text-xs font-medium uppercase text-text-muted">
-                {categoryLabels[category] || category}
-              </div>
-              {cmds.map((cmd) => (
+          <div
+            id={LISTBOX_ID}
+            role="listbox"
+            aria-label={t("watchlists:commandPalette.open", "Command palette")}
+          >
+            {results.map((command, index) => (
+              <React.Fragment key={command.id}>
+                {command.category !== results[index - 1]?.category && (
+                  <div className="mb-1 mt-2 text-xs font-medium uppercase text-text-muted" role="presentation">
+                    {t(`watchlists:commandPalette.categories.${command.category}`, CATEGORY_LABELS[command.category])}
+                  </div>
+                )}
                 <div
-                  key={cmd.id}
-                  className={`flex items-center gap-2 rounded px-2 py-1.5 text-sm ${
-                    cmd.disabledReason
-                      ? "cursor-not-allowed opacity-60"
-                      : "cursor-pointer hover:bg-surface-hover"
+                  id={optionId(command)}
+                  role="option"
+                  aria-selected={command === active}
+                  className={`flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm ${
+                    command === active ? "bg-primary/15" : "hover:bg-surface-hover"
                   }`}
-                  onClick={() => handleSelect(cmd)}
-                  role="button"
-                  tabIndex={0}
-                  aria-disabled={cmd.disabledReason ? true : undefined}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") handleSelect(cmd)
-                  }}
-                  data-testid={`watchlists-command-${cmd.id}`}
+                  onClick={() => execute(command)}
+                  onMouseMove={() => setActiveIndex(index)}
+                  data-testid={optionId(command)}
                 >
-                  <span className="text-text-muted">{cmd.icon}</span>
-                  <span className="flex-1">
-                    <span>{cmd.label}</span>
-                    {cmd.disabledReason && (
-                      <span className="block text-xs text-text-muted">
-                        {cmd.disabledReason}
-                      </span>
-                    )}
-                  </span>
+                  <span className="text-text-muted">{command.icon}</span>
+                  <span className="flex-1">{command.label}</span>
                 </div>
-              ))}
-            </div>
-          ))
+              </React.Fragment>
+            ))}
+          </div>
         )}
       </div>
       <div className="border-t border-border px-3 py-2 text-xs text-text-muted">
-        {t("watchlists:commandPalette.hint", "Tip: Use Cmd+K to open this palette anytime")}
+        {t("watchlists:commandPalette.keyHint", "Press . on this page to open commands.")}
       </div>
     </Modal>
   )
 }
 
-/** Build the default command list for the watchlists module */
+/** Commands that work from anywhere in the module; row actions stay in their tables. */
 export const useWatchlistsCommands = (actions: {
   setActiveTab: (tab: string) => void
   openSourceForm: () => void
   openJobForm: () => void
   openSettings: () => void
   refreshCurrentView: () => void
-  startGuidedTour: () => void
-  createPipeline?: () => void
-  exportSources?: () => void
-  exportRuns?: () => void
+  startTour: () => void
+  createWatchlist: () => void
+  exportSources: () => void
+  exportRuns: () => void
 }): CommandPaletteCommand[] => {
   const { t } = useTranslation(["watchlists"])
 
-  return useMemo(
-    () => [
+  return useMemo(() => {
+    const navigate = (
+      id: string,
+      tab: string,
+      label: string,
+      icon: React.ReactNode,
+      keywords: string[]
+    ): CommandPaletteCommand => ({
+      id,
+      label,
+      icon,
+      category: "navigate",
+      keywords,
+      onExecute: () => actions.setActiveTab(tab)
+    })
+
+    return [
+      navigate("nav-overview", "overview", t("watchlists:commandPalette.commands.openOverview", "Open Overview"), <LayoutDashboard className="h-4 w-4" />, ["home", "health", "briefing"]),
+      navigate("nav-feeds", "sources", t("watchlists:commandPalette.commands.openFeeds", "Open Feeds"), <Rss className="h-4 w-4" />, ["sources", "rss"]),
+      navigate("nav-monitors", "jobs", t("watchlists:commandPalette.commands.openMonitors", "Open Monitors"), <CalendarClock className="h-4 w-4" />, ["jobs", "schedule"]),
+      navigate("nav-articles", "items", t("watchlists:commandPalette.commands.openArticles", "Open Updates"), <Newspaper className="h-4 w-4" />, ["items", "articles", "content"]),
+      navigate("nav-activity", "runs", t("watchlists:commandPalette.commands.openActivity", "Open Activity"), <Play className="h-4 w-4" />, ["runs", "history"]),
+      navigate("nav-alerts", "alerts", t("watchlists:commandPalette.commands.openAlerts", "Open Alerts"), <BellRing className="h-4 w-4" />, ["rules", "matches"]),
+      navigate("nav-reports", "outputs", t("watchlists:commandPalette.commands.openReports", "Open Reports"), <FileOutput className="h-4 w-4" />, ["outputs", "briefings"]),
+      navigate("nav-templates", "templates", t("watchlists:commandPalette.commands.openTemplates", "Open Templates"), <FileText className="h-4 w-4" />, ["format"]),
       {
-        id: "nav-feeds",
-        label: t("watchlists:commandPalette.commands.openFeeds", "Open Feeds"),
-        icon: <Rss className="h-4 w-4" />,
-        category: "navigate" as const,
-        keywords: ["sources", "rss", "feeds"],
-        onExecute: () => actions.setActiveTab("sources")
-      },
-      {
-        id: "nav-articles",
-        label: t("watchlists:commandPalette.commands.openArticles", "Open Updates"),
-        icon: <Newspaper className="h-4 w-4" />,
-        category: "navigate" as const,
-        keywords: ["items", "updates", "content"],
-        onExecute: () => actions.setActiveTab("items")
-      },
-      {
-        id: "nav-reports",
-        label: t("watchlists:commandPalette.commands.openReports", "Open Reports"),
-        icon: <FileOutput className="h-4 w-4" />,
-        category: "navigate" as const,
-        keywords: ["outputs", "briefings", "reports"],
-        onExecute: () => actions.setActiveTab("outputs")
-      },
-      {
-        id: "nav-monitors",
-        label: t("watchlists:commandPalette.commands.openMonitors", "Open Monitors"),
-        icon: <CalendarClock className="h-4 w-4" />,
-        category: "navigate" as const,
-        keywords: ["jobs", "monitors", "schedule"],
-        onExecute: () => actions.setActiveTab("jobs")
-      },
-      {
-        id: "nav-activity",
-        label: t("watchlists:commandPalette.commands.openActivity", "Open Activity"),
-        icon: <Play className="h-4 w-4" />,
-        category: "navigate" as const,
-        keywords: ["runs", "activity", "history"],
-        onExecute: () => actions.setActiveTab("runs")
-      },
-      {
-        id: "nav-templates",
-        label: t("watchlists:commandPalette.commands.openTemplates", "Open Templates"),
-        icon: <FileText className="h-4 w-4" />,
-        category: "navigate" as const,
-        keywords: ["templates", "format"],
-        onExecute: () => actions.setActiveTab("templates")
-      },
-      {
-        id: "create-pipeline",
-        label: t("watchlists:commandPalette.commands.createPipeline", "Create pipeline"),
+        id: "create-watchlist",
+        label: t("watchlists:containers.create", "Create Watchlist"),
         icon: <Plus className="h-4 w-4" />,
-        category: "create" as const,
-        keywords: ["wizard", "pipeline", "digest", "audio", "briefing"],
-        disabledReason: actions.createPipeline
-          ? undefined
-          : t(
-              "watchlists:commandPalette.unavailable.createPipeline",
-              "Pipeline wizard is unavailable in this view."
-            ),
-        onExecute: actions.createPipeline || (() => undefined)
+        category: "create",
+        keywords: ["new", "wizard", "setup", "briefing", "digest", "audio"],
+        onExecute: actions.createWatchlist
       },
       {
         id: "create-feed",
-        label: t("watchlists:commandPalette.commands.createFeed", "Create feed"),
+        label: t("watchlists:commandPalette.commands.createFeed", "Add feed"),
         icon: <Plus className="h-4 w-4" />,
-        category: "create" as const,
-        keywords: ["add", "new", "feed", "source"],
+        category: "create",
+        keywords: ["new", "create", "source"],
         onExecute: () => {
           actions.setActiveTab("sources")
           actions.openSourceForm()
@@ -255,10 +224,10 @@ export const useWatchlistsCommands = (actions: {
       },
       {
         id: "create-monitor",
-        label: t("watchlists:commandPalette.commands.createMonitor", "Create monitor"),
+        label: t("watchlists:commandPalette.commands.createMonitor", "Add monitor"),
         icon: <Plus className="h-4 w-4" />,
-        category: "create" as const,
-        keywords: ["add", "new", "monitor", "job"],
+        category: "create",
+        keywords: ["new", "create", "job"],
         onExecute: () => {
           actions.setActiveTab("jobs")
           actions.openJobForm()
@@ -268,127 +237,42 @@ export const useWatchlistsCommands = (actions: {
         id: "action-refresh",
         label: t("watchlists:commandPalette.commands.refresh", "Refresh current view"),
         icon: <RefreshCw className="h-4 w-4" />,
-        category: "action" as const,
+        category: "action",
         keywords: ["reload", "update"],
         onExecute: actions.refreshCurrentView
-      },
-      {
-        id: "action-clone-feed",
-        label: t("watchlists:commandPalette.commands.cloneFeed", "Clone selected feed"),
-        icon: <Copy className="h-4 w-4" />,
-        category: "action" as const,
-        keywords: ["copy", "duplicate", "source", "feed"],
-        disabledReason: t(
-          "watchlists:commandPalette.unavailable.cloneFeed",
-          "Choose a feed row to clone."
-        ),
-        onExecute: () => undefined
-      },
-      {
-        id: "action-clone-monitor",
-        label: t("watchlists:commandPalette.commands.cloneMonitor", "Clone selected monitor"),
-        icon: <Copy className="h-4 w-4" />,
-        category: "action" as const,
-        keywords: ["copy", "duplicate", "job", "monitor"],
-        disabledReason: t(
-          "watchlists:commandPalette.unavailable.cloneMonitor",
-          "Choose a monitor row to clone."
-        ),
-        onExecute: () => undefined
-      },
-      {
-        id: "action-validate-feeds",
-        label: t("watchlists:commandPalette.commands.validateFeeds", "Validate feeds"),
-        icon: <RefreshCw className="h-4 w-4" />,
-        category: "action" as const,
-        keywords: ["test", "check", "validate", "sources"],
-        disabledReason: t(
-          "watchlists:commandPalette.unavailable.validateFeeds",
-          "Select feeds in the Feeds table, then use Check Now."
-        ),
-        onExecute: () => undefined
-      },
-      {
-        id: "action-run-monitor",
-        label: t("watchlists:commandPalette.commands.runMonitor", "Run monitor"),
-        icon: <Play className="h-4 w-4" />,
-        category: "action" as const,
-        keywords: ["run", "start", "monitor", "job"],
-        disabledReason: t(
-          "watchlists:commandPalette.unavailable.runMonitor",
-          "Choose a monitor row to run."
-        ),
-        onExecute: () => undefined
-      },
-      {
-        id: "action-preview-monitor",
-        label: t("watchlists:commandPalette.commands.previewMonitor", "Preview monitor"),
-        icon: <FileText className="h-4 w-4" />,
-        category: "action" as const,
-        keywords: ["preview", "monitor", "job"],
-        disabledReason: t(
-          "watchlists:commandPalette.unavailable.previewMonitor",
-          "Choose a monitor row to preview."
-        ),
-        onExecute: () => undefined
-      },
-      {
-        id: "action-retry-run",
-        label: t("watchlists:commandPalette.commands.retryRun", "Retry failed run"),
-        icon: <RefreshCw className="h-4 w-4" />,
-        category: "action" as const,
-        keywords: ["retry", "failed", "activity", "run"],
-        disabledReason: t(
-          "watchlists:commandPalette.unavailable.retryRun",
-          "Open a failed run to choose full, delivery, or audio retry."
-        ),
-        onExecute: () => undefined
       },
       {
         id: "action-export-sources",
         label: t("watchlists:commandPalette.commands.exportSources", "Export feeds OPML"),
         icon: <Download className="h-4 w-4" />,
-        category: "action" as const,
-        keywords: ["export", "opml", "feeds", "sources"],
-        disabledReason: actions.exportSources
-          ? undefined
-          : t(
-              "watchlists:commandPalette.unavailable.exportSources",
-              "Feed export is unavailable in this view."
-            ),
-        onExecute: actions.exportSources || (() => undefined)
+        category: "action",
+        keywords: ["opml", "sources"],
+        onExecute: actions.exportSources
       },
       {
         id: "action-export-runs",
         label: t("watchlists:commandPalette.commands.exportRuns", "Export activity CSV"),
         icon: <Download className="h-4 w-4" />,
-        category: "action" as const,
-        keywords: ["export", "csv", "runs", "activity"],
-        disabledReason: actions.exportRuns
-          ? undefined
-          : t(
-              "watchlists:commandPalette.unavailable.exportRuns",
-              "Activity export is unavailable in this view."
-            ),
-        onExecute: actions.exportRuns || (() => undefined)
+        category: "action",
+        keywords: ["csv", "runs"],
+        onExecute: actions.exportRuns
       },
       {
         id: "action-settings",
         label: t("watchlists:commandPalette.commands.openSettings", "Open settings"),
         icon: <Settings className="h-4 w-4" />,
-        category: "action" as const,
-        keywords: ["settings", "preferences", "config"],
+        category: "action",
+        keywords: ["preferences", "config"],
         onExecute: actions.openSettings
       },
       {
         id: "action-tour",
         label: t("watchlists:commandPalette.commands.startTour", "Start guided tour"),
         icon: <Play className="h-4 w-4" />,
-        category: "action" as const,
-        keywords: ["tour", "guide", "help", "onboarding"],
-        onExecute: actions.startGuidedTour
+        category: "action",
+        keywords: ["guide", "help", "onboarding"],
+        onExecute: actions.startTour
       }
-    ],
-    [actions, t]
-  )
+    ]
+  }, [actions, t])
 }

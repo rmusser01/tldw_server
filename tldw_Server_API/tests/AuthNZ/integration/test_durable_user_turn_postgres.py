@@ -25,7 +25,7 @@ def order_db(isolated_test_environment):
 @pytest.mark.integration
 def test_postgres_durable_retry_rejects_independently_appended_image(order_db):
     db = order_db
-    db.upsert_workspace("durable-image-workspace", "Durable image workspace")
+    db.workspace_store.upsert_workspace("durable-image-workspace", "Durable image workspace")
     cid = db.add_conversation({
         "title": "Imaged durable anchor", "scope_type": "workspace", "workspace_id": "durable-image-workspace",
     })

@@ -10,7 +10,7 @@ from psycopg import sql
 
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id, search_media
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_distinct_media_types, get_media_by_id, search_media
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import factory
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
@@ -141,6 +141,26 @@ def test_migrated_media_supports_nonowner_runtime_reads_search_and_writes(migrat
         db.close_connection()
 
 
+@pytest.mark.parametrize("migrated_runtime", [False], indirect=True)
+def test_media_type_facets_follow_each_ordinary_readers_library(migrated_runtime):
+    with scoped_context(user_id=202, org_ids=[], team_ids=[], is_admin=False):
+        media = MediaDatabase(":memory:", client_id="202", backend=migrated_runtime.backend)
+        try:
+            media.add_media_with_keywords(
+                title="Music lesson", content="Recording for the second reader", media_type="audio",
+                owner_user_id=202, visibility="personal",
+            )
+            assert get_distinct_media_types(media, limit=500) == ["audio"]
+        finally:
+            media.close_connection()
+    with scoped_context(user_id=101, org_ids=[], team_ids=[], is_admin=False):
+        media = MediaDatabase(":memory:", client_id="101", backend=migrated_runtime.backend)
+        try:
+            assert get_distinct_media_types(media, limit=500) == ["document"]
+        finally:
+            media.close_connection()
+
+
 def test_migrated_media_passes_actual_startup_validation_as_nonowner(migrated_runtime):
     """Startup must validate the migrated schema without requiring its owner."""
     backend = migrated_runtime.backend
@@ -170,6 +190,33 @@ def test_migrated_chacha_supports_nonowner_runtime_as_connected_control(migrated
         assert db.get_note_by_id(created)["content"] == "New note after migration"  # nosec B101
     finally:
         db.close_all_connections()
+
+
+def test_migrated_chat_runtime_requires_order_writer_grants_and_respects_document_rls(migrated_runtime):
+    """Use the real DML-only role for both Chat storage contracts."""
+    f = migrated_runtime
+    db = CharactersRAGDB(":memory:", client_id="101", owner_user_id="101", backend=f.backend)
+    try:
+        conversation = db.add_conversation({"title": "Migrated document chat"})
+        store = db.conversation_store
+        record = store.document_chat_record(db.get_conversation_by_id(conversation))
+        store.attach_document_chat(conversation, owner_id="101", media_uuid="doc", expected_record=record)
+        message = db.add_message({"conversation_id": conversation, "sender": "user", "content": "Saved question"})
+        assert store.get_document_chat_link(conversation, owner_id="101", media_uuid="doc") is not None
+        assert f.backend.execute(
+            "SELECT EXISTS(SELECT 1 FROM message_insertion_order WHERE message_id = %s)", (message,),
+        ).scalar
+        with scoped_context(user_id=202, org_ids=[], team_ids=[], is_admin=False):
+            assert not f.backend.execute(
+                "SELECT EXISTS(SELECT 1 FROM document_chat_links WHERE conversation_id = %s)", (conversation,),
+            ).scalar
+    finally:
+        db.close_connection()
+
+    with f.admin.transaction() as connection:
+        connection.execute(sql.SQL("REVOKE INSERT ON message_insertion_order FROM {}").format(sql.Identifier(f.role)))
+    with pytest.raises(CharactersRAGDBError, match="schema owner.*message insertion order"):
+        CharactersRAGDB(":memory:", client_id="101", owner_user_id="101", backend=f.backend)
 
 
 @pytest.mark.parametrize("table", ["schema_version", "db_schema_version", "chacha_schema_migration_progress"])

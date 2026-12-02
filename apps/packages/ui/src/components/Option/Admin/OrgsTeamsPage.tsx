@@ -1,5 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect } from "react"
 import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import {
   Card,
   Table,
@@ -31,7 +32,14 @@ import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConf
 import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
 import { useAdminRequestScope, useAdminMutation } from "./admin-request-scope"
 
-type WorkspaceProps = { config: TldwConfig; onGuardError: (error: unknown) => void }
+type RosterPage = { page: number; pageSize: number }
+
+type WorkspaceProps = {
+  config: TldwConfig
+  rosterPages: Map<string, RosterPage>
+  onGuardError: (error: unknown) => void
+  onReadError: (error: unknown) => void
+}
 
 // ── Types ──
 
@@ -43,11 +51,9 @@ interface Org {
   created_at?: string
 }
 
-interface OrgMember {
-  user_id: number
-  username?: string
-  role: string
-  joined_at?: string
+interface OrgMember extends TeamMember {
+  added_at?: string | null
+  joined_at?: string | null
 }
 
 interface Team {
@@ -59,7 +65,7 @@ interface Team {
 
 interface TeamMember {
   user_id: number
-  username?: string
+  username?: string | null
   role: string
 }
 
@@ -83,17 +89,70 @@ const pageTotal = (result: any, rows: any[], pageSize: number, offset: number): 
   return offset + rows.length + (rows.length >= pageSize ? 1 : 0)
 }
 
+// Expanded content unmounts on collapse so its reads retire. Keep only the
+// selected page for a subsequent authorized read of this same roster.
+const useRosterPage = (
+  pages: Map<string, RosterPage>, resource: string, refreshButton?: React.RefObject<HTMLButtonElement | null>
+) => {
+  const [{ page, pageSize }, setPage] = useState(() => pages.get(resource) ?? { page: 1, pageSize: 20 })
+  const probedEnd = useRef<number | undefined>(undefined)
+  const pageControl = useRef<Element | null>(null)
+  const changePage = useCallback((page: number, pageSize: number) => {
+    const active = document.activeElement
+    pageControl.current = active?.closest(".ant-pagination") ? active : null
+    const next = { page, pageSize }
+    pages.set(resource, next)
+    setPage(next)
+  }, [pages, resource])
+
+  const totalForPage = useCallback((result: { total?: number } | undefined, rows: unknown[]) => {
+    const offset = (page - 1) * pageSize
+    const total = pageTotal(result, rows, pageSize, offset)
+    const withoutTotal = typeof result?.total !== "number"
+    const end = probedEnd.current
+    probedEnd.current = undefined
+    if (offset > 0 && rows.length === 0 && total <= offset) {
+      if (withoutTotal) probedEnd.current = total
+      if (pageControl.current && document.activeElement === pageControl.current) refreshButton?.current?.focus()
+      changePage(Math.max(1, Math.ceil(total / pageSize)), pageSize)
+    }
+    // The empty lookahead established the exact end for the returning page.
+    // A later explicit refresh can discover records added since that read.
+    if (withoutTotal && rows.length === pageSize && end === offset + rows.length) return end
+    return total
+  }, [changePage, page, pageSize, refreshButton])
+
+  return { page, pageSize, changePage, totalForPage }
+}
+
+const membershipRoleOptions = (t: TFunction) => [
+  { value: "owner", label: t("settings:adminOrgs.roleOwner", "Owner") },
+  { value: "admin", label: t("settings:adminOrgs.roleAdmin", "Admin") },
+  { value: "lead", label: t("settings:adminOrgs.roleLead", "Lead") },
+  { value: "member", label: t("settings:adminOrgs.roleMember", "Member") }
+]
+
+const memberIdentityColumns = (members: TeamMember[], t: TFunction) => [
+  { title: t("settings:adminOrgs.colUserId", "User ID"), dataIndex: "user_id", key: "user_id", width: 100 },
+  ...(members.some(member => member.username) ? [{
+    title: t("settings:adminOrgs.colUsername", "Username"),
+    dataIndex: "username",
+    key: "username",
+    render: (name?: string) => name || "—"
+  }] : [])
+]
+
 // ── Org Members Sub-Table ──
 
-const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, config, onGuardError }) => {
+const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, config, rosterPages, onGuardError, onReadError }) => {
   const { t } = useTranslation(["settings", "common"])
+  const roleOptions = membershipRoleOptions(t)
+  const refreshButton = useRef<HTMLButtonElement>(null)
   const [members, setMembers] = useState<OrgMember[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [addModalOpen, setAddModalOpen] = useState(false)
   const [addForm] = Form.useForm()
-  // Server-side paging: the roster no longer needs to arrive in one response.
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const { page, pageSize, changePage, totalForPage } = useRosterPage(rosterPages, `org:${orgId}:members`, refreshButton)
   const [total, setTotal] = useState(0)
 
 
@@ -115,16 +174,17 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
       if (!current()) return
       const rows = extractRows(result, "items", "data", "members")
       setMembers(rows)
-      setTotal(pageTotal(result, rows, pageSize, offset))
+      setTotal(totalForPage(result, rows))
     } catch (error) {
       if (!current()) return
-      onGuardError(error)
       setMembers([])
+      setTotal(0)
+      onReadError(error)
       setLoadError(sanitizeAdminErrorMessage(error, "Organization members unavailable"))
     } finally {
       if (current()) setLoading(false)
     }
-  }, [captureScope, orgId, onGuardError, page, pageSize])
+  }, [captureScope, orgId, onReadError, page, pageSize, totalForPage])
 
   useEffect(() => { void loadMembers() }, [loadMembers])
 
@@ -156,18 +216,7 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
   })
 
   const columns = [
-    {
-      title: t("settings:adminOrgs.colUserId", "User ID"),
-      dataIndex: "user_id",
-      key: "user_id",
-      width: 100
-    },
-    {
-      title: t("settings:adminOrgs.colUsername", "Username"),
-      dataIndex: "username",
-      key: "username",
-      render: (v: string) => v || "\u2014"
-    },
+    ...memberIdentityColumns(members, t),
     {
       title: t("settings:adminOrgs.colRole", "Role"),
       dataIndex: "role",
@@ -180,20 +229,18 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
           style={{ width: 130 }}
           disabled={mutating || loading || Boolean(loadError)}
           onChange={(val) => handleRoleChange(record.user_id, val)}
-          options={[
-            { value: "owner", label: t("settings:adminOrgs.roleOwner", "Owner") },
-            { value: "admin", label: t("settings:adminOrgs.roleAdmin", "Admin") },
-            { value: "member", label: t("settings:adminOrgs.roleMember", "Member") },
-            { value: "viewer", label: t("settings:adminOrgs.roleViewer", "Viewer") }
-          ]}
+          options={roleOptions}
         />
       )
     },
     {
       title: t("settings:adminOrgs.colJoined", "Joined"),
-      dataIndex: "joined_at",
-      key: "joined_at",
-      render: (v: string) => (v ? new Date(v).toLocaleDateString() : "\u2014")
+      key: "added_at",
+      render: (_value: unknown, member: OrgMember) => {
+        const timestamp = member.added_at ?? member.joined_at
+        const date = timestamp ? new Date(timestamp) : null
+        return date && Number.isFinite(date.getTime()) ? date.toLocaleDateString() : "—"
+      }
     },
     {
       title: t("settings:adminOrgs.colActions", "Actions"),
@@ -217,7 +264,7 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
         <strong>{t("settings:adminOrgs.orgMembers", "Organization Members")}</strong>
         <Space>
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => loadMembers()}>
+          <Button ref={refreshButton} size="small" icon={<ReloadOutlined />} onClick={() => void loadMembers()}>
             {t("common:refresh", "Refresh")}
           </Button>
           <Button size="small" type="primary" disabled={mutating || loading || Boolean(loadError)} icon={<PlusOutlined />} onClick={() => setAddModalOpen(true)}>
@@ -226,7 +273,13 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
         </Space>
       </div>
       {loadError && <Alert variant="error" title={t("settings:adminOrgs.OrgMembersTableUnavailable", "Organization members unavailable")}>
-        <Space orientation="vertical"><span>{loadError}</span><Button onClick={() => void loadMembers()}>{t("common:retry", "Retry")}</Button></Space>
+        <Space orientation="vertical">
+          <span>{loadError}</span>
+          <Button onClick={() => {
+            refreshButton.current?.focus()
+            void loadMembers()
+          }}>{t("common:retry", "Retry")}</Button>
+        </Space>
       </Alert>}
       <Table
         dataSource={members}
@@ -239,10 +292,7 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
           total,
           hideOnSinglePage: true,
           showTotal: (tot) => t("settings:adminOrgs.paginationTotal", "Total {{total}} items", { total: tot }),
-          onChange: (p, ps) => {
-            setPage(p)
-            setPageSize(ps)
-          }
+          onChange: changePage
         }}
         size="small"
       />
@@ -262,12 +312,7 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
           </Form.Item>
           <Form.Item name="role" label={t("settings:adminOrgs.colRole", "Role")} initialValue="member">
             <Select
-              options={[
-                { value: "owner", label: t("settings:adminOrgs.roleOwner", "Owner") },
-                { value: "admin", label: t("settings:adminOrgs.roleAdmin", "Admin") },
-                { value: "member", label: t("settings:adminOrgs.roleMember", "Member") },
-                { value: "viewer", label: t("settings:adminOrgs.roleViewer", "Viewer") }
-              ]}
+              options={roleOptions}
             />
           </Form.Item>
         </Form>
@@ -278,16 +323,17 @@ const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, 
 
 // ── Team Members Sub-Table ──
 
-const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamId, config, onGuardError }) => {
+const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamId, config, rosterPages, onGuardError, onReadError }) => {
   const { t } = useTranslation(["settings", "common"])
+  const roleOptions = membershipRoleOptions(t)
+  const refreshButton = useRef<HTMLButtonElement>(null)
   const [members, setMembers] = useState<TeamMember[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [addModalOpen, setAddModalOpen] = useState(false)
   const [addForm] = Form.useForm()
   // Server-side paging (the backend honors these once the endpoint adopts
   // limit/offset like its siblings; phantom totals bridge plain arrays).
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const { page, pageSize, changePage } = useRosterPage(rosterPages, `team:${teamId}:members`)
   const [total, setTotal] = useState(0)
 
 
@@ -312,13 +358,14 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
       setTotal(pageTotal(result, rows, pageSize, offset))
     } catch (error) {
       if (!current()) return
-      onGuardError(error)
       setMembers([])
+      setTotal(0)
+      onReadError(error)
       setLoadError(sanitizeAdminErrorMessage(error, "Team members unavailable"))
     } finally {
       if (current()) setLoading(false)
     }
-  }, [captureScope, teamId, onGuardError, page, pageSize])
+  }, [captureScope, teamId, onReadError, page, pageSize])
 
   useEffect(() => { void loadMembers() }, [loadMembers])
 
@@ -350,18 +397,7 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
   })
 
   const columns = [
-    {
-      title: t("settings:adminOrgs.colUserId", "User ID"),
-      dataIndex: "user_id",
-      key: "user_id",
-      width: 100
-    },
-    {
-      title: t("settings:adminOrgs.colUsername", "Username"),
-      dataIndex: "username",
-      key: "username",
-      render: (v: string) => v || "\u2014"
-    },
+    ...memberIdentityColumns(members, t),
     {
       title: t("settings:adminOrgs.colRole", "Role"),
       dataIndex: "role",
@@ -374,11 +410,7 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
           style={{ width: 130 }}
           disabled={mutating || loading || Boolean(loadError)}
           onChange={(val) => handleRoleChange(record.user_id, val)}
-          options={[
-            { value: "lead", label: t("settings:adminOrgs.roleLead", "Lead") },
-            { value: "member", label: t("settings:adminOrgs.roleMember", "Member") },
-            { value: "viewer", label: t("settings:adminOrgs.roleViewer", "Viewer") }
-          ]}
+          options={roleOptions}
         />
       )
     },
@@ -404,7 +436,7 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
         <strong>{t("settings:adminOrgs.teamMembers", "Team Members")}</strong>
         <Space>
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => loadMembers()}>
+          <Button ref={refreshButton} size="small" icon={<ReloadOutlined />} onClick={() => void loadMembers()}>
             {t("common:refresh", "Refresh")}
           </Button>
           <Button size="small" type="primary" disabled={mutating || loading || Boolean(loadError)} icon={<PlusOutlined />} onClick={() => setAddModalOpen(true)}>
@@ -413,7 +445,13 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
         </Space>
       </div>
       {loadError && <Alert variant="error" title={t("settings:adminOrgs.TeamMembersTableUnavailable", "Team members unavailable")}>
-        <Space orientation="vertical"><span>{loadError}</span><Button onClick={() => void loadMembers()}>{t("common:retry", "Retry")}</Button></Space>
+        <Space orientation="vertical">
+          <span>{loadError}</span>
+          <Button onClick={() => {
+            refreshButton.current?.focus()
+            void loadMembers()
+          }}>{t("common:retry", "Retry")}</Button>
+        </Space>
       </Alert>}
       <Table
         dataSource={members}
@@ -426,10 +464,7 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
           total,
           hideOnSinglePage: true,
           showTotal: (tot) => t("settings:adminOrgs.paginationTotal", "Total {{total}} items", { total: tot }),
-          onChange: (p, ps) => {
-            setPage(p)
-            setPageSize(ps)
-          }
+          onChange: changePage
         }}
         size="small"
       />
@@ -449,11 +484,7 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
           </Form.Item>
           <Form.Item name="role" label={t("settings:adminOrgs.colRole", "Role")} initialValue="member">
             <Select
-              options={[
-                { value: "lead", label: t("settings:adminOrgs.roleLead", "Lead") },
-                { value: "member", label: t("settings:adminOrgs.roleMember", "Member") },
-                { value: "viewer", label: t("settings:adminOrgs.roleViewer", "Viewer") }
-              ]}
+              options={roleOptions}
             />
           </Form.Item>
         </Form>
@@ -464,15 +495,20 @@ const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamI
 
 // ── Teams Sub-Table (inside org expanded row) ──
 
-const TeamsTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, config, onGuardError }) => {
+type TeamsTableProps = WorkspaceProps & {
+  orgId: number
+  expandedTeamIds: readonly React.Key[]
+  onExpandTeams: (ids: readonly React.Key[]) => void
+}
+
+const TeamsTable = ({ orgId, config, rosterPages, onGuardError, onReadError, expandedTeamIds, onExpandTeams }: TeamsTableProps) => {
   const { t } = useTranslation(["settings", "common"])
+  const refreshButton = useRef<HTMLButtonElement>(null)
   const [teams, setTeams] = useState<Team[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [createForm] = Form.useForm()
-  // Server-side paging, mirroring OrgMembersTable.
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const { page, pageSize, changePage, totalForPage } = useRosterPage(rosterPages, `org:${orgId}:teams`, refreshButton)
   const [total, setTotal] = useState(0)
 
 
@@ -494,16 +530,17 @@ const TeamsTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, confi
       if (!current()) return
       const rows = extractRows(result, "items", "data", "teams")
       setTeams(rows)
-      setTotal(pageTotal(result, rows, pageSize, offset))
+      setTotal(totalForPage(result, rows))
     } catch (error) {
       if (!current()) return
-      onGuardError(error)
       setTeams([])
+      setTotal(0)
+      onReadError(error)
       setLoadError(sanitizeAdminErrorMessage(error, "Teams unavailable"))
     } finally {
       if (current()) setLoading(false)
     }
-  }, [captureScope, orgId, onGuardError, page, pageSize])
+  }, [captureScope, orgId, onReadError, page, pageSize, totalForPage])
 
   useEffect(() => { void loadTeams() }, [loadTeams])
 
@@ -540,7 +577,7 @@ const TeamsTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, confi
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
         <strong><TeamOutlined /> {t("settings:adminOrgs.teams", "Teams")}</strong>
         <Space>
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => loadTeams()}>
+          <Button ref={refreshButton} size="small" icon={<ReloadOutlined />} onClick={() => loadTeams()}>
             {t("common:refresh", "Refresh")}
           </Button>
           <Button size="small" type="primary" disabled={mutating || loading || Boolean(loadError)} icon={<PlusOutlined />} onClick={() => setCreateModalOpen(true)}>
@@ -562,14 +599,15 @@ const TeamsTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, confi
           total,
           hideOnSinglePage: true,
           showTotal: (tot) => t("settings:adminOrgs.paginationTotal", "Total {{total}} items", { total: tot }),
-          onChange: (p, ps) => {
-            setPage(p)
-            setPageSize(ps)
-          }
+          onChange: changePage
         }}
         size="small"
         expandable={{
-          expandedRowRender: (team: Team) => <TeamMembersTable key={team.id} teamId={team.id} config={config} onGuardError={onGuardError} />
+          defaultExpandedRowKeys: expandedTeamIds,
+          onExpandedRowsChange: onExpandTeams,
+          expandedRowRender: (team: Team, _index, _indent, expanded) => expanded ? (
+            <TeamMembersTable teamId={team.id} config={config} rosterPages={rosterPages} onGuardError={onGuardError} onReadError={onReadError} />
+          ) : null
         }}
       />
       <Modal
@@ -594,6 +632,9 @@ const TeamsTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, confi
 
 // ── Main Page ──
 
+const ORG_PAGE_SIZE = 20
+type DirectoryView = { q: string; page: number; legacyEnd?: number }
+
 const OrgsTeamsPage: React.FC = () => {
   const { config, authorityLoading } = useCanonicalConnectionConfig()
   const { t } = useTranslation("settings")
@@ -608,7 +649,8 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
   const [orgs, setOrgs] = useState<Org[]>([])
   const [orgsLoading, setOrgsLoading] = useState(false)
   const [searchText, setSearchText] = useState("")
-  const [orgsTotal, setOrgsTotal] = useState<number | null>(null)
+  const [directory, setDirectory] = useState<DirectoryView>({ q: "", page: 1 })
+  const [orgsTotal, setOrgsTotal] = useState(0)
 
   const [createOrgModalOpen, setCreateOrgModalOpen] = useState(false)
   const [createOrgForm] = Form.useForm()
@@ -616,6 +658,14 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
 
   const captureScope = useAdminRequestScope(config)
   const orgsRequest = useRef(0)
+  const directoryCheck = useRef<Promise<void> | null>(null)
+  const directoryRefresh = useRef<HTMLButtonElement>(null)
+  const guardRetry = useRef<HTMLButtonElement>(null)
+  const returnFocus = useRef(false)
+  // Save selection IDs across a directory denial. Rows are fetched again after access returns.
+  const expandedOrgs = useRef<readonly React.Key[]>([])
+  const expandedTeams = useRef(new Map<number, readonly React.Key[]>())
+  const rosterPages = useRef(new Map<string, RosterPage>())
   const [orgsError, setOrgsError] = useState<string | null>(null)
 
   const markAdminGuardFromError = useCallback((err: any) => {
@@ -625,7 +675,7 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
 
   const { runMutation, mutating } = useAdminMutation(captureScope, markAdminGuardFromError)
 
-  const loadOrgs = useCallback(async (search?: string) => {
+  const loadOrgs = useCallback(async (retryGuard = false) => {
     const scope = captureScope()
     if (!scope) return
     const request = ++orgsRequest.current
@@ -633,12 +683,28 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
     setOrgsLoading(true)
     setOrgsError(null)
     try {
-      const params: { search?: string; limit?: number; offset?: number } = { limit: 100 }
-      if (search) params.search = search
-      const result = await tldwClient.listOrgs(params, scope)
+      const offset = (directory.page - 1) * ORG_PAGE_SIZE
+      const result = await tldwClient.listOrgs({ q: directory.q || undefined, limit: ORG_PAGE_SIZE, offset }, scope)
       if (!current()) return
-      setOrgs(Array.isArray(result) ? result : result?.items ?? result?.data ?? result?.organizations ?? [])
-      setOrgsTotal(typeof result?.total === "number" ? result.total : null)
+      const rows = extractRows(result, "items", "data", "organizations")
+      // Older servers may return a complete array or one offset page without a total.
+      let total = pageTotal(result, rows, ORG_PAGE_SIZE, offset)
+      if (typeof result?.total !== "number") {
+        if (rows.length > ORG_PAGE_SIZE) total = rows.length
+        else if (rows.length === ORG_PAGE_SIZE && directory.legacyEnd != null) total = directory.legacyEnd
+      }
+      setOrgs(rows)
+      setOrgsTotal(total)
+      if (retryGuard) {
+        returnFocus.current = document.activeElement === guardRetry.current
+        setAdminGuard(null)
+      }
+      if (offset > 0 && rows.length === 0 && total <= offset) {
+        setDirectory({
+          q: directory.q, page: Math.max(1, Math.ceil(total / ORG_PAGE_SIZE)),
+          legacyEnd: typeof result?.total === "number" ? undefined : total
+        })
+      }
     } catch (error) {
       if (!current()) return
       markAdminGuardFromError(error)
@@ -647,11 +713,38 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
     } finally {
       if (current()) setOrgsLoading(false)
     }
-  }, [captureScope, markAdminGuardFromError])
+  }, [captureScope, directory, markAdminGuardFromError])
+
+  const onReadError = useCallback((error: unknown) => {
+    if (deriveAdminGuardFromError(error) !== "forbidden") {
+      markAdminGuardFromError(error)
+      return
+    }
+    // A roster can be forbidden while its directory remains accessible.
+    if (!directoryCheck.current) {
+      directoryCheck.current = loadOrgs().finally(() => { directoryCheck.current = null })
+    }
+  }, [loadOrgs, markAdminGuardFromError])
 
   useEffect(() => { void loadOrgs() }, [loadOrgs])
+  useEffect(() => {
+    if (!adminGuard && returnFocus.current) {
+      directoryRefresh.current?.focus()
+      returnFocus.current = false
+    }
+  }, [adminGuard])
 
-  const handleSearch = () => { void loadOrgs(searchText || undefined) }
+  const showDirectory = (view: DirectoryView) => {
+    orgsRequest.current++
+    if (view.q !== directory.q) {
+      expandedOrgs.current = []
+      expandedTeams.current.clear()
+      rosterPages.current.clear()
+      setOrgsTotal(0)
+    }
+    if (view.q !== directory.q || view.page !== directory.page) setOrgs([])
+    setDirectory(view)
+  }
 
   const handleCreateOrg = () => runMutation(t("settings:adminOrgs.createOrgFailed", "Failed to create organization"), async (scope) => {
     const values = await createOrgForm.validateFields()
@@ -663,7 +756,7 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
     message.success(t("settings:adminOrgs.orgCreated", "Organization created"))
     setCreateOrgModalOpen(false)
     createOrgForm.resetFields()
-    await loadOrgs()
+    setDirectory(current => ({ q: current.q, page: current.page }))
   })
 
   const orgColumns = [
@@ -700,7 +793,12 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
   if (adminGuard === "forbidden") {
     return (
       <Alert variant="error" title={t("settings:adminOrgs.forbiddenTitle", "Access Denied")}>
-        {t("settings:adminOrgs.forbiddenBody", "You don't have permission to manage organizations.")}
+        <Space orientation="vertical">
+          <span>{t("settings:adminOrgs.forbiddenBody", "You don't have permission to manage organizations.")}</span>
+          <Button autoFocus ref={guardRetry} loading={orgsLoading} onClick={() => void loadOrgs(true)}>
+            {t("common:retry", "Retry")}
+          </Button>
+        </Space>
       </Alert>
     )
   }
@@ -719,7 +817,7 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
       </div>
 
       {orgsError && <Alert variant="error" title={t("settings:adminOrgs.orgsUnavailable", "Organizations unavailable")}>
-        <span>{orgsError}</span><Button onClick={() => void loadOrgs(searchText || undefined)}>{t("common:retry", "Retry")}</Button>
+        <span>{orgsError}</span><Button onClick={() => void loadOrgs()}>{t("common:retry", "Retry")}</Button>
       </Alert>}
       <Card
         title={t("settings:adminOrgs.orgsCardTitle", "Organizations")}
@@ -729,12 +827,15 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
               placeholder={t("settings:adminOrgs.searchOrgs", "Search orgs...")}
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              onSearch={handleSearch}
+              onSearch={value => showDirectory({ q: value.trim(), page: 1 })}
               style={{ width: 220 }}
               size="small"
               allowClear
             />
-            <Button size="small" icon={<ReloadOutlined />} onClick={() => loadOrgs(searchText || undefined)}>
+            <Button ref={directoryRefresh} size="small" icon={<ReloadOutlined />} onClick={() => {
+              if (directory.legacyEnd != null) showDirectory({ q: directory.q, page: directory.page })
+              else void loadOrgs()
+            }}>
               {t("common:refresh", "Refresh")}
             </Button>
             <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setCreateOrgModalOpen(true)}>
@@ -743,40 +844,35 @@ const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
           </Space>
         }
       >
-        {/* Bounded snapshot disclosure (oversight-page pattern): the orgs list
-            stays at limit:100 until full server pagination lands; say so when
-            the server holds more instead of implying completeness. */}
-        {(orgsTotal != null && orgsTotal > orgs.length) || orgs.length >= 100 ? (
-          <span
-            style={{
-              display: "inline-block",
-              marginBottom: 8,
-              color: "var(--color-text-secondary, #888)",
-              fontSize: "0.85rem"
-            }}
-          >
-            {orgsTotal != null && orgsTotal > orgs.length
-              ? t("settings:adminOrgs.showingOf", "Showing {{shown}} of {{total}}", {
-                  shown: orgs.length,
-                  total: orgsTotal
-                })
-              : t("settings:adminOrgs.showingFirst100", "Showing first 100")}
-          </span>
-        ) : null}
         <Table
+          key={directory.q}
           dataSource={orgs}
           columns={orgColumns}
           rowKey="id"
           loading={orgsLoading}
-          pagination={orgs.length > 20 ? { pageSize: 20 } : false}
+          pagination={{
+            current: directory.page, pageSize: ORG_PAGE_SIZE, total: orgsTotal,
+            hideOnSinglePage: true, showSizeChanger: false,
+            onChange: page => showDirectory({ ...directory, page })
+          }}
           size="small"
           expandable={{
-            expandedRowRender: (org: Org) => (
+            defaultExpandedRowKeys: expandedOrgs.current,
+            onExpandedRowsChange: ids => { expandedOrgs.current = ids },
+            expandedRowRender: (org: Org, _index, _indent, expanded) => expanded ? (
               <div style={{ paddingLeft: 16 }}>
-                <OrgMembersTable key={org.id} orgId={org.id} config={config} onGuardError={markAdminGuardFromError} />
-                <TeamsTable key={org.id} orgId={org.id} config={config} onGuardError={markAdminGuardFromError} />
+                <OrgMembersTable orgId={org.id} config={config} rosterPages={rosterPages.current} onGuardError={markAdminGuardFromError} onReadError={onReadError} />
+                <TeamsTable
+                  orgId={org.id}
+                  config={config}
+                  rosterPages={rosterPages.current}
+                  onGuardError={markAdminGuardFromError}
+                  onReadError={onReadError}
+                  expandedTeamIds={expandedTeams.current.get(org.id) ?? []}
+                  onExpandTeams={ids => { expandedTeams.current.set(org.id, ids) }}
+                />
               </div>
-            )
+            ) : null
           }}
         />
       </Card>

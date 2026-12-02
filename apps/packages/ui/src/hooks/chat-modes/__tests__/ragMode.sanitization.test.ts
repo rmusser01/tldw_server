@@ -198,6 +198,19 @@ const servicePromptSnapshot = {
   }
 }
 
+const selectedEvidenceTurn = {
+  serverOwned: true,
+  owner: {
+    kind: "native",
+    conversation_id: "scoped-chat",
+    request_scope: {
+      config: { serverUrl: "https://chat.test", authMode: "single-user" },
+      userId: null
+    },
+    validate_lease: () => true
+  }
+} satisfies Pick<HistorySendTurn, "serverOwned" | "owner">
+
 const createRagContext = (overrides: Record<string, unknown> = {}) =>
   ({
     message: "What phrase proves the selected source was used?",
@@ -466,7 +479,7 @@ describe("ragMode sanitizer", () => {
     mocks.ragSearch.mockResolvedValue({ documents: [{ content: "Exact serialized note excerpt.",
       metadata: { source: "notes_db", title: "Selected note", type: "note", media_type: "text",
         media_id: 7, chunk_id: 17, note_id: "note-7", record_id: 19, start: 0, end: 35 } }] })
-    const context = createRagContext({ historyTurn: { serverOwned: true } })
+    const context = createRagContext({ historyTurn: selectedEvidenceTurn })
 
     await expect(__testing__.ragModeDefinition.preflight?.(context)).resolves.toBeNull()
     const prompt = await __testing__.ragModeDefinition.preparePrompt(context)
@@ -488,7 +501,7 @@ describe("ragMode sanitizer", () => {
       }]
     })
     const context = createRagContext({
-      historyTurn: { serverOwned: true },
+      historyTurn: selectedEvidenceTurn,
       ragEnableGeneration,
       ragAdvancedOptions: {
         enable_generation: true,
@@ -510,7 +523,7 @@ describe("ragMode sanitizer", () => {
     expect(options).not.toHaveProperty("generation_prompt")
     expect(mocks.getModels).not.toHaveBeenCalled()
     expect(mocks.pageAssistModel).not.toHaveBeenCalled()
-    expect(prompt.sources[0].pageContent).toContain("18 November 2026")
+    expect(prompt.sources?.[0]).toMatchObject({ pageContent: expect.stringContaining("18 November 2026") })
   })
 
   it("retrieves selected evidence without generating a discarded answer for a provider-qualified model", async () => {

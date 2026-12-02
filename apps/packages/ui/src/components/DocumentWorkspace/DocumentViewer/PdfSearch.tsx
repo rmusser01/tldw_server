@@ -1,6 +1,6 @@
 import React, { useRef, useEffect, useCallback, useMemo } from "react"
 import { useTranslation } from "react-i18next"
-import { Input, Button, Spin, Tooltip } from "antd"
+import { Input, Button, Spin, Tooltip, type InputRef } from "antd"
 import { X, ChevronUp, ChevronDown } from "lucide-react"
 import { usePdfSearch, type PdfDocumentProxy } from "@/hooks/document-workspace/usePdfSearch"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
@@ -15,7 +15,7 @@ interface PdfSearchProps {
  */
 export const PdfSearch: React.FC<PdfSearchProps> = ({ pdfDocumentRef }) => {
   const { t } = useTranslation(["option", "common"])
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<InputRef>(null)
 
   const {
     searchOpen,
@@ -23,6 +23,7 @@ export const PdfSearch: React.FC<PdfSearchProps> = ({ pdfDocumentRef }) => {
     searchResults,
     activeSearchIndex,
     isIndexing,
+    indexFailed,
     setSearchQuery,
     closeSearch,
     goToNextResult,
@@ -83,7 +84,7 @@ export const PdfSearch: React.FC<PdfSearchProps> = ({ pdfDocumentRef }) => {
     <div className="absolute right-4 top-4 z-50 flex items-center gap-2 rounded-lg border border-border bg-surface p-2 shadow-lg">
       <div className="relative">
         <Input
-          ref={inputRef as React.RefObject<any>}
+          ref={inputRef}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           onKeyDown={handleKeyDown}
@@ -97,9 +98,22 @@ export const PdfSearch: React.FC<PdfSearchProps> = ({ pdfDocumentRef }) => {
               <span className="text-xs text-muted">
                 {currentMatch} / {matchCount}
               </span>
+            ) : indexFailed ? (
+              <span
+                className="text-xs text-danger"
+                title={t(
+                  "option:documentWorkspace.searchIndexFailedHint",
+                  "Could not index this PDF. Close and reopen search to retry."
+                )}
+              >
+                {t("option:documentWorkspace.searchIndexFailed", "Unavailable")}
+              </span>
             ) : searchQuery ? (
               <span className="text-xs text-muted">0 / 0</span>
-            ) : null
+            ) : (
+              // A stable suffix keeps Ant Design from replacing the focused input.
+              <span aria-hidden="true" />
+            )
           }
         />
       </div>

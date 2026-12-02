@@ -301,7 +301,7 @@
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 14
+      "count": 9
     }
   },
   "packages/ui/src/components/Option/ChunkingPlayground/MediaSelector.tsx": {
@@ -573,9 +573,6 @@
   "packages/ui/src/components/Option/Watchlists/ItemsTab/ItemsTab.tsx": {
     "no-extra-boolean-cast": {
       "count": 1
-    },
-    "no-unsafe-finally": {
-      "count": 2
     }
   },
   "packages/ui/src/components/Option/Watchlists/OutputsTab/OutputPreviewDrawer.tsx": {
@@ -910,11 +907,6 @@
       "count": 1
     }
   },
-  "packages/ui/src/models/__tests__/ChatTldw.stream-metadata.test.ts": {
-    "no-empty": {
-      "count": 2
-    }
-  },
   "packages/ui/src/routes/hooks/usePersonaAnalytics.tsx": {
     "no-restricted-syntax": {
       "count": 2
@@ -937,7 +929,7 @@
   },
   "packages/ui/src/routes/hooks/usePersonaStateDocs.ts": {
     "no-restricted-syntax": {
-      "count": 5
+      "count": 4
     },
     "react-hooks/rules-of-hooks": {
       "count": 1

@@ -52,7 +52,11 @@ from tldw_Server_API.app.core.LLM_Calls.provider_model_inventory import (
     resolve_provider_models_base_url,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import normalize_catalog_provider_for_chat
-from tldw_Server_API.app.core.LLM_Calls.provider_results import sanitized_provider_stream_exception
+from tldw_Server_API.app.core.LLM_Calls.provider_results import (
+    MOONSHOT_REASONING_KEY,
+    bounded_moonshot_reasoning,
+    sanitized_provider_stream_exception,
+)
 from tldw_Server_API.app.core.LLM_Calls.routing.models import RoutingDecision
 from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
 from tldw_Server_API.app.core.LLM_Calls.usage_accounting import refuse_admin_disabled
@@ -739,6 +743,26 @@ def _resolve_base_url_override(provider: str, chat_args: dict[str, Any]) -> str 
         raise ChatBadRequestError(provider=provider_key or None, message=str(exc)) from exc
 
 
+def official_moonshot_chat_base_url(provider: str, chat_args: dict[str, Any]) -> str | None:
+    """Return the official endpoint for the same credential scope used for dispatch."""
+    if provider != "moonshot":
+        return None
+    from tldw_Server_API.app.core.LLM_Calls.adapter_utils import bind_provider_call_credentials
+    from tldw_Server_API.app.core.LLM_Calls.providers.moonshot_adapter import (
+        _moonshot_api_config,
+        _moonshot_base_url,
+        is_official_moonshot_endpoint,
+    )
+
+    try:
+        bound_args, credentials = bind_provider_call_credentials(provider, chat_args, consume=False)
+        config = _moonshot_api_config(bound_args.get("app_config"), credentials is not None)
+        base = _moonshot_base_url(config, _resolve_base_url_override(provider, bound_args))
+        return base if is_official_moonshot_endpoint(base) else None
+    except (ChatBadRequestError, ChatConfigurationError, OSError, RuntimeError, ValueError):
+        return None
+
+
 def _resolve_chat_provider_name(provider: str | None) -> str:
     """Return the canonical chat provider key used for adapter dispatch."""
     provider_key = (provider or "").strip().lower()
@@ -892,6 +916,20 @@ def _build_adapter_request_from_chat_args(chat_args: dict[str, Any]) -> tuple[st
     if base_url_override:
         request["base_url"] = base_url_override
 
+    if any(isinstance(message, dict) and MOONSHOT_REASONING_KEY in message for message in messages_payload):
+        replay_base_url = official_moonshot_chat_base_url(provider, chat_args)
+        messages_payload = list(messages_payload)
+        for index, message in enumerate(messages_payload):
+            if not isinstance(message, dict) or MOONSHOT_REASONING_KEY not in message:
+                continue
+            message = dict(message)
+            reasoning = bounded_moonshot_reasoning(message.pop(MOONSHOT_REASONING_KEY))
+            if replay_base_url and message.get("role") == "assistant" and reasoning is not None:
+                request["base_url"] = replay_base_url
+                message.setdefault("reasoning_content", reasoning)
+            messages_payload[index] = message
+        request["messages"] = messages_payload
+
     stream_value = chat_args.get("stream")
     if stream_value is None:
         stream_value = chat_args.get("streaming")
@@ -937,6 +975,14 @@ def _build_adapter_request_from_chat_args(chat_args: dict[str, Any]) -> tuple[st
             continue
         if key not in request:
             request[key] = value
+
+    if request.get("max_completion_tokens") is not None:
+        from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import NATIVE_COMPLETION_TOKEN_PROVIDERS
+
+        if provider in NATIVE_COMPLETION_TOKEN_PROVIDERS or custom_openai_provider_number(provider) is not None:
+            request.pop("max_tokens", None)
+        else:
+            request["max_tokens"] = request.pop("max_completion_tokens")
 
     provenance = chat_args.get("_endpoint_provenance")
     if (
@@ -1180,14 +1226,11 @@ def _call_policy_after_model_discovery(
     return remaining_policy
 
 
-CHAT_COMPLETIONS_SURFACE = "chat.completions"
-
-
 @dataclass
 class GatewayCall:
     """One provider call as the policy hooks see it."""
 
-    surface: str | None  # the caller's llm_surface kwarg; "chat.completions" for /chat/completions, else None until .27
+    surface: str | None  # the caller's llm_surface kwarg; None when the call named none (moderated as "unclassified")
     provider: str
     # the adapter request (messages, system_message, model, stream, ...); a pre-call hook may replace values
     request: dict[str, Any]
@@ -1285,6 +1328,19 @@ def _sync_hook_value(hook: Callable[..., Any], value: Any) -> Any:
 
 async def _async_hook_value(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
+
+
+def run_policy_pre_hooks(call: GatewayCall) -> None:
+    """Run the registered pre-call hooks on ``call`` (sync), for a caller outside the gateway entries."""
+    for pre_call in _pre_call_hooks(tuple(_POLICY_HOOKS)):
+        _sync_hook_value(pre_call, pre_call(call))
+
+
+def run_policy_post_hooks(call: GatewayCall, result: Any) -> Any:
+    """Run the registered post-call hooks on ``result`` (sync) and return the last value."""
+    for post_call in _post_call_hooks(tuple(_POLICY_HOOKS)):
+        result = _sync_hook_value(post_call, post_call(call, result))
+    return result
 
 
 def perform_chat_api_call(**kwargs: Any) -> Any:

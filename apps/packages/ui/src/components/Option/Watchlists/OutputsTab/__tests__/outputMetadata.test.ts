@@ -399,7 +399,7 @@ describe("outputMetadata helpers", () => {
     expect(getReadinessLabel("blocked")).toBe("Blocked")
     expect(getReadinessTagColor("blocked")).toBe("red")
 
-    expect(getReadinessLabel("legacy_live_only")).toBe("Live provenance only")
+    expect(getReadinessLabel("legacy_live_only")).toBe("No saved evidence")
     expect(getReadinessTagColor("legacy_live_only")).toBe("default")
   })
 
@@ -410,7 +410,7 @@ describe("outputMetadata helpers", () => {
       "watchlists:reports.readiness.needsReview:Needs review"
     )
     expect(getReadinessLabel("legacy_live_only", labels)).toBe(
-      "watchlists:reports.readiness.legacyLiveOnly:Live provenance only"
+      "watchlists:reports.readiness.legacyLiveOnly:No saved evidence"
     )
     expect(getAudioStatusLabel("completed", labels)).toBe(
       "watchlists:outputs.audioStatus.completed:Completed"

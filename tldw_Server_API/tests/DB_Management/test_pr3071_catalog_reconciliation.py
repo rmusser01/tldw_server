@@ -6,7 +6,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.chacha import message_order_schema, postgres_schema, schema_bootstrap
+from tldw_Server_API.app.core.DB_Management.chacha import (
+    message_order_schema,
+    postgres_schema,
+    schema_bootstrap,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
@@ -197,6 +201,7 @@ def _catalog_rows(database):
         ("workspace_chat_startup_receipts", "SELECT * FROM workspace_chat_startup_receipts ORDER BY 1"),
         ("notes_knowledge_provenance", "SELECT * FROM notes_knowledge_provenance ORDER BY 1"),
         ("notes_provenance_receipts", "SELECT * FROM notes_provenance_receipts ORDER BY 1"),
+        ("document_chat_links", "SELECT * FROM document_chat_links ORDER BY 1"),
     )
     with database.transaction() as connection:
         rows = {}
@@ -215,27 +220,30 @@ def _assert_union_catalog(database):
         version = (
             database._get_schema_version_postgres(connection) if postgres else database._get_db_version(connection)
         )
-        assert version == (92 if postgres else 86)
+        assert version == (93 if postgres else 87)
         for table, column in (
             ("native_chat_quota_intents", "quota_owner_json"),
             ("native_chat_asset_references", "role"),
             ("conversations", "source_incarnation_id"),
         ):
             assert column in {row["name"] for row in database.backend.get_table_info(table, connection=connection)}
-        for table in ("message_insertion_order", "notes_knowledge_provenance", "notes_provenance_receipts"):
+        for table in ("document_chat_links", "message_insertion_order", "notes_knowledge_provenance", "notes_provenance_receipts"):
             assert database.backend.table_exists(table, connection=connection)
         if postgres:
             rows = connection.execute(
                 "SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class "
-                "WHERE relname IN ('message_insertion_order','notes_knowledge_provenance','notes_provenance_receipts')"
+                "WHERE relname IN ('document_chat_links','message_insertion_order',"
+                "'notes_knowledge_provenance','notes_provenance_receipts')"
             ).fetchall()
-            assert len(rows) == 3
+            assert len(rows) == 4
             assert all(row["relrowsecurity"] and row["relforcerowsecurity"] for row in rows)
             policies = connection.execute(
                 "SELECT tablename,qual,with_check FROM pg_policies "
-                "WHERE tablename IN ('notes_knowledge_provenance','notes_provenance_receipts')"
+                "WHERE tablename IN ('document_chat_links','notes_knowledge_provenance','notes_provenance_receipts')"
             ).fetchall()
-            assert {row["tablename"] for row in policies} == {"notes_knowledge_provenance", "notes_provenance_receipts"}
+            assert {row["tablename"] for row in policies} == {
+                "document_chat_links", "notes_knowledge_provenance", "notes_provenance_receipts",
+            }
             assert all(
                 "app.current_user_id" in row["qual"] and "app.current_user_id" in row["with_check"] for row in policies
             )
@@ -247,6 +255,128 @@ def _assert_preserved_rows(database, before):
         assert len(after[table]) == len(rows or [])
         for original, upgraded in zip(rows or [], after[table], strict=True):
             assert {column: upgraded[column] for column in original} == original
+
+
+@pytest.fixture(params=["published_chat", "dev_document"])
+def collided_catalog(db_factory, monkeypatch, request):
+    """Build both independently released meanings of the same schema marker."""
+    document = request.param == "dev_document"
+    with monkeypatch.context() as historical:
+        historical.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 85 if document else 86)
+        historical.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 91 if document else 92)
+        if document:
+            historical.setattr(sqlite_steps, "_migrate_from_v74_to_v75", _incoming_fingerprint_migration)
+            historical.setattr(postgres_steps, "_migrate_from_v78_to_v79_postgres", _incoming_fingerprint_migration)
+        database = db_factory()
+    postgres = database.backend_type.value == "postgresql"
+    conversation = database.add_conversation({"title": "Retained conversation"})
+    message = database.add_message({"conversation_id": conversation, "sender": "user", "content": "Retained question"})
+    incarnation = database.get_conversation_by_id(conversation)["source_incarnation_id"]
+    with database.transaction() as connection:
+        if document:
+            # Exact Document Workspace v86/v92 shape from 13f78742, independent of production DDL.
+            for statement in (
+                """CREATE TABLE document_chat_links (
+                    conversation_id TEXT PRIMARY KEY NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    source_incarnation_id TEXT NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    media_uuid TEXT NOT NULL
+                )""",
+                "CREATE INDEX idx_document_chat_links_owner_media ON document_chat_links(owner_id, media_uuid)",
+            ):
+                connection.execute(statement)
+            if postgres:
+                for statement in (
+                    "ALTER TABLE document_chat_links ENABLE ROW LEVEL SECURITY",
+                    "ALTER TABLE document_chat_links FORCE ROW LEVEL SECURITY",
+                    """CREATE POLICY document_chat_links_owner ON document_chat_links
+                    USING (owner_id = current_setting('app.current_user_id', true))
+                    WITH CHECK (owner_id = current_setting('app.current_user_id', true))""",
+                ):
+                    connection.execute(statement)
+            connection.execute(
+                "UPDATE db_schema_version SET version = ? WHERE schema_name = ? AND version = ?",
+                (92 if postgres else 86, database._SCHEMA_NAME, 91 if postgres else 85),
+            )
+            connection.execute(
+                "INSERT INTO document_chat_links(conversation_id,source_incarnation_id,owner_id,media_uuid) "
+                "VALUES (?,?,?,?)",
+                (conversation, incarnation, database.owner_user_id, "retained-media"),
+            )
+        assert database.backend.table_exists("document_chat_links", connection=connection) is document
+        assert database.backend.table_exists("message_insertion_order", connection=connection) is not document
+    return database, conversation, message
+
+
+def test_same_version_catalogs_converge_and_reopen(db_factory, collided_catalog):
+    old, conversation, message = collided_catalog
+    before = _catalog_rows(old)
+    old.close_all_connections()
+    upgraded = db_factory()
+    assert upgraded.backend.table_exists("document_chat_links")
+    assert upgraded.backend.table_exists("message_insertion_order")
+    _assert_union_catalog(upgraded)
+    _assert_preserved_rows(upgraded, before)
+    if before["document_chat_links"]:
+        link = upgraded.conversation_store.get_document_chat_link(
+            conversation, owner_id=upgraded.owner_user_id, media_uuid="retained-media",
+        )
+        assert link == before["document_chat_links"][0]
+    added = upgraded.add_message({"conversation_id": conversation, "sender": "assistant", "content": "Union answer"})
+    with upgraded.transaction() as connection:
+        rows = connection.execute("SELECT message_id FROM message_insertion_order ORDER BY sequence").fetchall()
+        assert [row["message_id"] for row in rows] == ([message, added] if before["message_insertion_order"] else [added])
+    after = _catalog_rows(upgraded)
+    upgraded.close_all_connections()
+    reopened = db_factory()
+    _assert_union_catalog(reopened)
+    assert _catalog_rows(reopened) == after
+
+
+@pytest.mark.parametrize("collided_catalog", ["dev_document"], indirect=True)
+def test_same_version_upgrade_rolls_back_an_incomplete_document_catalog(db_factory, collided_catalog):
+    old, _, _ = collided_catalog
+    before = _catalog_rows(old)
+    postgres = old.backend_type.value == "postgresql"
+    with old.transaction() as connection:
+        connection.execute("DROP INDEX idx_document_chat_links_owner_media")
+    old.close_connection()
+    with pytest.raises(CharactersRAGDBError, match="Document chat links"):
+        db_factory()
+    with old.transaction() as connection:
+        version = old._get_schema_version_postgres(connection) if postgres else old._get_db_version(connection)
+        assert version == (92 if postgres else 86)
+    assert _catalog_rows(old) == before
+
+
+@pytest.mark.parametrize("missing", ["document_index", "order_trigger"])
+def test_merged_catalog_reopen_rejects_drift(db_factory, missing):
+    """A final version marker isn't authority to trust a weakened catalog."""
+    database = db_factory()
+    postgres = database.backend_type.value == "postgresql"
+    with database.transaction() as connection:
+        if missing == "document_index":
+            connection.execute("DROP INDEX idx_document_chat_links_owner_media")
+            reason = "Document chat links"
+        else:
+            connection.execute(
+                "DROP TRIGGER messages_record_insertion_order ON messages" if postgres
+                else "DROP TRIGGER messages_record_insertion_order"
+            )
+            reason = "Message insertion order"
+    database.close_all_connections()
+    with pytest.raises(CharactersRAGDBError, match=reason):
+        db_factory()
+
+
+@pytest.mark.parametrize("db_factory", ["postgres"], indirect=True)
+def test_merged_postgres_catalog_requires_forced_document_owner_policy(db_factory):
+    database = db_factory()
+    with database.transaction() as connection:
+        connection.execute("ALTER TABLE document_chat_links NO FORCE ROW LEVEL SECURITY")
+    database.close_all_connections()
+    with pytest.raises(CharactersRAGDBError, match="Document chat links"):
+        db_factory()
 
 
 def test_released_lineage_upgrade_and_reopen_preserve_durable_catalogs(db_factory, released_catalog):
@@ -393,9 +523,10 @@ def test_pg_runtime_requires_order_ledger_privileges(allowed):
     assert backend.execute.call_args.kwargs["connection"] is connection
 
 
-def test_pg_bootstrap_advances_v91_in_place_and_rechecks_v92(monkeypatch):
+@pytest.mark.parametrize("old_version", [91, 92])
+def test_pg_bootstrap_advances_in_place_and_rechecks_v93(monkeypatch, old_version):
     """Exercise real dispatch while replacing PostgreSQL I/O with recording doubles."""
-    version = 91
+    version = old_version
     checks = []
     repairs = []
     live_connection, migration_connection = object(), object()
@@ -433,13 +564,13 @@ def test_pg_bootstrap_advances_v91_in_place_and_rechecks_v92(monkeypatch):
     ctx = SimpleNamespace(
         backend=_VersionBackend(),
         db=SimpleNamespace(repair_conversation_assistant_identity=record_repair),
-        postgres_schema_version=92,
+        postgres_schema_version=93,
         schema_name=schema_name,
     )
 
     def status(_ctx, connection):
         checks.append((connection, version))
-        return version == 92
+        return version == 93
 
     def migrate(connection, *, backend, fingerprint_sql, schema_name, get_version):
         nonlocal version
@@ -450,16 +581,27 @@ def test_pg_bootstrap_advances_v91_in_place_and_rechecks_v92(monkeypatch):
         assert get_version(connection) == 91
         version = 92
 
+    def converge(context, connection):
+        nonlocal version
+        assert context is ctx
+        assert connection is migration_connection
+        assert version == 92
+        version = 93
+
     monkeypatch.setattr(schema_bootstrap, "postgres_schema_migration", lambda *_: nullcontext(migration_connection))
     monkeypatch.setattr(schema_bootstrap, "_postgres_schema_is_current", status)
     monkeypatch.setattr(message_order_schema, "migrate_postgres_chat_catalog", migrate)
+    monkeypatch.setattr(postgres_steps, "_migrate_from_v92_to_v93_postgres", converge)
 
     schema_bootstrap._initialize_schema_postgres(ctx)
-    assert checks == [(live_connection, 91), (migration_connection, 91), (migration_connection, 92)]
+    assert checks == [
+        (live_connection, old_version), (migration_connection, old_version), (migration_connection, 93),
+    ]
     assert repairs == [migration_connection]
 
     schema_bootstrap._initialize_schema_postgres(ctx)
     assert checks == [
-        (live_connection, 91), (migration_connection, 91), (migration_connection, 92), (live_connection, 92),
+        (live_connection, old_version), (migration_connection, old_version),
+        (migration_connection, 93), (live_connection, 93),
     ]
     assert repairs == [migration_connection, live_connection]

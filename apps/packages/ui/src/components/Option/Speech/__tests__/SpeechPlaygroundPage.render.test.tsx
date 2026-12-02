@@ -58,6 +58,7 @@ const {
   streamFinishMock,
   setTTSSettingsMock,
   inferTldwProviderFromModelMock,
+  resolveTtsProviderContextMock,
   isTimeoutLikeErrorMock,
   ttsSettingsRef,
   ttsProviderDataRef,
@@ -84,6 +85,7 @@ const {
     streamFinishMock: vi.fn(),
     setTTSSettingsMock: vi.fn(async () => undefined),
     inferTldwProviderFromModelMock: vi.fn(() => null),
+    resolveTtsProviderContextMock: vi.fn(async (text: string) => ({ utterance: text })),
     isTimeoutLikeErrorMock: vi.fn(() => false),
     ttsSettingsRef: {
       current: {
@@ -463,9 +465,7 @@ vi.mock("@/hooks/useMultiRenderState", () => ({
 
 vi.mock("@/services/tts-provider", () => ({
   inferTldwProviderFromModel: inferTldwProviderFromModelMock,
-  resolveTtsProviderContext: vi.fn(async (text: string) => ({
-    utterance: text,
-  })),
+  resolveTtsProviderContext: resolveTtsProviderContextMock,
 }))
 
 vi.mock("@/services/tts-providers", () => ({
@@ -537,29 +537,73 @@ vi.mock("@/services/tldw/tts-provider-keys", () => ({
 import SpeechPlaygroundPage from "../SpeechPlaygroundPage"
 
 describe("SpeechPlaygroundPage", () => {
-  it("retires a streaming socket and ignores its queued callbacks after navigation away", async () => {
+  it.each(["single-user", "multi-user", "cookie-session", "quickstart-manual", "auth-rejected"] as const)("handles TTS socket startup and navigation for %s", async (auth) => {
     const sockets: TestSocket[] = []
     class TestSocket {
       binaryType = "arraybuffer"
       onopen: (() => void) | null = null
-      onmessage: ((event: { data: ArrayBuffer }) => void) | null = null
+      onmessage: ((event: { data: ArrayBuffer | string }) => void) | null = null
       onclose: (() => void) | null = null
       onerror: (() => void) | null = null
       close = vi.fn()
       send = vi.fn()
-      constructor() { sockets.push(this) }
+      constructor(readonly url: string) { sockets.push(this) }
     }
     vi.stubGlobal("WebSocket", TestSocket)
     ttsSettingsRef.current = { ...ttsSettingsRef.current, ttsProvider: "tldw", tldwTtsStreaming: true }
     inferTldwProviderFromModelMock.mockReturnValue("kokoro")
     ttsProviderDataRef.current.providersInfo = { providers: { kokoro: { supports_streaming: true, formats: ["mp3"] } }, voices: { kokoro: [{ id: "Bella", name: "Bella" }] } }
     try {
+      if (auth === "cookie-session") {
+        vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "quickstart")
+        tldwConfigRef.current = {
+          serverUrl: window.location.origin,
+          authMode: "single-user",
+          authSource: "cookie-session",
+        }
+      } else if (auth === "multi-user") {
+        tldwConfigRef.current = {
+          serverUrl: "http://127.0.0.1:8000",
+          authMode: "multi-user",
+          accessToken: "test-access-token",
+        }
+      } else if (auth === "quickstart-manual") {
+        vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "quickstart")
+        tldwConfigRef.current = {
+          serverUrl: "https://configured-api.example",
+          authMode: "single-user",
+          apiKey: "test-key",
+        }
+      }
       const view = render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
       fireEvent.change(screen.getByLabelText("Enter some text to hear it spoken."), { target: { value: "Speech that is still streaming." } })
       await waitFor(() => expect(screen.getByTestId("tts-play-button")).toBeEnabled())
       fireEvent.click(screen.getByTestId("tts-play-button"))
       await waitFor(() => expect(sockets).toHaveLength(1))
-      await act(async () => { sockets[0].onopen?.(); await Promise.resolve() })
+      expect(new URL(sockets[0].url).search).toBe("")
+      if (auth === "quickstart-manual") {
+        expect(new URL(sockets[0].url).origin).toBe("wss://configured-api.example")
+      }
+      const context = createDeferred<{ utterance: string }>()
+      resolveTtsProviderContextMock.mockReturnValueOnce(context.promise)
+      await act(async () => { sockets[0].onopen?.() })
+      const sentFrames = () => sockets[0].send.mock.calls.map(([frame]) => JSON.parse(frame))
+      expect(sentFrames().map(({ type }) => type)).toEqual(auth === "cookie-session" ? [] : ["auth"])
+      if (auth !== "cookie-session") {
+        expect(sentFrames()[0]).toEqual({ type: "auth", token: auth === "multi-user" ? "test-access-token" : "test-key" })
+      }
+      if (auth === "auth-rejected") {
+        act(() => sockets[0].onmessage?.({
+          data: JSON.stringify({ type: "error", message: "Authentication failed" })
+        }))
+      }
+      await act(async () => { context.resolve({ utterance: "Prepared speech." }) })
+      if (auth === "auth-rejected") {
+        expect(sentFrames().map(({ type }) => type)).toEqual(["auth"])
+        expect(streamStartMock).not.toHaveBeenCalled()
+      } else {
+        expect(sentFrames().at(-1)).toMatchObject({ type: "prompt", text: "Prepared speech." })
+      }
       const lateMessage = sockets[0].onmessage
       const lateClose = sockets[0].onclose
       view.unmount()
@@ -568,7 +612,10 @@ describe("SpeechPlaygroundPage", () => {
       act(() => { lateMessage?.({ data: new ArrayBuffer(100) }); lateClose?.() })
       expect(streamAppendMock).not.toHaveBeenCalled()
       expect(streamFinishMock).not.toHaveBeenCalled()
-    } finally { vi.unstubAllGlobals() }
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+    }
   })
 
   beforeEach((): void => {
@@ -589,6 +636,7 @@ describe("SpeechPlaygroundPage", () => {
     voicePickerPropsRef.current = null
     inferTldwProviderFromModelMock.mockReset()
     inferTldwProviderFromModelMock.mockReturnValue(null)
+    resolveTtsProviderContextMock.mockReset().mockImplementation(async (text: string) => ({ utterance: text }))
     isTimeoutLikeErrorMock.mockReset()
     isTimeoutLikeErrorMock.mockReturnValue(false)
     resetTtsProviderData()
@@ -621,7 +669,7 @@ describe("SpeechPlaygroundPage", () => {
       : []
     render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
 
-    const stop = screen.getByRole("button", { name: "Stop", exact: true })
+    const stop = screen.getByRole("button", { name: "Stop" })
     expect(stop).toBeEnabled()
     fireEvent.click(stop)
     expect(clearSegmentsMock).toHaveBeenCalledOnce()
@@ -640,7 +688,7 @@ describe("SpeechPlaygroundPage", () => {
     ttsGeneratingRef.current = true
     clearSegmentsMock.mockClear()
     view.rerender(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
-    const stop = screen.getByRole("button", { name: "Stop", exact: true })
+    const stop = screen.getByRole("button", { name: "Stop" })
     expect(stop).toBeEnabled()
     fireEvent.click(stop)
     expect(clearSegmentsMock).toHaveBeenCalledOnce()
@@ -663,7 +711,7 @@ describe("SpeechPlaygroundPage", () => {
     ttsSegmentsRef.current = [{ id: "completed", index: 0, text: "Completed", source: "generated" }]
     render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
 
-    fireEvent.click(screen.getByRole("button", { name: "Stop", exact: true }))
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }))
     expect(clearSegmentsMock).not.toHaveBeenCalled()
   })
 

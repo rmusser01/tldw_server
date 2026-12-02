@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from tldw_Server_API.app.core.DB_Management import Watchlists_DB as watchlists_module
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, QueryResult
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
@@ -795,8 +795,9 @@ class _CapturingPostgresBackend:
     def create_tables(self, ddl: str) -> None:
         self.ddl = ddl
 
-    def execute(self, query: str, params: tuple[Any, ...] = ()) -> None:
+    def execute(self, query: str, params: tuple[Any, ...] = ()) -> QueryResult:
         self.executed.append(query)
+        return QueryResult(rows=[], rowcount=0)
 
     def get_table_info(self, table_name: str) -> list[dict[str, Any]]:
         existing_columns = {

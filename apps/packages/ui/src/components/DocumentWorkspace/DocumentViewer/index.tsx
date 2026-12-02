@@ -5,6 +5,7 @@ import { FileText, AlertCircle, Highlighter, MessageSquare, Lightbulb, HelpCircl
 import type { PdfDocumentProxy } from "@/hooks/document-workspace/usePdfSearch"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import { ViewerToolbar } from "./ViewerToolbar"
+import { DocumentNarrationProvider } from "./DocumentNarration"
 import type { DocumentType } from "../types"
 import { isEditableTarget } from "@/utils/editable-target"
 
@@ -352,6 +353,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         return (
           <Suspense fallback={viewerFallback}>
             <PdfDocument
+              key={activeDocumentId}
               url={activeDocument.url}
               documentId={activeDocumentId}
               currentPage={currentPage}
@@ -368,6 +370,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         return (
           <Suspense fallback={viewerFallback}>
             <EpubViewer
+              key={activeDocumentId}
               url={activeDocument.url!}
               documentId={activeDocumentId}
               onLoadSuccess={({ chapterCount }) => {
@@ -388,38 +391,40 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   }
 
   return (
-    <div data-testid="document-viewer" className={`flex h-full min-h-0 flex-col ${className || ""}`}>
-      <ViewerToolbar
-        currentPage={currentPage}
-        totalPages={totalPages}
-        zoomLevel={zoomLevel}
-        viewMode={viewMode}
-        documentType={activeDocumentType}
-        percentage={currentPercentage}
-        chapterTitle={currentChapterTitle}
-        onPageChange={setCurrentPage}
-        onZoomChange={setZoomLevel}
-        onViewModeChange={setViewMode}
-        onPreviousPage={goToPreviousPage}
-        onNextPage={goToNextPage}
-      />
-      <div className="relative min-h-0 flex-1 overflow-hidden bg-surface2">
-        {loadingDocumentId !== null && loadingDocumentId !== undefined && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-surface2/80 backdrop-blur-sm">
-            <Spin size="large" />
-            <p className="text-sm text-text-muted">
-              {t("option:documentWorkspace.loadingDocument", "Loading document...")}
-            </p>
-          </div>
-        )}
-        {activeDocumentType === "pdf" && (
-          <Suspense fallback={null}>
-            <PdfSearch pdfDocumentRef={pdfDocumentRef} />
-          </Suspense>
-        )}
-        {renderViewer()}
+    <DocumentNarrationProvider key={activeDocumentId}>
+      <div data-testid="document-viewer" className={`flex h-full min-h-0 flex-col ${className || ""}`}>
+        <ViewerToolbar
+          currentPage={currentPage}
+          totalPages={totalPages}
+          zoomLevel={zoomLevel}
+          viewMode={viewMode}
+          documentType={activeDocumentType}
+          percentage={currentPercentage}
+          chapterTitle={currentChapterTitle}
+          onPageChange={setCurrentPage}
+          onZoomChange={setZoomLevel}
+          onViewModeChange={setViewMode}
+          onPreviousPage={goToPreviousPage}
+          onNextPage={goToNextPage}
+        />
+        <div className="relative min-h-0 flex-1 overflow-hidden bg-surface2">
+          {loadingDocumentId !== null && loadingDocumentId !== undefined && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-surface2/80 backdrop-blur-sm">
+              <Spin size="large" />
+              <p className="text-sm text-text-muted">
+                {t("option:documentWorkspace.loadingDocument", "Loading document...")}
+              </p>
+            </div>
+          )}
+          {activeDocumentType === "pdf" && (
+            <Suspense fallback={null}>
+              <PdfSearch pdfDocumentRef={pdfDocumentRef} />
+            </Suspense>
+          )}
+          {renderViewer()}
+        </div>
       </div>
-    </div>
+    </DocumentNarrationProvider>
   )
 }
 

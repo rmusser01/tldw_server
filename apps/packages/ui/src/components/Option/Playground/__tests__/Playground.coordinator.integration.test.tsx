@@ -231,7 +231,7 @@ const messageOptionState = vi.hoisted(() => ({
     streaming: false,
     selectedCharacter: null,
     setSelectedCharacter: vi.fn(),
-    setSelectedAssistant: vi.fn(async () => true),
+    setSelectedAssistant: vi.fn(async (_selection: AssistantSelection | null) => true),
     compareMode: false,
     compareFeatureEnabled: false
   }
@@ -341,7 +341,10 @@ vi.mock("@/hooks/useMessageOption", () => ({
   useMessageOption: useMessageOptionMock
 }))
 
-vi.mock("@/hooks/useConnectionState", () => ({ useConnectionState: () => ({ serverUrl: "http://chat.test", lastConfigUpdatedAt: 0, isConnected: true, phase: "connected" }) }))
+vi.mock("@/hooks/useConnectionState", () => {
+  const state = { serverUrl: "http://chat.test", lastConfigUpdatedAt: 0, isConnected: true, phase: "connected" }
+  return { useConnectionState: (select?: (s: typeof state) => unknown) => (select ? select(state) : state) }
+})
 vi.mock("@/hooks/usePlaygroundSessionPersistence", async importOriginal => {
   const actual = await importOriginal<typeof import("@/hooks/usePlaygroundSessionPersistence")>()
   const { useHistorySelectionContext } = await import("@/hooks/chat/useHistorySelection")
@@ -973,7 +976,7 @@ describe("Playground coordinator integration", () => {
     try {
       await waitFor(() => {
         expect(observedSelection?.status).toBe("ready")
-        expect(observedSelection?.getCurrent().owner?.conversation_id).toBe("robot")
+        expect(observedSelection?.getCurrent().owner).toMatchObject({ conversation_id: "robot" })
         expect(useStoreMessageOption.getState().chatDraftAddress).toMatchObject({ kind: "native", id: "robot" })
       })
       const parent = useStoreMessageOption.getState()
@@ -1480,8 +1483,8 @@ describe("Playground coordinator integration", () => {
     tldwClientState.captureHistorySelection.mockClear();
     useMessageOptionMock.mockImplementation(useRealServerConversation);
     window.history.replaceState({}, '', '/chat?mode=character&characterId=4');
-    const messages = [{ id: 'ordinary-local', message: 'Keep my saved conversation', isBot: false }];
-    const history = [{ role: 'user', content: 'Keep my saved conversation' }];
+    const messages = [{ id: 'ordinary-local', message: 'Keep my saved conversation', isBot: false, name: 'You', sources: [] }];
+    const history = [{ role: 'user' as const, content: 'Keep my saved conversation' }];
     useStoreMessageOption.setState({
       serverChatId: 'ordinary',
       historyId: null,

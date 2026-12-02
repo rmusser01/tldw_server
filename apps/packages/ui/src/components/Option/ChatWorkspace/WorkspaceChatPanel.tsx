@@ -212,6 +212,11 @@ export const WorkspaceChatPanel = ({
   const requestInFlight = React.useRef(false)
   const activeTurnRef = React.useRef<FailedWorkspaceTurn | null>(null)
   const [draft, setDraftState] = React.useState("")
+  const draftRevision = React.useRef(0)
+  const writeDraft = React.useCallback<React.Dispatch<React.SetStateAction<string>>>((value) => {
+    draftRevision.current += 1
+    setDraftState(value)
+  }, [])
   const pendingReprepareUUID = React.useRef<string | null>(null)
   const [sendError, setSendError] = React.useState<string | null>(null)
   const [failedTurn, setFailedTurn] = React.useState<FailedWorkspaceTurn | null>(null)
@@ -299,7 +304,7 @@ export const WorkspaceChatPanel = ({
     serverChatLoadError
   } = chat
   const checkpoint = useWorkspaceChatCheckpoint({
-    workspaceId: normalizedWorkspaceId, workspaceReady, draft, setDraft: setDraftState, chat
+    workspaceId: normalizedWorkspaceId, workspaceReady, draft, setDraft: writeDraft, chat
   })
   const { setDraft } = checkpoint
   const recoveryReference = checkpoint.controller?.getReference()
@@ -372,17 +377,19 @@ export const WorkspaceChatPanel = ({
     selectedAssistant?.id ?? serverChatAssistantId ?? inheritedAssistant?.id ?? null
   ])
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (!checkpoint.active) setDraft("")
     setSendError(null)
     setMacroStatusOverrides({})
     setFailedTurn(null)
     setSettledAttempt(null)
     setModelPickerOpen(false)
-    activeTurnRef.current = null
-    requestInFlight.current = false
     setPreparationPending(false)
     setRecoveryPending(false)
+    return () => {
+      activeTurnRef.current = null
+      requestInFlight.current = false
+    }
   }, [normalizedWorkspaceId, checkpoint.referenceId, checkpoint.active, setDraft])
 
   // A skipped result can precede the transition publishing final interruption metadata.
@@ -513,9 +520,9 @@ export const WorkspaceChatPanel = ({
   }, [onClearStagedSources, stagedSources, setDraft])
 
   const submitMessage = React.useCallback(async () => {
-    if (sendDisabled) return
-    if (!chatBackendAvailable) return
+    if (sendDisabled || requestInFlight.current) return
 
+    const submittedDraftRevision = draftRevision.current
     setSendError(null)
     const fallbackContext = formatStagedSourceInsertText(stagedSources).trim()
     const sendMessage =
@@ -523,7 +530,6 @@ export const WorkspaceChatPanel = ({
         ? `${trimmedDraft}\n\n${fallbackContext}`
         : trimmedDraft || fallbackContext
 
-    if (requestInFlight.current) return
     const reference = checkpoint.controller?.getReference()
     if (pendingReprepareUUID.current && !checkpoint.controller?.recoveries.some(({ turn }) =>
       turn.persistence === "server" && turn.logical_user_message_id === pendingReprepareUUID.current &&
@@ -576,9 +582,15 @@ export const WorkspaceChatPanel = ({
       if (activeTurnRef.current !== attempt) return
 
       if (isChatSubmitSuccess(result)) {
-        pendingReprepareUUID.current = null
-        setDraft("")
-        onClearStagedSources()
+        if (draftRevision.current === submittedDraftRevision) {
+          pendingReprepareUUID.current = null
+          setDraft("")
+        }
+        if (onRemoveStagedSource) {
+          stagedSources.forEach((source) => onRemoveStagedSource(source.sourceId))
+        } else if (hasStagedContext) {
+          onClearStagedSources()
+        }
         return
       }
 
@@ -600,7 +612,6 @@ export const WorkspaceChatPanel = ({
     }
   }, [
     assistantKey,
-    chatBackendAvailable,
     checkpoint.controller,
     currentChatModelSettings,
     hasReadyMedia,
@@ -612,6 +623,7 @@ export const WorkspaceChatPanel = ({
     messages,
     normalizedWorkspaceId,
     onClearStagedSources,
+    onRemoveStagedSource,
     onSubmit,
     readyMediaIds,
     sendDisabled,
@@ -728,7 +740,7 @@ export const WorkspaceChatPanel = ({
 
   const handleComposerKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
         event.preventDefault()
         void submitMessage()
       }

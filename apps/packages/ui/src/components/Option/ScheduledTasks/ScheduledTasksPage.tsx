@@ -17,6 +17,7 @@ import {
   duplicateScheduledTaskDefinition,
   getScheduledTaskCapabilities,
   getScheduledTaskDefinition,
+  getScheduledTaskResult,
   listScheduledTaskDefinitionAudit,
   listScheduledTaskPreviews,
   listScheduledTaskResults,
@@ -333,12 +334,12 @@ export const ScheduledTasksPage: React.FC = () => {
     () => resolveScheduledTaskResultsCapabilityMode(scheduledTasksOpenApiPaths),
     [scheduledTasksOpenApiPaths]
   )
+  const canReadResults = scheduledTasksSupported === true && resultsCapabilityMode !== "projected_signals"
+  const destination = routeState.tab === "tasks" ? undefined : "results"
   const normalizedResultsQuery = useQuery({
-    queryKey: ["scheduled-task-results", resultsCapabilityMode],
-    queryFn: () => listScheduledTaskResults({ limit: 100 }),
-    enabled:
-      scheduledTasksSupported === true &&
-      resultsCapabilityMode !== "projected_signals"
+    queryKey: ["scheduled-task-results", resultsCapabilityMode, destination],
+    queryFn: () => listScheduledTaskResults({ limit: 100, destination }),
+    enabled: canReadResults
   })
 
   const tasks = tasksQuery.data?.items ?? []
@@ -365,12 +366,31 @@ export const ScheduledTasksPage: React.FC = () => {
 
     return projectedResults
   }, [normalizedResults, normalizedResultsQuery.isSuccess, projectedResults])
-  const selectedResult = React.useMemo(
+  const resultsList = React.useMemo(
+    () => displayedResults.filter((result) => result.resultsVisible !== false),
+    [displayedResults]
+  )
+  const linkedResultId = routeState.tab === "results" ? routeState.resultId : null
+  const selectedListedResult = React.useMemo(
     () =>
       routeState.tab === "results"
-        ? findScheduledTaskResultByRouteState(displayedResults, routeState)
+        ? findScheduledTaskResultByRouteState(linkedResultId ? displayedResults : resultsList, routeState)
         : null,
-    [displayedResults, routeState]
+    [displayedResults, linkedResultId, resultsList, routeState]
+  )
+  const linkedResultQuery = useQuery({
+    queryKey: ["scheduled-task-results", "detail", linkedResultId],
+    queryFn: () => getScheduledTaskResult(linkedResultId ?? ""),
+    enabled: canReadResults && Boolean(linkedResultId) && normalizedResultsQuery.isFetched && !selectedListedResult
+  })
+  const selectedResult = React.useMemo(
+    () => {
+      if (selectedListedResult || !linkedResultQuery.data) return selectedListedResult
+      return mapScheduledTaskApiResults([linkedResultQuery.data], {
+        capabilityMode: resultsCapabilityMode
+      })[0] ?? null
+    },
+    [linkedResultQuery.data, resultsCapabilityMode, selectedListedResult]
   )
   const selectedTask = React.useMemo(
     () => {
@@ -810,6 +830,9 @@ export const ScheduledTasksPage: React.FC = () => {
       if (resultsCapabilityMode !== "projected_signals") {
         await normalizedResultsQuery.refetch()
       }
+      if (linkedResultQuery.data?.id === result.resultId) {
+        await linkedResultQuery.refetch()
+      }
     } catch (error) {
       const messageText = readScheduledTaskControlPlaneError(
         error,
@@ -890,6 +913,7 @@ export const ScheduledTasksPage: React.FC = () => {
     hasLoadedTasks &&
     hasLoadedResultData &&
     hasResultRouteTarget &&
+    !linkedResultQuery.isFetching &&
     selectedResult === null
 
   const renderOverviewTab = () => (
@@ -898,7 +922,7 @@ export const ScheduledTasksPage: React.FC = () => {
         <ScheduledTaskOverview
           tasks={tasks}
           partial={Boolean(tasksQuery.data?.partial)}
-          results={displayedResults}
+          results={resultsList}
           onOpenResult={openResultSignal}
         />
       ) : null}
@@ -931,7 +955,7 @@ export const ScheduledTasksPage: React.FC = () => {
         <DesignSystemAlert variant="warning" title="Result signal not found." />
       ) : null}
       <ScheduledTaskResultsPanel
-        results={displayedResults}
+        results={resultsList}
         taskCount={tasks.length}
         capabilityMode={
           normalizedResultsQuery.isSuccess
@@ -965,7 +989,7 @@ export const ScheduledTasksPage: React.FC = () => {
       {hasLoadedTasks && tasks.length > 0 ? (
         <ScheduledTaskTable
           tasks={tasks}
-          results={displayedResults}
+          results={resultsList}
           onCreateReminder={openCreateReminder}
           onInspectTask={openTaskDetail}
           onOpenTaskResults={openTaskResults}
