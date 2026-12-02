@@ -2,6 +2,9 @@
 id: TASK-15895
 title: Carry main-targeted dependency updates through dev
 status: In Progress
+references:
+- https://github.com/rmusser01/tldw_server/pull/3969
+- TASK-13895
 ---
 
 ## Description
@@ -12,7 +15,7 @@ Carry the KaTeX, websockets, PyPI publishing action, FastAPI, and C# parser upda
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Verify representative compatibility and open a single independently reviewed PR against dev.
+- [x] #1 Verify representative compatibility and open a single independently reviewed PR against dev.
 - [x] #2 Update the five dependency requirements and publisher action pins, with the shared UI manifest and committed Bun lockfile kept consistent.
 <!-- AC:END -->
 
@@ -25,6 +28,7 @@ The FastAPI minimum is 0.162.0 because intermediate releases starting at 0.147.0
 Independent review identified that released pytest 9.2.0 still traverses the mutable logger registry. Retained the current bound and recorded the upstream fix in TASK-13895.
 A Bun workspace override keeps rehype-katex's HTML generation aligned with the stylesheet imported by the shared UI. A fresh frozen Bun 1.3.2 install resolved the expected renderer version. Chromium confirmed Markdown fraction, root, and matrix layouts and rendered a Mermaid math label.
 Local validation: 610 focused Python tests passed and three skipped for uninstalled optional Java, Kotlin, and C++ grammars; 35 frontend tests passed. Confirmed Linux resolution, real WebSocket handshakes, and the FastAPI multipart defaults boundary. Bandit found no issues in the three touched Python files.
+PR #3969 review reproduced two stale full-suite assertions. Updated the FastAPI dependency floor contract to the verified range and the MCP PyPI Trusted Publishing contract to the new exact action SHA. The maintainer waived the Change summary for PR #3969 on 2026-12-01.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
