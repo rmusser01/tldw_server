@@ -9,6 +9,7 @@ Provides CRUD operations and query methods for:
 """
 
 import json
+import collections.abc
 import importlib.util
 import collections.abc
 import os
@@ -1525,7 +1526,7 @@ class EvaluationsDatabase:
         collection_hash: str,
         pipeline_hash: str,
         dimensions: int | None,
-        remove_collection: Callable[[str], bool],
+        remove_collection: collections.abc.Callable[[str], bool],
     ) -> str | None:
         """Claim a still-live donor after the vector client checked its collection."""
         arm_id = f"arm_{test_id}_{arm_index}"
@@ -1592,7 +1593,7 @@ class EvaluationsDatabase:
         arm_id: str,
         replacement: str,
         owner: str | None,
-        remove_collection: Callable[[str], bool],
+        remove_collection: collections.abc.Callable[[str], bool],
     ) -> None:
         row = conn.execute("SELECT collection_name FROM embedding_abtest_arms WHERE arm_id = ?", (arm_id,)).fetchone()
         name = row["collection_name"] if row else None
@@ -1611,7 +1612,7 @@ class EvaluationsDatabase:
         dimensions: int | None,
         collection_hash: str,
         pipeline_hash: str,
-        remove_collection: Callable[[str], bool],
+        remove_collection: collections.abc.Callable[[str], bool],
     ) -> tuple[str, str]:
         """Reserve a build generation before writing vectors, preserving any borrowers."""
         arm_id = f"arm_{test_id}_{arm_index}"
@@ -1646,7 +1647,7 @@ class EvaluationsDatabase:
         dimensions: int | None,
         stats: dict[str, Any],
         metadata: dict[str, Any] | None = None,
-        publish: Callable[[], None] | None = None,
+        publish: collections.abc.Callable[[], None] | None = None,
     ) -> bool:
         """Publish bytes and readiness only while this build still owns its reservation."""
         with self._abtest_collection_transaction(owner) as conn:
