@@ -115,7 +115,7 @@ Idempotency:
 - Collection metadata includes `embedding_model`, `embedding_provider`, `embedding_dim`, and when applicable, `hf_revision` or `onnx_sha`.
 - With `reuse_existing`, experiments created by the same actor can share one collection. The stored arm's `collection_name` identifies its current vectors. Historical `shared_collection` and `shared_origin_test_id` metadata describe reuse.
 - `cleanup_policy.on_complete` releases an experiment's collection references after scoring. `ttl_hours` schedules the same operation for later. Both clear the arm's collection name and retain the scores, query history, status and idempotency records. The last referencing arm releases the physical collection. An explicit DELETE also removes the experiment and its replay keys.
-- Collection publication and final deletion serialize with other reference changes for that owner. A failed vector deletion leaves the reference available for retry. Immediate cleanup requests a cleanup job on failure, and an operator can retry an explicit DELETE after the vector store recovers.
+- Collection publication and final deletion serialize with other reference changes for that owner. Each successful release commits before cleanup advances to the next arm. A failed deletion retains its reference and the experiment history for retry. Immediate cleanup requests a cleanup job on failure, and an operator can retry an explicit DELETE after storage recovers. If a process exits between vector deletion and database commit, a new borrower verifies the collection still exists before claiming it. Repeating cleanup clears a reference whose bytes are already gone.
 
 ## Exports
 - CSV export includes: `result_id, arm_id, query_id, ranked_ids, latency_ms, metrics_json`.

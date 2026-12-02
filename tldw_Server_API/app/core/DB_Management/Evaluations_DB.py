@@ -9,10 +9,10 @@ Provides CRUD operations and query methods for:
 """
 
 import json
-import collections.abc
 import importlib.util
 import collections.abc
 import os
+import collections.abc
 import sqlite3
 import threading
 import uuid
@@ -1432,7 +1432,7 @@ class EvaluationsDatabase:
     ) -> str:
         """Write one arm on the transaction already selected by its caller."""
         arm_id = f"arm_{test_id}_{arm_index}"
-        conn.execute(
+        written = conn.execute(
             """
             INSERT INTO embedding_abtest_arms (arm_id, test_id, arm_index, provider, model_id, dimensions,
                 collection_hash, pipeline_hash, collection_name, status, stats_json, metadata_json)
@@ -1463,6 +1463,8 @@ class EvaluationsDatabase:
                 json.dumps(metadata_json) if metadata_json is not None else None,
             ),
         )
+        if written.rowcount != 1:
+            raise DatabaseError("A/B arm reference was not written")
         return arm_id
 
     @contextmanager
@@ -1493,9 +1495,10 @@ class EvaluationsDatabase:
         collection_hash: str,
         pipeline_hash: str,
         dimensions: int | None,
+        collection_exists: collections.abc.Callable[[str], bool],
         remove_collection: collections.abc.Callable[[str], bool],
     ) -> str | None:
-        """Claim a still-live donor after the vector client checked its collection."""
+        """Confirm a donor and its bytes under the same lock that governs their release."""
         arm_id = f"arm_{test_id}_{arm_index}"
         with self._abtest_collection_transaction(owner) as conn:
             donor = conn.execute(
@@ -1509,7 +1512,7 @@ class EvaluationsDatabase:
                 """,
                 (test_id, candidate["arm_id"], candidate["collection_name"], collection_hash, owner or ""),
             ).fetchone()
-            if not donor:
+            if not donor or not collection_exists(donor["collection_name"]):
                 return None
             if donor["arm_id"] == arm_id:
                 conn.execute(
@@ -1517,7 +1520,7 @@ class EvaluationsDatabase:
                 )
                 return arm_id
 
-            self._release_previous_abtest_arm(conn, arm_id, donor["collection_name"], owner, remove_collection)
+            previous = self._abtest_arm_attachment(conn, arm_id)
             original = self._json_maybe(donor["metadata_json"])
             original = original if isinstance(original, dict) else {}
             borrower = dict(original, shared_collection=True, shared_origin_test_id=donor["test_id"])
@@ -1529,7 +1532,7 @@ class EvaluationsDatabase:
                 "UPDATE embedding_abtest_arms SET metadata_json = ? WHERE arm_id = ?",
                 (json.dumps(original), donor["arm_id"]),
             )
-            return self._write_abtest_arm(
+            self._write_abtest_arm(
                 conn,
                 test_id,
                 arm_index,
@@ -1543,6 +1546,14 @@ class EvaluationsDatabase:
                 self._json_maybe(donor["stats_json"]),
                 borrower,
             )
+            self._release_replaced_abtest_collection(conn, previous, arm_id, donor["collection_name"], owner, remove_collection)
+            return arm_id
+
+    @staticmethod
+    def _abtest_arm_attachment(conn, arm_id: str):
+        return conn.execute(
+            "SELECT status, collection_name FROM embedding_abtest_arms WHERE arm_id = ?", (arm_id,)
+        ).fetchone()
 
     def _other_abtest_collection_ref(self, conn, name: str, arm_id: str, owner: str | None) -> bool:
         query = """SELECT 1 FROM embedding_abtest_arms a JOIN embedding_abtests t ON t.test_id = a.test_id
@@ -1554,16 +1565,9 @@ class EvaluationsDatabase:
             query += " AND COALESCE(t.created_by, '') = ''"
         return conn.execute(query, params).fetchone() is not None
 
-    def _release_previous_abtest_arm(
-        self,
-        conn,
-        arm_id: str,
-        replacement: str,
-        owner: str | None,
-        remove_collection: collections.abc.Callable[[str], bool],
-    ) -> None:
-        row = conn.execute("SELECT collection_name FROM embedding_abtest_arms WHERE arm_id = ?", (arm_id,)).fetchone()
-        name = row["collection_name"] if row else None
+    def _release_replaced_abtest_collection(self, conn, previous, arm_id, replacement, owner, remove_collection):
+        """Remove old bytes only after the replacement write has succeeded."""
+        name = previous["collection_name"] if previous else None
         if name and name != replacement and not self._other_abtest_collection_ref(conn, name, arm_id, owner):
             remove_collection(name)
 
@@ -1584,12 +1588,11 @@ class EvaluationsDatabase:
         """Reserve a build generation before writing vectors, preserving any borrowers."""
         arm_id = f"arm_{test_id}_{arm_index}"
         with self._abtest_collection_transaction(owner) as conn:
-            previous = conn.execute("SELECT status FROM embedding_abtest_arms WHERE arm_id = ?", (arm_id,)).fetchone()
+            previous = self._abtest_arm_attachment(conn, arm_id)
             if (previous and previous["status"] != "pending") or self._other_abtest_collection_ref(
                 conn, collection_name, arm_id, owner
             ):
                 collection_name = f"{collection_name}_{uuid.uuid4().hex}"
-            self._release_previous_abtest_arm(conn, arm_id, collection_name, owner, remove_collection)
             self._write_abtest_arm(
                 conn,
                 test_id,
@@ -1602,6 +1605,7 @@ class EvaluationsDatabase:
                 collection_name,
                 "building",
             )
+            self._release_replaced_abtest_collection(conn, previous, arm_id, collection_name, owner, remove_collection)
         return arm_id, collection_name
 
     def finish_abtest_arm_build(

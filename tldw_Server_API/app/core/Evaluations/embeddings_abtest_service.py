@@ -296,12 +296,15 @@ def _delete_collection_if_present(manager: ChromaDBManager, name: str) -> bool:
     return True
 
 
-def _usable_abtest_arm(manager: ChromaDBManager, arm: dict[str, Any] | None, collection_hash: str) -> bool:
-    """Check a candidate's recorded build and physical presence before claiming it."""
-    return bool(
-        arm and arm.get("collection_hash") == collection_hash and arm.get("status") == "ready"
-        and arm.get("collection_name") and _collection_exists(manager, arm["collection_name"])
-    )
+def _abtest_reuse_candidates(db: EvaluationsDatabase, existing, test_id: str, collection_hash: str, owner):
+    """Prefer the current arm, then look for a matching arm from the same actor."""
+    if existing and existing.get("collection_hash") == collection_hash and existing.get("status") == "ready":
+        if existing.get("collection_name"):
+            yield existing
+    if owner:
+        donor = db.find_reusable_abtest_arm(test_id=test_id, collection_hash=collection_hash, created_by=owner)
+        if donor:
+            yield donor
 
 
 def get_collection_manager(
@@ -405,25 +408,16 @@ async def build_collections_vector_only(
         )
         arm_start = time.monotonic()
         arm_logger.info("Embeddings A/B collection build starting")
-        candidate = None
-        if config.reuse_existing:
-            existing = existing_arms.get(i)
-            if _usable_abtest_arm(manager, existing, collection_hash):
-                candidate = existing
-            elif created_by:
-                donor = db.find_reusable_abtest_arm(
-                    test_id=test_id, collection_hash=collection_hash, created_by=created_by,
-                )
-                if _usable_abtest_arm(manager, donor, collection_hash):
-                    candidate = donor
         arm_id = None
-        if candidate:
-            arm_id = await asyncio.to_thread(
-                db.claim_reusable_abtest_arm,
-                test_id=test_id, arm_index=i, candidate=candidate, owner=created_by,
-                collection_hash=collection_hash, pipeline_hash=pipeline_hash, dimensions=arm.dimensions,
-                remove_collection=remove_collection,
-            )
+        if config.reuse_existing:
+            for candidate in _abtest_reuse_candidates(db, existing_arms.get(i), test_id, collection_hash, created_by):
+                arm_id = await asyncio.to_thread(
+                    db.claim_reusable_abtest_arm, test_id=test_id, arm_index=i, candidate=candidate, owner=created_by,
+                    collection_hash=collection_hash, pipeline_hash=pipeline_hash, dimensions=arm.dimensions,
+                    collection_exists=functools.partial(_collection_exists, manager), remove_collection=remove_collection,
+                )
+                if arm_id:
+                    break
         if arm_id:
             arm_logger = arm_logger.bind(arm_id=arm_id)
             results.append({"arm_id": arm_id, "collection_name": candidate["collection_name"]})
