@@ -129,7 +129,17 @@
 - The unmounted handler accepts one canonical compact JWT and uses canonical AuthNZ only with current multi-user configuration and a verifier initialized with multi-user signing authority. Single-user credentials, including an obsolete cached single-user verifier, do not qualify. JWT revocation, current membership, account state, and the adapter's unscoped personal proof still apply. Strict maintenance runs before body or preview resource reads. Account lock and session replacement retain their public status and code without exposing underlying verifier details.
 - **Verification:** 364 local regressions and 305 Docs/CI contracts passed after the review refinements. Coverage includes one quota policy for prefixed and slash forms, unresolved policy, child-app refusal, unsupported and ambiguous credentials, revocation, signer provenance, CSRF, maintenance, drain, and ordinary fallback behavior. The app assembly registers neither a preview route nor a path declaration. No serving process was contacted; Stage 10's live PostgreSQL evidence was not rerun.
 
+## Stage 12: Receiving-Worker Readiness
+
+**Status:** Verified in a fresh local process with disposable SQLite. No production code or route registration changed.
+
+**ADR check:** No new ADR. The probe verifies the process-local readiness prerequisite for the unmounted adapter under [Proposed ADR-121](../../ADR/121-workspace-tool-profile-admission.md).
+
+- **Owner store:** A warm parent and existing database files do not make the receiving process ready. A locally published registry plus another owner's cached store returns `503`. The test warms the requested owner's store explicitly, outside the preview.
+- **Registry:** With the owner store warm, a missing server or an uninitialized server publication returns `503`. A locally registered native Media module with a published definition lets the adapter return the permitted `media.search` posture. Signaling shutdown makes the adapter return `503` again. The test supplies the server lifecycle state and stubs the Media module's startup, health, and shutdown I/O.
+- **Read-only boundary:** The probe checks that preview does not construct or warm a store, initialize MCP, register or refresh modules, or dispatch tools. Unready requests do not reach Hub or conversation readiness reads. This does not verify production prewarming, routing across serving workers, the live PostgreSQL path, or capacity under load.
+
 ## Before Exposing Preview
 
 - Plan the operator rollout for the actual AuthNZ database. Do not treat a historical database restore or a period without revision triggers as covered by a successful comparison.
-- Keep the resolver, trusted caller, and HTTP adapter internal. Before any separately approved mount, verify that the reserved path and redirects belong only to this handler and have explicit governance policy coverage. Recheck the Stage 10 worker and PostgreSQL prerequisites on the actual serving stack. Do not treat separate reads as atomic or move process-local tool evidence across workers. A conditional registry name or matching revision never grants permission to bind or dispatch.
+- Keep the resolver, trusted caller, and HTTP adapter internal. Before any separately approved mount, verify that the reserved path and redirects belong only to this handler and have explicit governance policy coverage. On the actual serving stack, establish owner-store and registry readiness in the receiving worker without preview-triggered initialization, and verify the Stage 10 PostgreSQL prerequisites. Do not treat separate reads as atomic or move process-local tool evidence across workers. A conditional registry name or matching revision never grants permission to bind or dispatch.
