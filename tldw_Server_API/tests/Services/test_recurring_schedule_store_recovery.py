@@ -105,10 +105,14 @@ async def test_store_outage_retains_only_unknown_timers_and_recovery_applies_edi
         # the other directories fails. Normal reconciliation resumes on recovery.
         for owner, sid in keep.items():
             disable(owner, sid)
-        def directory_unavailable(*args, **kwargs):
-            raise OSError("inventory temporarily unreadable")
+        iterdir = type(private_stores).iterdir
+
+        def directory_unavailable(path):
+            if path == private_stores:
+                raise OSError("inventory temporarily unreadable")
+            return iterdir(path)
         with monkeypatch.context() as failing:
-            failing.setattr(DatabasePaths, "get_user_db_base_dir", directory_unavailable)
+            failing.setattr(type(private_stores), "iterdir", directory_unavailable)
             await scheduler._rescan_once()
             assert {job.id for job in scheduler._aps.get_jobs()} == {keep[22]}  # nosec B101
         await scheduler._rescan_once()
