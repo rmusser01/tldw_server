@@ -29,8 +29,8 @@ SOURCES = [
 
 
 @pytest.fixture
-def media_store(tmp_path, paper_search_app, monkeypatch):
-    path = tmp_path / "media.db"
+def media_store(tmp_path, request, paper_search_app, monkeypatch):
+    path = tmp_path / f"{request.node.name}.db"
     db = MediaDatabase(db_path=str(path), client_id="paper-batch")
     paper_search_app.dependency_overrides[get_media_db_for_user] = lambda: db
     monkeypatch.setattr(paper_search.Arxiv, "fetch_arxiv_xml", lambda _: "")
