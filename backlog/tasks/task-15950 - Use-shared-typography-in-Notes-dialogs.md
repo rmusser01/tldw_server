@@ -29,6 +29,7 @@ Continue N25 in GitHub #3132 by adopting shared caption and section-label typogr
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The Notes dialogs adopt existing role-based typography tokens.
 Verified on dev at 5dddf221ab. Five regression cases failed on missing text tokens before implementation. All 24 focused tests passed afterward. Chromium exercised actual rendered shortcut, tag picker, tag manager, and import-preview fixtures at 360 and 1280 px in both clients, including default and enlarged caption and label sizes. WebUI typechecking, the Impeccable scan, and git diff --check passed. Scoped ESLint, shared UI typechecking, and the product-state verifier matched existing dev diagnostics. Bandit scanned zero Python lines in the TypeScript scope.
+Pull request: https://github.com/rmusser01/tldw_server/pull/4051
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
