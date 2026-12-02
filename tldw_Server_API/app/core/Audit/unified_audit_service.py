@@ -1101,6 +1101,7 @@ class UnifiedAuditService:
         self.event_buffer: list[AuditEvent] = []
         self.buffer_lock = asyncio.Lock()
         self._flush_lock = asyncio.Lock()
+        self._accepting_events = True
 
         # Hash chain state for tamper-proofing
         self._last_chain_hash: str = ""
@@ -1149,6 +1150,7 @@ class UnifiedAuditService:
         # tight loops and starve the event loop.
         if start_background_tasks and not self._inline_io:
             await self.start_background_tasks()
+        self._accepting_events = True
 
     async def _load_last_chain_hash(self) -> str:
         """Resume the tamper-evident chain from the most recently inserted event."""
@@ -2142,7 +2144,12 @@ class UnifiedAuditService:
                 self._db_pool = None
 
         try:
-            # Final flush of any remaining buffered events
+            # Finish existing work before sealing admission. Producers may already
+            # have received receipts for events submitted while this write ran.
+            await self.flush(raise_on_failure=True)
+            async with self.buffer_lock:
+                self._accepting_events = False
+            # This also waits for any threshold worker that took a late batch.
             await self.flush(raise_on_failure=True)
         except asyncio.CancelledError:
             raise
@@ -2364,6 +2371,8 @@ class UnifiedAuditService:
         # Add to buffer
         should_flush = False
         async with self.buffer_lock:
+            if not self._accepting_events:
+                raise AuditShutdownError("Audit service has stopped accepting events")
             self.event_buffer.append(event)
             self.stats["events_logged"] += 1
             should_flush = len(self.event_buffer) >= self.buffer_size or event.risk_score >= HIGH_RISK_SCORE
