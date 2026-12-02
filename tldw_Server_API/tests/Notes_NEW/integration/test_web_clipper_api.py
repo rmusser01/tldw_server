@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi import FastAPI
@@ -11,6 +14,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
+from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
 from tldw_Server_API.app.api.v1.endpoints import web_clipper as web_clipper_endpoint
 from tldw_Server_API.app.api.v1.schemas.web_clipper_schemas import WebClipperSaveRequest, WebClipperSaveResponse
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
@@ -222,6 +226,56 @@ def test_web_clipper_save_retry_reuses_note_and_attachment(client_with_web_clipp
     status_response = client.get("/api/v1/web-clipper/clip-123")
     assert status_response.status_code == 200, status_response.text
     assert len(status_response.json()["attachments"]) == 1
+
+
+def test_new_clipper_slot_preserves_simultaneous_manual_upload(client_with_web_clipper_db, monkeypatch, tmp_path):
+    client = client_with_web_clipper_db
+    monkeypatch.setattr(notes_endpoint.DatabasePaths, "get_user_base_directory", lambda _owner: tmp_path)
+    client.app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
+    request = _save_payload(clip_id="slot", destination_mode="note")
+    first = client.post("/api/v1/web-clipper/save", json=request)
+    first.raise_for_status()
+    note_id = first.json()["note"]["id"]
+    route = f"/api/v1/notes/{note_id}/attachments"
+    target = notes_endpoint._get_note_attachments_dir(1, note_id) / "page-screenshot.txt"
+    link = os.link
+    paused = threading.Event()
+    resume = threading.Event()
+
+    def delay_publication(source, destination):
+        if destination == target:
+            paused.set()
+            if not resume.wait(timeout=10):
+                raise TimeoutError("Web Clipper did not finish publishing its slot")
+        return link(source, destination)
+
+    with monkeypatch.context() as publication:
+        publication.setattr(os, "link", delay_publication)
+        with TestClient(client.app) as uploader, ThreadPoolExecutor(max_workers=1) as worker:
+            pending = worker.submit(
+                uploader.post, route, files={"file": ("page-screenshot.txt", b"manual", "application/octet-stream")}
+            )
+            try:
+                assert paused.wait(timeout=10)  # nosec B101
+                request = _save_payload(clip_id="slot", destination_mode="note", include_attachment=True)
+                client.post("/api/v1/web-clipper/save", json=request).raise_for_status()
+            finally:
+                resume.set()
+            response = pending.result(timeout=10)
+    response.raise_for_status()
+    manual = response.json()
+    assert (manual["file_name"], manual["size_bytes"], manual["content_type"]) == (  # nosec B101
+        "page-screenshot-1.txt",
+        6,
+        "application/octet-stream",
+    )
+    assert notes_endpoint._read_attachment_metadata(target)["slot"] == "page-screenshot"  # nosec B101
+    assert client.get(f"{route}/page-screenshot.txt").content == b"captured attachment payload"  # nosec B101
+    request["attachments"][0]["text_content"] = "retried capture"
+    client.post("/api/v1/web-clipper/save", json=request).raise_for_status()
+    assert client.get(f"{route}/page-screenshot.txt").content == b"retried capture"  # nosec B101
+    assert client.get(manual["url"]).content == b"manual"  # nosec B101
+    assert manual in client.get(route).json()["attachments"]  # nosec B101
 
 
 def test_web_clipper_enrichment_conflict_flow(client_with_web_clipper_db: TestClient):
