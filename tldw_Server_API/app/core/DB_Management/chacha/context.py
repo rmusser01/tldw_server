@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.query_utils import (
     prepare_backend_statement,
     transform_sqlite_query_for_postgres,
@@ -162,6 +162,25 @@ class ChaChaContext:
         """Run one statement over many parameter sets through the DB."""
         return self._db.execute_many(query, params_list, commit=commit)
 
+    def idle_revision_backend(self, *, for_worker: bool = False) -> DatabaseBackend | None:
+        """Return a ready backend only outside the current caller's transaction."""
+        backend = self._db.backend_for_revision_read(for_worker=for_worker)
+        if backend is None or backend.initialized_pool is None:
+            return None
+        state = self.connection_state()
+        if getattr(state, "tx_depth", 0) or getattr(state, "tx_owner", None) is not None:
+            return None
+        connection = getattr(state, "conn", None)
+        if connection is None:
+            return backend
+        if backend.backend_type == BackendType.POSTGRESQL:
+            status = getattr(getattr(connection, "info", None), "transaction_status", None)
+            return backend if getattr(status, "name", None) == "IDLE" else None
+        try:
+            return None if connection.in_transaction else backend
+        except sqlite3.Error:
+            raise CharactersRAGDBError("Query execution failed.") from None
+
     def read_committed_revision_row(
         self, query: str, *, postgres_guard: str, sqlite_guard: str, target_id: str, owner_id: str,
         postgres_guard_params: tuple[str, ...] = (),
@@ -169,26 +188,16 @@ class ChaChaContext:
         all_rows: bool = False,
     ) -> Any:
         """Read committed revision evidence without backend refresh or caller-transaction borrowing."""
-        backend = self._db.backend_for_revision_read()
+        backend = self.idle_revision_backend()
         if backend is None:
             return None
         pool = backend.initialized_pool
-        if pool is None:
-            return None
         params = (target_id, owner_id)
-        state = self.connection_state()
-        connection = getattr(state, "conn", None)
-        if getattr(state, "tx_depth", 0) or getattr(state, "tx_owner", None) is not None:
-            return None
         if backend.backend_type == BackendType.POSTGRESQL:
             from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLConnectionPool
 
             if not isinstance(pool, PostgreSQLConnectionPool):
                 return None
-            if connection is not None:
-                status = getattr(getattr(connection, "info", None), "transaction_status", None)
-                if getattr(status, "name", None) != "IDLE":
-                    return None
             try:
                 apply_and_verify_scope: Callable[..., None] = getattr(backend, "apply_and_verify_scope")  # noqa: B009
                 with pool.connection(timeout=1.0) as reader:
@@ -204,8 +213,6 @@ class ChaChaContext:
                 raise CharactersRAGDBError("Query execution failed.") from None
 
         try:
-            if connection is not None and connection.in_transaction:
-                return None
             # An unfinished SELECT can pin a stale snapshot even without an explicit transaction.
             path = getattr(pool, "db_path", None)
             if not isinstance(path, str) or not Path(path).is_absolute():

@@ -53,7 +53,7 @@ CONTEXT_SURFACE = frozenset(
         "db", "backend", "backend_type", "client_id", "owner_user_id", "db_path_str", "is_memory_db",
         "code_schema_version", "postgres_schema_version", "schema_name",
         "transaction", "savepoint_transaction", "get_connection", "execute_query", "execute_many",
-        "read_committed_revision_row",
+        "read_committed_revision_row", "idle_revision_backend",
         "run_sqlite_migration_step", "connection_state", "utc_now_iso", "new_uuid", "normalize_nullable_text", "map_table", "owner_filter",
         "current_db_version", "prepare_statement",
         "keyword_link_filter", "require_owner_row", "case_insensitive_order_expression", "case_insensitive_order_clause",
