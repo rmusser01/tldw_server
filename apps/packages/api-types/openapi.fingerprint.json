@@ -1,7 +1,7 @@
 {
   "note": "Regenerate with `make openapi-fingerprint`. A change here means the backend API contract drifted; regenerate the frontend types (`bun run generate:api-types` in apps/tldw-frontend) and review.",
   "openapi_version": "3.1.0",
-  "path_count": 2162,
-  "schema_count": 3356,
-  "sha256": "8ccaa23ab0b1e35142ded890fcdf18515c404070abfd997f1392b502c0de50d7"
+  "path_count": 2164,
+  "schema_count": 3359,
+  "sha256": "71d8a861d3b40f9db1d66edf99d291e5938da3f49a21bdc562a55344ee2e3e88"
 }
