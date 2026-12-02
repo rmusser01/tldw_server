@@ -1,5 +1,5 @@
 ---
-id: TASK-15791
+id: TASK-15939
 title: Isolate ACP session history and transcripts by verified owner
 status: Done
 labels:
@@ -32,6 +32,7 @@ Verified 336 passing Vitest checks across 26 suites with Vitest 4.0.18 and jsdom
 Chromium 145.0.7632.6 mounted the public playground with its real session list, transcript and browser localStorage. Two synthetic users selected the same backend ID, logged out, reloaded, changed server and returned to an empty session-list response. Only the verified original owner recovered its transcript. The initial signed-out state refuses restoration. A fully unavailable ACP service retains the existing health recovery screen. Old unowned cache contents are left untouched and are never attributed to a new login.
 ADR assessment: Docs/ADR/016-acp-session-and-orchestration-persistence.md governs backend storage. This repair qualifies the browser cache by the existing verified connection identity and changes no server contract.
 Submitted for review in https://github.com/rmusser01/tldw_server/pull/3799 against dev. Implementation commit 15b110a9d3.
+PR #3799 was originally filed as TASK-15791. Renumbered to TASK-15939 during integration because dev already uses TASK-15791 for a separate merge-queue CI task.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
