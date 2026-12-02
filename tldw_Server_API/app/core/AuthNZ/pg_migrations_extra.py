@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.DB_Management.calendar_permission_schema import (
 )
 from tldw_Server_API.app.core.exceptions import (
     PGUsageSchemaError,
+    SchemaReadinessError,
     raise_detached_error,
 )
 
@@ -3496,6 +3497,80 @@ async def ensure_admin_webhook_canonical_tables_pg(
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(f"Failed to ensure PostgreSQL canonical admin webhook tables: {exc}")
         return False
+
+
+async def ensure_mcp_permission_profile_revisions_pg(conn: asyncpg.Connection, *, hub_schema: str) -> None:
+    """Install Hub revision evidence in ``public`` on an explicit migration-role connection.
+
+    Run after the ordinary Hub ensure on the Hub's AuthNZ database. The caller
+    must name ``public`` and resolve the Hub table there. The guarded serving
+    pool intentionally cannot install triggers.
+    """
+    if hub_schema != "public":
+        raise SchemaReadinessError("MCP Hub revision migration only supports the public schema")
+    trigger_ready = """
+        SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_trigger
+            WHERE tgrelid = pg_catalog.to_regclass('public.mcp_permission_profiles')
+              AND tgname = 'mcp_permission_profiles_revision_guard'
+              AND tgenabled IN ('O', 'A')
+        )
+        """
+    async with conn.transaction():
+        target = await conn.fetchrow("""
+            SELECT pg_catalog.current_schema() AS selected_schema,
+                   pg_catalog.to_regclass('mcp_permission_profiles')::pg_catalog.oid AS visible_profile_oid,
+                   pg_catalog.to_regclass('public.mcp_permission_profiles')::pg_catalog.oid AS public_profile_oid
+            """)
+        if (
+            target is None
+            or target["selected_schema"] != hub_schema
+            or target["public_profile_oid"] is None
+            or target["visible_profile_oid"] != target["public_profile_oid"]
+        ):
+            raise SchemaReadinessError(
+                "MCP Hub revision migration requires current schema and visible profile table in public"
+            )
+        if await conn.fetchval(trigger_ready):
+            return
+        await conn.execute("LOCK TABLE public.mcp_permission_profiles IN ACCESS EXCLUSIVE MODE")
+        if await conn.fetchval(trigger_ready):
+            return
+        # Backfill and install the guard under one lock. Without a guard, existing epochs are not trusted.
+        await conn.execute("""
+            ALTER TABLE public.mcp_permission_profiles
+                ADD COLUMN IF NOT EXISTS eligibility_epoch TEXT,
+                ADD COLUMN IF NOT EXISTS review_revision BIGINT NOT NULL DEFAULT 1 CHECK (review_revision > 0);
+            UPDATE public.mcp_permission_profiles
+                SET eligibility_epoch = pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', '');
+            ALTER TABLE public.mcp_permission_profiles ALTER COLUMN eligibility_epoch SET NOT NULL;
+
+            CREATE OR REPLACE FUNCTION public.mcp_permission_profiles_advance_revisions() RETURNS trigger
+            LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+            BEGIN
+                IF TG_OP = 'INSERT' THEN
+                    NEW.eligibility_epoch := replace(gen_random_uuid()::text, '-', '');
+                    NEW.review_revision := 1;
+                ELSE
+                    IF (OLD.is_active, OLD.owner_scope_type, OLD.owner_scope_id, OLD.path_scope_object_id)
+                      IS DISTINCT FROM (NEW.is_active, NEW.owner_scope_type, NEW.owner_scope_id, NEW.path_scope_object_id)
+                    THEN
+                        NEW.eligibility_epoch := replace(gen_random_uuid()::text, '-', '');
+                    END IF;
+                    IF (OLD.mode, OLD.policy_document_json) IS DISTINCT FROM (NEW.mode, NEW.policy_document_json) THEN
+                        NEW.review_revision := OLD.review_revision + 1;
+                    END IF;
+                END IF;
+                RETURN NEW;
+            END;
+            $$;
+
+            DROP TRIGGER IF EXISTS mcp_permission_profiles_revision_guard ON public.mcp_permission_profiles;
+            CREATE TRIGGER mcp_permission_profiles_revision_guard
+            BEFORE INSERT OR UPDATE OF is_active, owner_scope_type, owner_scope_id, path_scope_object_id,
+                mode, policy_document_json ON public.mcp_permission_profiles
+            FOR EACH ROW EXECUTE FUNCTION public.mcp_permission_profiles_advance_revisions();
+            """)
 
 
 async def ensure_mcp_hub_tables_pg(pool: DatabasePool | None = None) -> bool:

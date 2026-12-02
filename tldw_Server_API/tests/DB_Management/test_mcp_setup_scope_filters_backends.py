@@ -1,16 +1,19 @@
-"""Real setup/repository nullable-filter contracts on SQLite and PostgreSQL."""
+"""Real MCP Hub repository and setup contracts on SQLite and PostgreSQL."""
 
+import json
 import secrets
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import asyncpg
 import pytest
 import pytest_asyncio
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_mcp_permission_profile_revisions_pg
 from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.Setup.first_run_state import FirstRunState, FirstRunStatus
@@ -47,6 +50,12 @@ async def repo(request, tmp_path, monkeypatch):
             ensure_authnz_tables(tmp_path / "users.db")
         result = McpHubRepo(pool)
         await result.ensure_tables()
+        if request.param == "postgres":
+            schema_owner = await asyncpg.connect(url, server_settings={"search_path": "public"})
+            try:
+                await ensure_mcp_permission_profile_revisions_pg(schema_owner, hub_schema="public")
+            finally:
+                await schema_owner.close()
         yield result
     finally:
         await pool.close()
@@ -120,6 +129,121 @@ async def test_create_profile_readback_matches_nullable_owner(repo, scope, owner
         created = await _profile(repo, scope=scope, owner=owner)
     assert (created["owner_scope_type"], created["owner_scope_id"]) == (scope, owner)
     assert await repo.get_permission_profile(created["id"]) == created
+
+
+@pytest.mark.parametrize(
+    "away",
+    [
+        (False, "user", 7, None),
+        (True, "org", 7, None),
+        (True, "user", 8, None),
+        (True, "user", None, None),
+        (True, "user", 7, 11),
+    ],
+    ids=["disable", "owner-type", "owner-id", "null-owner", "path-scope"],
+)
+async def test_workspace_profile_eligibility_transitions_do_not_revive_old_evidence(repo, away):
+    profile = await _profile(repo, scope="user", owner=7)
+    profile_id = profile["id"]
+    read = repo.get_workspace_tool_profile_snapshot
+    is_current = repo.is_workspace_tool_profile_revision_current
+    original = await read(profile_id, owner_user_id=7)
+    assert original is not None
+    assert await is_current(original.revision, owner_user_id=7)
+
+    # Same fields an older app can update, without supplying either token.
+    update = """
+        UPDATE mcp_permission_profiles
+        SET is_active = ?, owner_scope_type = ?, owner_scope_id = ?, path_scope_object_id = ?
+        WHERE id = ?
+        """
+    await repo.db_pool.execute(update, (*away, profile_id))
+    assert await read(profile_id, owner_user_id=7) is None
+    assert not await is_current(original.revision, owner_user_id=7)
+    changed = await repo.db_pool.fetchone(
+        "SELECT eligibility_epoch FROM mcp_permission_profiles WHERE id = ?", (profile_id,)
+    )
+    assert changed is not None
+    assert changed["eligibility_epoch"] != original.revision.eligibility_epoch
+
+    await repo.db_pool.execute(update, (True, "user", 7, None, profile_id))
+    restored = await read(profile_id, owner_user_id=7)
+    assert restored is not None
+    assert restored.revision.eligibility_epoch not in {
+        original.revision.eligibility_epoch,
+        changed["eligibility_epoch"],
+    }
+    assert restored.revision.review_revision == original.revision.review_revision == 1
+    assert not await is_current(original.revision, owner_user_id=7)
+    assert await is_current(restored.revision, owner_user_id=7)
+
+
+@pytest.mark.parametrize(
+    ("mode", "new_document"),
+    [("custom", {"denied_tools": ["notes.write"]}), ("preset", None), ("preset", {})],
+    ids=["policy", "mode", "mode-and-policy"],
+)
+async def test_workspace_profile_live_review_changes_but_metadata_and_noops_do_not(repo, mode, new_document):
+    profile = await _profile(repo, scope="user", owner=7)
+    profile_id = profile["id"]
+    read = repo.get_workspace_tool_profile_snapshot
+    is_current = repo.is_workspace_tool_profile_revision_current
+    original = await read(profile_id, owner_user_id=7)
+    assert original is not None
+    assert original.policy_document == profile["policy_document"]
+
+    # This legacy CRUD call includes unchanged policy and eligibility fields in its UPDATE.
+    await repo.update_permission_profile(profile_id, description="Metadata only", actor_id=7)
+    update = "UPDATE mcp_permission_profiles SET mode = ?, policy_document_json = ? WHERE id = ?"
+    old_document = json.dumps(original.policy_document)
+    await repo.db_pool.execute(update, ("custom", old_document, profile_id))
+    assert await read(profile_id, owner_user_id=7) == original
+    assert await is_current(original.revision, owner_user_id=7)
+
+    edited_document = original.policy_document if new_document is None else new_document
+    await repo.db_pool.execute(update, (mode, json.dumps(edited_document), profile_id))
+    edited = await read(profile_id, owner_user_id=7)
+    assert edited is not None
+    assert edited.policy_document == edited_document
+    assert edited.revision.eligibility_epoch == original.revision.eligibility_epoch
+    assert edited.revision.review_revision == 2
+    assert not await is_current(original.revision, owner_user_id=7)
+
+    await repo.db_pool.execute(update, ("custom", old_document, profile_id))
+    restored = await read(profile_id, owner_user_id=7)
+    assert restored is not None
+    assert restored.policy_document == original.policy_document
+    assert restored.revision.eligibility_epoch == original.revision.eligibility_epoch
+    assert restored.revision.review_revision == 3
+    assert not await is_current(original.revision, owner_user_id=7)
+    assert not await is_current(edited.revision, owner_user_id=7)
+
+
+async def test_workspace_profile_recreation_cannot_reuse_evidence_for_same_id(repo):
+    profile = await _profile(repo, scope="user", owner=7)
+    profile_id = profile["id"]
+    read = repo.get_workspace_tool_profile_snapshot
+    is_current = repo.is_workspace_tool_profile_revision_current
+    original = await read(profile_id, owner_user_id=7)
+    assert original is not None
+
+    await repo.db_pool.execute("DELETE FROM mcp_permission_profiles WHERE id = ?", (profile_id,))
+    assert not await is_current(original.revision, owner_user_id=7)
+    await repo.db_pool.execute(
+        """
+        INSERT INTO mcp_permission_profiles (id, name, owner_scope_type, owner_scope_id, mode, policy_document_json)
+        VALUES (?, ?, 'user', 7, 'custom', ?)
+        """,
+        (profile_id, profile["name"], json.dumps(original.policy_document)),
+    )
+    replacement = await read(profile_id, owner_user_id=7)
+    assert replacement is not None
+    assert replacement.policy_document == original.policy_document
+    assert replacement.revision.profile_id == original.revision.profile_id == profile_id
+    assert replacement.revision.review_revision == original.revision.review_revision == 1
+    assert replacement.revision.eligibility_epoch != original.revision.eligibility_epoch
+    assert not await is_current(original.revision, owner_user_id=7)
+    assert await is_current(replacement.revision, owner_user_id=7)
 
 
 @pytest.mark.parametrize(

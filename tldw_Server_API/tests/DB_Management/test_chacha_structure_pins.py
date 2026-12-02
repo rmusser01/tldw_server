@@ -182,7 +182,7 @@ def test_ladder_helper_expands_a_registry_loop_into_the_registry_names_in_key_or
 
     registry = list(postgres_steps.POSTGRES_STEPS.values())
     assert ladder.names(ladder.ladder_calls(ladder_fn)) == ["first", *registry, "last"]  # nosec B101
-    # The real initializer has the fast-path loop and the full-path loop, so the 72 to 92 steps appear twice, in key order.
+    # The real initializer has the fast-path loop and the full-path loop, so the registered steps appear twice, in key order.
     real = ladder.names(ladder.ladder_calls(ladder.postgres_init_function()))
     first = real.index(registry[0])
     assert real[first : first + len(registry)] == registry  # nosec B101
@@ -237,8 +237,8 @@ def test_schema_sql_imports_nothing_from_chachanotes_db() -> None:
 
 def test_versions_stay_literal() -> None:
     """The schema versions are read by the registry pins and the migration ladders; they are not moved or computed."""
-    assert CharactersRAGDB._CURRENT_SCHEMA_VERSION == 89  # nosec B101
-    assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION == 95  # nosec B101
+    assert CharactersRAGDB._CURRENT_SCHEMA_VERSION == 90  # nosec B101
+    assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION == 96  # nosec B101
     assert CharactersRAGDB._SCHEMA_NAME == "rag_char_chat_schema"  # nosec B101
 
 
@@ -331,6 +331,7 @@ FROZEN_SQLITE = [
     (86, '_migrate_from_v86_to_v87_sqlite'),
     (87, '_migrate_from_v87_to_v88_sqlite'),
     (88, '_migrate_from_v88_to_v89_sqlite'),
+    (89, '_migrate_from_v89_to_v90_sqlite'),
 ]
 FROZEN_POSTGRES = [
     (72, '_migrate_from_v72_to_v73_postgres'),
@@ -356,6 +357,7 @@ FROZEN_POSTGRES = [
     (92, '_migrate_from_v92_to_v93_postgres'),
     (93, '_migrate_from_v93_to_v94_postgres'),
     (94, '_migrate_from_v94_to_v95_postgres'),
+    (95, '_migrate_from_v95_to_v96_postgres'),
 ]
 
 
@@ -380,8 +382,8 @@ def test_every_registry_name_resolves() -> None:
 
 def test_versions_unchanged() -> None:
     sqlite_steps, postgres_steps = _registries()
-    assert max(sqlite_steps.SQLITE_STEPS) + 1 == CharactersRAGDB._CURRENT_SCHEMA_VERSION == 89  # nosec B101
-    assert max(postgres_steps.POSTGRES_STEPS) + 1 == CharactersRAGDB._POSTGRES_SCHEMA_VERSION == 95  # nosec B101
+    assert max(sqlite_steps.SQLITE_STEPS) + 1 == CharactersRAGDB._CURRENT_SCHEMA_VERSION == 90  # nosec B101
+    assert max(postgres_steps.POSTGRES_STEPS) + 1 == CharactersRAGDB._POSTGRES_SCHEMA_VERSION == 96  # nosec B101
 
 
 def test_class_steps_keep_names() -> None:
@@ -417,7 +419,7 @@ def test_module_patch_reaches_registry_and_direct_calls(monkeypatch: pytest.Monk
 def test_bootstrap_reads_versions_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests patch the version on the class 139 times; the context reads it per call, so a patch reaches the moved bootstrap."""
     db = CharactersRAGDB.__new__(CharactersRAGDB)
-    assert db.ctx.postgres_schema_version == 95  # nosec B101
+    assert db.ctx.postgres_schema_version == 96  # nosec B101
     monkeypatch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 123)
     assert db.ctx.postgres_schema_version == 123  # nosec B101
     monkeypatch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 99)

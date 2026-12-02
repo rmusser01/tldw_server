@@ -69,4 +69,17 @@ ADR-121 remains Proposed. Preview stays unmounted until trusted caller-visible d
 ### Independent source-read review follow-up
 
 The exponent-overflow regression reproduced a non-finite decoded value and now passes. The Persona tombstone test independently proves that a deleted profile is refused even if it is marked active. The join uses the matched Persona identity as its presence marker. Re-review found no remaining issue. Final combined SQLite selection: 113 passed, 28 outside the selection. Fresh raw Bandit comparison: 27 additional test assertions, no new production findings or scan errors. PostgreSQL and public preview remain unverified and off.
+## Read-only discovery and revision checks (2026-12-02)
+
+Added an internal, conditional name view for four built-in media/note search and get tools. It requires explicit verified scope and current Hub/RBAC inputs, and rechecks registration after permissions await. It does not call ordinary MCP enumeration, providers, or dispatch. See [the discovery and revision plan](../../Docs/superpowers/plans/2026-12-02-workspace-tool-discovery-revisions.md).
+
+Hub snapshots separate eligibility epochs from policy review revisions. Disable/re-enable, owner/path re-scope, and same-ID recreation stale old evidence. Policy edits stale review without resetting eligibility. ChaCha snapshots pair the owned live conversation's incarnation with a scope epoch, independent of Sync version or startup receipts. Moves away and back, owner changes and trash/restore invalidate old evidence. Open transactions or missing/disabled scope guards cannot supply current evidence.
+
+Verification: 59 MCP discovery and compatibility, 69 Hub SQLite, and 195 ChaCha, schema-structure and Workspace cases passed. The active Workspace API still does not store a non-null binding. Compilation passed; Ruff has no new diagnostics against the stack base; raw touched-scope Bandit added test assertions only and reported no scan errors.
+
+ADR-121 remains Proposed. Live PostgreSQL verification and authorized Hub schema-owner deployment integration remain open. A public preview still needs authoritative membership, binding and tool-definition revisions. No preview endpoint, binding writes, live dispatch, approval consumption or quota reservation is enabled. Acceptance and DoD remain open.
+### Final stale-state review follow-up
+
+Discovery now rejects malformed context allowlists and omits tools whose module instance was replaced during the permission check. ChaCha reads committed SQLite state from a fresh read-only connection, even when the caller still has an older cursor. The open-cursor regression failed before that change and passes afterward. Final local selection: 326 passed (61 MCP, 69 Hub, 196 ChaCha/Workspace). No activation or PostgreSQL rollout is claimed.
+The closing recheck also rejects padded MCP scopes and reads from the actual configured SQLite backend when an injected backend differs from the wrapper path. Both regressions failed before the fixes and now pass. The PostgreSQL Hub helper requires the intended public relation before DDL, and the new reader refuses shadowed relations. Final verified local scope: 332 unique passes (62 MCP, 73 Hub, 197 ChaCha/Workspace); raw Bandit adds 180 test assertions only. Live PostgreSQL and deployment wiring remain open.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->

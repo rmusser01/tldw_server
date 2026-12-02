@@ -2437,6 +2437,37 @@ def _migrate_from_v94_to_v95_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Persona conversion PostgreSQL migration failed version verification.")
 
 
+def _migrate_from_v95_to_v96_postgres(ctx, conn: Any) -> None:
+    """Add the owned chat scope epoch without rewriting versions or relaxing RLS."""
+    ctx.backend.execute(
+        "ALTER TABLE conversations ADD COLUMN scope_epoch BIGINT NOT NULL DEFAULT 0 CHECK (scope_epoch >= 0)",
+        connection=conn,
+    )
+    ctx.backend.execute(
+        """CREATE FUNCTION advance_conversation_scope_epoch() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+               NEW.scope_epoch := OLD.scope_epoch + 1;
+               RETURN NEW;
+           END; $$""",
+        connection=conn,
+    )
+    ctx.backend.execute(
+        """CREATE TRIGGER conversation_scope_epoch_advance
+           BEFORE UPDATE OF scope_type, workspace_id, client_id, deleted ON conversations
+           FOR EACH ROW
+           WHEN (OLD.scope_type IS DISTINCT FROM NEW.scope_type OR OLD.workspace_id IS DISTINCT FROM NEW.workspace_id
+                 OR OLD.client_id IS DISTINCT FROM NEW.client_id OR OLD.deleted IS DISTINCT FROM NEW.deleted)
+           EXECUTE FUNCTION advance_conversation_scope_epoch()""",
+        connection=conn,
+    )
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 96 WHERE schema_name = %s AND version = 95",
+        (ctx.schema_name,), connection=conn,
+    )
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 96:
+        raise SchemaError("Conversation scope epoch PostgreSQL migration failed version verification.")  # noqa: TRY003
+
+
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
@@ -2465,4 +2496,5 @@ POSTGRES_STEPS: dict[int, str] = {
     92: "_migrate_from_v92_to_v93_postgres",
     93: "_migrate_from_v93_to_v94_postgres",
     94: "_migrate_from_v94_to_v95_postgres",
+    95: "_migrate_from_v95_to_v96_postgres",
 }

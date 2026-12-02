@@ -2491,6 +2491,27 @@ def _migrate_from_v88_to_v89_sqlite(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_from_v89_to_v90_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Track only committed conversation scope and liveness changes."""
+    conn.execute(
+        "ALTER TABLE conversations ADD COLUMN scope_epoch INTEGER NOT NULL DEFAULT 0 "
+        "CHECK (typeof(scope_epoch) = 'integer' AND scope_epoch >= 0)"
+    )
+    conn.execute(
+        """CREATE TRIGGER conversation_scope_epoch_advance
+           AFTER UPDATE OF scope_type, workspace_id, client_id, deleted ON conversations
+           WHEN OLD.scope_type IS NOT NEW.scope_type OR OLD.workspace_id IS NOT NEW.workspace_id
+             OR OLD.client_id IS NOT NEW.client_id OR OLD.deleted IS NOT NEW.deleted
+           BEGIN
+               UPDATE conversations SET scope_epoch = OLD.scope_epoch + 1 WHERE id = NEW.id;
+           END"""
+    )
+    conn.execute(
+        "UPDATE db_schema_version SET version = 90 WHERE schema_name = ? AND version = 89",
+        (ctx.schema_name,),
+    )
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2581,4 +2602,5 @@ SQLITE_STEPS: dict[int, str] = {
     86: "_migrate_from_v86_to_v87_sqlite",
     87: "_migrate_from_v87_to_v88_sqlite",
     88: "_migrate_from_v88_to_v89_sqlite",
+    89: "_migrate_from_v89_to_v90_sqlite",
 }
