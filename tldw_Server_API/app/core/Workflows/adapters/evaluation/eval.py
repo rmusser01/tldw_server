@@ -322,6 +322,10 @@ def _quiz_answer_credit(question_type: str, key: Any, answer: Any, partial: bool
         )
         total = len(key.keys() | answer.keys())
         return matches / total if partial else int(matches == total)
+    if question_type in ("multi_select", "matching") and (
+        isinstance(key, (list, dict)) or isinstance(answer, (list, dict))
+    ):
+        return 0
     if question_type == "multiple_choice":
         return int(_equal_quiz_values(key, answer))
     return int(str(key).strip().lower() == str(answer).strip().lower())
