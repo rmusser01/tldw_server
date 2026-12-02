@@ -1,6 +1,7 @@
 """Exercise request ownership through the public embedding batcher."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -176,3 +177,40 @@ async def test_explicit_flush_processes_partial_batches_before_collection_timeou
         assert payloads == [["0", "1"], ["2", "3"], ["4"]]
     finally:
         await batcher.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_caller", [False, True], ids=["provider-completes", "caller-cancels"])
+async def test_shutdown_waits_for_accepted_requests_with_batching_disabled(batcher, monkeypatch, cancel_caller):
+    from tldw_Server_API.app.core.Embeddings import async_embeddings
+
+    batcher.enabled = False
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def provider(**kwargs):
+        started.set()
+        await release.wait()
+        return [0.5]
+
+    monkeypatch.setattr(
+        async_embeddings, "get_async_embedding_service", lambda: SimpleNamespace(create_embedding=provider)
+    )
+    caller = submit(batcher, "accepted")
+    await asyncio.wait_for(started.wait(), timeout=1)
+    closing = asyncio.create_task(batcher.shutdown())
+    try:
+        with pytest.raises(request_batching.BatcherClosedError):
+            await asyncio.wait_for(submit(batcher, "late"), timeout=1)
+        assert not closing.done()
+        if cancel_caller:
+            caller.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+        else:
+            release.set()
+            assert await caller == [0.5]
+        await asyncio.wait_for(closing, timeout=1)
+    finally:
+        release.set()
+        await asyncio.gather(caller, closing, return_exceptions=True)
