@@ -1318,7 +1318,7 @@ def _sanitize_attachment_file_name(raw_name: str) -> str:
         ) from exc
 
 
-def _publish_legacy_attachment(staged: Path, note_dir: Path, file_name: str) -> Path:
+def _publish_legacy_attachment(staged: Path, note_dir: Path, file_name: str, metadata_json: str) -> Path:
     """Link a completed sidecar first, then expose its data without replacing any other upload."""
     # Uploads whose names resemble internal sidecars must still get listable filenames.
     reserved_name = file_name.casefold().endswith(_NOTES_ATTACHMENT_META_SUFFIX)
@@ -1332,20 +1332,23 @@ def _publish_legacy_attachment(staged: Path, note_dir: Path, file_name: str) -> 
         if target.exists():
             continue  # Historical files can have no metadata.
         metadata = _attachment_metadata_path(target)
+        _write_attachment_metadata(staged, serialized=metadata_json)
         try:
             os.link(staged_metadata, metadata)
         except FileExistsError:
             continue
-        published = False
         try:
+            # A Web Clipper slot can update its sidecar in place. A new attempt
+            # must rebuild our metadata on a private inode.
+            staged_metadata.unlink()
             os.link(staged, target)
-            published = True
-            return target
         except FileExistsError:
+            # A named-slot writer won the data path and owns its adjacent sidecar.
             continue
-        finally:
-            if not published:
-                metadata.unlink()
+        except BaseException:
+            metadata.unlink()
+            raise
+        return target
     raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Unable to allocate unique attachment filename")
 
 
@@ -1374,14 +1377,16 @@ async def _store_legacy_attachment(
         if not size:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Attachment file is empty")
         _reject_inactive_attachment_dataset(dataset_id)
-        _write_attachment_metadata(
-            staged,
-            original_file_name=original_name,
-            content_type=file.content_type or mimetypes.guess_type(file_name)[0],
-            size_bytes=size,
-            uploaded_at=datetime.now(timezone.utc),
+        metadata_json = json.dumps(
+            {
+                "original_file_name": original_name,
+                "content_type": file.content_type or mimetypes.guess_type(file_name)[0],
+                "size_bytes": size,
+                "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            },
+            ensure_ascii=False,
         )
-        return _publish_legacy_attachment(staged, note_dir, file_name)
+        return _publish_legacy_attachment(staged, note_dir, file_name, metadata_json)
 
 
 def _is_legacy_attachment(file_path: Path) -> bool:
@@ -1429,22 +1434,8 @@ def _read_attachment_metadata(file_path: Path) -> dict[str, Any]:
     return {}
 
 
-def _write_attachment_metadata(
-    file_path: Path,
-    *,
-    original_file_name: str,
-    content_type: Optional[str],
-    size_bytes: int,
-    uploaded_at: datetime,
-) -> None:
-    metadata_payload = {
-        "original_file_name": original_file_name,
-        "content_type": content_type,
-        "size_bytes": int(size_bytes),
-        "uploaded_at": uploaded_at.astimezone(timezone.utc).isoformat(),
-    }
+def _write_attachment_metadata(file_path: Path, *, serialized: str) -> None:
     metadata_path = _attachment_metadata_path(file_path)
-    serialized = json.dumps(metadata_payload, ensure_ascii=False)
     if metadata_path.write_text(serialized, encoding="utf-8") != len(serialized):
         raise OSError("Incomplete attachment metadata write")
 
