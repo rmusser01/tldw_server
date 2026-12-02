@@ -709,7 +709,7 @@ filesystem paths are rejected.
 
 Set `KANBAN_ACTIVITY_CLEANUP_ENABLED=true` to prune old activity according to each board's retention setting. Set `KANBAN_PURGE_ENABLED=true` to permanently remove soft-deleted items after `KANBAN_PURGE_GRACE_DAYS` (default 30 days). Both workers run daily by default. Configure their intervals in seconds with `KANBAN_ACTIVITY_CLEANUP_INTERVAL_SEC` and `KANBAN_PURGE_INTERVAL_SEC`.
 
-Each pass visits existing per-user Kanban databases in order. An unreadable store is retried on the next pass while other stores continue. Shutdown waits for an active SQLite operation to finish before releasing that worker.
+Each pass visits existing per-user Kanban databases in order. An unreadable store is retried on the next pass while other stores continue. A retention period longer than the stored history preserves those records. Shutdown immediately cancels a queued pass and waits for active discovery or SQLite work to finish.
 
 #### Backup
 

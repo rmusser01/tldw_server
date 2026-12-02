@@ -3,6 +3,7 @@
 import asyncio
 import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
 from types import SimpleNamespace
 
@@ -232,3 +233,68 @@ async def test_stop_during_discovery_never_starts_a_store_write(worker, monkeypa
         release.set()
         await asyncio.wait_for(owner, 3)
     assert not visits and counts(path, worker.cleanup) == [1, 1]  # nosec B101
+
+
+async def test_stop_cancels_queued_sweep_behind_unrelated_work(worker, monkeypatch):
+    loop = asyncio.get_running_loop()
+    submit = loop.run_in_executor
+    submitted, release = asyncio.Event(), threading.Event()
+    discovered = []
+    monkeypatch.setattr(worker.service, "_enumerate_user_ids", lambda: discovered.append(True) or [])
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        blocker = submit(executor, release.wait, 3)
+
+        def submit_sweep(pool, callback, *args):
+            future = submit(executor, callback, *args)
+            submitted.set()
+            return future
+
+        monkeypatch.setattr(loop, "run_in_executor", submit_sweep)
+        stop = asyncio.Event()
+        owner = asyncio.create_task(worker.spec.factory(None, stop))
+        try:
+            await asyncio.wait_for(worker.waiting.get(), 2)
+            worker.ticks.put_nowait(True)
+            await asyncio.wait_for(submitted.wait(), 2)
+            stop.set()
+            finished, _ = await asyncio.wait([owner], timeout=0.2)
+            assert finished and not blocker.done()  # nosec B101
+        finally:
+            release.set()
+            stop.set()
+            await blocker
+            await asyncio.wait_for(owner, 2)
+    assert not discovered  # nosec B101
+
+
+@pytest.mark.parametrize("worker", ["cleanup"], indirect=True)
+async def test_long_board_retention_preserves_activity_while_eligible_boards_are_pruned(worker):
+    first = seed(21)
+    later = seed(22)
+    with KanbanDB(str(first), "21") as db:
+        archive = db.create_board(name="archive", client_id="archive", activity_retention_days=1_000_000)
+        db.log_activity(board_id=archive["id"], action_type="update", entity_type="card", entity_id=2)
+    stop = asyncio.Event()
+    owner = asyncio.create_task(worker.spec.factory(None, stop))
+    try:
+        await asyncio.wait_for(worker.waiting.get(), 2)
+        worker.ticks.put_nowait(True)
+        await asyncio.wait_for(worker.waiting.get(), 2)
+        assert counts(first, True) == counts(later, True) == [0, 1]  # nosec B101
+    finally:
+        stop.set()
+        await asyncio.wait_for(owner, 3)
+    with KanbanDB(str(first), "21") as db:
+        assert db.cleanup_old_activities(board_id=archive["id"]) == 0  # nosec B101
+    with closing(sqlite3.connect(first)) as conn:
+        row = conn.execute("SELECT COUNT(*) FROM kanban_activities WHERE board_id=? AND action_type='update'",
+                           (archive["id"],)).fetchone()
+        assert row[0] == 1  # nosec B101
+
+
+@pytest.mark.parametrize("worker", ["purge"], indirect=True)
+async def test_long_purge_grace_preserves_soft_deleted_items(worker):
+    path = seed(21)
+    with KanbanDB(str(path), "21") as db:
+        assert db.purge_deleted_items(1_000_000) == {"boards": 0, "lists": 0, "cards": 0}  # nosec B101
+    assert counts(path, False) == [1, 1]  # nosec B101
