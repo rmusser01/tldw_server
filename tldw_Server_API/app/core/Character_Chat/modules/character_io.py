@@ -1165,6 +1165,7 @@ def load_chat_history_from_file_and_save_to_db(
                         _collect(sub_item)
                     return
                 if isinstance(item, dict):
+                    parts_before = len(collected_parts)
                     # Common structured keys from OpenAI/Anthropic/Gemini payloads
                     for key in (
                         "text",
@@ -1189,8 +1190,8 @@ def load_chat_history_from_file_and_save_to_db(
                     if "children" in item:
                         _collect(item["children"])
 
-                    # If nothing was gathered, fall back to serialising the dict for traceability.
-                    if not collected_parts:
+                    # Preserve this object if none of its fields contributed content.
+                    if len(collected_parts) == parts_before:
                         try:
                             collected_parts.append(json.dumps(item, ensure_ascii=False))
                             appended_via_fallback = True
