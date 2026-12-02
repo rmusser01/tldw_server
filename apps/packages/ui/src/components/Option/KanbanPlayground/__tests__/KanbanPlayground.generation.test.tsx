@@ -351,6 +351,8 @@ describe("generated Kanban drafts", () => {
     const pending = deferred();
     chat = () => pending.promise;
     const { dialog } = await open();
+    const status = within(dialog).getByRole("status");
+    expect(status.textContent).toBe("");
     fireEvent.click(
       within(dialog).getByRole("button", {
         name: "Generate draft",
@@ -358,7 +360,7 @@ describe("generated Kanban drafts", () => {
     );
     await waitFor(() => expect(chats()).toHaveLength(1));
     expect(within(dialog).queryByText("Fixture model picker")).not.toBeInTheDocument();
-    const status = within(dialog).getByRole("status");
+    expect(within(dialog).getByRole("status")).toBe(status);
     expect(status).toHaveTextContent("Generating draft");
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Stop" }),

@@ -12,6 +12,7 @@ references:
 - https://github.com/rmusser01/tldw_server/issues/1670
 - Docs/Design/tldw_web_design_system_contract.md
 - Docs/Design/tldw_web_design_system_visual_qa_checklist.md
+parent_task_id: TASK-45.44.13
 ---
 
 ## Description
@@ -36,6 +37,7 @@ Red guards identified four affected components and the retired entries. A target
 Passed 303 focused Kanban, Scheduled Tasks, and guard tests, full shared-UI typecheck, scoped ESLint, and git diff --check. Bandit is inapplicable to the TypeScript, JSON, and Markdown scope.
 Chromium verified the real WebUI import modal at 1440x900 and 390x844 with a fixture backend. It preserved both format descriptions, the upload affordance, and the modal bounds. Desktop before and after captures were inspected. Rendered dark-theme guidance text measured 10.56:1. The Chrome extension build and isolated packaged-extension Kanban import probe passed using a loopback fixture server. Local browser evidence is in /private/tmp/tldw-tracker-1673.dVPeGP.
 Pull request: https://github.com/rmusser01/tldw_server/pull/3671
+Follow-up review: linked this child task structurally to TASK-45.44.13 and verified that the same Kanban status region is mounted before Generate, during generation, and through Stop.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
