@@ -42,7 +42,7 @@ MEDIA = ("media", "media.search")
 RULES = [{"rule_kind": "mcp_tool", "rule_name": "media.search", "allowed": True, "max_calls_per_turn": 2}]
 _JWT_ACCESS_CLASS = "access"
 _NON_ACCESS_CLASSES = {"key": "api_key", "local-session": "single_user_session"}
-_TEST_BEARER = "header.payload.signature"
+_TEST_BEARER = "YQ.Yg.Yw"
 
 
 def _http_request(body=None, *, headers=None, verified=True, services=None) -> Request:
@@ -88,10 +88,10 @@ def preview_maintenance(monkeypatch: pytest.MonkeyPatch):
 @pytest.mark.parametrize(("headers", "verified"), [
     ([(b"cookie", b"single_user_session=local")], True),
     ([(b"x-api-key", b"key")], True),
-    ([(b"authorization", b"Bearer other.token.value")], True),
-    ([(b"authorization", b"Bearer header.payload.signature")], False),
-    ([(b"authorization", b"Bearer header.payload.signature"), (b"x-api-key", b"key")], True),
-    ([(b"authorization", b"Bearer header.payload.signature")] * 2, True),
+    ([(b"authorization", b"Bearer ZA.ZQ.Zg")], True),
+    ([(b"authorization", f"Bearer {_TEST_BEARER}".encode())], False),
+    ([(b"authorization", f"Bearer {_TEST_BEARER}".encode()), (b"x-api-key", b"key")], True),
+    ([(b"authorization", f"Bearer {_TEST_BEARER}".encode())] * 2, True),
 ])
 async def test_unmounted_preview_refuses_unproven_bearer_before_body(headers, verified) -> None:
     response = await _serve_http(_http_request(headers=headers, verified=verified))

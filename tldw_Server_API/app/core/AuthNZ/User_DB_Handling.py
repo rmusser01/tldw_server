@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError
 from tldw_Server_API.app.api.v1.API_Deps.v1_endpoint_deps import oauth2_scheme
 from tldw_Server_API.app.core.AuthNZ.account_lock import StaleCredentialError, assert_account_not_locked
 from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
+from tldw_Server_API.app.core.AuthNZ.bearer_only_ingress import bearer_only_ingress_path
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, InvalidTokenError, TokenExpiredError
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
@@ -515,10 +516,15 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    pii_redact_logs = get_settings().PII_REDACT_LOGS
+    settings = get_settings()
+    pii_redact_logs = settings.PII_REDACT_LOGS
 
     # Use new JWT service to decode token
     jwt_service = get_jwt_service()
+    if bearer_only_ingress_path(request) is not None and (
+        settings.AUTH_MODE != "multi_user" or not jwt_service.has_multi_user_signing_authority
+    ):
+        raise credentials_exception
     try:
         payload = jwt_service.decode_access_token(token)
         raw_subject = payload.get("user_id") or payload.get("sub")  # Handle both formats

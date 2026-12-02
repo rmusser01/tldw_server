@@ -20,12 +20,16 @@ from tldw_Server_API.app.api.v1.schemas.workspace_tool_preview_schemas import (
     WorkspaceToolPreviewRequest,
     WorkspaceToolPreviewResponse,
 )
-from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_credential
+from tldw_Server_API.app.core.AuthNZ.account_lock_errors import ACCOUNT_LOCKED_CODE
+from tldw_Server_API.app.core.AuthNZ.bearer_only_ingress import bearer_only_ingress_path, select_bearer_jwt
+from tldw_Server_API.app.core.AuthNZ.exceptions import ConfigurationError
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import _looks_like_jwt
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import verify_jwt_and_fetch_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
-from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
+from tldw_Server_API.app.core.exceptions import InactiveUserError
 from tldw_Server_API.app.core.Utils.app_services import AppServices
 from tldw_Server_API.app.core.Workspaces.tool_policy_preview import (
     WorkspacePreviewReadUnavailable,
@@ -111,15 +115,6 @@ async def preview_workspace_tools(
         return None
 
 
-def workspace_preview_bearer(request: Request) -> str | None:
-    """Select one bearer for canonical verification; this is not authentication."""
-    headers = request.headers.getlist("authorization")
-    if len(headers) != 1 or "x-api-key" in request.headers:
-        return None
-    token = bearer_credential(headers[0])
-    return token if _looks_like_jwt(token) else None
-
-
 class _PreviewResources(NamedTuple):
     pool: DatabasePool
     db: CharactersRAGDB
@@ -143,13 +138,14 @@ def _published_resources(request: Request, owner_id: str) -> _PreviewResources |
     return _PreviewResources(services.db_pool, owned[0], protocol)
 
 
-def _error(status: int, code: str) -> JSONResponse:
+def _error(status: int, code: str, *, auth_signal: bool = False) -> JSONResponse:
     headers = {"Cache-Control": "no-store"}
     if status == 401:
         headers["WWW-Authenticate"] = "Bearer"
     elif status == 405:
         headers["Allow"] = "POST"
-    return JSONResponse({"error": code}, status_code=status, headers=headers)
+    body = {"detail": {"code": code}} if auth_signal else {"error": code}
+    return JSONResponse(body, status_code=status, headers=headers)
 
 
 def _unique_json_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -174,11 +170,41 @@ async def _parse_preview_body(request: Request) -> WorkspaceToolPreviewRequest |
         return _error(422, "invalid_preview_request")
 
 
+async def serve_workspace_tool_preview_ingress(request: Request) -> JSONResponse:
+    """Run canonical bearer authentication after the normal ingress middleware, unmounted."""
+    if bearer_only_ingress_path(request) is None:
+        return _error(503, "preview_service_unavailable")
+    if request.method != "POST":
+        return _error(405, "preview_method_not_allowed")
+    bearer = select_bearer_jwt(request)
+    if bearer is None:
+        return _error(401, "preview_authentication_required")
+    with scoped_context(user_id=None):
+        try:
+            if get_settings().AUTH_MODE != "multi_user":
+                return _error(401, "preview_authentication_required")
+            await verify_jwt_and_fetch_user(request, token=bearer)
+        except HTTPException as exc:
+            code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+            if (exc.status_code, code) in ((401, "session_replaced"), (423, ACCOUNT_LOCKED_CODE)):
+                return _error(exc.status_code, code, auth_signal=True)
+            if exc.status_code == 401:
+                return _error(401, "preview_authentication_required")
+            if exc.status_code in (403, 423):
+                return _error(exc.status_code, "preview_forbidden")
+            return _error(503, "preview_service_unavailable")
+        except InactiveUserError:
+            return _error(400, "preview_forbidden")
+        except (ConfigurationError, OSError, RuntimeError, ValueError):
+            return _error(503, "preview_service_unavailable")
+        return await serve_workspace_tool_preview(request)
+
+
 async def serve_workspace_tool_preview(request: Request) -> JSONResponse:
     """Adapt an already verified bearer request, without mounting a route or warming stores."""
     if request.method != "POST":
         return _error(405, "preview_method_not_allowed")
-    bearer = workspace_preview_bearer(request)
+    bearer = select_bearer_jwt(request)
     digest = sha256(bearer.encode()).digest() if bearer is not None else None
 
     def same_bearer() -> bool:
