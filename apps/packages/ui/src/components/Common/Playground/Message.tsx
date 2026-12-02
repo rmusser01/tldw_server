@@ -23,6 +23,7 @@ import { useChatMoodBadgePreference } from "@/hooks/useChatMoodBadgePreference"
 import { tagColors } from "@/utils/color"
 import { removeModelSuffix } from "@/db/dexie/models"
 import { formatChatMessageAuthorName } from "@/utils/chat-model-label"
+import { isAutoModelId } from "@/utils/resolve-api-provider"
 import {
   parseReasoning, isReasoningStarted, isReasoningOnlyResponse, MISSING_FINAL_ANSWER_MESSAGE
 } from "@/libs/reasoning"
@@ -30,6 +31,7 @@ import {
   decodeChatErrorPayload,
   type ChatErrorPayload
 } from "@/utils/chat-error-message"
+import { formatChatErrorActionText } from "@/utils/chat-error-copy"
 import { useStorage } from "@plasmohq/storage/hook"
 import { PlaygroundUserMessageBubble } from "./PlaygroundUserMessage"
 import { resolveAssistantDisplayName, USER_TURN_TINT_STYLE } from "./turn-presentation"
@@ -614,12 +616,7 @@ const PlaygroundMessageImpl = (props: Props) => {
   }, [props.isBot, isLastMessage, responseStreaming, responseProcessing, detachedResponse])
 
   const errorPayload = decodeChatErrorPayload(props.message)
-  const errorFriendlyText = React.useMemo(() => {
-    if (!errorPayload) return null
-    return [errorPayload.summary, errorPayload.hint, errorPayload.detail]
-    .filter(Boolean)
-    .join("\n")
-  }, [errorPayload])
+  const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload) : null
   const savedGeneration = React.useMemo(
     () =>
       props.isBot &&
@@ -2295,6 +2292,27 @@ const PlaygroundMessageImpl = (props: Props) => {
     current: props.currentMessageIndex + 1,
     total: props.totalMessages
   }) as string
+  const useTranscriptHeadings =
+    props.dynamicUISurface === "web-chat" || props.dynamicUISurface === "extension-sidepanel"
+  const messageAuthor = props.isBot
+    ? formatChatMessageAuthorName(resolvedModelName || props.name)
+    : userDisplayName.trim() || t("common:you", "You")
+  let transcriptHeading: string | undefined
+  if (useTranscriptHeadings) {
+    const speaker = isSystemMessage
+      ? systemLabel
+      : props.isBot
+        ? t("playground:aria.replyFrom", "Reply from {{speaker}}", {
+            speaker: messageAuthor || messageRoleLabel
+          })
+        : messageAuthor
+    transcriptHeading = messageTimestamp
+      ? t("playground:aria.turnWithTime", "{{speaker}}, {{time}}", {
+          speaker,
+          time: messageTimestamp
+        })
+      : speaker
+  }
 
   const hasLocalAttachments =
     !props.isBot &&
@@ -2325,6 +2343,7 @@ const PlaygroundMessageImpl = (props: Props) => {
         saveDisabledReason={editSaveDisabledReason}
         saveAndSubmitDisabledReason={editSaveAndSubmitDisabledReason}
         savedOriginals={<SavedChatFiles chatId={props.serverChatId} messageId={props.serverMessageId} supplied={props.savedChatFiles} scope={props.scope}/>}
+        transcriptHeading={transcriptHeading}
         editMode={editMode}
         onEditModeChange={setEditMode}
         role={resolvedRole}
@@ -2442,6 +2461,18 @@ const PlaygroundMessageImpl = (props: Props) => {
       )}
     </div>
   ) : null
+  const replyModelLabel = messageRole === "assistant"
+    ? formatChatMessageAuthorName(resolvedResponseModel)
+    : ""
+  const articleAriaLabel = replyModelLabel &&
+    replyModelLabel.toLowerCase() !== "unknown" &&
+    !isAutoModelId(replyModelLabel)
+    ? t("playground:replyModelAriaLabel", "{{message}}, model {{model}}", {
+        message: messageAriaLabel,
+        model: replyModelLabel
+      })
+    : messageAriaLabel
+
   return (
     <article
       ref={articleRef}
@@ -2453,7 +2484,7 @@ const PlaygroundMessageImpl = (props: Props) => {
       data-message-id={props.messageId}
       data-server-message-id={props.serverMessageId}
       data-search-match={props.searchMatch || undefined}
-      aria-label={messageAriaLabel}
+      aria-label={articleAriaLabel}
       aria-busy={responseStreaming && props.isBot && isLastMessage ? true : undefined}
       tabIndex={hasMessageKeyboardShortcuts ? 0 : undefined}
       onKeyDown={hasMessageKeyboardShortcuts ? handleMessageShortcut : undefined}
@@ -2474,6 +2505,7 @@ const PlaygroundMessageImpl = (props: Props) => {
             ? "rounded-lg ring-1 ring-primary/35 ring-offset-1 ring-offset-bg"
             : ""
       }`}>
+      {transcriptHeading && <h2 className="sr-only">{transcriptHeading}</h2>}
       <SavedChatFiles chatId={props.serverChatId} messageId={props.serverMessageId} supplied={props.savedChatFiles} scope={props.scope}/>
       {/* "Generating..." indicator while streaming on the latest assistant message */}
       {isActiveResponse && !props.message && (
@@ -2525,9 +2557,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                   </span>
                 ) : (
                   <span className="text-caption font-semibold text-text">
-                    {props.isBot
-                      ? formatChatMessageAuthorName(resolvedModelName || props?.name)
-                      : userDisplayName.trim() || t("common:you", "You")}
+                    {messageAuthor}
                   </span>
                 )}
                 {messageTimestamp && (
@@ -3031,6 +3061,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                     }>
                     <Markdown
                       message={replaceUserDisplayNamePlaceholders(props.message, userDisplayName, shouldUseCharacterIdentity ? props.characterIdentity?.name ?? "" : "")}
+                      nestHeadings={useTranscriptHeadings}
                       className={`${MARKDOWN_BASE_CLASSES} ${assistantTextClass}`}
                       searchQuery={props.searchQuery}
                       variant="compact"
@@ -3047,6 +3078,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           <ReasoningBlock
                             key={`reasoning-${i}`}
                             content={e.content}
+                            nestHeadings={useTranscriptHeadings}
                             isStreaming={responseStreaming}
                             reasoningRunning={e.reasoning_running}
                             openReasoning={props.openReasoning}
@@ -3096,6 +3128,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           }>
                           <Markdown
                             message={e.content}
+                            nestHeadings={useTranscriptHeadings}
                             className={`${MARKDOWN_BASE_CLASSES} ${assistantTextClass}`}
                             searchQuery={props.searchQuery}
                             codeBlockVariant="github"
