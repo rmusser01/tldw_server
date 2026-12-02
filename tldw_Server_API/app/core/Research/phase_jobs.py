@@ -6,6 +6,8 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
     ResearchPhaseChangedError,
     ResearchSessionRow,
@@ -288,9 +290,71 @@ def reconcile_terminal_job(
     ) or db.get_session(session.id)
 
 
+def needs_phase_recovery(session: ResearchSessionRow) -> bool:
+    """A legacy binding has no descriptor but can still have a pending cancellation."""
+    return bool(session.phase_dispatch_json or (session.control_state == "cancel_requested" and session.active_job_id))
+
+
+def settle_cancel_request(jm: Any, db: ResearchSessionsDB, session: ResearchSessionRow) -> ResearchSessionRow:
+    """Replay durable intent against the bound job and settle an acknowledged queue cancellation."""
+    lookup = getattr(jm, "get_job_or_archived", None)
+    if lookup is None or not str(session.active_job_id).isdigit():
+        return session
+    job_id = int(session.active_job_id)
+    session_id = session.id
+    job_uuid = session.phase_dispatch_json.get("job_uuid")
+    if job_uuid:
+        job = jm.get_job_or_archived_by_uuid(job_uuid, domain=RESEARCH_DOMAIN, owner_user_id=session.owner_user_id)
+    else:
+        # Pre-dispatch rows only retained the numeric ID. Adoption checks the job's owner and payload.
+        job = lookup(job_id, domain=RESEARCH_DOMAIN)
+    if not job or str(job.get("owner_user_id")) != session.owner_user_id:
+        return session
+    session = adopt_bound_legacy_dispatch(db, session, job)
+    if session is None:
+        raise KeyError(session_id)
+    dispatch = session.phase_dispatch_json
+    if (
+        session.control_state != "cancel_requested"
+        or not dispatch
+        or str(job.get("id")) != session.active_job_id
+        or session.active_job_id != str(job_id)
+        or dispatch["job_uuid"] != job.get("uuid")
+        or dispatch["phase"] != session.phase
+        or job.get("queue") != RESEARCH_QUEUE
+        or job.get("job_type") != RESEARCH_JOB_TYPE
+        or not dispatch_matches_job(dispatch, job)
+        or job["payload"].get("session_id") != session.id
+    ):
+        return session
+    if job["status"] in {"queued", "processing"} and job.get("cancel_requested_at") is None:
+        try:
+            jm.cancel_job(
+                job_id, reason="research_cancel_requested", expected_uuid=job["uuid"],
+                expected_domain=RESEARCH_DOMAIN, expected_job_type=RESEARCH_JOB_TYPE,
+            )
+        except Exception:  # noqa: BLE001 - a lost queue acknowledgement must be checked against the stored job
+            # The queue may have committed before losing the acknowledgement. Leave intent for retry.
+            logger.warning("Research job cancellation acknowledgement unavailable for run {}", session.id)
+        job = jm.get_job_or_archived_by_uuid(job["uuid"], domain=RESEARCH_DOMAIN, owner_user_id=session.owner_user_id)
+    current = db.get_session(session.id)
+    if current is None:
+        raise KeyError(session.id)
+    if (
+        not job or current.control_state != "cancel_requested" or current.active_job_id != session.active_job_id
+        or current.phase != session.phase or current.phase_dispatch_json != dispatch
+    ):
+        return current
+    return _settle_bound_candidate(jm, db, current, job)
+
+
 def recover_owned_phase(jm: Any, db: ResearchSessionsDB, session: ResearchSessionRow) -> ResearchSessionRow:
     """Repair owned durable dispatch/failure state on normal reload, without rerunning a phase."""
-    if session.status in {"completed", "failed", "cancelled"} or not session.phase_dispatch_json:
+    if session.status in {"completed", "failed", "cancelled"}:
+        return session
+    if session.control_state == "cancel_requested" and session.active_job_id:
+        return settle_cancel_request(jm, db, session)
+    if not session.phase_dispatch_json:
         return session
     dispatch = read_phase_dispatch(session.phase_dispatch_json)
     authority_uuid = dispatch["job_uuid"] or (
