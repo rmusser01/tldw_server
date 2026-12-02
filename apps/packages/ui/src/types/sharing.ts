@@ -3,6 +3,12 @@
  * Types for workspace sharing, share tokens, and shared-with-me views
  */
 
+export interface VerifiedSharePassword {
+  token: string
+  password: string
+  sharingBase: string
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Enums
 // ─────────────────────────────────────────────────────────────────────────────
