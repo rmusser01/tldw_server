@@ -11,11 +11,11 @@ import {
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useStorage } from "@plasmohq/storage/hook"
-import { Highlight, themes } from "prism-react-renderer"
 import { browser } from "wxt/browser"
 import { useArtifactsStore } from "@/store/artifacts"
 import { useStoreMessageOption } from "@/store/option"
 import { MermaidDiagramBlock } from "@/components/Common/MermaidDiagramBlock"
+import { HighlightedCode } from "@/components/Common/HighlightedCode"
 import type { DataTable, DataTableColumn, DataTableSource } from "@/types/data-tables"
 import { queueDataTablesPrefill } from "@/utils/data-tables-prefill"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
@@ -134,40 +134,6 @@ export const ArtifactsPanel = () => {
     [active?.language]
   )
 
-  const resolveTheme = (key: string) => {
-    if (key === "auto") {
-      let isDark = false
-      try {
-        if (typeof document !== "undefined") {
-          const root = document.documentElement
-          if (root.classList.contains("dark")) {
-            isDark = true
-          } else if (root.classList.contains("light")) {
-            isDark = false
-          } else if (typeof window !== "undefined") {
-            isDark = window.matchMedia("(prefers-color-scheme: dark)").matches
-          }
-        }
-      } catch {
-        isDark = false
-      }
-      return isDark ? themes.dracula : themes.github
-    }
-    switch (key) {
-      case "github":
-        return themes.github
-      case "nightOwl":
-        return themes.nightOwl
-      case "nightOwlLight":
-        return themes.nightOwlLight
-      case "vsDark":
-        return themes.vsDark
-      case "dracula":
-      default:
-        return themes.dracula
-    }
-  }
-
   if (!isOpen || !active) {
     return null
   }
@@ -177,7 +143,6 @@ export const ArtifactsPanel = () => {
   const isCodeArtifact =
     active.kind === "code" ||
     (active.kind === "diagram" && !isMermaidDiagramArtifact)
-  const highlightLanguage = normalizedLanguage
 
   const handleCopy = () => {
     navigator.clipboard.writeText(active.content)
@@ -309,48 +274,13 @@ export const ArtifactsPanel = () => {
             source={active.content}
           />
         ) : isCodeArtifact ? (
-          <Highlight
-            code={active.content}
-            language={highlightLanguage as any}
-            theme={resolveTheme(codeTheme || "dracula")}>
-            {({
-              className: highlightClassName,
-              style,
-              tokens,
-              getLineProps,
-              getTokenProps
-            }) => (
-              <pre
-                className={`${highlightClassName} m-0 overflow-x-auto rounded-xl bg-surface2/80 px-4 py-3 text-[0.85rem]`}
-                style={{
-                  ...style,
-                  fontFamily: "var(--font-mono)"
-                }}>
-                <div className="table w-full">
-                  {tokens.map((line, i) => {
-                    const { key: _lineKey, ...lineProps } = getLineProps({
-                      line,
-                      key: i
-                    })
-                    return (
-                      <div key={i} {...lineProps} className="table-row">
-                        <span className="table-cell w-px min-w-[2ch] select-none pr-3 text-right text-xs text-text-subtle">
-                          {i + 1}
-                        </span>
-                        <span className="table-cell whitespace-pre">
-                          {line.map((token, key) => {
-                            const { key: _tokenKey, ...tokenProps } =
-                              getTokenProps({ token, key })
-                            return <span key={key} {...tokenProps} />
-                          })}
-                        </span>
-                      </div>
-                    )
-                  })}
-                </div>
-              </pre>
-            )}
-          </Highlight>
+          <HighlightedCode
+            value={active.content}
+            language={normalizedLanguage}
+            codeTheme={codeTheme}
+            className="m-0 overflow-x-auto rounded-xl bg-surface2/80 px-4 py-3 text-[0.85rem]"
+            lineNumberPadding="pr-3"
+          />
         ) : active.kind === "table" && active.table ? (
           <div className="overflow-auto rounded-xl border border-border bg-surface2/60">
             <table className="w-full border-collapse text-xs text-text">

@@ -822,7 +822,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         {item.snippet ? (
                           <NoteSearchSnippet id={`${rowDomId}-preview`} segments={item.snippet} />
                         ) : previewText && (
-                          <div id={`${rowDomId}-preview`} className="text-xs text-text-muted truncate mt-0.5">
+                          <div id={`${rowDomId}-preview`} className="mt-0.5 overflow-hidden text-ellipsis whitespace-pre text-xs text-text-muted">
                             {renderHighlightedText(
                               previewText,
                               searchTerms

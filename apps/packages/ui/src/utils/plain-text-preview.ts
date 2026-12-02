@@ -95,7 +95,6 @@ export const markdownLineToPlainText = (line: string): string => {
 }
 
 const isMarkupOnlyLine = (line: string): boolean =>
-  FENCE_LINE.test(line) ||
   RULE_LINE.test(line) ||
   SETEXT_UNDERLINE.test(line) ||
   TABLE_SEPARATOR_LINE.test(line)
@@ -134,8 +133,24 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
   const scanLimit = Math.max(1, maxLength) * SCAN_FACTOR
   const skip = options.skipLine ? comparable(options.skipLine) : ''
   const lines = String(markdown || '').split(/\r?\n/)
+  let openFence: string | undefined
   for (let index = bodyStart(lines); index < lines.length; index += 1) {
-    const line = lines[index].trim()
+    const source = lines[index]
+    const line = source.trim()
+    const fence = FENCE_LINE.exec(source.replace(/^ {1,3}/, ''))?.[0]
+    if (openFence) {
+      if (fence === line && fence.startsWith(openFence)) {
+        openFence = undefined
+        continue
+      }
+      const text = line.slice(0, scanLimit).trimEnd()
+      if (!text || (skip && comparable(text) === skip)) continue
+      return clip(text, maxLength, line.length > scanLimit)
+    }
+    if (fence) {
+      openFence = fence
+      continue
+    }
     if (!line || isMarkupOnlyLine(line)) continue
     const text = markdownLineToPlainText(line.slice(0, scanLimit))
     if (!text) continue
