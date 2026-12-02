@@ -14,6 +14,38 @@ if TYPE_CHECKING:
     from .run_state import PipelineState
 
 
+def ranking_identities(documents: list[Any], limit: int) -> list[dict[str, Any]]:
+    """Project just the bounded identifiers and offsets consumed by evaluation judgments."""
+    return [_ranking_identity(doc) for doc in documents[:limit]]
+
+
+def _ranking_identity(doc: Any) -> dict[str, Any]:
+    field = doc.get if isinstance(doc, dict) else lambda key: getattr(doc, key, None)
+    metadata = field("metadata") or {}
+    identity = {}
+    for name, aliases in (
+        ("id", ("id",)), ("source", ("source", "sql_target_id")),
+        ("chunk_id", ("chunk_id",)), ("media_id", ("media_id",)), ("note_id", ("note_id",)),
+        ("record_id", ("record_id", "source_id")),
+        ("start", ("start", "chunk_start", "start_char")), ("end", ("end", "chunk_end", "end_char")),
+    ):
+        for key in aliases:
+            value = field(key)
+            if value is None:
+                value = metadata.get(key)
+            if value is not None:
+                value = getattr(value, "value", value)
+                if isinstance(value, (str, int)):
+                    identity[name] = value
+                break
+    if "record_id" in identity:
+        if identity.get("source") == "media_db":
+            identity.setdefault("media_id", identity["record_id"])
+        elif identity.get("source") in ("notes", "notes_db"):
+            identity.setdefault("note_id", identity["record_id"])
+    return identity
+
+
 async def select_reranker(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Pick the strategy, resolve the LLM reranker credentials and build the reranking config."""
     strategy_map = {
