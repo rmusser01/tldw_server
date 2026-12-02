@@ -55,6 +55,7 @@ from tldw_Server_API.app.core.Persona.robustness_eval import (
     PersonaRobustnessCase,
     PersonaRobustnessEval,
 )
+from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_config import EvaluationStageRankings
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _LOCAL_SUMMARIZATION_PROVIDERS = {
@@ -401,7 +402,7 @@ async def _run_unified_rag_request(
     user_id: str | None,
 ) -> dict[str, Any]:
     payload = request.model_dump(exclude_none=True) if hasattr(request, "model_dump") else dict(request)
-    rankings: dict[str, list[dict[str, Any]]] = {}
+    rankings: EvaluationStageRankings = {}
     payload.update(
         evaluation_stage_rankings=rankings,
         debug_mode=False,

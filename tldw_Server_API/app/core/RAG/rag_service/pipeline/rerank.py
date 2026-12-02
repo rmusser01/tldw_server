@@ -290,10 +290,13 @@ async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
             up.create_reranker, state.selected_strategy, state.rerank_config, llm_client=state.llm_client
         )
         reranked = await state.resilient_call("reranking", state.reranker.rerank, state.query, candidates)
+    limit = rcfg.rerank.rerank_top_k or state.top_k
     if reranked and hasattr(reranked[0], "document"):
-        state.result.documents = [sd.document for sd in reranked[: (rcfg.rerank.rerank_top_k or state.top_k)]]
+        state.result.documents = [sd.document for sd in reranked[:limit]]
     else:
-        state.result.documents = reranked[: (rcfg.rerank.rerank_top_k or state.top_k)]
+        state.result.documents = reranked[:limit]
+    if rcfg.runtime.evaluation_stage_rankings is not None:
+        rcfg.runtime.evaluation_stage_rankings["final_k"] = limit
     if state.include_rerank_snapshots and isinstance(state.result.metadata, dict):
         state.result.metadata["reranked_documents"] = up._serialize_rerank_debug_documents(
             state.result.documents,
