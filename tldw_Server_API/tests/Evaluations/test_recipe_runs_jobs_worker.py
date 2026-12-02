@@ -1321,7 +1321,8 @@ def test_retrieval_tuning_scores_the_validated_judgments_at_each_stage(tmp_path,
         db=db,
         user_id=user,
     )
-    current = db.get_recipe_run(record.run_id)
+    reopened = EvaluationsDatabase(str(tmp_path / "evaluations.db"))
+    current = reopened.get_recipe_run(record.run_id)
     result = current.metadata["candidate_results"][0]
     for q, (_, _, _, _, recall, ndcg) in zip(result["query_results"], cases, strict=True):
         assert q["metrics"]["pre_rerank_recall_at_k"] == pytest.approx(recall), q["query_id"]  # nosec B101
