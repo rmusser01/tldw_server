@@ -277,7 +277,8 @@ def test_explicit_empty_media_selection_never_expands_in_fixed_or_rebuilt_mixed_
     assert all([h["note_id"] for h in r["query_results"][0]["first_pass_hits"]] == ["n1"] for r in rows)  # nosec B101
 
 
-def test_private_query_timeout_remains_retryable_and_cleans_its_collection(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure, retryable", [(TimeoutError, True), (RuntimeError, False)])
+def test_private_query_failure_is_sanitized_and_cleans_its_collection(tmp_path, monkeypatch, failure, retryable):
     import chromadb
 
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
@@ -291,7 +292,7 @@ def test_private_query_timeout_remains_retryable_and_cleans_its_collection(tmp_p
 
     def timeout_on_query(texts, config):
         if texts == ["amber"]:
-            raise TimeoutError("fixture query timeout")
+            raise failure("fixture raw query text")
         return embed(texts, config)
 
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", timeout_on_query)
@@ -299,7 +300,8 @@ def test_private_query_timeout_remains_retryable_and_cleans_its_collection(tmp_p
     before = {c.name for c in client.list_collections()}
     with pytest.raises(RecipeRunJobError) as error:
         _run(tmp_path, owner, _config("vector", [media_id], ["compact"]), "amber", {"relevant_media_ids": [media_id]})
-    assert error.value.retryable  # nosec B101
+    assert error.value.retryable is retryable  # nosec B101
+    assert "fixture raw query text" not in str(error.value)  # nosec B101
     assert {c.name for c in client.list_collections()} == before  # nosec B101
 
 
