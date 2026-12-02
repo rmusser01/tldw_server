@@ -221,3 +221,41 @@ async def test_mounted_pdf_evaluation_settles_the_actual_provider_tokens(account
         response = await client.post("/api/v1/evaluations/ocr-pdf", files={"files": ("test.pdf", b"%PDF-1.4\n%%EOF")})
     assert response.status_code == 200, response.text  # nosec B101
     assert await totals(ledger) == (1, 42)  # nosec B101
+
+
+@pytest.mark.parametrize("publish_before_legacy_shadow", [False, True])
+async def test_draining_worker_settlement_recovers_after_rollover(accounting, monkeypatch, publish_before_legacy_shadow):
+    """Use the old worker's source and mirror write formats across the upgrade."""
+    path, limiter, ledger = accounting
+    now = datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    await limiter.check_rate_limit("17", "evals:geval", tokens_requested=50)
+    await limiter.check_rate_limit("17", "evals:geval", tokens_requested=20)
+    # A draining worker replaces its 50-token estimate with 10 in one source transaction.
+    with sqlite3.connect(path / "evaluations.db") as db:
+        db.execute("INSERT INTO rate_limit_tracking (user_id, endpoint, timestamp, tokens_used) VALUES (?, ?, ?, ?)",
+                   ("17", "evals:geval", now.isoformat(), -40))
+        db.execute("UPDATE daily_usage SET total_tokens = total_tokens - 40 WHERE user_id = ? AND date = ?",
+                   ("17", day))
+    if publish_before_legacy_shadow:
+        await limiter.check_rate_limit("17", "evals:geval", tokens_requested=5)
+    for category, units in [("evaluations", 1), ("tokens", 10)]:
+        inserted = await ledger.add(LedgerEntry("user", "17", category, units, f"evals:17:evals:geval:123:{category}", now))
+        assert not inserted  # nosec B101
+    if publish_before_legacy_shadow:
+        assert await totals(ledger, day) == (3, 35)  # nosec B101
+
+    class FollowingDay(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now + timedelta(days=1)
+
+    monkeypatch.setattr(limits, "datetime", FollowingDay)
+    await reset_db_pool()
+    ledger = ResourceDailyLedger(await get_db_pool())
+    await ledger.initialize()
+    monkeypatch.setattr(limits, "_evals_daily_ledger", ledger)
+    restarted = limits.UserRateLimiter(str(path / "evaluations.db"))
+    await restarted.check_rate_limit("17", "evals:geval", tokens_requested=5)
+    expected = (3, 35) if publish_before_legacy_shadow else (2, 30)
+    assert await totals(ledger, day) == expected  # nosec B101
