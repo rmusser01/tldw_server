@@ -1,3 +1,25 @@
+const typography = require("@tailwindcss/typography")()
+
+// A transcript lowers heading tags for the outline but keeps the author's
+// font, spacing, and descendant styles from the existing prose rules.
+function matchAuthoredHeadings(rules) {
+  return Object.fromEntries(
+    Object.entries(rules).map(([selector, declarations]) => [
+      selector.replace(/^h[1-6]\b/, (tag) =>
+        `:is(${tag}:not([data-chat-markdown-heading]), [data-chat-markdown-heading="${tag}"])`
+      ),
+      declarations
+    ])
+  )
+}
+
+const typographyVariants = Object.fromEntries(
+  Object.entries(typography.config.theme.typography).map(([name, styles]) => [
+    name,
+    { ...styles, css: [styles.css].flat().map(matchAuthoredHeadings) }
+  ])
+)
+
 /** @type {import('tailwindcss').Config} */
 module.exports = {
   darkMode: "class",
@@ -7,6 +29,7 @@ module.exports = {
     "./components/**/*.{ts,tsx}"
   ],
   theme: {
+    typography: typographyVariants,
     extend: {
       colors: {
         bg: "rgb(var(--color-bg) / <alpha-value>)",
@@ -96,5 +119,5 @@ module.exports = {
       }
     }
   },
-  plugins: [require("@tailwindcss/forms"), require("@tailwindcss/typography")]
+  plugins: [require("@tailwindcss/forms"), typography]
 }

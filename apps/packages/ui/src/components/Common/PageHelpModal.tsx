@@ -348,6 +348,13 @@ export function PageHelpModal({
                   keys: `${modKey} + F`
                 },
                 {
+                  label: t(
+                    "common:shortcuts.navigateChatTurns",
+                    "Previous or next message (focus Chat messages)"
+                  ),
+                  keys: "Alt + ↑ / ↓"
+                },
+                {
                   label: t("common:shortcuts.switchModel", "Switch model"),
                   keys: `${modKey} + E`
                 },

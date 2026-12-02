@@ -255,7 +255,10 @@
     "ingestMissingMediaId": "Ingest completed without a media id."
   },
   "aria": {
-    "chatTranscript": "Chat messages"
+    "chatTranscript": "Chat messages",
+    "chatTurnPosition": "Chat item {{current}} of {{total}}",
+    "replyFrom": "Reply from {{speaker}}",
+    "turnWithTime": "{{speaker}}, {{time}}"
   },
   "more": {
     "history": "Chat saving",
@@ -1849,6 +1852,7 @@
     "loading": "This saved chat is still loading. Try again in a moment.",
     "regenerateUnavailable": "This saved reply can't be regenerated here. Use New Branch to try again from this point."
   },
+  "replyModelAriaLabel": "{{message}}, model {{model}}",
   "messageViews": {
     "label": "Message view",
     "transcript": "Transcript",

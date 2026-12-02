@@ -707,6 +707,12 @@
   "error_friendlyGenericHint": {
     "message": "Try again in a moment, or open Health & diagnostics to inspect server health."
   },
+  "error_chatRequestScopeChangedSummary": {
+    "message": "The chat or its connection changed."
+  },
+  "error_chatRequestScopeChangedHint": {
+    "message": "Check your server and sign-in, then open the chat or draft you want to use."
+  },
   "error_providerUnavailableSummary": {
     "message": "Couldn't reach {{model}}."
   },
@@ -2094,6 +2100,9 @@
   },
   "shortcuts_searchThread": {
     "message": "Search this conversation"
+  },
+  "shortcuts_navigateChatTurns": {
+    "message": "Previous or next message (focus Chat messages)"
   },
   "shortcuts_switchModel": {
     "message": "Switch model"

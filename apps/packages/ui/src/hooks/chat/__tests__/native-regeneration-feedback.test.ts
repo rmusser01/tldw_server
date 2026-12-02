@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 import {
   NativeHistoryContextRefusal,
@@ -8,6 +9,26 @@ import {
 } from "../native-character-preflight"
 
 const t = (_key: string, fallback: string) => fallback
+
+describe("Chat send-preflight notifications", () => {
+  it.each([
+    ["legacy error", new Error("request_config_scope_changed")],
+    ["wrapped scope error", new Error("Saved chat could not continue", {
+      cause: createServicePromptScopeChangedError()
+    })]
+  ])("explains a request scope change from %s", (_source, error) => {
+    expect(nativeCharacterPreflightMessage(error, t)).toBe(
+      "The chat or its connection changed. Check your server and sign-in, then open the chat or draft you want to use."
+    )
+  })
+
+  it("preserves the specific recovery for an unverified conversation setup", () => {
+    const error = new NativeHistorySettingsReadError(createServicePromptScopeChangedError(), () => true)
+    expect(nativeCharacterPreflightMessage(error, t)).toBe(
+      "Conversation settings could not be verified. Your message has not been sent. Reload this saved chat or try again."
+    )
+  })
+})
 
 describe("regeneration recovery guidance", () => {
   it.each([

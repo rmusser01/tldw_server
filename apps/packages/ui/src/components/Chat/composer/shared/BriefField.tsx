@@ -31,7 +31,7 @@ export const BriefField: React.FC<BriefFieldProps> = ({
   "aria-label": ariaLabel,
 }) => {
   const baseCls =
-    "inline-flex items-center gap-2 px-2 py-1.5 rounded-md font-mono text-[11px] " +
+    "inline-flex items-center gap-2 px-2 py-1.5 rounded-md font-mono text-caption " +
     "border bg-surface text-text-muted transition-colors"
   const stateCls = active
     ? "border-primary/40 bg-primary/[0.06]"

@@ -48,7 +48,7 @@ export const SendButton: React.FC<SendButtonProps> = ({
   if (shape === "round") {
     // V5's Radial Command send — 36×36 circle, glyph-only, persistent glow.
     // Compact shrinks to 32×32 but still exceeds WCAG 2.5.5 AAA floor.
-    const roundSize = compact ? "w-8 h-8 text-xs" : "w-9 h-9 text-sm"
+    const roundSize = compact ? "w-8 h-8 text-caption" : "w-9 h-9 text-body"
     const roundGlow = stopping ? "" : " [box-shadow:var(--glow-primary)]"
     const cls = `inline-flex items-center justify-center rounded-full ${roundSize} ${colors}${roundGlow} font-semibold transition-shadow${
       disabled ? " opacity-50 cursor-not-allowed" : ""
@@ -70,8 +70,8 @@ export const SendButton: React.FC<SendButtonProps> = ({
   // WCAG 2.5.5 Target Size (AAA): minimum 24×24 CSS px for non-standard
   // form controls. Compact density must not fall below this floor.
   const size = compact
-    ? "min-w-[28px] min-h-[28px] px-2 py-1 text-xs"
-    : "px-3.5 py-1.5 text-[13px]"
+    ? "min-w-[28px] min-h-[28px] px-2 py-1 text-caption"
+    : "px-3.5 py-1.5 text-body"
   const rectShape = compact ? "rounded-sm" : "rounded-md"
   const cls = `inline-flex items-center justify-center gap-1.5 ${size} ${rectShape} ${colors} font-semibold transition-shadow${
     disabled ? " opacity-50 cursor-not-allowed" : ""
@@ -91,7 +91,7 @@ export const SendButton: React.FC<SendButtonProps> = ({
         <>
           <span>{stopping ? stopLabel : label}</span>
           <span
-            className="font-mono text-[10px] opacity-75"
+            className="font-mono text-caption opacity-75"
             aria-hidden="true"
           >
             ⌘↩

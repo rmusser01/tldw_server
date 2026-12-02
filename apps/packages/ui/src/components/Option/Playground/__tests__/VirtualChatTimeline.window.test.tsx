@@ -4,7 +4,7 @@
 // engine level with the REAL @tanstack/react-virtual instance: a
 // 1,000-block transcript mounts a bounded window, and the streaming last
 // block is reachable at the window end.
-import { fireEvent, render } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import React from "react"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { VirtualChatTimeline } from "../VirtualChatTimeline"
@@ -36,8 +36,15 @@ beforeAll(() => {
 // before each test body runs, i.e. AFTER user beforeEach hooks: create the
 // layout spies afresh inside each test that needs a measurable viewport.
 const applyLayoutStubs = () => {
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(640)
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-timeline-block") ? 160 : 640
+  })
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800)
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(640)
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+    const timeline = this.firstElementChild as HTMLElement | null
+    return Number.parseFloat(timeline?.style.height ?? "") || 640
+  })
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     () => ({
       x: 0,
@@ -70,34 +77,52 @@ const MESSAGE_COUNT = 1000
 type Harness = {
   parent: HTMLElement
   renderedIndexes: Set<number>
+  refreshMessages: () => void
 }
 
-const renderTimeline = (): Harness => {
+const renderTimeline = (count = MESSAGE_COUNT): Harness => {
   applyLayoutStubs()
   const renderedIndexes = new Set<number>()
   function Case() {
     const parent = React.useRef<HTMLDivElement>(null)
     const blocks = React.useMemo(
-      () => Array.from({ length: MESSAGE_COUNT }, (_unused, index) => `row-${index}`),
-      []
+      () => Array.from({ length: count }, (_unused, index) => `row-${index}`),
+      [count]
     )
-    const indexes = React.useMemo(
-      () => new Map(blocks.map((_block, index) => [index, index])),
-      [blocks]
-    )
+    const indexes = new Map(blocks.map((_block, index) => [index, index]))
     return (
-      <div ref={parent} data-testid="timeline-parent">
-        <VirtualChatTimeline
-          blocks={blocks}
-          getKey={(index) => blocks[index]}
-          messageBlocks={indexes}
-          scrollParentRef={parent}
-          renderBlock={(block, index) => {
-            renderedIndexes.add(index)
-            return <div>{block}</div>
-          }}
-        />
-      </div>
+      <>
+        <div ref={parent} data-testid="timeline-parent">
+          <VirtualChatTimeline
+            blocks={blocks}
+            getKey={(index) => blocks[index]}
+            messageBlocks={indexes}
+            scrollParentRef={parent}
+            log={{
+              label: "Chat messages",
+              busy: false,
+              formatTurnLabel: (position: number) => `Chat turn ${position} of ${count}`
+            }}
+            renderBlock={(block, index) => {
+              renderedIndexes.add(index)
+              return (
+                <>
+                  <article tabIndex={-1}>
+                    {block}
+                    {index === 1 && <textarea aria-label="Edit message" />}
+                  </article>
+                  {index === 1 && (
+                    <article aria-label="Compared reply" tabIndex={-1}>
+                      <button>Reply to this model</button>
+                    </article>
+                  )}
+                </>
+              )
+            }}
+          />
+        </div>
+        <button>Outside transcript</button>
+      </>
     )
   }
   const page = render(<Case />)
@@ -108,7 +133,8 @@ const renderTimeline = (): Harness => {
   page.rerender(<Case />)
   return {
     parent: page.getByTestId("timeline-parent"),
-    renderedIndexes
+    renderedIndexes,
+    refreshMessages: () => page.rerender(<Case />)
   }
 }
 
@@ -138,5 +164,89 @@ describe("VirtualChatTimeline windowed rendering (Stage 3, WP-03)", () => {
     // The end window stays bounded too.
     expect(renderedIndexes.size).toBeLessThan(60)
     expect(renderedIndexes.has(MESSAGE_COUNT - 1)).toBe(true)
+  })
+})
+
+describe("Chat turn keyboard navigation", () => {
+  it("moves in order from the transcript and stops at each boundary", () => {
+    renderTimeline(3)
+    const log = screen.getByRole("log", { name: "Chat messages" })
+    log.focus()
+    expect(log).toHaveFocus()
+
+    const [first, second, last] = within(log).getAllByRole("group")
+    const firstMessage = within(first).getByRole("article")
+    const lastMessage = within(last).getByRole("article")
+    fireEvent.keyDown(log, { altKey: true, key: "ArrowDown" })
+    expect(firstMessage).toHaveFocus()
+    fireEvent.keyDown(firstMessage, { altKey: true, key: "ArrowUp" })
+    expect(firstMessage).toHaveFocus()
+    fireEvent.keyDown(firstMessage, { altKey: true, key: "ArrowDown" })
+    expect(second).toHaveFocus()
+    const comparedReply = within(second).getByRole("article", { name: "Compared reply" })
+    comparedReply.focus()
+    fireEvent.keyDown(comparedReply, { altKey: true, key: "ArrowDown" })
+    expect(lastMessage).toHaveFocus()
+    fireEvent.keyDown(lastMessage, { altKey: true, key: "ArrowDown" })
+    expect(lastMessage).toHaveFocus()
+    fireEvent.keyDown(lastMessage, { altKey: true, key: "ArrowUp" })
+    expect(second).toHaveFocus()
+  })
+
+  it("leaves inline controls and other keyboard chords alone", () => {
+    renderTimeline(3)
+    const editor = screen.getByRole("textbox", { name: "Edit message" })
+    editor.focus()
+    expect(fireEvent.keyDown(editor, { altKey: true, key: "ArrowUp" })).toBe(true)
+    expect(editor).toHaveFocus()
+
+    const compareAction = screen.getByRole("button", { name: "Reply to this model" })
+    compareAction.focus()
+    expect(fireEvent.keyDown(compareAction, { altKey: true, key: "ArrowDown" })).toBe(true)
+    expect(compareAction).toHaveFocus()
+
+    const turn = screen.getByRole("group", { name: "Chat turn 1 of 3" })
+    turn.focus()
+    expect(fireEvent.keyDown(turn, { altKey: true, shiftKey: true, key: "ArrowDown" })).toBe(true)
+    expect(turn).toHaveFocus()
+  })
+
+  it("moves from the transcript to an offscreen turn without mounting the whole chat", async () => {
+    const { parent, renderedIndexes } = renderTimeline()
+    const log = screen.getByRole("log", { name: "Chat messages" })
+    const last = { name: "Chat turn 1000 of 1000" }
+    expect(within(log).queryByRole("group", last)).not.toBeInTheDocument()
+    log.focus()
+
+    fireEvent.keyDown(log, { altKey: true, key: "ArrowUp" })
+    fireEvent.scroll(parent)
+    const lastTurn = await within(log).findByRole("group", last)
+    await waitFor(() => expect(within(lastTurn).getByRole("article")).toHaveFocus())
+    expect(renderedIndexes.size).toBeLessThan(60)
+  })
+
+  it("keeps outside focus if the reader leaves before the destination mounts", async () => {
+    const { parent } = renderTimeline()
+    const log = screen.getByRole("log", { name: "Chat messages" })
+    const outside = screen.getByRole("button", { name: "Outside transcript" })
+    log.focus()
+    fireEvent.keyDown(log, { altKey: true, key: "ArrowUp" })
+    outside.focus()
+    fireEvent.scroll(parent)
+
+    expect(await within(log).findByRole("group", { name: "Chat turn 1000 of 1000" })).toBeInTheDocument()
+    expect(outside).toHaveFocus()
+  })
+
+  it("completes the focus move when a message refresh keeps the same turn", async () => {
+    const { parent, refreshMessages } = renderTimeline()
+    const log = screen.getByRole("log", { name: "Chat messages" })
+    log.focus()
+    fireEvent.keyDown(log, { altKey: true, key: "ArrowUp" })
+    refreshMessages()
+    fireEvent.scroll(parent)
+
+    const last = await within(log).findByRole("group", { name: "Chat turn 1000 of 1000" })
+    expect(within(last).getByRole("article")).toHaveFocus()
   })
 })

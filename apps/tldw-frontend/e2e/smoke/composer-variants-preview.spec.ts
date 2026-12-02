@@ -185,4 +185,50 @@ test.describe("composer variants preview", () => {
     await expect(v1Btn).toHaveAttribute("aria-pressed", "true")
     await expect(page.getByText(/previewVariant=v1/)).toBeVisible()
   })
+
+  test("shared composer controls follow the typography tokens", async ({ page }) => {
+    test.setTimeout(90_000)
+    await bypassOnboarding(page)
+    await stubNotifications(page)
+    await page.goto("/composer-variants-preview")
+    await waitForPreviewHarness(page)
+
+    // Change the tokens to distinguish their use from matching pixel sizes.
+    await page.locator("html").evaluate((element) => {
+      element.style.setProperty("--font-size-caption", "13px")
+      element.style.setProperty("--font-size-body", "16px")
+      element.style.setProperty("--font-size-label", "12px")
+    })
+
+    const desktop = page
+      .locator('[data-variant="v1"][data-density="desktop"]')
+      .last()
+    const compact = page.locator('[data-variant="v1"][data-density="compact"]')
+    const brief = page.locator('[data-variant="v3"][data-density="compact"]')
+    const facets = page.locator('[data-variant="v5"][data-density="compact"]')
+    const palette = page.getByRole("listbox", { name: "Composer slash commands" })
+
+    await expect(
+      desktop.getByRole("button", { name: "Send", exact: true })
+    ).toHaveCSS("font-size", "16px")
+    await expect(
+      palette.getByText("Models · 4 results", { exact: true })
+    ).toHaveCSS("font-size", "12px")
+
+    const captions = [
+      desktop.getByText("⌘↩", { exact: true }),
+      compact.getByRole("button", { name: "Send", exact: true }),
+      compact.getByText("14", { exact: true }),
+      compact.getByText("irb-archive", { exact: true }),
+      compact.getByText("☼ Web", { exact: true }),
+      compact.getByLabel("84 of 8K tokens used"),
+      brief.getByText("haiku-4-5", { exact: true }),
+      facets.getByText("haiku-4-5", { exact: true }),
+      palette.getByText("/model haiku-4-5", { exact: true }),
+      palette.getByText("↑↓ navigate", { exact: true }),
+    ]
+    for (const caption of captions) {
+      await expect(caption).toHaveCSS("font-size", "13px")
+    }
+  })
 })

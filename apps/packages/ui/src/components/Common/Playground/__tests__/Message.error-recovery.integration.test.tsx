@@ -17,6 +17,7 @@ import { normalizeMessageMetadataExtra } from "@/utils/dynamic-ui"
 const storedPreferences = vi.hoisted(() => new Map<string, unknown>())
 const detachedPresentation = vi.hoisted(() => ({ token: null as ({ originalReply?: { id?: string; message: string; isBot: boolean } }) | null, busy: false }))
 const automaticActions = vi.hoisted(() => ({ speak: vi.fn(), copy: vi.fn(), skill: vi.fn(), skillsEnabled: false }))
+const setReplyTargetMock = vi.hoisted(() => vi.fn())
 
 afterEach(() => { detachedPresentation.token = null; detachedPresentation.busy = false; automaticActions.skillsEnabled = false; storedPreferences.clear() })
 
@@ -31,11 +32,12 @@ const antdMessageApi = vi.hoisted(() => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string | { defaultValue?: string }, options?: Record<string, unknown>) => {
+    t: (key: string, fallback?: string | ({ defaultValue?: string } & Record<string, unknown>), options?: Record<string, unknown>) => {
       const template = typeof fallback === "string" ? fallback : fallback?.defaultValue || key
-      if (!options) return template
+      const values = typeof fallback === "object" ? fallback : options
+      if (!values) return template
       return template.replace(/\{\{(\w+)\}\}/g, (_match, token) => {
-        const value = options[token]
+        const value = values[token]
         return value == null ? "" : String(value)
       })
     }
@@ -76,8 +78,8 @@ vi.mock("@plasmohq/storage/hook", () => ({
 }))
 
 vi.mock("@/components/Common/Markdown", () => ({
-  default: ({ message }: { message: string }) => (
-    <div data-testid="mock-markdown">{message}</div>
+  default: ({ message, nestHeadings }: { message: string; nestHeadings?: boolean }) => (
+    <div data-testid="mock-markdown" data-nest-headings={nestHeadings}>{message}</div>
   )
 }))
 
@@ -94,9 +96,14 @@ vi.mock("@/components/Sidepanel/Chat/ToolCallBlock", () => ({
 }))
 
 vi.mock("../MessageActionsBar", () => ({
-  MessageActionsBar: ({ onDelete }: { onDelete?: () => void }) => (
+  MessageActionsBar: ({ onDelete, onReply, canReply }: {
+    onDelete?: () => void
+    onReply: () => void
+    canReply: boolean
+  }) => (
     <div data-testid="message-actions">
       {onDelete && <button onClick={onDelete}>Delete message</button>}
+      {canReply && <button onClick={onReply}>Reply to message</button>}
     </div>
   )
 }))
@@ -186,7 +193,7 @@ vi.mock("@/store/option", () => ({
     }) => unknown
   ) =>
     selector({
-      setReplyTarget: vi.fn(),
+      setReplyTarget: setReplyTargetMock,
       ragPinnedResults: [],
       detachedHistoryResponse: detachedPresentation.token,
       setMessages: vi.fn()
@@ -292,6 +299,57 @@ const baseProps: React.ComponentProps<typeof PlaygroundMessage> = {
   isStreaming: false,
   conversationInstanceId: "conversation-1"
 }
+
+describe("PlaygroundMessage transcript outline (N23)", () => {
+  it.each(["web-chat", "extension-sidepanel"] as const)(
+    "exposes one level-two heading per turn on %s",
+    async (dynamicUISurface) => {
+      const sent = new Date(2026, 10, 29, 20, 48)
+      const time = sent.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      render(
+        <div role="log" aria-label="Chat messages">
+          <PlaygroundMessage {...baseProps} dynamicUISurface={dynamicUISurface}
+            isBot={false} name="User" role="user" message="Explain the outline." createdAt={sent.getTime()} />
+          <PlaygroundMessage {...baseProps} dynamicUISurface={dynamicUISurface}
+            modelName="custom_openai_api:mock-gpt-4o" message="# Reply summary" />
+          <PlaygroundMessage {...baseProps} dynamicUISurface={dynamicUISurface}
+            isBot={false} role="system" message="System instructions" />
+        </div>
+      )
+
+      const log = within(screen.getByRole("log", { name: "Chat messages" }))
+      const headings = log.getAllByRole("heading", { level: 2 })
+      expect(headings.map((heading) => heading.textContent)).toEqual([
+        `You, ${time}`, "Reply from mock-gpt-4o", "System prompt"
+      ])
+      expect(await log.findByTestId("mock-markdown")).toHaveAttribute("data-nest-headings", "true")
+    }
+  )
+
+  it("also identifies a user turn in the flat message layout", () => {
+    storedPreferences.set("userChatBubble", false)
+    render(<PlaygroundMessage {...baseProps} dynamicUISurface="web-chat" isBot={false} role="user" />)
+
+    expect(screen.getByRole("heading", { name: "You", level: 2 })).toBeInTheDocument()
+  })
+
+  it("nests headings in user bubbles when rendering user Markdown", async () => {
+    storedPreferences.set("chatShowCharacterPortraits", false)
+    storedPreferences.set("useMarkdownForUserMessage", true)
+    render(
+      <PlaygroundMessage {...baseProps} dynamicUISurface="web-chat"
+        isBot={false} role="user" message="## My plan" />
+    )
+
+    expect(await screen.findByTestId("mock-markdown")).toHaveAttribute("data-nest-headings", "true")
+  })
+
+  it("keeps transcript headings out of embedded messages", () => {
+    render(<PlaygroundMessage {...baseProps} dynamicUISurface="artifact" />)
+
+    expect(screen.queryByRole("heading", { level: 2 })).toBeNull()
+  })
+})
 
 describe("PlaygroundMessage pending reply (G19)", () => {
   it("offers Stop on the reply placeholder before the request starts streaming", () => {
@@ -464,6 +522,24 @@ describe("PlaygroundMessage error recovery integration", () => {
     })
     view.rerender(<PlaygroundMessage {...baseProps} message="failed response" />)
     expect(screen.queryByText("Response complete")).not.toBeInTheDocument()
+  })
+
+  it("keeps the scope code in technical details when making a reply preview", async () => {
+    const { buildFriendlyErrorMessage, decodeChatErrorPayload } =
+      await vi.importActual<typeof import("@/utils/chat-error-message")>("@/utils/chat-error-message")
+    const message = buildFriendlyErrorMessage("request_config_scope_changed")
+    const payload = decodeChatErrorPayload(message)!
+    decodeChatErrorPayloadMock.mockReturnValue(payload)
+    render(<PlaygroundMessage {...baseProps} message={message} messageId="failed-chat-turn" />)
+
+    expect(screen.queryByText("request_config_scope_changed")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Reply to message" }))
+    expect(setReplyTargetMock).toHaveBeenCalledWith(expect.objectContaining({
+      preview: `${payload.summary} ${payload.hint}`
+    }))
+
+    fireEvent.click(screen.getByRole("button", { name: "Show technical details" }))
+    expect(screen.getByText("request_config_scope_changed")).toBeVisible()
   })
 
   it.each(["isStreaming", "isProcessing"] as const)("does not resurrect completion when a failed response restarts %s", activeFlag => {
@@ -1016,6 +1092,7 @@ const parentChat = vi.hoisted(() => ({
     name: string
     isBot: boolean
     role: string
+    metadataExtra?: React.ComponentProps<typeof PlaygroundMessage>["metadataExtra"]
   }>,
   historyId: "identity-chat",
   editMessage: vi.fn()
@@ -1320,6 +1397,82 @@ describe("PlaygroundMessage recorded response presentation", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     decodeChatErrorPayloadMock.mockReturnValue(null)
+  })
+
+  it("moves transcript focus to the reply named with its recorded model", () => {
+    parentChat.messages = [
+      { id: "question", message: "A question", name: "You", isBot: false, role: "user" },
+      {
+        id: "reply",
+        message: "A recorded reply",
+        name: "Assistant",
+        isBot: true,
+        role: "assistant",
+        metadataExtra: { model_id: "custom_openai_api:recorded-model" }
+      }
+    ]
+    render(<PlaygroundChat />)
+
+    const transcript = screen.getByRole("log", { name: "Chat messages" })
+    transcript.focus()
+    fireEvent.keyDown(transcript, { altKey: true, key: "ArrowUp" })
+
+    expect(within(transcript).getByRole("article", {
+      name: "Assistant message 2 of 2, model recorded-model"
+    })).toHaveFocus()
+  })
+
+  it.each(["web-chat", "extension-sidepanel"] as const)(
+    "names the focused reply with its role, position and recorded model on %s",
+    (dynamicUISurface) => {
+      render(
+        <PlaygroundMessage
+          {...baseProps}
+          dynamicUISurface={dynamicUISurface}
+          currentMessageIndex={3}
+          totalMessages={16}
+          name="Iris"
+          modelName="Iris"
+          generationInfo={{ model: "older-model" }}
+          metadataExtra={{ model_id: "custom_openai_api:recorded-model", generation_status: "complete" }}
+        />
+      )
+
+      const reply = screen.getByRole("article", {
+        name: "Assistant message 4 of 16, model recorded-model"
+      })
+      reply.focus()
+      expect(reply).toHaveFocus()
+    }
+  )
+
+  it("includes the model saved by older routing metadata in the reply label", () => {
+    render(
+      <PlaygroundMessage {...baseProps} generationInfo={{ routing: { resolved_model: "tldw:legacy-model" } }} />
+    )
+
+    expect(screen.getByRole("article", {
+      name: "Assistant message 1 of 1, model legacy-model"
+    })).toBeInTheDocument()
+  })
+
+  it.each([
+    {},
+    { generationInfo: { model: "tldw:auto" } },
+    { metadataExtra: { model_id: "tldw:unknown" } }
+  ])(
+    "keeps the reply label to role and position when no actual model is recorded: %j",
+    (provenance) => {
+      render(<PlaygroundMessage {...baseProps} {...provenance} name="Iris" modelName="Iris" />)
+
+      expect(screen.getByRole("article", { name: "Assistant message 1 of 1" })).toBeInTheDocument()
+    }
+  )
+
+  it("keeps the model out of system message labels", () => {
+    render(<PlaygroundMessage {...baseProps} role="system" generationInfo={{ model: "reply-model" }} />)
+
+    expect(screen.getByRole("article", { name: "System message 1 of 1" })).toBeInTheDocument()
   })
 
   it("shows the saved response model and usage instead of current or legacy values", () => {

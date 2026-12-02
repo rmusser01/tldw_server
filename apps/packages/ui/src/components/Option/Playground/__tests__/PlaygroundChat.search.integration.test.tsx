@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PlaygroundChat } from "../PlaygroundChat"
@@ -128,6 +128,20 @@ vi.mock("@/components/Common/Playground/Message", () => ({
     </div>
   )
 }))
+
+it("pauses automatic scrolling when the reader navigates the Chat transcript with the keyboard", () => {
+  const pauseAutoScroll = vi.fn()
+  render(<PlaygroundChat onNavigateTranscript={pauseAutoScroll} />)
+
+  const log = screen.getByRole("log", { name: "Chat messages" })
+  log.focus()
+  fireEvent.keyDown(log, { altKey: true, key: "ArrowUp" })
+
+  const lastTurn = within(log).getAllByRole("group").at(-1)
+  expect(lastTurn).toHaveTextContent("Assistant response for search highlighting")
+  expect(lastTurn).toHaveFocus()
+  expect(pauseAutoScroll).toHaveBeenCalledOnce()
+})
 
 describe("PlaygroundChat search integration", () => {
   beforeEach(() => {
