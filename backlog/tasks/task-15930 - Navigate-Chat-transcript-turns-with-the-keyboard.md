@@ -31,6 +31,7 @@ Plan: Add failing coverage for turn focus, then reuse the current windowed timel
 Verified on remote dev at 13f7874214 with the frozen frontend lockfile. The 91 focused Vitest tests passed. Chromium traversed a real 260-turn window with visible keyboard focus, preserved an inline draft and allowed normal Tab exit. Scoped ESLint, WebUI typecheck, locale generator parity, and git diff checks passed. Bandit completed with zero Python files in the touched scope. The shared UI typecheck reported the same six test diagnostics as an untouched checkout of the exact base. Review reproduced the streaming focus race before the fix and confirmed that replacing the target turn cancels the move.
 Renumbered the Chat transcript navigation task when combining the unpublished changes because dev already uses TASK-15903.
 Combined PR review added single-message article focus in both mounted and virtualized paths. A connected regression confirms that Alt+Up preserves the focused reply’s role, position and recorded model. Compare keeps grouped keyboard focus.
+Combined review PR: https://github.com/rmusser01/tldw_server/pull/3994
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

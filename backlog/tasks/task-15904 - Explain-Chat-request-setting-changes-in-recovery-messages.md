@@ -29,6 +29,7 @@ Implement the request_config_scope_changed presentation slice of GitHub #3132 (Q
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Plan: Verify missing copy in the two existing Chat presenters, add a shared translation helper, and check that current transport fencing and recovery choices stay intact. ADR required: no. This applies existing request classification to presentation and changes no API, authority, or persistence rules.
 Verified on remote dev at 13f7874214. All 737 focused Vitest tests passed, including WebUI and side panel send coverage, native recovery, scope fencing, the reply preview, and the technical details reveal. Scoped ESLint, WebUI typecheck, locale generator parity, and diff checks passed. The shared UI typecheck exactly matched the six existing test diagnostics on clean dev. Scoped Bandit completed with zero Python files. Review confirmed that HTTP 413 retains size guidance, unrelated HTTP errors retain their existing recovery, and the new wording applies to drafts and saved chats.
+Combined review PR: https://github.com/rmusser01/tldw_server/pull/3994
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
