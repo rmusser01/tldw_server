@@ -37,6 +37,10 @@ flashcards endpoint and DB adapters; this package holds portable card logic.
 ## How It Connects
 
 - The flashcards endpoint owns HTTP shape, AuthNZ dependencies, and DB access.
+- REST and MCP edits that change the model or front validate the resulting card.
+  A cloze front must contain a numbered deletion marker such as `{{c1::answer}}`.
+- MCP `flashcards.decks.list` reports the total for the active owner, workspace
+  and deletion filters. On the final page, `has_more` is false and `next_offset` is null.
 - StudyPacks can generate flashcards and enqueue background study-pack jobs.
 - File/asset storage is handled by adjacent storage and DB modules, not by the
   APKG helpers directly.

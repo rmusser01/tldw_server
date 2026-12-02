@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.Flashcards.asset_refs import (
     extract_flashcard_asset_uuids,
     sanitize_flashcard_text_for_search,
 )
+from tldw_Server_API.app.core.Flashcards.cloze import validate_cloze_front
 from tldw_Server_API.app.core.Flashcards.export_formats import csv_chunks
 from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (
     MATURE_INTERVAL_DAYS,
@@ -49,6 +50,11 @@ from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (
 )
 
 FLASHCARD_EXPORT_PAGE_SIZE = 256
+_OWNED_DECK_SELECT = (
+    "SELECT id, name, description, parent_deck_id, workspace_id, visibility, review_prompt_side, "
+    "scheduler_settings_json, scheduler_type, created_at, last_modified, deleted, client_id, version FROM decks"
+)
+_DECK_PAGE_ORDER = " ORDER BY name, id LIMIT ? OFFSET ?"
 
 _STUDY_PACK_JSON_FIELDS = ['source_bundle_json', 'generation_options_json']
 
@@ -383,6 +389,48 @@ class FlashcardStore:
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to create deck: {e}") from e  # noqa: TRY003
 
+    def _owned_deck_filter(
+        self, include_deleted: bool, workspace_id: str | None, include_workspace_items: bool
+    ) -> tuple[str, list[str]]:
+        """Build the owner, workspace and deletion predicates for owned deck pages."""
+        owner_filter, owner_params = self._flashcard_owner_filter()
+        where = " WHERE 1 = 1" + owner_filter
+        params = list(owner_params)
+        if not include_deleted:
+            where += " AND deleted = 0"
+        if workspace_id is not None:
+            where += " AND workspace_id = ?"
+            params.append(workspace_id)
+        elif not include_workspace_items:
+            where += " AND workspace_id IS NULL"
+        return where, params
+
+    def list_decks_with_total(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        include_deleted: bool = False,
+        workspace_id: str | None = None,
+        include_workspace_items: bool = False,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Read the scoped page and exact total from one database snapshot."""
+        where, params = self._owned_deck_filter(include_deleted, workspace_id, include_workspace_items)
+        # The aggregate supplies a row even when offset is past the final deck.
+        query = f"""
+            SELECT page.*, tally.total
+              FROM (SELECT COUNT(*) AS total FROM decks{where}) AS tally
+              LEFT JOIN ({_OWNED_DECK_SELECT}{where}{_DECK_PAGE_ORDER}) AS page ON TRUE
+             ORDER BY page.name, page.id
+        """  # nosec B608 -- Only fixed clauses are interpolated. All values are bound.
+        cursor = self._ctx.execute_query(query, (*params, *params, limit, offset), read_only=True)
+        rows = cursor.fetchall()
+        total = int(rows[0]["total"])
+        decks = [dict(row) for row in rows if row["id"] is not None]
+        for deck in decks:
+            del deck["total"]
+        return decks, total
+
     def list_decks(
         self,
         limit: int = 100,
@@ -420,27 +468,10 @@ class FlashcardStore:
             except CharactersRAGDBError:  # noqa: TRY203
                 raise
 
-        select_sql = (
-            "SELECT id, name, description, parent_deck_id, workspace_id, visibility, review_prompt_side, scheduler_settings_json, scheduler_type, created_at, last_modified, "
-            "deleted, client_id, version FROM decks "
-        )
-        owner_filter, owner_params = self._flashcard_owner_filter()
-        query = select_sql + "WHERE 1 = 1" + owner_filter
-        params: list[str | int] = list(owner_params)
-        if not include_deleted:
-            query += " AND deleted = 0"
-        if workspace_id is not None:
-            query += " AND workspace_id = ?"
-            params.append(workspace_id)
-        elif not include_workspace_items:
-            query += " AND workspace_id IS NULL"
-        query += " ORDER BY name LIMIT ? OFFSET ?"
-        params.extend([limit, offset])
-        try:
-            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
-            return [dict(row) for row in cursor.fetchall()]
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        where, params = self._owned_deck_filter(include_deleted, workspace_id, include_workspace_items)
+        query = _OWNED_DECK_SELECT + where + _DECK_PAGE_ORDER
+        cursor = self._ctx.execute_query(query, (*params, limit, offset), read_only=True)
+        return [dict(row) for row in cursor.fetchall()]
 
     def get_deck(self, deck_id: int) -> dict[str, Any] | None:
         """Fetch a single deck row by id."""
@@ -2934,6 +2965,21 @@ class FlashcardStore:
                 row = self._lock_flashcard(conn, card_uuid)
                 if not row:
                     raise CharactersRAGDBError("Flashcard not found or deleted")  # noqa: TRY003
+                if "front" in updates or "model_type" in updates:
+                    # Lock the dependent field until the write commits, even for an unversioned patch.
+                    lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+                    row = conn.execute(
+                        "SELECT id, version, model_type, front FROM flashcards WHERE uuid = ? AND deleted = 0"
+                        + owner_filter + lock,  # nosec B608 -- Fixed owner and lock clauses.
+                        (card_uuid, *owner_params),
+                    ).fetchone()
+                    if not row:
+                        raise CharactersRAGDBError("Flashcard not found or deleted")  # noqa: TRY003
+                    # A stale edit gets the version conflict below before its content is considered.
+                    if expected_version is None or expected_version == int(row["version"]):
+                        validate_cloze_front(
+                            updates.get("model_type", row["model_type"]), updates.get("front", row["front"])
+                        )
                 card_id, current_version = int(row["id"]), int(row["version"])
                 if expected_version is not None and current_version != expected_version:
                     raise ConflictError("Version mismatch updating flashcard", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
