@@ -29,6 +29,7 @@ Continue the N26 Markdown parity work in GitHub #3132. The one-line note preview
 ADR required: no. Preserve literal code in the existing one-line preview utility and add coverage for the existing shared Markdown renderer.
 The new cases reproduced missing header names and stripped Markdown-like code before the fix. All 122 focused Markdown and Notes tests, WebUI typecheck, and scoped ESLint passed. The shared UI typecheck reproduced the six existing diagnostics on dev. Bandit found no Python files in scope. Three-way verification and sample execution also passed with PR #3725.
 Combined review added regressions for indented literal fences, spaces inside code strings, and deduplication of a repeated title. The Notes list and graph show the preserved whitespace within their existing preview bounds.
+Combined Markdown PR: https://github.com/rmusser01/tldw_server/pull/4038
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

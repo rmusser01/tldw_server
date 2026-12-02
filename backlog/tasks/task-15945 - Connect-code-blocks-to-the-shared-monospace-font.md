@@ -28,6 +28,7 @@ Continue #3132 by resolving the existing code font variable to the shared theme 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The shared stylesheet resolves the existing code-renderer alias through the established monospace theme token.
 The regression reproduced a proportional fallback in Chromium and the missing token in Vitest. The repaired stylesheet passed default, custom and reset font checks in Chromium with both client configurations. All 235 focused tests and scoped ESLint passed. The shared UI typecheck matched the 12 errors on clean dev. Bandit found no Python files in scope. The shared stylesheet merged cleanly with the checked heads of PRs #3953 and #3728.
+Combined Markdown PR: https://github.com/rmusser01/tldw_server/pull/4038
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
