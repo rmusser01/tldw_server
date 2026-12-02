@@ -14,7 +14,8 @@ import os
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager, suppress
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -1538,6 +1539,35 @@ class EvaluationsDatabase:
             else:
                 cursor.execute("SELECT * FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
             return [dict(r) for r in cursor.fetchall()]
+
+    def iter_abtest_recipe_result_pages(
+        self, test_id: str, *, created_by: Optional[str] = None,
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Read a finished test's report evidence in stable, bounded pages."""
+        page_size = 1000
+        if self._abtest_store:
+            owner_ids = self._user_id_variants(created_by) if created_by is not None else None
+            yield from self._abtest_store.iter_abtest_recipe_result_pages(test_id, owner_ids, page_size)
+            return
+        query, params = self._append_user_filter(
+            "SELECT r.arm_id, r.query_id, r.ranked_ids, r.metrics_json, r.latency_ms "
+            "FROM embedding_abtest_results r JOIN embedding_abtests t ON t.test_id = r.test_id "
+            "WHERE r.test_id = ?", [test_id], "t.created_by", created_by,
+        )
+        query += " ORDER BY r.created_at, r.result_id"
+        with ExitStack() as resources:
+            if self.backend_type == BackendType.POSTGRESQL:
+                # The generic PG execution adapter buffers a full result. A named
+                # cursor fetches this one statement's snapshot in bounded batches.
+                connection = resources.enter_context(self.backend.transaction())
+                cursor = resources.enter_context(connection.cursor(name="recipe_result_evidence"))
+                query, params = self._prepare_backend_statement(query, params)
+            else:
+                connection = resources.enter_context(self.get_connection())
+                cursor = resources.enter_context(closing(connection.cursor()))
+            cursor.execute(query, params)
+            while rows := cursor.fetchmany(page_size):
+                yield [dict(row) for row in rows]
 
     def list_abtest_results(self, test_id: str, limit: int = 100, offset: int = 0, *, created_by: Optional[str] = None) -> tuple[list[dict[str, Any]], int]:
         if self._abtest_store:

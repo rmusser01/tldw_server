@@ -117,3 +117,7 @@ Idempotency:
 ## Exports
 - CSV export includes: `result_id, arm_id, query_id, ranked_ids, latency_ms, metrics_json`.
 - JSON export returns the full rows, including diagnostics arrays.
+
+## Embedding recipe recommendations
+
+The retrieval recipe calculates its recommendation slots from every persisted query result for each arm. A run with two arms and 600 queries contributes 600 results to each candidate, including results beyond the first 1,000 rows.

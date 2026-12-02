@@ -654,7 +654,6 @@ def _collect_embeddings_candidate_results(
 ) -> list[dict[str, Any]]:
     arms = db.get_abtest_arms(test_id, created_by=user_id or None)
     query_rows = db.get_abtest_queries(test_id, created_by=user_id or None)
-    results_rows, _ = db.list_abtest_results(test_id, limit=1000, offset=0, created_by=user_id or None)
     abtest_row = db.get_abtest(test_id, created_by=user_id or None) or {}
 
     stats_payload = abtest_row.get("stats_json")
@@ -682,17 +681,10 @@ def _collect_embeddings_candidate_results(
             "query_id": str(metadata_payload.get("query_id") or row.get("query_id") or ""),
         }
 
-    candidate_configs = list(_run_config_for_execution(record).get("candidates") or [])
     results_by_arm: dict[str, list[dict[str, Any]]] = {}
-    for row in results_rows:
-        results_by_arm.setdefault(str(row.get("arm_id") or ""), []).append(dict(row))
-
-    candidate_results: list[dict[str, Any]] = []
-    for index, arm in enumerate(arms):
-        arm_id = str(arm.get("arm_id") or "")
-        candidate_cfg = dict(candidate_configs[index]) if index < len(candidate_configs) else {}
-        query_results = []
-        for row in results_by_arm.get(arm_id, []):
+    for page in db.iter_abtest_recipe_result_pages(test_id, created_by=user_id or None):
+        for row in page:
+            query_results = results_by_arm.setdefault(str(row["arm_id"]), [])
             metrics_payload = row.get("metrics_json")
             if isinstance(metrics_payload, str):
                 try:
@@ -709,6 +701,12 @@ def _collect_embeddings_candidate_results(
                     "latency_ms": row.get("latency_ms"),
                 }
             )
+
+    candidate_configs = list(_run_config_for_execution(record).get("candidates") or [])
+    candidate_results: list[dict[str, Any]] = []
+    for index, arm in enumerate(arms):
+        arm_id = str(arm.get("arm_id") or "")
+        candidate_cfg = dict(candidate_configs[index]) if index < len(candidate_configs) else {}
         candidate_results.append(
             {
                 "candidate_id": arm_id,
@@ -718,7 +716,7 @@ def _collect_embeddings_candidate_results(
                 "is_local": candidate_cfg.get("is_local"),
                 "cost_usd": candidate_cfg.get("cost_usd"),
                 "metrics": aggregates.get(arm_id) or {},
-                "query_results": query_results,
+                "query_results": results_by_arm.get(arm_id, []),
             }
         )
     return candidate_results
