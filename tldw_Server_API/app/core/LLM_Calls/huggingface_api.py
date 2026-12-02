@@ -9,6 +9,7 @@ import os
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from re import fullmatch
 from typing import Any, Callable, Optional
 
 from loguru import logger
@@ -76,6 +77,39 @@ async def _async_retry_sleep(delay: float, attempt: int) -> None:
 
 def _is_retryable_status_code(status: Optional[int]) -> bool:
     return status in _RETRYABLE_STATUS
+
+
+def _has_matching_artifact(
+    files: list[dict[str, Any]], quantization: Optional[str], size_range: Optional[tuple[int, int]]
+) -> bool:
+    """Apply the requested filters to one entire GGUF variant at a time."""
+    groups: dict[tuple[str, int], dict[int, Optional[int]]] = {}
+    quant = quantization.casefold() if quantization else None
+    for item in files:
+        path = item.get("path", "")
+        if not path.lower().endswith(".gguf") or item.get("type", "file") != "file":
+            continue
+        parts = path.casefold().split("/")
+        if quant and quant not in parts[-1] and quant not in parts[:-1]:
+            continue
+        shard = fullmatch(r"(.+)-([0-9]{5})-of-([0-9]{5})", path[:-5])
+        name, index, count = path, 1, 1
+        if shard:
+            name, index, count = shard[1], int(shard[2]), int(shard[3])
+        if 1 <= index <= count:
+            groups.setdefault((name, count), {})[index] = item.get("size")
+
+    for (_, count), sizes in groups.items():
+        if len(sizes) != count:
+            continue
+        if size_range is None:
+            return True
+        known_sizes = [size for size in sizes.values() if type(size) is int and size > 0]
+        if len(known_sizes) == count:
+            size_gib = sum(known_sizes) / 1024**3
+            if size_range[0] <= size_gib <= size_range[1]:
+                return True
+    return False
 
 
 class HuggingFaceAPI:
@@ -209,13 +243,16 @@ class HuggingFaceAPI:
             logger.error(f"Error getting model info for {repo_id}: {last_exc}")
             return None
 
-    async def list_model_files(self, repo_id: str, path: str = "") -> list[dict[str, Any]]:
+    async def list_model_files(
+        self, repo_id: str, path: str = "", *, recursive: bool = False
+    ) -> list[dict[str, Any]]:
         """
         List files in a model repository.
 
         Args:
             repo_id: Repository ID
             path: Path within repository (default is root)
+            recursive: Include nested variant directories in the inventory.
 
         Returns:
             List of file information dictionaries
@@ -226,16 +263,26 @@ class HuggingFaceAPI:
             last_exc: Optional[Exception] = None
             for attempt in range(attempts):
                 try:
-                    resp = await client.get(
-                        f"{self.API_BASE}/models/{repo_id}/tree/main",
-                        headers=self.headers,
-                    )
-                    resp.raise_for_status()
-                    files = resp.json()
-                    if path:
-                        files = [f for f in files if f.get("path", "").startswith(path)]
-                    gguf_files = [f for f in files if f.get("path", "").endswith(".gguf")]
-                    return gguf_files
+                    tree_url = f"{self.API_BASE}/models/{repo_id}/tree/main"
+                    url = tree_url + ("?recursive=true" if recursive else "")
+                    visited = set()
+                    files = []
+                    while url not in visited:
+                        visited.add(url)
+                        resp = await client.get(url, headers=self.headers)
+                        resp.raise_for_status()
+                        files.extend(
+                            f for f in resp.json()
+                            if f.get("path", "").lower().endswith(".gguf") and f["path"].startswith(path)
+                        )
+                        next_page = resp.links.get("next")
+                        if not next_page:
+                            return files
+                        next_url = resp.url.join(next_page["url"])
+                        if str(next_url.copy_with(query=None, fragment=None)) != tree_url:
+                            raise ValueError("Unexpected model inventory pagination URL")
+                        url = str(next_url)
+                    raise ValueError("Repeated model inventory page")
                 except _HF_API_NONCRITICAL_EXCEPTIONS as e:
                     last_exc = e
                     if attempt + 1 >= attempts:
@@ -456,22 +503,9 @@ class HuggingFaceAPI:
         for model in models:
             # Get model files to check sizes and quantization
             if quantization or size_range:
-                files = await self.list_model_files(model["modelId"])
-
-                # Check quantization
-                if quantization:
-                    has_quant = any(quantization.lower() in f.get("path", "").lower() for f in files)
-                    if not has_quant:
-                        continue
-
-                # Check size range
-                if size_range and files:
-                    # Get total size of GGUF files
-                    total_size_bytes = sum(f.get("size", 0) for f in files)
-                    total_size_gb = total_size_bytes / (1024 ** 3)
-
-                    if not (size_range[0] <= total_size_gb <= size_range[1]):
-                        continue
+                files = await self.list_model_files(model["modelId"], recursive=True)
+                if not _has_matching_artifact(files, quantization, size_range):
+                    continue
 
             filtered_models.append(model)
 
