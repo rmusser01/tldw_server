@@ -47,7 +47,7 @@ import os
 import re
 import sqlite3
 import threading
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Generator, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -2242,7 +2242,7 @@ class WatchlistsDatabase:
 
     def iter_opml_sources(
         self, tag_names: list[str] | None, group_ids: list[int] | None,
-    ) -> Iterator[dict[str, str]]:
+    ) -> Generator[dict[str, str], None, None]:
         """Read only the feed projection from one ordered statement, in bounded blocks."""
         with self._operation_backend_pin() as backend, backend.get_pool().connection() as conn:
             where, params = self._source_selection(None, tag_names, group_ids, connection=conn)
