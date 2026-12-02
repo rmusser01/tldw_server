@@ -63,6 +63,10 @@ class MemoryBackend(QueueBackend):
     async def enqueue(self, task: Task) -> str:
         """Add task to queue."""
         async with self._lock:
+            # Replaying one physical task must not reset its state or queue it twice.
+            if task.id in self.tasks:
+                return task.id
+
             # Check idempotency
             if task.idempotency_key:
                 if task.idempotency_key in self.idempotency_keys:
