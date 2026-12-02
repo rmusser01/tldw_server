@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
 import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
 import aiosqlite
@@ -18,6 +21,7 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     DatabasePool,
     _convert_question_mark_to_dollar,
     _flatten_params,
+    _GuardedSQLiteConnection,
     _normalize_sqlite_sql,
 )
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import load_json, row_dict
@@ -40,6 +44,20 @@ _VALID_CREDENTIAL_BINDING_MODES = {"grant", "disable"}
 _MANAGED_SECRET_REF_PREFIX = "".join(("managed_", "secret_", "ref", ":"))
 _UNSET = object()
 _WORKSPACE_PROFILE_EPOCH = re.compile(r"[0-9a-f]{32}")
+_WORKSPACE_HUB_READ_TIMEOUT_SECONDS = 5
+_WORKSPACE_HUB_POLICY_COLUMNS = (
+    "inline_policy_document_json",
+    "policy_document_json",
+    "path_scope_document_json",
+    "override_document_json",
+    "resolved_policy_document_json",
+    "rules_json",
+)
+_WORKSPACE_HUB_POLICY_LISTS = {
+    "allowed_tools", "denied_tools", "tool_names", "tool_patterns", "capabilities", "tool_modules", "module_ids",
+    "allow_capabilities", "allowed_capabilities", "denied_capabilities",
+    "path_allowlist_prefixes", "path_denylist_prefixes",
+}
 
 
 def _unique_workspace_policy_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -56,11 +74,11 @@ def _parse_workspace_policy_float(raw: str) -> float:
     return value
 
 
-def _parse_workspace_tool_profile_document(raw: object) -> dict[str, object] | None:
+def _decode_workspace_policy_json(raw: object) -> Any:
     if not isinstance(raw, str):
         return None
     try:
-        document = json.loads(
+        return json.loads(
             raw,
             object_pairs_hook=_unique_workspace_policy_fields,
             parse_constant=_parse_workspace_policy_float,
@@ -68,7 +86,17 @@ def _parse_workspace_tool_profile_document(raw: object) -> dict[str, object] | N
         )
     except (ValueError, RecursionError):
         return None
+
+
+def _parse_workspace_tool_profile_document(raw: object) -> dict[str, object] | None:
+    document = _decode_workspace_policy_json(raw)
     return document if isinstance(document, dict) else None
+
+
+def _is_workspace_policy_string_list(value: object) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(item, str) and item and item == item.strip() for item in value
+    )
 
 
 def _valid_workspace_profile_id(value: object) -> bool:
@@ -251,11 +279,145 @@ class WorkspaceToolProfileSnapshot:
     policy_document: dict[str, object]
 
 
+class WorkspaceHubPolicyReadError(RuntimeError):
+    """A stored Hub policy input cannot safely be used for preview."""
+
+
+def _validate_workspace_hub_policy_row(row: dict[str, Any] | None) -> None:
+    if not row or not _to_bool(row.get("is_active")):
+        return
+    for column in _WORKSPACE_HUB_POLICY_COLUMNS:
+        if column not in row:
+            continue
+        document = _parse_workspace_tool_profile_document(row[column])
+        if document is None:
+            raise WorkspaceHubPolicyReadError()
+        pack = document.get("governance_pack")
+        if pack is not None and (
+            not isinstance(pack, dict)
+            or any(
+                not isinstance(part, str) or not part or part != part.strip()
+                for part in (pack.get("pack_id"), pack.get("pack_version"))
+            )
+        ):
+            raise WorkspaceHubPolicyReadError()
+        if column == "rules_json":
+            continue
+        if any(
+            value is not None and (
+                (key in _WORKSPACE_HUB_POLICY_LISTS and not _is_workspace_policy_string_list(value))
+                or (key in {"conditions", "tool_tier_overrides"} and not isinstance(value, dict))
+            )
+            for key, value in document.items()
+        ):
+            if column in {"inline_policy_document_json", "policy_document_json"}:
+                # The resolver may skip this document after checking its governance pack.
+                row["_workspace_preview_invalid_policy_fields"] = True
+            else:
+                raise WorkspaceHubPolicyReadError()
+    requirements = "supported_environment_requirements_json"
+    if requirements in row and not _is_workspace_policy_string_list(_decode_workspace_policy_json(row[requirements])):
+        raise WorkspaceHubPolicyReadError()
+
+
+@dataclass(frozen=True, slots=True)
+class _WorkspaceHubReadPool:
+    """Only the Hub read operations, pinned to one guarded connection."""
+
+    repo: McpHubRepo
+    conn: Any
+    _initialized = True
+
+    @property
+    def pool(self) -> asyncpg.Pool | None:
+        return self.repo.db_pool.pool
+
+    async def fetchone(self, query: str, params: tuple[Any, ...]) -> dict[str, Any] | None:
+        row = await self.repo._conn_fetchone(self.conn, query, params)
+        _validate_workspace_hub_policy_row(row)
+        return row
+
+    async def fetchall(self, query: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+        rows = await self.repo._conn_fetchall(self.conn, query, params)
+        for row in rows:
+            _validate_workspace_hub_policy_row(row)
+        return rows
+
+
 @dataclass
 class McpHubRepo:
     """Data access for MCP Hub ACP profiles and external server configuration."""
 
     db_pool: DatabasePool
+
+    async def workspace_preview_claims_are_active(
+        self, *, owner_user_id: int, org_ids: list[int], team_ids: list[int],
+    ) -> bool:
+        """Validate only the carried scopes, using the preview's guarded snapshot."""
+        if not isinstance(self.db_pool, _WorkspaceHubReadPool):
+            return False
+        for org_id in org_ids:
+            row = await self.db_pool.fetchone(
+                """
+                SELECT 1
+                FROM org_members om
+                JOIN organizations o ON o.id = om.org_id
+                WHERE om.user_id = ? AND om.org_id = ?
+                  AND COALESCE(om.status, 'active') = 'active' AND o.is_active = TRUE
+                """,
+                (owner_user_id, org_id),
+            )
+            if row is None:
+                return False
+        for team_id in team_ids:
+            row = await self.db_pool.fetchone(
+                """
+                SELECT 1
+                FROM team_members tm
+                JOIN teams t ON t.id = tm.team_id
+                JOIN organizations o ON o.id = t.org_id
+                JOIN org_members om ON om.org_id = t.org_id AND om.user_id = tm.user_id
+                WHERE tm.user_id = ? AND tm.team_id = ?
+                  AND COALESCE(tm.status, 'active') = 'active'
+                  AND COALESCE(om.status, 'active') = 'active'
+                  AND t.is_active = TRUE AND o.is_active = TRUE
+                """,
+                (owner_user_id, team_id),
+            )
+            if row is None:
+                return False
+        return True
+
+    @asynccontextmanager
+    async def workspace_hub_read_snapshot(self) -> AsyncIterator[McpHubRepo | None]:
+        """Bind Hub reads to a bounded snapshot of the already initialized store."""
+        if not self.db_pool._initialized:
+            yield None
+            return
+
+        async with asyncio.timeout(_WORKSPACE_HUB_READ_TIMEOUT_SECONDS):
+            pg_pool = self.db_pool.pool
+            if pg_pool is not None:
+                async with pg_pool.acquire(timeout=_WORKSPACE_HUB_READ_TIMEOUT_SECONDS) as conn:
+                    async with conn.transaction(isolation="repeatable_read", readonly=True):
+                        # Refuse schema shadowing instead of silently changing which Hub the runtime reads.
+                        schemas = await conn.fetchval("SELECT pg_catalog.current_schemas(true)")
+                        if schemas != ["pg_catalog", "public"]:
+                            yield None
+                            return
+                        yield McpHubRepo(cast(DatabasePool, _WorkspaceHubReadPool(self, conn)))
+                return
+
+            uri = _workspace_profile_readonly_sqlite_uri(self.db_pool)
+            if uri is None:
+                yield None
+                return
+            async with aiosqlite.connect(uri, uri=True) as conn:
+                conn.row_factory = aiosqlite.Row
+                guarded = _GuardedSQLiteConnection(conn)
+                async with await guarded.execute("BEGIN"):
+                    pass
+                yield McpHubRepo(cast(DatabasePool, _WorkspaceHubReadPool(self, guarded)))
 
     async def ensure_tables(self) -> None:
         """Ensure MCP Hub tables are available on the current backend."""
@@ -840,7 +1002,7 @@ class McpHubRepo:
               AND pack_version = ?
               AND owner_scope_type = ?
               AND (
-                (owner_scope_id IS NULL AND ? IS NULL)
+                (owner_scope_id IS NULL AND CAST(? AS INTEGER) IS NULL)
                 OR owner_scope_id = ?
               )
             ORDER BY id DESC
@@ -1630,7 +1792,7 @@ class McpHubRepo:
             FROM mcp_capability_adapter_mappings
             WHERE owner_scope_type = ?
               AND (
-                (owner_scope_id IS NULL AND ? IS NULL)
+                (owner_scope_id IS NULL AND CAST(? AS INTEGER) IS NULL)
                 OR owner_scope_id = ?
               )
               AND capability_name = ?
@@ -1981,7 +2143,7 @@ class McpHubRepo:
         try:
             params = (profile_id, owner_user_id)
             row: dict[str, Any] | sqlite3.Row | None
-            if is_postgres:
+            if is_postgres or isinstance(self.db_pool, _WorkspaceHubReadPool):
                 row = await self.db_pool.fetchone(query, params)
             else:
                 uri = _workspace_profile_readonly_sqlite_uri(self.db_pool)

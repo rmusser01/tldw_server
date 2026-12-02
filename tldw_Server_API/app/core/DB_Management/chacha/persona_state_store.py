@@ -6,6 +6,7 @@ import json
 import sqlite3
 from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -34,6 +35,26 @@ if TYPE_CHECKING:
 
 _UNSET = object()
 _SEALED_VISUAL_PACK_STATUSES = frozenset({"active", "archived"})
+_CURRENT_PERSONA_POLICY = """
+    SELECT p.created_at AS profile_created_at, p.version AS profile_version,
+           r.id AS rule_id, r.version AS rule_version, r.persona_id AS rule_persona_id,
+           r.rule_kind, r.rule_name, r.allowed, r.require_confirmation,
+           r.max_calls_per_turn, r.deleted AS rule_deleted
+    FROM persona_profiles p
+    LEFT JOIN persona_policy_rules r ON r.persona_id = p.id AND r.user_id = p.user_id
+        AND (r.deleted <> TRUE OR r.deleted IS NULL)
+    WHERE p.id = ? AND p.user_id = ? AND p.is_active = TRUE AND p.deleted = FALSE
+    """
+_PERSONA_POLICY_ORDER = " ORDER BY r.rule_kind, r.rule_name, r.id"
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspacePersonaPolicySnapshot:
+    """Current saved rules and their storage evidence, not a portable authorization."""
+
+    profile_revision: tuple[str, int]
+    rule_revisions: tuple[tuple[int, int], ...]
+    rules: tuple[dict[str, object], ...]
 
 
 class PersonaStateStore:
@@ -4096,30 +4117,54 @@ class PersonaStateStore:
         if not all(isinstance(value, str) and value for value in (persona_id, user_id)):
             return None
         rows = self.execute_query(
-            """
-            SELECT r.persona_id AS rule_persona_id, r.rule_kind, r.rule_name, r.allowed,
-                   r.require_confirmation, r.max_calls_per_turn, r.deleted AS rule_deleted
-            FROM persona_profiles p
-            LEFT JOIN persona_policy_rules r ON r.persona_id = p.id AND r.user_id = p.user_id
-                AND (r.deleted <> TRUE OR r.deleted IS NULL)
-            WHERE p.id = ? AND p.user_id = ? AND p.is_active = TRUE AND p.deleted = FALSE
-            ORDER BY r.rule_kind, r.rule_name, r.id
-            """,
+            _CURRENT_PERSONA_POLICY + _PERSONA_POLICY_ORDER,
             (persona_id, user_id),
             read_only=True,
         ).fetchall()
         if not rows:
             return None
-
-        # Exclude only definite tombstones in SQL; invalid flags must still fail closed.
         flag_type = bool if self.backend_type == BackendType.POSTGRESQL else int
+        return self._project_current_persona_policy(rows, (flag_type,))
+
+    def get_workspace_persona_policy_snapshot(
+        self, *, persona_id: str, owner_id: str,
+    ) -> WorkspacePersonaPolicySnapshot | None:
+        """Read committed current Persona rules without past receipts or backend refresh."""
+        if not persona_id or not owner_id or owner_id != self._db.owner_user_id:
+            return None
+        # Overlarge rule sets are unavailable; never silently truncate a deny.
+        order = _PERSONA_POLICY_ORDER + " LIMIT 257"
+        rows = self._db.ctx.read_committed_revision_row(
+            _CURRENT_PERSONA_POLICY, target_id=persona_id, owner_id=owner_id, all_rows=True,
+            postgres_guard=" AND pg_catalog.current_setting('app.current_user_id', true) = p.user_id" + order,
+            sqlite_guard=order,
+        )
+        if not rows or len(rows) > 256:
+            return None
+        rules = self._project_current_persona_policy(rows, (bool, int))
+        created_at, version = rows[0]["profile_created_at"], rows[0]["profile_version"]
+        if rules is None or not created_at or type(version) is not int or version < 1:
+            return None
+        revisions: list[tuple[int, int]] = []
+        for row in rows:
+            if row["rule_persona_id"] is None:
+                continue
+            rule_id, rule_version = row["rule_id"], row["rule_version"]
+            if any(type(value) is not int or value < 1 for value in (rule_id, rule_version)):
+                return None
+            revisions.append((rule_id, rule_version))
+        return WorkspacePersonaPolicySnapshot((str(created_at), version), tuple(revisions), tuple(rules))
+
+    @staticmethod
+    def _project_current_persona_policy(rows: Iterable[Any], flag_types: tuple[type, ...]) -> list[dict[str, object]] | None:
+        # Exclude only definite tombstones in SQL; invalid flags must still fail closed.
         rules: list[dict[str, object]] = []
         for raw in rows:
             row = dict(raw)
             if row["rule_persona_id"] is None:
                 continue
             allowed, confirmation, deleted = row["allowed"], row["require_confirmation"], row["rule_deleted"]
-            if any(type(flag) is not flag_type or flag not in (0, 1) for flag in (allowed, confirmation, deleted)):
+            if any(type(flag) not in flag_types or flag not in (0, 1) for flag in (allowed, confirmation, deleted)):
                 return None
             kind, name, cap = row["rule_kind"], row["rule_name"], row["max_calls_per_turn"]
             if deleted or kind not in ("mcp_tool", "skill") or not isinstance(name, str) or not name.strip():

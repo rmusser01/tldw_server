@@ -125,6 +125,15 @@ class ConversationScopeRevision:
         return incarnation in (canonical.hex, str(canonical))
 
 
+@dataclass(frozen=True, slots=True)
+class WorkspacePreviewConversation:
+    """Owned scope and saved assistant identity observed in one committed read."""
+
+    scope: ConversationScopeRevision
+    assistant_kind: str | None
+    assistant_id: str | None
+
+
 class ConversationStore:
     """Focused persistence seam for conversation lifecycle and settings behavior."""
 
@@ -718,6 +727,29 @@ class ConversationStore:
 
         A database read failure propagates rather than supplying default evidence.
         """
+        row = self._read_scope_revision_row(conversation_id, owner_id=owner_id)
+        return self._scope_revision_from_row(row) if row is not None else None
+
+    def get_workspace_preview_conversation(
+        self, conversation_id: str, *, owner_id: str,
+    ) -> WorkspacePreviewConversation | None:
+        """Recover the saved assistant, never Workspace defaults or caller claims."""
+        row = self._read_scope_revision_row(conversation_id, owner_id=owner_id)
+        if row is None:
+            return None
+        scope = self._scope_revision_from_row(row)
+        if scope is None or scope.scope_type != "workspace":
+            return None
+        try:
+            kind, assistant_id, _, _ = self._normalize_conversation_assistant_identity(
+                character_id=row["character_id"], assistant_kind=row["assistant_kind"],
+                assistant_id=row["assistant_id"], persona_memory_mode=row["persona_memory_mode"],
+            )
+        except InputError:
+            return None
+        return WorkspacePreviewConversation(scope, kind, assistant_id)
+
+    def _read_scope_revision_row(self, conversation_id: str, *, owner_id: str) -> Any:
         if (
             not _is_scope_revision_id(owner_id)
             or owner_id != self._ctx.owner_user_id
@@ -725,10 +757,11 @@ class ConversationStore:
         ):
             return None
         query = (
-            "SELECT id, client_id, scope_type, workspace_id, source_incarnation_id, scope_epoch "
+            "SELECT id, client_id, scope_type, workspace_id, source_incarnation_id, scope_epoch, "
+            "character_id, assistant_kind, assistant_id, persona_memory_mode "
             "FROM conversations WHERE id = ? AND client_id = ? AND deleted = FALSE"
         )
-        row = self._ctx.read_committed_revision_row(
+        return self._ctx.read_committed_revision_row(
             query, target_id=conversation_id, owner_id=owner_id,
             postgres_guard="""
                 AND pg_catalog.current_setting('app.current_user_id', true) = conversations.client_id
@@ -747,8 +780,9 @@ class ConversationStore:
                 )
                 """,
         )
-        if row is None:
-            return None
+
+    @staticmethod
+    def _scope_revision_from_row(row: Any) -> ConversationScopeRevision | None:
         revision = ConversationScopeRevision(
             owner_id=row["client_id"],
             conversation_id=row["id"],

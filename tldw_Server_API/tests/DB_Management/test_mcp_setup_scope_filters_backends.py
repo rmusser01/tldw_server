@@ -2,6 +2,7 @@
 
 import json
 import secrets
+import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,9 +13,12 @@ import pytest_asyncio
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
+from tldw_Server_API.app.core.AuthNZ.membership_writer import TrustedMembershipReason, TrustedMembershipWriteContext
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_mcp_permission_profile_revisions_pg
+from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
 from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.Setup.first_run_state import FirstRunState, FirstRunStatus
 from tldw_Server_API.app.services.mcp_hub_service import McpHubService
@@ -74,7 +78,8 @@ async def _profile(repo, *, scope="global", owner=None, name="First-run default"
 
 
 async def _assignment(
-    repo, *, profile_id=None, scope="global", owner=None, target="default", target_id=None, conn=None
+    repo, *, profile_id=None, scope="global", owner=None, target="default", target_id=None,
+    document=None, approval_policy_id=None, path_scope_object_id=None, conn=None,
 ):
     return await repo.create_policy_assignment(
         target_type=target,
@@ -82,11 +87,497 @@ async def _assignment(
         owner_scope_type=scope,
         owner_scope_id=owner,
         profile_id=profile_id,
-        inline_policy_document={},
-        approval_policy_id=None,
+        path_scope_object_id=path_scope_object_id,
+        inline_policy_document=document or {},
+        approval_policy_id=approval_policy_id,
         actor_id=None,
         conn=conn,
     )
+
+
+_PREVIEW_MEMBERSHIP_CONTEXT = TrustedMembershipWriteContext(trusted_reason=TrustedMembershipReason.BOOTSTRAP)
+
+
+async def _preview_memberships(repo):
+    pool = repo.db_pool
+    async with pool.transaction() as conn:
+        result = await VersionedUserWriteGateway(pool.backend_type).insert_user(
+            conn,
+            values={
+                "uuid": str(uuid.uuid4()),
+                "username": "preview-owner",
+                "email": "preview-owner@example.com",
+                "password_hash": secrets.token_urlsafe(32),
+                "role": "user",
+                "is_active": True,
+                "is_verified": True,
+            },
+        )
+    owner = result.affected_user_ids[0]
+    scopes = AuthnzOrgsTeamsRepo(pool)
+    org = await scopes.create_organization_with_owner_membership(
+        name="Preview Org", owner_user_id=owner, context=_PREVIEW_MEMBERSHIP_CONTEXT,
+    )
+    team = await scopes.create_team(org_id=org["id"], name="Preview Team")
+    await scopes.add_team_member(team_id=team["id"], user_id=owner, context=_PREVIEW_MEMBERSHIP_CONTEXT)
+    return owner, org["id"], team["id"]
+
+
+async def test_workspace_hub_preview_uses_live_scope_and_keeps_candidate_separate(repo, monkeypatch):
+    from tldw_Server_API.app.services import mcp_hub_policy_resolver as hub
+
+    owner, org, team = await _preview_memberships(repo)
+    scopes = AuthnzOrgsTeamsRepo(repo.db_pool)
+    unclaimed = await scopes.create_team(org_id=org, name="Unclaimed Team")
+    await scopes.add_team_member(team_id=unclaimed["id"], user_id=owner, context=_PREVIEW_MEMBERSHIP_CONTEXT)
+    candidate = await repo.create_permission_profile(
+        name="Preview candidate",
+        owner_scope_type="user",
+        owner_scope_id=owner,
+        mode="custom",
+        policy_document={"allowed_tools": ["candidate-only"], "denied_tools": ["personal"]},
+        actor_id=None,
+    )
+    for scope, scope_owner, target, target_id, tool in (
+        ("global", None, "default", None, "global"),
+        ("org", org, "default", None, "org"),
+        ("team", team, "default", None, "team"),
+        ("user", owner, "default", None, "personal"),
+        ("user", owner, "group", "saved-group", "group"),
+        ("user", owner, "persona", "saved-persona", "persona"),
+        ("user", owner + 1, "default", None, "other-user"),
+        ("team", unclaimed["id"], "default", None, "unclaimed-team"),
+        ("user", owner, "persona", "other-persona", "other-persona"),
+    ):
+        await repo.create_policy_assignment(
+            target_type=target,
+            target_id=target_id,
+            owner_scope_type=scope,
+            owner_scope_id=scope_owner,
+            profile_id=None,
+            inline_policy_document={"allowed_tools": [tool], "denied_capabilities": ["sensitive"]},
+            approval_policy_id=None,
+            actor_id=None,
+        )
+    await repo.create_capability_adapter_mapping(
+        mapping_id="team.sensitive",
+        owner_scope_type="team",
+        owner_scope_id=team,
+        capability_name="sensitive",
+        adapter_contract_version=1,
+        resolved_policy_document={"allowed_tools": ["sensitive-tool"]},
+        supported_environment_requirements=[],
+        actor_id=None,
+    )
+    metadata = {
+        "org_ids": [org],
+        "team_id": team,
+        "group_id": "saved-group",
+        "persona_id": "saved-persona",
+        "mcp_policy_context_enabled": False,
+        "_mcp_effective_tool_policy": {"allowed_tools": ["stale-cache"]},
+    }
+    expected = await hub.McpHubPolicyResolver(repo).resolve_for_context(
+        user_id=owner, metadata={**metadata, "mcp_policy_context_enabled": True}
+    )
+    assignments_before = await repo.list_policy_assignments()
+    candidate_before = await repo.get_workspace_tool_profile_snapshot(candidate["id"], owner_user_id=owner)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("preview must not initialize or ensure Hub storage")
+
+    with monkeypatch.context() as guarded:
+        guarded.setattr(repo.db_pool, "initialize", unexpected)
+        guarded.setattr(hub, "get_db_pool", unexpected)
+        guarded.setattr(hub, "get_mcp_hub_policy_resolver", unexpected)
+        guarded.setattr(type(repo), "ensure_tables", unexpected)
+        preview = await hub.read_workspace_hub_preview_policy(
+            repo, owner_user_id=owner, metadata=metadata, candidate_profile_id=candidate["id"]
+        )
+        assert await hub.read_workspace_hub_preview_policy(
+            repo, owner_user_id=owner, metadata=metadata, candidate_profile_id=candidate["id"]
+        ) == preview
+        without_candidate = await hub.read_workspace_hub_preview_policy(repo, owner_user_id=owner, metadata=metadata)
+
+    assert preview is not None and without_candidate is not None
+    assert preview.effective_policy == without_candidate.effective_policy == expected
+    assert preview.effective_policy["allowed_tools"] == ["global", "org", "team", "personal", "group", "persona"]
+    assert preview.effective_policy["denied_tools"] == ["sensitive-tool"]
+    assert preview.candidate == candidate_before and preview.candidate is not None
+    assert preview.candidate.policy_document["allowed_tools"] == ["candidate-only"]
+    assert without_candidate.candidate is None
+    assert metadata["mcp_policy_context_enabled"] is False
+    assert await repo.list_policy_assignments() == assignments_before
+    assert await repo.get_workspace_tool_profile_snapshot(candidate["id"], owner_user_id=owner) == candidate_before
+
+
+@pytest.mark.parametrize("lost", ["org-claim", "org-membership", "team-membership", "team", "parent"])
+async def test_workspace_hub_preview_refuses_stale_claims(repo, lost):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import read_workspace_hub_preview_policy
+
+    owner, org, team = await _preview_memberships(repo)
+    metadata = {"team_ids": [team]}
+    if lost == "org-claim":
+        metadata["org_id"] = org + 1000
+    elif lost == "org-membership":
+        # Another user has neither membership; an active org alone does not authorize the claim.
+        owner += 1
+        metadata = {"org_ids": [org]}
+    elif lost == "team-membership":
+        await AuthnzOrgsTeamsRepo(repo.db_pool).remove_team_member(
+            team_id=team, user_id=owner, context=_PREVIEW_MEMBERSHIP_CONTEXT,
+        )
+    elif lost == "team":
+        await repo.db_pool.execute("UPDATE teams SET is_active = FALSE WHERE id = ?", (team,))
+    else:
+        await repo.db_pool.execute("UPDATE organizations SET is_active = FALSE WHERE id = ?", (org,))
+    assert await read_workspace_hub_preview_policy(repo, owner_user_id=owner, metadata=metadata) is None
+
+
+async def test_workspace_hub_preview_uses_only_verified_scope_ids(repo, monkeypatch):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import read_workspace_hub_preview_policy
+
+    owner, org, team = await _preview_memberships(repo)
+    scopes = AuthnzOrgsTeamsRepo(repo.db_pool)
+    unclaimed = await scopes.create_team(org_id=org, name="Unclaimed Team")
+    await scopes.add_team_member(team_id=unclaimed["id"], user_id=owner, context=_PREVIEW_MEMBERSHIP_CONTEXT)
+    await _assignment(repo, scope="org", owner=org, document={"allowed_tools": ["unclaimed-org"]})
+    await _assignment(repo, scope="team", owner=team, document={"allowed_tools": ["claimed-team"]})
+    await _assignment(repo, scope="team", owner=unclaimed["id"], document={"allowed_tools": ["unclaimed-team"]})
+    team_ids = [team]
+    verify = McpHubRepo.workspace_preview_claims_are_active
+
+    async def verify_then_edit(reader, **claims):
+        verified = await verify(reader, **claims)
+        team_ids.append(unclaimed["id"])
+        return verified
+
+    monkeypatch.setattr(McpHubRepo, "workspace_preview_claims_are_active", verify_then_edit)
+    preview = await read_workspace_hub_preview_policy(repo, owner_user_id=owner, metadata={"team_ids": team_ids})
+    assert preview is not None and preview.effective_policy["allowed_tools"] == ["claimed-team"]
+
+
+@pytest.mark.parametrize("has_active_team", [True, False], ids=["active-first", "plural-order"])
+async def test_workspace_hub_preview_preserves_capability_scope_precedence(repo, has_active_team):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import (
+        McpHubPolicyResolver,
+        read_workspace_hub_preview_policy,
+    )
+
+    owner, org, first_team = await _preview_memberships(repo)
+    scopes = AuthnzOrgsTeamsRepo(repo.db_pool)
+    second_team = (await scopes.create_team(org_id=org, name="Second Team"))["id"]
+    assert second_team > first_team
+    await scopes.add_team_member(team_id=second_team, user_id=owner, context=_PREVIEW_MEMBERSHIP_CONTEXT)
+    await _assignment(repo, document={"denied_capabilities": ["sensitive"]})
+    for team, tool in ((first_team, "notes.search"), (second_team, "media.search")):
+        await repo.create_capability_adapter_mapping(
+            mapping_id=f"team.{team}.sensitive",
+            owner_scope_type="team",
+            owner_scope_id=team,
+            capability_name="sensitive",
+            adapter_contract_version=1,
+            resolved_policy_document={"allowed_tools": [tool]},
+            supported_environment_requirements=[],
+            actor_id=None,
+        )
+    metadata = {"team_id": second_team, "team_ids": [first_team, second_team]} if has_active_team else {
+        "team_ids": [second_team, first_team],
+    }
+    ordinary = await McpHubPolicyResolver(repo).resolve_for_context(
+        user_id=owner, metadata={**metadata, "mcp_policy_context_enabled": True},
+    )
+    assert ordinary["denied_tools"] == ["media.search"]
+    preview = await read_workspace_hub_preview_policy(repo, owner_user_id=owner, metadata=metadata)
+    assert preview is not None and preview.effective_policy == ordinary
+
+
+async def _linked_approval(repo, *, mode):
+    await repo.db_pool.execute(
+        "INSERT INTO mcp_approval_policies (name, mode, rules_json) VALUES (?, ?, ?)",
+        ("Preview Approval", mode, '{"label":"private approval evidence"}'),
+    )
+    row = await repo.db_pool.fetchone("SELECT id FROM mcp_approval_policies WHERE name = ?", ("Preview Approval",))
+    return row["id"]
+
+
+async def test_workspace_hub_preview_linked_approval_precedes_inline_and_tracks_private_changes(repo, monkeypatch):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import read_workspace_hub_preview_policy as read
+
+    approval_id = await _linked_approval(repo, mode="ask_every_time")
+    await _assignment(repo, approval_policy_id=approval_id, document={"approval_mode": "allow_silently"})
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("preview must not evaluate or consume approvals")
+
+    monkeypatch.setattr(McpHubRepo, "find_active_approval_decision", unexpected)
+    monkeypatch.setattr(McpHubRepo, "consume_active_approval_decision", unexpected)
+    first = await read(repo, owner_user_id=7, metadata={})
+    assert first is not None and first.requires_confirmation is True
+    assert "private approval evidence" not in repr(first)
+    assert "private approval evidence" not in repr(first.effective_policy)
+
+    await repo.db_pool.execute(
+        "UPDATE mcp_approval_policies SET rules_json = ? WHERE id = ?", ('{"label":"changed"}', approval_id),
+    )
+    edited = await read(repo, owner_user_id=7, metadata={})
+    assert edited is not None and edited.requires_confirmation is True
+    assert edited.effective_policy == first.effective_policy and edited != first
+
+    await repo.db_pool.execute(
+        "UPDATE mcp_approval_policies SET updated_at = created_at + INTERVAL '1 second' WHERE id = ?"
+        if repo.db_pool.pool is not None
+        else "UPDATE mcp_approval_policies SET updated_at = datetime(created_at, '+1 second') WHERE id = ?",
+        (approval_id,),
+    )
+    revised = await read(repo, owner_user_id=7, metadata={})
+    assert revised is not None and revised.effective_policy == edited.effective_policy and revised != edited
+
+    await repo.db_pool.execute("UPDATE mcp_approval_policies SET is_active = FALSE WHERE id = ?", (approval_id,))
+    fallback = await read(repo, owner_user_id=7, metadata={})
+    assert fallback is not None and fallback.requires_confirmation is False
+
+
+async def test_workspace_hub_preview_refuses_only_effective_dangling_approval_link(repo):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import (
+        McpHubPolicyResolver,
+        read_workspace_hub_preview_policy,
+    )
+
+    deleted_id = await _linked_approval(repo, mode="ask_every_time")
+    await _assignment(repo, approval_policy_id=deleted_id, document={"approval_mode": "allow_silently"})
+    await repo.delete_approval_policy(deleted_id)
+    assert await repo.get_approval_policy(deleted_id) is None
+    ordinary = await McpHubPolicyResolver(repo).resolve_for_context(
+        user_id=7, metadata={"mcp_policy_context_enabled": True},
+    )
+    assert ordinary["approval_policy_id"] == deleted_id
+    assert await read_workspace_hub_preview_policy(repo, owner_user_id=7, metadata={}) is None
+
+    active_id = await _linked_approval(repo, mode="ask_every_time")
+    await _assignment(repo, scope="user", owner=7, approval_policy_id=active_id)
+    preview = await read_workspace_hub_preview_policy(repo, owner_user_id=7, metadata={})
+    assert preview is not None and preview.requires_confirmation
+    assert preview.effective_policy["approval_policy_id"] == active_id
+
+
+@pytest.mark.parametrize("layer", ["assignment", "approval"])
+@pytest.mark.parametrize(
+    "pack", [
+        {"pack_id": 9, "pack_version": "1.0"},
+        {"pack_id": "preview-pack"},
+        {"pack_id": "preview-pack", "pack_version": " 1.0 "},
+        None,
+    ],
+    ids=["number", "missing-version", "padded-version", "null"],
+)
+async def test_workspace_hub_preview_checks_pack_identity_before_activity(repo, monkeypatch, layer, pack):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import (
+        McpHubPolicyResolver,
+        read_workspace_hub_preview_policy,
+    )
+
+    document = {"governance_pack": pack}
+    approval_id = None
+    if layer == "approval":
+        approval_id = await _linked_approval(repo, mode="ask_every_time")
+        await repo.db_pool.execute(
+            "UPDATE mcp_approval_policies SET rules_json = ? WHERE id = ?", (json.dumps(document), approval_id),
+        )
+        await _assignment(repo, approval_policy_id=approval_id)
+    else:
+        await _assignment(repo, document=document)
+
+    ordinary = await McpHubPolicyResolver(repo).resolve_for_context(
+        user_id=7, metadata={"mcp_policy_context_enabled": True},
+    )
+    # Ordinary resolution still skips missing installs and treats incomplete identities as absent.
+    legacy_checks_activity = pack is not None and "pack_version" in pack
+    assert ordinary["enabled"] is (layer == "approval" or not legacy_checks_activity)
+    assert ordinary["approval_policy_id"] == (None if legacy_checks_activity else approval_id)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("malformed or absent pack identity must not reach the activity lookup")
+
+    monkeypatch.setattr(McpHubRepo, "get_governance_pack_by_identity", unexpected)
+    preview = await read_workspace_hub_preview_policy(repo, owner_user_id=7, metadata={})
+    if pack is None:
+        assert preview is not None and preview.effective_policy == ordinary
+        assert preview.requires_confirmation is (layer == "approval")
+    else:
+        assert preview is None
+
+
+@pytest.mark.parametrize(
+    ("inline", "linked_mode", "expected"),
+    [("ask_every_time", None, True), ("ask_every_time", "ask_on_sensitive_actions", False),
+     ("ask_outside_profile", None, False), ("temporary_elevation_allowed", None, False)],
+)
+async def test_workspace_hub_preview_only_marks_unconditional_confirmation(repo, inline, linked_mode, expected):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import read_workspace_hub_preview_policy
+
+    approval_id = None if linked_mode is None else await _linked_approval(repo, mode=linked_mode)
+    await _assignment(repo, approval_policy_id=approval_id, document={"approval_mode": inline})
+    preview = await read_workspace_hub_preview_policy(repo, owner_user_id=7, metadata={})
+    assert preview is not None and preview.requires_confirmation is expected
+
+
+@pytest.mark.parametrize("layer", ["assignment", "profile", "path", "override", "mapping", "approval"])
+async def test_workspace_hub_preview_refuses_bad_active_documents_without_changing_runtime(repo, layer):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import (
+        McpHubPolicyResolver,
+        read_workspace_hub_preview_policy,
+    )
+
+    profile = await _profile(repo)
+    if layer == "path":
+        await repo.db_pool.execute(
+            "INSERT INTO mcp_path_scope_objects (name, owner_scope_type, path_scope_document_json) VALUES (?, ?, ?)",
+            ("Invalid path", "global", '{"denied_tools": {}}'),
+        )
+        path = await repo.db_pool.fetchone("SELECT id FROM mcp_path_scope_objects WHERE name = ?", ("Invalid path",))
+    else:
+        path = None
+    approval_id = await _linked_approval(repo, mode="ask_every_time") if layer == "approval" else None
+    assignment = await _assignment(
+        repo, profile_id=profile["id"], path_scope_object_id=path["id"] if path else None,
+        approval_policy_id=approval_id, document={"capabilities": ["preview-cap"]} if layer == "mapping" else {},
+    )
+    if layer == "assignment":
+        await repo.db_pool.execute(
+            "UPDATE mcp_policy_assignments SET inline_policy_document_json = ? WHERE id = ?", ("{", assignment["id"]),
+        )
+    elif layer == "profile":
+        await repo.db_pool.execute(
+            "UPDATE mcp_permission_profiles SET policy_document_json = ? WHERE id = ?", ("[]", profile["id"]),
+        )
+    elif layer == "override":
+        await repo.upsert_policy_override(
+            assignment["id"], override_policy_document={"denied_capabilities": [False]}, broadens_access=False,
+            grant_authority_snapshot={}, actor_id=None,
+        )
+    elif layer == "mapping":
+        await repo.create_capability_adapter_mapping(
+            mapping_id="preview.cap", owner_scope_type="global", owner_scope_id=None, capability_name="preview-cap",
+            adapter_contract_version=1, resolved_policy_document={"allowed_tools": "unexpected-tool"},
+            supported_environment_requirements=[], actor_id=None,
+        )
+    elif layer == "approval":
+        await repo.db_pool.execute(
+            "UPDATE mcp_approval_policies SET rules_json = ? WHERE id = ?", ("null", approval_id),
+        )
+    ordinary = await McpHubPolicyResolver(repo).resolve_for_context(
+        user_id=7, metadata={"mcp_policy_context_enabled": True},
+    )
+    assert ordinary["enabled"] is True
+    assert await read_workspace_hub_preview_policy(repo, owner_user_id=7, metadata={}) is None
+
+
+async def test_workspace_hub_preview_preserves_explicit_null_and_ignores_inactive_policy(repo):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import read_workspace_hub_preview_policy
+
+    profile = await _profile(repo)
+    await repo.db_pool.execute(
+        "UPDATE mcp_permission_profiles SET policy_document_json = ?, is_active = FALSE WHERE id = ?",
+        ("[]", profile["id"]),
+    )
+    assignment = await _assignment(
+        repo, profile_id=profile["id"], document={"approval_mode": "ask_every_time", "denied_tools": ["existing-deny"]},
+    )
+    await repo.upsert_policy_override(
+        assignment["id"], override_policy_document={"approval_mode": None, "denied_tools": None},
+        broadens_access=False, grant_authority_snapshot={}, actor_id=None,
+    )
+    preview = await read_workspace_hub_preview_policy(repo, owner_user_id=7, metadata={})
+    assert preview is not None and preview.requires_confirmation is False
+    assert preview.effective_policy["resolved_policy_document"]["approval_mode"] is None
+    assert preview.effective_policy["denied_tools"] == ["existing-deny"]
+
+
+async def test_workspace_hub_preview_refuses_unavailable_candidate_and_uninitialized_store(repo, monkeypatch):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import read_workspace_hub_preview_policy
+
+    candidate = await _profile(repo, scope="user", owner=8)
+    assert await read_workspace_hub_preview_policy(
+        repo, owner_user_id=7, metadata={}, candidate_profile_id=candidate["id"]
+    ) is None
+    empty = await read_workspace_hub_preview_policy(repo, owner_user_id=7, metadata={})
+    assert empty is not None and empty.effective_policy["enabled"] is False
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("preview must not bootstrap an uninitialized store")
+
+    monkeypatch.setattr(repo.db_pool, "_initialized", False)
+    monkeypatch.setattr(repo.db_pool, "initialize", unexpected)
+    assert await read_workspace_hub_preview_policy(repo, owner_user_id=7, metadata={}) is None
+
+
+@pytest.mark.parametrize("repo", ["sqlite"], indirect=True)
+async def test_workspace_hub_preview_does_not_recreate_missing_sqlite(repo, monkeypatch, tmp_path):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import read_workspace_hub_preview_policy
+
+    missing = tmp_path / "missing" / "hub.db"
+    monkeypatch.setattr(repo.db_pool, "_sqlite_fs_path", str(missing))
+    monkeypatch.setattr(repo.db_pool, "db_path", str(missing))
+    assert await read_workspace_hub_preview_policy(repo, owner_user_id=7, metadata={}) is None
+    assert not missing.parent.exists()
+
+
+async def test_workspace_hub_preview_uses_one_snapshot_for_ceiling_and_candidate(repo, monkeypatch):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import read_workspace_hub_preview_policy
+
+    approval_id = await _linked_approval(repo, mode="ask_every_time")
+    assignment = await _assignment(repo, approval_policy_id=approval_id)
+    personal = await _assignment(repo, scope="user", owner=7)
+    candidate = await _profile(repo, scope="user", owner=7)
+    original = McpHubRepo.list_policy_assignments
+    committed = False
+
+    async def read_then_commit(snapshot_repo, **filters):
+        nonlocal committed
+        rows = await original(snapshot_repo, **filters)
+        if not committed:
+            committed = True
+            if repo.db_pool.pool is not None:
+                connection = snapshot_repo.db_pool.conn
+                assert await connection.fetchval("SELECT pg_catalog.current_setting('transaction_read_only')") == "on"
+                assert (
+                    await connection.fetchval("SELECT pg_catalog.current_setting('transaction_isolation')")
+                    == "repeatable read"
+                )
+            async with repo.db_pool.transaction() as writer:
+                await repo._conn_execute(
+                    writer,
+                    "UPDATE mcp_policy_assignments SET inline_policy_document_json = ? WHERE id IN (?, ?)",
+                    ('{"denied_tools":["new-ceiling"]}', assignment["id"], personal["id"]),
+                )
+                await repo._conn_execute(
+                    writer,
+                    "UPDATE mcp_permission_profiles SET policy_document_json = ? WHERE id = ?",
+                    ('{"denied_tools":["new-candidate"]}', candidate["id"]),
+                )
+                await repo._conn_execute(
+                    writer,
+                    "UPDATE mcp_approval_policies SET mode = ? WHERE id = ?",
+                    ("allow_silently", approval_id),
+                )
+        return rows
+
+    monkeypatch.setattr(McpHubRepo, "list_policy_assignments", read_then_commit)
+    first = await read_workspace_hub_preview_policy(
+        repo, owner_user_id=7, metadata={}, candidate_profile_id=candidate["id"]
+    )
+    fresh = await read_workspace_hub_preview_policy(
+        repo, owner_user_id=7, metadata={}, candidate_profile_id=candidate["id"]
+    )
+    assert first is not None and first.candidate is not None
+    assert first.effective_policy["denied_tools"] == []
+    assert first.requires_confirmation is True
+    assert first.candidate.policy_document == {"allow_capabilities": ["knowledge.search"]}
+    assert fresh is not None and fresh.candidate is not None
+    assert fresh.effective_policy["denied_tools"] == ["new-ceiling"]
+    assert fresh.requires_confirmation is False
+    assert fresh.candidate.policy_document == {"denied_tools": ["new-candidate"]}
 
 
 @pytest.mark.parametrize(
