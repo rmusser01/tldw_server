@@ -36,8 +36,8 @@ export const ContextFootprintPanel: React.FC<Props> = ({
   onReviewCharacterContext,
   onTrimLargestContextContributor
 }) => (
-  <div className="space-y-2 rounded-md border border-border bg-surface2 p-2">
-    <p className="text-xs font-medium text-text-muted">
+  <div className="space-y-2 rounded-md border border-border bg-surface2 p-2 text-caption">
+    <p className="font-medium text-text-muted">
       {toText(
         t(
           "playground:tokens.contextBreakdownTitle",
@@ -45,7 +45,7 @@ export const ContextFootprintPanel: React.FC<Props> = ({
         )
       )}
     </p>
-    <div className="space-y-1 text-xs text-text-muted">
+    <div className="space-y-1 text-text-muted">
       {rows
         .filter((entry) => entry.tokens > 0)
         .map((entry) => (
@@ -75,14 +75,14 @@ export const ContextFootprintPanel: React.FC<Props> = ({
       <button
         type="button"
         onClick={onClearPromptContext}
-        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface-hover hover:text-text"
+        className="rounded border border-border bg-surface px-2 py-0.5 text-text-subtle hover:bg-surface-hover hover:text-text"
       >
         {toText(t("playground:tokens.clearPromptContext", "Clear prompts"))}
       </button>
       <button
         type="button"
         onClick={onClearPinnedSourceContext}
-        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface-hover hover:text-text"
+        className="rounded border border-border bg-surface px-2 py-0.5 text-text-subtle hover:bg-surface-hover hover:text-text"
       >
         {toText(
           t("playground:tokens.clearPinnedContext", "Clear pinned sources")
@@ -91,14 +91,14 @@ export const ContextFootprintPanel: React.FC<Props> = ({
       <button
         type="button"
         onClick={onClearHistoryContext}
-        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface-hover hover:text-text"
+        className="rounded border border-border bg-surface px-2 py-0.5 text-text-subtle hover:bg-surface-hover hover:text-text"
       >
         {toText(t("playground:tokens.clearHistoryContext", "Clear history"))}
       </button>
       <button
         type="button"
         onClick={onCreateSummaryCheckpoint}
-        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface-hover hover:text-text"
+        className="rounded border border-border bg-surface px-2 py-0.5 text-text-subtle hover:bg-surface-hover hover:text-text"
       >
         {toText(
           t(
@@ -110,7 +110,7 @@ export const ContextFootprintPanel: React.FC<Props> = ({
       <button
         type="button"
         onClick={onReviewCharacterContext}
-        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface-hover hover:text-text"
+        className="rounded border border-border bg-surface px-2 py-0.5 text-text-subtle hover:bg-surface-hover hover:text-text"
       >
         {toText(
           t("playground:tokens.reviewCharacterContext", "Review character")
@@ -118,7 +118,7 @@ export const ContextFootprintPanel: React.FC<Props> = ({
       </button>
     </div>
     {typeof nonMessageContextPercent === "number" && (
-      <p className="text-[11px] text-text-subtle">
+      <p className="text-text-subtle">
         {toText(
           t("playground:tokens.nonMessageShare", "Non-message context share")
         )}
@@ -127,7 +127,7 @@ export const ContextFootprintPanel: React.FC<Props> = ({
       </p>
     )}
     {showNonMessageContextWarning && (
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-warn/40 bg-warn/10 px-2 py-1 text-xs text-warn">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-warn/40 bg-warn/10 px-2 py-1 text-warn">
         <span>
           {toText(
             t(
@@ -140,7 +140,7 @@ export const ContextFootprintPanel: React.FC<Props> = ({
         <button
           type="button"
           onClick={onTrimLargestContextContributor}
-          className="rounded border border-warn/40 bg-surface px-2 py-0.5 text-[11px] font-medium text-warn hover:bg-warn/10"
+          className="rounded border border-warn/40 bg-surface px-2 py-0.5 font-medium text-warn hover:bg-warn/10"
         >
           {toText(
             t(
