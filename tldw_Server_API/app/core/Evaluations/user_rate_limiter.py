@@ -24,7 +24,7 @@ import threading
 import time
 import warnings
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from collections.abc import Callable
 from typing import Any, Optional
@@ -574,7 +574,7 @@ class UserRateLimiter:
             conn.execute("BEGIN IMMEDIATE")
             progress = conn.execute(progress_sql, (user_id,)).fetchone()
             if progress is None or progress[0] is not None:
-                through = progress[0] if progress else date.max.isoformat()
+                through = progress[0] if progress else datetime.max.date().isoformat()
                 days = conn.execute("""
                     SELECT date FROM daily_usage WHERE user_id = ? AND date <= ?
                     ORDER BY date DESC LIMIT 9
