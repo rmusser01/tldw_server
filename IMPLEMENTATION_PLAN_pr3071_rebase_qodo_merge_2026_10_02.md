@@ -5191,7 +5191,7 @@ first-class Watchlists directory.
 responses without altering production, assertion behavior, or timeouts;
 verify the finite fixture, types, normal preflight and exact-head hosted
 diagnostic.
-**Status**: In Progress
+**Status**: Complete
 
 - Published `dcf73a4631` with normal history. Its normal Required Checks,
   license audit and actionlint succeeded. The normal dev lane did not run
@@ -5211,3 +5211,103 @@ diagnostic.
   handler was added; the final finite fixture passed all five cases.
 - ADR assessment: no new decision. This is a test fixture correction for
   the existing Watchlists domain and API. Native acceptance still applies.
+- Normally published as `e5291067dd`. The exact-head mock diagnostic
+  `46925411904`, job `143618629863`, passed all 47 cases with no skips
+  or retries, including the previously failing Watchlists journey.
+  The predecessor's original failure remains separate.
+- At the follow-up check, required PR checks and the trusted license
+  status had not been reported for this head; the diagnostic is not a
+  substitute. The newest dev preview had no conflicts. The overall task
+  stays In Progress: actual owning hosted coverage and native live Stop
+  proof, followed by normal landing and owned cleanup, remain outstanding.
+
+## Stage 81: Restore Normal PR Check Delivery
+**Goal**: Obtain the required PR workflow and trusted license verdict on
+`e5291067dd` via their configured GitHub events.
+**Success Criteria**: Read both exact-head runs and their actual verdicts.
+Do not use the separately dispatched mock browser run as a required check.
+**Status**: Complete
+
+- GitHub recorded the regular owner push at 16:24:45 UTC on 2026-12-02.
+  Both relevant workflows are enabled, their definitions were unchanged
+  from the passing parent, and neither normal workflow started on this
+  head. No trusted license status was posted. All 15 review threads are
+  resolved, and the PR is open, non-draft, mergeable, and not armed.
+- [GitHub incident 121bhnw0ptrb](https://www.githubstatus.com/incidents/121bhnw0ptrb)
+  reports delayed webhooks and workflows that may fail to start. The
+  exact PR sync event's internal disposition is not exposed. Leave
+  the PR open while service is degraded so any delayed runs can arrive.
+- After recovery, verify the current head and absence of normal runs.
+  If both are still missing, use the queue's documented one-time
+  close/reopen of the same unarmed PR to send a fresh `reopened` event.
+  Do not change code, rules, variables, tags, or the PR body to get a
+  check. Do not dispatch a protected gate or arm auto-merge to trigger CI.
+- ADR assessment: no new decision. This is operational recovery of
+  existing triggers and leaves the required checks and acceptance intact.
+- GitHub marked Actions, Webhooks, and Pull Requests operational. Exact
+  head and branch-indexed APIs still showed neither normal workflow.
+  With direct authorization, closed PR #3071 at 19:21:26 UTC and reopened
+  it at 19:21:31 UTC on 2026-12-02. The timeline contains exactly those two
+  events. The PR is open and unarmed on the unchanged `e5291067dd`, and
+  the human summary is byte-identical. The one close/reopen is consumed;
+  verify the new workflow results without another lifecycle change.
+- The normal `pull_request` Required Checks run `46950902652` and its
+  aggregate job `143718157238` completed successfully. The actual run had
+  six successful jobs and nineteen skipped jobs, with zero failures. The
+  seven legacy ruleset aliases reported their configured `SKIPPED` state,
+  not seven independent successful test runs.
+- The normal `pull_request_target` trusted audit `46950901975`, job
+  `143711505402`, succeeded and GitHub Actions posted
+  `frontend-license-policy/trusted/dev=success` on this exact head. All
+  five exact-head workflows had completed with no failed jobs. No source
+  correction, retry, or gate bypass was needed.
+- No merge or cleanup. The hosted CI used base `c0732c8f3c`; independently
+  read latest dev was `c67eebfaaf`, and the PR is still open, behind, and
+  unarmed. This normal dev run did not execute the owning Chat executors,
+  ChaCha PostgreSQL or browser E2E lanes. Native acceptance and broader
+  owning qualification remain outstanding.
+
+## Stage 82: Update the Unarmed PR to Current Dev
+**Goal**: Add the current `dev` history to PR #3071 without rewriting its
+published history or disturbing the existing PR body.
+**Success Criteria**: Verify the exact union, review and test the affected
+frontend paths, pass normal preflight, then observe real required CI and
+trusted license results on the new published head. Do not arm, merge, or
+clean up until broader owning and native acceptance actually qualify.
+**Status**: In Progress
+
+- [x] Independently checked the unarmed PR head `e5291067dd`, current
+  `dev` at `c67eebfaaf`, and queue mode `on`. The conflict-free preview
+  adds 191 paths: 14 frontend, five design docs and 172 Backlog entries.
+  It keeps both parents' tests in `TldwApiClient.request-scope.test.ts`;
+  the other 190 incoming paths are exactly the `dev` versions.
+- [x] Verified the normal local merge against the preview. Independent
+  review found an Items post-write refresh could join a pre-write GET.
+  The finite real-client/transport-double test failed before the fix.
+  List reads now own cancellation and a late obsolete result cannot
+  update the list. Follow-up review found no remaining issue in scope.
+  Affected UI and Notes save-ownership selections passed 378 and 56.
+  Backend and migration sources did not change.
+- [x] Verified WebUI production, tokens, unchanged budgets, types, source
+  lint, hook rules and import cycles, plus Chrome production, tokens and
+  strict compile. Nothing was served or browser-loaded. The original
+  WebUI-owned run failed one path-sensitive collection test; only the
+  test fixture was corrected, with the collection guard unchanged.
+  Scoped review completed and the full WebUI-owned rerun had 2,846
+  passes, 14 existing skips and no failures.
+- [ ] Run normal preflight on the combined candidate and preserve the
+  earlier live PostgreSQL fixture evidence without relabeling its scope.
+- [ ] Verify live head, dev and queue again; publish the qualified normal
+  merge using the exact old-head guard. Observe the actual new-hosted
+  required CI and separately trusted license results.
+- ADR required: no. The merge adopts existing accepted dev changes and
+  introduces no new durable decision. Preserve ADR-059 task tracking and
+  ADR-063 queue operation.
+- The supplemental 3,088-file shared UI run was interrupted after real
+  failures, exit 130, with no final JSON. It is not qualification. Six
+  reported failures reproduced with identical case names and errors in
+  focused candidate and published-parent runs: one Companion Home stale
+  request expectation, two Monaco cases without a jsdom canvas context,
+  and three Playground cases where the first polling query is absent.
+  This is inherited failure evidence, not a fix or a full-suite pass.
+  No changes were made to those fixtures or to their deadlines.
