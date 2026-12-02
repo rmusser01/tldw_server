@@ -25,7 +25,7 @@
 
 ## Stage 2: MCP Hub Revocation Evidence
 
-**Status:** Implemented; SQLite verified, PostgreSQL pending
+**Status:** Implemented; SQLite verified and PostgreSQL qualified in Stage 5
 
 - [x] Add and backfill an eligibility epoch and policy review revision in SQLite AuthNZ v112 and a PostgreSQL schema-owner migration helper. Triggers issue a fresh epoch on insert and on actual active, owner-scope, or path-scope transitions, including transitions from older writers after migration. Only changes to mode or the saved policy document advance the separate review revision. Metadata-only updates leave both tokens current.
 - [x] Add typed snapshots to `McpHubRepo`. Read and compare exact current evidence for an active, unlinked personal profile with the verified owner, in the same read as its policy document. Refuse evidence without an initialized pool and the revision schema. The SQLite read opens only an existing file in read-only mode. Preserve ordinary Hub CRUD and the serving connection's SQL guard.
@@ -33,23 +33,34 @@
 
 ## Stage 3: Conversation Scope Evidence
 
-**Status:** Implemented; SQLite verified, PostgreSQL pending
+**Status:** Implemented; SQLite verified and PostgreSQL qualified in Stage 5
 
 - [x] Add and migrate a private conversation scope epoch in the ChaCha SQLite and PostgreSQL registries. Row triggers advance it only on actual scope, owner, or deletion-state changes (including Sync and foreign-key actions). Reuse the native immutable source incarnation for physical row identity; do not reuse Sync version or receipt history as the scope epoch.
 - [x] Add an owner-scoped revision read and comparison in `ConversationStore`. Read the scope pair, source incarnation and epoch from one owned live row, including legacy chats without receipts. Reject malformed scope pairs, open transactions, and missing or disabled revision guards; never substitute a default epoch. Existing Chat admission still owns Workspace membership and authority; Persona and startup receipt semantics are unchanged.
 - [x] Cover creation, metadata-only updates, Sync moves away and back at a reused version, liveness transitions, missing or wrong owner, and same-ID recreation, plus upgrade/reopen and startup coverage without activating tool paths. The new cases are parameterized over the official SQLite and PostgreSQL fixtures.
-- [x] Verify the selected SQLite/structural suites and Workspace API (197 cases). A committed move is visible even while an older SQLite cursor is open because the revision read uses a dedicated read-only connection for the actual backend's file. The live PostgreSQL variants were not run.
+- [x] Verify the selected SQLite/structural suites and Workspace API (197 cases). A committed move is visible even while an older SQLite cursor is open because the revision read uses a dedicated read-only connection for the actual backend's file. See Stage 5 for the subsequent PostgreSQL verification.
 
 ## Stage 4: Verification
 
 **Status:** Local evidence recorded; activation pending
 
 - [x] Verify that the active Workspace API keeps `tool_policy_profile_id` null-only: PATCH rejects a non-null value without changing the Workspace; legacy PUT ignores all assistant defaults and preserves the stored defaults.
-- [x] Run scoped local tests (332 unique passes, including SQLite migration and persistence), compilation, Ruff and raw touched-scope Bandit. Record exact coverage and open gates in TASK-13246. Live PostgreSQL was not run; the isolated service was unavailable.
+- [x] Run scoped local tests (332 unique passes, including SQLite migration and persistence), compilation, Ruff and raw touched-scope Bandit. Record exact coverage and open gates in TASK-13246. The isolated PostgreSQL service was unavailable for this initial run; Stage 5 records separate live evidence.
 - [x] Independently review the diff and address discovery, scope-transaction, trigger-readiness, and Hub read-only findings. The draft keeps owner-only PostgreSQL migration integration separate from the serving paths.
 - Run the Docs/Backlog tests and configured pre-commit checks as part of the draft handoff.
 
+## Stage 5: PostgreSQL Owner Migration And Qualification
+
+**Status:** Owner migration and backend cases verified; activation out of scope
+
+**ADR check:** No new ADR. The operator migration implements [Proposed ADR-121](../../ADR/121-workspace-tool-profile-admission.md) without changing serving authority, binding, or dispatch.
+
+- [x] In `AuthNZ/run_migrations.py`, add the opt-in `--mcp-hub-revisions` command. Require an explicit `TLDW_AUTHNZ_MIGRATION_DSN` with a PostgreSQL host, user, and database; never fall back to serving settings. Refuse SQLite migration flags in this mode and keep connection diagnostics free of DSN values. Use one bounded owner connection after ordinary Hub initialization, not a raw serving pool.
+- [x] In `AuthNZ/pg_migrations_extra.py`, confirm ownership of the existing public Hub relation and authority to install its trigger before any lock or DDL. Verify the entire revision guard before treating reapplication as a no-op. Repairing an incomplete guard rekeys eligibility; a healthy reapplication leaves revisions alone.
+- [x] Exercise the command on an official isolated PostgreSQL 18.6 database: owner backfill, healthy reapplication, real non-owner refusal, explicit target validation, incomplete-guard repair, and refusal to use a shadowed relation. The Hub, ChaCha revision, upgrade, and Workspace lifecycle runs reconcile to 156 distinct live PostgreSQL passes and nine offline CLI or ownership checks. The two skips are inapplicable SQLite parameters of a PostgreSQL-only case, not backend-unavailable skips. A separate 89 SQLite cases passed, including the null-only Workspace defaults contract.
+- [x] Document the owner-only command in the PostgreSQL setup guide and record the backend and static evidence in TASK-13246. The command was applied only to disposable test databases. It was not run against a serving database.
+
 ## Before Exposing Preview
 
-- Integrate the PostgreSQL Hub helper with an authorized schema-owner deployment step for the expected public Hub relation, not the serving pool. Run both stores' live PostgreSQL upgrade and regression cases. A historical database restore or a period without revision triggers is not covered by a successful comparison.
+- Plan the operator rollout for the actual AuthNZ database. Do not treat a historical database restore or a period without revision triggers as covered by a successful comparison.
 - Establish current Workspace membership and binding evidence and an authoritative tool catalog with definition revision evidence. A conditional name from the registry, or a matching revision read, is not permission to bind or dispatch.
