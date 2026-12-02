@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timezone
-from typing import Any, Literal, NotRequired, Optional, TypedDict
+from typing import Any, Callable, Literal, NotRequired, Optional, TypedDict
 
 from loguru import logger
 
@@ -1439,33 +1439,62 @@ class EvaluationsDatabase:
                 stats_json=stats_json,
                 metadata_json=metadata_json,
             )
-        arm_id = f"arm_{test_id}_{arm_index}"
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                INSERT INTO embedding_abtest_arms (arm_id, test_id, arm_index, provider, model_id, dimensions,
-                    collection_hash, pipeline_hash, collection_name, status, stats_json, metadata_json)
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(arm_id) DO UPDATE SET
-                    provider=excluded.provider,
-                    model_id=excluded.model_id,
-                    dimensions=excluded.dimensions,
-                    collection_hash=excluded.collection_hash,
-                    pipeline_hash=excluded.pipeline_hash,
-                    collection_name=excluded.collection_name,
-                    status=excluded.status,
-                    stats_json=excluded.stats_json,
-                    metadata_json=excluded.metadata_json
-                """,
-                (
-                    arm_id, test_id, arm_index, provider, model_id, dimensions,
-                    collection_hash, pipeline_hash, collection_name, status,
-                    json.dumps(stats_json) if stats_json else None,
-                    json.dumps(metadata_json) if metadata_json else None,
-                )
+            arm_id = self._write_abtest_arm(
+                conn, test_id, arm_index, provider, model_id, dimensions, collection_hash,
+                pipeline_hash, collection_name, status, stats_json, metadata_json,
             )
             conn.commit()
+        return arm_id
+
+    @staticmethod
+    def _write_abtest_arm(
+        conn,
+        test_id: str,
+        arm_index: int,
+        provider: str,
+        model_id: str,
+        dimensions: int | None,
+        collection_hash: str | None,
+        pipeline_hash: str | None,
+        collection_name: str | None,
+        status: str,
+        stats_json: dict[str, Any] | None = None,
+        metadata_json: dict[str, Any] | None = None,
+    ) -> str:
+        """Write one arm on the transaction already selected by its caller."""
+        arm_id = f"arm_{test_id}_{arm_index}"
+        conn.execute(
+            """
+            INSERT INTO embedding_abtest_arms (arm_id, test_id, arm_index, provider, model_id, dimensions,
+                collection_hash, pipeline_hash, collection_name, status, stats_json, metadata_json)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(arm_id) DO UPDATE SET
+                provider=excluded.provider,
+                model_id=excluded.model_id,
+                dimensions=excluded.dimensions,
+                collection_hash=excluded.collection_hash,
+                pipeline_hash=excluded.pipeline_hash,
+                collection_name=excluded.collection_name,
+                status=excluded.status,
+                stats_json=excluded.stats_json,
+                metadata_json=excluded.metadata_json
+            """,
+            (
+                arm_id,
+                test_id,
+                arm_index,
+                provider,
+                model_id,
+                dimensions,
+                collection_hash,
+                pipeline_hash,
+                collection_name,
+                status,
+                json.dumps(stats_json) if stats_json is not None else None,
+                json.dumps(metadata_json) if metadata_json is not None else None,
+            ),
+        )
         return arm_id
 
     @contextmanager
@@ -1486,6 +1515,67 @@ class EvaluationsDatabase:
                     )
                     yield conn
 
+    def claim_reusable_abtest_arm(
+        self,
+        *,
+        test_id: str,
+        arm_index: int,
+        candidate: dict[str, Any],
+        owner: str | None,
+        collection_hash: str,
+        pipeline_hash: str,
+        dimensions: int | None,
+        remove_collection: Callable[[str], bool],
+    ) -> str | None:
+        """Claim a still-live donor after the vector client checked its collection."""
+        arm_id = f"arm_{test_id}_{arm_index}"
+        with self._abtest_collection_transaction(owner) as conn:
+            donor = conn.execute(
+                """
+                SELECT a.* FROM embedding_abtest_arms a
+                JOIN embedding_abtests src ON src.test_id = a.test_id
+                JOIN embedding_abtests dst ON dst.test_id = ?
+                WHERE a.arm_id = ? AND a.collection_name = ? AND a.collection_hash = ?
+                  AND a.status = 'ready' AND COALESCE(src.created_by, '') = COALESCE(dst.created_by, '')
+                  AND COALESCE(dst.created_by, '') = ?
+                """,
+                (test_id, candidate["arm_id"], candidate["collection_name"], collection_hash, owner or ""),
+            ).fetchone()
+            if not donor:
+                return None
+            if donor["arm_id"] == arm_id:
+                conn.execute(
+                    "UPDATE embedding_abtest_arms SET pipeline_hash = ? WHERE arm_id = ?", (pipeline_hash, arm_id)
+                )
+                return arm_id
+
+            self._release_previous_abtest_arm(conn, arm_id, donor["collection_name"], owner, remove_collection)
+            original = self._json_maybe(donor["metadata_json"])
+            original = original if isinstance(original, dict) else {}
+            borrower = dict(original, shared_collection=True, shared_origin_test_id=donor["test_id"])
+            prior = original.get("shared_with")
+            shared_with = {value for value in prior if isinstance(value, str)} if isinstance(prior, list) else set()
+            shared_with.add(test_id)
+            original = dict(original, shared_collection=True, shared_with=sorted(shared_with))
+            conn.execute(
+                "UPDATE embedding_abtest_arms SET metadata_json = ? WHERE arm_id = ?",
+                (json.dumps(original), donor["arm_id"]),
+            )
+            return self._write_abtest_arm(
+                conn,
+                test_id,
+                arm_index,
+                donor["provider"],
+                donor["model_id"],
+                donor["dimensions"] or dimensions,
+                collection_hash,
+                pipeline_hash,
+                donor["collection_name"],
+                "ready",
+                self._json_maybe(donor["stats_json"]),
+                borrower,
+            )
+
     def _other_abtest_collection_ref(self, conn, name: str, arm_id: str, owner: str | None) -> bool:
         query = """SELECT 1 FROM embedding_abtest_arms a JOIN embedding_abtests t ON t.test_id = a.test_id
                    WHERE a.collection_name = ? AND a.arm_id <> ?"""
@@ -1495,6 +1585,86 @@ class EvaluationsDatabase:
         else:
             query += " AND COALESCE(t.created_by, '') = ''"
         return conn.execute(query, params).fetchone() is not None
+
+    def _release_previous_abtest_arm(
+        self,
+        conn,
+        arm_id: str,
+        replacement: str,
+        owner: str | None,
+        remove_collection: Callable[[str], bool],
+    ) -> None:
+        row = conn.execute("SELECT collection_name FROM embedding_abtest_arms WHERE arm_id = ?", (arm_id,)).fetchone()
+        name = row["collection_name"] if row else None
+        if name and name != replacement and not self._other_abtest_collection_ref(conn, name, arm_id, owner):
+            remove_collection(name)
+
+    def start_abtest_arm_build(
+        self,
+        *,
+        test_id: str,
+        arm_index: int,
+        owner: str | None,
+        collection_name: str,
+        provider: str,
+        model_id: str,
+        dimensions: int | None,
+        collection_hash: str,
+        pipeline_hash: str,
+        remove_collection: Callable[[str], bool],
+    ) -> tuple[str, str]:
+        """Reserve a build generation before writing vectors, preserving any borrowers."""
+        arm_id = f"arm_{test_id}_{arm_index}"
+        with self._abtest_collection_transaction(owner) as conn:
+            previous = conn.execute("SELECT status FROM embedding_abtest_arms WHERE arm_id = ?", (arm_id,)).fetchone()
+            if (previous and previous["status"] != "pending") or self._other_abtest_collection_ref(
+                conn, collection_name, arm_id, owner
+            ):
+                collection_name = f"{collection_name}_{uuid.uuid4().hex}"
+            self._release_previous_abtest_arm(conn, arm_id, collection_name, owner, remove_collection)
+            self._write_abtest_arm(
+                conn,
+                test_id,
+                arm_index,
+                provider,
+                model_id,
+                dimensions,
+                collection_hash,
+                pipeline_hash,
+                collection_name,
+                "building",
+            )
+        return arm_id, collection_name
+
+    def finish_abtest_arm_build(
+        self,
+        *,
+        arm_id: str,
+        owner: str | None,
+        collection_name: str,
+        status: str,
+        dimensions: int | None,
+        stats: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+        publish: Callable[[], None] | None = None,
+    ) -> bool:
+        """Publish bytes and readiness only while this build still owns its reservation."""
+        with self._abtest_collection_transaction(owner) as conn:
+            updated = conn.execute(
+                """UPDATE embedding_abtest_arms SET status = ?, dimensions = ?, stats_json = ?, metadata_json = ?
+                   WHERE arm_id = ? AND collection_name = ? AND status = 'building'""",
+                (
+                    status,
+                    dimensions,
+                    json.dumps(stats),
+                    json.dumps(metadata) if metadata else None,
+                    arm_id,
+                    collection_name,
+                ),
+            ).rowcount
+            if updated and publish is not None:
+                publish()
+            return bool(updated)
 
     def _abtest_collection_owner(self, test_id: str, created_by: str | None):
         with self.get_connection() as conn:
