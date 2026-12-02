@@ -2,10 +2,11 @@
 
 import asyncio
 import sys
+from datetime import timedelta
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Workflows.adapters import get_adapter
@@ -173,6 +174,8 @@ async def test_invalid_grading_options_do_not_produce_a_grade(settings, error):
     assert result == {"error": error, "score": 0, "results": []}  # nosec B101
 
 
+# The first integer draw discovers constants across all modules loaded by the mounted API.
+@settings(deadline=timedelta(seconds=5))
 @given(
     expected=st.sets(st.sampled_from(("A", "B", "C")), min_size=1),
     submitted=st.lists(st.sampled_from(("A", "B", "C", "D")), max_size=8),
