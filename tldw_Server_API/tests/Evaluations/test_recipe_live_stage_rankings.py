@@ -16,7 +16,7 @@ from tldw_Server_API.tests.Evaluations.test_recipe_runs_jobs_worker import _rag_
 from tldw_Server_API.tests.helpers.run_config_spy import spy_from_kwargs
 
 
-def _setup(tmp_path, monkeypatch, owner, *, rerank):
+def _setup(tmp_path, monkeypatch, owner, *, rerank, strategy=None):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
     db = EvaluationsDatabase(str(tmp_path / "eval.db"))
     service = RecipeRunsService(db=db, user_id=owner)
@@ -27,7 +27,7 @@ def _setup(tmp_path, monkeypatch, owner, *, rerank):
         top_k=2,
         enable_reranking=rerank,
         rerank_top_k=1,
-        reranking_strategy="flashrank" if rerank else "none",
+        reranking_strategy=strategy or ("flashrank" if rerank else "none"),
     )
     record = service.create_run(
         "rag_retrieval_tuning",
@@ -51,9 +51,17 @@ def _setup(tmp_path, monkeypatch, owner, *, rerank):
     return db, service, job
 
 
-@pytest.mark.parametrize(("owner", "rerank", "keep"), [("41", True, True), ("42", False, True), ("43", True, False)])
-def test_live_tuning_persists_actual_bounded_rankings(tmp_path, monkeypatch, owner, rerank, keep):
-    db, service, job = _setup(tmp_path, monkeypatch, owner, rerank=rerank)
+@pytest.mark.parametrize(
+    ("owner", "rerank", "keep", "strategy"),
+    [
+        ("41", True, True, "flashrank"),
+        ("42", False, True, "none"),
+        ("43", True, False, "flashrank"),
+        ("50", True, True, "none"),
+    ],
+)
+def test_live_tuning_persists_actual_bounded_rankings(tmp_path, monkeypatch, owner, rerank, keep, strategy):
+    db, service, job = _setup(tmp_path, monkeypatch, owner, rerank=rerank, strategy=strategy)
     calls = []
     pipeline_options = spy_from_kwargs(monkeypatch)
 
@@ -99,11 +107,11 @@ def test_live_tuning_persists_actual_bounded_rankings(tmp_path, monkeypatch, own
     actual_owner, media, notes = calls[0][0]
     assert actual_owner == owner and media.parent.name == notes.parent.name == owner  # nosec B101
     assert [h["chunk_id"] for h in first] == ["chunk-10", "chunk-20"]  # nosec B101
-    expected = (["chunk-20"] if keep else []) if rerank else ["chunk-10", "chunk-20"]
+    expected = (["chunk-20"] if keep else []) if rerank and strategy != "none" else ["chunk-10", "chunk-20"]
     assert [h["chunk_id"] for h in final] == expected  # nosec B101
     assert [h["grade"] for h in first] == [0, 3]  # nosec B101
     assert query["metrics"]["post_rerank_hit_count"] == len(expected)  # nosec B101
-    expected_ndcg = (1 if keep else 0) if rerank else 1 / log2(3)
+    expected_ndcg = (1 if keep else 0) if rerank and strategy != "none" else 1 / log2(3)
     assert query["metrics"]["post_rerank_ndcg_at_k"] == pytest.approx(expected_ndcg, abs=1e-6)  # nosec B101
     assert "private" not in str(pipeline_options["evaluation_stage_rankings"])  # nosec B101
     assert "private" not in str(first + final)  # nosec B101
@@ -188,3 +196,21 @@ def test_backend_error_reaches_normal_jobs_failure_without_scoring(tmp_path, mon
     record = db.get_recipe_run(job["payload"]["run_id"])
     assert record.status.value == "failed"  # nosec B101
     assert "candidate_results" not in record.metadata  # nosec B101
+
+
+def test_unavailable_reranker_does_not_publish_a_truncated_fallback(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
+    from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+
+    db, service, job = _setup(tmp_path, monkeypatch, "51", rerank=True)
+    with managed_media_database("pytest", db_path=get_user_media_db_path("51")) as media:
+        for title in ("North", "South"):
+            media.add_media_with_keywords(title=title, media_type="text", content="catalog " + title, keywords=[])
+    options = spy_from_kwargs(monkeypatch)
+    monkeypatch.setattr(up, "create_reranker", None)
+    with pytest.raises(worker.RecipeRunJobError, match="pipeline error"):
+        worker.handle_recipe_run_job(job, db=db, service=service)
+    capture = options["evaluation_stage_rankings"]
+    assert capture["final_k"] == len(capture["reranked_documents"]) == 2  # nosec B101
+    assert capture["pre_rerank_documents"] == capture["reranked_documents"]  # nosec B101
+    assert db.get_recipe_run(job["payload"]["run_id"]).metadata["jobs"]["worker_state"] == "failed"  # nosec B101

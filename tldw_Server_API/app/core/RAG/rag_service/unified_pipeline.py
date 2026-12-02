@@ -2585,9 +2585,9 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             )
 
         if stage_rankings is not None:
-            limit = rcfg.rerank.rerank_top_k if state.enable_reranking else None
+            limit = stage_rankings.setdefault("final_k", rcfg.retrieval.top_k)
             stage_rankings["reranked_documents"] = _rerank.ranking_identities(
-                state.result.documents, limit or rcfg.retrieval.top_k,
+                state.result.documents, limit,
             )
 
         # Convert to Pydantic response
