@@ -60,7 +60,19 @@
 - [x] Exercise the command on an official isolated PostgreSQL 18.6 database: owner backfill, healthy reapplication, real non-owner refusal, explicit target validation, incomplete-guard repair, and refusal to use a shadowed relation. The Hub, ChaCha revision, upgrade, and Workspace lifecycle runs reconcile to 156 distinct live PostgreSQL passes and nine offline CLI or ownership checks. The two skips are inapplicable SQLite parameters of a PostgreSQL-only case, not backend-unavailable skips. A separate 89 SQLite cases passed, including the null-only Workspace defaults contract.
 - [x] Document the owner-only command in the PostgreSQL setup guide and record the backend and static evidence in TASK-13246. The command was applied only to disposable test databases. It was not run against a serving database.
 
+## Stage 6: Workspace And Tool Definition Evidence
+
+**Status:** Internal evidence implemented and verified; activation out of scope
+
+**ADR check:** No new ADR. This is dormant, internal evidence for [Proposed ADR-121](../../ADR/121-workspace-tool-profile-admission.md). It does not change how an existing endpoint authorizes access or stores bindings.
+
+- [x] Add official dual-backend cases for owned membership, unpublished and closed Workspaces, archive/reopen, row recreation, old snapshots and migration upgrade. Resolve membership and the explicitly unbound state in one committed read of the personal Workspace row. Do not use resource membership links or shared grants as native owner authority.
+- [x] Install SQLite v88 and PostgreSQL v94 revision guards. Rotate a private revision on creation and owner/access lifecycle changes, not on unrelated metadata or Persona defaults. Keep the two separate binding fields null-constrained even in storage. Missing, disabled, or incomplete guards and unexpected binding state provide no observation. Implement no mutation method or public field. The reader needs an initialized, stable backend. It uses a read-only SQLite connection or a separate, bounded PostgreSQL checkout with verified scope. It does not pick or bootstrap a replacement backend, use uncommitted caller work, or establish membership for a different conversation scope.
+- [x] Publish revision evidence for the four exact built-in tool definitions alongside the existing registry names. Use immutable, process-local revisions derived from the registered definitions and refuse inherited publications in a forked worker. Omit tools whose definition, publication or visibility no longer matches after permission checks. Read only the registry evidence; do not perform on-demand discovery, approval, quota reservation, or dispatch.
+- [x] Verify both backends, registry publication races, and the existing nullable API behavior. The PostgreSQL suite and affected final rerun reconcile to 63 distinct live passes; 234 SQLite, Workspace API, structure, and pool cases and 181 MCP catalog and compatibility cases passed. Independent reviews checked stale reads, migration and policy continuity, scope and checkout handling, definition conflicts, and ordinary registry interactions; addressed findings were rechecked. No public preview, binding writes, dispatch, or activation in this slice.
+- Run Docs/Backlog and configured pre-commit checks in the draft handoff.
+
 ## Before Exposing Preview
 
 - Plan the operator rollout for the actual AuthNZ database. Do not treat a historical database restore or a period without revision triggers as covered by a successful comparison.
-- Establish current Workspace membership and binding evidence and an authoritative tool catalog with definition revision evidence. A conditional name from the registry, or a matching revision read, is not permission to bind or dispatch.
+- Compose the Stage 6 evidence with the authenticated principal, verified native conversation scope, current Hub/Persona revisions and the narrowing-only policy calculation. Do not treat separate reads as atomic or move process-local tool evidence across workers. A conditional registry name or matching revision never grants permission to bind or dispatch.

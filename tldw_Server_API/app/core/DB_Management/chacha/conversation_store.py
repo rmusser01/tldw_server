@@ -7,10 +7,9 @@ import hmac
 import json
 import sqlite3
 from collections.abc import Callable, Sequence
-from contextlib import closing, nullcontext
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
@@ -37,7 +36,6 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     logger,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
-from tldw_Server_API.app.core.DB_Management.sqlite_policy import _sqlite_readonly_uri
 from tldw_Server_API.app.core.exceptions import ConversationSettingsTargetMissing
 
 if TYPE_CHECKING:
@@ -819,30 +817,25 @@ class ConversationStore:
             "SELECT id, client_id, scope_type, workspace_id, source_incarnation_id, scope_epoch "
             "FROM conversations WHERE id = ? AND client_id = ? AND deleted = FALSE"
         )
-        params = (conversation_id, owner_id)
-        if self._ctx.backend_type == BackendType.POSTGRESQL:
-            if self._ctx.get_connection().in_transaction:
-                return None
-            query += """
+        row = self._ctx.read_committed_revision_row(
+            query, target_id=conversation_id, owner_id=owner_id,
+            postgres_guard="""
+                AND pg_catalog.current_setting('app.current_user_id', true) = conversations.client_id
                 AND EXISTS (
                     SELECT 1 FROM pg_catalog.pg_trigger
                     WHERE tgrelid = 'conversations'::regclass
                       AND tgname = 'conversation_scope_epoch_advance'
                       AND tgenabled IN ('O', 'A')
                 )
-                """
-            row = self._ctx.execute_query(
-                query, params, read_only=True, log_params=False, log_errors=False
-            ).fetchone()
-        else:
-            query += """
+                """,
+            sqlite_guard="""
                 AND EXISTS (
                     SELECT 1 FROM sqlite_master
                     WHERE type = 'trigger' AND tbl_name = 'conversations'
                       AND name = 'conversation_scope_epoch_advance'
                 )
-                """
-            row = self._read_committed_scope_revision_sqlite(query, params)
+                """,
+        )
         if row is None:
             return None
         revision = ConversationScopeRevision(
@@ -854,28 +847,6 @@ class ConversationStore:
             scope_epoch=row["scope_epoch"],
         )
         return revision if revision._is_well_formed() else None
-
-    def _read_committed_scope_revision_sqlite(self, query: str, params: tuple[str, str]) -> sqlite3.Row | None:
-        state = self._ctx.connection_state()
-        connection = getattr(state, "conn", None)
-        if getattr(state, "tx_depth", 0):
-            return None
-        try:
-            if connection is not None and connection.in_transaction:
-                return None
-            # Use the normalized path of the backend, not the wrapper's path hint.
-            path = getattr(self._ctx.backend.get_pool(), "db_path", None)
-            if not isinstance(path, str) or not Path(path).is_absolute():
-                return None
-            # An unfinished SELECT can pin an older snapshot even outside an explicit transaction.
-            uri = _sqlite_readonly_uri(Path(path))
-            with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as reader:
-                reader.row_factory = sqlite3.Row
-                return reader.execute(query, params).fetchone()
-        except sqlite3.Error as exc:
-            if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CANTOPEN:
-                return None
-            raise CharactersRAGDBError("Query execution failed.") from None
 
     def is_scope_revision_current(
         self, conversation_id: str, observed: ConversationScopeRevision | None, *, owner_id: str,

@@ -15,14 +15,17 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.query_utils import (
     prepare_backend_statement,
     transform_sqlite_query_for_postgres,
@@ -39,6 +42,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     UniqueConstraintError,
     _owner_is_scoped,
 )
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import _sqlite_readonly_uri
 from tldw_Server_API.app.core.exceptions import NotesTaskContractError
 from tldw_Server_API.app.core.Flashcards.asset_refs import sanitize_flashcard_text_for_search
 from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
@@ -157,6 +161,61 @@ class ChaChaContext:
     def execute_many(self, query: str, params_list: Any, *, commit: bool = False) -> Any:
         """Run one statement over many parameter sets through the DB."""
         return self._db.execute_many(query, params_list, commit=commit)
+
+    def read_committed_revision_row(
+        self, query: str, *, postgres_guard: str, sqlite_guard: str, target_id: str, owner_id: str,
+        postgres_guard_params: tuple[str, ...] = (),
+        sqlite_guard_params: tuple[str, ...] = (),
+    ) -> Any:
+        """Read one revision with no backend refresh, writes, or caller-transaction borrowing."""
+        backend = self._db.backend_for_revision_read()
+        if backend is None:
+            return None
+        pool = backend.initialized_pool
+        if pool is None:
+            return None
+        params = (target_id, owner_id)
+        state = self.connection_state()
+        connection = getattr(state, "conn", None)
+        if getattr(state, "tx_depth", 0) or getattr(state, "tx_owner", None) is not None:
+            return None
+        if backend.backend_type == BackendType.POSTGRESQL:
+            from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLConnectionPool
+
+            if not isinstance(pool, PostgreSQLConnectionPool):
+                return None
+            if connection is not None:
+                status = getattr(getattr(connection, "info", None), "transaction_status", None)
+                if getattr(status, "name", None) != "IDLE":
+                    return None
+            try:
+                apply_and_verify_scope: Callable[..., None] = getattr(backend, "apply_and_verify_scope")  # noqa: B009
+                with pool.connection(timeout=1.0) as reader:
+                    apply_and_verify_scope(reader, fallback_user_id=owner_id)
+                    with backend.transaction(connection=reader):
+                        backend.execute("SET TRANSACTION READ ONLY", connection=reader, log_errors=False)
+                        backend.execute("SET LOCAL statement_timeout = '1s'", connection=reader, log_errors=False)
+                        result = backend.execute(
+                            query + postgres_guard, (*params, *postgres_guard_params), connection=reader, log_errors=False,
+                        )
+                        return next(iter(result.rows), None)
+            except (AttributeError, DatabaseError):
+                raise CharactersRAGDBError("Query execution failed.") from None
+
+        try:
+            if connection is not None and connection.in_transaction:
+                return None
+            # An unfinished SELECT can pin a stale snapshot even without an explicit transaction.
+            path = getattr(pool, "db_path", None)
+            if not isinstance(path, str) or not Path(path).is_absolute():
+                return None
+            with closing(sqlite3.connect(_sqlite_readonly_uri(Path(path)), uri=True, timeout=1.0)) as reader:
+                reader.row_factory = sqlite3.Row
+                return reader.execute(query + sqlite_guard, (*params, *sqlite_guard_params)).fetchone()
+        except sqlite3.Error as exc:
+            if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CANTOPEN:
+                return None
+            raise CharactersRAGDBError("Query execution failed.") from None
 
     def connection_state(self) -> Any:
         """Return the DB's connection state for this operation: ``tx_depth`` tells whether a transaction is open."""

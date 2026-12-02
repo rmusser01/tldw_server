@@ -54,6 +54,12 @@ def _protocol_dependencies(*, tool_catalog_provider: Any) -> SimpleNamespace:
     )
 
 
+def _workspace_revision(token: str) -> Any:
+    from tldw_Server_API.app.core.MCP_unified.modules.registry import WorkspaceToolDefinitionRevision
+
+    return WorkspaceToolDefinitionRevision(token=token, definition_sha256="a" * 64)
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_workspace_discovery_intersects_only_current_name_visibility(
@@ -65,7 +71,7 @@ async def test_workspace_discovery_intersects_only_current_name_visibility(
         pytest.fail("Read-only discovery must not use runtime discovery or execution adapters")
 
     registered = {
-        pair: object()
+        pair: _workspace_revision(pair[1])
         for pair in (
             ("notes", "notes.search"),
             ("media", "media.search"),
@@ -82,7 +88,7 @@ async def test_workspace_discovery_intersects_only_current_name_visibility(
 
     dependencies = _protocol_dependencies(tool_catalog_provider=object())
     dependencies.module_registry = SimpleNamespace(
-        snapshot_registered_tool_names=registry_snapshot,
+        snapshot_workspace_tool_definition_revisions=registry_snapshot,
         get_all_modules=unexpected_effect,
         find_module_for_tool=unexpected_effect,
     )
@@ -126,6 +132,10 @@ async def test_workspace_discovery_intersects_only_current_name_visibility(
         assert (resource.value, action.value) in {("module", "read"), ("tool", "execute")}
         return name != "media.get"
 
+    revisions = await proto.discover_workspace_tool_revisions_read_only(
+        context, principal_kind="api_key", effective_policy=effective_policy, rbac_check=read_permission
+    )
+    assert revisions == {"media.search": registered[("media", "media.search")]}
     discovered = await proto.discover_workspace_tools_read_only(
         context, principal_kind="api_key", effective_policy=effective_policy, rbac_check=read_permission
     )
@@ -196,7 +206,7 @@ async def test_workspace_discovery_refuses_missing_authority(
         pytest.fail("Refuse discovery before enumerating when the principal or policy is unavailable")
 
     dependencies = _protocol_dependencies(tool_catalog_provider=object())
-    dependencies.module_registry = SimpleNamespace(snapshot_registered_tool_names=unexpected_read)
+    dependencies.module_registry = SimpleNamespace(snapshot_workspace_tool_definition_revisions=unexpected_read)
     proto = MCPProtocol(dependencies=dependencies)
     context = RequestContext(
         request_id="preview-refusal",
@@ -218,7 +228,7 @@ async def test_workspace_discovery_does_not_use_compat_claims_instead_of_rbac() 
     from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol, RequestContext
     from tldw_Server_API.app.core.MCP_unified.protocol_types import _trusted_compat_claims_metadata
 
-    registered = {("media", "media.search"): object()}
+    registered = {("media", "media.search"): _workspace_revision("media.search")}
 
     async def registry_snapshot() -> dict[tuple[str, str], object]:
         return registered.copy()
@@ -227,7 +237,7 @@ async def test_workspace_discovery_does_not_use_compat_claims_instead_of_rbac() 
         return False
 
     dependencies = _protocol_dependencies(tool_catalog_provider=object())
-    dependencies.module_registry = SimpleNamespace(snapshot_registered_tool_names=registry_snapshot)
+    dependencies.module_registry = SimpleNamespace(snapshot_workspace_tool_definition_revisions=registry_snapshot)
     proto = MCPProtocol(dependencies=dependencies)
     metadata = {
         **_trusted_compat_claims_metadata(auth_via="single_user_api_key", compat_claims_source="mounted_http"),
@@ -246,7 +256,10 @@ async def test_workspace_discovery_does_not_use_compat_claims_instead_of_rbac() 
 async def test_workspace_discovery_discards_partial_names_when_rbac_is_unavailable() -> None:
     from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol, RequestContext
 
-    registered = {("media", "media.get"): object(), ("media", "media.search"): object()}
+    registered = {
+        ("media", "media.get"): _workspace_revision("media.get"),
+        ("media", "media.search"): _workspace_revision("media.search"),
+    }
 
     async def registry_snapshot() -> dict[tuple[str, str], object]:
         return registered.copy()
@@ -257,7 +270,7 @@ async def test_workspace_discovery_discards_partial_names_when_rbac_is_unavailab
         return True
 
     dependencies = _protocol_dependencies(tool_catalog_provider=object())
-    dependencies.module_registry = SimpleNamespace(snapshot_registered_tool_names=registry_snapshot)
+    dependencies.module_registry = SimpleNamespace(snapshot_workspace_tool_definition_revisions=registry_snapshot)
     proto = MCPProtocol(dependencies=dependencies)
     context = RequestContext(request_id="preview-rbac", user_id="7", client_id="unit", metadata={"permissions": []})
     assert await proto.discover_workspace_tools_read_only(
@@ -274,10 +287,10 @@ async def test_workspace_discovery_requires_each_visibility_check(ceiling: str) 
     from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol, RequestContext
 
     registered = {
-        ("media", "media.search"): object(),
-        ("media", "media.delete"): object(),
-        ("notes", "notes.create"): object(),
-        ("external_federation", "notes.search"): object(),
+        ("media", "media.search"): _workspace_revision("media.search"),
+        ("media", "media.delete"): _workspace_revision("media.delete"),
+        ("notes", "notes.create"): _workspace_revision("notes.create"),
+        ("external_federation", "notes.search"): _workspace_revision("external"),
     }
 
     async def registry_snapshot() -> dict[tuple[str, str], object]:
@@ -288,7 +301,7 @@ async def test_workspace_discovery_requires_each_visibility_check(ceiling: str) 
             if ceiling == "removed":
                 registered.clear()
             elif ceiling == "replaced":
-                registered[("media", "media.search")] = object()
+                registered[("media", "media.search")] = _workspace_revision("replacement-with-same-digest")
         return not (ceiling == "module_rbac" and resource.value == "module")
 
     metadata: dict[str, Any] = {"permissions": [], "api_key_scopes": ["read"]}
@@ -304,7 +317,7 @@ async def test_workspace_discovery_requires_each_visibility_check(ceiling: str) 
         else {"enabled": False}
     )
     dependencies = _protocol_dependencies(tool_catalog_provider=object())
-    dependencies.module_registry = SimpleNamespace(snapshot_registered_tool_names=registry_snapshot)
+    dependencies.module_registry = SimpleNamespace(snapshot_workspace_tool_definition_revisions=registry_snapshot)
     proto = MCPProtocol(dependencies=dependencies)
     context = RequestContext(request_id="preview-ceiling", user_id="7", client_id="unit", metadata=metadata)
     assert await proto.discover_workspace_tools_read_only(

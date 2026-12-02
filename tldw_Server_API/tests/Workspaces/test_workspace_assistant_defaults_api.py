@@ -398,8 +398,12 @@ def test_get_and_list_workspaces_include_effective_default(
 
     assert get_response.status_code == 200, get_response.text
     assert list_response.status_code == 200, list_response.text
-    assert get_response.json()["effective_assistant_default"]["status"] == "available"
+    got = get_response.json()
+    assert got["effective_assistant_default"]["status"] == "available"
     [listed] = list_response.json()["items"]
+    private_fields = {"tool_policy_profile_id", "tool_policy_profile_eligibility_epoch", "tool_policy_binding_revision"}
+    assert not private_fields.intersection(got)
+    assert not private_fields.intersection(listed)
     assert listed["id"] == "ws-assistant"
     assert listed["effective_assistant_default"]["assistant_id"] == persona_id
     assert listed["effective_assistant_default"]["label"] == "Literature Review Assistant"

@@ -1298,8 +1298,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 90  # Owned conversation scope epoch
-    _POSTGRES_SCHEMA_VERSION = 96
+    _CURRENT_SCHEMA_VERSION = 91  # Owned Workspace tool-binding revisions (unbound only)
+    _POSTGRES_SCHEMA_VERSION = 97
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -1845,6 +1845,13 @@ class CharactersRAGDB:
     @property
     def backend_type(self) -> BackendType:
         return self.backend.backend_type
+
+    def backend_for_revision_read(self) -> DatabaseBackend | None:
+        """Use an initialized backend without refreshing or bootstrapping a target."""
+        pinned = self._get_pinned_backend()
+        if pinned is not None or self._uses_shared_content_backend:
+            return pinned
+        return self._backend
 
     @overload
     def _prepare_backend_statement(
