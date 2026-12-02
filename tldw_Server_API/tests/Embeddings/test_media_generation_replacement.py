@@ -525,3 +525,69 @@ async def test_pending_preupgrade_artifacts_finishing_in_reverse_order(tmp_path,
     assert result["superseded"]  # nosec B101
     with ChromaDBManager("43", config) as manager:
         assert manager.get_collection("user_43_media_embeddings").get()["documents"] == ["newer"]  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_inline_publication_allows_progress_and_drains_on_cancellation(tmp_path, monkeypatch):
+    import asyncio
+    from threading import Event
+
+    config = {"USER_DB_BASE_DIR": str(tmp_path), "chroma_client_settings": {"backend": "persistent"}}
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    monkeypatch.setattr(media_embeddings, "_user_embedding_config", lambda: config)
+    monkeypatch.setattr(media_embeddings, "chunk_media_content", lambda *args: [{"text": "updated", "index": 0, "start": 0, "end": 7}])
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", AsyncMock(return_value=[[1.0, 2.0]]))
+    entered, released, timed_out = asyncio.Event(), Event(), Event()
+    from tldw_Server_API.app.core.RAG.rag_service.semantic_cache import SemanticCache, get_shared_cache
+
+    cache = get_shared_cache(SemanticCache, namespace="43", similarity_threshold=0.9, ttl=60, max_size=5)
+    await cache.set("cancelled update", [{"content": "old tail"}])
+    loop = asyncio.get_running_loop()
+    publish = ChromaDBManager.publish_media_vectors
+
+    def held_publication(manager, *args, **kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        if not released.wait(2):
+            timed_out.set()
+        return publish(manager, *args, **kwargs)
+
+    monkeypatch.setattr(ChromaDBManager, "publish_media_vectors", held_publication)
+    task = asyncio.create_task(media_embeddings.generate_embeddings_for_media(
+        1, {"media_item": {"type": "text"}, "content": "updated"}, "fixture", "openai", 10, 0, "43"
+    ))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        assert not timed_out.is_set()  # nosec B101 - the independent event loop callback ran while storage waited
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()  # nosec B101 - native publication is still owned
+    finally:
+        released.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await cache.get("cancelled update", use_semantic=False) is None  # nosec B101
+    with ChromaDBManager("43", config) as manager:
+        result = manager.get_collection("user_43_media_embeddings").get(include=["documents"])
+        assert result["documents"] == ["updated"]  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_inline_cancel_before_native_worker_starts_does_not_publish(monkeypatch):
+    import asyncio
+
+    submitted = asyncio.Event()
+    operation = Mock()
+
+    async def queued(*args):
+        submitted.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio, "to_thread", queued)
+    request = asyncio.create_task(media_embeddings._publish_off_loop(operation))
+    await asyncio.wait_for(submitted.wait(), 2)
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(request, 2)
+    operation.assert_not_called()

@@ -3,8 +3,11 @@
 # worker, ingestion persistence and the media-ingest worker. Moved verbatim from
 # api/v1/endpoints/media_embeddings.py (TASK-13950.20).
 
+import asyncio
 import json
 import os
+from collections.abc import Callable
+from concurrent.futures import Future
 from typing import Any, Optional
 
 from fastapi import HTTPException
@@ -226,6 +229,33 @@ def chunk_media_content(text: str, chunk_size: int = 1000, overlap: int = 200, m
     return chunks
 
 
+async def _publish_off_loop(operation: Callable[..., None], **kwargs: Any) -> None:
+    """Cancel queued publication or drain a running native writer before returning."""
+    admitted: Future[None] = Future()
+
+    def run() -> None:
+        if admitted.set_running_or_notify_cancel():
+            operation(**kwargs)
+
+    work = asyncio.create_task(asyncio.to_thread(run))
+    try:
+        await asyncio.shield(work)
+    except asyncio.CancelledError:
+        if admitted.cancel():
+            work.cancel()
+        else:
+            while not work.done():
+                try:
+                    await asyncio.shield(work)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not work.cancelled() and work.exception() is not None:
+                logger.warning("Media embedding publication failed while draining a cancelled request")
+        raise
+
+
 async def generate_embeddings_for_media(
     media_id: int,
     media_content: dict[str, Any],
@@ -254,10 +284,6 @@ async def generate_embeddings_for_media(
     result = await _generate_media_vectors(
         media_id, media_content, embedding_model, embedding_provider, chunk_size, chunk_overlap,
         user_id, config, media_generation)
-    if media_generation is not None and result.get("status") == "success" and not result.get("superseded"):
-        from tldw_Server_API.app.core.RAG.rag_service.cache_invalidation import invalidate_rag_caches
-
-        invalidate_rag_caches(None, namespaces=[str(user_id)], media_id=media_id)
     if media_generation is not None and result.get("status") == "error":
         with media_status_current(user_id, config, media_id, media_generation) as superseded:
             if superseded is not None:
@@ -285,6 +311,10 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
                                               metadatas=metadatas, model=model)
             finally:
                 manager.close()
+            # Complete cache retirement even when the awaiting request is cancelled.
+            from tldw_Server_API.app.core.RAG.rag_service.cache_invalidation import invalidate_rag_caches
+
+            invalidate_rag_caches(None, namespaces=[str(user_id)], media_id=media_id)
 
         # Extract text content
         allow_zero_embeddings = _allow_zero_embeddings_for_media(media_content.get("media_item", {}))
@@ -299,7 +329,7 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
         if not chunks:
             msg = "No chunks produced from media content" if content_text.strip() else "No text content to generate embeddings from"
             if allow_zero_embeddings:
-                publish(texts=[], embeddings=[], metadatas=[], model=embedding_model)
+                await _publish_off_loop(publish, texts=[], embeddings=[], metadatas=[], model=embedding_model)
                 return {"status": "success", "message": msg, "embedding_count": 0,
                         "chunks_processed": 0, "allow_zero_embeddings": True}
             return {"status": "error", "message": msg, "error": msg, "embedding_count": 0, "chunks_processed": 0}
@@ -432,7 +462,8 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
                     }
 
                 try:
-                    _store_embeddings(
+                    await _publish_off_loop(
+                        _store_embeddings,
                         model_name=FALLBACK_EMBEDDING_MODEL,
                         provider_name="huggingface",
                         embeddings_to_store=embeddings,
@@ -460,11 +491,12 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
             }
 
         try:
-            _store_embeddings(
+            await _publish_off_loop(
+                _store_embeddings,
                 model_name=embedding_model,
                 provider_name=embedding_provider,
-            embeddings_to_store=embeddings,
-        )
+                embeddings_to_store=embeddings,
+            )
         except Exception as exc:
             logger.error("Error storing primary embeddings")
             return _storage_failure_result(exc, len(embeddings) if embeddings else 0)
