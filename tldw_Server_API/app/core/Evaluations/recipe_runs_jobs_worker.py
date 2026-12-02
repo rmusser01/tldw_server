@@ -908,18 +908,18 @@ def _score_retrieval_tuning(
         owner_user_id=owner_user_id,
     )
 
-    if any(plan.needs_rebuild for plan in index_plans.values()) and any(
-        (sample.get("targets") or {}).get("relevant_chunk_ids") for sample in dataset
-    ):
-        # Previously admitted Jobs may contain serving chunk IDs even though they request fresh boundaries.
-        raise ValueError("Chunk-level targets require stable spans or fixed indexing")
-
     candidate_results: list[dict[str, Any]] = []
     indexes = CandidateIndexes(cleanup, owner_user_id, corpus_scope, candidates, index_plans)
     serialized_index_plans = {
         candidate_id: serialize_index_plan(plan)
         for candidate_id, plan in index_plans.items()
     }
+    if any(plan.needs_rebuild for plan in index_plans.values()) and any(
+        (sample.get("targets") or {}).get("relevant_chunk_ids") for sample in dataset
+    ):
+        # Previously admitted Jobs may contain serving chunk IDs even though they request fresh boundaries.
+        raise ValueError("Chunk-level targets require stable spans or fixed indexing")
+
     for candidate in candidates:
         candidate_id = str(candidate.get("candidate_id") or "").strip()
         plan = index_plans[candidate_id]
