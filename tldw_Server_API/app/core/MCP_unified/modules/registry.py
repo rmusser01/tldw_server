@@ -379,6 +379,11 @@ class ModuleRegistry:
                 module, state, WorkspaceToolDefinitionRevision(token=uuid4().hex, definition_sha256=digest),
             )
 
+    @property
+    def workspace_publication_available(self) -> bool:
+        """Whether this worker can read its own live publication evidence."""
+        return getpid() == self._workspace_owner_pid and not self._workspace_shutdowns
+
     async def snapshot_workspace_tool_definition_revisions(
         self,
     ) -> dict[tuple[str, str], WorkspaceToolDefinitionRevision]:

@@ -4,6 +4,7 @@
 # Imports
 import asyncio
 import contextlib
+from hashlib import sha256
 from typing import Any, Optional, Union
 from uuid import UUID
 
@@ -495,6 +496,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
     """
     try:
         request.state._verified_unscoped_access_principal = None
+        request.state._verified_unscoped_access_bearer_digest = None
     except _USER_DB_NONCRITICAL_EXCEPTIONS:
         pass
 
@@ -916,6 +918,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         )
         if unscoped_access and not principal.impersonation:
             # Keep the verified authority detached from mutable downstream request claims.
+            request.state._verified_unscoped_access_bearer_digest = sha256(token.encode()).digest()
             request.state._verified_unscoped_access_principal = principal.model_copy(deep=True)
     except _USER_DB_NONCRITICAL_EXCEPTIONS:
         logger.exception("Unable to populate AuthContext in verify_jwt_and_fetch_user")

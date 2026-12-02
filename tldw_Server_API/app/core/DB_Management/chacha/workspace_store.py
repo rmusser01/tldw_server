@@ -855,6 +855,43 @@ class WorkspaceStore:
         row = cursor.fetchone()
         return self._workspace_row_to_dict(row) if row else None
 
+    def preview_storage_ready(self, *, owner_id: str) -> bool:
+        """Check revision storage and required triggers without looking up any selected row."""
+        if owner_id != self._ctx.owner_user_id:
+            return False
+        return self._ctx.read_committed_revision_row(
+            """
+            SELECT 1 WHERE NOT EXISTS (
+                SELECT source_incarnation_id, scope_epoch FROM conversations WHERE FALSE
+            ) AND NOT EXISTS (
+                SELECT tool_policy_binding_revision, tool_policy_profile_id, tool_policy_profile_eligibility_epoch
+                FROM workspaces WHERE FALSE
+            )
+            """,
+            params=(), owner_id=owner_id,
+            postgres_guard="""
+                AND pg_catalog.current_setting('app.current_user_id', true) = ?
+                AND 2 = (
+                    SELECT count(*) FROM pg_catalog.pg_trigger
+                    WHERE NOT tgisinternal AND tgenabled IN ('O', 'A') AND (
+                        (tgrelid = 'conversations'::pg_catalog.regclass AND tgname = 'conversation_scope_epoch_advance')
+                        OR (tgrelid = 'workspaces'::pg_catalog.regclass AND tgname = 'workspaces_tool_binding_revision_guard')
+                    )
+                )
+            """,
+            postgres_guard_params=(owner_id,),
+            sqlite_guard="""
+                AND 3 = (
+                    SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND (
+                        (tbl_name = 'conversations' AND name = 'conversation_scope_epoch_advance')
+                        OR (tbl_name = 'workspaces' AND name IN (
+                            'workspaces_tool_binding_revision_insert', 'workspaces_tool_binding_revision_advance'
+                        ))
+                    )
+                )
+            """,
+        ) is not None
+
     def get_tool_binding_revision(self, workspace_id: str, *, owner_id: str) -> WorkspaceToolBindingRevision | None:
         """Read committed unbound evidence for a verified personal owner; never grant access."""
         if (
@@ -873,7 +910,7 @@ class WorkspaceStore:
         try:
             # tgtype 23 is a row-level BEFORE INSERT OR UPDATE trigger.
             row = self._ctx.read_committed_revision_row(
-                query, target_id=workspace_id, owner_id=owner_id,
+                query, params=(workspace_id, owner_id), owner_id=owner_id,
                 postgres_guard="""
                 AND pg_catalog.current_setting('app.current_user_id', true) = workspaces.client_id
                 AND EXISTS (

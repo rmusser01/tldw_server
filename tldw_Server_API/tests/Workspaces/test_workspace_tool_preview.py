@@ -1,8 +1,11 @@
 """Read-only Workspace preview composition on owned SQLite and PostgreSQL state."""
 
-from collections.abc import Iterator
-from contextlib import asynccontextmanager, nullcontext
+import json
+import sqlite3
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, closing, nullcontext
 from dataclasses import asdict
+from hashlib import sha256
 from pathlib import Path
 from threading import Event, get_ident
 from types import SimpleNamespace
@@ -11,8 +14,10 @@ from typing import Any
 import anyio
 import asyncpg
 import pytest
+from starlette.applications import Starlette
 from starlette.requests import Request
 
+from tldw_Server_API.app.api.v1.API_Deps import workspace_tool_preview
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import (
     WorkspaceToolProfileRevision,
@@ -20,10 +25,12 @@ from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.runtime import ChaChaRuntimeManager
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
-from tldw_Server_API.app.core.MCP_unified.modules.registry import WorkspaceToolDefinitionRevision
+from tldw_Server_API.app.core.MCP_unified.modules.registry import ModuleRegistry, WorkspaceToolDefinitionRevision
 from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol
+from tldw_Server_API.app.core.Utils.app_services import AppServices
 
 pytestmark = pytest.mark.integration
 
@@ -32,6 +39,117 @@ MEDIA = ("media", "media.search")
 RULES = [{"rule_kind": "mcp_tool", "rule_name": "media.search", "allowed": True, "max_calls_per_turn": 2}]
 _JWT_ACCESS_CLASS = "access"
 _NON_ACCESS_CLASSES = {"key": "api_key", "local-session": "single_user_session"}
+_TEST_BEARER = "header.payload.signature"
+
+
+def _http_request(body=None, *, headers=None, verified=True, services=None) -> Request:
+    app = Starlette()
+    app.state.services = services
+
+    async def receive():
+        if body is None:
+            pytest.fail("The preview read the body before admitting the caller")
+        return {"type": "http.request", "body": body}
+
+    request = Request({
+        "type": "http", "app": app, "method": "POST",
+        "headers": [(b"content-type", b"application/json"), *(headers if headers is not None else [
+            (b"authorization", f"Bearer {_TEST_BEARER}".encode()),
+        ])],
+    }, receive)
+    if verified:
+        principal = AuthPrincipal(kind="user", user_id=42, token_type=_JWT_ACCESS_CLASS)
+        request.state.auth = AuthContext(principal=principal)
+        request.state._verified_unscoped_access_principal = principal.model_copy(deep=True)
+        request.state._verified_unscoped_access_bearer_digest = sha256(_TEST_BEARER.encode()).digest()
+    return request
+
+
+async def _serve_http(request):
+    serve = getattr(workspace_tool_preview, "serve_workspace_tool_preview", None)
+    assert callable(serve), "the unmounted preview HTTP adapter is missing"
+    with scoped_context(user_id=42):
+        return await serve(request)
+
+
+@pytest.fixture
+def preview_maintenance(monkeypatch: pytest.MonkeyPatch):
+    from tldw_Server_API.app.services import admin_system_ops_service
+
+    state = {"enabled": False}
+    monkeypatch.setattr(admin_system_ops_service, "get_maintenance_state", lambda **_kwargs: state)
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("headers", "verified"), [
+    ([(b"cookie", b"single_user_session=local")], True),
+    ([(b"x-api-key", b"key")], True),
+    ([(b"authorization", b"Bearer other.token.value")], True),
+    ([(b"authorization", b"Bearer header.payload.signature")], False),
+    ([(b"authorization", b"Bearer header.payload.signature"), (b"x-api-key", b"key")], True),
+    ([(b"authorization", b"Bearer header.payload.signature")] * 2, True),
+])
+async def test_unmounted_preview_refuses_unproven_bearer_before_body(headers, verified) -> None:
+    response = await _serve_http(_http_request(headers=headers, verified=verified))
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_unmounted_preview_preserves_maintenance_without_reading_body(preview_maintenance) -> None:
+    preview_maintenance.update(enabled=True, message="internal maintenance details")
+    response = await _serve_http(_http_request())
+    assert response.status_code == 503
+    assert b"internal maintenance details" not in response.body
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_store", [
+    "", '{"maintenance":{"enabled":true', '{"maintenance":{"enabled":true,"allowlist_user_ids":["42"]}}',
+], ids=["blank", "invalid-json", "coerced-allowlist"])
+async def test_unmounted_preview_does_not_treat_unreadable_maintenance_as_disabled(
+    tmp_path, monkeypatch, invalid_store,
+) -> None:
+    from tldw_Server_API.app.services import admin_system_ops_service
+
+    path = tmp_path / "system_ops.json"
+    path.write_text(invalid_store, encoding="utf-8")
+    monkeypatch.setattr(admin_system_ops_service, "_STORE_PATH", path)
+
+    response = await _serve_http(_http_request())
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("body", "expected"), [
+    (b'{"conversation_id":"saved-chat","candidate_profile_id":true}', 422),
+    (b'{"conversation_id":"saved-chat","candidate_profile_id":"7"}', 422),
+    (b'{"conversation_id":"saved-chat","candidate_profile_id":2147483648}', 422),
+    (b'{"conversation_id":"saved-chat","workspace_id":"private-selector"}', 422),
+    (b'{"conversation_id":" "}', 422),
+    (b'{"conversation_id":"first","conversation_id":"second"}', 422),
+    (b'{"conversation_id":"not-json', 422),
+    (b"x" * 4097, 413),
+])
+async def test_unmounted_preview_bounded_json_contract_does_not_echo_input(body, expected, preview_maintenance) -> None:
+    response = await _serve_http(_http_request(body))
+    assert response.status_code == expected
+    assert response.headers["cache-control"] == "no-store"
+    assert b"private-selector" not in response.body
+    assert set(json.loads(response.body)) == {"error"}
+
+
+@pytest.mark.asyncio
+async def test_unmounted_preview_does_not_initialize_missing_services(preview_maintenance) -> None:
+    services = AppServices()
+    response = await _serve_http(_http_request(b'{"conversation_id":"saved-chat"}', services=services))
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert services == AppServices(session_manager_lock=services.session_manager_lock)
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -96,12 +214,12 @@ def preview(chat_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch) -> Simple
         assert (resource.value, action.value) in {("module", "read"), ("tool", "execute")}
         return name != "external.hidden"
 
+    registry = ModuleRegistry()
+    monkeypatch.setattr(registry, "snapshot_workspace_tool_definition_revisions", catalog_reader)
+    monkeypatch.setattr(registry, "get_all_modules", forbidden)
+    monkeypatch.setattr(registry, "find_module_for_tool", forbidden)
     protocol = MCPProtocol(dependencies=SimpleNamespace(
-        module_registry=SimpleNamespace(
-            snapshot_workspace_tool_definition_revisions=catalog_reader,
-            get_all_modules=forbidden,
-            find_module_for_tool=forbidden,
-        ),
+        module_registry=registry,
         rbac_policy=SimpleNamespace(check_permission=forbidden),
         rate_limiter=SimpleNamespace(check_rate_limit=forbidden),
         metrics_collector=object(), telemetry_provider=object(), redis_client_factory=forbidden,
@@ -249,7 +367,7 @@ async def test_shared_postgres_preview_requires_an_operation_backend_pin(
         pytest.fail("A thread-local backend pin cannot be handed to a worker")
 
     if not operation_pin:
-        monkeypatch.setattr(tool_policy_preview, "run_in_threadpool", unexpected)
+        monkeypatch.setattr(tool_policy_preview, "run_revision_in_worker", unexpected)
     with chacha_operation(independent=True) if operation_pin else nullcontext():
         chat_db.get_connection()
         try:
@@ -381,15 +499,14 @@ async def test_stably_hidden_tools_return_an_empty_preview(preview: SimpleNamesp
     assert await preview.run(rbac_check=deny) == ()
 
 
-@pytest.mark.asyncio
-async def test_request_preview_composes_real_hub_and_rbac(
+@pytest.fixture
+async def initialized_workspace_preview(
     preview: SimpleNamespace, chat_db: CharactersRAGDB, request: pytest.FixtureRequest,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+) -> AsyncIterator[SimpleNamespace]:
     import secrets
     from uuid import uuid4
 
-    from tldw_Server_API.app.api.v1.API_Deps.workspace_tool_preview import preview_workspace_tools
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_mcp_permission_profile_revisions_pg
@@ -447,57 +564,277 @@ async def test_request_preview_composes_real_hub_and_rbac(
             },
         )
 
-        async def unexpected():
+        async def alter_owned_hub_schema(statement: str) -> None:
+            # Deliberate damage to the isolated fixture, through its schema owner only.
+            if is_postgres:
+                schema_owner = await asyncpg.connect(dsn, server_settings={"search_path": "public"})
+                try:
+                    await schema_owner.execute(statement)
+                finally:
+                    await schema_owner.close()
+            else:
+                with closing(sqlite3.connect(path)) as connection, connection:
+                    connection.execute(statement)
+
+        async def unexpected(*_args, **_kwargs):
             pytest.fail("A preview cannot initialize the Hub")
 
         monkeypatch.setattr(pool, "initialize", unexpected)
         monkeypatch.setattr(pool, "fetchone", unexpected)
-        monkeypatch.setattr(repo, "ensure_tables", unexpected)
+        monkeypatch.setattr(McpHubRepo, "ensure_tables", unexpected)
         monkeypatch.setattr(tool_policy_preview, "read_workspace_hub_preview_policy", preview.live_hub_reader)
-        operation_thread = get_ident()
-        read = chat_db.conversation_store.get_workspace_preview_conversation
-
-        def read_in_worker(*args: Any, **kwargs: Any):
-            assert get_ident() != operation_thread
-            return read(*args, **kwargs)
-
-        monkeypatch.setattr(chat_db.conversation_store, "get_workspace_preview_conversation", read_in_worker)
-        verified = _preview_request(AuthPrincipal(kind="user", user_id=42, token_type=_JWT_ACCESS_CLASS))
-        with scoped_context(user_id=42):
-            result = await preview_workspace_tools(
-                verified, db=chat_db, hub_repo=repo, protocol=preview.protocol, conversation_id="saved-chat",
-                candidate_profile_id=candidate["id"],
-            )
-        assert result is not None
-        assert [(row.name, row.requires_confirmation, row.max_calls_per_turn) for row in result] == [
-            ("media.search", True, 2),
-        ]
-
-        catalog = preview.protocol.module_registry.snapshot_workspace_tool_definition_revisions
-        changed = False
-
-        async def revoke_after_first_read():
-            nonlocal changed
-            if not changed:
-                changed = True
-                async with pool.transaction() as conn:
-                    await rbac_admin_repo.upsert_user_override(
-                        conn, is_postgres=is_postgres, user_id=42,
-                        permission_id=permission_ids["tools.execute:media.search"], granted=False, expires_at=None,
-                    )
-            return await catalog()
-
-        monkeypatch.setattr(
-            preview.protocol.module_registry, "snapshot_workspace_tool_definition_revisions", revoke_after_first_read,
-        )
-        with scoped_context(user_id=42):
-            assert await preview_workspace_tools(
-                verified, db=chat_db, hub_repo=repo, protocol=preview.protocol, conversation_id="saved-chat",
-                candidate_profile_id=candidate["id"],
-            ) is None
-        assert changed
+        yield SimpleNamespace(pool=pool, repo=repo, profile=candidate["id"], permission_ids=permission_ids,
+                              is_postgres=is_postgres, alter_owned_hub_schema=alter_owned_hub_schema)
     finally:
         await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_request_preview_composes_real_hub_and_rbac(
+    initialized_workspace_preview, preview, chat_db, monkeypatch,
+) -> None:
+    from tldw_Server_API.app.core.AuthNZ.repos import rbac_admin_repo
+
+    live = initialized_workspace_preview
+    operation_thread = get_ident()
+    read = chat_db.conversation_store.get_workspace_preview_conversation
+
+    def read_in_worker(*args: Any, **kwargs: Any):
+        assert get_ident() != operation_thread
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(chat_db.conversation_store, "get_workspace_preview_conversation", read_in_worker)
+    verified = _preview_request(AuthPrincipal(kind="user", user_id=42, token_type=_JWT_ACCESS_CLASS))
+    with scoped_context(user_id=42):
+        result = await workspace_tool_preview.preview_workspace_tools(
+            verified, db=chat_db, hub_repo=live.repo, protocol=preview.protocol, conversation_id="saved-chat",
+            candidate_profile_id=live.profile,
+        )
+    assert result is not None
+    assert [(row.name, row.requires_confirmation, row.max_calls_per_turn) for row in result] == [
+        ("media.search", True, 2),
+    ]
+
+    catalog = preview.protocol.module_registry.snapshot_workspace_tool_definition_revisions
+    changed = False
+
+    async def revoke_after_first_read():
+        nonlocal changed
+        if not changed:
+            changed = True
+            async with live.pool.transaction() as conn:
+                await rbac_admin_repo.upsert_user_override(
+                    conn, is_postgres=live.is_postgres, user_id=42,
+                    permission_id=live.permission_ids["tools.execute:media.search"], granted=False, expires_at=None,
+                )
+        return await catalog()
+
+    monkeypatch.setattr(
+        preview.protocol.module_registry, "snapshot_workspace_tool_definition_revisions", revoke_after_first_read,
+    )
+    with scoped_context(user_id=42):
+        assert await workspace_tool_preview.preview_workspace_tools(
+            verified, db=chat_db, hub_repo=live.repo, protocol=preview.protocol, conversation_id="saved-chat",
+            candidate_profile_id=live.profile,
+        ) is None
+    assert changed
+
+
+@pytest.fixture
+async def initialized_preview_app_services(initialized_workspace_preview, preview, chat_db) -> AsyncIterator[AppServices]:
+    from asyncio import Event as AsyncEvent
+
+    runtime = ChaChaRuntimeManager()
+    await runtime.get_db("isolated-owner", lambda: chat_db, user_id=42)
+    try:
+        yield AppServices(
+            db_pool=initialized_workspace_preview.pool,
+            chacha_runtime=runtime,
+            mcp_server=SimpleNamespace(initialized=True, shutdown_event=AsyncEvent(), protocol=preview.protocol),
+        )
+    finally:
+        await runtime.aclose()
+
+
+@pytest.mark.asyncio
+async def test_unmounted_preview_returns_only_visible_posture_for_owned_chat(
+    initialized_preview_app_services, initialized_workspace_preview, preview_maintenance,
+) -> None:
+    body = json.dumps({"conversation_id": "saved-chat", "candidate_profile_id": initialized_workspace_preview.profile})
+    response = await _serve_http(_http_request(body.encode(), services=initialized_preview_app_services))
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert json.loads(response.body) == {"tools": [{
+        "name": "media.search", "disposition": "conditional", "max_calls_per_turn": 2, "requires_confirmation": True,
+    }]}
+
+
+@pytest.mark.asyncio
+async def test_unmounted_preview_distinguishes_empty_catalog_from_unpublished_registry(
+    initialized_preview_app_services, preview, preview_maintenance, monkeypatch,
+) -> None:
+    preview.catalog.clear()
+    services = initialized_preview_app_services
+    body = b'{"conversation_id":"saved-chat"}'
+    response = await _serve_http(_http_request(body, services=services))
+    assert response.status_code == 200
+    assert json.loads(response.body) == {"tools": []}
+
+    monkeypatch.setattr(preview.protocol.module_registry, "_workspace_owner_pid", -1)
+    response = await _serve_http(_http_request(body, services=services))
+    assert response.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_unmounted_preview_separates_schema_unreadiness_from_unavailable_resource(
+    initialized_preview_app_services, chat_db, preview_maintenance,
+) -> None:
+    services = initialized_preview_app_services
+    body = b'{"conversation_id":"not-an-owned-chat"}'
+    missing = await _serve_http(_http_request(body, services=services))
+    assert missing.status_code == 404
+    assert b"not-an-owned-chat" not in missing.body
+
+    with chat_db.transaction() as connection:
+        if chat_db.backend_type is BackendType.POSTGRESQL:
+            connection.execute("DROP TRIGGER conversation_scope_epoch_advance ON conversations")
+        else:
+            connection.execute("DROP TRIGGER conversation_scope_epoch_advance")
+    response = await _serve_http(_http_request(body, services=services))
+    assert response.status_code == 503
+    assert b"conversation_scope_epoch_advance" not in response.body
+
+
+@pytest.mark.asyncio
+async def test_unmounted_preview_requires_hub_revision_guard_only_for_candidates(
+    initialized_preview_app_services, initialized_workspace_preview, preview_maintenance,
+) -> None:
+    services, live = initialized_preview_app_services, initialized_workspace_preview
+    await live.alter_owned_hub_schema(
+        "DROP TRIGGER mcp_permission_profiles_revision_guard ON mcp_permission_profiles" if live.is_postgres
+        else "DROP TRIGGER mcp_permission_profiles_revision_update"
+    )
+
+    candidate = json.dumps({"conversation_id": "saved-chat", "candidate_profile_id": live.profile}).encode()
+    response = await _serve_http(_http_request(candidate, services=services))
+    assert response.status_code == 503
+    baseline = await _serve_http(_http_request(b'{"conversation_id":"saved-chat"}', services=services))
+    assert baseline.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_unmounted_preview_recognizes_incomplete_rbac_schema(
+    initialized_preview_app_services, initialized_workspace_preview, preview_maintenance,
+) -> None:
+    await initialized_workspace_preview.alter_owned_hub_schema(
+        "ALTER TABLE user_roles RENAME TO missing_preview_user_roles",
+    )
+    response = await _serve_http(_http_request(
+        b'{"conversation_id":"saved-chat"}', services=initialized_preview_app_services,
+    ))
+    assert response.status_code == 503
+    assert b"user_roles" not in response.body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_db", ["sqlite"], indirect=True)
+@pytest.mark.parametrize("shutdown_during", ["hub", "worker-queue"])
+async def test_unmounted_preview_does_not_start_content_read_after_runtime_shutdown(
+    initialized_preview_app_services, chat_db, preview_maintenance, monkeypatch, shutdown_during,
+) -> None:
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+    from tldw_Server_API.app.core.Workspaces import tool_policy_preview
+
+    services = initialized_preview_app_services
+
+    async def stop_while_checking_hub(*_args, **_kwargs):
+        services.chacha_runtime.shutdown()
+        return True
+
+    run_in_worker = tool_policy_preview.run_revision_in_worker
+
+    async def stop_before_worker(*args, **kwargs):
+        services.chacha_runtime.shutdown()
+        return await run_in_worker(*args, **kwargs)
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Content read began on a shutting-down runtime")
+
+    if shutdown_during == "hub":
+        monkeypatch.setattr(McpHubRepo, "workspace_preview_storage_ready", stop_while_checking_hub)
+    else:
+        monkeypatch.setattr(tool_policy_preview, "run_revision_in_worker", stop_before_worker)
+    monkeypatch.setattr(chat_db.workspace_store, "preview_storage_ready", unexpected)
+    response = await _serve_http(_http_request(b'{"conversation_id":"saved-chat"}', services=services))
+    assert response.status_code == 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_db", ["sqlite"], indirect=True)
+@pytest.mark.parametrize("phase", ["preflight", "conversation"])
+async def test_unmounted_preview_deadline_leaves_a_blocked_read_owning_its_slot(
+    initialized_preview_app_services, chat_db, preview_maintenance, monkeypatch, phase,
+) -> None:
+    from threading import BoundedSemaphore
+
+    from tldw_Server_API.app.core.Workspaces import tool_policy_preview
+
+    entered, release, finished = Event(), Event(), Event()
+    calls = 0
+
+    def blocked(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        entered.set()
+        try:
+            return release.wait(timeout=3)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(tool_policy_preview, "_WORKSPACE_REVISION_WAIT_SECONDS", 0.2, raising=False)
+    monkeypatch.setattr(tool_policy_preview, "_WORKSPACE_REVISION_READ_SLOTS", BoundedSemaphore(1), raising=False)
+    if phase == "preflight":
+        monkeypatch.setattr(chat_db.workspace_store, "preview_storage_ready", blocked)
+    else:
+        monkeypatch.setattr(chat_db.conversation_store, "get_scope_revision", blocked)
+    services = initialized_preview_app_services
+    try:
+        first = await _serve_http(_http_request(b'{"conversation_id":"saved-chat"}', services=services))
+        assert first.status_code == 503 and entered.is_set() and not finished.is_set()
+        second = await _serve_http(_http_request(b'{"conversation_id":"saved-chat"}', services=services))
+        assert second.status_code == 503 and calls == 1
+    finally:
+        release.set()
+        if entered.is_set():
+            assert await anyio.to_thread.run_sync(finished.wait, 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_db", ["postgres"], indirect=True)
+async def test_unmounted_preview_shared_postgres_requires_an_existing_operation_pin(
+    initialized_preview_app_services, chat_db, preview_maintenance, monkeypatch,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+
+    def request() -> Request:
+        return _http_request(b'{"conversation_id":"saved-chat"}', services=initialized_preview_app_services)
+
+    with chacha_operation(independent=True), monkeypatch.context() as patch:
+        patch.setattr(chat_db, "_uses_shared_content_backend", True)
+        assert (await _serve_http(request())).status_code == 503
+
+    with chacha_operation(independent=True), monkeypatch.context() as patch:
+        chat_db.get_connection()
+        patch.setattr(chat_db, "_uses_shared_content_backend", True)
+        request_thread = get_ident()
+        get_idle = chat_db.ctx.idle_revision_backend
+
+        def only_in_request(*args, **kwargs):
+            assert get_ident() == request_thread, "A worker must not inspect the caller's pin"
+            return get_idle(*args, **kwargs)
+
+        patch.setattr(chat_db.ctx, "idle_revision_backend", only_in_request)
+        assert (await _serve_http(request())).status_code == 200
 
 
 @pytest.mark.asyncio

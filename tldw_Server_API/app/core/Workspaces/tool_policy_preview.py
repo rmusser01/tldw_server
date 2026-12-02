@@ -6,13 +6,16 @@ from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from copy import deepcopy
 from dataclasses import dataclass
+from threading import BoundedSemaphore, Event
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from anyio import fail_after
 from anyio.lowlevel import checkpoint
-from starlette.concurrency import run_in_threadpool
+from anyio.to_thread import run_sync as run_revision_in_worker
 
 from tldw_Server_API.app.core import feature_flags
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.DB_Management.chacha.context import committed_revision_worker
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import ConversationScopeRevision
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
 from tldw_Server_API.app.core.MCP_unified.adapters.tldw_policy import read_workspace_hub_preview_policy
@@ -33,6 +36,12 @@ if TYPE_CHECKING:
 _TOOL_MODULES = {name: module for module, name in WORKSPACE_PREVIEW_TOOLS}
 _ReadPermission = Callable[[str | None, Resource, Action, str | None], Awaitable[bool]]
 _T = TypeVar("_T")
+_WORKSPACE_REVISION_WAIT_SECONDS = 3.0
+_WORKSPACE_REVISION_READ_SLOTS = BoundedSemaphore(8)
+
+
+class WorkspacePreviewReadUnavailable(Exception):
+    """The preview could not schedule or wait for a committed read."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,21 +111,43 @@ def _available_ceiling(policy: object) -> bool:
     )
 
 
-async def read_workspace_preview_revision(db: CharactersRAGDB, read: Callable[[], _T | None]) -> _T | None:
+async def read_workspace_preview_revision(
+    db: CharactersRAGDB, read: Callable[[], _T | None], *, can_read: Callable[[], bool] | None = None,
+) -> _T | None:
     """Offload bounded committed reads without hiding the caller's own transaction."""
     backend = db.ctx.idle_revision_backend(for_worker=True)
     if backend is None:
         return None
 
+    abandoned = Event()
+    slots = _WORKSPACE_REVISION_READ_SLOTS
+
     def read_if_current() -> _T | None:
-        return read() if db.ctx.idle_revision_backend(for_worker=True) is backend else None
+        if abandoned.is_set():
+            return None
+        if not slots.acquire(blocking=False):
+            raise WorkspacePreviewReadUnavailable()
+        try:
+            if (can_read is not None and not can_read()) or abandoned.is_set():
+                return None
+            with committed_revision_worker(db.ctx, backend):
+                return read()
+        finally:
+            # A timed-out caller cannot release the slot of a still-blocked read.
+            slots.release()
 
     try:
-        observed = await run_in_threadpool(read_if_current)
+        with fail_after(_WORKSPACE_REVISION_WAIT_SECONDS):
+            observed = await run_revision_in_worker(read_if_current, abandon_on_cancel=True)
+    except TimeoutError:
+        await checkpoint()
+        raise WorkspacePreviewReadUnavailable() from None
     except Exception:
         # Do not translate a cancelled request into a storage-unavailable result.
         await checkpoint()
         raise
+    finally:
+        abandoned.set()
     await checkpoint()
     return observed if db.ctx.idle_revision_backend(for_worker=True) is backend else None
 
@@ -130,6 +161,7 @@ async def resolve_workspace_tool_preview(
     conversation_scope: ConversationScopeRevision,
     permission_snapshot: Callable[[], AbstractAsyncContextManager[_ReadPermission]],
     candidate_profile_id: int | None = None,
+    can_read: Callable[[], bool] | None = None,
 ) -> tuple[WorkspaceToolPreviewEntry, ...] | None:
     """Compose verified personal scope and live policy; unavailable inputs yield no preview.
 
@@ -173,7 +205,7 @@ async def resolve_workspace_tool_preview(
         return conversation, workspace, persona
 
     try:
-        observed = await read_workspace_preview_revision(db, read_state)
+        observed = await read_workspace_preview_revision(db, read_state, can_read=can_read)
         if observed is None:
             return None
         conversation, _, persona = observed
@@ -210,7 +242,7 @@ async def resolve_workspace_tool_preview(
         visible = await discover()
         if visible is None or await discover() != visible or await read_hub() != hub:
             return None
-        if await read_workspace_preview_revision(db, read_state) != observed:
+        if await read_workspace_preview_revision(db, read_state, can_read=can_read) != observed:
             return None
         # The final database read yields to other tasks; verify publication again afterward.
         definitions = await protocol.module_registry.snapshot_workspace_tool_definition_revisions()

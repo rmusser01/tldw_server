@@ -17,8 +17,9 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -30,6 +31,7 @@ from tldw_Server_API.app.core.DB_Management.backends.query_utils import (
     prepare_backend_statement,
     transform_sqlite_query_for_postgres,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import outside_chacha_operation
 
 # R27: ChaChaNotes_DB keeps using these two. Moving them here would make ChaChaNotes_DB import this module at
 # load, which cycles. The import is safe because ChaChaNotes_DB imports this module only inside ``ctx``.
@@ -71,6 +73,20 @@ PINNED_DB_PRIVATES: frozenset[str] = frozenset(
 PINNED_MODULE_PRIVATES: frozenset[str] = frozenset({"_owner_is_scoped", "_SAFE_IDENTIFIER_RE"})
 
 _ORDER_BY_COLUMN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$")
+_REVISION_WORKER_BACKEND: ContextVar[tuple[ChaChaContext, DatabaseBackend] | None] = ContextVar(
+    "revision_worker_backend", default=None,
+)
+
+
+@contextmanager
+def committed_revision_worker(ctx: ChaChaContext, backend: DatabaseBackend) -> Iterator[None]:
+    """Carry an already checked backend, but never the caller's connection, into a read worker."""
+    token = _REVISION_WORKER_BACKEND.set((ctx, backend))
+    try:
+        with outside_chacha_operation():
+            yield
+    finally:
+        _REVISION_WORKER_BACKEND.reset(token)
 
 
 class ChaChaContext:
@@ -178,17 +194,21 @@ class ChaChaContext:
             raise CharactersRAGDBError("Query execution failed.") from None
 
     def read_committed_revision_row(
-        self, query: str, *, postgres_guard: str, sqlite_guard: str, target_id: str, owner_id: str,
+        self, query: str, *, postgres_guard: str, sqlite_guard: str, params: tuple[str, ...], owner_id: str,
         postgres_guard_params: tuple[str, ...] = (),
         sqlite_guard_params: tuple[str, ...] = (),
         all_rows: bool = False,
     ) -> Any:
         """Read committed revision evidence without backend refresh or caller-transaction borrowing."""
-        backend = self.idle_revision_backend()
+        bound = _REVISION_WORKER_BACKEND.get()
+        if bound is not None and bound[0] is not self:
+            return None
+        backend = bound[1] if bound is not None else self.idle_revision_backend()
         if backend is None:
             return None
         pool = backend.initialized_pool
-        params = (target_id, owner_id)
+        if pool is None:
+            return None
         if backend.backend_type == BackendType.POSTGRESQL:
             from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLConnectionPool
 

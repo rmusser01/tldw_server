@@ -2,26 +2,45 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from functools import partial
-from typing import TYPE_CHECKING
+from hashlib import sha256
+from hmac import compare_digest
+from typing import TYPE_CHECKING, NamedTuple
 
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
+from starlette.responses import JSONResponse
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import enforce_maintenance_for_principal
+from tldw_Server_API.app.api.v1.schemas.workspace_tool_preview_schemas import (
+    WorkspaceToolPreviewItem,
+    WorkspaceToolPreviewRequest,
+    WorkspaceToolPreviewResponse,
+)
+from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_credential
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import _looks_like_jwt
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+from tldw_Server_API.app.core.Utils.app_services import AppServices
 from tldw_Server_API.app.core.Workspaces.tool_policy_preview import (
+    WorkspacePreviewReadUnavailable,
     WorkspaceToolPreviewEntry,
     read_workspace_preview_revision,
     resolve_workspace_tool_preview,
 )
 
 if TYPE_CHECKING:
-    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
     from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol
 
 _PERSONAL_ACCESS_KIND = "access"
+_MAX_PREVIEW_BODY_BYTES = 4096
 
 
 def _request_principal(request: Request) -> AuthPrincipal | None:
@@ -62,6 +81,7 @@ async def preview_workspace_tools(
     protocol: MCPProtocol,
     conversation_id: str,
     candidate_profile_id: int | None = None,
+    can_read: Callable[[], bool] | None = None,
 ) -> tuple[WorkspaceToolPreviewEntry, ...] | None:
     """Use AuthNZ's already-verified request and initialized stores, not claimed input scope."""
     principal = _request_principal(request)
@@ -72,6 +92,7 @@ async def preview_workspace_tools(
     try:
         conversation = await read_workspace_preview_revision(
             db, partial(db.conversation_store.get_scope_revision, conversation_id, owner_id=owner_id),
+            can_read=can_read,
         )
         if conversation is None or conversation.scope_type != "workspace":
             return None
@@ -83,8 +104,155 @@ async def preview_workspace_tools(
         result = await resolve_workspace_tool_preview(
             db=db, hub_repo=hub_repo, protocol=protocol, principal=snapshot, conversation_scope=conversation,
             permission_snapshot=partial(read_workspace_preview_permissions, hub_repo, owner_id=owner_id),
-            candidate_profile_id=candidate_profile_id,
+            candidate_profile_id=candidate_profile_id, can_read=can_read,
         )
         return result if _request_principal(request) is principal and principal == snapshot else None
     except (CharactersRAGDBError, OSError, RuntimeError, TypeError, ValueError):
         return None
+
+
+def workspace_preview_bearer(request: Request) -> str | None:
+    """Select one bearer for canonical verification; this is not authentication."""
+    headers = request.headers.getlist("authorization")
+    if len(headers) != 1 or "x-api-key" in request.headers:
+        return None
+    token = bearer_credential(headers[0])
+    return token if _looks_like_jwt(token) else None
+
+
+class _PreviewResources(NamedTuple):
+    pool: DatabasePool
+    db: CharactersRAGDB
+    protocol: MCPProtocol
+
+
+def _published_resources(request: Request, owner_id: str) -> _PreviewResources | None:
+    # Only snapshots of published handles; ordinary getters can create or repair stores.
+    services = getattr(getattr(request.scope.get("app"), "state", None), "services", None)
+    if type(services) is not AppServices or services.db_pool is None:
+        return None
+    runtime, server = services.chacha_runtime, services.mcp_server
+    if runtime is None or runtime.shutting_down or server is None or not server.initialized:
+        return None
+    protocol = server.protocol
+    if server.shutdown_event.is_set() or not protocol.module_registry.workspace_publication_available:
+        return None
+    owned = [db for db in runtime.cached_instances() if db.owner_user_id == owner_id]
+    if len(owned) != 1:
+        return None
+    return _PreviewResources(services.db_pool, owned[0], protocol)
+
+
+def _error(status: int, code: str) -> JSONResponse:
+    headers = {"Cache-Control": "no-store"}
+    if status == 401:
+        headers["WWW-Authenticate"] = "Bearer"
+    elif status == 405:
+        headers["Allow"] = "POST"
+    return JSONResponse({"error": code}, status_code=status, headers=headers)
+
+
+def _unique_json_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return result
+
+
+async def _parse_preview_body(request: Request) -> WorkspaceToolPreviewRequest | JSONResponse:
+    content_types = request.headers.getlist("content-type")
+    if len(content_types) != 1 or content_types[0].partition(";")[0].strip().lower() != "application/json":
+        return _error(415, "preview_requires_json")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > _MAX_PREVIEW_BODY_BYTES:
+            return _error(413, "preview_body_too_large")
+        body.extend(chunk)
+    try:
+        return WorkspaceToolPreviewRequest.model_validate(json.loads(body.decode("utf-8"), object_pairs_hook=_unique_json_fields))
+    except (ValueError, RecursionError):
+        return _error(422, "invalid_preview_request")
+
+
+async def serve_workspace_tool_preview(request: Request) -> JSONResponse:
+    """Adapt an already verified bearer request, without mounting a route or warming stores."""
+    if request.method != "POST":
+        return _error(405, "preview_method_not_allowed")
+    bearer = workspace_preview_bearer(request)
+    digest = sha256(bearer.encode()).digest() if bearer is not None else None
+
+    def same_bearer() -> bool:
+        verified = getattr(request.state, "_verified_unscoped_access_bearer_digest", None)
+        return digest is not None and type(verified) is bytes and compare_digest(digest, verified)
+
+    if not same_bearer():
+        return _error(401, "preview_authentication_required")
+    principal = _request_principal(request)
+    if principal is None:
+        return _error(403, "preview_forbidden")
+    authority = principal.model_copy(deep=True)
+
+    def still_authorized() -> bool:
+        return same_bearer() and _request_principal(request) is principal and principal == authority
+
+    try:
+        await run_in_threadpool(enforce_maintenance_for_principal, authority, fail_closed=True)
+    except HTTPException:
+        return _error(503, "preview_service_unavailable")
+    if not still_authorized():
+        return _error(403, "preview_forbidden")
+    selection = await _parse_preview_body(request)
+    if isinstance(selection, JSONResponse):
+        return selection
+    if not still_authorized():
+        return _error(403, "preview_forbidden")
+
+    owner_id = str(authority.user_id)
+    try:
+        resources = _published_resources(request, owner_id)
+        if resources is None:
+            return _error(503, "preview_service_unavailable")
+        backend = resources.db.ctx.idle_revision_backend(for_worker=True)
+        if backend is None:
+            return _error(503, "preview_service_unavailable")
+
+        def still_published() -> bool:
+            return _published_resources(request, owner_id) == resources
+
+        def still_ready() -> bool:
+            return still_published() and resources.db.ctx.idle_revision_backend(for_worker=True) is backend
+
+        hub = McpHubRepo(resources.pool)
+        if not await hub.workspace_preview_storage_ready(require_candidate=selection.candidate_profile_id is not None):
+            return _error(503, "preview_service_unavailable")
+        if not still_authorized():
+            return _error(403, "preview_forbidden")
+        if not still_ready():
+            return _error(503, "preview_service_unavailable")
+        if not await read_workspace_preview_revision(
+            resources.db, partial(resources.db.workspace_store.preview_storage_ready, owner_id=owner_id),
+            can_read=still_published,
+        ) or not still_ready():
+            return _error(503, "preview_service_unavailable")
+        if not still_authorized():
+            return _error(403, "preview_forbidden")
+        entries = await preview_workspace_tools(
+            request, db=resources.db, hub_repo=hub, protocol=resources.protocol,
+            conversation_id=selection.conversation_id, candidate_profile_id=selection.candidate_profile_id,
+            can_read=still_published,
+        )
+        if not still_authorized():
+            return _error(403, "preview_forbidden")
+        if not still_ready():
+            return _error(503, "preview_service_unavailable")
+        if entries is None:
+            return _error(404, "preview_unavailable")
+        response = WorkspaceToolPreviewResponse(tools=[
+            WorkspaceToolPreviewItem(
+                name=entry.name, disposition=entry.disposition,
+                max_calls_per_turn=entry.max_calls_per_turn, requires_confirmation=entry.requires_confirmation,
+            ) for entry in entries
+        ])
+    except (CharactersRAGDBError, OSError, RuntimeError, TypeError, ValueError, WorkspacePreviewReadUnavailable):
+        return _error(503, "preview_service_unavailable")
+    return JSONResponse(response.model_dump(mode="json"), headers={"Cache-Control": "no-store"})
