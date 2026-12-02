@@ -5295,11 +5295,17 @@ clean up until broader owning and native acceptance actually qualify.
   test fixture was corrected, with the collection guard unchanged.
   Scoped review completed and the full WebUI-owned rerun had 2,846
   passes, 14 existing skips and no failures.
-- [ ] Run normal preflight on the combined candidate and preserve the
-  earlier live PostgreSQL fixture evidence without relabeling its scope.
-- [ ] Verify live head, dev and queue again; publish the qualified normal
-  merge using the exact old-head guard. Observe the actual new-hosted
-  required CI and separately trusted license results.
+- [x] Normal combined preflight passed on 687 tracked paths. All seven
+  inputs of the earlier official PostgreSQL fixture run still match.
+  That is retained source-bound evidence, not a new database run.
+- [x] Published normal fast-forward `e5291067dd..fb24859531` to the
+  existing PR branch after verifying current head, dev and queue. Exact
+  parents are `e5291067dd` and `c67eebfaaf`. GitHub independently
+  matched tree `a37f610318781e20cfb2e440b909169b292268cf` and the original
+  human summary. The PR is still open and unarmed.
+- [ ] Check the real new-head Required Checks run `46962877992` and
+  trusted audit `46962872907`. Both normal events created jobs; they
+  are queued without a runner at this observation, not passed.
 - ADR required: no. The merge adopts existing accepted dev changes and
   introduces no new durable decision. Preserve ADR-059 task tracking and
   ADR-063 queue operation.
@@ -5311,3 +5317,35 @@ clean up until broader owning and native acceptance actually qualify.
   and three Playground cases where the first polling query is absent.
   This is inherited failure evidence, not a fix or a full-suite pass.
   No changes were made to those fixtures or to their deadlines.
+  The Playground fixture still looks up the older two-part query key
+  while the component appends the owner scope. This is not a reason to
+  remove the owner from the production key.
+
+## Stage 83: Repair the six shared UI failures
+**Goal**: Fix the three shared UI fixtures without cancelling or restarting
+current hosted runs or changing production behavior.
+**Success Criteria**: All six observed failures and the owning test
+selections pass with the original checks and deadlines. After current runs
+finish, qualify and publish the final union normally. Verify actual required
+CI and trusted-license results for that exact head. Keep merge and cleanup
+pending until native acceptance also passes.
+**Tests**: Companion Home automation inbox, Playground linked-run polling
+and row memoization, both real Monaco initialization orders, connected UI
+selections, independent review, and normal preflight.
+**Status**: In Progress
+
+- [x] Retained the original six focused failures and confirmed the same
+  failures on the published predecessor.
+- [x] Corrected the three fixtures without changing production. Both real
+  Monaco initialization orders pass under the isolated jsdom canvas
+  fixture, with no unhandled errors. The affected and connected selections
+  yielded 254 distinct passes in 16 files, with no failures or skips.
+  The original failures and intermediate nonzero Monaco run are retained.
+- [x] Independent review of all three exact fixture changes found no
+  actionable P1/P2. No new ESLint findings. Normal preflight passed over
+  690 tracked paths without changing source.
+- [ ] Review, qualify, and verify the final head on GitHub.
+- The existing required CI and trusted audit are still queued on
+  `fb24859531`. Do not supersede active runs or arm the PR before native
+  acceptance.
+- ADR required: no. These fixtures do not change a durable architecture rule.
