@@ -28,6 +28,7 @@ Continue N25 in GitHub #3132 by applying the shared caption role to the Chat Com
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 No ADR is required because the Compare controls use the existing shared type scale.
 Based on remote dev at 890c7a59aa. Both typography assertions failed on the previous fixed sizes. All 13 focused tests in six suites passed. Chromium verified 80 cases covering both client styles, default and enlarged type, narrow and wide toolbars, and empty and full picker states. At 224 and 288 px the selected controls wrap and chip captions truncate within the picker trigger. At 608 px the controls fit on one row. WebUI typechecking, extension compilation, scoped ESLint, and diff checks passed. Shared UI typechecking and the product-state guard matched the dev diagnostics. Bandit found zero Python lines in the touched TypeScript scope.
+Pull request: https://github.com/rmusser01/tldw_server/pull/4090
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
