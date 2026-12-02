@@ -132,6 +132,8 @@ type ChatbookJob = {
   metadata?: Record<string, any>
 }
 
+type JobHistory = { exports: ChatbookJob[]; imports: ChatbookJob[] }
+
 type OpenWebUIDatabasePreviewUser = {
   source_user_id: string
   display_label: string
@@ -1202,8 +1204,9 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
   const [hydrationJobError, setHydrationJobError] = React.useState<string | null>(null)
   const [hydrationJobLoading, setHydrationJobLoading] = React.useState(false)
 
-  const [exportJobs, setExportJobs] = React.useState<ChatbookJob[]>([])
-  const [importJobs, setImportJobs] = React.useState<ChatbookJob[]>([])
+  const [jobHistory, setJobHistory] = React.useState<JobHistory>({ exports: [], imports: [] })
+  const { exports: exportJobs, imports: importJobs } = jobHistory
+  const latestJobRequest = React.useRef<symbol | null>(null)
   const [jobsLoading, setJobsLoading] = React.useState(false)
   const [jobsError, setJobsError] = React.useState<string | null>(null)
   const [pollIndex, setPollIndex] = React.useState(0)
@@ -1385,15 +1388,8 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
     hydrationPreview && hydrationPreviewSignature === hydrationPayloadSignature
   )
 
-  const activeJobs = React.useMemo(() => {
-    const exportActive = exportJobs.filter((job) => isActiveJobStatus(job.status))
-    const importActive = importJobs.filter((job) => isActiveJobStatus(job.status))
-    return {
-      exportActive,
-      importActive,
-      all: [...exportActive, ...importActive]
-    }
-  }, [exportJobs, importJobs])
+  const hasActiveJobs = exportJobs.some((job) => isActiveJobStatus(job.status)) ||
+    importJobs.some((job) => isActiveJobStatus(job.status))
 
   const resetPolling = React.useCallback(() => {
     lastSignatureRef.current = ""
@@ -1442,76 +1438,48 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
     }
   }, [canUseChatbooks, selectOpenWebUIImportScope])
 
-  const loadJobs = React.useCallback(async () => {
+  const loadJobs = React.useCallback(async (previous?: JobHistory) => {
     if (!canUseChatbooks) return
-    setJobsLoading(true)
-    setJobsError(null)
-    try {
-      await tldwClient.initialize().catch(() => null)
-      const [exports, imports] = await Promise.all([
-        tldwClient.listChatbookExportJobs({ limit: 50, offset: 0 }),
-        tldwClient.listChatbookImportJobs({ limit: 50, offset: 0 })
-      ])
-      setExportJobs(extractJobList(exports))
-      setImportJobs(extractJobList(imports))
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      setJobsError(msg)
-    } finally {
-      setJobsLoading(false)
+    const request = Symbol()
+    latestJobRequest.current = request
+    if (!previous) {
+      setJobsLoading(true)
+      setJobsError(null)
     }
-  }, [canUseChatbooks])
-
-  const pollJobStatus = React.useCallback(async () => {
-    if (!canUseChatbooks) return false
-    const exportActive = exportJobs.filter((job) => isActiveJobStatus(job.status))
-    const importActive = importJobs.filter((job) => isActiveJobStatus(job.status))
-    if (!exportActive.length && !importActive.length) return false
-
     await tldwClient.initialize().catch(() => null)
+    if (request !== latestJobRequest.current) return
+    const [exportsResult, importsResult] = await Promise.allSettled([
+      tldwClient.listChatbookExportJobs({ limit: 50, offset: 0 }),
+      tldwClient.listChatbookImportJobs({ limit: 50, offset: 0 })
+    ])
+    if (request !== latestJobRequest.current) return
 
-    const exportUpdates = await Promise.all(
-      exportActive.map((job) => tldwClient.getChatbookExportJob(job.job_id).catch(() => job))
-    )
-    const importUpdates = await Promise.all(
-      importActive.map((job) => tldwClient.getChatbookImportJob(job.job_id).catch(() => job))
-    )
-    const importActiveByJobId = new Map(importActive.map((job) => [job.job_id, job]))
-    const completedImportRefreshNeeded = importUpdates.some((job) => {
-      const previous = importActiveByJobId.get(job.job_id)
-      const mergedJob = {
-        ...previous,
-        ...job,
-        metadata: { ...previous?.metadata, ...job.metadata }
-      } as ChatbookJob
-      return (
-        Boolean(mergedJob.status) &&
-        !isActiveJobStatus(mergedJob.status) &&
-        isOpenWebUIImportJob(mergedJob)
-      )
-    })
+    const exports = exportsResult.status === "fulfilled" ? extractJobList(exportsResult.value) : undefined
+    const imports = importsResult.status === "fulfilled" ? extractJobList(importsResult.value) : undefined
+    setJobHistory((current) => ({ exports: exports ?? current.exports, imports: imports ?? current.imports }))
+    const failure = [exportsResult, importsResult].find((result) => result.status === "rejected")
+    setJobsError(failure ? (failure.reason instanceof Error ? failure.reason.message : String(failure.reason)) : null)
+    setJobsLoading(false)
 
-    const mergeJobs = (prev: ChatbookJob[], updates: ChatbookJob[]) => {
-      const map = new Map(prev.map((job) => [job.job_id, job]))
-      updates.forEach((job) => map.set(job.job_id, { ...map.get(job.job_id), ...job }))
-      return Array.from(map.values())
-    }
-
-    const nextExport = mergeJobs(exportJobs, exportUpdates)
-    const nextImport = mergeJobs(importJobs, importUpdates)
-    setExportJobs(nextExport)
-    setImportJobs(nextImport)
-    if (completedImportRefreshNeeded) {
+    if (!previous) return
+    const priorActiveImports = new Map(previous.imports.filter((job) => isActiveJobStatus(job.status))
+      .map((job) => [job.job_id, job]))
+    if (imports?.some((job) => {
+      const prior = priorActiveImports.get(job.job_id)
+      return prior && job.status && !isActiveJobStatus(job.status) &&
+        (isOpenWebUIImportJob(job) || isOpenWebUIImportJob(prior))
+    })) {
       await loadOpenWebUIImportScopes()
     }
-
-    return buildJobSignature([...nextExport, ...nextImport])
-  }, [canUseChatbooks, exportJobs, importJobs, loadOpenWebUIImportScopes])
+    if (request === latestJobRequest.current) {
+      return buildJobSignature([...(exports ?? previous.exports), ...(imports ?? previous.imports)])
+    }
+  }, [canUseChatbooks, loadOpenWebUIImportScopes])
 
   React.useEffect(() => {
-    if (!canUseChatbooks) return
     void loadJobs()
-  }, [canUseChatbooks, loadJobs])
+    return () => { latestJobRequest.current = null }
+  }, [loadJobs])
 
   React.useEffect(() => {
     if (!canUseChatbooks || !isFullAccountExport) return
@@ -1519,11 +1487,12 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
   }, [canUseChatbooks, isFullAccountExport, loadExportScope])
 
   React.useEffect(() => {
-    if (!activeJobs.all.length) return
+    if (!hasActiveJobs) return
 
     const timeout = window.setTimeout(async () => {
       try {
-        const signature = await pollJobStatus()
+        const signature = await loadJobs(jobHistory)
+        if (signature === undefined) return
         const changed = Boolean(signature && signature !== lastSignatureRef.current)
         if (signature) lastSignatureRef.current = signature
         setPollIndex((prev) => (changed ? 0 : Math.min(prev + 1, POLL_INTERVALS_MS.length - 1)))
@@ -1533,7 +1502,7 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
     }, POLL_INTERVALS_MS[pollIndex])
 
     return () => window.clearTimeout(timeout)
-  }, [activeJobs.all.length, exportJobs, importJobs, pollIndex, pollJobStatus])
+  }, [hasActiveJobs, jobHistory, pollIndex, loadJobs])
 
   const handleDownload = async (jobId: string) => {
     try {
