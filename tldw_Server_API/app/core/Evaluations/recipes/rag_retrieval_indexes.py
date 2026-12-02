@@ -3,17 +3,32 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
 from contextlib import ExitStack, closing
 from typing import Any
 from uuid import uuid4
 
 from tldw_Server_API.app.core.DB_Management import evaluation_corpus
-from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution import CandidateIndexPlan
+from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution import (
+    CandidateIndexPlan,
+    effective_search_mode,
+)
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
 # Word counts and overlap for the two index-affecting V1 presets.
 _PRESETS = {"baseline": (256, 32), "compact": (96, 12)}
 _BATCH = 64
+
+
+def _passage_bounds(
+    chunker: Any, title: str, body: str, size: int, overlap: int
+) -> Iterator[tuple[int | None, int | None]]:
+    if not body.strip():
+        if title.strip():
+            yield None, None
+        return
+    for chunk in chunker.chunk_text_with_metadata(body, method="words", max_size=size, overlap=overlap):
+        yield chunk.metadata.start_char, chunk.metadata.end_char
 
 
 class CandidateIndex:
@@ -41,15 +56,12 @@ class CandidateIndex:
         chunker = Chunker()
         size, overlap = _PRESETS[preset]
         for source, record_id, title, body in evaluation_corpus.corpus_records(snapshot):
-            for chunk in chunker.chunk_text_with_metadata(body, method="words", max_size=size, overlap=overlap):
-                start, end = chunk.metadata.start_char, chunk.metadata.end_char
-                passage = body[start:end]
-                if not passage.strip():
-                    continue
+            for start, end in _passage_bounds(chunker, title, body, size, overlap):
+                passage = body[start:end] if start is not None else ""
                 number = self.fts.add(title, passage, source, record_id, start, end)
                 self.chunk_count += 1
                 if self.collection is not None:
-                    pending.append((str(number), passage))
+                    pending.append((str(number), passage or title))
                     if len(pending) == _BATCH:
                         self._add_vectors(pending)
                         pending.clear()
@@ -90,7 +102,7 @@ class CandidateIndex:
         docs = []
         for number in sorted(scores, key=lambda n: (-scores[n], n))[:limit]:
             title, body, source, rid, start, end = self.fts.read(number)
-            chunk_id = f"{source}:{rid}:{start}:{end}"
+            chunk_id = f"{source}:{rid}:{start}:{end}" if start is not None else f"{source}:{rid}:title"
             metadata = {
                 "title": title,
                 "source_id": rid,
@@ -104,7 +116,7 @@ class CandidateIndex:
                 Document(
                     id=chunk_id,
                     source=DataSource(source),
-                    content=body,
+                    content=body or title,
                     score=scores[number],
                     metadata=metadata,
                     start_char=start,
@@ -135,7 +147,7 @@ class CandidateIndexes:
         self.vector_keys = {
             plans[c["candidate_id"]].index_key
             for c in candidates
-            if c["retrieval_config"]["search_mode"] in ("vector", "hybrid")
+            if effective_search_mode(c["retrieval_config"]) in ("vector", "hybrid")
         }
 
     def resolve(self, plan: CandidateIndexPlan, candidate: dict[str, Any]) -> CandidateIndex | None:

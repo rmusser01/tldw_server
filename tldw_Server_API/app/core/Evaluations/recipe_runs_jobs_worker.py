@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_da
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import run_abtest_full
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution import (
+    effective_search_mode,
     serialize_index_plan,
 )
 from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality_execution import (
@@ -409,8 +410,6 @@ async def _run_unified_rag_request(
         enable_post_verification=False,
         adaptive_hybrid_weights=False,
         track_cost=False,
-        enable_cache=False,
-        evaluation_fixed_base=payload.get("evaluation_corpus_index") is None,
     )
     return await run_live_retrieval_request(request_payload=payload, user_id=user_id)
 
@@ -907,6 +906,12 @@ def _score_retrieval_tuning(
         owner_user_id=owner_user_id,
     )
 
+    if any(plan.needs_rebuild for plan in index_plans.values()) and any(
+        (sample.get("targets") or {}).get("relevant_chunk_ids") for sample in dataset
+    ):
+        # Previously admitted Jobs may contain serving chunk IDs even though they request fresh boundaries.
+        raise ValueError("Chunk-level targets require stable spans or fixed indexing")
+
     candidate_results: list[dict[str, Any]] = []
     indexes = CandidateIndexes(cleanup, owner_user_id, corpus_scope, candidates, index_plans)
     serialized_index_plans = {
@@ -922,7 +927,7 @@ def _score_retrieval_tuning(
             source_modes={
                 source: "empty_selection" if source not in indexes.scope["sources"]
                 else "lexical" if candidate_index is None and source == "notes"
-                else candidate["retrieval_config"]["search_mode"]
+                else effective_search_mode(candidate["retrieval_config"])
                 for source in corpus_scope["sources"]
             },
             materialized_chunks=None if candidate_index is None else candidate_index.chunk_count,
