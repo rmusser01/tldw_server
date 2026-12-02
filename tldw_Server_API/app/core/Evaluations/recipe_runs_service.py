@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecipeManifest,
     RecipeRunRecord,
     RecommendationSlot,
+    ReviewState,
 )
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
     build_dataset_content_hash,
@@ -191,6 +192,14 @@ class RecipeRunsService:
                 if isinstance(input_value, str) and not input_value.strip():
                     errors.append(f"Dataset sample {index} input must not be empty.")
 
+        if recipe_id == "rag_retrieval_tuning" and dataset_mode == "unlabeled" and not errors:
+            review_payload["review_sample"] = recipe.resolve_review_sample(
+                resolved["samples"], review_payload, normalized_run_config or {},
+                lambda action_id, sample_id: self.db.get_approved_retrieval_review(
+                    action_id, sample_id, self.user_id or ""
+                ),
+            )
+
         result = {
             "valid": not errors,
             "errors": errors,
@@ -232,6 +241,9 @@ class RecipeRunsService:
             "dataset_content_hash": validation["dataset_content_hash"],
             "run_config": normalized_run_config,
         }
+        review_sample = validation.get("review_sample") or {}
+        if "judgments" in review_sample:
+            payload["review_sample"] = review_sample
         serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
@@ -315,10 +327,21 @@ class RecipeRunsService:
                 normalized_run_config
             )
 
+        review = validation_metadata.get("review_sample") or {}
+        review_state = ReviewState.NOT_REQUIRED
+        if "judgments" in review:
+            if review["status"] == "reviewed":
+                review_state = ReviewState.APPROVED
+            elif review["judgments"]:
+                review_state = ReviewState.IN_REVIEW
+            else:
+                review_state = ReviewState.NEEDS_REVIEW
+
         run_id = self.db.create_recipe_run(
             recipe_id=manifest.recipe_id,
             recipe_version=manifest.recipe_version,
             status=RunStatus.PENDING,
+            review_state=review_state,
             dataset_snapshot_ref=validation["dataset_snapshot_ref"],
             dataset_content_hash=validation["dataset_content_hash"],
             metadata=run_metadata,

@@ -2488,6 +2488,39 @@ class EvaluationsDatabase:
 
         return run_id
 
+    def get_approved_retrieval_review(
+        self, action_id: str, sample_id: str, owner: str
+    ) -> dict[str, Any] | None:
+        """Read one owner's explicit approval with its immutable judgment payload."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT a.action_id, a.reviewer_id, a.action_payload_json, d.sample_payload_json
+                FROM synthetic_eval_review_actions a
+                JOIN synthetic_eval_draft_samples d ON d.sample_id = a.sample_id
+                WHERE a.action_id = ? AND d.sample_id = ? AND d.created_by = ?
+                  AND a.reviewer_id = ? AND d.recipe_kind = 'rag_retrieval_tuning'
+                  AND d.review_state = 'approved' AND a.resulting_review_state = 'approved'
+                  AND a.action IN ('approve', 'edit_and_approve')
+                  AND a.action_id = (
+                      SELECT latest.action_id FROM synthetic_eval_review_actions latest
+                      WHERE latest.sample_id = d.sample_id
+                      ORDER BY latest.created_at DESC, latest.action_id DESC LIMIT 1
+                  )
+                """,
+                (action_id, sample_id, owner, owner),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        return {
+            "action_id": row["action_id"],
+            "reviewer_id": row["reviewer_id"],
+            "action_payload": self._json_maybe(row["action_payload_json"]),
+            "sample_payload": self._json_maybe(row["sample_payload_json"]),
+        }
+
     def get_recipe_run(self, run_id: str) -> RecipeRunRecord | None:
         """Fetch a recipe run by id."""
 
