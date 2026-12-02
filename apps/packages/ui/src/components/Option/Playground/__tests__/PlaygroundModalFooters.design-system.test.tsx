@@ -466,6 +466,13 @@ describe("Playground modal footers design-system migration", () => {
       />
     )
 
+    expect(
+      screen.getByText(/Set a chat-level context window override/)
+    ).toHaveClass("text-body")
+    expect(
+      screen.getByText("Effective context window: 4096 tokens").parentElement
+    ).toHaveClass("text-caption")
+
     const contextFooter = screen.getByTestId("context-window-modal-footer")
     expect(contextFooter).toHaveAttribute("data-ds-component", "ModalFooter")
 
