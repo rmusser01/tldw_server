@@ -770,8 +770,11 @@ async def _probe_receiving_worker_readiness(auth_path: str, content_path: str) -
                 (ChaChaRuntimeManager, ("__init__", "get_db")),
                 (CharactersRAGDB, ("__init__",)),
                 (MCPServer, ("__init__", "initialize")),
-                (ModuleRegistry, ("__init__", "register_module", "refresh_module_registries")),
-                (MediaModule, ("get_tools", "execute_tool")),
+                (ModuleRegistry, (
+                    "__init__", "register_module", "refresh_module_registries",
+                    "check_all_health", "start_health_monitoring",
+                )),
+                (MediaModule, ("get_tools", "execute_tool", "health_check", "check_health")),
                 (MCPProtocol, ("execute_prepared_tool_call",)),
             ):
                 for method in methods:
@@ -806,6 +809,9 @@ async def _probe_receiving_worker_readiness(auth_path: str, content_path: str) -
     async def healthy_fixture(_module):
         return {"fixture": True}
 
+    async def forbidden_server_initialize():
+        pytest.fail("Preview tried to initialize the receiving worker's MCP server")
+
     try:
         await pool.initialize()
         assert pool.backend_type == "sqlite" and pool._initialized
@@ -830,6 +836,7 @@ async def _probe_receiving_worker_readiness(auth_path: str, content_path: str) -
                 assert MEDIA in await catalog.snapshot_workspace_tool_definition_revisions()
                 server = services.mcp_server = SimpleNamespace(
                     initialized=True, shutdown_event=AsyncEvent(), protocol=_preview_protocol(catalog),
+                    initialize=forbidden_server_initialize,
                 )
                 await probe("registry-and-other-owner")
 
@@ -845,7 +852,7 @@ async def _probe_receiving_worker_readiness(auth_path: str, content_path: str) -
                 await probe("both-ready", ready=True)
 
                 server.shutdown_event.set()
-                await probe("registry-withdrawn")
+                await probe("server-shutting-down")
             finally:
                 await catalog.shutdown_all()
         print(json.dumps({"pid": os.getpid(), "statuses": statuses}))
@@ -875,7 +882,12 @@ from tldw_Server_API.tests.Workspaces.test_workspace_tool_preview import _probe_
 asyncio.run(_probe_receiving_worker_readiness(*sys.argv[1:]))
 """, services.db_pool.db_path, chat_db.db_path_str],
             cwd=Path(__file__).resolve().parents[3],
-            env={**os.environ, "SYSTEM_OPS_STORE_PATH": str(tmp_path / "isolated-system-ops.json")},
+            env={
+                **os.environ,
+                "SYSTEM_OPS_STORE_PATH": str(tmp_path / "isolated-system-ops.json"),
+                "TLDW_CONTENT_DB_BACKEND": "sqlite",
+                "TLDW_CONTENT_SQLITE_PATH": str(tmp_path / "media-default.db"),
+            },
         )
     worker = json.loads(completed.stdout.splitlines()[-1])
     assert worker["pid"] != os.getpid()
@@ -885,7 +897,7 @@ asyncio.run(_probe_receiving_worker_readiness(*sys.argv[1:]))
         "owner-without-registry": 503,
         "owner-with-unpublished-server": 503,
         "both-ready": 200,
-        "registry-withdrawn": 503,
+        "server-shutting-down": 503,
     }
     assert len(services.chacha_runtime.cached_instances()) == 1
 
