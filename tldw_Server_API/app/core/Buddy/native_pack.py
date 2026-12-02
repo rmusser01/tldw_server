@@ -47,6 +47,12 @@ def read_buddy_archive(source: BinaryIO, *, reviewed_sha256: str | None = None) 
             max_members=MAX_BUDDY_ASSETS * 4,
         )
         with zipfile.ZipFile(source) as archive:
+            # The import budget relies on bounded reads for these ZIP codecs.
+            if any(
+                member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                for member in archive.infolist()
+            ):
+                raise ValueError("The avatar pack must use stored or deflated ZIP compression.")
             contents = read_native_visual_contents(
                 archive, max_asset_items=MAX_BUDDY_ASSETS, max_asset_bytes=MAX_BUDDY_ART_BYTES
             )

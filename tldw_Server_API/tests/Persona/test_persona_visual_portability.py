@@ -1611,6 +1611,7 @@ def _credited_archive(
     carrier: str | None = None,
     context: object = ...,
     title: str | None = None,
+    compression: int = zipfile.ZIP_DEFLATED,
 ) -> Path:
     """Build a native archive with the same credit carrier as collection packs."""
     persona_id, pack, _ = _create_pack_with_asset(
@@ -1641,10 +1642,58 @@ def _credited_archive(
         {name: sha256_bytes(content) for name, content in entries.items() if name != CHECKSUMS_PATH}
     )
     path = tmp_path / "credited.tldw-persona-vpack"
-    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(path, "w", compression=compression) as archive:
         for name, content in entries.items():
             archive.writestr(name, content)
     return path
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_direct_buddy_import_rejects_unsupported_zip_compression(
+    db_instance, tmp_path, monkeypatch, compression
+):
+    from tldw_Server_API.app.core.Buddy.native_pack import read_buddy_archive
+
+    archive = _credited_archive(
+        db_instance, tmp_path, monkeypatch, ARTWORK_CREDITS, compression=compression
+    )
+    with archive.open("rb") as handle, pytest.raises(ValueError, match="ZIP compression"):
+        read_buddy_archive(handle)
+
+
+@pytest.mark.parametrize("metadata", [chr(0xD800), float("inf")], ids=["unicode", "nonfinite"])
+def test_buddy_snapshot_rejects_invalid_json_metadata(db_instance, tmp_path, monkeypatch, metadata):
+    from tldw_Server_API.app.core.Buddy.service import BuddyService
+
+    monkeypatch.setattr(
+        DatabasePaths, "get_user_base_directory", staticmethod(lambda user_id: tmp_path / user_id)
+    )
+    service = BuddyService(db_instance, "user-1")
+    manifest = {**_valid_manifest("asset"), "extensions": {"caption": metadata}}
+
+    with pytest.raises(ValueError, match="valid UTF-8 JSON"):
+        service._create_snapshot(
+            name="Invalid metadata",
+            manifest=manifest,
+            source_assets=[("asset", _png_bytes(), "image/png")],
+            attribution={},
+        )
+    assert service.list_profiles(limit=10, offset=0) == {"buddies": []}
+    assert not list((tmp_path / "user-1").rglob("*.png"))
+
+
+def test_buddy_snapshot_rejects_excessive_manifest_nesting(db_instance):
+    from tldw_Server_API.app.core.Buddy.service import BuddyService
+
+    nested = {}
+    for _ in range(800):
+        nested = {"child": nested}
+    manifest = {**_valid_manifest("asset"), "extensions": nested}
+
+    with pytest.raises(ValueError, match="nested too deeply"):
+        BuddyService(db_instance, "user-1")._validate_snapshot(
+            manifest, [("asset", _png_bytes(), "image/png")]
+        )
 
 
 def test_direct_buddy_import_rejects_an_invalid_title_during_review(db_instance, tmp_path, monkeypatch):
@@ -1660,6 +1709,7 @@ def test_direct_buddy_import_rejects_an_invalid_title_during_review(db_instance,
     [
         {"state_catalog": {"mood.focused": {"label": "Focused", "kind": []}}},
         {"fallbacks": {"listening": [{}]}},
+        {"animations": {"idle": {**_valid_manifest("a")["animations"]["idle"], "preview_asset_id": []}}},
         {"authored_triggers": [{"id": "a", "source": [], "match": "any", "state": "idle"}]},
         {"authored_triggers": [{"id": "a", "source": "live_state", "match": "any", "state": {}}]},
     ],

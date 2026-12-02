@@ -315,11 +315,12 @@ def _validate_animation(
             raise PersonaVisualManifestError(f"Animation {animation_id} preview_frame must be a valid frame index")
 
     preview_asset_id = animation.get("preview_asset_id")
-    if preview_asset_id is not None:
-        if preview_asset_id not in frame_asset_ids:
-            raise PersonaVisualManifestError(
-                f"Animation {animation_id} preview_asset_id must reference an animation asset"
-            )
+    if preview_asset_id is not None and (
+        not isinstance(preview_asset_id, str) or preview_asset_id not in frame_asset_ids
+    ):
+        raise PersonaVisualManifestError(
+            f"Animation {animation_id} preview_asset_id must reference an animation asset"
+        )
 
 
 def _validate_alignment(animation_id: str, alignment: Any) -> None:

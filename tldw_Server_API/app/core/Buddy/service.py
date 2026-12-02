@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 import uuid
@@ -221,12 +222,19 @@ class BuddyService:
                     "checksum_sha256": hashlib.sha256(content).hexdigest(),
                 }
             )
-        validation = validate_visual_manifest(
-            remap_visual_manifest_assets(manifest, mapped_ids),
-            available_asset_ids=set(mapped_ids.values()),
-            available_asset_dimensions={asset["id"]: (asset["width"], asset["height"]) for asset in assets},
-            require_activatable=True,
-        )
+        try:
+            validation = validate_visual_manifest(
+                remap_visual_manifest_assets(manifest, mapped_ids),
+                available_asset_ids=set(mapped_ids.values()),
+                available_asset_dimensions={asset["id"]: (asset["width"], asset["height"]) for asset in assets},
+                require_activatable=True,
+            )
+        except RecursionError as exc:
+            raise ValueError("The avatar manifest is nested too deeply.") from exc
+        try:
+            json.dumps(validation.manifest, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ValueError("The avatar manifest must contain valid UTF-8 JSON.") from exc
         return validation.manifest, assets
 
     def _create_snapshot(

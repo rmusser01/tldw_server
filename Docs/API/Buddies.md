@@ -48,8 +48,8 @@ An explicit provider/model selection in ordinary neutral workspace Chat is merge
 
 The independent import endpoints work on SQLite and PostgreSQL. Upload a complete
 native `.tldw-persona-vpack` up to 68 MiB, using the existing 256-asset, 10 MiB
-per asset and 64 MiB artwork limits. Send the reviewed digest and the same file
-to commit. Oversized multipart requests return 413, invalid or incomplete
+per asset and 64 MiB artwork limits. The archive uses stored or deflated ZIP
+members. Send the reviewed digest and the same file to commit. Oversized multipart requests return 413, invalid or incomplete
 packs return 422, and a digest mismatch returns 409. Use the existing attachment
 endpoint to select the saved artwork for a conversation or workspace.
 
