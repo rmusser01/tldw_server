@@ -190,6 +190,7 @@ from .security import (
 )
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncRetentionDevice
     from tldw_Server_API.app.core.Personalization.personal_context_publication import (
         AuthorityStageReceipt,
         CanonicalApplyReceipt,
@@ -583,7 +584,7 @@ def _decode_pull_token_segment(segment: str) -> bytes:
 
 
 def _device_supports_adapter_version(
-    device: SyncDevice,
+    device: SyncDevice | SyncRetentionDevice,
     domain: SyncDomain,
     adapter_version: int,
 ) -> bool:
@@ -3487,7 +3488,6 @@ class SyncV2Service:
         selected_domains = [
             domain for domain in dataset.domains if domains is None or domain in domains
         ]
-        active_devices = self._retention_active_devices(dataset)
         pinned_envelopes = self.store.list_conflict_pinned_envelopes(dataset_id, limit=scan_limit)
         remaining_limit = scan_limit - len(pinned_envelopes)
         envelopes = (
@@ -3528,6 +3528,7 @@ class SyncV2Service:
             bindings=bindings,
             blobs=blobs,
         )
+        active_devices = acknowledgments.devices
         restore_window_blocked = self._retention_restore_window_active(
             active_devices,
             offline_restore_window_seconds,
@@ -8694,14 +8695,6 @@ class SyncV2Service:
                 domain,
                 object_ids,
             ) as guarded:
-                active_devices = self._retention_active_devices(
-                    dataset,
-                    store=guarded,
-                )
-                restore_window_blocked = self._retention_restore_window_active(
-                    active_devices,
-                    offline_restore_window_seconds,
-                )
                 envelopes = {
                     candidate.server_sequence: guarded.get_envelope_by_server_cursor(candidate.server_sequence)
                     for candidate in domain_candidates
@@ -8710,6 +8703,10 @@ class SyncV2Service:
                 acknowledgments = guarded.retention_acknowledgments(
                     dataset,
                     domain_versions={(domain, env.adapter_version) for env in envelopes.values() if env},
+                )
+                active_devices = acknowledgments.devices
+                restore_window_blocked = self._retention_restore_window_active(
+                    active_devices, offline_restore_window_seconds
                 )
                 revalidated: list[SyncRetentionCandidate] = []
                 for candidate in domain_candidates:
@@ -8935,14 +8932,12 @@ class SyncV2Service:
                     or binding.retention_released_at is not None
                 ):
                     continue
-                current_devices = self._retention_active_devices(
-                    current_dataset,
-                    store=guarded,
-                )
+                acknowledgments = guarded.retention_acknowledgments(current_dataset, bindings=[binding])
+                current_devices = acknowledgments.devices
                 revalidated = self._retention_binding_release_candidate(
                     dataset=current_dataset,
                     binding=binding,
-                    acknowledgments=guarded.retention_acknowledgments(current_dataset, bindings=[binding]),
+                    acknowledgments=acknowledgments,
                     active_devices=current_devices,
                     audit_mode=False,
                     restore_window_blocked=self._retention_restore_window_active(
@@ -9011,18 +9006,12 @@ class SyncV2Service:
                     continue
                 if blob.status == "deleted":
                     continue
-                active_devices = (
-                    []
-                    if blob.status == "deleting"
-                    else self._retention_active_devices(
-                        current_dataset,
-                        store=guarded,
-                    )
-                )
+                acknowledgments = guarded.retention_acknowledgments(current_dataset, blobs=[blob])
+                active_devices = acknowledgments.devices
                 revalidated = self._retention_blob_candidate(
                     dataset=current_dataset,
                     blob=blob,
-                    acknowledgments=guarded.retention_acknowledgments(current_dataset, blobs=[blob]),
+                    acknowledgments=acknowledgments,
                     active_devices=active_devices,
                     audit_mode=False,
                     restore_window_blocked=(
@@ -9165,7 +9154,7 @@ class SyncV2Service:
 
     def _retention_restore_window_active(
         self,
-        active_devices: Sequence[SyncDevice],
+        active_devices: Sequence[SyncRetentionDevice],
         offline_restore_window_seconds: int,
     ) -> bool:
         if offline_restore_window_seconds <= 0:
@@ -9185,7 +9174,7 @@ class SyncV2Service:
         domain: SyncDomain,
         adapter_version: int,
         server_sequence: int,
-        active_devices: Sequence[SyncDevice],
+        active_devices: Sequence[SyncRetentionDevice],
     ) -> list[str]:
         return [
             device.device_id
@@ -9240,7 +9229,7 @@ class SyncV2Service:
         dataset: SyncDataset,
         binding: SyncAttachmentRevisionBinding,
         acknowledgments: SyncRetentionAcknowledgments,
-        active_devices: Sequence[SyncDevice],
+        active_devices: Sequence[SyncRetentionDevice],
         audit_mode: bool,
         restore_window_blocked: bool,
         minimum_envelope_age_seconds: int,
@@ -9380,7 +9369,7 @@ class SyncV2Service:
         dataset: SyncDataset,
         blob: SyncBlobObject,
         acknowledgments: SyncRetentionAcknowledgments,
-        active_devices: Sequence[SyncDevice],
+        active_devices: Sequence[SyncRetentionDevice],
         audit_mode: bool,
         restore_window_blocked: bool,
         minimum_tombstone_age_seconds: int,
@@ -9744,7 +9733,7 @@ class SyncV2Service:
         blob_id: str,
         payload_hash: str,
         adapter_version: int,
-        active_devices: Sequence[SyncDevice],
+        active_devices: Sequence[SyncRetentionDevice],
     ) -> list[str]:
         item_id = blob_id if adapter_version == 2 else attachment_id
         return [

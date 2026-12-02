@@ -246,7 +246,7 @@ class SyncV2Store:
         """Hold the dataset ordering fence and one transaction for blob GC."""
 
         with self.db.materialization_transaction(
-            [(dataset_id, "attachment.ref", blob_id)]
+            [(dataset_id, "attachment.ref", blob_id)], retention=True
         ) as connection:
             guarded = copy(self)
             guarded._connection = connection
@@ -262,7 +262,7 @@ class SyncV2Store:
         """Hold one dataset fence while revalidating a domain checkpoint."""
 
         keys = [(dataset_id, domain, object_id) for object_id in object_ids]
-        with self.db.materialization_transaction(keys) as connection:
+        with self.db.materialization_transaction(keys, retention=True) as connection:
             guarded = copy(self)
             guarded._connection = connection
             yield guarded
