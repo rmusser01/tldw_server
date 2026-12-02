@@ -802,25 +802,13 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_fixed_mode_with_run_l
     ]
 
 
-def test_normalize_rag_targets_preserves_chunk_labels_for_scoring() -> None:
-    import tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker as worker
+def test_retrieval_judgment_preserves_chunk_labels_for_scoring() -> None:
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import _extract_doc_identity
+    from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_judgments import RetrievalJudgments
 
-    normalized = worker._normalize_rag_targets(
-        {
-            "targets": {
-                "relevant_chunk_ids": [{"id": "chunk-1", "grade": 2}],
-            }
-        }
-    )
-
-    assert normalized["chunks"]["chunk-1"] == 2
-    assert worker._grade_rag_document(
-        {
-            "id": "chunk-1",
-            "metadata": {"chunk_id": "chunk-1"},
-        },
-        normalized,
-    ) == 2
+    judgments = RetrievalJudgments({"relevant_chunk_ids": [{"id": "chunk-1", "grade": 2}]})
+    hit = judgments.grade_hit(_extract_doc_identity({"id": "chunk-1", "metadata": {"chunk_id": "chunk-1"}}))
+    assert hit["grade"] == 2  # nosec B101
 
 
 def test_extract_ranked_documents_prefers_pipeline_snapshots_when_present() -> None:
@@ -1269,3 +1257,114 @@ async def test_start_recipe_run_jobs_worker_forwards_caller_owned_stop_event(mon
 
     stop_event.set()
     await asyncio.wait_for(task, timeout=1)
+
+
+def test_retrieval_tuning_scores_the_validated_judgments_at_each_stage(tmp_path, monkeypatch):
+    """Real run admission, Jobs execution, durable readback, and report aggregation."""
+    from math import log2
+    from statistics import mean
+
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+
+    db, service, user = _service(tmp_path)
+    config = _rag_run_config()
+    config["corpus_scope"].pop("media_ids")
+    config["corpus_scope"].pop("note_ids")
+    config["candidates"] = [config["candidates"][0]]
+    config["candidates"][0]["retrieval_config"].update(
+        top_k=2, enable_reranking=True, rerank_top_k=2, reranking_strategy="flashrank"
+    )
+    m = {"id": "c1", "source": "media_db", "metadata": {"media_id": 10, "start": 2, "end": 4}}
+    m2 = {"id": "c2", "source": "media_db", "metadata": {"media_id": 20}}
+    note = {"id": "cn", "source": "notes", "metadata": {"note_id": "n1", "start": 2, "end": 4}}
+    two = {"relevant_media_ids": [{"id": 10, "grade": 3}, {"id": 20, "grade": 3}, 10]}
+    partial = 1 / (1 + 1 / log2(3))
+    cases = [
+        # name, labels, raw first pass, reranked, reference recall/nDCG
+        ("duplicate", two, [m, {**m, "id": "another-chunk"}, m2], [m, m, m2], 0.5, partial),
+        ("partial", two, [m], [m], 0.5, partial),
+        ("both", two, [m2, m], [m, m2], 1, 1),
+        ("empty", two, [], [], 0, 0),
+        ("empty-reranked", two, [m2, m], [], 1, 0),
+        ("empty-first", two, [], [m], 0, partial),
+        (
+            "miss-higher",
+            {"relevant_media_ids": [10, {"record_id": 20, "grade": 3}]},
+            [m],
+            [m],
+            0.5,
+            1 / (7 + 1 / log2(3)),
+        ),
+        ("default-chunk", {"relevant_chunk_ids": [{"id": "c1"}]}, [m], [m], 1, 1),
+        ("note", {"relevant_note_ids": [{"record_id": "n1", "grade": 2}]}, [note], [note], 1, 1),
+        ("span", {"relevant_spans": [{"source": "media_db", "record_id": 10, "start": 0, "end": 3}]}, [m], [m], 1, 1),
+        ("negative", {"relevant_note_ids": [{"id": "n1", "grade": 0}]}, [note], [note], 0, 0),
+    ]
+    rankings = {name: (first, second) for name, _, first, second, _, _ in cases}
+    dataset = [{"query": name, "sample_id": name, "targets": targets} for name, targets, *_ in cases]
+
+    async def retrieve(*, request, user_id):
+        first, second = rankings[request.query]
+        return {"documents": second, "metadata": {"pre_rerank_documents": first, "reranked_documents": second}}
+
+    monkeypatch.setattr(worker, "_run_unified_rag_request", retrieve)
+    record = service.create_run("rag_retrieval_tuning", dataset=dataset, run_config=config)
+    handle_recipe_run_job(
+        {
+            "id": "fixture",
+            "payload": build_recipe_run_job_payload(
+                run_id=record.run_id,
+                recipe_id=record.recipe_id,
+                owner_user_id=user,
+            ),
+        },
+        db=db,
+        user_id=user,
+    )
+    current = db.get_recipe_run(record.run_id)
+    result = current.metadata["candidate_results"][0]
+    for q, (_, _, _, _, recall, ndcg) in zip(result["query_results"], cases, strict=True):
+        assert q["metrics"]["pre_rerank_recall_at_k"] == pytest.approx(recall), q["query_id"]  # nosec B101
+        assert q["metrics"]["post_rerank_ndcg_at_k"] == pytest.approx(ndcg), q["query_id"]  # nosec B101
+    best = current.metadata["recipe_report"]["best_overall"]
+    assert best["metrics"]["pre_rerank_recall_at_k"] == pytest.approx(mean(x[4] for x in cases))  # nosec B101
+    assert best["metrics"]["post_rerank_ndcg_at_k"] == pytest.approx(mean(x[5] for x in cases))  # nosec B101
+    assert best["metrics_version"] == result["metrics_version"] == 2  # nosec B101
+    assert record.recipe_version == "2"  # nosec B101
+    query = result["query_results"][0]
+    assert len(query["judgments"]) == 2 and query["first_pass_hits"][0]["target_indices"] == [0]  # nosec B101
+
+
+def test_retrieval_judgments_follow_native_media_and_note_document_identity():
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import _extract_doc_identity
+    from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_judgments import RetrievalJudgments
+
+    targets = RetrievalJudgments(
+        {
+            "relevant_media_ids": [12],
+            "relevant_note_ids": [{"record_id": "12", "grade": 2}],
+            "relevant_spans": [
+                {"source": "media_db", "record_id": 12, "start": 0, "end": 4},
+                {"source": "notes", "record_id": "12", "start": 0, "end": 4, "grade": 3},
+            ],
+        }
+    )
+    # FTS media results identify the record through source_id; indexed chunk offsets are start_char/end_char.
+    for source, doc_id, expected in (("media_db", "12", [0, 2]), ("notes", "note_12", [1, 3])):
+        native = {"id": doc_id, "source": source, "metadata": {"source_id": "12", "start_char": 2, "end_char": 5}}
+        hit = targets.grade_hit(_extract_doc_identity(native))
+        assert hit["target_indices"] == expected  # nosec B101
+
+
+def test_unambiguous_typed_hit_matches_only_its_source_span():
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import _extract_doc_identity
+    from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_judgments import RetrievalJudgments
+
+    spans = [
+        {"source": source, "record_id": "5", "start": 0, "end": 8, "grade": grade}
+        for source, grade in (("media_db", 2), ("notes", 3))
+    ]
+    judgments = RetrievalJudgments({"relevant_spans": spans})
+    actual = judgments.grade_hit(_extract_doc_identity({"media_id": 5, "start": 0, "end": 5}))
+    ambiguous = judgments.grade_hit(_extract_doc_identity({"record_id": 5, "start": 0, "end": 5}))
+    assert (actual["grade"], ambiguous["grade"]) == (2, 0)  # nosec B101

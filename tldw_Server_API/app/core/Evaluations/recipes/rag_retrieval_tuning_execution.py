@@ -111,23 +111,56 @@ def summarize_candidate_metrics(
     *,
     first_pass_hits: list[Mapping[str, Any]],
     reranked_hits: list[Mapping[str, Any]],
+    target_grades: list[int] | None = None,
+    first_pass_k: int | None = None,
+    rerank_k: int | None = None,
 ) -> dict[str, Any]:
-    """Summarize first-pass retrieval and post-rerank quality separately."""
-    first_pass_grades = _extract_grades(first_pass_hits)
-    reranked_grades = _extract_grades(reranked_hits) or first_pass_grades
-    pre_rerank_recall_at_k = _normalized_grade_average(first_pass_grades)
-    post_rerank_ndcg_at_k = _ndcg(reranked_grades)
-
+    """Score judged rankings; grade-only historical callers retain version 1 semantics."""
+    if target_grades is None:
+        first = _extract_grades(first_pass_hits)
+        second = _extract_grades(reranked_hits) or first
+        recall, quality = _normalized_grade_average(first), _ndcg(second)
+        first_count, second_count = len(first), len(second)
+        version = 1
+    else:
+        if first_pass_k is None or rerank_k is None or min(first_pass_k, rerank_k) < 1:
+            raise ValueError("Judged rankings require positive first-pass and rerank cutoffs.")
+        first_pass_hits = first_pass_hits[:first_pass_k]
+        reranked_hits = reranked_hits[:rerank_k]
+        recall, quality = _score_judged_rankings(target_grades, first_pass_hits, reranked_hits, rerank_k)
+        first_count, second_count = len(first_pass_hits), len(reranked_hits)
+        version = 2
     return {
-        "first_pass_recall_score": pre_rerank_recall_at_k,
-        "post_rerank_quality_score": post_rerank_ndcg_at_k,
+        "metrics_version": version,
+        "first_pass_recall_score": recall,
+        "post_rerank_quality_score": quality,
         "metrics": {
-            "pre_rerank_recall_at_k": pre_rerank_recall_at_k,
-            "post_rerank_ndcg_at_k": post_rerank_ndcg_at_k,
-            "first_pass_hit_count": len(first_pass_grades),
-            "post_rerank_hit_count": len(reranked_grades),
+            "pre_rerank_recall_at_k": recall,
+            "post_rerank_ndcg_at_k": quality,
+            "first_pass_hit_count": first_count,
+            "post_rerank_hit_count": second_count,
         },
     }
+
+
+def _score_judged_rankings(
+    grades: list[int], first_pass: list[Mapping[str, Any]], reranked: list[Mapping[str, Any]], rerank_k: int
+) -> tuple[float, float]:
+    """Rank-limited hits reference the complete canonical ground truth by index."""
+    relevant = {index for index, grade in enumerate(grades) if grade > 0}
+    found = {index for hit in first_pass for index in hit["target_indices"]} & relevant
+    seen: set[int] = set()
+    dcg = 0.0
+    for rank, hit in enumerate(reranked, start=1):
+        fresh = set(hit["target_indices"]) - seen
+        grade = max((grades[index] for index in fresh), default=0)
+        dcg += (2**grade - 1) / math.log2(rank + 1)
+        seen.update(fresh)
+    ideal = sum(
+        (2**grade - 1) / math.log2(rank + 1)
+        for rank, grade in enumerate(sorted(grades, reverse=True)[:rerank_k], start=1)
+    )
+    return (len(found) / len(relevant) if relevant else 0.0, dcg / ideal if ideal else 0.0)
 
 
 def serialize_index_plan(plan: CandidateIndexPlan) -> dict[str, Any]:
