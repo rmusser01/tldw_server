@@ -2,6 +2,7 @@ import React from "react"
 import Head from "next/head"
 import Link from "next/link"
 import { cn } from "@web/lib/utils"
+import { documentationUrl, repositoryUrl, selfHostingUrl } from "./links"
 
 interface LandingLayoutProps {
   children: React.ReactNode
@@ -14,7 +15,7 @@ export function LandingLayout({ children, title, description, segment }: Landing
   return (
     <>
       <Head>
-        <title>{title} | tldw</title>
+        <title>{`${title} | tldw`}</title>
         <meta name="description" content={description} />
         <meta property="og:title" content={title} />
         <meta property="og:description" content={description} />
@@ -47,7 +48,7 @@ export function LandingLayout({ children, title, description, segment }: Landing
                 OSINT
               </Link>
               <a
-                href="https://github.com/rmusser01/tldw_server"
+                href={repositoryUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-sm hover:text-primary transition-colors"
@@ -83,9 +84,8 @@ export function LandingLayout({ children, title, description, segment }: Landing
               <div>
                 <h4 className="font-medium mb-4">Product</h4>
                 <ul className="space-y-2 text-sm text-text-muted">
-                  <li><Link href="/features" className="hover:text-primary">Features</Link></li>
-                  <li><Link href="/pricing" className="hover:text-primary">Pricing</Link></li>
-                  <li><Link href="/docs" className="hover:text-primary">Documentation</Link></li>
+                  <li><a href="#features" className="hover:text-primary">Features</a></li>
+                  <li><a href={documentationUrl} className="hover:text-primary">Documentation</a></li>
                 </ul>
               </div>
               <div>
@@ -99,9 +99,9 @@ export function LandingLayout({ children, title, description, segment }: Landing
               <div>
                 <h4 className="font-medium mb-4">Source & Community</h4>
                 <ul className="space-y-2 text-sm text-text-muted">
-                  <li><a href="https://github.com/rmusser01/tldw_server" className="hover:text-primary">GitHub</a></li>
-                  <li><Link href="/docs/self-hosting" className="hover:text-primary">Self-Hosting Guide</Link></li>
-                  <li><Link href="/docs/contributing" className="hover:text-primary">Contributing</Link></li>
+                  <li><a href={repositoryUrl} className="hover:text-primary">GitHub</a></li>
+                  <li><a href={selfHostingUrl} className="hover:text-primary">Self-Hosting Guide</a></li>
+                  <li><a href={`${repositoryUrl}/blob/main/CONTRIBUTING.md`} className="hover:text-primary">Contributing</a></li>
                 </ul>
               </div>
             </div>

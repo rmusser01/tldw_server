@@ -868,6 +868,25 @@ describe("App layout routing", () => {
     expect(mockRouter.push).not.toHaveBeenCalledWith("/login")
   })
 
+  it.each(["/for/journalists", "/for/researchers", "/for/osint"])(
+    "renders public page %s before a server connection is available", (route) => {
+      resetRuntimeBootstrap(true)
+      currentConfig = { serverUrl: "http://127.0.0.1:8000", authMode: "multi-user", accessToken: "" }
+      renderApp(route)
+      expect(screen.getByTestId("page-content")).toBeInTheDocument()
+      expect(screen.queryByTestId("server-readiness-gate")).toBeNull()
+      expect(screen.queryByTestId("option-layout")).toBeNull()
+      expect(mockRouter.push).not.toHaveBeenCalled()
+    }
+  )
+
+  it("keeps the normal sign-in gate for an unlisted /for route", async () => {
+    currentConfig = { serverUrl: "http://127.0.0.1:8000", authMode: "multi-user", accessToken: "" }
+    renderApp("/for/unlisted")
+    await waitFor(() => expect(mockRouter.push).toHaveBeenCalledWith("/login"))
+    expect(screen.queryByTestId("page-content")).toBeNull()
+  })
+
   it("hides header and sidebar while unauthenticated", async () => {
     renderApp("/media")
     const layout = await screen.findByTestId("option-layout")
