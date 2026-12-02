@@ -3,10 +3,15 @@ from __future__ import annotations
 import json
 import math
 import re
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
+import aiosqlite
+import asyncpg
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import (
@@ -16,6 +21,7 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     _normalize_sqlite_sql,
 )
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import load_json, row_dict
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import _sqlite_readonly_uri
 
 _VALID_SCOPE_TYPES = {"global", "org", "team", "user"}
 _VALID_CAPABILITY_ADAPTER_SCOPE_TYPES = {"global", "org", "team"}
@@ -33,6 +39,7 @@ _VALID_CREDENTIAL_BINDING_TARGET_TYPES = {"profile", "assignment"}
 _VALID_CREDENTIAL_BINDING_MODES = {"grant", "disable"}
 _MANAGED_SECRET_REF_PREFIX = "".join(("managed_", "secret_", "ref", ":"))
 _UNSET = object()
+_WORKSPACE_PROFILE_EPOCH = re.compile(r"[0-9a-f]{32}")
 
 
 def _unique_workspace_policy_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -47,6 +54,46 @@ def _parse_workspace_policy_float(raw: str) -> float:
     if not math.isfinite(value):
         raise ValueError("Non-finite stored policy number")
     return value
+
+
+def _parse_workspace_tool_profile_document(raw: object) -> dict[str, object] | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        document = json.loads(
+            raw,
+            object_pairs_hook=_unique_workspace_policy_fields,
+            parse_constant=_parse_workspace_policy_float,
+            parse_float=_parse_workspace_policy_float,
+        )
+    except (ValueError, RecursionError):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def _valid_workspace_profile_id(value: object) -> bool:
+    return type(value) is int and 1 <= value <= 2**31 - 1
+
+
+def _valid_workspace_profile_tokens(epoch: object, review: object) -> bool:
+    return (
+        type(epoch) is str
+        and _WORKSPACE_PROFILE_EPOCH.fullmatch(epoch) is not None
+        and type(review) is int
+        and 1 <= review <= 2**63 - 1
+    )
+
+
+def _workspace_profile_readonly_sqlite_uri(pool: DatabasePool) -> str | None:
+    path = pool._sqlite_fs_path
+    if not path or path == ":memory:":
+        return None
+    if pool._sqlite_uri:
+        # A named in-memory DB or a custom VFS need not refer to the OS file at this path.
+        options = parse_qs(urlsplit(pool.db_path).query, keep_blank_values=True)
+        if "memory" in options.get("mode", []) or "vfs" in options:
+            return None
+    return _sqlite_readonly_uri(Path(path))
 
 
 def _normalize_scope_type(scope_type: str | None) -> str:
@@ -184,6 +231,24 @@ def _normalize_string_list(values: Any) -> list[str]:
         normalized.append(text)
         seen.add(text)
     return normalized
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceToolProfileRevision:
+    """Internal Hub evidence, not proof of ownership or authority to invoke a tool."""
+
+    profile_id: int
+    owner_user_id: int
+    eligibility_epoch: str
+    review_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceToolProfileSnapshot:
+    """An eligible personal profile's policy and revisions from the same Hub read."""
+
+    revision: WorkspaceToolProfileRevision
+    policy_document: dict[str, object]
 
 
 @dataclass
@@ -1860,7 +1925,7 @@ class McpHubRepo:
         This lookup grants no authority and supplies no binding revision. The
         Workspace evaluator validates the supported policy fields separately.
         """
-        if any(type(key) is not int or not 1 <= key <= 2**31 - 1 for key in (profile_id, owner_user_id)):
+        if not (_valid_workspace_profile_id(profile_id) and _valid_workspace_profile_id(owner_user_id)):
             return None
         row = await self.db_pool.fetchone(
             """
@@ -1871,19 +1936,101 @@ class McpHubRepo:
             """,
             (profile_id, owner_user_id),
         )
-        raw = row["policy_document_json"] if row else None
-        if not isinstance(raw, str):
+        return _parse_workspace_tool_profile_document(row["policy_document_json"]) if row else None
+
+    async def get_workspace_tool_profile_snapshot(
+        self,
+        profile_id: int,
+        *,
+        owner_user_id: int,
+    ) -> WorkspaceToolProfileSnapshot | None:
+        """Read policy and revision evidence for a caller with verified owner scope."""
+        # fetchone() can bootstrap the database if the caller has not initialized the pool.
+        if not getattr(self.db_pool, "_initialized", False):
             return None
+        if not (_valid_workspace_profile_id(profile_id) and _valid_workspace_profile_id(owner_user_id)):
+            return None
+        is_postgres = getattr(self.db_pool, "pool", None) is not None
+        if is_postgres:
+            query = """
+            SELECT policy_document_json, eligibility_epoch, review_revision
+            FROM public.mcp_permission_profiles
+            WHERE id = ? AND owner_scope_type = 'user' AND owner_scope_id = ?
+              AND is_active = TRUE AND path_scope_object_id IS NULL
+              AND pg_catalog.to_regclass('mcp_permission_profiles')::pg_catalog.oid
+                  OPERATOR(pg_catalog.=) pg_catalog.to_regclass('public.mcp_permission_profiles')::pg_catalog.oid
+              AND EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_trigger
+                  WHERE tgrelid = 'public.mcp_permission_profiles'::pg_catalog.regclass
+                    AND tgname = 'mcp_permission_profiles_revision_guard'
+                    AND tgenabled IN ('O', 'A')
+              )
+            """
+        else:
+            query = """
+            SELECT policy_document_json, eligibility_epoch, review_revision
+            FROM mcp_permission_profiles
+            WHERE id = ? AND owner_scope_type = 'user' AND owner_scope_id = ?
+              AND is_active = TRUE AND path_scope_object_id IS NULL
+              AND 2 = (
+                  SELECT count(*) FROM sqlite_master
+                  WHERE type = 'trigger' AND tbl_name = 'mcp_permission_profiles'
+                    AND name IN ('mcp_permission_profiles_revision_insert', 'mcp_permission_profiles_revision_update')
+              )
+            """
         try:
-            document = json.loads(
-                raw,
-                object_pairs_hook=_unique_workspace_policy_fields,
-                parse_constant=_parse_workspace_policy_float,
-                parse_float=_parse_workspace_policy_float,
-            )
-        except (ValueError, RecursionError):
+            params = (profile_id, owner_user_id)
+            row: dict[str, Any] | sqlite3.Row | None
+            if is_postgres:
+                row = await self.db_pool.fetchone(query, params)
+            else:
+                uri = _workspace_profile_readonly_sqlite_uri(self.db_pool)
+                if uri is None:
+                    return None
+                async with aiosqlite.connect(uri, uri=True) as conn:
+                    conn.row_factory = aiosqlite.Row
+                    async with conn.execute(query, params) as cursor:
+                        row = await cursor.fetchone()
+        except (asyncpg.UndefinedTableError, asyncpg.UndefinedColumnError):
             return None
-        return document if isinstance(document, dict) else None
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_CANTOPEN or str(exc).startswith(
+                ("no such table:", "no such column:")
+            ):
+                return None
+            raise
+        if row is None or not _valid_workspace_profile_tokens(row["eligibility_epoch"], row["review_revision"]):
+            return None
+        document = _parse_workspace_tool_profile_document(row["policy_document_json"])
+        if document is None:
+            return None
+        return WorkspaceToolProfileSnapshot(
+            revision=WorkspaceToolProfileRevision(
+                profile_id=profile_id,
+                owner_user_id=owner_user_id,
+                eligibility_epoch=row["eligibility_epoch"],
+                review_revision=row["review_revision"],
+            ),
+            policy_document=document,
+        )
+
+    async def is_workspace_tool_profile_revision_current(
+        self,
+        revision: WorkspaceToolProfileRevision | None,
+        *,
+        owner_user_id: int,
+    ) -> bool:
+        """Compare both tokens against a fresh strict read, without granting authority."""
+        if (
+            not isinstance(revision, WorkspaceToolProfileRevision)
+            or not _valid_workspace_profile_id(owner_user_id)
+            or not _valid_workspace_profile_id(revision.owner_user_id)
+            or revision.owner_user_id != owner_user_id
+            or not _valid_workspace_profile_tokens(revision.eligibility_epoch, revision.review_revision)
+        ):
+            return False
+        current = await self.get_workspace_tool_profile_snapshot(revision.profile_id, owner_user_id=owner_user_id)
+        return current is not None and current.revision == revision
 
     async def list_permission_profiles(
         self,

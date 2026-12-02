@@ -230,6 +230,43 @@ def test_workspace_rejects_readonly_explicit_none_without_mutation(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("method", ["PUT", "PATCH"])
+def test_workspace_tool_profile_binding_remains_disabled(
+    workspace_app: FastAPI,
+    db: CharactersRAGDB,
+    method: str,
+) -> None:
+    workspace = db.workspace_store.upsert_workspace("ws-profile", "Original")
+    persona_id = _create_persona(db)
+    body = {
+        "name": "Updated name",
+        "version": workspace["version"],
+        "assistant_defaults": {
+            **_assistant_defaults_payload(persona_id),
+            "tool_policy_profile_id": 7,
+        },
+    }
+    _install_workspace_overrides(workspace_app, db, write=True)
+    try:
+        with TestClient(workspace_app) as client:
+            response = client.request(method, "/api/v1/workspaces/ws-profile", json=body)
+    finally:
+        _clear_workspace_overrides(workspace_app)
+
+    current = db.workspace_store.get_workspace("ws-profile")
+    if method == "PATCH":
+        assert response.status_code == 422, response.text
+        assert "tool_policy_profile_id" in response.text
+        assert current == workspace
+    else:
+        # Legacy PUT still accepts unrelated metadata and ignores assistant defaults.
+        assert response.status_code == 200, response.text
+        assert response.json()["assistant_defaults"] is None
+        assert current["name"] == "Updated name"
+        assert current["assistant_defaults_json"] == workspace["assistant_defaults_json"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("method", ["PUT", "PATCH"])
 def test_workspace_explicit_none_validation_preserves_unrelated_extra_compatibility(
     workspace_app: FastAPI,
     db: CharactersRAGDB,

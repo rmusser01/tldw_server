@@ -1,8 +1,73 @@
 from __future__ import annotations
 
+import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_revisions_migrate_existing_rows_sqlite(tmp_path, monkeypatch, fresh_services) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.migrations import (
+        apply_authnz_migrations,
+        ensure_authnz_tables,
+        get_authnz_migrations,
+    )
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+
+    db_path = tmp_path / "legacy-users.db"
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
+    reset_settings()
+    apply_authnz_migrations(db_path, target_version=111)
+    with monkeypatch.context() as legacy:
+        legacy.setattr("tldw_Server_API.app.core.AuthNZ.database.ensure_authnz_tables", lambda _: None)
+        pool = await get_db_pool()
+    repo = McpHubRepo(pool)
+    profile = await repo.create_permission_profile(
+        name="Legacy personal profile",
+        owner_scope_type="user",
+        owner_scope_id=7,
+        mode="custom",
+        policy_document={},
+        actor_id=7,
+    )
+    profile_id = profile["id"]
+    read = repo.get_workspace_tool_profile_snapshot
+    assert await read(profile_id, owner_user_id=7) is None
+    assert await repo.get_workspace_tool_profile_document(profile_id, owner_user_id=7) == {}
+
+    ensure_authnz_tables(db_path)
+    snapshot = await read(profile_id, owner_user_id=7)
+    assert snapshot is not None
+    assert re.fullmatch(r"[0-9a-f]{32}", snapshot.revision.eligibility_epoch)
+    assert snapshot.revision.review_revision == 1
+    migration = next(migration for migration in get_authnz_migrations() if migration.version == 112)
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        migration.apply(conn)
+    assert await repo.is_workspace_tool_profile_revision_current(snapshot.revision, owner_user_id=7)
+
+    # An incomplete or tampered schema must not make stored tokens authoritative.
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("DROP TRIGGER mcp_permission_profiles_revision_update")
+    assert await read(profile_id, owner_user_id=7) is None
+    assert not await repo.is_workspace_tool_profile_revision_current(snapshot.revision, owner_user_id=7)
+    assert await repo.get_workspace_tool_profile_document(profile_id, owner_user_id=7) == {}
+    await pool.execute(
+        "UPDATE mcp_permission_profiles SET policy_document_json = ? WHERE id = ?",
+        ('{"denied_tools":["notes.write"]}', profile_id),
+    )
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        migration.apply(conn)
+    repaired = await read(profile_id, owner_user_id=7)
+    assert repaired is not None
+    assert repaired.policy_document == {"denied_tools": ["notes.write"]}
+    assert repaired.revision.eligibility_epoch != snapshot.revision.eligibility_epoch
+    assert not await repo.is_workspace_tool_profile_revision_current(snapshot.revision, owner_user_id=7)
 
 
 @pytest.mark.asyncio

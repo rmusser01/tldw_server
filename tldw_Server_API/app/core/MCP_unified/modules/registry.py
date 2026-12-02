@@ -323,6 +323,17 @@ class ModuleRegistry:
             and self._module_instances.get(module_id) is module
         )
 
+    async def snapshot_registered_tool_names(self) -> dict[tuple[str, str], BaseModule]:
+        """Read cached names and their module identities without calling adapters."""
+        async with self._lock:
+            return {
+                (module_id, name): module
+                for name, module_id in self._tool_registry.items()
+                if isinstance(name, str)
+                and (module := self._module_instances.get(module_id)) is not None
+                and self._is_current_operational_instance_locked(module_id, module)
+            }
+
     async def find_module_for_tool(self, tool_name: str) -> Optional[BaseModule]:
         """Find module that provides a specific tool"""
         async with self._lock:

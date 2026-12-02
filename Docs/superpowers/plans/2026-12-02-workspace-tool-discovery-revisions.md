@@ -1,0 +1,55 @@
+# Workspace Tool Discovery And Revisions Implementation Plan
+
+> **For agentic workers:** Use superpowers:executing-plans or superpowers:subagent-driven-development. Verify each part with RED/GREEN before publishing.
+
+**Goal:** Prepare a side-effect-free tool visibility view and stale-state checks for the future Workspace policy preview.
+**Architecture:** Discover a bounded snapshot of the server's registered native tool names under the same permission rules as MCP discovery. Obtain Hub and conversation revisions from their owning stores. Compare each observed revision to current owned state; do not combine the stores into an invented transaction or authorization token.
+**Tech stack:** Python, MCP registry and security helpers, existing AuthNZ and ChaCha persistence, SQLite/PostgreSQL, pytest.
+**Spec:** [Workspace Tool Profile Binding](../../Design/2026-12-01-workspace-tool-profile-binding.md), TASK-13246, following the [source readers](2026-12-02-workspace-tool-policy-source-reads.md).
+**ADR check:** [Proposed ADR-121](../../ADR/121-workspace-tool-profile-admission.md) governs the live scope and revocation semantics. This slice implements its supporting evidence without activating it.
+
+## Global Constraints
+
+- Do not mount a preview route or enable a binding write, live dispatch, approval consumption, or quota reservation. Keep the reserved Workspace tool-profile field null-only.
+- A tool name is a conditional discovery hint, not an execution permission, and a registry snapshot is not proof of current tool definitions. No credentials, policy payload, or hidden names in the discovery result.
+- Never trust a request header, client timestamp, caller-supplied version, a snapshot body digest alone, or a stale permission cache. Use a verified principal. Fail closed if an owned revision or current ceiling cannot be established.
+- Reuse standard schema versioning and backend fixtures. Verify known legacy writer and update behavior without changing public payloads or enabling mixed-version binding.
+
+## Stage 1: Read-Only Tool Discovery
+
+**Status:** Implemented; 62 scoped tests pass
+
+- [x] Add `ModuleRegistry.snapshot_registered_tool_names()` in `tldw_Server_API/app/core/MCP_unified/modules/registry.py`. Map `(module_id, name)` pairs to their current operational module identities under the registry lock. Do not look up, refresh, or call a module to build this snapshot.
+- [x] Add `MCPProtocol.discover_workspace_tools_read_only(context, *, principal_kind, effective_policy, rbac_check) -> tuple[str, ...]` in `tldw_Server_API/app/core/MCP_unified/protocol.py`. Limit the preview to four built-in media/notes search and get names, require explicit verified principal/scope evidence, and recheck registration after awaiting permissions. Share the ordinary `tools/list` allow-rule projection without invoking Hub initialization, the dispatcher, or module adapters. Reject compatibility-only claims and missing policy; return neither definitions nor `canExecute`.
+- [x] Cover same-principal discovery, isolated deny/missing/stale cases, replacement under the same name, malformed or padded context rules, and tripwires for refresh, rates, approval, and tool calls. The four scoped catalog, registry, authorization, and allowed-tools suites pass (62 cases).
+
+## Stage 2: MCP Hub Revocation Evidence
+
+**Status:** Implemented; SQLite verified, PostgreSQL pending
+
+- [x] Add and backfill an eligibility epoch and policy review revision in SQLite AuthNZ v112 and a PostgreSQL schema-owner migration helper. Triggers issue a fresh epoch on insert and on actual active, owner-scope, or path-scope transitions, including transitions from older writers after migration. Only changes to mode or the saved policy document advance the separate review revision. Metadata-only updates leave both tokens current.
+- [x] Add typed snapshots to `McpHubRepo`. Read and compare exact current evidence for an active, unlinked personal profile with the verified owner, in the same read as its policy document. Refuse evidence without an initialized pool and the revision schema. The SQLite read opens only an existing file in read-only mode. Preserve ordinary Hub CRUD and the serving connection's SQL guard.
+- [x] Cover disable/re-enable, owner/path scope round trips, policy edits, same-value updates, delete/recreate, missing/foreign state, and backend upgrade with official fixtures. The selected Hub SQLite and offline migration boundary checks pass (73 cases).
+
+## Stage 3: Conversation Scope Evidence
+
+**Status:** Implemented; SQLite verified, PostgreSQL pending
+
+- [x] Add and migrate a private conversation scope epoch in the ChaCha SQLite and PostgreSQL registries. Row triggers advance it only on actual scope, owner, or deletion-state changes (including Sync and foreign-key actions). Reuse the native immutable source incarnation for physical row identity; do not reuse Sync version or receipt history as the scope epoch.
+- [x] Add an owner-scoped revision read and comparison in `ConversationStore`. Read the scope pair, source incarnation and epoch from one owned live row, including legacy chats without receipts. Reject malformed scope pairs, open transactions, and missing or disabled revision guards; never substitute a default epoch. Existing Chat admission still owns Workspace membership and authority; Persona and startup receipt semantics are unchanged.
+- [x] Cover creation, metadata-only updates, Sync moves away and back at a reused version, liveness transitions, missing or wrong owner, and same-ID recreation, plus upgrade/reopen and startup coverage without activating tool paths. The new cases are parameterized over the official SQLite and PostgreSQL fixtures.
+- [x] Verify the selected SQLite/structural suites and Workspace API (197 cases). A committed move is visible even while an older SQLite cursor is open because the revision read uses a dedicated read-only connection for the actual backend's file. The live PostgreSQL variants were not run.
+
+## Stage 4: Verification
+
+**Status:** Local evidence recorded; activation pending
+
+- [x] Verify that the active Workspace API keeps `tool_policy_profile_id` null-only: PATCH rejects a non-null value without changing the Workspace; legacy PUT ignores all assistant defaults and preserves the stored defaults.
+- [x] Run scoped local tests (332 unique passes, including SQLite migration and persistence), compilation, Ruff and raw touched-scope Bandit. Record exact coverage and open gates in TASK-13246. Live PostgreSQL was not run; the isolated service was unavailable.
+- [x] Independently review the diff and address discovery, scope-transaction, trigger-readiness, and Hub read-only findings. The draft keeps owner-only PostgreSQL migration integration separate from the serving paths.
+- Run the Docs/Backlog tests and configured pre-commit checks as part of the draft handoff.
+
+## Before Exposing Preview
+
+- Integrate the PostgreSQL Hub helper with an authorized schema-owner deployment step for the expected public Hub relation, not the serving pool. Run both stores' live PostgreSQL upgrade and regression cases. A historical database restore or a period without revision triggers is not covered by a successful comparison.
+- Establish current Workspace membership and binding evidence and an authoritative tool catalog with definition revision evidence. A conditional name from the registry, or a matching revision read, is not permission to bind or dispatch.

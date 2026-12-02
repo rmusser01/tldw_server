@@ -1,6 +1,103 @@
 from __future__ import annotations
 
+import re
+import secrets
+from types import SimpleNamespace
+
+import asyncpg
 import pytest
+
+
+@pytest.mark.asyncio
+async def test_ensure_mcp_hub_tables_pg_backfills_workspace_profile_revisions(pg_temp_db, monkeypatch) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, _convert_question_mark_to_dollar
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
+        ensure_mcp_hub_tables_pg,
+        ensure_mcp_permission_profile_revisions_pg,
+    )
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+    from tldw_Server_API.app.core.AuthNZ.settings import Settings
+    from tldw_Server_API.app.core.exceptions import SchemaReadinessError
+
+    monkeypatch.setenv("TLDW_USER_DB_BACKEND", "postgres")
+    pool = DatabasePool(
+        Settings(
+            _env_file=None,
+            AUTH_MODE="single_user",
+            DATABASE_URL=pg_temp_db["dsn"],
+            JWT_SECRET_KEY=secrets.token_urlsafe(32),
+        )
+    )
+    try:
+        await pool.initialize()
+        await pool.execute("""
+            CREATE TABLE public.mcp_permission_profiles (
+                id SERIAL PRIMARY KEY,
+                name TEXT NOT NULL,
+                owner_scope_type TEXT NOT NULL,
+                owner_scope_id INTEGER,
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                mode TEXT NOT NULL DEFAULT 'custom',
+                policy_document_json TEXT NOT NULL DEFAULT '{}'
+            )
+            """)
+        await pool.execute("""
+            INSERT INTO public.mcp_permission_profiles (id, name, owner_scope_type, owner_scope_id)
+            VALUES (1, 'Legacy personal profile', 'user', 7)
+            """)
+        # The earlier Hub ensure added this column even before revision evidence existed.
+        await pool.execute("ALTER TABLE public.mcp_permission_profiles ADD COLUMN path_scope_object_id INTEGER")
+        repo = McpHubRepo(pool)
+        assert await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7) is None
+        assert await ensure_mcp_hub_tables_pg(pool)
+        assert await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7) is None
+
+        schema_owner = await asyncpg.connect(pg_temp_db["dsn"])
+        try:
+            await schema_owner.execute("CREATE SCHEMA shadow_hub; SET search_path = shadow_hub, public")
+            # The table still resolves to public, but the current schema is wrong.
+            with pytest.raises(SchemaReadinessError, match="public"):
+                await ensure_mcp_permission_profile_revisions_pg(schema_owner, hub_schema="public")
+
+            await schema_owner.execute(
+                "SET search_path = public; CREATE TEMP TABLE mcp_permission_profiles (LIKE public.mcp_permission_profiles)"
+            )
+            # The current schema is correct, but the unqualified table resolves to pg_temp.
+            assert await schema_owner.fetchval("SELECT pg_catalog.current_schema()") == "public"
+            with pytest.raises(SchemaReadinessError, match="public"):
+                await ensure_mcp_permission_profile_revisions_pg(schema_owner, hub_schema="public")
+            assert await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7) is None
+            await schema_owner.execute("DROP TABLE pg_temp.mcp_permission_profiles")
+
+            await ensure_mcp_permission_profile_revisions_pg(schema_owner, hub_schema="public")
+            snapshot = await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7)
+            assert snapshot is not None
+            assert re.fullmatch(r"[0-9a-f]{32}", snapshot.revision.eligibility_epoch)
+            assert snapshot.revision.review_revision == 1
+            await ensure_mcp_permission_profile_revisions_pg(schema_owner, hub_schema="public")
+            assert await repo.is_workspace_tool_profile_revision_current(snapshot.revision, owner_user_id=7)
+
+            await schema_owner.execute("""
+                CREATE TEMP TABLE mcp_permission_profiles (LIKE public.mcp_permission_profiles INCLUDING ALL);
+                INSERT INTO pg_temp.mcp_permission_profiles SELECT * FROM public.mcp_permission_profiles;
+                UPDATE pg_temp.mcp_permission_profiles SET policy_document_json = '{"denied_tools":["notes.write"]}';
+                CREATE TRIGGER mcp_permission_profiles_revision_guard BEFORE INSERT
+                    ON pg_temp.mcp_permission_profiles
+                    FOR EACH ROW EXECUTE FUNCTION public.mcp_permission_profiles_advance_revisions();
+                """)
+
+            async def fetch_shadow_row(query, params):
+                return await schema_owner.fetchrow(_convert_question_mark_to_dollar(query, params), *params)
+
+            shadow_repo = McpHubRepo(SimpleNamespace(pool=object(), _initialized=True, fetchone=fetch_shadow_row))
+            assert await shadow_repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7) is None
+            assert await shadow_repo.get_workspace_tool_profile_document(1, owner_user_id=7) == {
+                "denied_tools": ["notes.write"]
+            }
+        finally:
+            await schema_owner.close()
+    finally:
+        await pool.close()
 
 
 @pytest.mark.asyncio

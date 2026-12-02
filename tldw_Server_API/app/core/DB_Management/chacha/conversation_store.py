@@ -7,9 +7,12 @@ import hmac
 import json
 import sqlite3
 from collections.abc import Callable, Sequence
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+from uuid import UUID
 
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, encode_assistant_startup
 from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
@@ -31,6 +34,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     logger,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import _sqlite_readonly_uri
 from tldw_Server_API.app.core.exceptions import ConversationSettingsTargetMissing
 
 if TYPE_CHECKING:
@@ -83,6 +87,44 @@ _SHA256_HEX_CHARS = frozenset("0123456789abcdef")
 def _is_sha256_hex(value: Any) -> bool:
     """Return True for a 64-character lowercase hexadecimal string."""
     return isinstance(value, str) and len(value) == 64 and set(value) <= _SHA256_HEX_CHARS
+
+
+def _is_scope_revision_id(value: object) -> bool:
+    return type(value) is str and bool(value.strip()) and "\0" not in value
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationScopeRevision:
+    """Internal evidence of an owned chat's scope, not Workspace access or a grant."""
+
+    owner_id: str
+    conversation_id: str
+    scope_type: Literal["global", "workspace"]
+    workspace_id: str | None
+    source_incarnation_id: str
+    scope_epoch: int
+
+    def _is_well_formed(self) -> bool:
+        if (
+            not _is_scope_revision_id(self.owner_id)
+            or not _is_scope_revision_id(self.conversation_id)
+            or type(self.scope_type) is not str
+            or not (
+                (self.scope_type == "global" and self.workspace_id is None)
+                or (self.scope_type == "workspace" and _is_scope_revision_id(self.workspace_id))
+            )
+            or type(self.scope_epoch) is not int
+            or self.scope_epoch < 0
+        ):
+            return False
+        incarnation = self.source_incarnation_id
+        if type(incarnation) is not str or len(incarnation) not in (32, 36):
+            return False
+        try:
+            canonical = UUID(incarnation)
+        except ValueError:
+            return False
+        return incarnation in (canonical.hex, str(canonical))
 
 
 class ConversationStore:
@@ -672,6 +714,87 @@ class ConversationStore:
         except CharactersRAGDBError as exc:
             logger.error(f"Database error fetching conversation ID {conversation_id}: {exc}")
             raise
+
+    def get_scope_revision(self, conversation_id: str, *, owner_id: str) -> ConversationScopeRevision | None:
+        """Read committed scope evidence for an owned live row, without consulting receipts.
+
+        A database read failure propagates rather than supplying default evidence.
+        """
+        if (
+            not _is_scope_revision_id(owner_id)
+            or owner_id != self._ctx.owner_user_id
+            or not _is_scope_revision_id(conversation_id)
+        ):
+            return None
+        query = (
+            "SELECT id, client_id, scope_type, workspace_id, source_incarnation_id, scope_epoch "
+            "FROM conversations WHERE id = ? AND client_id = ? AND deleted = FALSE"
+        )
+        params = (conversation_id, owner_id)
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            if self._ctx.get_connection().in_transaction:
+                return None
+            query += """
+                AND EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_trigger
+                    WHERE tgrelid = 'conversations'::regclass
+                      AND tgname = 'conversation_scope_epoch_advance'
+                      AND tgenabled IN ('O', 'A')
+                )
+                """
+            row = self._ctx.execute_query(
+                query, params, read_only=True, log_params=False, log_errors=False
+            ).fetchone()
+        else:
+            query += """
+                AND EXISTS (
+                    SELECT 1 FROM sqlite_master
+                    WHERE type = 'trigger' AND tbl_name = 'conversations'
+                      AND name = 'conversation_scope_epoch_advance'
+                )
+                """
+            row = self._read_committed_scope_revision_sqlite(query, params)
+        if row is None:
+            return None
+        revision = ConversationScopeRevision(
+            owner_id=row["client_id"],
+            conversation_id=row["id"],
+            scope_type=row["scope_type"],
+            workspace_id=row["workspace_id"],
+            source_incarnation_id=row["source_incarnation_id"],
+            scope_epoch=row["scope_epoch"],
+        )
+        return revision if revision._is_well_formed() else None
+
+    def _read_committed_scope_revision_sqlite(self, query: str, params: tuple[str, str]) -> sqlite3.Row | None:
+        state = self._ctx.connection_state()
+        connection = getattr(state, "conn", None)
+        if getattr(state, "tx_depth", 0):
+            return None
+        try:
+            if connection is not None and connection.in_transaction:
+                return None
+            # Use the normalized path of the backend, not the wrapper's path hint.
+            path = getattr(self._ctx.backend.get_pool(), "db_path", None)
+            if not isinstance(path, str) or not Path(path).is_absolute():
+                return None
+            # An unfinished SELECT can pin an older snapshot even outside an explicit transaction.
+            uri = _sqlite_readonly_uri(Path(path))
+            with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as reader:
+                reader.row_factory = sqlite3.Row
+                return reader.execute(query, params).fetchone()
+        except sqlite3.Error as exc:
+            if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CANTOPEN:
+                return None
+            raise CharactersRAGDBError("Query execution failed.") from None
+
+    def is_scope_revision_current(
+        self, conversation_id: str, observed: ConversationScopeRevision | None, *, owner_id: str,
+    ) -> bool:
+        """Compare the observation with the owned target at the current read boundary."""
+        if type(observed) is not ConversationScopeRevision or not observed._is_well_formed():
+            return False
+        return self.get_scope_revision(conversation_id, owner_id=owner_id) == observed
 
     @staticmethod
     def document_chat_record(conversation: dict[str, Any]) -> str:
