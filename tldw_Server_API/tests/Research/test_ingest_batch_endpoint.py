@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -280,7 +282,7 @@ async def test_ingest_batch_routes_doi_items_through_media_repository(
         assert saved["author"] == "DOI Author"
         assert saved["content"] == "doi batch text"
         assert saved["analysis_content"] == "doi batch summary"
-        assert saved["safe_metadata"] == {
+        assert json.loads(saved["safe_metadata"]) == {
             "provider": "batch",
             "doi": "10.1000/xyz",
             "pdf_url": "https://example.com/doi.pdf",
