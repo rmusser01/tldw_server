@@ -28,6 +28,7 @@ Continue N25 in GitHub #3132 by applying the shared caption role to the Chat tok
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The existing caption role covers this presentation change.
 Based on remote dev at c67eebfaaf. Four regression assertions failed before the fixed font sizes were migrated. All 27 focused tests in six suites passed. Chromium verified 112 cases covering both client styles, default and enlarged caption text, widths from 224 to 608 px, six meter variants, and the context footprint panel. WebUI typechecking, extension compilation, and diff checks passed. Scoped lint, shared UI typechecking, and the product-state guard matched dev diagnostics. Bandit found zero Python lines in the touched TypeScript scope.
+Pull request: https://github.com/rmusser01/tldw_server/pull/4082
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
