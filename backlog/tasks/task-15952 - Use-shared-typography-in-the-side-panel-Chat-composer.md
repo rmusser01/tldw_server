@@ -28,6 +28,7 @@ Continue N25 in GitHub #3132 by adopting shared caption and section-label typogr
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. This migrates existing shared typography roles in the extension composer.
 Verified on remote dev at 5dddf221ab. Three regression cases failed on missing shared caption classes before implementation. All 98 focused tests across eight side panel suites passed after migration. Chromium checked rendered tool content, context chips, and connection feedback at 320 and 640 px under both frontend configurations using default and enlarged caption and label sizes. WebUI typechecking, extension compile, scoped ESLint, the Impeccable scan, and git diff --check passed. Shared UI typechecking and the product-state verifier matched existing dev diagnostics. Bandit scanned zero Python lines in the touched TypeScript scope.
+Pull request: https://github.com/rmusser01/tldw_server/pull/4059
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
