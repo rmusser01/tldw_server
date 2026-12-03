@@ -414,7 +414,6 @@ def test_cohere_aembed_shapes(monkeypatch, case, reply, expected):
 
 def test_cohere_has_no_sync_path_and_a_missing_key_is_a_503(monkeypatch):
     adapter = CohereEmbeddingsAdapter()
-    assert adapter.supports_sync_embed is False
     with pytest.raises(EmbeddingsAdapterUnavailableError):
         adapter.embed({"input": ["a"], "model": "m"})
     _stub_afetch(monkeypatch, _Response(_COHERE_OK))
@@ -581,49 +580,35 @@ def _cohere_credentials(execution):
     )
 
 
-@pytest.mark.parametrize("path", ["executor", "legacy"])
-def test_adapters_flag_declines_cohere_without_credentials_or_a_slot(monkeypatch, _token_counter, path):
-    from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import BoundedDaemonPool
-
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
-    pool = BoundedDaemonPool(1)
-    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.bounded_daemon.SYNC_ADAPTER_CALL_POOL", pool)
-    resolutions: list[str] = []
-
+def test_the_endpoint_ignores_the_retired_adapters_flag(monkeypatch, _token_counter):
+    """LLM_EMBEDDINGS_ADAPTERS_ENABLED no longer routes POST /embeddings through an adapter's sync ``embed``."""
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
-
-    credentials = _cohere_credentials(emb_execution)
-
-    async def counted(provider, **_kwargs):
-        resolutions.append(provider)
-        return credentials
-
-    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", counted)
-
-    if path == "executor":
-        executor = emb_execution._EndpointEmbeddingExecutor(request=MagicMock(), current_user=MagicMock(), user_metadata=None)
-        with pool.lease(exhaustion_message="held by the test"):
-            result = _run(
-                executor._try_adapter_execution(
-                    ["hello"],
-                    provider="cohere",
-                    model="embed-english-v3.0",
-                    dimensions=None,
-                    credentials=credentials,
-                )
-            )
-        assert result is None
-        assert resolutions == []
-        return
-
     from tldw_Server_API.app.core.AuthNZ.settings import get_settings
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
     from tldw_Server_API.app.main import app
 
-    calls = _stub_afetch(monkeypatch, _Response({"embeddings": [[0.6, 0.8]]}))
-    sessions = emb_runtime.connection_manager
-    monkeypatch.setattr(sessions, "get_session", AsyncMock(return_value=object()))
+    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
+    credentials = emb_execution.ResolvedByokCredentials(
+        provider="google",
+        api_key="google-key",
+        app_config=None,
+        credential_fields={},
+        source="server_default",
+        allowlisted=True,
+    )
+
+    async def resolved(provider, **_kwargs):
+        return credentials
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", resolved)
+
+    def sync_embed_must_not_run(self, request, *, timeout=None):
+        raise AssertionError("the flag must not reach the sync adapter path")
+
+    monkeypatch.setattr(GoogleEmbeddingsAdapter, "embed", sync_embed_must_not_run)
+    calls = _stub_afetch(monkeypatch, _Response({"embeddings": [{"values": [0.6, 0.8]}]}))
+    monkeypatch.setattr(emb_runtime.connection_manager, "get_session", AsyncMock(return_value=object()))
     monkeypatch.setenv("TESTING", "true")
     original = dict(app.dependency_overrides)
 
@@ -632,23 +617,22 @@ def test_adapters_flag_declines_cohere_without_credentials_or_a_slot(monkeypatch
 
     app.dependency_overrides[get_request_user] = user
     try:
-        with TestClient(app) as client, pool.lease(exhaustion_message="held by the test"):
+        with TestClient(app) as client:
             token = f"csrf-{uuid.uuid4().hex}"
             client.cookies.set("csrf_token", token)
             client.headers["X-CSRF-Token"] = token
             client.headers["Authorization"] = f"Bearer {get_settings().SINGLE_USER_API_KEY}"
             response = client.post(
                 "/api/v1/embeddings",
-                headers={"x-provider": "cohere"},
-                json={"model": "embed-english-v3.0", "input": f"cohere text {uuid.uuid4().hex}"},
+                headers={"x-provider": "google"},
+                json={"model": "text-embedding-004", "input": f"google text {uuid.uuid4().hex}"},
             )
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(original)
 
     assert response.status_code == 200, response.text
-    assert len(calls) == 1 and calls[0]["url"] == "https://api.cohere.com/v1/embed"
-    assert resolutions == ["cohere"]
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("value", [5, True, None])
@@ -713,7 +697,6 @@ def test_engine_mixin_passes_a_non_list_through(value):
 @pytest.mark.parametrize("cls", [OnnxEmbeddingsAdapter, LocalAPIEmbeddingsAdapter])
 def test_onnx_and_local_api_have_no_sync_path(cls):
     adapter = cls()
-    assert adapter.supports_sync_embed is False
     with pytest.raises(EmbeddingsAdapterUnavailableError):
         adapter.embed({"input": ["a"]})
 
@@ -824,34 +807,6 @@ def test_engine_dispatch(engine_stubs, case):
         assert "credentials_resolved" not in kwargs
     if provider == "openai":
         assert emb["models"][qualified].dimensions == 64
-
-
-@pytest.mark.parametrize("provider", ["onnx", "local_api"])
-def test_adapters_flag_declines_engine_providers_without_a_slot(monkeypatch, provider):
-    from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import BoundedDaemonPool
-
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
-    pool = BoundedDaemonPool(1)
-    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.bounded_daemon.SYNC_ADAPTER_CALL_POOL", pool)
-
-    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
-
-    credentials = emb_execution.ResolvedByokCredentials(
-        provider=provider,
-        api_key="k",
-        app_config=None,
-        credential_fields={},
-        source="server_default",
-        allowlisted=True,
-    )
-    executor = emb_execution._EndpointEmbeddingExecutor(request=MagicMock(), current_user=MagicMock(), user_metadata=None)
-    with pool.lease(exhaustion_message="held by the test"):
-        result = _run(
-            executor._try_adapter_execution(
-                ["hello"], provider=provider, model="m", dimensions=None, credentials=credentials
-            )
-        )
-    assert result is None
 
 
 # --- one OpenAI OAuth 401 retry for owned batches (PR F) ------------------------------------------

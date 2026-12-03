@@ -384,7 +384,6 @@ def _build_embedding_request_context(
         request_id=request_id,
         endpoint_path=str(getattr(getattr(request, "url", None), "path", "/api/v1/embeddings")),
         testing=env_flag_enabled("TESTING") or is_test_mode(),
-        adapters_enabled=is_truthy(os.getenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "")),
     )
 
 
