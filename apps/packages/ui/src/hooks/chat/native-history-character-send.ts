@@ -30,6 +30,7 @@ import { copyActorSceneToBoundChat } from "@/services/actor-settings"
 import { captureActorSceneSend, captureBoundActorSceneTarget, bindActorSceneAfterLoad, type ActorSceneSend } from "./actor-scene-source"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import { loadServicePromptSnapshot } from "@/services/service-prompts"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { tldwModels } from "@/services/tldw/TldwModels"
 import { isAutoModelId, parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import {
@@ -202,7 +203,7 @@ export const sendNativeHistoryCharacter = async (
       if (!originalPreparationIsCurrent()) throw new Error("stale_selection")
       if (privateHandle && (privateHandle.ownerHash !== chatDraftOwnerKey(owner.request_scope) ||
           privateHandle.ownerHash !== chatDraftOwnerKey(params.privateDraft!.requestScope)))
-        throw new Error("request_config_scope_changed")
+        throw createServicePromptScopeChangedError()
       const attempt = privateHandle ? await readChatCreationRecovery(privateHandle) : undefined
       if (!originalPreparationIsCurrent()) throw new Error("stale_selection")
       const saved = await sendSavedRoleplay({
@@ -280,11 +281,15 @@ export const sendNativeHistoryCharacter = async (
   const freshChat = !params.serverChatId && !params.historyId
   let greetingCommitted = false
   const authValid = () => !snapshot.scopeInvalidatedSignal.aborted
-  if (!actorSceneSend.isCurrent() || chatDraftOwnerKey(actorSceneSend.requestScope) !== chatDraftOwnerKey(snapshot.requestScope) ||
-      (privateHandle && (privateHandle.ownerHash !== chatDraftOwnerKey(snapshot.requestScope) ||
-        chatDraftOwnerKey(params.privateDraft!.requestScope) !== chatDraftOwnerKey(snapshot.requestScope)))) {
+  const snapshotOwnerKey = chatDraftOwnerKey(snapshot.requestScope)
+  const scopeChanged = !authValid() || chatDraftOwnerKey(actorSceneSend.requestScope) !== snapshotOwnerKey ||
+    (privateHandle && (privateHandle.ownerHash !== snapshotOwnerKey ||
+      chatDraftOwnerKey(params.privateDraft!.requestScope) !== snapshotOwnerKey))
+  if (scopeChanged || !actorSceneSend.isCurrent()) {
     snapshot.release()
-    throw new Error("request_config_scope_changed")
+    throw scopeChanged
+      ? createServicePromptScopeChangedError()
+      : new Error("actor_settings_scope_changed")
   }
   const leaseValid = () =>
     draftIsCurrent() && acceptDraftBind?.isCurrent() !== false && privateCurrent() &&
@@ -471,7 +476,7 @@ export const sendNativeHistoryCharacter = async (
     if (current.owner?.kind !== "native")
       throw new Error("native_history_requires_server_owner")
     if (!current.owner.validate_lease())
-      throw new Error("request_config_scope_changed")
+      throw createServicePromptScopeChangedError()
     if (
       current.status !== "ready" ||
       !current.view ||

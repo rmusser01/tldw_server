@@ -25,6 +25,7 @@ import type {
   HistoryViewSelectionV1
 } from "@/types/history-selection"
 import type { ServicePromptSnapshot } from "@/services/service-prompts"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 const io = vi.hoisted(() => ({
   snapshot: vi.fn(),
@@ -148,7 +149,7 @@ it("retains the command's original scope before held native prompt preparation",
   await vi.waitFor(() => expect(io.snapshot).toHaveBeenCalledOnce())
   useStoreMessageOption.getState().startNewChatDraft()
   release(snapshot())
-  await result
+  expect(await result).toMatchObject({ message: "actor_settings_scope_changed" })
   expect(io.snapshot).toHaveBeenCalledWith(
     [],
     expect.objectContaining({ requestScope })
@@ -168,10 +169,12 @@ it("refuses enabled client Actor context from the frozen scene before native cre
 })
 
 it("refuses a native snapshot for another account before creation", async () => {
-  io.snapshot.mockResolvedValueOnce(snapshot({ ...requestScope, userId: 2 }))
+  const otherAccount = snapshot({ ...requestScope, userId: 2 })
+  io.snapshot.mockResolvedValueOnce(otherAccount)
   const result = await dispatch(await prepare()).catch((error) => error)
-  expect(result).toMatchObject({ message: "request_config_scope_changed" })
+  expect(isRequestConfigScopeChangedError(result)).toBe(true)
   expect(io.create).not.toHaveBeenCalled()
+  expect(otherAccount.release).toHaveBeenCalledOnce()
 })
 
 // Real H1/parser/store/scene/journal; capture and provider I/O use declared
