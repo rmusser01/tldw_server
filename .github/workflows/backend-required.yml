@@ -986,7 +986,7 @@ jobs:
 
       # TASK-13950.85: keep the required Workspaces suite on full backend runs.
       - name: Workspaces API tests
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         env:
           PYTHONPATH: .
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"

@@ -1986,7 +1986,7 @@ def test_backend_required_runs_all_workspaces_api_tests() -> None:
     assert not job.get("continue-on-error", False)
     assert not gate.get("continue-on-error", False)
     setup = next(step for step in job["steps"] if step.get("name") == "Setup Python and dependencies")
-    assert gate["if"] == setup["if"] == "github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'"
+    assert gate["if"] == setup["if"] == "github.base_ref != 'dev' && inputs.backend_changed == 'true'"
     assert gate["env"] == {
         "PYTHONPATH": ".",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
