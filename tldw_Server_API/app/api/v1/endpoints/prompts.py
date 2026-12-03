@@ -90,7 +90,6 @@ from tldw_Server_API.app.core.Prompt_Management.structured_prompts.single_text_r
     render_single_text_recipe_template,
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
-from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 from .llm_providers import get_configured_providers
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
@@ -1541,39 +1540,9 @@ async def bulk_update_prompt_keywords(
     updated = 0
     failed_ids: list[int] = []
 
-    def _normalize_for_compare(value: str) -> str:
-        try:
-            return normalize_keyword_identity(db._normalize_keyword(value))
-        except (AttributeError, TypeError, ValueError):
-            return normalize_keyword_identity(str(value))
-
-    remove_set = {
-        _normalize_for_compare(k)
-        for k in payload.remove_keywords
-        if isinstance(k, str) and k.strip()
-    }
-
     for prompt_id in payload.prompt_ids:
         try:
-            prompt = db.fetch_prompt_details(prompt_id)
-            if not prompt:
-                failed_ids.append(int(prompt_id))
-                continue
-            current_keywords = db.fetch_keywords_for_prompt(int(prompt_id), include_deleted=False)
-            filtered = [
-                k for k in current_keywords
-                if _normalize_for_compare(k) not in remove_set
-            ]
-            existing_norms = {_normalize_for_compare(k) for k in filtered}
-            for kw in payload.add_keywords:
-                if not isinstance(kw, str) or not kw.strip():
-                    continue
-                normalized_kw = db._normalize_keyword(kw)
-                norm_key = _normalize_for_compare(normalized_kw)
-                if norm_key not in existing_norms:
-                    filtered.append(normalized_kw)
-                    existing_norms.add(norm_key)
-            db.update_keywords_for_prompt(int(prompt_id), filtered)
+            db.update_keywords_for_prompt(prompt_id, payload.add_keywords, remove_keywords=payload.remove_keywords)
             updated += 1
         except (InputError, DatabaseError) as e:
             logger.warning(f"Bulk keyword update failed for prompt {prompt_id}: {e}")

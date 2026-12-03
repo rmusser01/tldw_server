@@ -1568,76 +1568,73 @@ class PromptsDatabase:
             if isinstance(e, (InputError, ConflictError, DatabaseError)): raise  # noqa: E701
             else: raise DatabaseError(f"Failed to process prompt '{name}': {e}") from e  # noqa: E701, TRY003
 
-    def update_keywords_for_prompt(self, prompt_id: int, keywords_list: list[str]):
-        normalized_new_keywords = dedupe_keywords(
-            self._normalize_keyword(k) for k in keywords_list if k and k.strip()
-        )
-        # Do NOT auto-add a default keyword when clearing; allow empty keyword sets
+    def update_keywords_for_prompt(
+        self, prompt_id: int, keywords_list: list[str], *, remove_keywords: list[str] | None = None
+    ) -> None:
+        """Replace membership, or remove then add keywords when remove_keywords is supplied.
+
+        One transaction owns the current links, any new keywords and their sync events.
+        A surrounding prompt create or update keeps ownership of its transaction.
+        """
+        additions = dedupe_keywords(self._normalize_keyword(word) for word in keywords_list if word and word.strip())
+        removals = {
+            normalize_keyword_identity(self._normalize_keyword(word)) for word in (remove_keywords or ())
+        }
 
         try:
-            # This method is called within an existing transaction (e.g. from add_prompt)
-            # So, use self.get_connection() but don't start a new transaction here.
-            conn = self.get_connection()
-            cursor = conn.cursor()
+            with self.transaction() as conn:
+                prompt = conn.execute("SELECT uuid FROM Prompts WHERE id = ? AND deleted = 0", (prompt_id,)).fetchone()
+                if not prompt:
+                    raise InputError(f"Cannot update keywords: Prompt ID {prompt_id} not found or deleted.")
+                prompt_uuid = prompt["uuid"]
 
-            # Get prompt_uuid for logging
-            cursor.execute("SELECT uuid FROM Prompts WHERE id = ? AND deleted = 0", (prompt_id,))
-            prompt_info = cursor.fetchone()
-            if not prompt_info:
-                raise InputError(f"Cannot update keywords: Prompt ID {prompt_id} not found or deleted.")  # noqa: TRY003, TRY301
-            prompt_uuid = prompt_info['uuid']
+                links = conn.execute(
+                    """SELECT k.id, k.keyword, k.uuid
+                       FROM PromptKeywordLinks link JOIN PromptKeywordsTable k ON k.id = link.keyword_id
+                       WHERE link.prompt_id = ? AND k.deleted = 0""",
+                    (prompt_id,),
+                )
+                current: dict[int, str] = {}
+                targets: dict[int, str] = {}
+                retained: set[str] = set()
+                for link in links:
+                    keyword_id = link["id"]
+                    current[keyword_id] = link["uuid"]
+                    identity = normalize_keyword_identity(self._normalize_keyword(link["keyword"]))
+                    if remove_keywords is not None and identity not in removals:
+                        targets[keyword_id] = link["uuid"]
+                        retained.add(identity)
 
-            # Get current keywords for the prompt
-            cursor.execute("""
-                           SELECT pkl.keyword_id, pkw.keyword, pkw.uuid as keyword_uuid
-                           FROM PromptKeywordLinks pkl
-                                    JOIN PromptKeywordsTable pkw ON pkl.keyword_id = pkw.id
-                           WHERE pkl.prompt_id = ? AND pkw.deleted = 0
-                           """, (prompt_id,))
-            current_keyword_links = {row['keyword_id']: {'text': row['keyword'], 'uuid': row['keyword_uuid']} for row in cursor.fetchall()}
-            current_keyword_ids = set(current_keyword_links.keys())
+                for word in additions:
+                    if normalize_keyword_identity(word) in retained:
+                        continue
+                    keyword_id, keyword_uuid = self.add_keyword(word)
+                    if not keyword_id or not keyword_uuid:
+                        raise DatabaseError(f"Failed to add keyword for prompt {prompt_id}.")
+                    targets[keyword_id] = keyword_uuid
 
-            target_keyword_data: dict[int, dict[str,str]] = {} # {keyword_id: {'text': text, 'uuid': uuid}}
-            if normalized_new_keywords:
-                for kw_text in normalized_new_keywords:
-                    # add_keyword is an instance method, it will use the existing transaction
-                    kw_id, kw_uuid = self.add_keyword(kw_text)
-                    if kw_id and kw_uuid:
-                        target_keyword_data[kw_id] = {'text': kw_text, 'uuid': kw_uuid}
-                    else:
-                        # This should not happen if add_keyword is robust
-                        raise DatabaseError(f"Failed to get/add keyword '{kw_text}' during prompt keyword update.")  # noqa: TRY003, TRY301
-
-            target_keyword_ids = set(target_keyword_data.keys())
-
-            ids_to_add = target_keyword_ids - current_keyword_ids
-            ids_to_remove = current_keyword_ids - target_keyword_ids
-            link_sync_version = 1 # For link/unlink operations, version is on the junction table itself if it had one, or just 1 for the event
-
-            if ids_to_remove:
-                remove_placeholders = ','.join('?' * len(ids_to_remove))
-                cursor.execute(f"DELETE FROM PromptKeywordLinks WHERE prompt_id = ? AND keyword_id IN ({remove_placeholders})", (prompt_id, *list(ids_to_remove)))  # nosec B608
-                for removed_id in ids_to_remove:
-                    keyword_uuid = current_keyword_links[removed_id]['uuid']
-                    link_composite_uuid = f"{prompt_uuid}_{keyword_uuid}" # Composite UUID for the link
-                    payload = {'prompt_uuid': prompt_uuid, 'keyword_uuid': keyword_uuid}
-                    self._log_sync_event(conn, 'PromptKeywordLinks', link_composite_uuid, 'unlink', link_sync_version, payload)
-
-            if ids_to_add:
-                insert_params = [(prompt_id, kid) for kid in ids_to_add]
-                cursor.executemany("INSERT OR IGNORE INTO PromptKeywordLinks (prompt_id, keyword_id) VALUES (?, ?)", insert_params)
-                for added_id in ids_to_add:
-                    keyword_uuid = target_keyword_data[added_id]['uuid']
-                    link_composite_uuid = f"{prompt_uuid}_{keyword_uuid}"
-                    payload = {'prompt_uuid': prompt_uuid, 'keyword_uuid': keyword_uuid}
-                    self._log_sync_event(conn, 'PromptKeywordLinks', link_composite_uuid, 'link', link_sync_version, payload)
-
-            if ids_to_add or ids_to_remove:
-                logging.debug(f"Keywords updated for prompt {prompt_id}. Added: {len(ids_to_add)}, Removed: {len(ids_to_remove)}.")
-        except (InputError, DatabaseError, sqlite3.Error) as e:
-            logger.error(f"Error updating keywords for prompt {prompt_id}: {e}", exc_info=True)
-            if isinstance(e, (InputError, DatabaseError)): raise  # noqa: E701
-            else: raise DatabaseError(f"Keyword update failed for prompt {prompt_id}: {e}") from e  # noqa: E701, TRY003
+                removed = current.keys() - targets.keys()
+                added = targets.keys() - current.keys()
+                if removed:
+                    conn.executemany(
+                        "DELETE FROM PromptKeywordLinks WHERE prompt_id = ? AND keyword_id = ?",
+                        ((prompt_id, keyword_id) for keyword_id in removed),
+                    )
+                if added:
+                    conn.executemany(
+                        "INSERT INTO PromptKeywordLinks (prompt_id, keyword_id) VALUES (?, ?) "
+                        "ON CONFLICT(prompt_id, keyword_id) DO NOTHING",
+                        ((prompt_id, keyword_id) for keyword_id in added),
+                    )
+                for operation, ids, keywords in (("unlink", removed, current), ("link", added, targets)):
+                    for keyword_id in ids:
+                        keyword_uuid = keywords[keyword_id]
+                        self._log_sync_event(
+                            conn, "PromptKeywordLinks", f"{prompt_uuid}_{keyword_uuid}", operation, 1,
+                            {"prompt_uuid": prompt_uuid, "keyword_uuid": keyword_uuid},
+                        )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Keyword update failed for prompt {prompt_id}: {exc}") from exc
 
     def update_prompt_by_id(self, prompt_id: int, update_data: dict[str, Any]) -> tuple[Optional[str], str]:
         """
