@@ -19,7 +19,7 @@ type SavedRolePlaySetupsPanelProps = {
   onApplySetup: (setup: StartupTemplateBundle) => void | Promise<void>
   onRenameSetup: (id: string, name: string) => void
   onDeleteSetup: (id: string) => void
-  t: (...args: any[]) => any
+  t: (key: string, defaultValue: string, options?: { name: string }) => string
 }
 
 export const SavedRolePlaySetupsPanel: React.FC<SavedRolePlaySetupsPanelProps> = ({
@@ -83,15 +83,15 @@ export const SavedRolePlaySetupsPanel: React.FC<SavedRolePlaySetupsPanelProps> =
         "playground:composer.savedRolePlaySetups",
         "Saved role-play setups"
       )}
-      className="space-y-3 rounded-md border border-border bg-surface p-3">
+      className="space-y-3 break-words rounded-md border border-border bg-surface p-3">
       <div className="space-y-1">
-        <h3 className="text-sm font-semibold text-text">
+        <h3 className="text-body font-semibold text-text">
           {t(
             "playground:composer.savedRolePlaySetups",
             "Saved role-play setups"
           )}
         </h3>
-        <p className="text-xs text-text-muted">
+        <p className="text-caption text-text-muted">
           {t(
             "playground:composer.savedRolePlaySetupsHint",
             "Save and reuse character, behavior, scene, generation, and pinned context."
@@ -108,7 +108,7 @@ export const SavedRolePlaySetupsPanel: React.FC<SavedRolePlaySetupsPanelProps> =
           value={draftName}
           onChange={(event) => onDraftNameChange(event.target.value)}
           placeholder={nameFallback}
-          className="min-w-[180px] flex-1"
+          className="min-w-0 flex-1 basis-[180px]"
         />
         <Button onClick={onSaveCurrent}>
           {t("playground:composer.saveRolePlaySetup", "Save setup")}
@@ -116,12 +116,12 @@ export const SavedRolePlaySetupsPanel: React.FC<SavedRolePlaySetupsPanelProps> =
       </div>
 
       {rolePlaySetups.some(personaSetupUnavailable) && (
-        <p id={personaGuidanceId} role="status" className="text-sm text-text-muted">
+        <p id={personaGuidanceId} role="status" className="text-body text-text-muted">
           {t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.")}
         </p>
       )}
       {rolePlaySetups.length === 0 ? (
-        <p className="text-xs text-text-muted">
+        <p className="text-caption text-text-muted">
           {t(
             "playground:composer.noSavedRolePlaySetups",
             "No saved role-play setups yet."
@@ -149,17 +149,17 @@ export const SavedRolePlaySetupsPanel: React.FC<SavedRolePlaySetupsPanelProps> =
                 className="space-y-2 rounded-md border border-border bg-surface2 p-2">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-medium text-text">
+                    <div className="truncate text-body font-medium text-text">
                       {setup.name}
                     </div>
-                    <div className="mt-1 flex flex-wrap gap-1 text-[11px] text-text-muted">
-                      <span>{preview.identity}</span>
+                    <div className="mt-1 flex flex-wrap gap-1 text-caption text-text-muted">
+                      <span className="min-w-0">{preview.identity}</span>
                       <span aria-hidden="true">/</span>
-                      <span>{preview.behavior}</span>
+                      <span className="min-w-0">{preview.behavior}</span>
                       <span aria-hidden="true">/</span>
-                      <span>{preview.generation}</span>
+                      <span className="min-w-0">{preview.generation}</span>
                       <span aria-hidden="true">/</span>
-                      <span>{preview.context}</span>
+                      <span className="min-w-0">{preview.context}</span>
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-1">
@@ -202,8 +202,8 @@ export const SavedRolePlaySetupsPanel: React.FC<SavedRolePlaySetupsPanelProps> =
                 {deletePending ? (
                   <div
                     role="alert"
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-danger">
-                    <span>
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger/40 bg-danger/10 p-2 text-caption text-danger">
+                    <span className="min-w-0">
                       {t(
                         "playground:composer.confirmDeleteRolePlaySetup",
                         "Delete {{name}}?",
@@ -249,7 +249,7 @@ export const SavedRolePlaySetupsPanel: React.FC<SavedRolePlaySetupsPanelProps> =
                     onChange={(event) =>
                       updateRenameDraft(setup.id, event.target.value)
                     }
-                    className="min-w-[180px] flex-1"
+                    className="min-w-0 flex-1 basis-[180px]"
                   />
                   <Button
                     size="small"
