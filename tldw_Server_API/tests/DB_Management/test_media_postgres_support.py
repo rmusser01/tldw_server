@@ -790,7 +790,7 @@ def test_search_media_db_postgres_uses_tsquery():
     assert count_params[0] == "deep & learning"
 
     result_sql, result_params = calls[1]
-    assert "ts_rank(m.media_fts_tsv, to_tsquery('english', ?))" in result_sql
+    assert "ts_rank(to_tsvector('english', COALESCE(m.title, '')), to_tsquery('english', ?))" in result_sql
     assert result_params[0] == "deep & learning"
     assert result_params[1] == "deep & learning"
 
