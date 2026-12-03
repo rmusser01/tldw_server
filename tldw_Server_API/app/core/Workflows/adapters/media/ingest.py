@@ -8,13 +8,16 @@ This module includes adapters for media ingestion:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from loguru import logger
+from pydantic import ValidationError
 
 from tldw_Server_API.app.core.exceptions import AdapterError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
@@ -67,9 +70,47 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
       - { media_ids: [], metadata: [...], transcripts: [], rag_indexed: False }
     """
     sources = config.get("sources") or []
+    indexing = config.get("indexing") or {}
+    if not isinstance(indexing, dict):
+        return {"error": "invalid_ingest_config"}
+    choices = [key for key in ("url", "file_uri", "content") if config.get(key) is not None]
+    if len(choices) > 1 or (choices and sources):
+        return {"error": "conflicting_ingest_sources"}
+    if config.get("transcribe") or config.get("store_embeddings") or config.get("extract_metadata") is False:
+        return {"error": "unsupported_ingest_option"}
+    if choices:
+        try:
+            validated = MediaIngestConfig.model_validate(config)
+            config = validated.model_dump(exclude_unset=True)
+            if validated.chunking is not None and not ({"strategy", "name"} & config["chunking"].keys()):
+                config["chunking"] = validated.chunking.model_dump()
+            indexing = config.get("indexing") or {}
+        except ValidationError:
+            return {"error": "invalid_ingest_config"}
+        key = choices[0]
+        value = config[key]
+        if not isinstance(value, str) or not value.strip():
+            return {"error": "empty_ingest_source"}
+        if key == "url" and not value.startswith(("http://", "https://")):
+            return {"error": "invalid_ingest_url"}
+        if key == "url" and (
+            any(config.get(option) for option in ("chunking", "keywords", "tags", "author", "title", "overwrite"))
+            or indexing.get("index_in_rag")
+        ):
+            return {"error": "unsupported_download_option"}
+        if key == "file_uri" and not value.startswith("file://"):
+            return {"error": "missing_or_invalid_file_uri"}
+        uri = f"urn:sha256:{hashlib.sha256(value.encode()).hexdigest()}" if key == "content" else value
+        sources = [{"uri": uri}]
+    content = config.get("content")
+    owner = context.get("user_id")
+    if indexing.get("index_in_rag") and (
+        isinstance(owner, bool) or not str(owner).isdecimal() or int(owner) <= 0
+    ):
+        return {"error": "missing_user_id"}
     download = (config.get("download") or {}).copy()
     safety = config.get("safety") or {}
-    timeout_seconds = int(config.get("timeout_seconds", 300))
+    timeout_seconds = int(config.get("timeout_seconds") or 300)
 
     out = {
         "media_ids": [],
@@ -90,21 +131,23 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
         if not uri:
             continue
 
-        # file:// URIs: read and optionally chunk locally
-        if uri.startswith("file://"):
-            try:
-                resolved_path = resolve_workflow_file_uri(uri, context, config)
-            except AdapterError:
-                out["metadata"].append({"source": uri, "status": "file_access_denied"})
-                continue
-            try:
+        if content is not None or uri.startswith("file://"):
+            if content is not None:
+                text = content
+                source_title = "Workflow text"
+            else:
                 try:
-                    text = resolved_path.read_text(encoding="utf-8")
+                    file_uri = unquote(uri) if config.get("file_uri") else uri
+                    resolved_path = resolve_workflow_file_uri(file_uri, context, config)
+                    source_title = resolved_path.name
+                except AdapterError:
+                    out["metadata"].append({"source": uri, "status": "file_access_denied"})
+                    continue
+                try:
+                    text = resolved_path.read_text(encoding="utf-8", errors="replace")
                 except _MEDIA_INGEST_NONCRITICAL_EXCEPTIONS:
-                    text = resolved_path.read_text(errors="ignore")
-            except _MEDIA_INGEST_NONCRITICAL_EXCEPTIONS:
-                out["metadata"].append({"source": uri, "status": "read_error"})
-                continue
+                    out["metadata"].append({"source": uri, "status": "read_error"})
+                    continue
 
             extracted_text = text if (config.get("extraction", {}).get("extract_text", True)) else ""
             if extracted_text:
@@ -119,7 +162,12 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
                 method = None
                 max_size = None
                 overlap = None
-                if ch_cfg.get("strategy"):
+                if ch_cfg.get("method"):
+                    method = ch_cfg["method"]
+                    max_size = int(ch_cfg.get("max_size", 500))
+                    overlap = int(ch_cfg.get("overlap", 50))
+                    hierarchical = False
+                elif ch_cfg.get("strategy"):
                     if ch_cfg.get("strategy") == "hierarchical":
                         method = ch_cfg.get("hierarchical", {}).get("levels", [{}])[0].get("strategy") or "sentences"
                         hierarchical = True
@@ -138,12 +186,13 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
                     hierarchical = False
 
                 if method:
-                    if ch_cfg.get("strategy") == "hierarchical" or hierarchical:
+                    if hierarchical:
                         flat = chunker.chunk_text_hierarchical_flat(
                             text=extracted_text,
                             method=method,
                             max_size=max_size or 400,
                             overlap=overlap or 0,
+                            language=ch_cfg.get("language"),
                         )
                         for i, item in enumerate(flat):
                             md = item.get("metadata") or {}
@@ -162,6 +211,7 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
                             method=method,
                             max_size=max_size or 400,
                             overlap=overlap or 0,
+                            language=ch_cfg.get("language"),
                         )
                         for i, part in enumerate(parts):
                             chunks_desc.append({
@@ -188,20 +238,21 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
                 "source": uri,
                 "media_type": src.get("media_type", "auto"),
                 "status": "local_ok",
-                "chunk_count": len(out.get("chunks", [])),
+                "chunk_count": len(chunks_desc),
             }
             # Optional: persist to Media DB if indexing requested
             try:
-                indexing = config.get("indexing") or {}
-                if isinstance(indexing, dict) and indexing.get("index_in_rag") and extracted_text:
+                if indexing.get("index_in_rag") and extracted_text:
                     try:
                         from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-                        _mdb_path = str(DatabasePaths.get_media_db_path(DatabasePaths.get_single_user_id()))
+                        _mdb_path = str(DatabasePaths.get_media_db_path(int(owner)))
                     except _MEDIA_INGEST_NONCRITICAL_EXCEPTIONS:
                         logger.exception("Failed to resolve Media DB path for workflow indexing")
                         raise
-                    title = (config.get("metadata", {}) or {}).get("title") or resolved_path.name
-                    keywords = (config.get("metadata", {}) or {}).get("tags") or []
+                    metadata = config.get("metadata") or {}
+                    title = config.get("title") or metadata.get("title") or source_title
+                    tags = config.get("tags") or metadata.get("tags") or []
+                    keywords = list(dict.fromkeys([*tags, *(config.get("keywords") or [])]))
                     media_type = src.get("media_type") or "document"
                     with managed_media_database(
                         "workflow_engine",
@@ -214,7 +265,9 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
                             media_type=media_type,
                             content=extracted_text,
                             keywords=keywords,
-                            overwrite=False,
+                            author=config.get("author") or metadata.get("author"),
+                            owner_user_id=int(owner),
+                            overwrite=bool(config.get("overwrite")),
                             chunk_options=None,
                             chunks=None,
                         )
@@ -460,7 +513,6 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
             # Persist artifacts for downloaded files
             try:
                 if callable(context.get("add_artifact")):
-                    import hashlib
                     import mimetypes
                     for fp in step_dir.glob("*.*"):
                         # Skip log files

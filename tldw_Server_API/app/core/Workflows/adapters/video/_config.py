@@ -2,11 +2,30 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import unquote
 
 from pydantic import Field
 
 from tldw_Server_API.app.core.Workflows.adapters._base import BaseAdapterConfig
+
+VideoFormat = Literal["mp4", "webm", "mkv", "avi", "mov"]
+VIDEO_FORMATS = {"mp4", "webm", "mkv", "avi", "mov"}
+IMAGE_TYPES = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
+
+
+def video_input_path(value: str) -> str:
+    """Convert a catalog file URI to a path for the owner-scoped resolver."""
+    return unquote(value[7:]) if value.startswith("file://") else value
+
+
+def ffmpeg_time(config: dict[str, Any], key: str, default: str | None = None) -> str | None:
+    """Render integer catalog milliseconds exactly, preserving legacy FFmpeg time strings."""
+    ms = config.get(f"{key}_ms")
+    if ms is None:
+        return config.get(key, default)
+    seconds, remainder = divmod(int(ms), 1000)
+    return f"{seconds}.{remainder:03d}".rstrip("0").rstrip(".")
 
 
 class VideoTrimConfig(BaseAdapterConfig):
@@ -16,23 +35,23 @@ class VideoTrimConfig(BaseAdapterConfig):
     start_ms: int = Field(0, ge=0, description="Start position in milliseconds")
     end_ms: int | None = Field(None, ge=0, description="End position in milliseconds")
     duration_ms: int | None = Field(None, ge=0, description="Duration to keep in milliseconds")
-    output_format: str = Field("mp4", description="Output video format")
+    output_format: VideoFormat = Field("mp4", description="Output video format")
 
 
 class VideoConcatConfig(BaseAdapterConfig):
     """Config for video concatenation adapter."""
 
     files: list[str] = Field(..., description="List of file:// URIs to concatenate")
-    output_format: str = Field("mp4", description="Output video format")
-    transition: str | None = Field(None, description="Transition effect between clips")
-    transition_duration_ms: int = Field(0, ge=0, description="Transition duration in ms")
+    output_format: VideoFormat = Field("mp4", description="Output video format")
+    transition: None = Field(None, description="Stream-copy concatenation supports cuts only")
+    transition_duration_ms: Literal[0] = Field(0, description="Cuts have zero transition duration")
 
 
 class VideoConvertConfig(BaseAdapterConfig):
     """Config for video format conversion adapter."""
 
     file_uri: str = Field(..., description="file:// path to input video (required)")
-    output_format: Literal["mp4", "webm", "mkv", "avi", "mov"] = Field(
+    output_format: VideoFormat = Field(
         "mp4", description="Target video format"
     )
     video_codec: str | None = Field(None, description="Video codec (e.g., h264, vp9)")
@@ -72,7 +91,7 @@ class SubtitleGenerateConfig(BaseAdapterConfig):
     file_uri: str = Field(..., description="file:// path to audio/video file (required)")
     model: str = Field("large-v3", description="Whisper model for transcription")
     language: str | None = Field(None, description="Source language code")
-    format: Literal["srt", "vtt", "ass"] = Field("srt", description="Subtitle output format")
+    format: Literal["srt", "vtt"] = Field("srt", description="Subtitle output format")
     word_timestamps: bool = Field(False, description="Include word-level timestamps")
     max_line_length: int | None = Field(None, ge=20, description="Maximum characters per line")
 
@@ -93,8 +112,8 @@ class SubtitleBurnConfig(BaseAdapterConfig):
 
     video_uri: str = Field(..., description="file:// path to input video (required)")
     subtitle_uri: str = Field(..., description="file:// path to subtitle file (required)")
-    output_format: str = Field("mp4", description="Output video format")
+    output_format: VideoFormat = Field("mp4", description="Output video format")
     font_size: int | None = Field(None, ge=8, le=72, description="Font size for subtitles")
-    font_name: str | None = Field(None, description="Font name for subtitles")
+    font_name: str | None = Field(None, pattern=r"^[\w .-]+$", description="Font name for subtitles")
     position: Literal["bottom", "top", "center"] = Field("bottom", description="Subtitle position")
     margin_v: int | None = Field(None, ge=0, description="Vertical margin in pixels")
