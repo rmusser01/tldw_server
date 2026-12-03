@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import zipfile
 from dataclasses import dataclass
@@ -50,6 +51,7 @@ from ..DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
 )
+from ..DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from ..DB_Management.db_path_utils import DatabasePaths
 from ..Notes.organization_capture import active_coordinator, capture_note_upsert, stable_note_id
 from ..Templating.template_renderer import (
@@ -81,6 +83,7 @@ from .chatbook_models import (
     ImportStatus,
     ImportStatusData,
     coerce_chatbook_export_version,
+    evaluation_continuation_cursors,
 )
 from .chatbook_account_inventory import ACCOUNT_DATA_INVENTORY
 from .chatbook_format_v1_1 import (
@@ -2298,6 +2301,13 @@ class ChatbookService:
         work_dir: Path | None = None
         output_path: Path | None = None
         try:
+            pages = evaluation_continuation_cursors(continuations)
+            if not pages:
+                return False, "No continuation tokens provided", None
+            evals_db = self._get_evaluations_db()
+            if evals_db is None:
+                raise ExportError("Evaluations database unavailable for continuation")
+
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             work_dir = await self._new_work_dir("continue", timestamp)
 
@@ -2321,9 +2331,6 @@ class ChatbookService:
                 metadata={"continues_export_id": export_id},
             )
             manifest.binary_limits = self._get_binary_limits_bytes()
-            content = ChatbookContent()
-
-            evals_db = self._get_evaluations_db()
 
             raw_max_rows = os.getenv("CHATBOOKS_EVAL_EXPORT_MAX_ROWS", "200")
             try:
@@ -2334,61 +2341,51 @@ class ChatbookService:
             eval_dir = work_dir / "content" / "evaluations"
             eval_dir.mkdir(parents=True, exist_ok=True)
 
-            for token in continuations:
-                eval_id = token.get("evaluation_id")
-                after = token.get("continuation_token")
-                if not eval_id or not after:
-                    logger.debug(f"Skipping invalid continuation token: {token}")
-                    continue
-                if evals_db is None:
-                    self._note_todo("Continuation requires EvaluationsDatabase; skipping.")
-                    continue
+            for page_number, (eval_id, after) in enumerate(pages.items(), start=1):
+                runs, has_more = evals_db.list_runs(
+                    eval_id=eval_id, limit=max_rows,
+                    after=after, return_has_more=True
+                )
+                runs_payload = [self._normalize_evaluation_run(run) for run in runs]
 
-                try:
-                    runs, has_more = evals_db.list_runs(
-                        eval_id=str(eval_id), limit=max_rows,
-                        after=str(after), return_has_more=True
-                    )
-                    runs_payload = [self._normalize_evaluation_run(run) for run in runs]
+                eval_data: dict[str, Any] = {
+                    "evaluation_id": eval_id,
+                    "continued_from": after,
+                    "runs": runs_payload,
+                }
 
-                    eval_data: dict[str, Any] = {
-                        "evaluation_id": str(eval_id),
-                        "continued_from": str(after),
-                        "runs": runs_payload,
-                    }
+                if has_more:
+                    eval_data["truncated"] = True
+                    eval_data["max_rows"] = max_rows
+                    truncation = manifest.truncation.setdefault("evaluations", {})
+                    truncation["truncated"] = True
+                    truncation["max_rows"] = max_rows
+                    truncation["exported_count"] = truncation.get("exported_count", 0) + len(runs_payload)
+                    if runs_payload:
+                        last_run_id = runs_payload[-1].get("id")
+                        if last_run_id:
+                            new_continuations = truncation.setdefault("continuations", [])
+                            new_continuations.append({
+                                "evaluation_id": eval_id,
+                                "run_id": str(last_run_id),
+                                "continuation_token": str(last_run_id)
+                            })
 
-                    if has_more:
-                        eval_data["truncated"] = True
-                        eval_data["max_rows"] = max_rows
-                        truncation = manifest.truncation.setdefault("evaluations", {})
-                        truncation["truncated"] = True
-                        truncation["max_rows"] = max_rows
-                        truncation["exported_count"] = truncation.get("exported_count", 0) + len(runs_payload)
-                        if runs_payload:
-                            last_run_id = runs_payload[-1].get("id")
-                            if last_run_id:
-                                new_continuations = truncation.setdefault("continuations", [])
-                                new_continuations.append({
-                                    "evaluation_id": str(eval_id),
-                                    "run_id": str(last_run_id),
-                                    "continuation_token": str(last_run_id)
-                                })
+                safe_eval_id = self._safe_path_component(eval_id, fallback="evaluation")
+                eval_file = eval_dir / f"evaluation_{safe_eval_id}_cont.json"
+                if eval_file.exists():
+                    # Distinct IDs may sanitize to the same filename on this filesystem.
+                    eval_file = eval_dir / f"evaluation_{page_number}.json"
+                with eval_file.open("x", encoding="utf-8") as ef:
+                    json.dump(eval_data, ef, indent=2, ensure_ascii=False)
+                manifest.content_items.append(ContentItem(
+                    id=eval_id,
+                    type=ContentType.EVALUATION,
+                    title=f"Evaluation {eval_id} (continuation)",
+                    file_path=f"content/evaluations/{eval_file.name}"
+                ))
 
-                    safe_eval_id = self._safe_path_component(eval_id, fallback="evaluation")
-                    eval_file = eval_dir / f"evaluation_{safe_eval_id}_cont.json"
-                    with open(eval_file, "w", encoding="utf-8") as ef:
-                        json.dump(eval_data, ef, indent=2, ensure_ascii=False)
-                    content.evaluations[str(eval_id)] = eval_data
-                    manifest.content_items.append(ContentItem(
-                        id=str(eval_id),
-                        type=ContentType.EVALUATION,
-                        title=f"Evaluation {eval_id} (continuation)",
-                        file_path=f"content/evaluations/{eval_file.name}"
-                    ))
-                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug(f"Failed to continue evaluation {eval_id}: {exc}")
-
-            manifest.total_evaluations = len(content.evaluations)
+            manifest.total_evaluations = len(manifest.content_items)
 
             # Write manifest
             manifest_path = work_dir / "manifest.json"
@@ -2406,7 +2403,7 @@ class ChatbookService:
 
             return True, "Continuation chatbook created successfully", str(output_path)
 
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
+        except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as e:
             logger.error(f"Error creating continuation chatbook: {e}")
             if output_path and output_path.exists():
                 try:
