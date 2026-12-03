@@ -1170,3 +1170,285 @@ def test_rag_search_stream_names_the_providers_of_the_resolved_request(
         assert_llm_quota_402(resp)
         assert marked == []
         assert asked == []
+
+
+@pytest.mark.parametrize("judge", ["refuted", "malformed", "timeout", "disabled", "aps_budget", "reload"])
+def test_streamed_claims_use_scoped_provider_and_actual_judgment(
+    monkeypatch,
+    client_with_stream_overrides,
+    judge,
+):
+    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core import config
+    from tldw_Server_API.app.core.AuthNZ.byok_runtime import ByokResolutionStatus, ResolvedByokCredentials
+    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.Claims_Extraction import claims_engine
+    from tldw_Server_API.app.core.LLM_Calls import usage_accounting
+    from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import ProviderCredentialRuntime
+    from tldw_Server_API.app.core.RAG.rag_service import generation
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+    from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id
+
+    statement = "The observations came from the northern hemisphere."
+    pieces = [statement + " ", "The same observation appeared in the report. " * 5, "終。"]
+    calls, usage, resolved, marked = [], [], [], []
+    docs = [Document(id="north", content=statement, source=DataSource.MEDIA_DB, score=0.99, metadata={})]
+
+    async def retrieve(**kwargs):
+        return rag_ep.UnifiedSearchResult(documents=docs, query=kwargs["query"], metadata={})
+
+    class Answers:
+        async def generate_stream(self, *_args, **_kwargs):
+            for piece in pieces:
+                yield piece
+
+    async def resolver(provider, **kwargs):
+        resolved.append((provider, kwargs["user_id"]))
+        return ResolvedByokCredentials(
+            provider=provider,
+            api_key="test-claims-key",
+            app_config={},
+            credential_fields={},
+            source="user",
+            allowlisted=True,
+            status=ByokResolutionStatus.RESOLVED,
+            auth_source="api_key",
+        )
+
+    class Runtime(ProviderCredentialRuntime):
+        async def mark_used(self, handle):
+            marked.append(handle)
+
+    runtime = Runtime(user_id=1, team_ids=[], org_ids=[], trusted_base_url_override=False, resolver=resolver)
+    monkeypatch.setattr(rag_ep, "_build_credential_runtime", lambda *_: runtime)
+    monkeypatch.setattr(rag_ep._unified_pipeline, "unified_rag_pipeline", retrieve)
+    monkeypatch.setattr(generation, "create_generator", lambda _: Answers())
+    monkeypatch.setattr(claims_engine, "_claims_local_nli_enabled", lambda: False)
+    for name, value in {
+        "CLAIMS_LLM_PROVIDER": "openai",
+        "CLAIMS_LLM_MODEL": "judge-model",
+        "CLAIMS_JOB_BUDGET_ENABLED": True,
+        "CLAIMS_JOB_MAX_TOKENS": 1 if judge == "aps_budget" else 10000,
+    }.items():
+        monkeypatch.setitem(config.settings, name, value)
+    monkeypatch.setattr(claims_engine, "should_throttle_claims_provider", lambda **_: (False, None))
+
+    def chat(**kwargs):
+        calls.append((kwargs, current_llm_user_id()))
+        if len(calls) == 1:
+            if judge == "reload":
+                monkeypatch.setitem(config.settings, "CLAIMS_LLM_PROVIDER", "anthropic")
+                monkeypatch.setitem(config.settings, "CLAIMS_LLM_MODEL", "new-model")
+            text = json.dumps({"claims": [{"text": statement}]})
+        elif judge == "timeout":
+            raise TimeoutError("private-upstream-diagnostic")
+        elif judge == "malformed":
+            text = '{"claims":[]}'
+        else:
+            text = json.dumps({"label": "refuted", "confidence": 0.99, "rationale": "Contrary observation"})
+        return {"choices": [{"message": {"content": text}}]}
+
+    class Provider:
+        name = "openai"
+
+        def chat(self, request):
+            return chat(**request)
+
+    usage_accounting.instrument_provider_class(Provider)
+    provider = Provider()
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", lambda **kwargs: provider.chat(kwargs))
+    monkeypatch.setattr(
+        usage_accounting,
+        "_submit_record",
+        lambda _provider, plan, _request, **_kwargs: usage.append((plan.user_id, plan.credential_source)),
+    )
+    response = client_with_stream_overrides.post(
+        "/api/v1/rag/search/stream",
+        json={
+            "query": "Observations?",
+            "enable_generation": True,
+            "enable_claims": judge != "disabled",
+            "generation_provider": "anthropic",
+            "generation_model": "answer-model",
+            "claim_extractor": "aps" if judge == "aps_budget" else "claimify",
+            "claim_verifier": "llm",
+            "claims_max": 1,
+            "claims_conf_threshold": 0.95,
+        },
+    )
+    assert response.status_code == 200  # nosec B101 - pytest assertion
+    events = [json.loads(s) for s in response.text.splitlines()]
+    assert [e["text"] for e in events if e["type"] == "delta"] == pieces  # nosec B101 - pytest assertion
+    assert events[-1]["type"] == "complete"  # nosec B101 - pytest assertion
+    overlays = [e for e in events if e["type"] in {"claims_overlay", "final_claims"}]
+    if judge == "disabled":
+        assert not (calls or resolved or marked or overlays)  # nosec B101 - pytest assertion
+        return
+    assert resolved == [("openai", 1)]  # nosec B101 - pytest assertion
+    if judge == "aps_budget":
+        assert not (calls or usage or marked)  # nosec B101 - pytest assertion
+        assert overlays[-1]["failure_code"] == "claims_budget_exhausted"  # nosec B101 - pytest assertion
+        assert overlays[-1]["summary"]["budget"]["exhausted"] is True  # nosec B101 - pytest assertion
+        return
+    assert len(calls) == 2  # nosec B101 - pytest assertion
+    assert all(  # nosec B101 - pytest assertion
+        k["api_endpoint"] == "openai"
+        and k["model"] == "judge-model"
+        and k["api_key"] == "test-claims-key"
+        and k["credentials_resolved"]
+        and k["llm_surface"] == "rag.auxiliary"
+        and uid == 1
+        for k, uid in calls
+    )
+    assert all(k["_provider_call_credentials"] is marked[0] for k, _ in calls)  # nosec B101 - pytest assertion
+    assert usage == [(1, "user")] * (1 if judge == "timeout" else 2)  # nosec B101 - pytest assertion
+    assert [e["type"] for e in overlays][-2:] == ["claims_overlay", "final_claims"]  # nosec B101 - pytest assertion
+    result = overlays[-1]
+    assert result["summary"]["budget"]["used_tokens"] > 0  # nosec B101 - pytest assertion
+    assert result["claims"][0]["status"] == ("refuted" if judge in {"refuted", "reload"} else "unverified")  # nosec B101 - pytest assertion
+    if judge == "timeout":
+        assert result["failure_code"] == "claims_unavailable"  # nosec B101 - pytest assertion
+    assert result["claims"][0]["text"] == statement  # nosec B101 - pytest assertion
+    assert "verifications" not in result and "private-upstream-diagnostic" not in response.text  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["eof", "disconnect"])
+async def test_slow_claims_worker_releases_credentials_after_the_last_answer_delta(monkeypatch, finish):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from starlette.requests import Request
+
+    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core import config
+    from tldw_Server_API.app.core.AuthNZ.byok_runtime import ByokResolutionStatus, ResolvedByokCredentials
+    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.LLM_Calls import usage_accounting
+    from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import SYNC_ADAPTER_CALL_POOL
+    from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import ProviderCredentialRuntime
+    from tldw_Server_API.app.core.RAG.rag_service import generation, stream_claims
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    loop = asyncio.get_running_loop()
+    judge_started = asyncio.Event()
+    release_judge = threading.Event()
+    lifecycle, usage = [], []
+    text = "The observatory is north of the river."
+    answer = [text + " " + "The report confirms the measurements. " * 6, "another delta"]
+    initial_capacity = SYNC_ADAPTER_CALL_POOL.active_count
+
+    async def retrieve(**kwargs):
+        docs = [Document(id="d1", content=text, metadata={}, source=DataSource.MEDIA_DB, score=0.99)]
+        return rag_ep.UnifiedSearchResult(documents=docs, query=kwargs["query"])
+
+    class Answers:
+        async def generate_stream(self, *_args, **_kwargs):
+            try:
+                yield answer[0]
+                await asyncio.wait_for(judge_started.wait(), 5)
+                yield answer[1]
+            finally:
+                lifecycle.append("answer_closed")
+
+    async def resolver(provider, **kwargs):
+        return ResolvedByokCredentials(
+            provider=provider,
+            api_key="test-claims-key",
+            app_config={},
+            credential_fields={},
+            source="user",
+            allowlisted=True,
+            status=ByokResolutionStatus.RESOLVED,
+            auth_source="api_key",
+        )
+
+    class Runtime(ProviderCredentialRuntime):
+        async def mark_used(self, handle):
+            lifecycle.append("marked")
+
+        async def close(self):
+            lifecycle.append("runtime_closed")
+            await super().close()
+
+    class Provider:
+        name = "openai"
+
+        def chat(self, request):
+            if "extract" not in lifecycle:
+                lifecycle.append("extract")
+                reply = {"claims": [{"text": text}]}
+            else:
+                lifecycle.append("judge")
+                loop.call_soon_threadsafe(judge_started.set)
+                if not release_judge.wait(8):
+                    raise RuntimeError("test judge did not receive release")
+                lifecycle.append("judge_returned")
+                reply = {"label": "refuted", "confidence": 0.99}
+            return {
+                "choices": [{"message": {"content": json.dumps(reply)}}],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 6},
+            }
+
+    usage_accounting.instrument_provider_class(Provider)
+    provider = Provider()
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", lambda **kwargs: provider.chat(kwargs))
+    monkeypatch.setattr(
+        usage_accounting,
+        "_submit_record",
+        lambda _p, plan, req, **kw: usage.append((plan.user_id, plan.credential_source, kw["completion_tokens"])),
+    )
+    runtime = Runtime(user_id=1, team_ids=[], org_ids=[], trusted_base_url_override=False, resolver=resolver)
+    monkeypatch.setattr(rag_ep, "_build_credential_runtime", lambda *_: runtime)
+    monkeypatch.setattr(rag_ep._unified_pipeline, "unified_rag_pipeline", retrieve)
+    monkeypatch.setattr(generation, "create_generator", lambda _: Answers())
+    monkeypatch.setattr(stream_claims, "FINAL_OVERLAY_GRACE", 0.02)
+    monkeypatch.setitem(config.settings, "CLAIMS_LLM_PROVIDER", "openai")
+    monkeypatch.setitem(config.settings, "CLAIMS_LLM_MODEL", "judge-model")
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Claims_Extraction.claims_engine.should_throttle_claims_provider",
+        lambda **_: (False, None),
+    )
+    request = Request({"type": "http", "method": "POST", "path": "/api/v1/rag/search/stream", "headers": []})
+    response = await rag_ep.unified_search_stream_endpoint(
+        request,
+        rag_ep.UnifiedRAGRequest(
+            query="Where?",
+            enable_generation=True,
+            enable_claims=True,
+            claim_extractor="claimify",
+            claim_verifier="llm",
+            claims_max=1,
+        ),
+        User(id=1, username="tester", is_active=True),
+        SimpleNamespace(db_path="media"),
+        SimpleNamespace(db_path="notes"),
+        None,
+        None,
+    )
+    lines = response.body_iterator
+    events = []
+    try:
+        while not events or (events[-1]["type"], events[-1].get("text")) != ("delta", answer[1]):
+            events.append(json.loads(await asyncio.wait_for(lines.__anext__(), 6)))
+        assert judge_started.is_set() and "judge_returned" not in lifecycle  # nosec B101 - pytest assertion
+        assert SYNC_ADAPTER_CALL_POOL.active_count > initial_capacity  # nosec B101 - pytest assertion
+        if finish == "eof":
+            while events[-1]["type"] != "complete":
+                events.append(json.loads(await asyncio.wait_for(lines.__anext__(), 1)))
+            assert events[-2]["type"] == "final_claims" and events[-2]["failure_code"] == "claims_timeout"  # nosec B101 - pytest assertion
+        cleanup = asyncio.create_task(lines.aclose())
+        await asyncio.sleep(0.05)
+        assert "answer_closed" in lifecycle and "runtime_closed" not in lifecycle and not cleanup.done()  # nosec B101 - pytest assertion
+    finally:
+        release_judge.set()
+        if "cleanup" in locals():
+            await asyncio.wait_for(cleanup, 3)
+        else:
+            await lines.aclose()
+    assert [event["text"] for event in events if event["type"] == "delta"] == answer  # nosec B101 - pytest assertion
+    assert lifecycle.count("judge") == lifecycle.count("extract") == lifecycle.count("marked") == 1  # nosec B101 - pytest assertion
+    assert lifecycle[-1] == "runtime_closed" and lifecycle.index("judge_returned") < lifecycle.index("marked")  # nosec B101 - pytest assertion
+    assert usage == [(1, "user", 6), (1, "user", 6)]  # nosec B101 - pytest assertion
+    assert SYNC_ADAPTER_CALL_POOL.active_count == initial_capacity  # nosec B101 - pytest assertion

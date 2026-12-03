@@ -446,6 +446,8 @@ def determine_verification_status(
     numeric_match: bool | None = None,
     quote_match: bool | None = None,
     doc_only_mode: bool = False,
+    conf_threshold: float = 0.7,
+    judge_rationale: str | None = None,
 ) -> tuple[VerificationStatus, float, str]:
     """
     Decision tree for determining verification status.
@@ -458,6 +460,8 @@ def determine_verification_status(
         numeric_match: Whether numeric values match (True/False/None if not checked)
         quote_match: Whether quoted text matches source (True/False/None if not a quote)
         doc_only_mode: If True, require evidence from documents
+        conf_threshold: Minimum directional confidence for a verified or refuted result.
+        judge_rationale: Optional explanation from a successful judge.
 
     Returns:
         Tuple of (VerificationStatus, confidence, rationale)
@@ -483,45 +487,20 @@ def determine_verification_status(
             # Continue to check NLI for context
             pass
 
-    # NLI-based verification
-    if nli_label:
-        nli_label_lower = nli_label.lower()
-        if nli_label_lower == "entailment" or nli_label_lower == "supported":
-            if nli_confidence >= 0.8:
-                return VerificationStatus.VERIFIED, nli_confidence, f"NLI entailment ({nli_confidence:.2f})"
-            elif nli_confidence >= 0.6:
-                return VerificationStatus.VERIFIED, nli_confidence, f"NLI entailment (moderate: {nli_confidence:.2f})"
-        elif nli_label_lower == "contradiction" or nli_label_lower == "refuted":
-            if nli_confidence >= 0.7:
-                return VerificationStatus.REFUTED, nli_confidence, f"NLI contradiction ({nli_confidence:.2f})"
-        # Check for potentially misleading: high retrieval score but NLI neutral
-        # This indicates evidence exists but doesn't clearly support the claim,
-        # which may suggest the claim is technically related but deceptive in context
-        elif nli_label_lower == "neutral" and nli_confidence >= 0.6:
-            max_retrieval_score = max((e.score for e in evidence_snippets), default=0.0)
-            if max_retrieval_score >= 0.7:
-                return VerificationStatus.MISLEADING, 0.6, "Evidence found but context may be misleading"
-        # Neutral or low confidence
-        if nli_confidence < 0.5:
-            return VerificationStatus.UNVERIFIED, nli_confidence, "Insufficient NLI confidence"
-
-    # Fallback: check evidence quality
-    max_score = max((e.score for e in evidence_snippets), default=0.0)
-    max_authority = max((e.authority.value for e in evidence_snippets), default=1)
-
-    if claim.requires_semantic_verification:
-        return VerificationStatus.UNVERIFIED, nli_confidence, "The question and answer require semantic evidence support"
-    if max_score >= 0.8 and max_authority >= 3:
-        return VerificationStatus.VERIFIED, max_score, "High-quality evidence from authoritative source"
-    elif max_score >= 0.6:
-        return VerificationStatus.VERIFIED, max_score * 0.9, "Moderate evidence support"
-    elif max_score >= 0.3:
-        return VerificationStatus.UNVERIFIED, max_score, "Weak evidence - needs manual review"
-
-    if doc_only_mode:
-        return VerificationStatus.HALLUCINATION, 0.7, "No supporting evidence in provided documents"
-
-    return VerificationStatus.UNVERIFIED, max_score, "Insufficient evidence"
+    # Retrieval selects evidence for a judge. Its similarity and authority
+    # cannot establish whether that evidence entails or contradicts a claim.
+    if nli_label is None:
+        return VerificationStatus.UNVERIFIED, 0.0, "Claim judgment unavailable"
+    nli_label = nli_label.lower().strip()
+    if nli_label in {"neutral", "nei"}:
+        return VerificationStatus.UNVERIFIED, nli_confidence, "Insufficient evidence for a directional judgment"
+    if nli_confidence < conf_threshold:
+        return VerificationStatus.UNVERIFIED, nli_confidence, "Claim judgment below confidence threshold"
+    if nli_label in {"supported", "entailment"}:
+        return VerificationStatus.VERIFIED, nli_confidence, judge_rationale or "Evidence supports the claim"
+    if nli_label in {"refuted", "contradiction"}:
+        return VerificationStatus.REFUTED, nli_confidence, judge_rationale or "Evidence contradicts the claim"
+    return VerificationStatus.UNVERIFIED, 0.0, "Claim judgment unavailable"
 
 
 def _contains_any(hay: str, needles: list[str]) -> bool:
@@ -669,6 +648,9 @@ async def _log_claims_llm_usage(
     status: int,
     estimated: bool = True,
 ) -> None:
+    if getattr(job_context, "account_at_provider", False):
+        # The gateway recorder owns the actual result, including a late sync completion.
+        return
     try:
         from tldw_Server_API.app.core.Usage.usage_tracker import log_llm_usage
     except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
@@ -1083,7 +1065,7 @@ class HybridClaimVerifier:
                 try:
                     best_tuple = ("nei", 0.0, -1)
                     for i, ev in enumerate(evidence_snips):
-                        scores = nli({"text": ev.snippet, "text_pair": claim_text})
+                        scores = await asyncio.to_thread(nli, {"text": ev.snippet, "text_pair": claim_text})
                         if isinstance(scores, list) and scores:
                             lab, sc = self._nli_best_label(scores[0])
                             if sc > best_tuple[1]:
@@ -1185,6 +1167,7 @@ class HybridClaimVerifier:
                 confidence=0.0,
                 evidence=evidence_snips,
                 citations=[],
+                source_authority=_highest_evidence_authority(evidence_snips),
                 rationale="Throttled by provider health",
             )
         if budget is not None:
@@ -1208,6 +1191,7 @@ class HybridClaimVerifier:
                     confidence=0.0,
                     evidence=evidence_snips,
                     citations=[],
+                    source_authority=_highest_evidence_authority(evidence_snips),
                     rationale="Budget exhausted",
                 )
         try:
@@ -1254,6 +1238,18 @@ class HybridClaimVerifier:
             )
             if not isinstance(data, dict):
                 raise ClaimsOutputSchemaError("Verifier response must be a JSON object.")
+            lab = str(data.get("label", "")).lower().strip()
+            raw_confidence = data.get("confidence", 0.5)
+            if lab not in {"supported", "refuted", "nei"}:
+                raise ClaimsOutputSchemaError("Unknown verifier label.")
+            if isinstance(raw_confidence, bool):
+                raise ClaimsOutputSchemaError("Invalid verifier confidence.")
+            try:
+                score = float(raw_confidence)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ClaimsOutputSchemaError("Invalid verifier confidence.") from exc
+            if not 0.0 <= score <= 1.0:
+                raise ClaimsOutputSchemaError("Verifier confidence must be between zero and one.")
             record_claims_output_parse_event(
                 provider=provider or "openai",
                 model=model_override or "",
@@ -1261,12 +1257,10 @@ class HybridClaimVerifier:
                 parse_mode=parse_mode,
                 outcome="success",
             )
-            lab = str(data.get("label", "nei")).lower().strip()
-            if lab in {"supported", "refuted", "nei"}:
-                label = lab
-            confidence = float(data.get("confidence", confidence))
+            label, confidence = lab, score
             rationale = data.get("rationale")
         except ClaimsOutputParseError as e:
+            label, confidence = None, 0.0
             record_claims_output_parse_event(
                 provider=provider or "openai",
                 model=model_override or "",
@@ -1283,6 +1277,7 @@ class HybridClaimVerifier:
             )
             logger.warning(f"LLM judge parse failed; defaulting to NEI: {e}")
         except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
+            label, confidence = None, 0.0
             record_claims_provider_request(
                 provider=provider or "openai",
                 model=model_override or "",
@@ -1345,13 +1340,9 @@ class HybridClaimVerifier:
             numeric_match=numeric_match,
             quote_match=quote_match,
             doc_only_mode=doc_only_mode,
+            conf_threshold=conf_threshold,
+            judge_rationale=rationale if isinstance(rationale, str) else None,
         )
-
-        # Override with LLM-based result if it's more confident
-        if label in {"supported", "refuted"} and confidence > decision_conf:
-            status = VerificationStatus.VERIFIED if label == "supported" else VerificationStatus.REFUTED
-            decision_rationale = rationale or decision_rationale
-            decision_conf = confidence
 
         # Construct citations for traceability (doc IDs with snippet offsets)
         citations: list[dict[str, Any]] = []
@@ -1610,8 +1601,10 @@ class ClaimsEngine:
         if not answer or not isinstance(answer, str):
             return {"claims": [], "summary": {}}
 
-        budget = job_budget
-        if budget is None:
+        # Stream adapters admit and account every native prompt, including APS windows.
+        account_at_provider = getattr(job_context, "account_at_provider", False)
+        budget = None if account_at_provider else job_budget
+        if budget is None and not account_at_provider:
             try:
                 from tldw_Server_API.app.core.config import settings as _settings  # type: ignore
             except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
@@ -1667,9 +1660,20 @@ class ClaimsEngine:
             async with sem:
                 return await _verify_one(c)
 
-        tasks = [_bounded_verify(c) for c in claims]
+        tasks = [asyncio.create_task(_bounded_verify(c)) for c in claims]
         if tasks:
-            verifications = await asyncio.gather(*tasks)
+            try:
+                verifications = await asyncio.gather(*tasks)
+            finally:
+                # A failing sibling cannot release request-scoped credentials while another
+                # verifier still owns a synchronous call.
+                unfinished = [task for task in tasks if not task.done()]
+                for task in unfinished:
+                    task.cancel()
+                if unfinished:
+                    from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
+
+                    await await_owned_worker(asyncio.gather(*unfinished, return_exceptions=True))
 
         supported = sum(1 for v in verifications if v.label == "supported")
         refuted = sum(1 for v in verifications if v.label == "refuted")
@@ -1713,6 +1717,8 @@ class ClaimsEngine:
                 }
             )
 
+        if account_at_provider:
+            budget = job_budget
         return {
             "claims": claims_out,
             "summary": {

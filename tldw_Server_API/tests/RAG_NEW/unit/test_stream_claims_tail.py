@@ -1,0 +1,178 @@
+"""Sentence tail invariants for opt-in streaming verification."""
+
+import re
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from tldw_Server_API.app.core.RAG.rag_service import stream_claims
+
+
+@given(st.lists(st.text(alphabet="Aé界😀e\u0301.!? \n\t\u2003", max_size=20), max_size=60))
+def test_incremental_claims_tail_matches_every_prefix(chunks):
+    tail = stream_claims.StreamClaimsTail()
+    prefix = ""
+    for chunk in chunks:
+        prefix += chunk
+        tail.feed(chunk)
+        parts = re.split(r"(?<=[.!?])\s+", prefix)
+        assert tail.text() == (" ".join(parts[-2:]) if len(parts) >= 2 else None)  # nosec B101 - pytest assertion
+        assert tail.characters == len(prefix)  # nosec B101 - pytest assertion
+
+
+@pytest.mark.parametrize(
+    "chunks", [["a"] * 1000 + [".", "\u2003", " ", "界"], ["界" * 100_000, "!", " ", "😀" * 99_999]]
+)
+def test_long_claims_fragments_have_bounded_suffixes(chunks, monkeypatch):
+    from collections import deque
+
+    class ObservedDeque(deque):
+        appended = 0
+        read_for_snapshots = 0
+
+        def append(self, character):
+            self.appended += 1
+            return super().append(character)
+
+        def __iter__(self):
+            self.read_for_snapshots += len(self)
+            return super().__iter__()
+
+    monkeypatch.setattr(stream_claims, "deque", ObservedDeque)
+    tail = stream_claims.StreamClaimsTail()
+    for piece in chunks:
+        tail.feed(piece)
+        assert len(tail.current) <= tail.limit  # nosec B101 - pytest assertion
+        assert len(tail.previous or "") <= tail.limit  # nosec B101 - pytest assertion
+    parts = re.split(r"(?<=[.!?])\s+", "".join(chunks))
+    assert tail.text() == parts[-2][-tail.limit :] + " " + parts[-1][-tail.limit :]  # nosec B101 - pytest assertion
+    assert tail.characters == sum(map(len, chunks))  # nosec B101 - pytest assertion
+    # Include the boundary snapshot and the explicit final snapshot in the work count.
+    assert tail.current.appended + tail.current.read_for_snapshots <= 2 * tail.characters  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+async def test_slow_overlay_coalesces_to_latest_eligible_tail_and_uses_one_budget(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.RAG.rag_service import generation
+
+    pieces = [("A" * 205 + ". "), ("B" * 205 + "!\t"), ("C" * 205 + "?\u2003"), "e\u0301"]
+    release = asyncio.Event()
+    submitted, budgets = [], []
+
+    class Engine:
+        def __init__(self, _analyze):
+            pass
+
+        async def run(self, **options):
+            submitted.append(options["answer"])
+            budgets.append(options["job_budget"])
+            if len(submitted) == 1:
+                await release.wait()
+            return {"claims": [{"text": options["answer"]}]}
+
+    class Answers:
+        async def generate_stream(self, *_args):
+            for piece in pieces:
+                yield piece
+            release.set()
+
+    now = iter([1.0, 1.5, 2.0, 2.5])
+    monkeypatch.setattr(stream_claims, "monotonic", lambda: next(now))
+    monkeypatch.setattr(generation, "ClaimsEngine", Engine)
+    monkeypatch.setattr(generation, "create_generator", lambda *_: Answers())
+    context = SimpleNamespace(config={"generation": {}}, query="q", documents=[], metadata={})
+    result = await generation.generate_streaming_response(context, enable_claims=True, claims_budget_tokens=900)
+    assert [piece async for piece in result.stream_generator] == pieces  # nosec B101 - pytest assertion
+    assert submitted == [("A" * 205) + ". ", ("C" * 205) + "? "]  # nosec B101 - pytest assertion
+    assert budgets[0] is budgets[1] and budgets[0].max_tokens == 900  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+async def test_optional_local_nli_cannot_block_the_next_delta(monkeypatch):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Claims_Extraction import claims_engine
+    from tldw_Server_API.app.core.RAG.rag_service import generation
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+    pieces = ["Repeated evidence with helpful details. " * 6, "last delta"]
+
+    def nli(_pair):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(2), "local inference stalled answer delivery"  # nosec B101 - pytest assertion
+        return [[{"label": "entailment", "score": 0.99}]]
+
+    async def load_nli(self):
+        return nli
+
+    class Answer:
+        async def generate_stream(self, *_args):
+            yield pieces[0]
+            await asyncio.wait_for(entered.wait(), 3)
+            yield pieces[1]
+
+    monkeypatch.setattr(generation, "create_generator", lambda _: Answer())
+    monkeypatch.setattr(claims_engine.HybridClaimVerifier, "_get_nli", load_nli)
+    context = SimpleNamespace(
+        config={"generation": {}},
+        query="q",
+        metadata={},
+        documents=[Document(id="d", content=pieces[0], metadata={}, source=DataSource.MEDIA_DB, score=0.95)],
+    )
+    response = await generation.generate_streaming_response(
+        context,
+        enable_claims=True,
+        claim_extractor="heuristic",
+        claim_verifier="nli",
+        claims_max=1,
+    )
+    stream = response.stream_generator
+    try:
+        assert await stream.__anext__() == pieces[0]  # nosec B101 - pytest assertion
+        assert await stream.__anext__() == pieces[1]  # nosec B101 - pytest assertion
+        assert not release.is_set()  # nosec B101 - pytest assertion
+    finally:
+        release.set()
+    assert [chunk async for chunk in stream] == []  # nosec B101 - pytest assertion
+    assert context.metadata["claims_overlay"]["claims"][0]["status"] == "verified"  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+async def test_failed_attempt_advances_monotonic_and_character_thresholds(monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.RAG.rag_service import generation
+
+    chunks = ["x" * 198 + ". ", "a", "z" * 200, "b", "c", "d" * 201]
+    times = iter([0.0, 0.1, 0.3, 0.4, 0.49, 0.51])
+    attempts = []
+
+    class Engine:
+        def __init__(self, _):
+            pass
+
+        async def run(self, **args):
+            attempts.append(args["answer"])
+            raise RuntimeError("private diagnostics")
+
+    class Answer:
+        async def generate_stream(self, *_args):
+            for chunk in chunks:
+                yield chunk
+
+    monkeypatch.setattr(generation, "ClaimsEngine", Engine)
+    monkeypatch.setattr(generation, "create_generator", lambda _: Answer())
+    monkeypatch.setattr(stream_claims, "monotonic", lambda: next(times))
+    context = SimpleNamespace(config={"generation": {}}, query="q", metadata={}, documents=[])
+    response = await generation.generate_streaming_response(context, enable_claims=True)
+    assert [piece async for piece in response.stream_generator] == chunks  # nosec B101 - pytest assertion
+    assert attempts == ["".join(chunks[:2]), "".join(chunks)]  # nosec B101 - pytest assertion
+    assert context.metadata["claims_overlay"]["failure_code"] == "claims_unavailable"  # nosec B101 - pytest assertion
