@@ -30,6 +30,8 @@ from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 
+from .generation_defaults import resolve_grading_config as _resolve_grading_config
+
 
 @dataclass
 class GradingConfig:
@@ -109,38 +111,6 @@ def _fallback_error_label(error: Optional[str]) -> Optional[str]:
     return "grading_error"
 
 
-def _resolve_grading_config() -> tuple[str, Optional[str], float]:
-    """
-    Resolve LLM provider, model, and temperature from config with fallbacks.
-
-    Returns:
-        Tuple of (provider, model_override, temperature)
-    """
-    try:
-        from tldw_Server_API.app.core.config import load_and_log_configs
-        cfg = load_and_log_configs() or {}
-    except Exception:
-        cfg = {}
-
-    provider = None
-    model_override = None
-    temperature = 0.1
-
-    # Try grading-specific config first
-    provider = str(cfg.get("RAG_GRADING_PROVIDER", "")).strip() or None
-    model_override = str(cfg.get("RAG_GRADING_MODEL", "")).strip() or None
-
-    # Fall back to general RAG config
-    if provider is None:
-        provider = str(cfg.get("RAG_DEFAULT_LLM_PROVIDER", "")).strip() or None
-
-    # Final fallback to default_api
-    if provider is None:
-        provider = str(cfg.get("default_api", "openai")).strip() or "openai"
-
-    return provider or "openai", model_override, temperature
-
-
 class DocumentGrader:
     """
     Grades documents for relevance to a query using LLM-based assessment.
@@ -189,7 +159,7 @@ class DocumentGrader:
                         api_key,
                         system_message,
                         temp,
-                        **{**kwargs, "llm_surface": "rag.auxiliary"}
+                        **{**kwargs, "llm_surface": "rag.auxiliary", "raise_on_error": True}
                     )
 
                 self._analyze = _default_analyze
@@ -232,9 +202,9 @@ class DocumentGrader:
             return self._fallback_to_score(doc_id, doc_score, start_time)
 
         # Resolve provider/model
-        cfg_provider, cfg_model, cfg_temp = _resolve_grading_config()
-        use_provider = provider or self.config.provider or cfg_provider
-        use_model = model or self.config.model or cfg_model
+        use_provider, use_model, _ = _resolve_grading_config(
+            provider=provider, model=model, instance_provider=self.config.provider, instance_model=self.config.model,
+        )
 
         # Build the prompt
         prompt = GRADING_PROMPT_TEMPLATE.format(

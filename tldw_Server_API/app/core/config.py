@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.config_sections.rag import (
     contextual_defaults,
     resolve_default_llm_model,
     resolve_default_llm_provider,
+    resolve_grader_settings,
 )
 from tldw_Server_API.app.core.config_sections.redis import resolve_redis_url
 from tldw_Server_API.app.core.config_sections.types import ConfigParserLike
@@ -5417,6 +5418,11 @@ def _build_and_log_configs(
             'default_api': default_api,
             'RAG_DEFAULT_LLM_PROVIDER': rag_default_llm_provider,
             'RAG_DEFAULT_LLM_MODEL': rag_default_llm_model,
+            **resolve_grader_settings(
+                config_parser_object, env,
+                str(configured_rag_provider or '').strip() or default_api,
+                str(rag_default_llm_provider or '').strip() or default_api,
+            ),
             'local_api_timeout': local_api_timeout,
             'STT_Settings': {
                 'default_stt_provider': default_stt_provider,

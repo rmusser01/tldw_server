@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass
 from typing import Mapping
 
+from tldw_Server_API.app.core.Utils.provider_identity import canonical_provider_name
+
 from .precedence import Resolved, resolve
 from .types import ConfigParserLike
 
@@ -115,3 +117,23 @@ def resolve_default_llm_provider(config_parser: ConfigParserLike | None, env: Ma
 def resolve_default_llm_model(config_parser: ConfigParserLike | None, env: Mapping[str, str] | None = None) -> Resolved:
     """A non-blank env ``RAG_DEFAULT_LLM_MODEL``, then ``[RAG] default_llm_model`` as stored (blank stays blank)."""
     return _resolve_default_llm(default_llm_model_env(env), "RAG_DEFAULT_LLM_MODEL", "default_llm_model", config_parser)
+
+
+def resolve_grader_settings(
+    parser: ConfigParserLike,
+    env: Mapping[str, str],
+    file_default_provider: str,
+    default_provider: str,
+) -> dict[str, str | None]:
+    """Expose each grader's provider and model, preserving the model's provider across env overrides."""
+    settings = {}
+    for stage in ("grading", "groundedness", "utility"):
+        provider_key, model_key = f"RAG_{stage.upper()}_PROVIDER", f"RAG_{stage.upper()}_MODEL"
+        provider_option = (("RAG", f"{stage}_provider"),)
+        provider = resolve((provider_key,), provider_option, config_parser=parser, env=env).value
+        model = resolve((model_key,), (("RAG", f"{stage}_model"),), config_parser=parser, env=env)
+        file_provider = resolve((), provider_option, config_parser=parser).value or file_default_provider
+        changed_provider = canonical_provider_name(file_provider) != canonical_provider_name(provider or default_provider)
+        settings[provider_key] = provider
+        settings[model_key] = None if model.source == "config" and changed_provider else model.value
+    return settings

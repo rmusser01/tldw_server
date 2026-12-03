@@ -6505,7 +6505,7 @@
         "args": [],
         "kwargs": {
           "config": {
-            "provider": "openai",
+            "provider": null,
             "model": null,
             "batch_size": 5,
             "timeout_seconds": 30.0,
@@ -6634,7 +6634,7 @@
         "args": [],
         "kwargs": {
           "config": {
-            "provider": "openai",
+            "provider": null,
             "model": null,
             "batch_size": 5,
             "timeout_seconds": 30.0,
@@ -6758,7 +6758,7 @@
         "args": [],
         "kwargs": {
           "config": {
-            "provider": "openai",
+            "provider": null,
             "model": null,
             "batch_size": 5,
             "timeout_seconds": 30.0,
