@@ -1,0 +1,173 @@
+"""Per-user limits on wrong current passwords and on self-service email changes (TASK-15641)."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from tldw_Server_API.app.core.AuthNZ import account_lock
+from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login
+
+pytestmark = pytest.mark.asyncio
+
+WRONG = "Wrong-Pass-2026!"
+NEW_PASSWORD = "N3w-Harbor-Quartz!"
+TOO_MANY_PASSWORDS = "Too many wrong passwords. Try again later."
+WRONG_PASSWORD_ANSWER = (401, {"detail": "Current password is incorrect"})
+
+
+def _change_password(ctx, headers: dict, current: str):
+    return ctx.client.post(
+        "/api/v1/users/change-password",
+        json={"current_password": current, "new_password": NEW_PASSWORD},
+        headers=headers,
+    )
+
+
+def _put_email(ctx, headers: dict, email: str, password: str | None):
+    body = {"email": email, **({"current_password": password} if password else {})}
+    return ctx.client.put("/api/v1/users/me", json=body, headers=headers)
+
+
+def _patch_email(ctx, headers: dict, email: str, password: str | None, *, version: str = "v1"):
+    body = {
+        "updates": [{"key": "identity.email", "value": email}],
+        **({"current_password": password} if password else {}),
+    }
+    return ctx.client.patch(f"/api/{version}/users/me/profile", json=body, headers=headers)
+
+
+def _answer(response) -> tuple:
+    return response.status_code, response.json()
+
+
+def _wait(response) -> int:
+    """The seconds a refusal tells the client to wait; 0 when it names none."""
+    return int(response.headers.get("Retry-After", 0))
+
+
+async def _age(user_id: int, kind: str, *, hours: int) -> None:
+    """Move the user's count and its wait ``hours`` into the past, as the passage of time would."""
+    past = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    key = (past, f"user:{user_id}", kind)
+    with sqlite3.connect((await get_db_pool()).db_path) as conn:
+        conn.execute("UPDATE failed_attempts SET window_start = ? WHERE identifier = ? AND attempt_type = ?", key)
+        conn.execute("UPDATE account_lockouts SET locked_until = ? WHERE identifier = ? AND attempt_type = ?", key)
+
+
+def _stored_email(ctx, headers: dict) -> str:
+    """The address the server holds, read through the API so the test also runs on PostgreSQL."""
+    return ctx.client.get("/api/v1/users/me", headers=headers).json()["email"]
+
+
+async def test_sixth_wrong_password_on_change_password_is_refused(two_user_client):
+    """Five wrong passwords are answered as before; then the check is refused, also for the right password."""
+    ctx = two_user_client
+    alice = bearer(login(ctx.client, "alice", ctx.password))
+    wrong = [_change_password(ctx, alice, WRONG) for _ in range(5)]
+    sixth = _change_password(ctx, alice, WRONG)
+    right = _change_password(ctx, alice, ctx.password)
+    assert [_answer(response) for response in wrong] == [WRONG_PASSWORD_ANSWER] * 5
+    assert [_answer(response) for response in (sixth, right)] == [(429, {"detail": TOO_MANY_PASSWORDS})] * 2
+    assert all(1 <= _wait(response) <= 900 for response in (sixth, right))
+
+
+async def test_wrong_passwords_count_across_the_profile_routes_and_change_password(two_user_client):
+    """One count for the user, whichever route checked the password."""
+    ctx = two_user_client
+    alice = bearer(login(ctx.client, "alice", ctx.password))
+    put = _put_email(ctx, alice, "new@example.com", WRONG)
+    v1 = [_patch_email(ctx, alice, "new@example.com", WRONG) for _ in range(2)]
+    v2 = _patch_email(ctx, alice, "new@example.com", WRONG, version="v2")
+    change = _change_password(ctx, alice, WRONG)
+    limited_v2 = _patch_email(ctx, alice, "new@example.com", WRONG, version="v2")
+    limited_put = _put_email(ctx, alice, "new@example.com", ctx.password)
+    counted = [(r.status_code, r.json()["error_code"]) for r in (put, *v1)]
+    assert counted == [(403, "current_password_invalid")] * 3
+    assert (v2.status_code, v2.json()["detail"]["error_code"]) == (403, "current_password_invalid")
+    assert _answer(change) == WRONG_PASSWORD_ANSWER
+    assert (limited_v2.status_code, limited_v2.json()["detail"]["error_code"]) == (429, "current_password_rate_limited")
+    assert (limited_put.status_code, limited_put.json()["error_code"]) == (429, "current_password_rate_limited")
+    assert all(1 <= _wait(response) <= 900 for response in (limited_v2, limited_put))
+    assert _stored_email(ctx, alice) == "alice@example.com"
+
+
+async def test_the_limit_does_not_lock_the_account_or_sign_in(two_user_client):
+    ctx = two_user_client
+    alice = bearer(login(ctx.client, "alice", ctx.password))
+    refusals = [_change_password(ctx, alice, WRONG) for _ in range(6)]
+    signed_in = ctx.client.post("/api/v1/auth/login", data={"username": "alice", "password": ctx.password})
+    assert _answer(refusals[-1]) == (429, {"detail": TOO_MANY_PASSWORDS})
+    assert signed_in.status_code == 200 and signed_in.json()["access_token"]
+    assert await account_lock.is_user_security_locked(ctx.alice_id) is False
+
+
+async def test_the_limit_is_per_user(two_user_client):
+    ctx = two_user_client
+    alice = bearer(login(ctx.client, "alice", ctx.password))
+    bob = bearer(login(ctx.client, "bob", ctx.password))
+    alice_refusals = [_change_password(ctx, alice, WRONG) for _ in range(6)]
+    bob_wrong = _change_password(ctx, bob, WRONG)
+    bob_right = _change_password(ctx, bob, ctx.password)
+    assert _answer(alice_refusals[-1]) == (429, {"detail": TOO_MANY_PASSWORDS})
+    assert _answer(bob_wrong) == WRONG_PASSWORD_ANSWER
+    assert bob_right.json()["message"] == "Password changed successfully"
+
+
+async def test_the_limit_lifts_after_the_wait(two_user_client):
+    ctx = two_user_client
+    alice = bearer(login(ctx.client, "alice", ctx.password))
+    refusals = [_change_password(ctx, alice, WRONG) for _ in range(6)]
+    await _age(ctx.alice_id, "current_password", hours=1)
+    wrong = _change_password(ctx, alice, WRONG)
+    right = _change_password(ctx, alice, ctx.password)
+    assert _answer(refusals[-1]) == (429, {"detail": TOO_MANY_PASSWORDS})
+    assert _answer(wrong) == WRONG_PASSWORD_ANSWER
+    assert right.json()["message"] == "Password changed successfully"
+
+
+# The cap on self-service email changes: 2 in 24 hours.
+
+
+async def test_third_email_change_in_a_day_is_refused(two_user_client):
+    ctx = two_user_client
+    alice = bearer(login(ctx.client, "alice", ctx.password))
+    first = _put_email(ctx, alice, "one@example.com", ctx.password)
+    second = _patch_email(ctx, alice, "two@example.com", ctx.password)
+    third = [
+        _put_email(ctx, alice, "three@example.com", ctx.password),
+        _patch_email(ctx, alice, "three@example.com", ctx.password),
+        _patch_email(ctx, alice, "three@example.com", ctx.password, version="v2"),
+    ]
+    codes = [third[0].json()["error_code"], third[1].json()["error_code"], third[2].json()["detail"]["error_code"]]
+    assert first.json()["email"] == "one@example.com" and "identity.email" in second.json()["applied"]
+    assert [response.status_code for response in third] == [429] * 3
+    assert codes == ["email_change_rate_limited"] * 3
+    assert all(1 <= _wait(response) <= 86400 for response in third)
+    assert _stored_email(ctx, alice) == "two@example.com"
+
+
+async def test_unchanged_or_refused_changes_are_not_counted(two_user_client):
+    ctx = two_user_client
+    alice = bearer(login(ctx.client, "alice", ctx.password))
+    unchanged = _patch_email(ctx, alice, "alice@example.com", None)
+    refused = _patch_email(ctx, alice, "one@example.com", WRONG)
+    first = _put_email(ctx, alice, "one@example.com", ctx.password)
+    second = _put_email(ctx, alice, "two@example.com", ctx.password)
+    assert unchanged.status_code == 200 and refused.json()["error_code"] == "current_password_invalid"
+    assert (first.json()["email"], second.json()["email"]) == ("one@example.com", "two@example.com")
+    assert _stored_email(ctx, alice) == "two@example.com"
+
+
+async def test_the_email_change_cap_lifts_after_a_day(two_user_client):
+    ctx = two_user_client
+    alice = bearer(login(ctx.client, "alice", ctx.password))
+    for address in ("one@example.com", "two@example.com"):
+        _put_email(ctx, alice, address, ctx.password)
+    await _age(ctx.alice_id, "email_change", hours=25)
+    third = _put_email(ctx, alice, "three@example.com", ctx.password)
+    assert third.json()["email"] == "three@example.com"
+    assert _stored_email(ctx, alice) == "three@example.com"

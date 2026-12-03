@@ -12,6 +12,7 @@ from typing import Any
 from loguru import logger
 from pydantic import EmailStr, TypeAdapter, ValidationError
 
+from tldw_Server_API.app.core.AuthNZ import identity_write_limits
 from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     ActorMembershipWriteContext,
     AnchorOwnership,
@@ -888,6 +889,8 @@ async def _update_own_email(
     )
     if write_result.affected_user_ids:
         anchor.mark_changed()
+        # Counted with the write, on its connection: two self-service changes in 24 hours (TASK-15641).
+        await identity_write_limits.count(db_conn, user_id, identity_write_limits.EMAIL_CHANGE)
 
 
 async def _touch_user_updated_at(db_conn: Any, user_id: int) -> None:
