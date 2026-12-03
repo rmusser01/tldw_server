@@ -8,6 +8,7 @@ Part of the Self-Correcting RAG feature set (Stage 1).
 """
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -19,18 +20,15 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
     await_bounded_sync_call,
     await_owned_worker,
 )
+from tldw_Server_API.app.core.Chat.knowledge_save import strip_reasoning_blocks
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
-from tldw_Server_API.app.core.LLM_Calls.structured_output import (
-    StructuredOutputOptions,
-    StructuredOutputParseError,
-    parse_structured_output,
-)
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
     SummaryProviderError,
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 
 from .generation_defaults import resolve_grading_config as _resolve_grading_config
+from .grader_verdicts import bounded_grader_score, parse_grader_object, parse_grader_verdict
 
 
 @dataclass
@@ -106,7 +104,7 @@ def _fallback_error_label(error: Optional[str]) -> Optional[str]:
     """Map fallback errors to fixed labels safe for result metadata."""
     if error is None:
         return None
-    if error in {"timeout", "batch_timeout"} | _CREDENTIAL_FAILURE_CODES:
+    if error in {"timeout", "batch_timeout", "invalid_verdict"} | _CREDENTIAL_FAILURE_CODES:
         return error
     return "grading_error"
 
@@ -272,9 +270,10 @@ class DocumentGrader:
             latency_ms = int((time.time() - start_time) * 1000)
 
             # Parse the response
-            return self._parse_grading_response(
-                doc_id, raw_response, latency_ms, doc_score
-            )
+            result = self._parse_grading_response(doc_id, raw_response, latency_ms)
+            if result is None:
+                return self._fallback_to_score(doc_id, doc_score, start_time, error="invalid_verdict")
+            return result
 
         except asyncio.TimeoutError:
             logger.warning(f"Document grading timed out for doc {doc_id}")
@@ -316,76 +315,59 @@ class DocumentGrader:
         doc_id: str,
         raw_response: str,
         latency_ms: int,
-        fallback_score: float,
-    ) -> GradingResult:
-        """Parse LLM response into a GradingResult."""
+    ) -> GradingResult | None:
+        """Return a recognized provider grade or leave fallback policy to the caller."""
+        response_text = strip_reasoning_blocks(str(raw_response)).strip()
         try:
-            response_text = str(raw_response).strip()
-            payload = parse_structured_output(
-                response_text,
-                options=StructuredOutputOptions(parse_mode="lenient", strip_think_tags=True),
-            )
-            parsed: dict[str, Any] | None = None
-            if isinstance(payload, dict):
-                parsed = payload
-            elif isinstance(payload, list):
-                for item in payload:
-                    if isinstance(item, dict):
-                        parsed = item
-                        break
-            if parsed is None:
-                raise ValueError("grading response must be a JSON object")
-
-            is_relevant = bool(parsed.get("is_relevant", False))
-            relevance_score = float(parsed.get("relevance_score", 0.0))
-            reasoning = str(parsed.get("reasoning", ""))
-
-            # Clamp score to valid range
-            relevance_score = max(0.0, min(1.0, relevance_score))
-
+            payload = parse_grader_object(response_text)
+        except ValueError:
+            # Keys and reasoning in broken JSON are not free-text verdicts.
+            if any(marker in response_text for marker in ("{", "}", "[", "]", "```")):
+                return None
+            return self._heuristic_parse(doc_id, response_text, latency_ms)
+        try:
+            relevant = parse_grader_verdict(payload.get("is_relevant"))
+        except ValueError:
+            return None
+        try:
+            score = bounded_grader_score(payload.get("relevance_score"))
+        except (ValueError, OverflowError):
+            if relevant:
+                return None
+            # An explicit rejection stands even if its score is unusable.
             return GradingResult(
-                document_id=doc_id,
-                is_relevant=is_relevant,
-                relevance_score=relevance_score,
-                reasoning=reasoning,
-                latency_ms=latency_ms,
-                method="llm",
+                doc_id, False, 0.0, str(payload.get("reasoning", "")), latency_ms,
+                method="llm", metadata={"score_unavailable": True},
             )
-
-        except (StructuredOutputParseError, ValueError, KeyError):
-            logger.warning(
-                f"Failed to parse grading response for doc {doc_id}; using heuristic fallback"
-            )
-            # Fall back to heuristic parsing
-            return self._heuristic_parse(doc_id, raw_response, latency_ms, fallback_score)
+        return GradingResult(
+            doc_id, relevant, score, str(payload.get("reasoning", "")), latency_ms, method="llm"
+        )
 
     def _heuristic_parse(
         self,
         doc_id: str,
         raw_response: str,
         latency_ms: int,
-        fallback_score: float,
-    ) -> GradingResult:
-        """Heuristic parsing when JSON parsing fails."""
-        response_lower = str(raw_response).lower()
-
-        # Simple keyword detection
-        positive_keywords = ["relevant", "useful", "helpful", "related", "yes", "true"]
-        negative_keywords = ["irrelevant", "not relevant", "unrelated", "no", "false"]
-
-        positive_count = sum(1 for kw in positive_keywords if kw in response_lower)
-        negative_count = sum(1 for kw in negative_keywords if kw in response_lower)
-
-        if positive_count > negative_count:
-            is_relevant = True
-            relevance_score = min(0.8, 0.5 + (positive_count * 0.1))
-        elif negative_count > positive_count:
+    ) -> GradingResult | None:
+        """Recognize whole-word textual verdicts, including explicit negation."""
+        response = raw_response.lower().strip()
+        opening = re.match(r"(?:verdict:\s*)?(yes|no|true|false)\b", response)
+        # A leading verdict takes precedence over qualifiers elsewhere in the explanation.
+        if opening:
+            response = opening.group(1)
+        negative = re.findall(
+            r"\b(?:irrelevant|unrelated|unhelpful|no|false|not\s+(?:relevant|useful|helpful|related|true))\b",
+            response,
+        )
+        positive = re.findall(r"\b(?:relevant|useful|helpful|related|yes|true)\b", response)
+        if negative:
             is_relevant = False
-            relevance_score = max(0.2, 0.5 - (negative_count * 0.1))
+            relevance_score = max(0.2, 0.5 - len(set(negative)) * 0.1)
+        elif positive:
+            is_relevant = True
+            relevance_score = min(0.8, 0.5 + len(set(positive)) * 0.1)
         else:
-            # Unclear, use fallback score
-            is_relevant = fallback_score >= self.config.fallback_min_score
-            relevance_score = fallback_score
+            return None
 
         return GradingResult(
             document_id=doc_id,
@@ -407,7 +389,7 @@ class DocumentGrader:
         latency_ms = int((time.time() - start_time) * 1000)
         error_label = _fallback_error_label(error)
         metadata = {"error": error_label} if error_label else {}
-        if error_label in _CREDENTIAL_FAILURE_CODES:
+        if error_label == "invalid_verdict" or error_label in _CREDENTIAL_FAILURE_CODES:
             metadata["verification_available"] = False
 
         if not self.config.fallback_to_score:
@@ -514,7 +496,7 @@ class DocumentGrader:
         relevant_count = sum(1 for r in results if r.is_relevant)
         total_count = len(results)
         avg_relevance = (
-            sum(r.relevance_score for r in results) / total_count
+            sum(r.relevance_score for r in results if r.is_relevant) / total_count
             if total_count > 0 else 0.0
         )
 
@@ -564,14 +546,14 @@ class DocumentGrader:
         # Filter by threshold
         filtered_docs = []
         for result in batch_result.results:
-            if result.relevance_score >= threshold:
+            if result.is_relevant and result.relevance_score >= threshold:
                 doc = doc_map.get(result.document_id)
                 if doc is not None:
                     filtered_docs.append(doc)
 
         metadata = {
             "total_graded": batch_result.total_count,
-            "relevant_count": batch_result.relevant_count,
+            "relevant_count": len(filtered_docs),
             "filtered_count": len(filtered_docs),
             "removed_count": batch_result.total_count - len(filtered_docs),
             "avg_relevance": batch_result.avg_relevance,
