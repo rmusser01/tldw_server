@@ -482,7 +482,10 @@ def mark_claims_monitoring_events_delivered(self, ids: list[int]) -> int:
         return 0
     placeholders = ",".join("?" * len(ids))
     now = self._get_current_utc_timestamp_str()
-    sql = f"UPDATE claims_monitoring_events SET delivered_at = ? WHERE id IN ({placeholders})"  # nosec B608
+    sql = (
+        f"UPDATE claims_monitoring_events SET delivered_at = ? "  # nosec B608
+        f"WHERE delivered_at IS NULL AND id IN ({placeholders})"
+    )
     params: list[Any] = [str(now)]
     params.extend([int(i) for i in ids])
     cursor = self.execute_query(sql, tuple(params), commit=True)

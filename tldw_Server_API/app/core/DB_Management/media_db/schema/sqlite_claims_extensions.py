@@ -17,8 +17,14 @@ _EXTENSION_COLUMNS = {
         "review_reason_code": "TEXT",
         "claim_cluster_id": "INTEGER",
     },
-    "claims_monitoring_events": {"delivered_at": "DATETIME"},
-    "claims_notifications": {"delivered_at": "DATETIME"},
+    "claims_monitoring_events": {
+        "delivered_at": "DATETIME",
+        "delivery_receipts": "TEXT NOT NULL DEFAULT '{}'",
+    },
+    "claims_notifications": {
+        "delivered_at": "DATETIME",
+        "delivery_receipts": "TEXT NOT NULL DEFAULT '{}'",
+    },
     "claims_analytics_exports": {
         "job_id": "INTEGER",
         "error_code": "TEXT",
