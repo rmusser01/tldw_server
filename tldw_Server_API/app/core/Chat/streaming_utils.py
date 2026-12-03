@@ -1739,7 +1739,6 @@ class StreamingResponseHandler:
                                             canonical_provider_error("provider_unavailable")
                                         )
                                         return outputs, True
-                                    self.valid_finish_received = True
                                     self.finish_reason = finish_reason
                                     if finish_reason == "content_filter":
                                         self.semantic_output_seen = True
@@ -1845,6 +1844,7 @@ class StreamingResponseHandler:
                                     delta["content"] = text_piece
                             self._attach_stream_metadata(data)
                             outputs.append(sse_data(data))
+                            self.valid_finish_received = self.finish_reason is not None
                             self.update_activity()
                             return outputs, False
                     if isinstance(data, dict):
@@ -2239,14 +2239,18 @@ class StreamingResponseHandler:
                         if partial_message_id:
                             self.saved_message_id = partial_message_id
 
-                # Send completion marker(s) after save so metadata includes IDs.
+                # Publish post-save IDs on a data chunk. Only synthesize a stop if the provider omitted it.
                 if not self.is_cancelled and not self.error_occurred:
                     done_payload = {
                         "id": f"chatcmpl-{datetime.now(timezone.utc).timestamp()}",
                         "object": "chat.completion.chunk",
                         "created": int(datetime.now(timezone.utc).timestamp()),
                         "model": self.model_name,
-                        "choices": [{"delta": {}, "finish_reason": "stop", "index": 0}],
+                        "choices": [{
+                            "delta": {},
+                            "finish_reason": None if self.valid_finish_received else "stop",
+                            "index": 0,
+                        }],
                     }
                     self._attach_stream_metadata(done_payload)
                     yield sse_data(done_payload)
