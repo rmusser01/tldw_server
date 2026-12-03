@@ -19,7 +19,7 @@ from loguru import logger
 
 from ..audio_utils import (
     analyze_audio_signal,
-    crossfade_audio,
+    crossfade_audio_parts,
     split_text_into_chunks,
     trim_trailing_silence,
 )
@@ -383,7 +383,9 @@ class Qwen3TTSAdapter(TTSAdapter):
 
     def _should_chunk_text(self, text: str, extras: dict[str, Any]) -> tuple[bool, int, int, int, int]:
         enabled, target, max_chars, min_chars, crossfade_ms = self._resolve_chunking_params(extras)
-        if not enabled:
+        if self._capabilities and self._capabilities.max_text_length > 0:
+            max_chars = min(max_chars, self._capabilities.max_text_length)
+        if not enabled or max_chars <= 0:
             return False, target, max_chars, min_chars, crossfade_ms
         if not text:
             return False, target, max_chars, min_chars, crossfade_ms
@@ -1267,11 +1269,7 @@ class Qwen3TTSAdapter(TTSAdapter):
                             params=check_params,
                         )
                     audio_parts.append(part)
-                merged = audio_parts[0]
-                for part in audio_parts[1:]:
-                    merged = crossfade_audio(
-                        merged, part, sample_rate=self.sample_rate, crossfade_ms=crossfade_ms
-                    )
+                merged = crossfade_audio_parts(audio_parts, self.sample_rate, crossfade_ms)
                 return self._apply_audio_checks(
                     merged,
                     request.text,
