@@ -213,3 +213,40 @@ def test_dlq_requeue_sanitizes_schema_warning(
     assert context["stream"] == "embeddings:embedding:dlq"
     assert context["entry_id"] == "1-0"
     assert all("secret-token" not in message for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_fallback_requeues_exact_entry(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as api
+    from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
+
+    cache = InMemoryAsyncRedis()
+    monkeypatch.setattr(api._requests, "_get_redis_client", AsyncMock(return_value=cache))
+    monkeypatch.setattr(api._Audit_DB_Deps, "get_audit_service_for_user", AsyncMock(return_value=AsyncMock()))
+    user = SimpleNamespace(id=1)
+    stream = "embeddings:chunking:dlq"
+    keep = await cache.xadd(stream, {"job_id": "stay"})
+    move = await cache.xadd(stream, {"job_id": "move"})
+    result = await api.requeue_dlq_item(api.DLQRequeueRequest(stage="chunking", entry_id=move), current_user=user)
+    assert result["entry_id"] == move
+    assert [entry for entry, _ in await cache.xrange(stream)] == [keep]
+    assert [fields["job_id"] for _, fields in await cache.xrange("embeddings:chunking")] == ["move"]
+
+
+@pytest.mark.asyncio
+async def test_fallback_aggregates_all_worker_metrics(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as api
+    from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
+
+    cache = InMemoryAsyncRedis()
+    monkeypatch.setattr(api._requests, "_get_redis_client", AsyncMock(return_value=cache))
+    metrics = json.dumps({"worker_type": "chunking", "jobs_processed": 2, "jobs_failed": 1})
+    for i in range(123):
+        await cache.set(f"worker:metrics:{i}", metrics)
+    stats = await api.get_dlq_stats(current_user=None)
+    assert stats["stages"]["chunking"] == {"processed": 246, "failed": 123}
