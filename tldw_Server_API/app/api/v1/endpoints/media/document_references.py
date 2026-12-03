@@ -1279,9 +1279,7 @@ async def get_document_references(
     - Semantic Scholar paper IDs
     - Missing metadata (title, authors, year)
 
-    Successful lookups and confirmed misses are cached for one hour when Redis is available.
-    A throttled provider pauses for its Retry-After interval (five minutes by default).
-    Other providers continue, and cache outages do not prevent returning new metadata.
+    Enrichment is best-effort and gracefully degrades if external APIs fail.
     Enrichment is limited to the first 5 references on the returned page to avoid
     long response times.
     """
