@@ -3115,6 +3115,7 @@ class ChatbookService:
                     "file_token": file_token,
                     "source_format": source_format_value,
                     "selected_openwebui_user_id": selected_openwebui_user_id,
+                    "selection_mode": "all" if content_selections is None else "allowlist",
                     "content_selections": (
                         None
                         if content_selections is None
