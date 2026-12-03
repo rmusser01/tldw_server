@@ -280,7 +280,11 @@ class UnifiedRAGRequest(BaseModel):
 
     expansion_strategies: Optional[list[str]] = Field(
         default=None,
-        description="Expansion strategies: acronym, synonym, domain, entity",
+        description=(
+            "Enable acronym, synonym, domain, entity, or semantic query expansion. "
+            "Entity expands dates, versions, and email addresses. Semantic adds a broader "
+            "WordNet concept when the corpus is installed. Defaults to acronym and synonym."
+        ),
         example=["acronym", "synonym"]
     )
 
