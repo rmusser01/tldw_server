@@ -655,12 +655,12 @@ async def run_vector_search_and_score(
     else:
         texts = [r.get('text','') for r in qrows]
         qids = [r.get('query_id') for r in qrows]
-        def _parse_ids(s: str | None) -> list[str]:
-            if not s:
+        def _parse_ids(raw: str | list[Any] | None) -> list[str]:
+            if not raw:
                 return []
             try:
-                v = json.loads(s)
-                return [str(x) for x in (v or [])]
+                ids = json.loads(raw) if isinstance(raw, str) else raw
+                return [str(value) for value in ids] if isinstance(ids, list) else []
             except _ABTEST_NONCRITICAL_EXCEPTIONS:
                 return []
         gt_lookup = {r.get('query_id'): _parse_ids(r.get('ground_truth_ids')) for r in qrows}

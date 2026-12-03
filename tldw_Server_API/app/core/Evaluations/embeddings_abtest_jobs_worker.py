@@ -31,7 +31,6 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
-    ABTestChunking,
     EmbeddingsABTestConfig,
 )
 from tldw_Server_API.app.core.DB_Management.DB_Manager import get_content_backend_instance
@@ -101,53 +100,6 @@ def _normalize_payload(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def _load_config_from_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
-    cfg = payload.get("config")
-    if cfg is None:
-        return None
-    if isinstance(cfg, str):
-        try:
-            parsed = json.loads(cfg)
-        except json.JSONDecodeError:
-            return None
-        return parsed if isinstance(parsed, dict) else None
-    if isinstance(cfg, dict):
-        return cfg
-    return None
-
-
-def _load_config_from_db(db, test_id: str, *, created_by: str | None = None) -> dict[str, Any]:
-    row = db.get_abtest(test_id, created_by=created_by)
-    if not row:
-        raise EmbeddingsABTestJobError(f"A/B test not found: {test_id}", retryable=False)
-    raw = row.get("config_json")
-    if raw is None:
-        raise EmbeddingsABTestJobError(f"A/B test config missing for {test_id}", retryable=False)
-    if isinstance(raw, dict):
-        return raw
-    try:
-        parsed = json.loads(raw)
-    except Exception as exc:
-        raise EmbeddingsABTestJobError(f"Failed to parse A/B config for {test_id}: {exc}", retryable=False) from exc
-    if not isinstance(parsed, dict):
-        raise EmbeddingsABTestJobError(f"A/B config is not a dict for {test_id}", retryable=False)
-    return parsed
-
-
-def _normalize_config(cfg: dict[str, Any]) -> EmbeddingsABTestConfig:
-    try:
-        if hasattr(EmbeddingsABTestConfig, "model_validate"):
-            config = EmbeddingsABTestConfig.model_validate(cfg)  # type: ignore[attr-defined]
-        else:
-            config = EmbeddingsABTestConfig.parse_obj(cfg)  # type: ignore[attr-defined]
-    except Exception as exc:
-        raise EmbeddingsABTestJobError(f"Invalid A/B config payload: {exc}", retryable=False) from exc
-
-    if getattr(config, "chunking", None) is None:
-        config.chunking = ABTestChunking(method="sentences", size=200, overlap=20, language=None)
-    return config
-
-
 def _build_media_db(user_id: str) -> Any:
     backend = get_content_backend_instance()
     db_path = get_user_media_db_path(user_id)
@@ -194,10 +146,17 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
         job_logger.info("Embeddings A/B cleanup job completed")
         return {"test_id": str(test_id), "cleanup": True}
 
-    config_payload = _load_config_from_payload(payload)
-    if config_payload is None:
-        config_payload = _load_config_from_db(svc.db, str(test_id), created_by=user_id_str)
-    config = _normalize_config(config_payload)
+    row = svc.db.get_abtest(str(test_id), created_by=user_id_str)
+    if not row:
+        raise EmbeddingsABTestJobError(f"A/B test not found: {test_id}")
+    raw = payload.get("config")
+    try:
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        requested = EmbeddingsABTestConfig.model_validate(raw) if raw is not None else None
+        config = svc.db.resolve_abtest_run_config(row, requested)
+    except ValueError as exc:
+        raise EmbeddingsABTestJobError(f"Invalid A/B job definition: {exc}") from exc
 
     media_db = _build_media_db(user_id_str)
     try:
