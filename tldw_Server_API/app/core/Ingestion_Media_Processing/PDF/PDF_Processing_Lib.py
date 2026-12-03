@@ -1020,6 +1020,9 @@ def process_pdf(
                 else:
                     vlm_summary: dict[str, Any] = {
                         "backend": getattr(backend, "name", "unknown"),
+                        "complete": vlm_max_pages is None or (
+                            0 < (result.get("metadata") or {}).get("page_count", 0) <= vlm_max_pages
+                        ),
                         "pages_scanned": 0,
                         "detections_total": 0,
                         "by_page": [],
@@ -1034,6 +1037,10 @@ def process_pdf(
                             by_page = []
                             if isinstance(getattr(res, "extra", None), dict):
                                 by_page = res.extra.get("by_page") or []
+                                if res.extra.get("complete") is False:
+                                    vlm_summary["complete"] = False
+                            if res is None:
+                                vlm_summary["complete"] = False
 
                             # Build summary + chunks from by_page if present
                             for entry in by_page:
@@ -1079,6 +1086,8 @@ def process_pdf(
                                     vlm_summary["detections_total"] += 1
                                 vlm_summary["by_page"].append({"page": page_no, "detections": page_dets})
                         except _PDF_NONCRITICAL_EXCEPTIONS as _pdf_vlm_err:
+                            vlm_summary["complete"] = False
+                            result["warnings"].append("VLM document scan was incomplete.")
                             logging.warning(f"VLM document-level processing failed: {_pdf_vlm_err}")
                     else:
                         with pymupdf.open(path_for_processing) as doc:
@@ -1094,6 +1103,8 @@ def process_pdf(
                                 img_bytes = pix.tobytes("png")
                                 check_pdf_job()
                                 res = backend.process_image(img_bytes, context={"page": i, "pdf_path": path_for_processing})
+                                if isinstance(getattr(res, "extra", None), dict) and res.extra.get("complete") is False:
+                                    vlm_summary["complete"] = False
 
                                 page_dets = []
                                 for det in res.detections:
