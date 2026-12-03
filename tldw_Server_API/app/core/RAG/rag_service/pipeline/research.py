@@ -58,6 +58,8 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     _effective_max_iterations = _positive_int_or_none(_os.getenv(_env_key))
 
             _progress_cb = rcfg.runtime.research_progress_callback if rcfg.research.enable_research_progress else None
+            llm_provider = rcfg.research.classifier_provider or rcfg.generation.generation_provider or "openai"
+            llm_model = rcfg.research.classifier_model or rcfg.generation.generation_model
             _registry = None
             if up.create_default_registry is not None:
                 with contextlib.suppress(TypeError, ValueError):
@@ -67,6 +69,8 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                         enable_image_search=bool(rcfg.generation.enable_image_search),
                         enable_video_search=bool(rcfg.generation.enable_video_search),
                         on_progress=_progress_cb,
+                        llm_provider=llm_provider,
+                        llm_model=llm_model,
                         **(
                             {"credential_runtime": rcfg.runtime.credential_runtime}
                             if rcfg.runtime.credential_runtime is not None
@@ -78,8 +82,8 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 query=state.query,
                 classification=state._classification,
                 mode=_research_mode,
-                llm_provider=rcfg.research.classifier_provider or rcfg.generation.generation_provider or "openai",
-                llm_model=rcfg.research.classifier_model or rcfg.generation.generation_model,
+                llm_provider=llm_provider,
+                llm_model=llm_model,
                 max_iterations=_effective_max_iterations,
                 on_progress=_progress_cb,
                 registry=_registry,
@@ -152,6 +156,9 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 ],
             }
 
+            if "terminal_reason" in _research_output.metadata:
+                state.result.metadata["research"]["terminal_reason"] = _research_output.metadata["terminal_reason"]
+
             # Collect media search results from research steps
             if rcfg.generation.enable_image_search or rcfg.generation.enable_video_search:
                 _images = []
@@ -204,19 +211,18 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     )
 
             up.logger.info(
-                f"Research loop completed: {_research_output.total_iterations} iterations, "
+                f"Research loop ended: {_research_output.total_iterations} iterations, "
                 f"{_research_output.total_results} results in "
                 f"{_research_output.total_duration_sec:.2f}s"
             )
 
-            # Skip cache/retrieval after a successful research loop so the
-            # assembled research evidence remains the source of truth.
+            # Keep evidence from successful steps, including when a later planner call fails.
             _research_provider_stage = _research_output.metadata.get("provider_stage")
             _research_available = not (
                 isinstance(_research_provider_stage, dict)
                 and _research_provider_stage.get("verification_available") is False
             )
-            if _research_available:
+            if _research_available or _research_docs:
                 state._skip_retrieval_stack = True
                 state._skip_retrieval_reason = "research_loop"
                 state.result.metadata["research_retrieval_bypassed"] = True

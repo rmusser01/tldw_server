@@ -275,6 +275,10 @@ curl http://localhost:8000/api/v1/rag/cache/stats \
 }
 ```
 
+With `enable_research_loop`, read `metadata.research.terminal_reason` to see why planning stopped. A planner decision to finish returns `done`. Reaching the configured step limit returns `iteration_limit`. Both set `completed` to true. A provider error, timeout, empty reply, invalid decision or moderation refusal sets `completed` to false and returns `provider_unavailable`, `planner_timeout`, `empty_response`, `invalid_response` or `llm_policy_refused` respectively. Earlier successful steps keep their evidence. When research progress is enabled, the final `research_complete` event carries the same status and completed step count.
+
+Image and video searches use the research planner’s selected provider and model to reformulate queries. Repeating the same media search within a run reuses its results.
+
 ## Client Tips
 
 - Prefer `POST /search` for most use cases.
