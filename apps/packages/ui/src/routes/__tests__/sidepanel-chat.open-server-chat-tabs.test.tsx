@@ -27,6 +27,8 @@ const io = vi.hoisted(() => ({
   sequence: 0,
   data: new Map<string, unknown>(),
   server: vi.fn(),
+  readLocalChat: vi.fn(),
+  notificationError: vi.fn(),
   updateChat: vi.fn(),
   getChat: vi.fn(),
   updateHistory: vi.fn(),
@@ -229,7 +231,7 @@ vi.mock("@/hooks/useConnectionState", () => ({
 }))
 vi.mock("@/hooks/useServerOnline", () => ({ useServerOnline: io.noop }))
 vi.mock("@/hooks/useAntdNotification", () => ({
-  useAntdNotification: () => ({ warning: io.noop, error: io.noop })
+  useAntdNotification: () => ({ warning: io.noop, error: io.notificationError })
 }))
 vi.mock("@/hooks/useCharacterGreeting", () => ({
   useCharacterGreeting: io.noop
@@ -262,7 +264,7 @@ vi.mock("@/db/dexie/helpers", async (importOriginal) => ({
   generateID: () => `new-${++io.sequence}`,
   getTitleById: async () => "",
   getRecentChatFromCopilot: async () => null,
-  getFullChatData: async () => null,
+  getFullChatData: (...args: unknown[]) => io.readLocalChat(...args),
   formatSelectedHistory: (capture: { chatId: string }) => displayFor(capture.chatId),
   updateHistory: (...args: unknown[]) => io.updateHistory(...args)
 }))
@@ -313,6 +315,7 @@ vi.mock("@/components/Sidepanel/Chat/Sidebar", () => ({
   SidepanelChatSidebar: (props: {
     tabs: { id: string; label: string }[]
     onSelectTab: (id: string) => void
+    onOpenLocalHistory: (id: string) => void
     onOpenServerChat: (chat: { id: string; title: string }) => void
   }) => (
     <nav>
@@ -321,6 +324,7 @@ vi.mock("@/components/Sidepanel/Chat/Sidebar", () => ({
           {tab.label}
         </button>
       ))}
+      <button onClick={() => props.onOpenLocalHistory("device-chat")}>Open device chat</button>
       {["chat-1", "chat-2"].map((chatId) => (
         <button
           key={chatId}
@@ -445,6 +449,8 @@ describe("side-panel tabs when opening a past chat (XS-01)", () => {
     io.data.clear()
     io.failCapture.clear()
     io.load.mockReset().mockResolvedValue(undefined)
+    io.readLocalChat.mockReset().mockResolvedValue(null)
+    io.notificationError.mockClear()
     vi.restoreAllMocks()
     io.manifest.mockReset().mockImplementation(async (owner: { conversation_id: string }) => captureFor(owner.conversation_id))
     io.server.mockReset().mockImplementation(async (chatId: string) => serverMessages(chatId))
@@ -548,12 +554,38 @@ describe("side-panel tabs when opening a past chat (XS-01)", () => {
     expect(screen.getByText("chat-1 answer")).toBeInTheDocument()
   })
 
-  it("drops the half-opened tab when the user switches tabs before the chat loads", async () => {
+  it.each([
+    ["Open device chat", "device-chat", "Could not open this chat. Select it again to retry."],
+    ["Open chat-2", "chat-2", "Failed to load server chat. Check your connection and try again."]
+  ])("shows retry guidance without disturbing the active tab from %s", async (button, chatId, copy) => {
+    render(<SidepanelChat />)
+    await screen.findByText("chat-1 answer")
+    const open = await screen.findByRole("button", { name: button })
+    const readChat = chatId === "device-chat" ? io.readLocalChat : io.server
+    const { gate, release } = held()
+    readChat.mockImplementationOnce(async () => {
+      await gate
+      throw new Error("internal_open_failure")
+    })
+
+    fireEvent.click(open)
+    await waitFor(() => expect(readChat.mock.calls.some(([id]) => id === chatId)).toBe(true))
+    await act(async () => { release() })
+
+    await waitFor(() => expect(io.notificationError).toHaveBeenCalledWith({ message: copy }))
+    expect(io.notificationError).toHaveBeenCalledTimes(1)
+    expect(savedTabs().activeTabId).toBe("tab-a")
+    expect(tabHolding("chat-2")).toHaveLength(0)
+    expect(screen.getByText("chat-1 answer")).toBeInTheDocument()
+  })
+
+  it.each(["finishes", "fails"])("leaves a retired opening quiet when it %s", async (outcome) => {
     render(<SidepanelChat />)
     await screen.findByText("chat-1 answer")
     const { gate, release } = held()
     io.server.mockImplementationOnce(async (chatId: string) => {
       await gate
+      if (outcome === "fails") throw new Error("internal_open_failure")
       return serverMessages(chatId)
     })
     fireEvent.click(await screen.findByRole("button", { name: "Open chat-2" }))
@@ -565,6 +597,7 @@ describe("side-panel tabs when opening a past chat (XS-01)", () => {
     await act(async () => {})
     expect(savedTabs().activeTabId).toBe("scratch")
     expect(tabHolding("chat-2")).toEqual([])
+    expect(io.notificationError).not.toHaveBeenCalled()
     expect(tabHolding("chat-1")).toEqual([
       { id: "tab-a", serverChatId: "chat-1", messages: transcript("chat-1") }
     ])
