@@ -786,3 +786,31 @@ def test_paused_generator_releases_normalized_method_object(mode: str) -> None:
         assert list(generator) == ["beta"]
     finally:
         generator.close()
+
+
+@pytest.mark.parametrize("mode", ["shared", "thread", "call"])
+@pytest.mark.parametrize("argument", ["overlap", "language"])
+def test_paused_generator_releases_replaced_options(mode: str, argument: str) -> None:
+    class TrackedOverlap(int):
+        payload: set[int]
+
+    class TrackedLanguage(str):
+        payload: set[int]
+
+    value = TrackedOverlap(-1) if argument == "overlap" else TrackedLanguage("")
+    value.payload = {1}
+    original = weakref.ref(value.payload)
+    options: dict[str, Any] = {"method": "words", "max_size": 1, "overlap": 0}
+    options[argument] = value
+    chunker = Chunker(ChunkerConfig(enable_cache=False, strategy_cache_mode=mode))
+    generator = chunker.chunk_text_generator("alpha beta", **options)
+    del value, options
+    gc.collect()
+    assert original() is not None
+    try:
+        assert next(generator) == "alpha"
+        gc.collect()
+        assert original() is None, f"paused wrapper retained the replaced {argument}"
+        assert list(generator) == ["beta"]
+    finally:
+        generator.close()

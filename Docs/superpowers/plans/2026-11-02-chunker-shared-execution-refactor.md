@@ -693,6 +693,31 @@ Run the protected checks through the normal PR event. Run documented
 non-publishing CI to verify Windows AuthNZ on the same published SHA.
 Leave the PR draft and unarmed, without promoting or merging it.
 
+### Merge Queue Review (2026-12-03)
+
+The requester authorized a whole-PR code review followed by queueing
+PR #3405 and reaffirmed the human Change summary waiver for this PR.
+Rebase the 24 branch commits onto pinned dev `cd42402a6a`, retaining
+`eed4c2678e` for recovery. The replay matched the clean reference merge
+before review corrections. Keep the existing ADR-107 decision and repin
+its links to the identical approved source documents on the new history.
+
+- Update the Workspaces full-backend step and its contract to use the
+  reusable workflow's `inputs.backend_changed`. Keep its current dev
+  exclusion, same command, and all six full-suite assignments.
+- The lazy facade must release all forwarded argument references after
+  the inner iterator owns them. Six overlap/language lifetime cases fail
+  on the old wrapper, pass on the original dev method, and pass after
+  the correction. Do not change chunk output, exception or lock behavior.
+- Retain the inherited full-suite diagnostics as separate work: pinned
+  dev reproduces the same six unassigned files, embedding coverage
+  failure, eight test-quality offenses and five function-size findings.
+  The dev preflight contracts pass without weakening checks or changing baselines.
+- Verify the reviewed head locally, publish with an explicit lease, then
+  mark ready and arm the repository queue against the verified SHA.
+  Let the queue enforce normal required CI; no manual merge, required
+  dispatch or old-head CI transfer.
+
 ## Final Verification Commands
 
 After runtime activation, run these from the isolated root; log complete output
