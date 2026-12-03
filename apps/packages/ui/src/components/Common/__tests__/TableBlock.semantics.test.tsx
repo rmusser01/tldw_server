@@ -2,6 +2,7 @@ import React from "react"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import Markdown from "../Markdown"
+import { TableBlock } from "../TableBlock"
 
 // AX-10 (#3123): Markdown tables in chat answers and the notes preview must
 // keep real table semantics, so screen readers can announce rows, columns and
@@ -56,6 +57,74 @@ describe("TableBlock table semantics", () => {
     const region = screen.getByRole("region", { name: "Table: Name, Score" })
     expect(region).toHaveAttribute("tabindex", "0")
     expect(within(region).getByRole("table")).toBeInTheDocument()
+  })
+
+  it("pairs each stacked value with the rendered text of its column header", () => {
+    render(<Markdown message={GFM_TABLE.replace("Name", "`Name`")} />)
+
+    const table = screen.getByRole("table")
+    expect(table).toHaveAttribute("data-stackable")
+    expect(within(table).getByRole("columnheader", { name: "Name" })).toHaveAttribute("scope", "col")
+    expect(within(table).getByRole("cell", { name: "Linus" })).toHaveAttribute("data-column-label", "Name")
+    expect(within(table).getByRole("cell", { name: "5" })).toHaveAttribute("data-column-label", "Score")
+  })
+
+  it("refreshes the stacked labels when the Markdown is updated", () => {
+    const { rerender } = render(<Markdown message={GFM_TABLE} />)
+    rerender(<Markdown message={GFM_TABLE.replace("Score", "Points")} />)
+
+    expect(screen.getByRole("cell", { name: "3" })).toHaveAttribute("data-column-label", "Points")
+  })
+
+  it("keeps linked column headers visible in the scroll layout", () => {
+    render(<Markdown message={GFM_TABLE.replace("Name", "[Name](https://example.test/name)")} />)
+
+    expect(screen.getByRole("table")).not.toHaveAttribute("data-stackable")
+    expect(screen.getByRole("link", { name: "Name" })).toHaveAttribute("href", "https://example.test/name")
+  })
+
+  it("keeps a Markdown formula in its real column header", () => {
+    render(<Markdown message={GFM_TABLE.replace("Name", "$\\beta$")} />)
+
+    const table = screen.getByRole("table")
+    expect(table.querySelector("th math")).not.toBeNull()
+    expect(table).not.toHaveAttribute("data-stackable")
+  })
+
+  it("does not use an image's loading text as a column label", () => {
+    render(
+      <TableBlock>
+        <thead><tr><th><span>Loading image...</span></th></tr></thead>
+        <tbody><tr><td>Read the map</td></tr></tbody>
+      </TableBlock>
+    )
+
+    expect(screen.getByRole("table")).not.toHaveAttribute("data-stackable")
+  })
+
+  it("keeps spanning cells in the scroll layout", () => {
+    render(
+      <TableBlock>
+        <thead><tr><th>Name</th><th>Score</th></tr></thead>
+        <tbody><tr><td colSpan={2}>No scores yet</td></tr></tbody>
+      </TableBlock>
+    )
+
+    expect(screen.getByRole("table")).not.toHaveAttribute("data-stackable")
+    expect(screen.getByRole("cell", { name: "No scores yet" })).toHaveAttribute("colspan", "2")
+  })
+
+  it("preserves an authored row header's scope", () => {
+    render(
+      <TableBlock>
+        <thead><tr><th scope="row">Name</th></tr></thead>
+        <tbody><tr><td>Ada</td></tr></tbody>
+      </TableBlock>
+    )
+
+    const table = screen.getByRole("table")
+    expect(table).not.toHaveAttribute("data-stackable")
+    expect(table.querySelector("th")).toHaveAttribute("scope", "row")
   })
 
   // Several tables in one answer were all landmarks named "Table", which

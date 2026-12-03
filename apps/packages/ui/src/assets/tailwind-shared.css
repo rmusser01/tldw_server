@@ -229,6 +229,39 @@ body {
 }
 
 @layer components {
+  @media (width < 400px) {
+    .markdown-table[data-stackable],
+    .markdown-table[data-stackable] > caption,
+    .markdown-table[data-stackable] > tbody,
+    .markdown-table[data-stackable] > tbody > tr {
+      display: block;
+    }
+
+    .markdown-table[data-stackable] > thead {
+      @apply sr-only;
+    }
+
+    .markdown-table[data-stackable] > tbody > tr {
+      @apply py-1;
+    }
+
+    .markdown-table[data-stackable] > tbody > tr + tr,
+    .markdown-table[data-stackable] > tbody + tbody {
+      @apply border-t border-border;
+    }
+
+    .markdown-table[data-stackable] > tbody > tr > td {
+      @apply block border-0 px-3 py-1.5 whitespace-normal;
+      overflow-wrap: anywhere;
+    }
+
+    .markdown-table[data-stackable] > tbody > tr > td::before {
+      @apply me-2 font-semibold text-text;
+      content: attr(data-column-label) ":";
+      content: attr(data-column-label) ":" / "";
+    }
+  }
+
   .citation-mark {
     background: rgb(var(--color-primary) / 0.1);
     border-bottom: 1px dashed rgb(var(--color-primary));
