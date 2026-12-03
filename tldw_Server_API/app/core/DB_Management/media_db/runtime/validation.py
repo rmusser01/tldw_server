@@ -222,6 +222,11 @@ def require_media_db_read_like(
     return db_instance
 
 
+def media_read_transaction(db: MediaDbLike) -> AbstractContextManager[Any]:
+    """Use a native read snapshot or the transaction provided by a legacy adapter."""
+    return getattr(db, "read_transaction", db.transaction)()
+
+
 def require_media_database_like(
     candidate: Any,
     *,
@@ -238,6 +243,7 @@ __all__ = [
     "MediaDbReadLike",
     "is_media_db_read_like",
     "is_media_database_like",
+    "media_read_transaction",
     "require_media_db_read_like",
     "require_media_database_like",
     "unwrap_media_database_like",
