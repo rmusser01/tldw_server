@@ -110,18 +110,19 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
         self._ws = None
         reader_task = self._reader_task
         self._reader_task = None
+        self._connected = False
+        self._initialized = False
+        self._fail_pending(RuntimeError(f"External websocket adapter '{self.server_id}' closed"))
         if reader_task is not None:
-            reader_task.cancel()
+            # A reader that detached the socket is already closing it after a read error.
+            if ws is not None:
+                reader_task.cancel()
             with suppress(asyncio.CancelledError):
-                await reader_task
+                await asyncio.shield(reader_task)
 
         if ws is not None:
             with suppress(Exception):
                 await ws.close()
-
-        self._connected = False
-        self._initialized = False
-        self._fail_pending(RuntimeError(f"External websocket adapter '{self.server_id}' closed"))
 
     async def health_check(self) -> dict[str, bool]:
         return {
