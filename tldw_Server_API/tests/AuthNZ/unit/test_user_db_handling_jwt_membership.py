@@ -415,20 +415,22 @@ async def test_preview_ingress_preserves_canonical_membership_and_revocation(
         events.append("maintenance")
         return {"enabled": admission == "maintenance"}
 
-    serve_verified = preview_http.serve_workspace_tool_preview
+    serve_verified = preview_http._serve_verified_preview
 
-    async def check_verified(request):
+    async def observe_adapter(request, *, ingress_path=None):
+        if ingress_path is None:
+            return await serve_verified(request)
         principal = preview_http._request_principal(request)
         assert principal is request.state.auth.principal
         assert request.state._verified_unscoped_access_bearer_digest == sha256(jwt_value.encode()).digest()
         assert (principal.org_ids, principal.active_org_id) == ([1], 1)
         assert (principal.team_ids, principal.active_team_id) == ([10], 10)
         assert principal.user_id == 1 and principal.username == "tester" and "media.read" in principal.permissions
-        return await serve_verified(request)
+        return await serve_verified(request, ingress_path=ingress_path)
 
     monkeypatch.setattr(jwt_service, "get_jwt_service", lambda: jwt)
     monkeypatch.setattr(admin_system_ops_service, "get_maintenance_state", maintenance_state)
-    monkeypatch.setattr(preview_http, "serve_workspace_tool_preview", check_verified)
+    monkeypatch.setattr(preview_http, "_serve_verified_preview", observe_adapter)
 
     async def terminal(scope, receive, send):
         request = Request(scope, receive)
@@ -436,7 +438,7 @@ async def test_preview_ingress_preserves_canonical_membership_and_revocation(
         assert request.state.rg_ingress_entity == (
             "ip:127.0.0.1" if admission in {"single-user", "stale-verifier"} else "user:1"
         )
-        assert (await serve_verified(request)).status_code == 401
+        assert (await preview_http.serve_workspace_tool_preview(request)).status_code == 401
         assert not body_read
         inherited_scope = get_scope()
         response = await preview_http.serve_workspace_tool_preview_ingress(request)

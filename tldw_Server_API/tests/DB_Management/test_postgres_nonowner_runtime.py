@@ -204,7 +204,10 @@ def test_migrated_chacha_supports_nonowner_runtime_as_connected_control(migrated
 
 @pytest.mark.asyncio
 @pytest.mark.postgres
-async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login(migrated_runtime, monkeypatch, request):
+@pytest.mark.parametrize("pin_source", ["ordinary-read", "prepared"])
+async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login(
+    migrated_runtime, monkeypatch, request, pin_source,
+):
     from threading import Event
 
     from anyio import CancelScope
@@ -217,6 +220,7 @@ async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login
         current_connection_state,
         current_operation_holds_connection,
     )
+    from tldw_Server_API.app.core.DB_Management.chacha.preview_pin import prepare_workspace_preview_pin
     from tldw_Server_API.app.core.Workspaces import tool_policy_preview
 
     runtime = migrated_runtime
@@ -288,17 +292,30 @@ async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login
     monkeypatch.setattr(pool._pool, "getconn", observe_checkout)
     monkeypatch.setattr(tool_policy_preview, "run_revision_in_worker", observe_reader)
     read_revision = tool_policy_preview.read_workspace_preview_revision
+    pinned = None
+    returned = Event()
+    checkin = pool.return_connection
+
+    def observe_return(conn):
+        checkin(conn)
+        if conn is pinned:
+            returned.set()
+
+    monkeypatch.setattr(pool, "return_connection", observe_return)
     try:
         with scoped_context(user_id=101, is_admin=False), chacha_operation(independent=True):
             try:
                 assert await read_revision(db, read_ready) is None
                 assert not current_operation_holds_connection(db) and take_checkouts() == []
 
-                # An ordinary Workspace query, not preview or startup, acquires the pin.
-                db.workspace_store.list_workspaces()
+                if pin_source == "prepared":
+                    assert await prepare_workspace_preview_pin(db, owner_id="101", can_attach=lambda: True) is pool
+                else:
+                    db.workspace_store.list_workspaces()
                 pin = current_connection_state(db).conn
+                pinned = pin
                 pin_pid = pin.info.backend_pid
-                assert take_checkouts() == [(None, pin_pid)]
+                assert take_checkouts() == [(1.0 if pin_source == "prepared" else None, pin_pid)]
                 assert pin.info.user == runtime.role and pin.info.transaction_status.name == "IDLE"
                 with pin.transaction():
                     pin_roles = pin.execute(
@@ -331,8 +348,15 @@ async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login
                     if started.is_set():
                         assert await run_in_worker(finished.wait, 6.0)
 
-        with pool.connection(timeout=1.0) as first, pool.connection(timeout=1.0) as second:
-            assert first.info.backend_pid != second.info.backend_pid
+        if pin_source == "prepared":
+            # Checkin must complete even while this request loop cannot run another callback.
+            assert returned.wait(4)
+
+        def check_both_slots():
+            with pool.connection(timeout=1.0) as first, pool.connection(timeout=1.0) as second:
+                assert first.info.backend_pid != second.info.backend_pid
+
+        await run_in_worker(check_both_slots)
     finally:
         db.close_all_connections()
 
