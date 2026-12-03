@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 
 from .generation_defaults import resolve_grading_config
+from .grader_verdicts import bounded_grader_score, parse_grader_object, parse_grader_verdict
 
 
 @dataclass
@@ -328,43 +329,25 @@ class FastGroundednessGrader:
     def _parse_groundedness_response(self, raw_response: Any, latency_ms: int) -> FastGroundednessResult:
         """Parse LLM response into FastGroundednessResult."""
         try:
-            response_str = str(raw_response)
-            payload = parse_structured_output(
-                response_str,
-                options=StructuredOutputOptions(parse_mode="lenient", strip_think_tags=True),
+            parsed = parse_grader_object(str(raw_response))
+            is_grounded = parse_grader_verdict(parsed.get("is_grounded"))
+            confidence = bounded_grader_score(parsed.get("confidence", 0.5))
+        except (ValueError, OverflowError):
+            logger.debug("Failed to parse groundedness response")
+            return FastGroundednessResult(
+                is_grounded=False,
+                confidence=0.0,
+                rationale="Could not parse LLM response",
+                latency_ms=latency_ms,
+                method="error_fallback",
+                metadata={"parse_error": True, "verification_available": False},
             )
-            parsed: dict[str, Any] | None = None
-            if isinstance(payload, dict):
-                parsed = payload
-            elif isinstance(payload, list):
-                for item in payload:
-                    if isinstance(item, dict):
-                        parsed = item
-                        break
-            if parsed is not None:
-                is_grounded = bool(parsed.get("is_grounded", True))
-                confidence = float(parsed.get("confidence", 0.5))
-                rationale = str(parsed.get("rationale", ""))
-
-                return FastGroundednessResult(
-                    is_grounded=is_grounded,
-                    confidence=min(1.0, max(0.0, confidence)),
-                    rationale=rationale,
-                    latency_ms=latency_ms,
-                    method="llm",
-                )
-
-        except (StructuredOutputParseError, AttributeError, TypeError, ValueError):
-            logger.debug("Failed to parse groundedness response; using parse fallback")
-
-        # Default on parse failure
         return FastGroundednessResult(
-            is_grounded=True,
-            confidence=0.5,
-            rationale="Could not parse LLM response",
+            is_grounded=is_grounded,
+            confidence=confidence,
+            rationale=str(parsed.get("rationale", "")),
             latency_ms=latency_ms,
-            method="error_fallback",
-            metadata={"parse_error": True},
+            method="llm",
         )
 
     def _heuristic_groundedness(
