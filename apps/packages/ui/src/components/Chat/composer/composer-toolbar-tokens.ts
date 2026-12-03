@@ -1,3 +1,7 @@
+import { fontSize, fontWeight } from "@/styles/tokens/typography"
+
+const toolbarLabel = `${fontSize.control} ${fontWeight.medium}`
+
 /**
  * Size grammar for composer toolbar controls (CC-07, #3101).
  *
@@ -9,9 +13,9 @@
  * touch. Below the `sm` breakpoint and on a coarse pointer (a touch screen at
  * any width) a control keeps its 44px target; otherwise it is 32px.
  *
- * Keep the values as literal class strings so Tailwind's content scan finds
- * them. Tailwind emits the `[@media(pointer:coarse)]` variant after `sm:`, so
- * touch wins over the desktop size.
+ * Keep class names literal here and in the typography tokens so Tailwind's
+ * content scan finds them. Tailwind emits `[@media(pointer:coarse)]` after
+ * `sm:`, so touch wins over the desktop size.
  */
 export const COMPOSER_TOOLBAR_TOKENS = {
   /** 32px square for an icon-only toolbar action on wider screens. */
@@ -22,9 +26,9 @@ export const COMPOSER_TOOLBAR_TOKENS = {
     "inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md sm:h-8 sm:w-8 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11",
   /** A labelled toolbar control: 44px tall, 32px on desktop, 13px label. */
   textControl:
-    "inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium sm:min-h-8 [@media(pointer:coarse)]:min-h-11",
+    `inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 ${toolbarLabel} sm:min-h-8 [@media(pointer:coarse)]:min-h-11`,
   /** 13px sentence-case label for a toolbar control. */
-  label: "text-[13px] font-medium",
+  label: toolbarLabel,
   /** The one corner radius toolbar controls share. */
   radius: "rounded-md"
 } as const

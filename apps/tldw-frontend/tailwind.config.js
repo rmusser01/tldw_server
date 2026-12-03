@@ -60,6 +60,7 @@ module.exports = {
       fontSize: {
         body: ["var(--font-size-body, 14px)", { lineHeight: "1.43" }],
         message: ["var(--font-size-message, 15px)", { lineHeight: "1.47" }],
+        control: "13px",
         caption: ["var(--font-size-caption, 12px)", { lineHeight: "1.33" }],
         label: ["var(--font-size-label, 11px)", { lineHeight: "1.27", letterSpacing: "0.04em" }],
       },

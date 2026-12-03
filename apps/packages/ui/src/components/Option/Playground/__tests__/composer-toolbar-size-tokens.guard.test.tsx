@@ -82,10 +82,9 @@ describe("composer toolbar size tokens", () => {
       </ConfigProvider>
     )
 
-    expectTokens(
-      screen.getByTestId("model-selector"),
-      COMPOSER_TOOLBAR_TOKENS.textControl
-    )
+    const modelSelector = screen.getByTestId("model-selector")
+    expectTokens(modelSelector, COMPOSER_TOOLBAR_TOKENS.textControl)
+    expect(modelSelector).toHaveClass("text-control")
   })
 
   it("sizes the Modes and More tools triggers with the tokens", () => {
