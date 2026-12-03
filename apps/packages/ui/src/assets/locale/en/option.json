@@ -1,4 +1,9 @@
 {
+  "dictionaries": {
+    "stats": {
+      "initialActivityFailed": "Could not load activity."
+    }
+  },
   "assistant": {
     "trackedPersonaUnavailable": "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.",
     "usePersonaOverlay": "Use a persona prompt overlay",
@@ -708,6 +713,9 @@
     "savingLabel": "Saving...",
     "savedLabel": "Saved {{time}}",
     "unsavedLabel": "Unsaved changes",
+    "sessionSaveConflict": "{{name}} changed on the server. Retry to apply your edits to the latest version.",
+    "leaveWithFailedSessionDraft": "Your session edits are still unsaved. Leave this page and keep them in this tab until you return?",
+    "sessionSaveError": "Could not save {{name}}. Your edits are still available.",
     "saveError": "Failed to save session: {{detail}}",
     "editorModeEdit": "Edit",
     "editorModePreview": "Preview",

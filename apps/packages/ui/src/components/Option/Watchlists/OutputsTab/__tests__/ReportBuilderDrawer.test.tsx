@@ -20,20 +20,10 @@ const uiMocks = vi.hoisted(() => ({
   messageSuccess: vi.fn()
 }))
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-      if (typeof defaultValue === "object" && defaultValue) {
-        const optionValue = defaultValue as Record<string, unknown>
-        const template = typeof optionValue.defaultValue === "string" ? optionValue.defaultValue : _key
-        return template.replace(/\{\{(\w+)\}\}/g, (_, token) => String(optionValue[token] ?? ""))
-      }
-      if (typeof defaultValue !== "string") return _key
-      if (!options) return defaultValue
-      return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options[token] ?? ""))
-    }
-  })
-}))
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return { useTranslation: () => ({ t: watchlistsT }) }
+})
 
 vi.mock("@/design-system/states", () => ({
   READY_STATE_LABEL: "Registry Ready"

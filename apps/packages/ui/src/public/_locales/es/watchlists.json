@@ -2173,5 +2173,4871 @@
   },
   "items_queue_generated_one": {
     "message": "Se creó un informe con {{count}} elemento en cola."
+  },
+  "title": {
+    "message": "Listas de seguimiento"
+  },
+  "description": {
+    "message": "Supervisa feeds RSS, sitios web y foros. Crea monitores programados para extraer y procesar contenido automáticamente."
+  },
+  "offline": {
+    "message": "El servidor está desconectado. Conéctate para usar las listas de seguimiento."
+  },
+  "betaNotice": {
+    "message": "Función beta"
+  },
+  "betaDescription": {
+    "message": "Las listas de seguimiento están en fase beta. Algunas funciones pueden estar incompletas o cambiar."
+  },
+  "comingSoon": {
+    "message": "Próximamente..."
+  },
+  "terminology_canonical_feed": {
+    "message": "Fuente"
+  },
+  "terminology_canonical_feeds": {
+    "message": "Fuentes"
+  },
+  "terminology_canonical_monitors": {
+    "message": "Monitores"
+  },
+  "terminology_canonical_activity": {
+    "message": "Actividad"
+  },
+  "terminology_canonical_article": {
+    "message": "Actualización"
+  },
+  "terminology_canonical_articles": {
+    "message": "Actualizaciones"
+  },
+  "terminology_canonical_report": {
+    "message": "Informe"
+  },
+  "terminology_canonical_reports": {
+    "message": "Informes"
+  },
+  "terminology_aliases_sources": {
+    "message": "Fuentes"
+  },
+  "terminology_aliases_jobs": {
+    "message": "Monitores"
+  },
+  "terminology_aliases_runs": {
+    "message": "Actividad"
+  },
+  "terminology_aliases_items": {
+    "message": "Actualizaciones"
+  },
+  "terminology_aliases_alerts": {
+    "message": "Alertas"
+  },
+  "terminology_aliases_outputs": {
+    "message": "Informes"
+  },
+  "tabs_overview": {
+    "message": "Resumen"
+  },
+  "tabs_sources": {
+    "message": "Fuentes"
+  },
+  "tabs_jobs": {
+    "message": "Monitores"
+  },
+  "tabs_runs": {
+    "message": "Actividad"
+  },
+  "tabs_items": {
+    "message": "Actualizaciones"
+  },
+  "tabs_alerts": {
+    "message": "Alertas"
+  },
+  "tabs_alertsTooltip": {
+    "message": "Coincidencias de contenido de las reglas de alerta de tu lista de seguimiento"
+  },
+  "tabs_outputs": {
+    "message": "Informes"
+  },
+  "tabs_templates": {
+    "message": "Plantillas"
+  },
+  "tabs_settings": {
+    "message": "Configuración"
+  },
+  "tabs_moreViews": {
+    "message": "Más vistas"
+  },
+  "tabs_attentionBadgeAria": {
+    "message": "{{count}} elementos requieren atención"
+  },
+  "quickActions_label": {
+    "message": "Ir a"
+  },
+  "quickActions_repeatLabel": {
+    "message": "Ir a"
+  },
+  "quickActions_sources": {
+    "message": "Configurar fuentes"
+  },
+  "quickActions_jobs": {
+    "message": "Configurar monitores"
+  },
+  "quickActions_runs": {
+    "message": "Revisar actividad"
+  },
+  "quickActions_items": {
+    "message": "Revisar actualizaciones"
+  },
+  "quickActions_alerts": {
+    "message": "Revisar alertas"
+  },
+  "quickActions_outputs": {
+    "message": "Ver informes"
+  },
+  "taskViews_label": {
+    "message": "Vistas por tarea"
+  },
+  "taskViews_collect": {
+    "message": "Recopilar"
+  },
+  "taskViews_collectHint": {
+    "message": "Fuentes y monitores"
+  },
+  "taskViews_review": {
+    "message": "Revisar"
+  },
+  "taskViews_reviewHint": {
+    "message": "Alertas, actividad y actualizaciones"
+  },
+  "taskViews_briefings": {
+    "message": "Informes"
+  },
+  "taskViews_briefingsHint": {
+    "message": "Informes y plantillas"
+  },
+  "mobileNav_title": {
+    "message": "Gestionar lista de seguimiento"
+  },
+  "mobileNav_fallbackLabel": {
+    "message": "Gestionar lista de seguimiento"
+  },
+  "mobileNav_navigationLabel": {
+    "message": "Secciones de gestión de la lista de seguimiento"
+  },
+  "mobileNav_overviewGroup": {
+    "message": "Resumen"
+  },
+  "mobileNav_collectGroup": {
+    "message": "Recopilar"
+  },
+  "mobileNav_reviewGroup": {
+    "message": "Revisar"
+  },
+  "mobileNav_reportsGroup": {
+    "message": "Informes"
+  },
+  "mobileNav_settingsGroup": {
+    "message": "Configuración"
+  },
+  "mobileNav_overviewDescription": {
+    "message": "Objetivo, estado y próximas acciones"
+  },
+  "mobileNav_jobsDescription": {
+    "message": "Programaciones, alcance, filtros y ejecución inmediata"
+  },
+  "mobileNav_alertsDescription": {
+    "message": "Coincidencias de contenido y reglas de alerta"
+  },
+  "mobileNav_itemsDescription": {
+    "message": "Clasificación, vistas guardadas y cola de informes"
+  },
+  "mobileNav_runsDescription": {
+    "message": "Historial de ejecuciones, estado y detalles"
+  },
+  "mobileNav_outputsDescription": {
+    "message": "Informes generados, evidencias y descargas"
+  },
+  "mobileNav_templatesDescription": {
+    "message": "Creación y vista previa de plantillas de informe"
+  },
+  "mobileNav_settingsDescription": {
+    "message": "Ciclo de vida, valores predeterminados y suscripciones"
+  },
+  "orientation_showTabGuidance": {
+    "message": "Mostrar guía de la pestaña"
+  },
+  "orientation_actions_openOverview": {
+    "message": "Abrir Resumen"
+  },
+  "orientation_actions_openFeeds": {
+    "message": "Abrir Fuentes"
+  },
+  "orientation_actions_openMonitors": {
+    "message": "Abrir Monitores"
+  },
+  "orientation_actions_openActivity": {
+    "message": "Abrir Actividad"
+  },
+  "orientation_actions_openArticles": {
+    "message": "Abrir Actualizaciones"
+  },
+  "orientation_actions_openReports": {
+    "message": "Abrir Informes"
+  },
+  "orientation_actions_openTemplates": {
+    "message": "Abrir Plantillas"
+  },
+  "orientation_overview_title": {
+    "message": "Resumen: el estado de la lista de seguimiento de un vistazo"
+  },
+  "orientation_overview_description": {
+    "message": "Revisa el estado actual y las señales de atención; después, empieza añadiendo o ajustando fuentes."
+  },
+  "orientation_sources_title": {
+    "message": "Fuentes: define qué recopilar"
+  },
+  "orientation_sources_description": {
+    "message": "Añade o depura aquí las fuentes. Después, configura monitores para programar la recopilación."
+  },
+  "orientation_jobs_title": {
+    "message": "Monitores: controla la programación y el procesamiento"
+  },
+  "orientation_jobs_description": {
+    "message": "Los monitores ejecutan el flujo de tus fuentes. Después, revisa Actividad para confirmar que las ejecuciones funcionan bien."
+  },
+  "orientation_runs_title": {
+    "message": "Actividad: estado e historial de ejecuciones"
+  },
+  "orientation_runs_description": {
+    "message": "Inspecciona aquí los fallos y los registros. Después, abre Informes para ver los informes generados."
+  },
+  "orientation_items_title": {
+    "message": "Actualizaciones: clasifica el contenido recopilado"
+  },
+  "orientation_items_description": {
+    "message": "Revisa y prioriza las actualizaciones recopiladas. Después, ajusta el alcance del monitor o abre los informes."
+  },
+  "orientation_alerts_title": {
+    "message": "Alertas: revisa el contenido coincidente"
+  },
+  "orientation_alerts_description": {
+    "message": "Crea aquí reglas de alerta de contenido y clasifica las coincidencias. Los fallos de ejecución se quedan en Actividad como problemas de estado."
+  },
+  "orientation_outputs_title": {
+    "message": "Informes: los resultados generados"
+  },
+  "orientation_outputs_description": {
+    "message": "Descarga, revisa o regenera informes. Después, edita las plantillas si el formato debe cambiar."
+  },
+  "orientation_templates_title": {
+    "message": "Plantillas: define el formato del informe"
+  },
+  "orientation_templates_description": {
+    "message": "Los cambios en las plantillas se aplican a los informes que se generen a partir de ahora. Después, ejecuta monitores o abre informes."
+  },
+  "orientation_settings_title": {
+    "message": "Configuración: valores predeterminados de las listas de seguimiento"
+  },
+  "orientation_settings_description": {
+    "message": "Ajusta los valores predeterminados y las integraciones de las listas de seguimiento. Vuelve a Resumen para comprobar el estado."
+  },
+  "overview_description": {
+    "message": "Estado, actividad y señales de fallo de la lista de seguimiento de un vistazo."
+  },
+  "overview_lastUpdated": {
+    "message": "Actualizado {{time}}"
+  },
+  "overview_fetchError": {
+    "message": "No se pudo cargar el resumen"
+  },
+  "overview_openSources": {
+    "message": "Abrir"
+  },
+  "overview_openJobs": {
+    "message": "Abrir"
+  },
+  "overview_openItems": {
+    "message": "Abrir"
+  },
+  "overview_openRuns": {
+    "message": "Abrir"
+  },
+  "overview_noWatchlist_title": {
+    "message": "Crea primero una lista de seguimiento"
+  },
+  "overview_health_healthyTitle": {
+    "message": "Sistema en buen estado"
+  },
+  "overview_health_healthyDescription": {
+    "message": "No hay ejecuciones fallidas recientes y el estado de las fuentes es estable."
+  },
+  "overview_health_degradedTitle": {
+    "message": "El sistema requiere atención"
+  },
+  "overview_health_degradedDescription": {
+    "message": "Algunas fuentes o ejecuciones recientes muestran fallos. Abre las ejecuciones fallidas para investigar."
+  },
+  "overview_alertHealth_title": {
+    "message": "Alertas y estado"
+  },
+  "overview_alertHealth_contentTitle": {
+    "message": "Alertas de contenido"
+  },
+  "overview_alertHealth_unreadAlerts": {
+    "message": "Alertas de contenido sin leer"
+  },
+  "overview_alertHealth_noUnreadAlerts": {
+    "message": "No hay alertas de contenido sin leer"
+  },
+  "overview_alertHealth_contentDescription": {
+    "message": "Actualizaciones nuevas que coinciden con las reglas de alerta de tu lista de seguimiento."
+  },
+  "overview_alertHealth_reviewAlerts": {
+    "message": "Revisar alertas"
+  },
+  "overview_alertHealth_createRule": {
+    "message": "Crear regla de alerta de contenido"
+  },
+  "overview_alertHealth_healthTitle": {
+    "message": "Problemas de estado"
+  },
+  "overview_alertHealth_healthIssues": {
+    "message": "Problemas de estado"
+  },
+  "overview_alertHealth_noHealthIssues": {
+    "message": "Sin problemas de estado"
+  },
+  "overview_alertHealth_healthDescription": {
+    "message": "Los fallos de ejecución y los problemas de las fuentes son problemas de estado, no alertas de contenido."
+  },
+  "overview_alertHealth_openActivity": {
+    "message": "Abrir Actividad"
+  },
+  "overview_attention_title": {
+    "message": "Requiere atención"
+  },
+  "overview_attention_description": {
+    "message": "Abre directamente desde aquí las áreas de mayor riesgo."
+  },
+  "overview_attention_sources": {
+    "message": "Fuentes por revisar ({{count}})"
+  },
+  "overview_attention_jobs": {
+    "message": "Monitores con programación por corregir ({{count}})"
+  },
+  "overview_onboarding_title": {
+    "message": "Añadir recopilación inicial"
+  },
+  "overview_onboarding_pipeline": {
+    "message": "Añadir fuentes -> Configurar monitor -> Revisar Actividad -> Revisar Actualizaciones -> Generar Informes"
+  },
+  "overview_onboarding_path_label": {
+    "message": "Modo de inicio"
+  },
+  "overview_onboarding_path_beginner": {
+    "message": "Principiante (guiado)"
+  },
+  "overview_onboarding_path_advanced": {
+    "message": "Avanzado (formularios directos)"
+  },
+  "overview_onboarding_path_beginnerHint": {
+    "message": "La configuración guiada mantiene acotada esta lista de seguimiento antes de pasar a programaciones y plantillas avanzadas."
+  },
+  "overview_onboarding_path_advancedHint": {
+    "message": "El modo avanzado abre directamente los formularios de fuentes y monitores de esta lista de seguimiento."
+  },
+  "overview_onboarding_steps_addFeed_title": {
+    "message": "Añade fuentes a esta lista de seguimiento"
+  },
+  "overview_onboarding_steps_addFeed_description": {
+    "message": "Añade feeds RSS o de sitios web a la lista de seguimiento seleccionada."
+  },
+  "overview_onboarding_steps_createMonitor_title": {
+    "message": "Crea un monitor"
+  },
+  "overview_onboarding_steps_createMonitor_description": {
+    "message": "Elige fuentes de la lista de seguimiento y define una programación con los preajustes."
+  },
+  "overview_onboarding_steps_reviewResults_title": {
+    "message": "Revisa los resultados"
+  },
+  "overview_onboarding_steps_reviewResults_description": {
+    "message": "Abre Actividad para ver el estado de los monitores, Actualizaciones para el contenido recopilado e Informes para los informes generados."
+  },
+  "overview_onboarding_cta_addFeed": {
+    "message": "Añadir primera fuente"
+  },
+  "overview_onboarding_cta_createMonitor": {
+    "message": "Crear primer monitor"
+  },
+  "overview_onboarding_cta_reviewArticles": {
+    "message": "Abrir Actualizaciones"
+  },
+  "overview_onboarding_cta_guidedSetup": {
+    "message": "Añadir recopilación inicial"
+  },
+  "overview_onboarding_quickSetup_title": {
+    "message": "Añadir recopilación inicial"
+  },
+  "overview_onboarding_quickSetup_steps_feed": {
+    "message": "Fuente"
+  },
+  "overview_onboarding_quickSetup_steps_review": {
+    "message": "Revisión"
+  },
+  "overview_onboarding_quickSetup_help_feed": {
+    "message": "Añade una o varias URL de fuentes a esta lista de seguimiento. Puedes ajustar la configuración de las fuentes más adelante."
+  },
+  "overview_onboarding_quickSetup_help_monitor": {
+    "message": "Elige cómo se ejecuta el monitor de esta lista de seguimiento; los preajustes evitan configurar cron al principio."
+  },
+  "overview_onboarding_quickSetup_help_review": {
+    "message": "Revisa las fuentes y el monitor antes de añadirlos a esta lista de seguimiento."
+  },
+  "overview_onboarding_quickSetup_fields_sourceName": {
+    "message": "Nombre de la fuente"
+  },
+  "overview_onboarding_quickSetup_fields_sourceUrl": {
+    "message": "URL de la fuente"
+  },
+  "overview_onboarding_quickSetup_fields_sourceType": {
+    "message": "Tipo de fuente"
+  },
+  "overview_onboarding_quickSetup_fields_monitorName": {
+    "message": "Nombre del monitor"
+  },
+  "overview_onboarding_quickSetup_fields_schedule": {
+    "message": "Programación"
+  },
+  "overview_onboarding_quickSetup_fields_intervalEvery": {
+    "message": "Cada"
+  },
+  "overview_onboarding_quickSetup_fields_intervalUnit": {
+    "message": "Unidad del intervalo"
+  },
+  "overview_onboarding_quickSetup_fields_weekday": {
+    "message": "Día de la semana"
+  },
+  "overview_onboarding_quickSetup_fields_time": {
+    "message": "Hora"
+  },
+  "overview_onboarding_quickSetup_fields_cronExpression": {
+    "message": "Expresión cron"
+  },
+  "overview_onboarding_quickSetup_fields_setupGoal": {
+    "message": "Objetivo de la configuración"
+  },
+  "overview_onboarding_quickSetup_fields_audioBriefing": {
+    "message": "Informe de audio"
+  },
+  "overview_onboarding_quickSetup_fields_runNow": {
+    "message": "Generar una prueba de inmediato"
+  },
+  "overview_onboarding_quickSetup_hints_audioBriefing": {
+    "message": "Activa informes hablados junto con los informes de texto."
+  },
+  "overview_onboarding_quickSetup_hints_runNow": {
+    "message": "Genera una prueba tras la configuración para que puedas comprobar los resultados sin esperar a la siguiente programación."
+  },
+  "overview_onboarding_quickSetup_goal_briefing": {
+    "message": "Generar informes"
+  },
+  "overview_onboarding_quickSetup_goal_triage": {
+    "message": "Solo revisar fuentes"
+  },
+  "overview_onboarding_quickSetup_placeholders_sourceName": {
+    "message": "p. ej., Fuente diaria de tecnología"
+  },
+  "overview_onboarding_quickSetup_placeholders_monitorName": {
+    "message": "p. ej., Informe matutino"
+  },
+  "overview_onboarding_quickSetup_validation_sourceNameRequired": {
+    "message": "Introduce un nombre de fuente"
+  },
+  "overview_onboarding_quickSetup_validation_sourceUrlRequired": {
+    "message": "Introduce una URL de fuente"
+  },
+  "overview_onboarding_quickSetup_validation_sourceUrlInvalid": {
+    "message": "Introduce una URL http(s) válida"
+  },
+  "overview_onboarding_quickSetup_validation_sourceTypeRequired": {
+    "message": "Selecciona un tipo de fuente"
+  },
+  "overview_onboarding_quickSetup_validation_monitorNameRequired": {
+    "message": "Introduce un nombre de monitor"
+  },
+  "overview_onboarding_quickSetup_schedule_none": {
+    "message": "Solo manual"
+  },
+  "overview_onboarding_quickSetup_schedule_hourly": {
+    "message": "Cada hora"
+  },
+  "overview_onboarding_quickSetup_schedule_daily": {
+    "message": "Diariamente a las 08:00"
+  },
+  "overview_onboarding_quickSetup_schedule_weekdays": {
+    "message": "Días laborables a las 08:00"
+  },
+  "overview_onboarding_quickSetup_schedule_interval": {
+    "message": "Cada N horas/minutos"
+  },
+  "overview_onboarding_quickSetup_schedule_dailySimple": {
+    "message": "Diariamente"
+  },
+  "overview_onboarding_quickSetup_schedule_weekdaysSimple": {
+    "message": "Días laborables"
+  },
+  "overview_onboarding_quickSetup_schedule_weekly": {
+    "message": "Semanalmente"
+  },
+  "overview_onboarding_quickSetup_schedule_advanced": {
+    "message": "Cron avanzado"
+  },
+  "overview_onboarding_quickSetup_schedule_dailyAt": {
+    "message": "Diariamente a las {{time}}"
+  },
+  "overview_onboarding_quickSetup_schedule_weekdaysAt": {
+    "message": "Días laborables a las {{time}}"
+  },
+  "overview_onboarding_quickSetup_schedule_weeklyAt": {
+    "message": "{{weekday}} a las {{time}}"
+  },
+  "overview_onboarding_quickSetup_schedule_customCron": {
+    "message": "Cron personalizado: {{cron}}"
+  },
+  "overview_onboarding_quickSetup_intervalUnits_hours": {
+    "message": "Horas"
+  },
+  "overview_onboarding_quickSetup_intervalUnits_minutes": {
+    "message": "Minutos"
+  },
+  "overview_onboarding_quickSetup_weekdays_sun": {
+    "message": "Domingo"
+  },
+  "overview_onboarding_quickSetup_weekdays_mon": {
+    "message": "Lunes"
+  },
+  "overview_onboarding_quickSetup_weekdays_tue": {
+    "message": "Martes"
+  },
+  "overview_onboarding_quickSetup_weekdays_wed": {
+    "message": "Miércoles"
+  },
+  "overview_onboarding_quickSetup_weekdays_thu": {
+    "message": "Jueves"
+  },
+  "overview_onboarding_quickSetup_weekdays_fri": {
+    "message": "Viernes"
+  },
+  "overview_onboarding_quickSetup_weekdays_sat": {
+    "message": "Sábado"
+  },
+  "overview_onboarding_quickSetup_review_feed": {
+    "message": "Fuente"
+  },
+  "overview_onboarding_quickSetup_review_schedule": {
+    "message": "Programación"
+  },
+  "overview_onboarding_quickSetup_review_goal": {
+    "message": "Objetivo"
+  },
+  "overview_onboarding_quickSetup_review_runNow": {
+    "message": "Probar ahora"
+  },
+  "overview_onboarding_quickSetup_review_destination": {
+    "message": "Después de crear"
+  },
+  "overview_onboarding_quickSetup_reviewDescription": {
+    "message": "Previsualiza los candidatos de muestra y el informe esperado; después, añade las fuentes y el monitor a esta lista de seguimiento."
+  },
+  "overview_onboarding_quickSetup_candidatePreview_title": {
+    "message": "Vista previa de muestra de la fuente"
+  },
+  "overview_onboarding_quickSetup_candidatePreview_loading": {
+    "message": "Cargando candidatos de muestra..."
+  },
+  "overview_onboarding_quickSetup_candidatePreview_empty": {
+    "message": "Aún no se han devuelto candidatos de muestra. Puedes añadir la recopilación igualmente y validarla con una ejecución de prueba."
+  },
+  "overview_onboarding_quickSetup_candidatePreview_error": {
+    "message": "No se pudo cargar la vista previa de muestra de la fuente. Puedes añadir la recopilación igualmente y usar una ejecución de prueba para comprobar los resultados."
+  },
+  "overview_onboarding_quickSetup_templatePreview_title": {
+    "message": "Vista previa del informe (plantilla: {{template}})"
+  },
+  "overview_onboarding_quickSetup_templatePreview_none": {
+    "message": "No se generará ningún informe en una configuración solo de revisión de fuentes."
+  },
+  "overview_onboarding_quickSetup_outcome_textOnly": {
+    "message": "Informe de texto"
+  },
+  "overview_onboarding_quickSetup_outcome_textAndAudio": {
+    "message": "Informe de texto + audio"
+  },
+  "overview_onboarding_quickSetup_outcome_triage": {
+    "message": "Solo clasificar actualizaciones"
+  },
+  "overview_onboarding_quickSetup_destinationHint_runNow": {
+    "message": "Inicia una ejecución de prueba de inmediato y abre sus detalles en Actividad."
+  },
+  "overview_onboarding_quickSetup_destinationHint_briefing": {
+    "message": "Abre Informes tras la configuración. Usa Ejecutar ahora en Monitores si quieres un informe inmediato."
+  },
+  "overview_onboarding_quickSetup_destinationHint_triage": {
+    "message": "Abre Monitores tras la configuración para que puedas ejecutar comprobaciones cuando quieras."
+  },
+  "overview_onboarding_quickSetup_actions_finish": {
+    "message": "Crear recopilación"
+  },
+  "overview_onboarding_quickSetup_actions_finishWithTest": {
+    "message": "Crear recopilación + ejecutar prueba"
+  },
+  "overview_onboarding_quickSetup_actions_retryPreview": {
+    "message": "Reintentar vista previa"
+  },
+  "overview_onboarding_quickSetup_created": {
+    "message": "Recopilación inicial añadida. Las fuentes y el monitor están listos."
+  },
+  "overview_onboarding_quickSetup_createdBriefing": {
+    "message": "Recopilación inicial añadida. Las fuentes y el monitor están listos para generar informes."
+  },
+  "overview_onboarding_quickSetup_createdAndRunning": {
+    "message": "Recopilación inicial añadida. Tu primera ejecución ha empezado."
+  },
+  "overview_onboarding_quickSetup_testRunPending": {
+    "message": "Recopilación inicial añadida. Se inició la ejecución de prueba. Abre Actividad para ver el progreso e Informes para ver los informes generados."
+  },
+  "overview_onboarding_quickSetup_error": {
+    "message": "No se pudo añadir la recopilación inicial."
+  },
+  "overview_setupComplete_title": {
+    "message": "Configuración completada"
+  },
+  "overview_setupComplete_nextRunDescription": {
+    "message": "La próxima ejecución del monitor es {{time}}. El contenido nuevo aparecerá en Actualizaciones y Actividad."
+  },
+  "overview_setupComplete_runNowDescription": {
+    "message": "Ejecuta un monitor desde Monitores para generar tus primeras entradas en Actualizaciones y Actividad."
+  },
+  "overview_setupComplete_openActivity": {
+    "message": "Abrir Actividad"
+  },
+  "overview_cards_sources_title": {
+    "message": "Fuentes"
+  },
+  "overview_cards_sources_healthy": {
+    "message": "En buen estado {{count}}"
+  },
+  "overview_cards_sources_degraded": {
+    "message": "Con problemas {{count}}"
+  },
+  "overview_cards_sources_inactive": {
+    "message": "Inactivas {{count}}"
+  },
+  "overview_cards_jobs_title": {
+    "message": "Monitores"
+  },
+  "overview_cards_jobs_active": {
+    "message": "Activos"
+  },
+  "overview_cards_jobs_nextRun": {
+    "message": "Próxima ejecución {{time}}"
+  },
+  "overview_cards_jobs_noNextRun": {
+    "message": "Sin programaciones próximas"
+  },
+  "overview_cards_items_title": {
+    "message": "Actualizaciones"
+  },
+  "overview_cards_items_unread": {
+    "message": "Sin leer"
+  },
+  "overview_cards_runs_title": {
+    "message": "Actividad"
+  },
+  "overview_cards_runs_running": {
+    "message": "En ejecución"
+  },
+  "overview_cards_runs_pending": {
+    "message": "Pendientes {{count}}"
+  },
+  "overview_failedRuns_empty": {
+    "message": "Sin fallos recientes"
+  },
+  "overview_failedRuns_viewRun": {
+    "message": "Ver ejecución"
+  },
+  "overview_failedRuns_failed": {
+    "message": "Fallida"
+  },
+  "overview_failedRuns_noError": {
+    "message": "No hay detalles del error"
+  },
+  "guide_title": {
+    "message": "Visita guiada de las listas de seguimiento"
+  },
+  "guide_start": {
+    "message": "Iniciar visita guiada"
+  },
+  "guide_resume": {
+    "message": "Reanudar visita guiada"
+  },
+  "guide_restart": {
+    "message": "Reiniciar visita guiada"
+  },
+  "guide_skip": {
+    "message": "Omitir"
+  },
+  "guide_finish": {
+    "message": "Finalizar"
+  },
+  "guide_progress": {
+    "message": "Paso {{current}} de {{total}}"
+  },
+  "guide_completedTitle": {
+    "message": "Visita guiada completada"
+  },
+  "guide_completedDescription": {
+    "message": "Siguiente: consulta Actividad para ver el estado de los monitores, revisa Actualizaciones para el contenido recopilado y abre Informes para los informes generados."
+  },
+  "guide_openActivity": {
+    "message": "Abrir Actividad"
+  },
+  "guide_openArticles": {
+    "message": "Abrir Actualizaciones"
+  },
+  "guide_steps_sources_title": {
+    "message": "1. Añade fuentes"
+  },
+  "guide_steps_sources_description": {
+    "message": "Las fuentes son las entradas de los monitores. Añade feeds RSS o de sitios web antes de programar comprobaciones."
+  },
+  "guide_steps_jobs_title": {
+    "message": "2. Crea monitores"
+  },
+  "guide_steps_jobs_description": {
+    "message": "Los monitores definen la programación, los filtros y los informes basados en plantillas, con audio opcional."
+  },
+  "guide_steps_runs_title": {
+    "message": "3. Revisa la actividad"
+  },
+  "guide_steps_runs_description": {
+    "message": "Actividad muestra el estado, los registros y los fallos de los monitores."
+  },
+  "guide_steps_items_title": {
+    "message": "4. Revisa las actualizaciones"
+  },
+  "guide_steps_items_description": {
+    "message": "Las actualizaciones son el contenido recopilado en las comprobaciones correctas de los monitores, listo para clasificar."
+  },
+  "guide_steps_outputs_title": {
+    "message": "5. Entrega informes"
+  },
+  "guide_steps_outputs_description": {
+    "message": "Los informes contienen lo generado con las plantillas de los monitores; puedes regenerarlos con otra plantilla u otra configuración de audio."
+  },
+  "teachPoints_jobs_title": {
+    "message": "Consejo para configurar monitores"
+  },
+  "teachPoints_jobs_description": {
+    "message": "Empieza con los preajustes de programación. Usa cron y los filtros avanzados solo después de tu primera comprobación correcta."
+  },
+  "teachPoints_jobs_action": {
+    "message": "Abrir Plantillas"
+  },
+  "teachPoints_templates_title": {
+    "message": "Consejo para configurar plantillas"
+  },
+  "teachPoints_templates_description": {
+    "message": "Empieza con una plantilla predefinida, previsualiza los cambios y regenera los informes para comparar los resultados de texto y audio."
+  },
+  "teachPoints_templates_action": {
+    "message": "Abrir Informes"
+  },
+  "notifications_viewRun": {
+    "message": "Ver ejecución"
+  },
+  "notifications_openActivity": {
+    "message": "Abrir Actividad"
+  },
+  "notifications_runCompletedTitle": {
+    "message": "Ejecución completada"
+  },
+  "notifications_runCompletedDescription": {
+    "message": "La ejecución #{{id}} se completó correctamente."
+  },
+  "notifications_runCompletedGroupedTitle": {
+    "message": "Ejecuciones completadas"
+  },
+  "notifications_runCompletedGroupedDescription": {
+    "message": "{{count}} ejecuciones se completaron correctamente."
+  },
+  "notifications_runFailedTitle": {
+    "message": "Ejecución fallida"
+  },
+  "notifications_runFailedDescription": {
+    "message": "La ejecución #{{id}} falló. {{hint}}"
+  },
+  "notifications_runFailedGroupedTitle": {
+    "message": "Varias ejecuciones fallaron"
+  },
+  "notifications_runFailedGroupedDescription": {
+    "message": "{{count}} ejecuciones fallaron. {{hint}}"
+  },
+  "notifications_retryTriggered": {
+    "message": "Reintento iniciado"
+  },
+  "notifications_retryFailed": {
+    "message": "No se pudo reintentar la ejecución"
+  },
+  "notifications_runStalledTitle": {
+    "message": "La ejecución parece bloqueada"
+  },
+  "notifications_runStalledDescription": {
+    "message": "{{count}} ejecuciones parecen bloqueadas. {{hint}}"
+  },
+  "notifications_failureHints_tls": {
+    "message": "Falló la validación TLS/SSL. Verifica la cadena de certificados o la URL del servidor."
+  },
+  "notifications_failureHints_stalled": {
+    "message": "La ejecución parece bloqueada tras {{minutes}} minutos. Abre Actividad para revisar los registros y luego cancela o reintenta."
+  },
+  "notifications_failureHints_unknownEmpty": {
+    "message": "Abre los detalles de la ejecución para revisar los registros y reinténtalo."
+  },
+  "errors_retry": {
+    "message": "Reintentar"
+  },
+  "errors_operation_load": {
+    "message": "cargar"
+  },
+  "errors_operation_save": {
+    "message": "guardar"
+  },
+  "errors_operation_test": {
+    "message": "probar"
+  },
+  "errors_operation_retry": {
+    "message": "reintentar"
+  },
+  "errors_operation_delete": {
+    "message": "eliminar"
+  },
+  "errors_operation_cancel": {
+    "message": "cancelar"
+  },
+  "errors_operation_update": {
+    "message": "actualizar"
+  },
+  "errors_title": {
+    "message": "No se pudo {{operation}} {{context}}."
+  },
+  "errors_details": {
+    "message": "Detalles: {{message}}"
+  },
+  "errors_next_auth": {
+    "message": "Verifica los permisos de tu inicio de sesión o clave de API para {{context}} y reinténtalo."
+  },
+  "errors_next_rateLimit": {
+    "message": "Reduce la frecuencia del monitor o espera un poco antes de reintentar."
+  },
+  "errors_next_timeout": {
+    "message": "Reinténtalo ahora. Si persiste, reduce el alcance o la frecuencia de la programación."
+  },
+  "errors_next_validation": {
+    "message": "Revisa los valores resaltados de {{context}} y reinténtalo."
+  },
+  "errors_next_tls": {
+    "message": "Verifica la configuración del certificado TLS del servidor y reinténtalo."
+  },
+  "errors_next_network": {
+    "message": "Comprueba la conexión con el servidor y vuelve a intentarlo."
+  },
+  "errors_next_server": {
+    "message": "Reinténtalo en un momento. Si sigue fallando, revisa los registros del servidor."
+  },
+  "errors_next_notFound": {
+    "message": "Actualiza la lista y confirma que los registros solicitados siguen existiendo."
+  },
+  "errors_next_generic": {
+    "message": "Reintenta la solicitud. Si el problema continúa, revisa el diagnóstico del servidor."
+  },
+  "commandPalette_open": {
+    "message": "Paleta de comandos"
+  },
+  "commandPalette_placeholder": {
+    "message": "Escribe un comando o busca..."
+  },
+  "commandPalette_noResults": {
+    "message": "No hay comandos que coincidan"
+  },
+  "commandPalette_commands_openFeeds": {
+    "message": "Abrir Fuentes"
+  },
+  "commandPalette_commands_openArticles": {
+    "message": "Abrir Actualizaciones"
+  },
+  "commandPalette_commands_openReports": {
+    "message": "Abrir Informes"
+  },
+  "commandPalette_commands_openMonitors": {
+    "message": "Abrir Monitores"
+  },
+  "commandPalette_commands_openActivity": {
+    "message": "Abrir Actividad"
+  },
+  "commandPalette_commands_openTemplates": {
+    "message": "Abrir Plantillas"
+  },
+  "commandPalette_commands_refresh": {
+    "message": "Actualizar la vista actual"
+  },
+  "commandPalette_commands_openSettings": {
+    "message": "Abrir configuración"
+  },
+  "commandPalette_commands_startTour": {
+    "message": "Iniciar visita guiada"
+  },
+  "keyboardShortcuts_title": {
+    "message": "Atajos de teclado"
+  },
+  "keyboardShortcuts_commandPalette": {
+    "message": "Paleta de comandos"
+  },
+  "keyboardShortcuts_refresh": {
+    "message": "Actualizar"
+  },
+  "keyboardShortcuts_focusSearch": {
+    "message": "Ir a la búsqueda"
+  },
+  "keyboardShortcuts_showHelp": {
+    "message": "Mostrar atajos"
+  },
+  "emptyState_feeds_description": {
+    "message": "Las fuentes son lo que tus monitores comprueban en busca de contenido nuevo."
+  },
+  "emptyState_feeds_primaryCta": {
+    "message": "Añade tu primera fuente"
+  },
+  "emptyState_feeds_secondaryCta": {
+    "message": "Importar desde OPML"
+  },
+  "emptyState_monitors_description": {
+    "message": "Los monitores se ejecutan según una programación para obtener y procesar contenido de tus fuentes."
+  },
+  "emptyState_monitors_primaryCta": {
+    "message": "Crea tu primer monitor"
+  },
+  "emptyState_activity_description": {
+    "message": "Actividad muestra el historial de ejecuciones de los monitores. Configura un monitor para empezar a ver actividad aquí."
+  },
+  "emptyState_activity_primaryCta": {
+    "message": "Configurar un monitor"
+  },
+  "emptyState_articles_title": {
+    "message": "Aún no hay actualizaciones"
+  },
+  "emptyState_articles_description": {
+    "message": "Las actualizaciones son el contenido recopilado en las ejecuciones correctas de los monitores, listo para revisar."
+  },
+  "emptyState_articles_primaryCta": {
+    "message": "Configura un monitor para empezar a recopilar actualizaciones"
+  },
+  "emptyState_reports_description": {
+    "message": "Los informes se generan a partir de las ejecuciones de los monitores con tus plantillas."
+  },
+  "emptyState_reports_primaryCta": {
+    "message": "Ejecuta un monitor para generar tu primer informe"
+  },
+  "emptyState_templates_description": {
+    "message": "Las plantillas definen el formato y la estructura de los informes generados."
+  },
+  "emptyState_templates_primaryCta": {
+    "message": "Crear una plantilla"
+  },
+  "alerts_rulesTitle": {
+    "message": "Reglas de alerta de contenido"
+  },
+  "alerts_inboxTitle": {
+    "message": "Bandeja de alertas"
+  },
+  "alerts_inboxDescription": {
+    "message": "Revisa por qué coincidió un elemento nuevo y márcalo como leído o descártalo de la cola activa."
+  },
+  "alerts_createRule": {
+    "message": "Crear regla"
+  },
+  "alerts_saveRule": {
+    "message": "Guardar regla"
+  },
+  "alerts_emptyRules": {
+    "message": "Aún no hay reglas de alerta de contenido."
+  },
+  "alerts_emptyInbox": {
+    "message": "Ninguna alerta de contenido coincide con estos filtros."
+  },
+  "alerts_disabled": {
+    "message": "Desactivada"
+  },
+  "alerts_enabledTooltip": {
+    "message": "Activa o pausa esta regla de alerta de contenido"
+  },
+  "alerts_sourceLink": {
+    "message": "Fuente"
+  },
+  "alerts_itemLink": {
+    "message": "Elemento"
+  },
+  "alerts_untitled": {
+    "message": "Alerta sin título"
+  },
+  "alerts_noWatchlist": {
+    "message": "Selecciona una lista de seguimiento para gestionar las reglas de alerta de contenido y revisar los elementos coincidentes."
+  },
+  "alerts_loadRulesError": {
+    "message": "No se pudieron cargar las reglas de alerta de contenido"
+  },
+  "alerts_loadAlertsError": {
+    "message": "No se pudieron cargar las alertas de contenido"
+  },
+  "alerts_updateRuleSuccess": {
+    "message": "Regla de alerta de contenido actualizada."
+  },
+  "alerts_updateRuleError": {
+    "message": "No se pudo actualizar la regla de alerta de contenido."
+  },
+  "alerts_deleteConfirmTitle": {
+    "message": "¿Eliminar la regla de alerta de contenido?"
+  },
+  "alerts_deleteConfirmContent": {
+    "message": "Se eliminará la regla y se conservará el historial de alertas existente."
+  },
+  "alerts_deleteSuccess": {
+    "message": "Regla de alerta de contenido eliminada."
+  },
+  "alerts_deleteError": {
+    "message": "No se pudo eliminar la regla de alerta de contenido."
+  },
+  "alerts_updateAlertSuccess": {
+    "message": "Alerta actualizada."
+  },
+  "alerts_updateAlertError": {
+    "message": "No se pudo actualizar la alerta."
+  },
+  "alerts_totalItems": {
+    "message": "{{total}} alertas"
+  },
+  "alerts_validation_required": {
+    "message": "El nombre y el patrón son obligatorios"
+  },
+  "alerts_validation_saveFailed": {
+    "message": "No se pudo guardar la regla de alerta de contenido"
+  },
+  "alerts_form_name": {
+    "message": "Nombre de la regla"
+  },
+  "alerts_form_kind": {
+    "message": "Tipo de regla"
+  },
+  "alerts_form_matchMode": {
+    "message": "Modo de coincidencia"
+  },
+  "alerts_form_severity": {
+    "message": "Gravedad"
+  },
+  "alerts_form_pattern": {
+    "message": "Patrón"
+  },
+  "alerts_filters_status": {
+    "message": "Estado de la alerta"
+  },
+  "alerts_filters_severity": {
+    "message": "Gravedad"
+  },
+  "alerts_filters_rule": {
+    "message": "Regla"
+  },
+  "alerts_filters_search": {
+    "message": "Buscar alertas"
+  },
+  "alerts_filters_allRules": {
+    "message": "Todas las reglas"
+  },
+  "alerts_filters_allSeverity": {
+    "message": "Todas las gravedades"
+  },
+  "alerts_actions_markRead": {
+    "message": "Marcar como leída"
+  },
+  "alerts_actions_markUnread": {
+    "message": "Marcar como no leída"
+  },
+  "alerts_actions_dismiss": {
+    "message": "Descartar"
+  },
+  "alerts_ids_item": {
+    "message": "Elemento #{{id}}"
+  },
+  "alerts_ids_run": {
+    "message": "Ejecución #{{id}}"
+  },
+  "healthBar_toggleLabel": {
+    "message": "Mostrar u ocultar la barra de estado"
+  },
+  "healthBar_refresh": {
+    "message": "Actualizar"
+  },
+  "healthBar_noData": {
+    "message": "Aún no hay datos de la lista de seguimiento"
+  },
+  "healthBar_feedsSummary": {
+    "message": "{{count}} fuentes"
+  },
+  "healthBar_monitorsActive": {
+    "message": "{{count}} monitores activos"
+  },
+  "healthBar_lastRun": {
+    "message": "Última ejecución {{time}}"
+  },
+  "healthBar_nextRun": {
+    "message": "Próxima ejecución {{time}}"
+  },
+  "healthBar_lastChecked": {
+    "message": "Comprobado {{time}}"
+  },
+  "healthBar_runningNow": {
+    "message": "en ejecución"
+  },
+  "healthBar_articlesPending": {
+    "message": "{{count}} actualizaciones pendientes"
+  },
+  "healthBar_attentionTooltip": {
+    "message": "{{count}} elementos requieren atención"
+  },
+  "healthBar_feedsDegraded": {
+    "message": "{{count}} por revisar"
+  },
+  "healthBar_monitorsAttention": {
+    "message": "{{count}} por corregir"
+  },
+  "healthBar_runsRunning": {
+    "message": "{{count}} en ejecución"
+  },
+  "healthBar_runsFailed": {
+    "message": "{{count}} fallidas"
+  },
+  "healthBar_runsFailedDetail": {
+    "message": "{{count}} fallos recientes"
+  },
+  "healthBar_openActivityFailures": {
+    "message": "Abrir Actividad ({{count}} fallidas)"
+  },
+  "healthBar_articlesUnread": {
+    "message": "sin leer"
+  },
+  "healthBar_showAllViews": {
+    "message": "Mostrar todas las vistas"
+  },
+  "help_docs": {
+    "message": "Documentación de las listas de seguimiento"
+  },
+  "help_learnMore": {
+    "message": "Más información"
+  },
+  "help_learnMoreTab": {
+    "message": "Más información: {{tab}}"
+  },
+  "help_reportIssue": {
+    "message": "Informar de un problema"
+  },
+  "help_openTopic": {
+    "message": "Abrir la ayuda sobre {{topic}}"
+  },
+  "help_tabs_overview": {
+    "message": "Guía de Resumen"
+  },
+  "help_tabs_sources": {
+    "message": "Configuración de fuentes"
+  },
+  "help_tabs_jobs": {
+    "message": "Programación de monitores"
+  },
+  "help_tabs_runs": {
+    "message": "Guía de Actividad"
+  },
+  "help_tabs_items": {
+    "message": "Revisión de actualizaciones"
+  },
+  "help_tabs_alerts": {
+    "message": "Guía de alertas"
+  },
+  "help_tabs_outputs": {
+    "message": "Guía de informes"
+  },
+  "help_tabs_templates": {
+    "message": "Creación de plantillas"
+  },
+  "help_tabs_settings": {
+    "message": "Configuración del espacio de trabajo"
+  },
+  "help_topics_opml_label": {
+    "message": "Importación de fuentes OPML"
+  },
+  "help_topics_opml_title": {
+    "message": "Importa muchas fuentes rápidamente"
+  },
+  "help_topics_opml_description": {
+    "message": "Usa OPML al traer listas de fuentes desde otro lector: la configuración lleva minutos en lugar de introducirlas a mano."
+  },
+  "help_topics_cron_label": {
+    "message": "programación con cron"
+  },
+  "help_topics_cron_title": {
+    "message": "Define una programación fiable para el monitor"
+  },
+  "help_topics_cron_description": {
+    "message": "Empieza con los preajustes de ejecución diaria o en días laborables. Usa cron solo cuando necesites una hora personalizada exacta."
+  },
+  "help_topics_ttl_label": {
+    "message": "periodo de conservación"
+  },
+  "help_topics_ttl_title": {
+    "message": "Controla cuánto tiempo están disponibles los informes"
+  },
+  "help_topics_ttl_description": {
+    "message": "Define la conservación para mantener los informes solo el tiempo que necesite tu flujo de revisión antes de la limpieza automática."
+  },
+  "help_topics_jinja2_label": {
+    "message": "Plantillas Jinja2"
+  },
+  "help_topics_jinja2_title": {
+    "message": "Personaliza el formato del informe"
+  },
+  "help_topics_jinja2_description": {
+    "message": "Empieza con una plantilla de informe predefinida y luego edita las secciones para dar forma al tono, la estructura y el guion de audio."
+  },
+  "help_topics_claimClusters_label": {
+    "message": "seguimiento de afirmaciones"
+  },
+  "help_topics_claimClusters_title": {
+    "message": "Sigue afirmaciones repetidas entre fuentes"
+  },
+  "help_topics_claimClusters_description": {
+    "message": "Suscríbete a grupos de afirmaciones para seguir cómo evoluciona la misma afirmación en distintas fuentes sin etiquetar a mano."
+  },
+  "sources_title": {
+    "message": "Fuentes"
+  },
+  "sources_addSource": {
+    "message": "Añadir fuente"
+  },
+  "sources_editSource": {
+    "message": "Editar fuente"
+  },
+  "sources_searchPlaceholder": {
+    "message": "Buscar fuentes..."
+  },
+  "sources_filterByTag": {
+    "message": "Filtrar por etiqueta"
+  },
+  "sources_filterByType": {
+    "message": "Filtrar por tipo"
+  },
+  "sources_totalItems": {
+    "message": "{{total}} fuentes"
+  },
+  "sources_fetchError": {
+    "message": "No se pudieron cargar las fuentes"
+  },
+  "sources_saveError": {
+    "message": "No se pudo guardar la fuente"
+  },
+  "sources_deleteError": {
+    "message": "No se pudo eliminar la fuente"
+  },
+  "sources_toggleError": {
+    "message": "No se pudo actualizar la fuente"
+  },
+  "sources_created": {
+    "message": "Fuente creada"
+  },
+  "sources_updated": {
+    "message": "Fuente actualizada"
+  },
+  "sources_deleted": {
+    "message": "Fuente eliminada"
+  },
+  "sources_undoDeleteTitle": {
+    "message": "Fuente eliminada"
+  },
+  "sources_undoDeleteDescription": {
+    "message": "Deshacer restaura las etiquetas, los grupos y el estado activo de esta fuente durante {{seconds}} segundos."
+  },
+  "sources_undoBulkDeleteTitle": {
+    "message": "{{count}} fuentes eliminadas"
+  },
+  "sources_undoBulkDeleteDescription": {
+    "message": "Deshacer restaura las fuentes eliminadas, sus etiquetas, grupos y estados activos durante {{seconds}} segundos."
+  },
+  "sources_undoBulkDeleteVariableWindowHint": {
+    "message": "Algunas fuentes caducan antes; usa Deshacer antes de que termine este temporizador."
+  },
+  "sources_undoBulkRestorePartialError": {
+    "message": "{{restored}} restauradas, {{failed}} no se pudieron restaurar. Actualiza Fuentes y reinténtalo mientras el temporizador de deshacer siga activo."
+  },
+  "sources_undoRestoreError": {
+    "message": "No se pudo restaurar esta fuente. Actualiza Fuentes y reinténtalo mientras el temporizador de deshacer siga activo."
+  },
+  "sources_enabled": {
+    "message": "Fuente activada"
+  },
+  "sources_disabled": {
+    "message": "Fuente desactivada"
+  },
+  "sources_toggleActiveAria": {
+    "message": "Cambiar estado activo de {{name}}"
+  },
+  "sources_selectSourceAria": {
+    "message": "Seleccionar {{name}}"
+  },
+  "sources_deleteConfirm": {
+    "message": "¿Eliminar esta fuente?"
+  },
+  "sources_deleteConfirmDescription": {
+    "message": "Puedes deshacer esta eliminación durante {{seconds}} segundos."
+  },
+  "sources_deleteConfirmForce": {
+    "message": "Eliminar de todos modos"
+  },
+  "sources_deleteConfirmInUseTitle": {
+    "message": "Hay monitores activos que usan esta fuente"
+  },
+  "sources_deleteUsageLookupError": {
+    "message": "No se pudo comprobar si algún monitor activo la usa antes de eliminarla."
+  },
+  "sources_never": {
+    "message": "Nunca"
+  },
+  "sources_groupFilterError": {
+    "message": "No se pudo cargar el filtro de grupos"
+  },
+  "sources_export": {
+    "message": "Exportar OPML"
+  },
+  "sources_exported": {
+    "message": "OPML exportado"
+  },
+  "sources_exportError": {
+    "message": "No se pudo exportar el OPML"
+  },
+  "sources_import": {
+    "message": "Importar OPML"
+  },
+  "sources_importTitle": {
+    "message": "Importar OPML"
+  },
+  "sources_importDrop": {
+    "message": "Suelta aquí el archivo OPML o haz clic para subirlo"
+  },
+  "sources_importHint": {
+    "message": "Admite exportaciones OPML estándar"
+  },
+  "sources_imported": {
+    "message": "OPML importado"
+  },
+  "sources_importError": {
+    "message": "No se pudo importar el OPML"
+  },
+  "sources_importGroup": {
+    "message": "Asignar grupo"
+  },
+  "sources_importGroupPlaceholder": {
+    "message": "Ninguno"
+  },
+  "sources_importTags": {
+    "message": "Aplicar etiquetas"
+  },
+  "sources_importTagsPlaceholder": {
+    "message": "Seleccionar etiquetas"
+  },
+  "sources_importActive": {
+    "message": "Marcar como activas"
+  },
+  "sources_importSelectedFile": {
+    "message": "Seleccionado: {{file}}"
+  },
+  "sources_importPreviewError": {
+    "message": "No se pudo previsualizar el archivo OPML"
+  },
+  "sources_importPreviewLookupError": {
+    "message": "No se pudieron cargar las fuentes existentes para comprobar duplicados."
+  },
+  "sources_importPreviewLoadingExisting": {
+    "message": "Cargando las fuentes existentes para comprobar duplicados..."
+  },
+  "sources_importPreviewSummaryTitle": {
+    "message": "Resumen de la comprobación previa"
+  },
+  "sources_importPreviewSummary": {
+    "message": "{{ready}} listas, {{duplicateExisting}} duplicadas de existentes, {{duplicateFile}} duplicadas en el archivo, {{invalidUrl}} URL no válidas, {{missingUrl}} sin URL."
+  },
+  "sources_importPreviewParseError": {
+    "message": "No se pudo analizar este archivo OPML. Comprueba que contiene nodos outline con atributos xmlUrl."
+  },
+  "sources_importPreviewNothingToImport": {
+    "message": "No hay entradas de fuentes válidas para importar."
+  },
+  "sources_importPreviewStatusTitle": {
+    "message": "Estado de la comprobación previa"
+  },
+  "sources_importPreviewStatus_ready": {
+    "message": "Lista"
+  },
+  "sources_importPreviewStatus_duplicate_existing": {
+    "message": "Duplicada (existente)"
+  },
+  "sources_importPreviewStatus_duplicate_file": {
+    "message": "Duplicada (archivo)"
+  },
+  "sources_importPreviewStatus_missing_url": {
+    "message": "Falta la URL"
+  },
+  "sources_importPreviewStatus_invalid_url": {
+    "message": "URL no válida"
+  },
+  "sources_importSummary": {
+    "message": "Resumen de la importación"
+  },
+  "sources_importSummaryDesc": {
+    "message": "{{created}} creadas, {{skipped}} omitidas, {{errors}} errores"
+  },
+  "sources_importRetryFailed": {
+    "message": "Reintentar solo las fallidas"
+  },
+  "sources_importRetryFailedNone": {
+    "message": "No hay fuentes fallidas que se puedan reintentar."
+  },
+  "sources_importRetryFailedError": {
+    "message": "No se pudieron reintentar las fuentes fallidas."
+  },
+  "sources_importExportFailedCsv": {
+    "message": "Exportar fallidas en CSV"
+  },
+  "sources_importExportFailedJson": {
+    "message": "Exportar fallidas en JSON"
+  },
+  "sources_importReasonCode": {
+    "message": "Código de motivo"
+  },
+  "sources_selectedCount": {
+    "message": "{{count}} seleccionadas"
+  },
+  "sources_bulkEnable": {
+    "message": "Activar"
+  },
+  "sources_bulkEnableConfirmTitle": {
+    "message": "¿Activar las fuentes seleccionadas?"
+  },
+  "sources_bulkDisable": {
+    "message": "Desactivar"
+  },
+  "sources_bulkDisableConfirmTitle": {
+    "message": "¿Desactivar las fuentes seleccionadas?"
+  },
+  "sources_bulkToggleConfirmDescription": {
+    "message": "{{total}} seleccionadas ({{active}} activas, {{inactive}} inactivas). {{impacted}} cambiarán de estado."
+  },
+  "sources_moveSelectGroup": {
+    "message": "Mover a un grupo"
+  },
+  "sources_moveTargetNone": {
+    "message": "Sin grupo"
+  },
+  "sources_moveUnknownGroup": {
+    "message": "Grupo seleccionado"
+  },
+  "sources_bulkMove": {
+    "message": "Mover"
+  },
+  "sources_bulkMoveConfirmTitle": {
+    "message": "¿Mover {{count}} fuentes seleccionadas?"
+  },
+  "sources_bulkMoveConfirmDescription": {
+    "message": "Las fuentes se asignarán a {{group}}."
+  },
+  "sources_bulkMoveError": {
+    "message": "No se pudo completar el movimiento en lote"
+  },
+  "sources_bulkMovePartial": {
+    "message": "{{success}} fuentes movidas, {{failed}} con error"
+  },
+  "sources_undoBulkMoveTitle": {
+    "message": "{{count}} fuentes movidas"
+  },
+  "sources_undoBulkMoveDescription": {
+    "message": "Deshacer restaura las asignaciones de grupo anteriores durante {{seconds}} segundos."
+  },
+  "sources_undoBulkMovePartialError": {
+    "message": "{{restored}} restauradas, {{failed}} no se pudieron restaurar"
+  },
+  "sources_bulkDelete": {
+    "message": "Eliminar"
+  },
+  "sources_bulkDeleteConfirmTitle": {
+    "message": "¿Eliminar {{count}} fuentes seleccionadas?"
+  },
+  "sources_bulkDeleteConfirmDescription": {
+    "message": "Se eliminarán {{count}} fuentes ({{active}} activas, {{inactive}} inactivas). Puedes deshacerlo durante {{seconds}} segundos."
+  },
+  "sources_bulkUpdatePartial": {
+    "message": "{{success}} fuentes actualizadas, {{failed}} con error"
+  },
+  "sources_bulkDeletePartial": {
+    "message": "{{success}} fuentes eliminadas, {{failed}} con error"
+  },
+  "sources_bulkDeleteError": {
+    "message": "No se pudo completar la eliminación en lote"
+  },
+  "sources_bulkError": {
+    "message": "No se pudo completar la actualización en lote"
+  },
+  "sources_undoBulkToggleTitle": {
+    "message": "{{count}} fuentes actualizadas"
+  },
+  "sources_undoBulkToggleDescription": {
+    "message": "Deshacer restaura los estados anteriores de las fuentes durante {{seconds}} segundos."
+  },
+  "sources_undoBulkTogglePartialError": {
+    "message": "{{restored}} restauradas, {{failed}} no se pudieron restaurar"
+  },
+  "sources_checkNowForSourceAria": {
+    "message": "Comprobar ahora {{name}}"
+  },
+  "sources_editSourceAria": {
+    "message": "Editar {{name}}"
+  },
+  "sources_deleteSourceAria": {
+    "message": "Eliminar {{name}}"
+  },
+  "sources_columns_name": {
+    "message": "Nombre"
+  },
+  "sources_columns_type": {
+    "message": "Tipo"
+  },
+  "sources_columns_tags": {
+    "message": "Etiquetas"
+  },
+  "sources_columns_active": {
+    "message": "Activa"
+  },
+  "sources_columns_status": {
+    "message": "Estado"
+  },
+  "sources_columns_actions": {
+    "message": "Acciones"
+  },
+  "sources_types_rss": {
+    "message": "Feed RSS"
+  },
+  "sources_types_site": {
+    "message": "Sitio web"
+  },
+  "sources_types_forum": {
+    "message": "Foro"
+  },
+  "sources_types_forumComingSoon": {
+    "message": "Foro (próximamente)"
+  },
+  "sources_form_name": {
+    "message": "Nombre"
+  },
+  "sources_form_nameRequired": {
+    "message": "Introduce un nombre"
+  },
+  "sources_form_nameTooLong": {
+    "message": "El nombre debe tener menos de 200 caracteres"
+  },
+  "sources_form_namePlaceholder": {
+    "message": "p. ej., Noticias tecnológicas diarias"
+  },
+  "sources_form_urlRequired": {
+    "message": "Introduce una URL"
+  },
+  "sources_form_urlInvalid": {
+    "message": "Introduce una URL válida"
+  },
+  "sources_form_urlPlaceholder": {
+    "message": "p. ej., https://example.com/feed.xml"
+  },
+  "sources_form_testSource": {
+    "message": "Probar fuente"
+  },
+  "sources_form_testSourceHint": {
+    "message": "Hace una obtención rápida de vista previa para esta fuente. Se prueban los cambios de URL o tipo sin guardar."
+  },
+  "sources_form_testSourceDraftHint": {
+    "message": "Usa Probar fuente para validar la conectividad de la URL y el tipo antes de guardar."
+  },
+  "sources_form_testSourceRequiresSave": {
+    "message": "Crea primero esta fuente y luego usa Probar fuente para comprobar que es accesible."
+  },
+  "sources_form_testSourceNoItems": {
+    "message": "La prueba terminó, pero no devolvió elementos de vista previa."
+  },
+  "sources_form_testSourceErrorHintForumDisabled": {
+    "message": "Las fuentes de foros aún no están disponibles. Cambia el tipo a Feed RSS o Sitio web."
+  },
+  "sources_form_testSourceErrorHintYoutube": {
+    "message": "Usa una URL de feed canónica de YouTube (channel_id o playlist_id) y reinténtalo."
+  },
+  "sources_form_testSourceErrorHintNotFound": {
+    "message": "Esta fuente guardada ya no existe. Actualiza las fuentes y vuelve a abrirla."
+  },
+  "sources_form_testSourceErrorHintNetwork": {
+    "message": "Comprueba la conexión con el servidor y vuelve a usar Probar fuente."
+  },
+  "sources_form_testSourceErrorHintGeneric": {
+    "message": "Revisa la URL y el tipo de fuente y reinténtalo. Si persiste, revisa los registros del servidor."
+  },
+  "sources_form_testSourceSummary": {
+    "message": "Resumen de la prueba"
+  },
+  "sources_form_type": {
+    "message": "Tipo"
+  },
+  "sources_form_typeRequired": {
+    "message": "Selecciona un tipo"
+  },
+  "sources_form_forumDisabledHelp": {
+    "message": "La supervisión de foros llegará pronto. Por ahora, usa Feed RSS o Sitio web."
+  },
+  "sources_form_tags": {
+    "message": "Etiquetas"
+  },
+  "sources_form_tagsPlaceholder": {
+    "message": "Añade o selecciona etiquetas"
+  },
+  "groups_title": {
+    "message": "Grupos"
+  },
+  "groups_create": {
+    "message": "Crear grupo"
+  },
+  "groups_edit": {
+    "message": "Editar grupo"
+  },
+  "groups_created": {
+    "message": "Grupo creado"
+  },
+  "groups_updated": {
+    "message": "Grupo actualizado"
+  },
+  "groups_createError": {
+    "message": "No se pudo crear el grupo"
+  },
+  "groups_updateError": {
+    "message": "No se pudo actualizar el grupo"
+  },
+  "groups_deleteConfirm": {
+    "message": "¿Eliminar este grupo?"
+  },
+  "groups_deleted": {
+    "message": "Grupo eliminado"
+  },
+  "groups_deleteError": {
+    "message": "No se pudo eliminar el grupo"
+  },
+  "groups_parentCycleError": {
+    "message": "No se puede mover un grupo dentro de sí mismo ni de uno de sus descendientes."
+  },
+  "groups_nameRequired": {
+    "message": "Introduce un nombre"
+  },
+  "groups_descriptionPlaceholder": {
+    "message": "Descripción opcional"
+  },
+  "groups_none": {
+    "message": "Ninguno"
+  },
+  "groups_fields_name": {
+    "message": "Nombre"
+  },
+  "groups_fields_description": {
+    "message": "Descripción"
+  },
+  "groups_fields_parent": {
+    "message": "Grupo principal"
+  },
+  "jobs_title": {
+    "message": "Monitores"
+  },
+  "jobs_description": {
+    "message": "Crea monitores que obtengan y procesen automáticamente las actualizaciones de tus fuentes."
+  },
+  "jobs_addJob": {
+    "message": "Añadir monitor"
+  },
+  "jobs_editJob": {
+    "message": "Editar monitor"
+  },
+  "jobs_totalItems": {
+    "message": "{{total}} monitores"
+  },
+  "jobs_fetchError": {
+    "message": "No se pudieron cargar los monitores"
+  },
+  "jobs_saveError": {
+    "message": "No se pudo guardar el monitor"
+  },
+  "jobs_deleteError": {
+    "message": "No se pudo eliminar el monitor"
+  },
+  "jobs_toggleError": {
+    "message": "No se pudo actualizar el monitor"
+  },
+  "jobs_runError": {
+    "message": "No se pudo iniciar la ejecución"
+  },
+  "jobs_created": {
+    "message": "Monitor creado"
+  },
+  "jobs_updated": {
+    "message": "Monitor actualizado"
+  },
+  "jobs_deleted": {
+    "message": "Monitor eliminado"
+  },
+  "jobs_undoDeleteTitle": {
+    "message": "Monitor eliminado"
+  },
+  "jobs_undoDeleteDescription": {
+    "message": "Deshacer restaura la programación, el alcance de fuentes y la configuración de entrega de este monitor durante {{seconds}} segundos."
+  },
+  "jobs_undoRestoreError": {
+    "message": "No se pudo restaurar este monitor. Actualiza Monitores y reinténtalo mientras el temporizador de deshacer siga activo."
+  },
+  "jobs_enabled": {
+    "message": "Monitor activado"
+  },
+  "jobs_disabled": {
+    "message": "Monitor desactivado"
+  },
+  "jobs_toggleActiveAria": {
+    "message": "Cambiar estado activo de {{name}}"
+  },
+  "jobs_runTriggered": {
+    "message": "Ejecución iniciada"
+  },
+  "jobs_deleteConfirm": {
+    "message": "¿Eliminar este monitor?"
+  },
+  "jobs_deleteConfirmDescription": {
+    "message": "Puedes deshacer esta eliminación durante {{seconds}} segundos."
+  },
+  "jobs_deleteConfirmDeliveryWarning": {
+    "message": "Este monitor tiene configurada la entrega (correo electrónico, Chatbook). Si lo eliminas, se quitan las entregas programadas."
+  },
+  "jobs_runNow": {
+    "message": "Ejecutar ahora"
+  },
+  "jobs_runNowDisabledHint": {
+    "message": "Activa este monitor para ejecutarlo manualmente"
+  },
+  "jobs_compactSummary": {
+    "message": "{{scope}} • {{filters}} filtros"
+  },
+  "jobs_audioEnabledChip": {
+    "message": "Audio activado"
+  },
+  "jobs_previewForMonitorAria": {
+    "message": "Vista previa de {{name}}"
+  },
+  "jobs_editMonitorAria": {
+    "message": "Editar {{name}}"
+  },
+  "jobs_deleteMonitorAria": {
+    "message": "Eliminar {{name}}"
+  },
+  "jobs_noFilters": {
+    "message": "Sin filtros"
+  },
+  "jobs_never": {
+    "message": "Nunca"
+  },
+  "jobs_pending": {
+    "message": "Pendiente"
+  },
+  "jobs_notScheduled": {
+    "message": "Sin programar"
+  },
+  "jobs_columns_name": {
+    "message": "Nombre"
+  },
+  "jobs_columns_schedule": {
+    "message": "Programación"
+  },
+  "jobs_columns_scope": {
+    "message": "Fuentes"
+  },
+  "jobs_columns_filters": {
+    "message": "Filtros"
+  },
+  "jobs_columns_lastRun": {
+    "message": "Última ejecución"
+  },
+  "jobs_columns_nextRun": {
+    "message": "Próxima ejecución"
+  },
+  "jobs_columns_active": {
+    "message": "Activo"
+  },
+  "jobs_columns_actions": {
+    "message": "Acciones"
+  },
+  "jobs_form_name": {
+    "message": "Nombre"
+  },
+  "jobs_form_nameRequired": {
+    "message": "Introduce un nombre"
+  },
+  "jobs_form_nameTooLong": {
+    "message": "El nombre debe tener menos de 200 caracteres"
+  },
+  "jobs_form_namePlaceholder": {
+    "message": "p. ej., Noticias tecnológicas diarias"
+  },
+  "jobs_form_description": {
+    "message": "Descripción"
+  },
+  "jobs_form_descriptionPlaceholder": {
+    "message": "Descripción opcional de lo que hace este monitor"
+  },
+  "jobs_form_active": {
+    "message": "Activo"
+  },
+  "jobs_form_scope": {
+    "message": "Fuentes incluidas"
+  },
+  "jobs_form_scopeRequired": {
+    "message": "Selecciona al menos una fuente, un grupo o una etiqueta"
+  },
+  "jobs_form_scopeRemediation": {
+    "message": "Selecciona al menos una fuente, un grupo o una etiqueta antes de guardar."
+  },
+  "jobs_form_modeLabel": {
+    "message": "Modo de configuración"
+  },
+  "jobs_form_modeBasic": {
+    "message": "Básico"
+  },
+  "jobs_form_modeAdvanced": {
+    "message": "Avanzado"
+  },
+  "jobs_form_modeHelpBasic": {
+    "message": "El modo básico oculta los filtros opcionales y los ajustes finos de entrega para que configures un monitor más rápido."
+  },
+  "jobs_form_modeHelpAdvanced": {
+    "message": "El modo avanzado muestra todos los controles de programación, filtrado, conservación y entrega."
+  },
+  "jobs_form_modeHiddenSettingsNotice": {
+    "message": "La configuración avanzada se conserva y se sigue aplicando, pero queda oculta en el modo básico."
+  },
+  "jobs_form_scheduleTooFrequent": {
+    "message": "La programación es demasiado frecuente. El intervalo mínimo es de {{minutes}} minutos."
+  },
+  "jobs_form_scheduleRequiredForBasic": {
+    "message": "Define una programación antes de pasar a la revisión."
+  },
+  "jobs_form_schedule": {
+    "message": "Programación"
+  },
+  "jobs_form_emailRecipientsInvalidInline": {
+    "message": "Direcciones no válidas: {{emails}}"
+  },
+  "jobs_form_emailRecipientsInvalidSubmit": {
+    "message": "Corrige los destinatarios de correo no válidos antes de guardar."
+  },
+  "jobs_form_emailRecipientsRemediation": {
+    "message": "Quita o corrige las direcciones de destinatarios no válidas."
+  },
+  "jobs_form_audioBriefing": {
+    "message": "Informe de audio"
+  },
+  "jobs_form_audioVoice": {
+    "message": "Voz"
+  },
+  "jobs_form_audioSpeed": {
+    "message": "Velocidad"
+  },
+  "jobs_form_audioTargetMinutes": {
+    "message": "Duración objetivo (minutos)"
+  },
+  "jobs_form_audioHint": {
+    "message": "Activa informes hablados junto con los informes de texto. Mantén los valores predeterminados para configurarlo más rápido."
+  },
+  "jobs_form_audioPracticalHint": {
+    "message": "Valor práctico por defecto: voz Alloy a velocidad 1.0 y duración objetivo de 8 minutos; ajústalo tras la primera ejecución."
+  },
+  "jobs_form_audioItemCapHint": {
+    "message": "Por ahora, los informes de audio incluyen hasta 100 elementos por ejecución. Ajusta los filtros para una narración más centrada."
+  },
+  "jobs_form_showAudioAdvanced": {
+    "message": "Mostrar opciones de audio avanzadas"
+  },
+  "jobs_form_hideAudioAdvanced": {
+    "message": "Ocultar opciones de audio avanzadas"
+  },
+  "jobs_form_audioBackgroundTrack": {
+    "message": "URI de la pista de fondo"
+  },
+  "jobs_form_audioBackgroundTrackInvalid": {
+    "message": "La pista de fondo debe empezar por https://, http:// o file://."
+  },
+  "jobs_form_audioVoiceMap": {
+    "message": "Mapa de voces (JSON)"
+  },
+  "jobs_form_audioVoiceMapInvalid": {
+    "message": "El mapa de voces debe ser JSON válido con pares de cadenas marcador-voz."
+  },
+  "jobs_form_audioAdvancedHint": {
+    "message": "Usa las opciones avanzadas solo si necesitas mezclar una banda sonora o asignar voces personalizadas a cada participante."
+  },
+  "jobs_form_audioTestButton": {
+    "message": "Probar configuración de audio"
+  },
+  "jobs_form_audioTestHint": {
+    "message": "Genera una muestra breve para confirmar la voz y la velocidad antes de guardar."
+  },
+  "jobs_form_audioTestLoading": {
+    "message": "Generando muestra de audio..."
+  },
+  "jobs_form_audioTestReady": {
+    "message": "Muestra lista. Escúchala antes de guardar."
+  },
+  "jobs_form_audioTestError": {
+    "message": "No se pudo generar la muestra de audio. Revisa la voz y la velocidad y vuelve a intentarlo."
+  },
+  "jobs_form_audioTestSampleText": {
+    "message": "Muestra del informe de noticias destacadas. Es una comprobación rápida del audio antes de guardar tu monitor."
+  },
+  "jobs_form_audioTestContext": {
+    "message": "muestra de audio"
+  },
+  "jobs_form_filters": {
+    "message": "Filtros"
+  },
+  "jobs_form_presetMeceMd": {
+    "message": "Revisión estructurada (Markdown)"
+  },
+  "jobs_form_retentionDefault": {
+    "message": "Conservación predeterminada"
+  },
+  "jobs_form_retentionTemporary": {
+    "message": "Conservación temporal"
+  },
+  "jobs_form_retentionDefaultPlaceholder": {
+    "message": "Valor predeterminado del servidor"
+  },
+  "jobs_form_retentionTemporaryPlaceholder": {
+    "message": "Valor temporal predeterminado del servidor"
+  },
+  "jobs_form_retentionDefaultPreview": {
+    "message": "Se guarda internamente como {{seconds}} segundos"
+  },
+  "jobs_form_retentionTemporaryPreview": {
+    "message": "Se guarda internamente como {{seconds}} segundos"
+  },
+  "jobs_form_retentionUnit_seconds": {
+    "message": "Segundos"
+  },
+  "jobs_form_retentionUnit_minutes": {
+    "message": "Minutos"
+  },
+  "jobs_form_retentionUnit_hours": {
+    "message": "Horas"
+  },
+  "jobs_form_retentionUnit_days": {
+    "message": "Días"
+  },
+  "jobs_form_retentionUnit_weeks": {
+    "message": "Semanas"
+  },
+  "jobs_form_presetHint": {
+    "message": "Los preajustes rellenan la plantilla y la entrega predeterminadas. La revisión estructurada agrupa el contenido en secciones sin solapamientos para revisarlo más fácilmente."
+  },
+  "jobs_form_previewLoadError": {
+    "message": "No se pudieron cargar los candidatos de muestra de este monitor."
+  },
+  "jobs_form_previewCreateHint": {
+    "message": "Guarda este monitor una vez para cargar candidatos de muestra en la vista previa de filtros en directo."
+  },
+  "jobs_form_liveSummaryTitle": {
+    "message": "Resumen de la configuración"
+  },
+  "jobs_form_liveSummary_unnamed": {
+    "message": "Monitor sin título"
+  },
+  "jobs_form_liveSummary_scope": {
+    "message": "Alcance"
+  },
+  "jobs_form_liveSummary_schedule": {
+    "message": "Programación"
+  },
+  "jobs_form_liveSummary_filters": {
+    "message": "Filtros"
+  },
+  "jobs_form_liveSummary_notScheduled": {
+    "message": "Sin programar"
+  },
+  "jobs_form_liveSummary_filtersConfigured": {
+    "message": "{{count}} filtros configurados"
+  },
+  "jobs_form_liveSummary_noFilters": {
+    "message": "No hay filtros configurados"
+  },
+  "jobs_form_steps_scope": {
+    "message": "Alcance"
+  },
+  "jobs_form_steps_schedule": {
+    "message": "Programación"
+  },
+  "jobs_form_steps_output": {
+    "message": "Salida"
+  },
+  "jobs_form_steps_review": {
+    "message": "Revisión"
+  },
+  "jobs_form_steps_back": {
+    "message": "Atrás"
+  },
+  "jobs_form_steps_next": {
+    "message": "Siguiente"
+  },
+  "jobs_form_steps_reviewTitle": {
+    "message": "Revisar la configuración del monitor"
+  },
+  "jobs_form_steps_reviewScope": {
+    "message": "Alcance"
+  },
+  "jobs_form_steps_reviewSchedule": {
+    "message": "Programación"
+  },
+  "jobs_form_steps_reviewOutput": {
+    "message": "Plantilla de salida"
+  },
+  "jobs_form_steps_reviewAudio": {
+    "message": "Informe de audio"
+  },
+  "jobs_form_steps_reviewHint": {
+    "message": "Usa Crear/Guardar para terminar este monitor."
+  },
+  "jobs_noFeeds": {
+    "message": "No hay fuentes seleccionadas"
+  },
+  "jobs_scope_sources": {
+    "message": "Fuentes"
+  },
+  "jobs_scope_groups": {
+    "message": "Grupos"
+  },
+  "jobs_scope_tags": {
+    "message": "Etiquetas"
+  },
+  "jobs_scope_selectSources": {
+    "message": "Selecciona las fuentes que incluir"
+  },
+  "jobs_scope_selectGroups": {
+    "message": "Selecciona los grupos que incluir"
+  },
+  "jobs_scope_selectTags": {
+    "message": "Selecciona las etiquetas que incluir"
+  },
+  "jobs_scope_sourcesHelp": {
+    "message": "El monitor obtendrá contenido directamente de las fuentes seleccionadas"
+  },
+  "jobs_scope_groupsHelp": {
+    "message": "El monitor obtendrá contenido de todas las fuentes de los grupos seleccionados"
+  },
+  "jobs_scope_tagsHelp": {
+    "message": "El monitor obtendrá contenido de todas las fuentes con las etiquetas seleccionadas"
+  },
+  "jobs_preview_button": {
+    "message": "Vista previa"
+  },
+  "jobs_preview_title": {
+    "message": "Vista previa del monitor"
+  },
+  "jobs_preview_empty": {
+    "message": "No hay datos de vista previa"
+  },
+  "jobs_preview_columns_title": {
+    "message": "Título"
+  },
+  "jobs_preview_columns_decision": {
+    "message": "Decisión"
+  },
+  "jobs_preview_columns_action": {
+    "message": "Acción"
+  },
+  "jobs_preview_columns_source": {
+    "message": "Fuente"
+  },
+  "filters_noFilters": {
+    "message": "No hay filtros configurados. Se incluirán todos los elementos."
+  },
+  "filters_addFilter": {
+    "message": "Añadir filtro"
+  },
+  "filters_previewImpact": {
+    "message": "Previsualizar el efecto"
+  },
+  "filters_keywordsPlaceholder": {
+    "message": "Introduce palabras clave"
+  },
+  "filters_authorsPlaceholder": {
+    "message": "Introduce nombres de autores"
+  },
+  "filters_regexPlaceholder": {
+    "message": "Patrón de expresión regular"
+  },
+  "filters_regexFlags": {
+    "message": "Indicadores"
+  },
+  "filters_regexExamples": {
+    "message": "Ejemplos: sponsored|promo, (?i)breaking, \\bAI\\b"
+  },
+  "filters_regexInvalid": {
+    "message": "El patrón regex no es válido: {{error}}"
+  },
+  "filters_matchAny": {
+    "message": "Coincidir con alguno"
+  },
+  "filters_matchAll": {
+    "message": "Coincidir con todos"
+  },
+  "filters_fieldTitle": {
+    "message": "Título"
+  },
+  "filters_fieldSummary": {
+    "message": "Resumen"
+  },
+  "filters_fieldContent": {
+    "message": "Contenido"
+  },
+  "filters_fieldAuthor": {
+    "message": "Autor"
+  },
+  "filters_startDate": {
+    "message": "Fecha de inicio"
+  },
+  "filters_endDate": {
+    "message": "Fecha de fin"
+  },
+  "filters_preview_title": {
+    "message": "Vista previa de filtros con muestra"
+  },
+  "filters_preview_loading": {
+    "message": "Cargando candidatos de muestra..."
+  },
+  "filters_preview_empty": {
+    "message": "No hay candidatos de muestra."
+  },
+  "filters_preview_unavailable": {
+    "message": "Vista previa de muestra no disponible."
+  },
+  "filters_summary_matchAny": {
+    "message": "cualquier término"
+  },
+  "filters_summary_matchAll": {
+    "message": "todos los términos"
+  },
+  "filters_summary_keyword": {
+    "message": "{{action}} elementos que contienen {{keywords}} ({{matchLabel}})."
+  },
+  "filters_summary_keywordEmpty": {
+    "message": "{{action}} elementos; aún no hay palabras clave."
+  },
+  "filters_summary_author": {
+    "message": "{{action}} elementos de {{authors}}."
+  },
+  "filters_summary_authorEmpty": {
+    "message": "{{action}} elementos; aún no hay lista de autores."
+  },
+  "filters_summary_regex": {
+    "message": "{{action}} cuando {{field}} coincide con {{pattern}}."
+  },
+  "filters_summary_regexMissingPattern": {
+    "message": "(falta el patrón)"
+  },
+  "filters_summary_dateRange": {
+    "message": "{{action}} elementos publicados entre {{since}} y {{until}}."
+  },
+  "filters_summary_anyDate": {
+    "message": "cualquier fecha"
+  },
+  "filters_summary_fallback": {
+    "message": "{{action}} con el filtro de tipo {{type}}."
+  },
+  "filters_help": {
+    "message": "Los filtros determinan qué elementos se incluyen, se excluyen o se marcan durante las ejecuciones del monitor. Los filtros de inclusión requieren al menos una coincidencia."
+  },
+  "schedule_presets": {
+    "message": "Preajustes de programación"
+  },
+  "schedule_custom": {
+    "message": "Programación personalizada"
+  },
+  "schedule_cronPlaceholder": {
+    "message": "Expresión cron (avanzado), p. ej., 0 9 * * MON"
+  },
+  "schedule_apply": {
+    "message": "Aplicar"
+  },
+  "schedule_clear": {
+    "message": "Borrar"
+  },
+  "schedule_preview": {
+    "message": "Vista previa"
+  },
+  "schedule_timezone": {
+    "message": "Zona horaria"
+  },
+  "schedule_hour": {
+    "message": "Hora"
+  },
+  "schedule_minute": {
+    "message": "Minuto"
+  },
+  "schedule_weekday": {
+    "message": "Día de la semana"
+  },
+  "schedule_weekdayOption_MON": {
+    "message": "Lunes"
+  },
+  "schedule_weekdayOption_TUE": {
+    "message": "Martes"
+  },
+  "schedule_weekdayOption_WED": {
+    "message": "Miércoles"
+  },
+  "schedule_weekdayOption_THU": {
+    "message": "Jueves"
+  },
+  "schedule_weekdayOption_FRI": {
+    "message": "Viernes"
+  },
+  "schedule_weekdayOption_SAT": {
+    "message": "Sábado"
+  },
+  "schedule_weekdayOption_SUN": {
+    "message": "Domingo"
+  },
+  "schedule_preset_hourly_label": {
+    "message": "Cada hora"
+  },
+  "schedule_preset_hourly_description": {
+    "message": "Se ejecuta una vez cada hora en el minuto seleccionado."
+  },
+  "schedule_preset_every6hours_label": {
+    "message": "Cada 6 horas"
+  },
+  "schedule_preset_every6hours_description": {
+    "message": "Se ejecuta cuatro veces al día en el minuto seleccionado."
+  },
+  "schedule_preset_daily_label": {
+    "message": "Diariamente"
+  },
+  "schedule_preset_daily_description": {
+    "message": "Se ejecuta todos los días a la hora seleccionada."
+  },
+  "schedule_preset_weekly_label": {
+    "message": "Semanalmente"
+  },
+  "schedule_preset_weekly_description": {
+    "message": "Se ejecuta una vez por semana el día y a la hora seleccionados."
+  },
+  "schedule_beginnerHint": {
+    "message": "A la mayoría le bastan los preajustes. Activa cron solo para horarios poco habituales."
+  },
+  "schedule_advancedLabel": {
+    "message": "Usar cron personalizado (avanzado)"
+  },
+  "schedule_advancedOptionalHint": {
+    "message": "A la mayoría le bastan los preajustes. Activa cron solo para horarios poco habituales."
+  },
+  "schedule_cronFieldOrderHint": {
+    "message": "Orden de los campos: minuto hora día-del-mes mes día-de-la-semana."
+  },
+  "schedule_cronBeginnerHint": {
+    "message": "Si cron es nuevo para ti, empieza con un ejemplo rápido de abajo y edita un campo cada vez."
+  },
+  "schedule_cronFieldCountError": {
+    "message": "Usa exactamente 5 campos cron: minuto hora día-del-mes mes día-de-la-semana."
+  },
+  "schedule_cronInvalidTokenError": {
+    "message": "Los elementos de cron solo pueden contener letras, números, *, /, -, ? y comas."
+  },
+  "schedule_examplesTitle": {
+    "message": "Ejemplos rápidos"
+  },
+  "schedule_examplesHint": {
+    "message": "Elige uno y ajusta los valores si necesitas otra frecuencia."
+  },
+  "schedule_examples_daily0900": {
+    "message": "Diariamente a las 09:00"
+  },
+  "schedule_examples_weekdays0800": {
+    "message": "Días laborables 08:00"
+  },
+  "schedule_examples_every6hours": {
+    "message": "Cada 6 horas"
+  },
+  "schedule_tooFrequent": {
+    "message": "La programación es demasiado frecuente. El intervalo mínimo es de {{minutes}} minutos."
+  },
+  "schedule_tooFrequentRemediation": {
+    "message": "Aumenta el intervalo de la programación para cumplir la frecuencia mínima."
+  },
+  "schedule_helpSimple": {
+    "message": "Usa un preajuste de arriba para la mayoría de las programaciones. Activa Cron avanzado solo si necesitas horarios poco habituales."
+  },
+  "schedule_helpAdvanced": {
+    "message": "Formato cron: minuto hora día-del-mes mes día-de-la-semana. Ejemplo: 0 9 * * MON se ejecuta todos los lunes a las 09:00."
+  },
+  "runs_title": {
+    "message": "Actividad"
+  },
+  "runs_description": {
+    "message": "Consulta el historial de ejecuciones y los registros de los monitores de tus listas de seguimiento."
+  },
+  "runs_totalItems": {
+    "message": "{{total}} ejecuciones"
+  },
+  "runs_fetchError": {
+    "message": "No se pudieron cargar las ejecuciones"
+  },
+  "runs_triggerError": {
+    "message": "No se pudo iniciar la ejecución"
+  },
+  "runs_runTriggered": {
+    "message": "Ejecución iniciada correctamente"
+  },
+  "runs_viewDetails": {
+    "message": "Ver detalles"
+  },
+  "runs_openReports": {
+    "message": "Abrir Informes"
+  },
+  "runs_includedInBriefing": {
+    "message": "Incluido en el informe"
+  },
+  "runs_cancelRun": {
+    "message": "Cancelar ejecución"
+  },
+  "runs_cancelling": {
+    "message": "Cancelando..."
+  },
+  "runs_cancelFailedRetry": {
+    "message": "No se pudo cancelar. Reinténtalo."
+  },
+  "runs_cancelRunSuccess": {
+    "message": "Ejecución cancelada"
+  },
+  "runs_cancelRunError": {
+    "message": "No se pudo cancelar la ejecución"
+  },
+  "runs_openRunOutputs": {
+    "message": "Ver los informes de esta ejecución"
+  },
+  "runs_openOutputsShort": {
+    "message": "Informes"
+  },
+  "runs_filterByJob": {
+    "message": "Filtrar por monitor"
+  },
+  "runs_filterByStatus": {
+    "message": "Filtrar por estado"
+  },
+  "runs_activeFilters": {
+    "message": "Filtros activos"
+  },
+  "runs_activeFiltersStatus": {
+    "message": "Estado: {{status}}"
+  },
+  "runs_attention_viewFailedRun": {
+    "message": "Ver la ejecución fallida más reciente"
+  },
+  "runs_attention_filterFailed": {
+    "message": "Mostrar ejecuciones fallidas"
+  },
+  "runs_autoRefreshing": {
+    "message": "Actualización automática"
+  },
+  "runs_lastRefreshed": {
+    "message": "Actualizado {{time}}"
+  },
+  "runs_tableAria": {
+    "message": "Tabla de ejecuciones de Actividad"
+  },
+  "runs_statusLabels_pending": {
+    "message": "Pendiente"
+  },
+  "runs_statusLabels_running": {
+    "message": "En ejecución"
+  },
+  "runs_statusLabels_completed": {
+    "message": "Completada"
+  },
+  "runs_statusLabels_succeeded": {
+    "message": "Completada"
+  },
+  "runs_statusLabels_failed": {
+    "message": "Fallida"
+  },
+  "runs_statusLabels_cancelled": {
+    "message": "Cancelada"
+  },
+  "runs_statusLabels_unknown": {
+    "message": "Desconocido"
+  },
+  "runs_statusAria": {
+    "message": "Estado de la ejecución: {{status}}"
+  },
+  "runs_live_loadError": {
+    "message": "No se pudo actualizar Actividad."
+  },
+  "runs_live_statusChangedSingle": {
+    "message": "La ejecución #{{id}} cambió a {{status}}."
+  },
+  "runs_live_statusChangedMultiple": {
+    "message": "{{count}} ejecuciones cambiaron de estado."
+  },
+  "runs_live_cancelRunSuccess": {
+    "message": "Ejecución #{{id}} cancelada."
+  },
+  "runs_live_cancelRunError": {
+    "message": "No se pudo cancelar la ejecución #{{id}}."
+  },
+  "runs_exportOptions": {
+    "message": "Opciones de exportación"
+  },
+  "runs_columns_status": {
+    "message": "Estado"
+  },
+  "runs_columns_started": {
+    "message": "Inicio"
+  },
+  "runs_columns_duration": {
+    "message": "Duración"
+  },
+  "runs_columns_itemsFound": {
+    "message": "Encontrados"
+  },
+  "runs_columns_itemsProcessed": {
+    "message": "Procesados"
+  },
+  "runs_columns_itemsFiltered": {
+    "message": "Filtrados"
+  },
+  "runs_columns_itemsErrored": {
+    "message": "Errores"
+  },
+  "runs_columns_actions": {
+    "message": "Acciones"
+  },
+  "runs_detail_title": {
+    "message": "Detalles de la ejecución"
+  },
+  "runs_detail_loadError": {
+    "message": "No se pudieron cargar los detalles"
+  },
+  "runs_detail_openMonitor": {
+    "message": "Abrir configuración del monitor"
+  },
+  "runs_detail_openRunOutputs": {
+    "message": "Abrir los informes de esta ejecución"
+  },
+  "runs_detail_stats": {
+    "message": "Estadísticas"
+  },
+  "runs_detail_statsLabels_status": {
+    "message": "Estado"
+  },
+  "runs_detail_statsLabels_duration": {
+    "message": "Duración"
+  },
+  "runs_detail_statsLabels_started": {
+    "message": "Inicio"
+  },
+  "runs_detail_statsLabels_finished": {
+    "message": "Fin"
+  },
+  "runs_detail_statsLabels_itemsFound": {
+    "message": "Elementos encontrados"
+  },
+  "runs_detail_statsLabels_itemsFiltered": {
+    "message": "Elementos filtrados"
+  },
+  "runs_detail_statsLabels_outputs": {
+    "message": "Informes"
+  },
+  "runs_detail_logs": {
+    "message": "Registros"
+  },
+  "runs_detail_items": {
+    "message": "Elementos extraídos"
+  },
+  "runs_detail_itemsTableAria": {
+    "message": "Tabla de elementos de la ejecución"
+  },
+  "runs_detail_itemsTotal": {
+    "message": "{{total}} elementos"
+  },
+  "runs_detail_noLogs": {
+    "message": "No hay registros disponibles"
+  },
+  "runs_detail_noItems": {
+    "message": "No se encontraron elementos"
+  },
+  "runs_detail_itemsError": {
+    "message": "No se pudieron cargar los elementos"
+  },
+  "runs_detail_itemsUpdateError": {
+    "message": "No se pudo actualizar el elemento"
+  },
+  "runs_detail_openSource": {
+    "message": "Abrir fuente"
+  },
+  "runs_detail_retryTriggered": {
+    "message": "Reintento iniciado como ejecución #{{id}}."
+  },
+  "runs_detail_retryError": {
+    "message": "No se pudo reintentar la ejecución"
+  },
+  "runs_detail_remediationTitle": {
+    "message": "Pasos de recuperación sugeridos"
+  },
+  "runs_detail_retryRun": {
+    "message": "Reintentar ejecución"
+  },
+  "runs_detail_editMonitor": {
+    "message": "Editar programación del monitor"
+  },
+  "runs_detail_openOutputs": {
+    "message": "Abrir los informes de esta ejecución"
+  },
+  "runs_detail_commonCausesTitle": {
+    "message": "Causas habituales"
+  },
+  "runs_detail_commonCauses_auth2": {
+    "message": "Las credenciales caducaron o los permisos cambiaron"
+  },
+  "runs_detail_commonCauses_timeout2": {
+    "message": "Demasiadas solicitudes simultáneas: reduce la concurrencia"
+  },
+  "runs_detail_commonCauses_network2": {
+    "message": "Problema de configuración de la red local o del DNS"
+  },
+  "runs_detail_commonCauses_tls1": {
+    "message": "El certificado SSL caducó o está autofirmado"
+  },
+  "runs_detail_commonCauses_tls2": {
+    "message": "La cadena de certificados está incompleta"
+  },
+  "runs_detail_itemsUntitled": {
+    "message": "Sin título"
+  },
+  "runs_detail_errorMessage": {
+    "message": "Mensaje de error"
+  },
+  "runs_detail_filteredSampleTitle": {
+    "message": "Muestra de elementos filtrados"
+  },
+  "runs_detail_filteredSampleHelp": {
+    "message": "Usa esta muestra con los recuentos de filtros de abajo para ajustar las reglas de inclusión y exclusión."
+  },
+  "runs_detail_filteredSampleStatus": {
+    "message": "Estado: {{status}}"
+  },
+  "runs_detail_filterMatches": {
+    "message": "Coincidencias de filtros"
+  },
+  "runs_detail_logsTruncated": {
+    "message": "Registros truncados"
+  },
+  "runs_detail_logsTruncatedDesc": {
+    "message": "Se muestra la salida de registro más reciente."
+  },
+  "runs_detail_logsPath": {
+    "message": "Registros guardados en {{path}}"
+  },
+  "runs_detail_audioStatusTitle": {
+    "message": "Informe de audio"
+  },
+  "runs_detail_audioStatusLoading": {
+    "message": "Cargando..."
+  },
+  "runs_detail_audioStatusUnavailable": {
+    "message": "Desconocido"
+  },
+  "runs_detail_audioTask": {
+    "message": "Tarea {{taskId}}"
+  },
+  "runs_detail_audioNoTask": {
+    "message": "No se creó ninguna tarea de audio"
+  },
+  "runs_detail_audioArtifactsLabel": {
+    "message": "Artefactos de audio"
+  },
+  "runs_detail_audioStale": {
+    "message": "Obsoleto"
+  },
+  "runs_detail_audioSupersededBy": {
+    "message": "Reemplazado por {{requestId}}"
+  },
+  "runs_detail_audioFallback": {
+    "message": "Alternativa: {{reason}}"
+  },
+  "runs_detail_audioReason": {
+    "message": "Motivo: {{reason}}"
+  },
+  "runs_detail_audioFinalAvailable": {
+    "message": "Audio final disponible"
+  },
+  "runs_detail_audioDownloadFinal": {
+    "message": "Descargar audio final"
+  },
+  "runs_detail_openAudioArtifact": {
+    "message": "Abrir"
+  },
+  "runs_detail_openAudioArtifactAria": {
+    "message": "Abrir {{label}}"
+  },
+  "runs_detail_retryAudio": {
+    "message": "Reintentar audio"
+  },
+  "runs_detail_duration_lessThanSecond": {
+    "message": "<1 segundo"
+  },
+  "runs_detail_duration_seconds": {
+    "message": "{{count}} segundos"
+  },
+  "runs_detail_duration_minutes": {
+    "message": "{{count}} minutos"
+  },
+  "runs_detail_duration_hours": {
+    "message": "{{count}} horas"
+  },
+  "runs_detail_stream": {
+    "message": "Transmisión en directo"
+  },
+  "runs_detail_lastStreamEvent": {
+    "message": "Último evento {{time}}"
+  },
+  "runs_detail_liveOn": {
+    "message": "En directo"
+  },
+  "runs_detail_liveOff": {
+    "message": "Desactivado"
+  },
+  "runs_detail_streamError": {
+    "message": "Error de la transmisión en directo"
+  },
+  "runs_detail_streamErrorTitle": {
+    "message": "Error de transmisión"
+  },
+  "runs_detail_streamSetupError": {
+    "message": "No se pudo conectar la transmisión en directo"
+  },
+  "runs_detail_streamState_connecting": {
+    "message": "Conectando"
+  },
+  "runs_detail_streamState_connected": {
+    "message": "Conectado"
+  },
+  "runs_detail_streamState_reconnecting": {
+    "message": "Reconectando"
+  },
+  "runs_detail_streamState_disconnected": {
+    "message": "Desconectado"
+  },
+  "runs_detail_itemsColumns_title": {
+    "message": "Título"
+  },
+  "runs_detail_itemsColumns_status": {
+    "message": "Estado"
+  },
+  "runs_detail_itemsColumns_source": {
+    "message": "Fuente"
+  },
+  "runs_detail_itemsColumns_published": {
+    "message": "Publicado"
+  },
+  "items_description": {
+    "message": "Revisa las actualizaciones recopiladas, las coincidencias de alertas y los candidatos para informes de tus listas de seguimiento."
+  },
+  "items_fetchError": {
+    "message": "No se pudieron cargar las actualizaciones"
+  },
+  "items_smartFeeds": {
+    "message": "Fuentes inteligentes"
+  },
+  "items_feeds": {
+    "message": "Fuentes"
+  },
+  "items_unread": {
+    "message": "Todo lo no leído"
+  },
+  "items_alertMatches": {
+    "message": "Coincidencias de alertas"
+  },
+  "items_unreadCount": {
+    "message": "{{count}} sin leer"
+  },
+  "items_sourceSearchPlaceholder": {
+    "message": "Buscar fuentes..."
+  },
+  "items_sourceWindowHint": {
+    "message": "Se muestran {{visible}} de {{total}} fuentes. Desplázate para cargar más."
+  },
+  "items_allFeeds": {
+    "message": "Todas las fuentes"
+  },
+  "items_noFeeds": {
+    "message": "No se encontraron fuentes"
+  },
+  "items_searchPlaceholder": {
+    "message": "Buscar actualizaciones..."
+  },
+  "items_filters_all": {
+    "message": "Todo"
+  },
+  "items_sort_label": {
+    "message": "Ordenar"
+  },
+  "items_sort_newest": {
+    "message": "Más recientes primero"
+  },
+  "items_sort_oldest": {
+    "message": "Más antiguas primero"
+  },
+  "items_sort_unreadFirst": {
+    "message": "Sin leer primero"
+  },
+  "items_empty": {
+    "message": "No se encontraron actualizaciones"
+  },
+  "items_untitled": {
+    "message": "Elemento sin título"
+  },
+  "items_noSummary": {
+    "message": "No hay resumen disponible"
+  },
+  "items_totalItems": {
+    "message": "{{total}} elementos"
+  },
+  "items_selectPrompt": {
+    "message": "Selecciona un elemento para ver su contenido"
+  },
+  "items_rowStatusUnread": {
+    "message": "Sin leer"
+  },
+  "items_rowAriaLabel": {
+    "message": "{{title}}. {{state}}. Fuente: {{source}}."
+  },
+  "items_published": {
+    "message": "Publicado: {{date}}"
+  },
+  "items_unknownDate": {
+    "message": "Desconocida"
+  },
+  "items_openOriginal": {
+    "message": "Abrir original"
+  },
+  "items_openMonitor": {
+    "message": "Abrir monitor"
+  },
+  "items_openRunActivity": {
+    "message": "Abrir ejecución"
+  },
+  "items_openRunOutputs": {
+    "message": "Ver informes"
+  },
+  "items_updateError": {
+    "message": "No se pudo actualizar el elemento"
+  },
+  "items_noUrlHint": {
+    "message": "Este elemento no incluye una URL original."
+  },
+  "items_pageSizeLabel": {
+    "message": "Elementos por página"
+  },
+  "items_batch_selectPage": {
+    "message": "Seleccionar página"
+  },
+  "items_batch_selectedCount": {
+    "message": "{{count}} seleccionadas"
+  },
+  "items_batch_scopeSummary": {
+    "message": "Seleccionadas: {{selected}} sin leer • Esta página: {{page}} sin leer • Todas las filtradas: {{allFiltered}} sin leer."
+  },
+  "items_batch_collectingAllFiltered": {
+    "message": "Preparando las actualizaciones sin leer que coinciden con los filtros actuales..."
+  },
+  "items_batch_progressRunning": {
+    "message": "Procesando {{processed}} de {{total}} elementos ({{succeeded}} correctos, {{failed}} con error)."
+  },
+  "items_batch_retryFailed": {
+    "message": "Reintentar {{count}} fallidas"
+  },
+  "items_batch_dismissProgress": {
+    "message": "Descartar"
+  },
+  "items_batch_progress_label": {
+    "message": "Progreso del lote"
+  },
+  "items_batch_progress_count": {
+    "message": "{{processed}} de {{total}}"
+  },
+  "items_batch_progress_running": {
+    "message": "Ejecutando: {{scope}}..."
+  },
+  "items_batch_progress_completed": {
+    "message": "Completadas {{success}} de {{total}}. {{failed}} con error."
+  },
+  "items_batch_progress_retryFailed": {
+    "message": "Reintentar las fallidas"
+  },
+  "items_savedViews_label": {
+    "message": "Vistas guardadas"
+  },
+  "items_savedViews_placeholder": {
+    "message": "Selecciona una vista guardada"
+  },
+  "items_savedViews_defaultsHint": {
+    "message": "Las vistas de clasificación predeterminadas están fijadas. Guarda los cambios como una vista personalizada."
+  },
+  "items_savedViews_save": {
+    "message": "Guardar vista"
+  },
+  "items_savedViews_update": {
+    "message": "Actualizar vista"
+  },
+  "items_savedViews_delete": {
+    "message": "Eliminar vista"
+  },
+  "items_savedViews_saveTitle": {
+    "message": "Guardar la vista actual"
+  },
+  "items_savedViews_namePlaceholder": {
+    "message": "Clasificación diaria"
+  },
+  "items_savedViews_defaultName": {
+    "message": "Mi vista"
+  },
+  "items_savedViews_nameRequired": {
+    "message": "El nombre de la vista guardada es obligatorio."
+  },
+  "items_savedViews_created": {
+    "message": "Vista guardada creada."
+  },
+  "items_savedViews_updated": {
+    "message": "Vista guardada actualizada."
+  },
+  "items_savedViews_deleted": {
+    "message": "Vista guardada eliminada."
+  },
+  "items_savedViews_loadError": {
+    "message": "No se pudieron cargar las vistas guardadas."
+  },
+  "items_savedViews_createError": {
+    "message": "No se pudo crear la vista guardada."
+  },
+  "items_savedViews_updateError": {
+    "message": "No se pudo actualizar la vista guardada."
+  },
+  "items_savedViews_importLocal": {
+    "message": "Importar vistas locales"
+  },
+  "items_savedViews_importError": {
+    "message": "No se pudieron importar las vistas guardadas."
+  },
+  "items_savedViews_deleteTitle": {
+    "message": "¿Eliminar la vista guardada?"
+  },
+  "items_savedViews_deleteDescription": {
+    "message": "¿Eliminar la vista guardada \"{{name}}\"?"
+  },
+  "items_savedViews_defaults_unreadToday": {
+    "message": "Sin leer de hoy"
+  },
+  "items_savedViews_defaults_highPriority": {
+    "message": "Prioridad alta"
+  },
+  "items_shortcuts_button": {
+    "message": "Atajos"
+  },
+  "items_shortcuts_title": {
+    "message": "Atajos de teclado"
+  },
+  "items_shortcuts_helpHint": {
+    "message": "Atajos de teclado (?)"
+  },
+  "items_shortcuts_openPanel": {
+    "message": "Ver todos"
+  },
+  "items_shortcuts_dismissHint": {
+    "message": "Descartar"
+  },
+  "items_shortcuts_restoreHint": {
+    "message": "Mostrar sugerencias de atajos"
+  },
+  "items_shortcuts_nextPrevious": {
+    "message": "Ir a la actualización siguiente o anterior de la lista."
+  },
+  "items_shortcuts_openOriginal": {
+    "message": "Abrir la actualización seleccionada en una pestaña nueva."
+  },
+  "items_shortcuts_refresh": {
+    "message": "Actualizar fuentes, actualizaciones y recuentos inteligentes."
+  },
+  "items_shortcuts_help": {
+    "message": "Abrir este panel de ayuda de atajos."
+  },
+  "items_live_selectionChanged": {
+    "message": "Seleccionada: {{title}} de {{source}} ({{state}})."
+  },
+  "items_live_selectionCleared": {
+    "message": "No hay ninguna actualización seleccionada."
+  },
+  "items_alertSummary_openAlerts": {
+    "message": "Abrir Alertas"
+  },
+  "reports_builder_title": {
+    "message": "Crear informe"
+  },
+  "reports_builder_createReport": {
+    "message": "Crear informe"
+  },
+  "reports_builder_preset": {
+    "message": "Preajuste de informe"
+  },
+  "reports_builder_run": {
+    "message": "Ejecución"
+  },
+  "reports_builder_runRequired": {
+    "message": "Selecciona una ejecución para generar un informe."
+  },
+  "reports_builder_reportTitle": {
+    "message": "Título del informe"
+  },
+  "reports_builder_titlePlaceholder": {
+    "message": "Título opcional"
+  },
+  "reports_builder_format": {
+    "message": "Formato"
+  },
+  "reports_builder_template": {
+    "message": "Plantilla"
+  },
+  "reports_builder_includeEvidence": {
+    "message": "Incluir tabla de evidencias"
+  },
+  "reports_builder_includedUpdates": {
+    "message": "Actualizaciones incluidas"
+  },
+  "reports_builder_readiness": {
+    "message": "Preparación del informe"
+  },
+  "reports_builder_proceedWithWarnings": {
+    "message": "Continuar con advertencias"
+  },
+  "reports_builder_createError": {
+    "message": "No se pudo generar el informe."
+  },
+  "reports_builder_loadingQueue": {
+    "message": "Cargando actualizaciones en cola"
+  },
+  "reports_builder_emptyQueue": {
+    "message": "No se encontraron actualizaciones en cola para esta ejecución."
+  },
+  "reports_builder_ready": {
+    "message": "Listo"
+  },
+  "reports_presets_cti": {
+    "message": "CTI / OSINT"
+  },
+  "reports_presets_news": {
+    "message": "Informe de noticias"
+  },
+  "reports_presets_general": {
+    "message": "Investigación general"
+  },
+  "reports_readiness_ready": {
+    "message": "Listo"
+  },
+  "reports_readiness_needsReview": {
+    "message": "Requiere revisión"
+  },
+  "reports_readiness_blocked": {
+    "message": "Bloqueado"
+  },
+  "reports_table_sourceCount": {
+    "message": "{{count}} fuentes"
+  },
+  "reports_table_alertCount": {
+    "message": "{{count}} alertas"
+  },
+  "reports_table_weakWarningCount": {
+    "message": "{{count}} advertencias de evidencia débil"
+  },
+  "reports_evidence_title": {
+    "message": "Instantánea de evidencias"
+  },
+  "reports_evidence_tableAria": {
+    "message": "Tabla de evidencias"
+  },
+  "reports_evidence_snapshotAvailable": {
+    "message": "Hay una instantánea inmutable de evidencias disponible"
+  },
+  "reports_evidence_snapshotShort": {
+    "message": "Evidencias"
+  },
+  "reports_evidence_capturedAt": {
+    "message": "Instantánea inmutable capturada: {{time}}"
+  },
+  "reports_evidence_uniqueSources": {
+    "message": "Fuentes únicas: {{count}}"
+  },
+  "reports_evidence_alertCount": {
+    "message": "Alertas: {{count}}"
+  },
+  "reports_evidence_missingSources": {
+    "message": "Sin procedencia: {{count}}"
+  },
+  "reports_evidence_legacyDescription": {
+    "message": "Este informe antiguo se creó antes de que existieran las instantáneas de evidencias."
+  },
+  "reports_evidence_errorTitle": {
+    "message": "Instantánea de evidencias no disponible"
+  },
+  "reports_evidence_empty": {
+    "message": "No hay evidencias del informe disponibles"
+  },
+  "reports_evidence_queued": {
+    "message": "En cola"
+  },
+  "reports_evidence_excludedTrail": {
+    "message": "Registro de exclusiones"
+  },
+  "reports_evidence_noExcluded": {
+    "message": "No se registraron actualizaciones excluidas."
+  },
+  "reports_evidence_openSource": {
+    "message": "Abrir fuente"
+  },
+  "reports_evidence_columns_update": {
+    "message": "Actualización"
+  },
+  "reports_evidence_columns_source": {
+    "message": "Fuente"
+  },
+  "reports_evidence_columns_published": {
+    "message": "Publicado"
+  },
+  "reports_evidence_columns_alerts": {
+    "message": "Evidencias de alertas"
+  },
+  "reports_evidence_columns_link": {
+    "message": "Enlace"
+  },
+  "outputs_title": {
+    "message": "Informes"
+  },
+  "outputs_description": {
+    "message": "Informes generados por los monitores de tus listas de seguimiento."
+  },
+  "outputs_fetchError": {
+    "message": "No se pudieron cargar los informes"
+  },
+  "outputs_downloadError": {
+    "message": "No se pudo descargar el informe"
+  },
+  "outputs_downloaded": {
+    "message": "Informe descargado"
+  },
+  "outputs_preview": {
+    "message": "Vista previa"
+  },
+  "outputs_download": {
+    "message": "Descargar"
+  },
+  "outputs_filterByJob": {
+    "message": "Filtrar por monitor"
+  },
+  "outputs_filterByRun": {
+    "message": "Filtrar por ID de ejecución"
+  },
+  "outputs_filterByDelivery": {
+    "message": "Filtrar por estado de entrega"
+  },
+  "outputs_activeFilters": {
+    "message": "Filtros activos"
+  },
+  "outputs_activeFiltersRun": {
+    "message": "Ejecución: #{{id}}"
+  },
+  "outputs_activeFiltersDelivery": {
+    "message": "Entrega: {{status}}"
+  },
+  "outputs_deliveryIssuesBannerDescription": {
+    "message": "Revisa las entregas fallidas o parciales y abre Actividad para investigar los fallos de monitores o ejecuciones."
+  },
+  "outputs_deliveryIssuesShowFailed": {
+    "message": "Mostrar solo fallidas"
+  },
+  "outputs_deliveryIssuesOpenRuns": {
+    "message": "Abrir ejecuciones fallidas"
+  },
+  "outputs_tableAria": {
+    "message": "Tabla de informes"
+  },
+  "outputs_expired": {
+    "message": "Caducado"
+  },
+  "outputs_never": {
+    "message": "Nunca"
+  },
+  "outputs_live_loadError": {
+    "message": "No se pudieron actualizar los informes."
+  },
+  "outputs_live_downloaded": {
+    "message": "{{title}} descargado."
+  },
+  "outputs_live_downloadError": {
+    "message": "No se pudo descargar {{title}}."
+  },
+  "outputs_live_regenerated": {
+    "message": "{{title}} regenerado."
+  },
+  "outputs_live_regenerateError": {
+    "message": "No se pudo regenerar {{title}}."
+  },
+  "outputs_live_deliveryChangedSingle": {
+    "message": "Estado de entrega actualizado para {{title}}."
+  },
+  "outputs_live_deliveryChangedMultiple": {
+    "message": "Estado de entrega actualizado para {{count}} informes."
+  },
+  "outputs_deliveryOverflowTitle": {
+    "message": "Otros estados de entrega"
+  },
+  "outputs_deliveryOverflowAria": {
+    "message": "Mostrar otros estados de entrega"
+  },
+  "outputs_deliveryOverflowCount": {
+    "message": "+{{count}} más"
+  },
+  "outputs_deliveryStatus_failed": {
+    "message": "Fallida"
+  },
+  "outputs_deliveryStatus_partial": {
+    "message": "Parcial"
+  },
+  "outputs_deliveryStatus_pending": {
+    "message": "Pendiente"
+  },
+  "outputs_deliveryStatus_sent": {
+    "message": "Enviada"
+  },
+  "outputs_deliveryStatus_stored": {
+    "message": "Guardada"
+  },
+  "outputs_audioStatus_completed": {
+    "message": "Completado"
+  },
+  "outputs_audioStatus_ready": {
+    "message": "Listo"
+  },
+  "outputs_audioStatus_fallback": {
+    "message": "Alternativa"
+  },
+  "outputs_audioStatus_partial": {
+    "message": "Parcial"
+  },
+  "outputs_audioStatus_queued": {
+    "message": "En cola"
+  },
+  "outputs_audioStatus_pending": {
+    "message": "Pendiente"
+  },
+  "outputs_audioStatus_running": {
+    "message": "En ejecución"
+  },
+  "outputs_audioStatus_inProgress": {
+    "message": "En curso"
+  },
+  "outputs_audioStatus_failed": {
+    "message": "Fallido"
+  },
+  "outputs_audioStatus_skipped": {
+    "message": "Omitido"
+  },
+  "outputs_audioStatus_disabled": {
+    "message": "Desactivado"
+  },
+  "outputs_audioStatus_skippedNoItems": {
+    "message": "Omitido: sin elementos"
+  },
+  "outputs_audioStatus_configurationRequired": {
+    "message": "Requiere configuración"
+  },
+  "outputs_audioStatus_queueUnavailable": {
+    "message": "Cola no disponible"
+  },
+  "outputs_audioStatus_dead": {
+    "message": "Abandonado"
+  },
+  "outputs_audioStatus_cancelled": {
+    "message": "Cancelado"
+  },
+  "outputs_audioStatus_enqueueFailed": {
+    "message": "No se pudo poner en cola"
+  },
+  "outputs_audioStatus_unknown": {
+    "message": "Desconocido"
+  },
+  "outputs_audioArtifactsLabel": {
+    "message": "Artefactos de audio"
+  },
+  "outputs_audioStale": {
+    "message": "Obsoleto"
+  },
+  "outputs_audioSupersededBy": {
+    "message": "Reemplazado por {{requestId}}"
+  },
+  "outputs_audioFallback": {
+    "message": "Alternativa: {{reason}}"
+  },
+  "outputs_audioTaskId": {
+    "message": "Tarea: {{taskId}}"
+  },
+  "outputs_audioQueueName": {
+    "message": "Cola: {{queue}}"
+  },
+  "outputs_openAudioArtifact": {
+    "message": "Abrir"
+  },
+  "outputs_openAudioArtifactAria": {
+    "message": "Abrir {{label}}"
+  },
+  "outputs_noContent": {
+    "message": "No hay contenido disponible"
+  },
+  "outputs_openInNewTab": {
+    "message": "Abrir en una pestaña nueva"
+  },
+  "outputs_storagePath": {
+    "message": "Archivo guardado"
+  },
+  "outputs_audioPlayerLabel": {
+    "message": "Reproducción de audio"
+  },
+  "outputs_audioPlayerUnsupported": {
+    "message": "Tu navegador no admite la reproducción de audio."
+  },
+  "outputs_rendered": {
+    "message": "Procesado"
+  },
+  "outputs_source": {
+    "message": "Código"
+  },
+  "outputs_regenerate": {
+    "message": "Regenerar"
+  },
+  "outputs_regenerated": {
+    "message": "Informe regenerado"
+  },
+  "outputs_regenerateError": {
+    "message": "No se pudo regenerar el informe"
+  },
+  "outputs_regenerateTitle": {
+    "message": "Regenerar informe"
+  },
+  "outputs_templateLabel": {
+    "message": "Plantilla"
+  },
+  "outputs_templateVersionLabel": {
+    "message": "Versión de la plantilla"
+  },
+  "outputs_templateVersionPlaceholder": {
+    "message": "Más reciente/predeterminada"
+  },
+  "outputs_templateUnknown": {
+    "message": "Desconocida"
+  },
+  "outputs_deliveryStatusLabel": {
+    "message": "Estado de entrega"
+  },
+  "outputs_provenanceLabel": {
+    "message": "Procedencia"
+  },
+  "outputs_provenanceDescription": {
+    "message": "Monitor #{{job}} • Ejecución #{{run}} • Artefacto: {{artifact}}"
+  },
+  "outputs_regenerateAudioTemplateHint": {
+    "message": "Los informes de audio se regeneran con la configuración de audio de la ejecución. No se puede cambiar la plantilla."
+  },
+  "outputs_templatePlaceholder": {
+    "message": "Selecciona una plantilla"
+  },
+  "outputs_titleLabel": {
+    "message": "Título"
+  },
+  "outputs_titlePlaceholder": {
+    "message": "Título alternativo opcional"
+  },
+  "outputs_columns_title": {
+    "message": "Título"
+  },
+  "outputs_columns_run": {
+    "message": "Ejecución"
+  },
+  "outputs_columns_format": {
+    "message": "Formato"
+  },
+  "outputs_columns_created": {
+    "message": "Creado"
+  },
+  "outputs_columns_delivery": {
+    "message": "Entrega"
+  },
+  "outputs_columns_readiness": {
+    "message": "Preparación"
+  },
+  "outputs_columns_expires": {
+    "message": "Caduca"
+  },
+  "outputs_columns_actions": {
+    "message": "Acciones"
+  },
+  "templates_title": {
+    "message": "Plantillas"
+  },
+  "templates_fetchError": {
+    "message": "No se pudieron cargar las plantillas"
+  },
+  "templates_loadError": {
+    "message": "No se pudo cargar la plantilla"
+  },
+  "templates_saveError": {
+    "message": "No se pudo guardar la plantilla"
+  },
+  "templates_deleteError": {
+    "message": "No se pudo eliminar la plantilla"
+  },
+  "templates_deleteUsageLookupError": {
+    "message": "No se pudo comprobar si algún monitor activo la usa antes de eliminarla."
+  },
+  "templates_created": {
+    "message": "Plantilla creada"
+  },
+  "templates_updated": {
+    "message": "Plantilla actualizada"
+  },
+  "templates_deleted": {
+    "message": "Plantilla eliminada"
+  },
+  "templates_create": {
+    "message": "Crear plantilla"
+  },
+  "templates_createFirst": {
+    "message": "Crea tu primera plantilla"
+  },
+  "templates_edit": {
+    "message": "Editar"
+  },
+  "templates_delete": {
+    "message": "Eliminar"
+  },
+  "templates_deleteConfirm": {
+    "message": "¿Eliminar esta plantilla?"
+  },
+  "templates_deleteConfirmDescription": {
+    "message": "Esta acción no se puede deshacer."
+  },
+  "templates_deleteConfirmForce": {
+    "message": "Eliminar de todos modos"
+  },
+  "templates_deleteConfirmInUseTitle": {
+    "message": "Hay monitores activos que usan esta plantilla"
+  },
+  "templates_empty": {
+    "message": "Aún no hay plantillas"
+  },
+  "templates_tableAria": {
+    "message": "Tabla de plantillas"
+  },
+  "templates_noDescription": {
+    "message": "Sin descripción"
+  },
+  "templates_versionLabel": {
+    "message": "Versión"
+  },
+  "templates_latestVersion": {
+    "message": "Más reciente"
+  },
+  "templates_historyLabel": {
+    "message": "Historial"
+  },
+  "templates_createTitle": {
+    "message": "Crear plantilla"
+  },
+  "templates_editTitle": {
+    "message": "Editar plantilla"
+  },
+  "templates_nameRequired": {
+    "message": "El nombre es obligatorio"
+  },
+  "templates_contentRequired": {
+    "message": "El contenido de la plantilla es obligatorio"
+  },
+  "templates_contentPlaceholder": {
+    "message": "Empieza con texto sin formato o Markdown. Los usuarios avanzados pueden añadir etiquetas Jinja2 más adelante."
+  },
+  "templates_namePlaceholder": {
+    "message": "mi-plantilla-de-informe"
+  },
+  "templates_descriptionPlaceholder": {
+    "message": "Descripción opcional..."
+  },
+  "templates_modeLabel": {
+    "message": "Modo de edición"
+  },
+  "templates_modeBasic": {
+    "message": "Básico"
+  },
+  "templates_modeAdvanced": {
+    "message": "Avanzado"
+  },
+  "templates_modeHelpBasic": {
+    "message": "El modo básico no requiere código: elige una receta, edita el texto y previsualiza el resultado."
+  },
+  "templates_modeHelpAdvanced": {
+    "message": "El modo avanzado añade fragmentos Jinja2, documentación de variables y herramientas de versiones."
+  },
+  "templates_modeHiddenToolsNotice": {
+    "message": "Las herramientas avanzadas de plantillas están ocultas en el modo básico. Tu contenido y el contexto de versiones se conservan."
+  },
+  "templates_modeVersionToolsHidden": {
+    "message": "Las herramientas de versiones están disponibles en el modo avanzado."
+  },
+  "templates_visualOutOfSyncTitle": {
+    "message": "Puede que el diseño visual no esté sincronizado"
+  },
+  "templates_visualOutOfSyncDescription": {
+    "message": "La plantilla se editó en modo código y puede que haya que reparar el diseño de bloques visuales."
+  },
+  "templates_repairVisualLayout": {
+    "message": "Reparar diseño"
+  },
+  "templates_repairVisualLayoutSuccess": {
+    "message": "Diseño visual resincronizado a partir del código actual de la plantilla."
+  },
+  "templates_modeBasicEditorHint": {
+    "message": "Empieza en modo básico con texto sin formato o Markdown. Cambia a avanzado solo si necesitas variables, bucles o herramientas de versiones."
+  },
+  "templates_syntaxErrorBeforeSave": {
+    "message": "No se pudo guardar la plantilla. Corrige los errores de sintaxis y vuelve a intentarlo."
+  },
+  "templates_recipe_title": {
+    "message": "Generador de recetas"
+  },
+  "templates_recipe_recipeType": {
+    "message": "Receta de plantilla"
+  },
+  "templates_recipe_apply": {
+    "message": "Aplicar receta"
+  },
+  "templates_recipe_applied": {
+    "message": "Receta de plantilla aplicada."
+  },
+  "templates_recipe_briefingMd": {
+    "message": "Informe (Markdown)"
+  },
+  "templates_recipe_briefingMdDescription": {
+    "message": "Diseño de boletín diario con un resumen y una entrada por elemento."
+  },
+  "templates_recipe_newsletterHtml": {
+    "message": "Boletín (HTML)"
+  },
+  "templates_recipe_newsletterHtmlDescription": {
+    "message": "Informe HTML apto para correo con secciones de noticias enlazadas."
+  },
+  "templates_recipe_meceMd": {
+    "message": "Análisis MECE (Markdown)"
+  },
+  "templates_recipe_meceMdDescription": {
+    "message": "Agrupa los acontecimientos en categorías diferenciadas para su análisis."
+  },
+  "templates_recipe_options_includeExecutiveSummary": {
+    "message": "Incluir sección de resumen ejecutivo"
+  },
+  "templates_recipe_options_includeLinks": {
+    "message": "Incluir enlaces a las fuentes"
+  },
+  "templates_recipe_options_includePublishedAt": {
+    "message": "Incluir fecha y hora de publicación"
+  },
+  "templates_recipe_options_includeTags": {
+    "message": "Incluir etiquetas de los elementos"
+  },
+  "templates_columns_name": {
+    "message": "Nombre"
+  },
+  "templates_columns_description": {
+    "message": "Descripción"
+  },
+  "templates_columns_format": {
+    "message": "Formato"
+  },
+  "templates_columns_updated": {
+    "message": "Actualizada"
+  },
+  "templates_columns_actions": {
+    "message": "Acciones"
+  },
+  "templates_fields_name": {
+    "message": "Nombre de la plantilla"
+  },
+  "templates_fields_description": {
+    "message": "Descripción"
+  },
+  "templates_fields_format": {
+    "message": "Formato de salida"
+  },
+  "templates_quickInsert": {
+    "message": "Fragmentos de inserción rápida"
+  },
+  "templates_openDocs": {
+    "message": "Abrir variables y contexto de ejemplo"
+  },
+  "templates_snippetLoop": {
+    "message": "Bucle de elementos"
+  },
+  "templates_snippetTallies": {
+    "message": "Recuentos de filtros"
+  },
+  "templates_snippetSummary": {
+    "message": "Bloque de resumen"
+  },
+  "templates_snippetGeneratedAt": {
+    "message": "Fecha y hora de generación"
+  },
+  "templates_preview_tab": {
+    "message": "Vista previa"
+  },
+  "templates_preview_note": {
+    "message": "La vista previa solo muestra el marcado procesado; la lógica Jinja2 no se evalúa."
+  },
+  "templates_preview_empty": {
+    "message": "Aún no hay nada que previsualizar."
+  },
+  "templates_preview_mode_static": {
+    "message": "Marcado estático"
+  },
+  "templates_preview_mode_live": {
+    "message": "En directo (con datos de una ejecución)"
+  },
+  "templates_preview_runPlaceholder": {
+    "message": "Selecciona una ejecución…"
+  },
+  "templates_preview_staticNote": {
+    "message": "La vista previa estática procesa Markdown/HTML localmente y no evalúa el flujo de control de Jinja2."
+  },
+  "templates_preview_liveNote": {
+    "message": "La vista previa en directo usa datos de una ejecución completada para validar bucles, variables y condicionales."
+  },
+  "templates_preview_noRunsTitle": {
+    "message": "No hay ejecuciones completadas para la vista previa en directo."
+  },
+  "templates_preview_noRunsDescription": {
+    "message": "Ejecuta un monitor una vez desde Actividad y vuelve aquí para previsualizar las plantillas con datos reales."
+  },
+  "templates_preview_selectRunTitle": {
+    "message": "Selecciona una ejecución para previsualizar la plantilla con datos reales."
+  },
+  "templates_preview_renderWarningsTitle": {
+    "message": "Advertencias de procesamiento"
+  },
+  "templates_preview_renderErrorTitle": {
+    "message": "Falló la vista previa en directo"
+  },
+  "templates_preview_renderErrorHint": {
+    "message": "Revisa la sintaxis de la plantilla o elige otra ejecución y vuelve a probar la vista previa en directo."
+  },
+  "templates_preview_liveEmpty": {
+    "message": "Aún no hay contenido de vista previa. La plantilla se procesará en unos instantes."
+  },
+  "templates_docs_title": {
+    "message": "Variables disponibles"
+  },
+  "templates_docs_description": {
+    "message": "Estas variables están disponibles en tu plantilla Jinja2."
+  },
+  "templates_docs_sampleContextTitle": {
+    "message": "Contexto de ejemplo"
+  },
+  "templates_docs_hint": {
+    "message": "Usa la sintaxis de Jinja2: {% for item in items %}, {{ item.title }}, {% if condition %}, etc."
+  },
+  "settings_title": {
+    "message": "Configuración"
+  },
+  "settings_fetchError": {
+    "message": "No se pudo cargar la configuración"
+  },
+  "settings_unavailable": {
+    "message": "Configuración no disponible"
+  },
+  "settings_unavailableDesc": {
+    "message": "No se pudo cargar la configuración del servidor. Asegúrate de que el servidor esté en ejecución."
+  },
+  "settings_diagnostics_title": {
+    "message": "Diagnóstico interno"
+  },
+  "settings_diagnostics_forumsEnabled": {
+    "message": "Foros activados"
+  },
+  "settings_diagnostics_forumsDefaultTopN": {
+    "message": "N principal predeterminado de foros"
+  },
+  "settings_diagnostics_sharingMode": {
+    "message": "Modo de uso compartido"
+  },
+  "settings_diagnostics_backend": {
+    "message": "Backend de las listas de seguimiento"
+  },
+  "settings_diagnostics_note": {
+    "message": "El diagnóstico interno está activado en este entorno."
+  },
+  "settings_clusters_jobPlaceholder": {
+    "message": "Seleccionar monitor"
+  },
+  "settings_clusters_toggleAria": {
+    "message": "Activar o desactivar la suscripción a {{cluster}}"
+  },
+  "settings_clusters_columns_updated": {
+    "message": "Actualizado"
+  },
+  "items_savedViews_imported_one": {
+    "message": "Se importó {{count}} vista guardada."
+  },
+  "items_savedViews_imported_other": {
+    "message": "Se importaron {{count}} vistas guardadas."
+  },
+  "items_savedViews_importPartialError_one": {
+    "message": "No se pudo importar {{count}} vista guardada; puedes reintentarlo."
+  },
+  "items_savedViews_importPartialError_other": {
+    "message": "No se pudieron importar {{count}} vistas guardadas; puedes reintentarlo."
+  },
+  "items_alertSummary_total_one": {
+    "message": "{{count}} coincidencia"
+  },
+  "items_alertSummary_total_other": {
+    "message": "{{count}} coincidencias"
+  },
+  "jobs_form_confirmationEmail_one": {
+    "message": "La entrega por correo electrónico enviará cada ejecución a {{count}} destinatario."
+  },
+  "jobs_form_confirmationEmail_other": {
+    "message": "La entrega por correo electrónico enviará cada ejecución a {{count}} destinatarios."
+  },
+  "jobs_form_liveSummary_deliveryEmail_one": {
+    "message": "Entrega por correo electrónico ({{count}} destinatario)"
+  },
+  "jobs_form_liveSummary_deliveryEmail_other": {
+    "message": "Entrega por correo electrónico ({{count}} destinatarios)"
+  },
+  "jobs_deleteConfirmActiveRunsWarning_one": {
+    "message": "Este monitor tiene {{count}} ejecución activa o pendiente. Eliminarlo no cancelará las ejecuciones en curso."
+  },
+  "jobs_deleteConfirmActiveRunsWarning_other": {
+    "message": "Este monitor tiene {{count}} ejecuciones activas o pendientes. Eliminarlo no cancelará las ejecuciones en curso."
+  },
+  "outputs_deliveryIssuesBannerTitle_one": {
+    "message": "Se detectaron problemas de entrega en {{count}} informe."
+  },
+  "outputs_deliveryIssuesBannerTitle_other": {
+    "message": "Se detectaron problemas de entrega en {{count}} informes."
+  },
+  "runs_detail_filteredSampleSummary_one": {
+    "message": "Se muestra {{count}} elemento filtrado recientemente para un diagnóstico rápido."
+  },
+  "runs_detail_filteredSampleSummary_other": {
+    "message": "Se muestran {{count}} elementos filtrados recientemente para un diagnóstico rápido."
+  },
+  "sources_form_testSourceSuccess_one": {
+    "message": "Prueba correcta: se encontró {{count}} elemento de vista previa."
+  },
+  "sources_form_testSourceSuccess_other": {
+    "message": "Prueba correcta: se encontraron {{count}} elementos de vista previa."
+  },
+  "sources_importRetryFailedSuccess_one": {
+    "message": "Se reintentó {{count}} fuente con error."
+  },
+  "sources_importRetryFailedSuccess_other": {
+    "message": "Se reintentaron {{count}} fuentes con error."
+  },
+  "sources_importFailedCount_one": {
+    "message": "{{count}} fuente con error lista para acciones de recuperación."
+  },
+  "sources_importFailedCount_other": {
+    "message": "{{count}} fuentes con error listas para acciones de recuperación."
+  },
+  "sources_importConfirm_one": {
+    "message": "Importar {{count}} fuente"
+  },
+  "sources_importConfirm_other": {
+    "message": "Importar {{count}} fuentes"
+  },
+  "sources_deleteConfirmInUseDescription_one": {
+    "message": "Esta fuente se usa en {{count}} monitor activo. Eliminarla puede interrumpir las ejecuciones programadas."
+  },
+  "sources_deleteConfirmInUseDescription_other": {
+    "message": "Esta fuente se usa en {{count}} monitores activos. Eliminarla puede interrumpir las ejecuciones programadas."
+  },
+  "sources_deleteConfirmInUseMore_one": {
+    "message": "+{{count}} monitor activo más"
+  },
+  "sources_deleteConfirmInUseMore_other": {
+    "message": "+{{count}} monitores activos más"
+  },
+  "sources_bulkDeleteConfirmInUseSummary_one": {
+    "message": "{{count}} fuente seleccionada se usa en {{monitors}}."
+  },
+  "sources_bulkDeleteConfirmInUseSummary_other": {
+    "message": "{{count}} fuentes seleccionadas se usan en {{monitors}}."
+  },
+  "sources_activeMonitorCount_one": {
+    "message": "{{count}} monitor activo"
+  },
+  "sources_activeMonitorCount_other": {
+    "message": "{{count}} monitores activos"
+  },
+  "sources_bulkDeleteConfirmInUseMore_one": {
+    "message": "+{{count}} monitor activo más"
+  },
+  "sources_bulkDeleteConfirmInUseMore_other": {
+    "message": "+{{count}} monitores activos más"
+  },
+  "sources_checkNowSuccess_one": {
+    "message": "{{count}} fuente comprobada"
+  },
+  "sources_checkNowSuccess_other": {
+    "message": "{{count}} fuentes comprobadas"
+  },
+  "sources_groupCount_one": {
+    "message": "{{count}} grupo"
+  },
+  "sources_groupCount_other": {
+    "message": "{{count}} grupos"
+  },
+  "sources_tagCount_one": {
+    "message": "{{count}} etiqueta"
+  },
+  "sources_tagCount_other": {
+    "message": "{{count}} etiquetas"
+  },
+  "templates_deleteConfirmInUseDescription_one": {
+    "message": "Esta plantilla se usa en {{count}} monitor activo. Eliminarla puede afectar a los informes programados."
+  },
+  "templates_deleteConfirmInUseDescription_other": {
+    "message": "Esta plantilla se usa en {{count}} monitores activos. Eliminarla puede afectar a los informes programados."
+  },
+  "templates_deleteConfirmInUseMore_one": {
+    "message": "+{{count}} monitor activo más"
+  },
+  "templates_deleteConfirmInUseMore_other": {
+    "message": "+{{count}} monitores activos más"
+  },
+  "templates_versionCount_one": {
+    "message": "{{count}} versión"
+  },
+  "templates_versionCount_other": {
+    "message": "{{count}} versiones"
+  },
+  "sources_checkNowPartial_one": {
+    "message": "{{count}} fuente comprobada, {{failed}} con error"
+  },
+  "sources_checkNowPartial_other": {
+    "message": "{{count}} fuentes comprobadas, {{failed}} con error"
+  },
+  "reports_builder_queuedCount_one": {
+    "message": "{{count}} actualización en cola"
+  },
+  "reports_builder_queuedCount_other": {
+    "message": "{{count}} actualizaciones en cola"
+  },
+  "reports_builder_sourceCount_one": {
+    "message": "{{count}} fuente"
+  },
+  "reports_builder_sourceCount_other": {
+    "message": "{{count}} fuentes"
+  },
+  "reports_builder_excludedCount_one": {
+    "message": "{{count}} actualización fuera de la cola"
+  },
+  "reports_builder_excludedCount_other": {
+    "message": "{{count}} actualizaciones fuera de la cola"
+  },
+  "jobs_scope_summary_feedCount_one": {
+    "message": "{{count}} fuente"
+  },
+  "jobs_scope_summary_feedCount_other": {
+    "message": "{{count}} fuentes"
+  },
+  "jobs_scope_summary_groupCount_one": {
+    "message": "{{count}} grupo"
+  },
+  "jobs_scope_summary_groupCount_other": {
+    "message": "{{count}} grupos"
+  },
+  "jobs_scope_summary_tagCount_one": {
+    "message": "{{count}} etiqueta"
+  },
+  "jobs_scope_summary_tagCount_other": {
+    "message": "{{count}} etiquetas"
+  },
+  "terminology_canonical_monitor": {
+    "message": "Monitor"
+  },
+  "overview_onboarding_quickSetup_steps_monitor": {
+    "message": "Monitor"
+  },
+  "overview_onboarding_quickSetup_placeholders_sourceUrl": {
+    "message": "https://example.com/feed.xml"
+  },
+  "overview_onboarding_quickSetup_placeholders_cronExpression": {
+    "message": "0 8 * * MON-FRI"
+  },
+  "overview_onboarding_quickSetup_review_monitor": {
+    "message": "Monitor"
+  },
+  "overview_onboarding_quickSetup_review_audio": {
+    "message": "Audio"
+  },
+  "overview_cards_sources_total": {
+    "message": "Total"
+  },
+  "overview_failedRuns_jobFallback": {
+    "message": "Monitor #{{id}}"
+  },
+  "alerts_form_sourceTagsPlaceholder": {
+    "message": "advisory, cti"
+  },
+  "alerts_ids_job": {
+    "message": "Monitor #{{id}}"
+  },
+  "healthBar_runsOk": {
+    "message": "OK"
+  },
+  "sources_columns_url": {
+    "message": "URL"
+  },
+  "sources_columns_error": {
+    "message": "Error"
+  },
+  "sources_form_url": {
+    "message": "URL"
+  },
+  "jobs_form_audioBackgroundTrackPlaceholder": {
+    "message": "file:///path/to/bed.mp3"
+  },
+  "jobs_form_audioVoiceMapPlaceholder": {
+    "message": "{ \"HOST\": \"af_heart\", \"REPORTER\": \"am_adam\" }"
+  },
+  "jobs_form_liveSummary_name": {
+    "message": "Monitor"
+  },
+  "runs_activeFiltersJob": {
+    "message": "Monitor: {{name}}"
+  },
+  "runs_columns_job": {
+    "message": "Monitor"
+  },
+  "runs_detail_statsLabels_monitor": {
+    "message": "Monitor"
+  },
+  "runs_detail_streamState_error": {
+    "message": "Error"
+  },
+  "runs_detail_itemsSourceReference": {
+    "message": "#{{id}}"
+  },
+  "outputs_activeFiltersJob": {
+    "message": "Monitor: {{name}}"
+  },
+  "outputs_audioStatus_error": {
+    "message": "Error"
+  },
+  "outputs_audioError": {
+    "message": "Error: {{error}}"
+  },
+  "outputs_columns_job": {
+    "message": "Monitor"
+  },
+  "templates_editor_tab": {
+    "message": "Editor"
+  },
+  "templates_docs_tab": {
+    "message": "Variables"
+  },
+  "settings_diagnostics_adminCrossUser": {
+    "message": "admin_cross_user"
+  },
+  "settings_clusters_idLabel": {
+    "message": "ID {{id}}"
+  },
+  "sources_compactSummary": {
+    "message": "{{groups}} • {{tags}}"
+  },
+  "commandPalette_commands_exportRuns": {
+    "message": "Exportar actividad en CSV"
+  },
+  "commandPalette_commands_exportSources": {
+    "message": "Exportar fuentes en OPML"
+  },
+  "containers_create": {
+    "message": "Crear lista de seguimiento"
+  },
+  "containers_createTitle": {
+    "message": "Crear lista de seguimiento"
+  },
+  "containers_created": {
+    "message": "Lista de seguimiento creada"
+  },
+  "containers_descriptionLabel": {
+    "message": "Descripción"
+  },
+  "containers_domainLabel": {
+    "message": "Dominio"
+  },
+  "containers_editTitle": {
+    "message": "Editar lista de seguimiento"
+  },
+  "containers_emptyDescription": {
+    "message": "Usa una lista de seguimiento como espacio de trabajo para fuentes, monitores, actividad, actualizaciones e informes."
+  },
+  "containers_emptyTitle": {
+    "message": "Crea una lista de seguimiento"
+  },
+  "containers_errorTitle": {
+    "message": "Listas de seguimiento no disponibles"
+  },
+  "containers_fetchError": {
+    "message": "No se pudieron cargar las listas de seguimiento"
+  },
+  "containers_loading": {
+    "message": "Cargando listas de seguimiento"
+  },
+  "containers_loadingDescription": {
+    "message": "Preparando tus espacios de seguimiento."
+  },
+  "containers_nameLabel": {
+    "message": "Nombre"
+  },
+  "containers_namePlaceholder": {
+    "message": "Ransomware en el sector sanitario"
+  },
+  "containers_nameRequired": {
+    "message": "Introduce un nombre para la lista de seguimiento"
+  },
+  "containers_objectiveLabel": {
+    "message": "Objetivo"
+  },
+  "containers_objectivePlaceholder": {
+    "message": "Seguir las nuevas actualizaciones y los cambios que merezcan una alerta en esta investigación."
+  },
+  "containers_priorityLabel": {
+    "message": "Prioridad"
+  },
+  "containers_saveError": {
+    "message": "No se pudo guardar la lista de seguimiento"
+  },
+  "containers_selectorLabel": {
+    "message": "Lista de seguimiento"
+  },
+  "containers_shellAria": {
+    "message": "Lista de seguimiento seleccionada"
+  },
+  "containers_statusLabel": {
+    "message": "Estado"
+  },
+  "containers_tagsLabel": {
+    "message": "Etiquetas"
+  },
+  "containers_tagsPlaceholder": {
+    "message": "ransomware, hospitales"
+  },
+  "containers_updated": {
+    "message": "Lista de seguimiento actualizada"
+  },
+  "emptyState_activity_title": {
+    "message": "Aún no hay actividad"
+  },
+  "emptyState_feeds_title": {
+    "message": "Aún no hay fuentes"
+  },
+  "emptyState_monitors_title": {
+    "message": "Aún no hay monitores"
+  },
+  "emptyState_reports_title": {
+    "message": "Aún no hay informes"
+  },
+  "emptyState_templates_title": {
+    "message": "Aún no hay plantillas"
+  },
+  "errors_operation_apply": {
+    "message": "aplicar"
+  },
+  "filters_addPreset": {
+    "message": "Añadir preajuste"
+  },
+  "filters_advancedApplied": {
+    "message": "JSON avanzado aplicado"
+  },
+  "filters_advancedHelp": {
+    "message": "Editar los filtros como JSON sin formato"
+  },
+  "filters_advancedMode": {
+    "message": "JSON avanzado"
+  },
+  "filters_applyJson": {
+    "message": "Aplicar JSON"
+  },
+  "filters_arrayRequired": {
+    "message": "El JSON de filtros debe ser un array"
+  },
+  "filters_formatJson": {
+    "message": "Formatear JSON"
+  },
+  "filters_invalidAction": {
+    "message": "Acción de filtro no válida en el índice {{index}}"
+  },
+  "filters_invalidEntry": {
+    "message": "El filtro del índice {{index}} debe ser un objeto"
+  },
+  "filters_invalidJson": {
+    "message": "JSON no válido"
+  },
+  "filters_invalidPriority": {
+    "message": "La prioridad del filtro debe ser un número no negativo"
+  },
+  "filters_invalidType": {
+    "message": "Tipo de filtro no válido en el índice {{index}}"
+  },
+  "filters_invalidValue": {
+    "message": "El valor del filtro del índice {{index}} debe ser un objeto"
+  },
+  "filters_moveDown": {
+    "message": "Bajar"
+  },
+  "filters_moveUp": {
+    "message": "Subir"
+  },
+  "filters_presets": {
+    "message": "Preajustes"
+  },
+  "filters_priority": {
+    "message": "Prioridad"
+  },
+  "filters_selectPreset": {
+    "message": "Selecciona un preajuste"
+  },
+  "items_articleListAria": {
+    "message": "Lista de actualizaciones"
+  },
+  "items_articleListRegionAria": {
+    "message": "Lista de actualizaciones y controles de clasificación"
+  },
+  "items_batch_chatSelected": {
+    "message": "Conversar sobre la selección ({{count}})"
+  },
+  "items_batch_watchlistRequired": {
+    "message": "Selecciona primero una lista de seguimiento."
+  },
+  "items_chatAbout": {
+    "message": "Conversar sobre esta actualización"
+  },
+  "items_chatAboutButton": {
+    "message": "Conversar"
+  },
+  "items_chatSizeWarningCancel": {
+    "message": "Cancelar"
+  },
+  "items_chatSizeWarningContent": {
+    "message": "Las actualizaciones seleccionadas contienen {{chars}} caracteres de contenido. Esto puede consumir muchos tokens. ¿Continuar con el contenido completo?"
+  },
+  "items_chatSizeWarningOk": {
+    "message": "Usar el contenido completo"
+  },
+  "items_chatSizeWarningTitle": {
+    "message": "Aviso de contenido extenso"
+  },
+  "items_createWatchlist": {
+    "message": "Crear una lista de seguimiento"
+  },
+  "items_emptyNoWatchlists": {
+    "message": "Aún no hay fuentes en la lista de seguimiento. Crea una lista de seguimiento para empezar a recopilar actualizaciones."
+  },
+  "items_feedFiltersRegionAria": {
+    "message": "Filtros de fuentes"
+  },
+  "items_feedListAria": {
+    "message": "Lista de fuentes"
+  },
+  "items_readerRegionAria": {
+    "message": "Lector de actualizaciones"
+  },
+  "items_sourceCapHint": {
+    "message": "Se muestran las primeras {{limit}} fuentes. Usa los filtros de la pestaña Fuentes para acotar la lista."
+  },
+  "jobs_clone": {
+    "message": "Duplicar"
+  },
+  "jobs_cloneError": {
+    "message": "No se pudo duplicar el monitor"
+  },
+  "jobs_cloneMonitorAria": {
+    "message": "Duplicar {{name}}"
+  },
+  "jobs_cloneSuccess": {
+    "message": "Monitor duplicado como copia en pausa. Revísalo y actívalo cuando estés listo."
+  },
+  "jobs_filters_action_exclude": {
+    "message": "Excluir"
+  },
+  "jobs_filters_action_flag": {
+    "message": "Marcar"
+  },
+  "jobs_filters_action_include": {
+    "message": "Incluir"
+  },
+  "jobs_filters_type_all": {
+    "message": "todos"
+  },
+  "jobs_filters_type_author": {
+    "message": "autor"
+  },
+  "jobs_filters_type_dateRange": {
+    "message": "rango de fechas"
+  },
+  "jobs_filters_type_keyword": {
+    "message": "palabra clave"
+  },
+  "jobs_filters_type_regex": {
+    "message": "regex"
+  },
+  "jobs_form_applyPreset": {
+    "message": "Aplicar preajuste"
+  },
+  "jobs_form_applySavedOutputPreset": {
+    "message": "Aplicar selección"
+  },
+  "jobs_form_chatbookConversationId": {
+    "message": "ID de conversación (opcional)"
+  },
+  "jobs_form_chatbookDelivery": {
+    "message": "Entrega a Chatbook"
+  },
+  "jobs_form_chatbookDescription": {
+    "message": "Descripción (opcional)"
+  },
+  "jobs_form_chatbookTitle": {
+    "message": "Título del documento (opcional)"
+  },
+  "jobs_form_confidenceChecks": {
+    "message": "{{complete}}/{{total}} comprobaciones completadas"
+  },
+  "jobs_form_confidenceNeedsAttention": {
+    "message": "Requiere atención"
+  },
+  "jobs_form_confidenceNoRisks": {
+    "message": "No hay riesgos sin resolver."
+  },
+  "jobs_form_confidenceReady": {
+    "message": "Listo para guardar"
+  },
+  "jobs_form_confidenceRiskEmail": {
+    "message": "Corrige los destinatarios de correo no válidos antes de guardar."
+  },
+  "jobs_form_confidenceRiskHiddenAdvanced": {
+    "message": "La configuración avanzada se conserva y queda oculta en el modo básico."
+  },
+  "jobs_form_confidenceRiskName": {
+    "message": "Añade un nombre para el monitor."
+  },
+  "jobs_form_confidenceRiskSchedule": {
+    "message": "No hay programación: este monitor solo se ejecutará manualmente."
+  },
+  "jobs_form_confidenceRiskScope": {
+    "message": "Selecciona al menos una fuente, un grupo o una etiqueta."
+  },
+  "jobs_form_confidenceTitle": {
+    "message": "Fiabilidad de la configuración"
+  },
+  "jobs_form_confirmationAudio": {
+    "message": "Se generará un informe de audio en cada ejecución ({{voice}}, duración objetivo {{minutes}} min)."
+  },
+  "jobs_form_confirmationChatbook": {
+    "message": "La entrega a Chatbook publicará los artefactos de salida en cada ejecución."
+  },
+  "jobs_form_confirmationDescription": {
+    "message": "Revisa estas acciones recurrentes antes de guardar este monitor."
+  },
+  "jobs_form_confirmationTitle": {
+    "message": "Confirmar la configuración de entrega recurrente"
+  },
+  "jobs_form_createScheduledOutput": {
+    "message": "Almacenamiento de informes"
+  },
+  "jobs_form_createScheduledOutputHint": {
+    "message": "Cada informe incluye una versión en texto obligatoria, guardada en Informes."
+  },
+  "jobs_form_defaultTemplate": {
+    "message": "Plantilla predeterminada"
+  },
+  "jobs_form_defaultTemplateFormat": {
+    "message": "Formato de salida predeterminado"
+  },
+  "jobs_form_defaultTemplateFormatAuto": {
+    "message": "Plantilla/predeterminado"
+  },
+  "jobs_form_defaultTemplateName": {
+    "message": "Nombre de la plantilla"
+  },
+  "jobs_form_defaultTemplatePlaceholder": {
+    "message": "Selecciona una plantilla"
+  },
+  "jobs_form_defaultTemplateVersion": {
+    "message": "Versión de la plantilla"
+  },
+  "jobs_form_defaultTemplateVersionAuto": {
+    "message": "Más reciente"
+  },
+  "jobs_form_deleteOutputPreset": {
+    "message": "Eliminar selección"
+  },
+  "jobs_form_deleteOutputPresetDescription": {
+    "message": "Se quitará {{name}} para los monitores futuros. La configuración de los monitores existentes no cambiará."
+  },
+  "jobs_form_deleteOutputPresetTitle": {
+    "message": "¿Eliminar el preajuste de salida?"
+  },
+  "jobs_form_emailAttachFile": {
+    "message": "Adjuntar archivo de salida"
+  },
+  "jobs_form_emailBodyAuto": {
+    "message": "Automático"
+  },
+  "jobs_form_emailBodyFormat": {
+    "message": "Formato del cuerpo"
+  },
+  "jobs_form_emailBodyHtml": {
+    "message": "HTML"
+  },
+  "jobs_form_emailBodyText": {
+    "message": "Texto"
+  },
+  "jobs_form_emailDelivery": {
+    "message": "Entrega por correo electrónico"
+  },
+  "jobs_form_emailRecipients": {
+    "message": "Destinatarios"
+  },
+  "jobs_form_emailRecipientsPlaceholder": {
+    "message": "Introduce direcciones de correo"
+  },
+  "jobs_form_emailSubject": {
+    "message": "Asunto predeterminado"
+  },
+  "jobs_form_emailSubjectPlaceholder": {
+    "message": "Por defecto, el título de la salida"
+  },
+  "jobs_form_guidedPresets": {
+    "message": "Preajustes guiados"
+  },
+  "jobs_form_liveSummary_audio": {
+    "message": "Informe de audio"
+  },
+  "jobs_form_liveSummary_audioDisabled": {
+    "message": "Solo informe de texto"
+  },
+  "jobs_form_liveSummary_audioEnabled": {
+    "message": "Informe de audio con duración objetivo de {{minutes}} minutos ({{voice}})"
+  },
+  "jobs_form_liveSummary_delivery": {
+    "message": "Entrega"
+  },
+  "jobs_form_liveSummary_deliveryChatbook": {
+    "message": "Guardar en Chatbook"
+  },
+  "jobs_form_liveSummary_deliveryReportsOnly": {
+    "message": "Informes (obligatorio)"
+  },
+  "jobs_form_liveSummary_hiddenAdvanced": {
+    "message": "Hay configuración avanzada activa oculta en el modo básico."
+  },
+  "jobs_form_liveSummary_manualOutput": {
+    "message": "Guardar un informe de texto tras cada ejecución manual o de prueba"
+  },
+  "jobs_form_liveSummary_output": {
+    "message": "Salida"
+  },
+  "jobs_form_liveSummary_outputTemplate": {
+    "message": "Plantilla"
+  },
+  "jobs_form_liveSummary_scheduledOutput": {
+    "message": "Guardar un informe de texto tras cada ejecución programada"
+  },
+  "jobs_form_outputPrefs": {
+    "message": "Salida y entrega"
+  },
+  "jobs_form_outputPresetApplied": {
+    "message": "Preajuste guardado aplicado"
+  },
+  "jobs_form_outputPresetApplyError": {
+    "message": "No se pudo aplicar el preajuste de salida."
+  },
+  "jobs_form_outputPresetDeleteError": {
+    "message": "No se pudo eliminar el preajuste de salida."
+  },
+  "jobs_form_outputPresetDeleted": {
+    "message": "Preajuste de salida eliminado"
+  },
+  "jobs_form_outputPresetName": {
+    "message": "Nombre del preajuste"
+  },
+  "jobs_form_outputPresetNameRequired": {
+    "message": "Introduce un nombre para el preajuste antes de guardar."
+  },
+  "jobs_form_outputPresetSaveError": {
+    "message": "No se pudo guardar el preajuste de salida."
+  },
+  "jobs_form_outputPresetSaved": {
+    "message": "Preajuste de salida guardado"
+  },
+  "jobs_form_outputPresetUpdateError": {
+    "message": "No se pudo actualizar el preajuste de salida."
+  },
+  "jobs_form_outputPresetUpdated": {
+    "message": "Preajuste de salida actualizado"
+  },
+  "jobs_form_outputPresetsContext": {
+    "message": "los preajustes de salida"
+  },
+  "jobs_form_outputPresetsLoadError": {
+    "message": "No se pudieron cargar los preajustes de salida guardados."
+  },
+  "jobs_form_presetApplied": {
+    "message": "Preajuste aplicado"
+  },
+  "jobs_form_presetBriefingMd": {
+    "message": "Informe diario (Markdown)"
+  },
+  "jobs_form_presetNewsletterHtml": {
+    "message": "Boletín (HTML + correo)"
+  },
+  "jobs_form_presetPlaceholder": {
+    "message": "Elige un preajuste"
+  },
+  "jobs_form_previewContext": {
+    "message": "la vista previa del monitor"
+  },
+  "jobs_form_retentionDefaults": {
+    "message": "Valores de conservación predeterminados"
+  },
+  "jobs_form_retentionHint": {
+    "message": "Usa 0 para que no caduque. Déjalo vacío para usar los valores predeterminados del servidor. Los valores se convierten a segundos de forma segura al guardar."
+  },
+  "jobs_form_saveContext": {
+    "message": "el monitor"
+  },
+  "jobs_form_saveOutputPreset": {
+    "message": "Guardar configuración actual"
+  },
+  "jobs_form_savedOutputPresetHint": {
+    "message": "Los preajustes solo reutilizan la configuración de salida, entrega y audio. El alcance, los filtros, las reglas de fuentes, la deduplicación y la frecuencia no cambian."
+  },
+  "jobs_form_savedOutputPresetPlaceholder": {
+    "message": "Elige un preajuste guardado"
+  },
+  "jobs_form_savedOutputPresets": {
+    "message": "Preajustes de salida guardados"
+  },
+  "jobs_form_steps_reviewDelivery": {
+    "message": "Entrega"
+  },
+  "jobs_form_templateSource_current": {
+    "message": "Selección actual"
+  },
+  "jobs_form_templateSource_legacy": {
+    "message": "Plantilla heredada de listas de seguimiento"
+  },
+  "jobs_form_templateSource_outputs": {
+    "message": "Plantilla de informes"
+  },
+  "jobs_form_updateOutputPreset": {
+    "message": "Actualizar selección"
+  },
+  "jobs_outputLinkage_audioTextOnly": {
+    "message": "Solo informe de texto"
+  },
+  "jobs_outputLinkage_chatbook": {
+    "message": "Guardar en Chatbook"
+  },
+  "jobs_outputLinkage_email": {
+    "message": "Enviar por correo electrónico"
+  },
+  "jobs_outputLinkage_manualReports": {
+    "message": "Solo informes manuales o de prueba"
+  },
+  "jobs_preview_columns_reason": {
+    "message": "Motivo"
+  },
+  "jobs_tableAria": {
+    "message": "Tabla de monitores"
+  },
+  "outputs_chatAbout": {
+    "message": "Conversar sobre esto"
+  },
+  "runs_detail_audioRetryError": {
+    "message": "No se pudo reintentar el audio"
+  },
+  "runs_detail_audioRetrySkipped": {
+    "message": "No se inició el reintento de audio."
+  },
+  "runs_detail_audioRetrySuccess": {
+    "message": "Reintento de audio en cola."
+  },
+  "runs_detail_audioStatusError": {
+    "message": "No se pudo cargar el estado del audio"
+  },
+  "runs_detail_context": {
+    "message": "los detalles de la ejecución"
+  },
+  "runs_detail_deliveryRetryError": {
+    "message": "No se pudo reintentar la entrega"
+  },
+  "runs_detail_deliveryRetrySkipped": {
+    "message": "No se inició el reintento de entrega."
+  },
+  "runs_detail_deliveryRetrySuccess": {
+    "message": "Reintento de entrega completado para el informe #{{id}}."
+  },
+  "runs_detail_diagnosticsExportError": {
+    "message": "No se pudo descargar el diagnóstico"
+  },
+  "runs_detail_diagnosticsExported": {
+    "message": "Diagnóstico descargado"
+  },
+  "runs_detail_downloadDiagnostics": {
+    "message": "Descargar diagnóstico"
+  },
+  "runs_detail_downloadTalliesCsv": {
+    "message": "Descargar recuentos en CSV"
+  },
+  "runs_detail_retryDelivery": {
+    "message": "Reintentar entrega"
+  },
+  "runs_detail_talliesEmpty": {
+    "message": "No hay recuentos para exportar"
+  },
+  "runs_detail_talliesExportError": {
+    "message": "No se pudieron exportar los recuentos en CSV"
+  },
+  "runs_detail_talliesExported": {
+    "message": "Recuentos exportados en CSV"
+  },
+  "runs_exportCsv": {
+    "message": "Exportar CSV"
+  },
+  "runs_exportCsvWithMode": {
+    "message": "{{label}} ({{mode}})"
+  },
+  "runs_exportEmpty": {
+    "message": "No hay ejecuciones para exportar"
+  },
+  "runs_exportMode_aggregate": {
+    "message": "Resumen global de recuentos"
+  },
+  "runs_exportMode_perRun": {
+    "message": "Recuentos por ejecución"
+  },
+  "runs_exportMode_standard": {
+    "message": "CSV estándar"
+  },
+  "runs_statusLabels_queued": {
+    "message": "En cola"
+  },
+  "schedule_cronInvalidValueError": {
+    "message": "Los valores de los campos Cron están fuera de los rangos admitidos."
+  },
+  "schedule_hourA11y": {
+    "message": "Hora"
+  },
+  "schedule_intervalUnit": {
+    "message": "Unidad"
+  },
+  "schedule_intervalUnitA11y": {
+    "message": "Unidad del intervalo"
+  },
+  "schedule_intervalValue": {
+    "message": "Cada"
+  },
+  "schedule_intervalValueA11y": {
+    "message": "Valor del intervalo"
+  },
+  "schedule_minuteA11y": {
+    "message": "Minuto"
+  },
+  "schedule_preset_interval_description": {
+    "message": "Se ejecuta repetidamente con el intervalo que elijas."
+  },
+  "schedule_preset_interval_label": {
+    "message": "Cada N horas/minutos"
+  },
+  "schedule_preset_weekdays_description": {
+    "message": "Se ejecuta de lunes a viernes a la hora seleccionada."
+  },
+  "schedule_preset_weekdays_label": {
+    "message": "Días laborables"
+  },
+  "schedule_weekdayA11y": {
+    "message": "Día de la semana"
+  },
+  "setupRequired": {
+    "message": "Las listas de seguimiento dependen de tu servidor tldw conectado para supervisar fuentes, ejecutar tareas programadas y guardar informes."
+  },
+  "setupWizard_errors_sources": {
+    "message": "No se pudieron crear todas las fuentes de la lista de seguimiento"
+  },
+  "sources_checkNow": {
+    "message": "Comprobar ahora"
+  },
+  "sources_checkNowError": {
+    "message": "No se pudieron comprobar las fuentes seleccionadas"
+  },
+  "sources_checkNowMultiConfirmDescription": {
+    "message": "Esto forzará manualmente la actualización de todas las fuentes seleccionadas."
+  },
+  "sources_clone": {
+    "message": "Duplicar"
+  },
+  "sources_cloneFeedAria": {
+    "message": "Duplicar {{name}}"
+  },
+  "sources_cloneSuccess": {
+    "message": "Fuente duplicada como copia inactiva. Revísala y actívala cuando estés listo."
+  },
+  "sources_delete": {
+    "message": "Eliminar"
+  },
+  "sources_emptyInitialDescription": {
+    "message": "Añade una fuente o importa las que ya sigues."
+  },
+  "sources_emptyInitialTitle": {
+    "message": "Aún no hay fuentes"
+  },
+  "sources_form_advancedRules": {
+    "message": "Reglas avanzadas de obtención y extracción"
+  },
+  "sources_form_contentSelector": {
+    "message": "Selector de contenido"
+  },
+  "sources_form_contentSelectorPlaceholder": {
+    "message": "css:.article-body"
+  },
+  "sources_form_dateSelector": {
+    "message": "Selector de fecha de publicación"
+  },
+  "sources_form_dateSelectorPlaceholder": {
+    "message": "css:time"
+  },
+  "sources_form_dedupePreviewKeyLine": {
+    "message": "Clave de deduplicación (vista previa): {{value}}"
+  },
+  "sources_form_discoverAuto": {
+    "message": "Automático"
+  },
+  "sources_form_discoverFrontpage": {
+    "message": "Enlaces de la portada"
+  },
+  "sources_form_discoverMethod": {
+    "message": "Método de descubrimiento"
+  },
+  "sources_form_discoverSearch": {
+    "message": "Proveedor de búsqueda"
+  },
+  "sources_form_fetchErrorLine": {
+    "message": "Problema de obtención: {{value}}"
+  },
+  "sources_form_fetchModeLine": {
+    "message": "Modo de obtención: {{value}}"
+  },
+  "sources_form_fetchStatusLine": {
+    "message": "Estado de la obtención: HTTP {{value}}"
+  },
+  "sources_form_guidSelector": {
+    "message": "XPath de identidad para deduplicación"
+  },
+  "sources_form_guidSelectorHelp": {
+    "message": "Identidad estable opcional por elemento cuando las URL por sí solas no son fiables."
+  },
+  "sources_form_guidSelectorPlaceholder": {
+    "message": ".//@data-id"
+  },
+  "sources_form_itemSelector": {
+    "message": "Selector de elementos"
+  },
+  "sources_form_itemSelectorPlaceholder": {
+    "message": "css:article"
+  },
+  "sources_form_linkSelector": {
+    "message": "XPath del enlace"
+  },
+  "sources_form_linkSelectorPlaceholder": {
+    "message": ".//a/@href"
+  },
+  "sources_form_scrapeLimit": {
+    "message": "Límite de elementos extraídos"
+  },
+  "sources_form_scrapeLimitPlaceholder": {
+    "message": "p. ej., 20"
+  },
+  "sources_form_scrapeListUrl": {
+    "message": "URL de la página de lista"
+  },
+  "sources_form_scrapeListUrlPlaceholder": {
+    "message": "Por defecto, la URL de la fuente"
+  },
+  "sources_form_summarySelector": {
+    "message": "Selector de resumen"
+  },
+  "sources_form_summarySelectorPlaceholder": {
+    "message": "css:.summary"
+  },
+  "sources_form_testSourceContext": {
+    "message": "la comprobación previa de la fuente"
+  },
+  "sources_form_titleSelector": {
+    "message": "Selector de título"
+  },
+  "sources_form_titleSelectorPlaceholder": {
+    "message": "css:h2"
+  },
+  "sources_form_topN": {
+    "message": "Límite de enlaces principales"
+  },
+  "sources_form_topNHelp": {
+    "message": "Para sitios web sin reglas de extracción, elige cuántos enlaces descubiertos inspeccionar."
+  },
+  "sources_form_topNPlaceholder": {
+    "message": "p. ej., 10"
+  },
+  "sources_form_validationDiagnostics": {
+    "message": "Diagnóstico de validación"
+  },
+  "sources_importTooltip": {
+    "message": "Importar fuentes desde un archivo OPML (formato de exportación estándar de los lectores RSS)"
+  },
+  "sources_seen_activeBackoff": {
+    "message": "Activa ({{n}})"
+  },
+  "sources_seen_adminSection": {
+    "message": "Administración: inspeccionar otro usuario"
+  },
+  "sources_seen_backoffDetails": {
+    "message": "Detalles de la espera entre reintentos"
+  },
+  "sources_seen_backoffStatus": {
+    "message": "Estado de la espera entre reintentos"
+  },
+  "sources_seen_clearAll": {
+    "message": "Borrar todo + restablecer la espera entre reintentos"
+  },
+  "sources_seen_clearAllConfirm": {
+    "message": "¿Borrar los elementos vistos Y restablecer la espera entre reintentos?"
+  },
+  "sources_seen_clearConfirm": {
+    "message": "¿Borrar todos los elementos vistos de esta fuente?"
+  },
+  "sources_seen_clearSeen": {
+    "message": "Borrar elementos vistos"
+  },
+  "sources_seen_consecNotModified": {
+    "message": "Respuestas «sin modificar» consecutivas"
+  },
+  "sources_seen_deferUntil": {
+    "message": "Aplazada hasta"
+  },
+  "sources_seen_highBackoff": {
+    "message": "Alta ({{n}})"
+  },
+  "sources_seen_latestSeen": {
+    "message": "Último elemento visto"
+  },
+  "sources_seen_loadUser": {
+    "message": "Cargar"
+  },
+  "sources_seen_never": {
+    "message": "Nunca"
+  },
+  "sources_seen_noBackoff": {
+    "message": "Ninguna"
+  },
+  "sources_seen_recentKeys": {
+    "message": "Claves recientes ({{count}})"
+  },
+  "sources_seen_resetControls": {
+    "message": "Controles de restablecimiento"
+  },
+  "sources_seen_resetError": {
+    "message": "No se pudieron restablecer los datos de elementos vistos"
+  },
+  "sources_seen_seenCount": {
+    "message": "Número de elementos vistos"
+  },
+  "sources_seen_targetUserId": {
+    "message": "ID de usuario"
+  },
+  "sources_tableAria": {
+    "message": "Tabla de fuentes"
+  },
+  "sources_viewRuns": {
+    "message": "Ver ejecuciones"
+  },
+  "tabs_jobsTooltip": {
+    "message": "Tareas programadas que revisan tus fuentes en busca de contenido nuevo"
+  },
+  "tabs_outputsTooltip": {
+    "message": "Informes y resúmenes generados a partir de tus fuentes"
+  },
+  "tabs_runsTooltip": {
+    "message": "Registro de cada ejecución de tus monitores"
+  },
+  "tabs_sourcesTooltip": {
+    "message": "Feeds RSS, sitios web o foros que quieres supervisar"
+  },
+  "templates_docs_snippets": {
+    "message": "Fragmentos"
+  },
+  "templates_docs_variables": {
+    "message": "Variables"
+  },
+  "templates_latestLoadError": {
+    "message": "No se pudo cargar la última versión de la plantilla"
+  },
+  "templates_latestLoaded": {
+    "message": "Última versión de la plantilla cargada"
+  },
+  "templates_loadLatest": {
+    "message": "Cargar la última"
+  },
+  "templates_loadVersion": {
+    "message": "Cargar versión"
+  },
+  "templates_loadedVersionHint": {
+    "message": "Versión cargada: v{{version}}. Al guardar, este contenido se restaura como una nueva versión más reciente."
+  },
+  "templates_selectVersion": {
+    "message": "Selecciona una versión anterior"
+  },
+  "templates_snippetBriefingSummary": {
+    "message": "Resumen del informe"
+  },
+  "templates_snippetGroupsLoop": {
+    "message": "Bucle de grupos"
+  },
+  "templates_unsavedDrift": {
+    "message": "El contenido actual del editor difiere de la versión cargada."
+  },
+  "templates_versionCurrent": {
+    "message": "v{{version}} (actual)"
+  },
+  "templates_versionLoadError": {
+    "message": "No se pudo cargar la versión de la plantilla"
+  },
+  "templates_versionLoaded": {
+    "message": "Versión {{version}} de la plantilla cargada"
+  },
+  "templates_versionTools": {
+    "message": "Herramientas de versiones"
+  },
+  "templates_visual_tab": {
+    "message": "Visual"
+  },
+  "jobs_outputLinkage_audioRequested": {
+    "message": "Audio ({{format}}) con duración objetivo de {{minutes}} minutos"
+  },
+  "jobs_outputLinkage_scheduledReport": {
+    "message": "Guardar en Informes tras cada ejecución ({{outcome}})"
+  },
+  "runs_exportError": {
+    "message": "No se pudo exportar la actividad en CSV"
+  },
+  "runs_exported": {
+    "message": "Actividad exportada en CSV"
+  },
+  "sources_emptyTableDescription": {
+    "message": "Aún no hay fuentes. Añade una fuente o importa un archivo OPML para empezar"
+  },
+  "sources_emptyTableFiltered": {
+    "message": "Ninguna fuente coincide con los filtros actuales"
+  },
+  "healthBar_runsSourceErrors_one": {
+    "message": "{{count}} error de fuente"
+  },
+  "healthBar_runsSourceErrors_other": {
+    "message": "{{count}} errores de fuente"
+  },
+  "healthBar_runsZeroItemSourceErrors_one": {
+    "message": "{{count}} ejecución sin elementos por error de fuente"
+  },
+  "healthBar_runsZeroItemSourceErrors_other": {
+    "message": "{{count}} ejecuciones sin elementos por errores de fuente"
+  },
+  "sources_checkNowMultiConfirmTitle_one": {
+    "message": "¿Comprobar {{count}} fuente ahora?"
+  },
+  "sources_checkNowMultiConfirmTitle_other": {
+    "message": "¿Comprobar {{count}} fuentes ahora?"
+  },
+  "sources_checkNowSelectedTooltip_one": {
+    "message": "Comprobar ahora {{count}} fuente seleccionada"
+  },
+  "sources_checkNowSelectedTooltip_other": {
+    "message": "Comprobar ahora {{count}} fuentes seleccionadas"
+  },
+  "sources_seen_resetSuccess_one": {
+    "message": "Se borró {{count}} elemento visto"
+  },
+  "sources_seen_resetSuccess_other": {
+    "message": "Se borraron {{count}} elementos vistos"
+  },
+  "catalog_pageOf": {
+    "message": "Página {{page}} de {{pages}}"
+  },
+  "catalog_workspacePages": {
+    "message": "Páginas de listas de seguimiento"
+  },
+  "catalog_rulePages": {
+    "message": "Páginas de reglas"
+  },
+  "jobs_preview_loadError": {
+    "message": "No se pudo cargar la vista previa del monitor."
   }
 }

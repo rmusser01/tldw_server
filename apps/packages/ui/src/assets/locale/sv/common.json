@@ -554,12 +554,36 @@
     "agoShort": "sedan",
     "minutesAgoShort": "{{count}}m sedan",
     "hoursAgoShort": "{{count}}h sedan",
-    "daysAgoShort": "{{count}}d sedan"
+    "daysAgoShort": "{{count}}d sedan",
+    "inMinutesShort": "om {{count}}m",
+    "inHoursShort": "om {{count}}h",
+    "inDaysShort": "om {{count}}d",
+    "minutesAgo_one": "för {{count}} minut sedan",
+    "minutesAgo_other": "för {{count}} minuter sedan",
+    "inMinutes_one": "om {{count}} minut",
+    "inMinutes_other": "om {{count}} minuter",
+    "hoursAgo_one": "för {{count}} timme sedan",
+    "hoursAgo_other": "för {{count}} timmar sedan",
+    "inHours_one": "om {{count}} timme",
+    "inHours_other": "om {{count}} timmar",
+    "daysAgo_one": "för {{count}} dag sedan",
+    "daysAgo_other": "för {{count}} dagar sedan",
+    "inDays_one": "om {{count}} dag",
+    "inDays_other": "om {{count}} dagar"
   },
   "help": {
     "loadFailed": "Det gick inte att läsa in hjälpen. Anslut igen, spara dina ändringar och ladda om sidan.",
     "loading": "Läser in hjälp…",
     "confirmReload": "Ladda om den här sidan? Osparade ändringar kan gå förlorade.",
     "reload": "Ladda om sidan"
+  },
+  "back": "Tillbaka",
+  "clear": "Rensa",
+  "disabled": "Inaktiverad",
+  "enabled": "Aktiverad",
+  "no": "Nej",
+  "yes": "Ja",
+  "pagination": {
+    "itemsPerPage": "{{count}} / sida"
   }
 }

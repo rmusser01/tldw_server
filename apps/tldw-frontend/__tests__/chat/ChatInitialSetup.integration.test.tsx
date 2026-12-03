@@ -16,6 +16,7 @@ import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { conversationDraftKey } from "@/utils/chat-draft-address"
 import { SETTINGS_NAVIGATION_REQUEST_EVENT, type SettingsNavigationRequestDetail } from "@/utils/settings-return"
 import { activateCookieSessionConfig, clearRuntimeAuthOverride } from "@/services/tldw/runtime-auth-override"
+import { AccountQueryClientProvider } from "@/components/Common/AccountQueryClientProvider"
 
 const mocks = vi.hoisted(() => ({ bgRequest: vi.fn(), probe: vi.fn() }))
 vi.mock("@/services/background-proxy", () => ({ bgRequest: mocks.bgRequest, bgStream: vi.fn(), bgUpload: vi.fn() }))
@@ -61,7 +62,15 @@ function Harness() {
   const selection = useHistorySelection()
   return <HistorySelectionContext.Provider value={selection}><Composer /></HistorySelectionContext.Provider>
 }
-const mount = () => render(<ConfigProvider><App><RouterProvider router={createMemoryRouter([{ path: "/", element: <Harness /> }])} /></App></ConfigProvider>)
+const mount = () => render(
+  <ConfigProvider>
+    <App>
+      <AccountQueryClientProvider>
+        <RouterProvider router={createMemoryRouter([{ path: "/", element: <Harness /> }])} />
+      </AccountQueryClientProvider>
+    </App>
+  </ConfigProvider>
+)
 
 beforeEach(() => {
   restoreMetadata.mockClear()
@@ -124,12 +133,12 @@ async function openSetup(message = "FIRST IDEA\nSECOND LINE") {
 }
 const serverUrlInput = async () => {
   const input = await screen.findByLabelText("Server URL", { exact: true })
-  return within(input.closest(".ant-form-item")!).getByRole("textbox", { name: "Server URL", exact: true })
+  return within(input.closest(".ant-form-item")!).getByRole("textbox", { name: "Server URL" })
 }
 const save = () => {
   const label = screen.getByText("common:save", { exact: true })
   const button = label.closest("button")!
-  fireEvent.click(within(button.parentElement!).getByRole("button", { name: "common:save", exact: true }))
+  fireEvent.click(within(button.parentElement!).getByRole("button", { name: "common:save" }))
 }
 const finishedSave = () => waitFor(() => expect(screen.getByTestId("saving")).toHaveTextContent("false"))
 const deferred = () => {

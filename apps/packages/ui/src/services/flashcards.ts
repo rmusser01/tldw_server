@@ -634,6 +634,8 @@ export type FlashcardsImportApkgRequest = {
 export type DeckListParams = {
   workspace_id?: string | null
   include_workspace_items?: boolean | null
+  offset?: number
+  limit?: number
   signal?: AbortSignal
 }
 
@@ -706,18 +708,21 @@ export type FlashcardAnalyticsSummary = {
 
 // Decks
 export async function listDecks(options?: DeckListParams, requestOptions?: FlashcardsRequestOptions): Promise<Deck[]> {
+  const params = {
+    workspace_id: options?.workspace_id,
+    include_workspace_items: options?.include_workspace_items ?? false,
+    limit: options?.limit,
+    offset: options?.offset
+  }
   if (requestOptions?.requestScope) {
     return bgRequest<Deck[], AllowedPath, "GET">({
-      path: `/api/v1/flashcards/decks${buildQuery({ workspace_id: options?.workspace_id, include_workspace_items: options?.include_workspace_items ?? false })}` as AllowedPath,
+      path: `/api/v1/flashcards/decks${buildQuery(params)}` as AllowedPath,
       method: "GET",
       ...requestScopeFields(requestOptions.requestScope),
       abortSignal: requestOptions.signal ?? options?.signal
     })
   }
-  return await decksClient.list<Deck[]>({
-    workspace_id: options?.workspace_id,
-    include_workspace_items: options?.include_workspace_items ?? false
-  }, {
+  return await decksClient.list<Deck[]>(params, {
     abortSignal: options?.signal
   })
 }

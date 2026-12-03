@@ -1718,9 +1718,8 @@ export const ItemsTab: React.FC = () => {
         }))
         await invalidateWatchlists("saved-views")
         message.success(
-          t("watchlists:items.savedViews.imported", "Imported {{count}} saved view{{plural}}.", {
-            count: importedIds.length,
-            plural: importedIds.length === 1 ? "" : "s"
+          t("watchlists:items.savedViews.imported", "Imported {{count}} saved views.", {
+            count: importedIds.length
           })
         )
       }
@@ -1728,10 +1727,9 @@ export const ItemsTab: React.FC = () => {
         message.warning(
           t(
             "watchlists:items.savedViews.importPartialError",
-            "{{count}} saved view{{plural}} could not be imported and can be retried.",
+            "{{count}} saved views could not be imported and can be retried.",
             {
-              count: failedCount,
-              plural: failedCount === 1 ? "" : "s"
+              count: failedCount
             }
           )
         )
@@ -2998,11 +2996,8 @@ export const ItemsTab: React.FC = () => {
                         >
                           {t(
                             "watchlists:items.alertSummary.total",
-                            "{{count}} {{label}}",
-                            {
-                              count: selectedItem.alert_summary?.total || 0,
-                              label: selectedItem.alert_summary?.total === 1 ? "match" : "matches"
-                            }
+                            "{{count}} matches",
+                            { count: selectedItem.alert_summary?.total || 0 }
                           )}
                         </Tag>
                       </div>

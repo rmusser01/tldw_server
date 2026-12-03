@@ -188,6 +188,9 @@
   "chatbooksPlayground_exportSelectedCta": {
     "message": "Export selected"
   },
+  "chatbooksPlayground_incompleteExportList": {
+    "message": "Could not load all {{label}}. Retry, select individual items, or use Backup all."
+  },
   "chatbooksPlayground_archiveRestoreDefaults": {
     "message": "Archive restore defaults"
   },

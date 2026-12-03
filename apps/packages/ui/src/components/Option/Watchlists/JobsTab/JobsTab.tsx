@@ -239,8 +239,8 @@ export const JobsTab: React.FC = () => {
         warnings.push(
           t(
             "watchlists:jobs.deleteConfirmActiveRunsWarning",
-            "This monitor has {{count}} active or pending run{{plural}}. Deleting it will not cancel in-progress runs.",
-            { count: activeRuns.length, plural: activeRuns.length === 1 ? "" : "s" }
+            "This monitor has {{count}} active or pending runs. Deleting it will not cancel in-progress runs.",
+            { count: activeRuns.length }
           )
         )
       }
@@ -854,7 +854,7 @@ export const JobsTab: React.FC = () => {
         <Alert
           type={editLoadError?.severity ?? "info"}
           showIcon
-          title={editLoadError?.title ?? t("common:loading", "Loading…")}
+          title={editLoadError?.title ?? t("common:loading.title", "Loading…")}
           description={editLoadError?.description}
           action={
             <Space>

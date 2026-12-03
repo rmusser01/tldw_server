@@ -7,6 +7,7 @@ import type { WorkspaceManagerItem } from "./workspace-manager-models"
 
 type WorkspaceListProps = {
   items: WorkspaceManagerItem[]
+  hasDetails: (item: WorkspaceManagerItem) => boolean
   selectedId?: string | null
   onSelect?: (item: WorkspaceManagerItem) => void
   onOpen: (item: WorkspaceManagerItem) => void
@@ -68,6 +69,7 @@ const formatUpdatedAt = (value: string): string => {
 
 export const WorkspaceList = ({
   items,
+  hasDetails,
   selectedId,
   onSelect,
   onOpen,
@@ -123,17 +125,21 @@ export const WorkspaceList = ({
                 )}
               </td>
               <td className="px-3 py-3 align-top">
-                <Badge variant={attentionVariant(item.attentionState)} dot>
+                {hasDetails(item) || item.archived ? <Badge variant={attentionVariant(item.attentionState)} dot>
                   {attentionLabel(item.attentionState)}
-                </Badge>
+                </Badge> : <span className="text-text-muted">Not checked</span>}
               </td>
               <td className="px-3 py-3 align-top text-text-muted">
-                <div>{rootSummary(item)}</div>
-                <div className="mt-1 text-xs">{item.projectRoot.state}</div>
+                {hasDetails(item) ? <>
+                  <div>{rootSummary(item)}</div>
+                  <div className="mt-1 text-xs">{item.projectRoot.state}</div>
+                </> : "—"}
               </td>
               <td className="px-3 py-3 align-top text-text-muted">
-                <div>{sourceSummary(item)}</div>
-                <div className="mt-1 text-xs">{inventorySummary(item)}</div>
+                {hasDetails(item) ? <>
+                  <div>{sourceSummary(item)}</div>
+                  <div className="mt-1 text-xs">{inventorySummary(item)}</div>
+                </> : "—"}
               </td>
               <td className="px-3 py-3 align-top text-text-muted">
                 {formatUpdatedAt(item.updatedAt)}

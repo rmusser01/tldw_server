@@ -124,7 +124,7 @@
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 6
+      "count": 3
     }
   },
   "packages/ui/src/components/Media/ContentEditModal.tsx": {
@@ -301,7 +301,7 @@
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 14
+      "count": 9
     }
   },
   "packages/ui/src/components/Option/ChunkingPlayground/MediaSelector.tsx": {

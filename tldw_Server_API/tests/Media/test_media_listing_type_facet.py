@@ -55,18 +55,24 @@ def test_optional_type_lookup_failure_preserves_the_listing(library, monkeypatch
     def unavailable(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(listing._api, "get_distinct_media_types", unavailable)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.get_distinct_media_types", unavailable)
     response = client.get("/api/v1/media/", params={"results_per_page": 1, "include_media_types": True})
     assert response.status_code == 200
     assert len(response.json()["items"]) == 1
     assert "media_types" not in response.json()
 
 
-def test_each_signed_in_reader_receives_their_own_library_types(tmp_path, monkeypatch):
+@pytest.fixture
+def per_reader_databases(tmp_path, monkeypatch):
+    """Each signed-in reader gets their own SQLite media database under tmp_path."""
     monkeypatch.setenv("CONTENT_DB_MODE", "sqlite")
     monkeypatch.setattr(DB_Deps, "get_content_backend_instance", lambda: None)
     monkeypatch.setattr(DB_Deps, "_get_db_path_for_user", lambda owner: tmp_path / f"{owner}.db")
     monkeypatch.setattr(DB_Deps, "_media_db_factories", {})
+
+
+@pytest.mark.usefixtures("per_reader_databases")
+def test_each_signed_in_reader_receives_their_own_library_types():
     app = FastAPI()
     app.include_router(listing.router, prefix="/api/v1/media")
     readers = [

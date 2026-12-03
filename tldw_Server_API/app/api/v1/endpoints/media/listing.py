@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Mapping
 from math import ceil
@@ -228,6 +229,20 @@ async def list_media_keywords(
     limit: int = Query(100, ge=1, le=500, description="Maximum number of keywords to return."),
     db: Any = Depends(get_media_db_for_user),
 ) -> dict[str, list[str]]:
+    normalized_query = str(query or "").strip()
+    if normalized_query:
+        # Bounded SQL autocomplete (TASK-13516): prefix matches first, then
+        # infix matches, always LIMITed — never a full-table Python filter.
+        try:
+            keywords = _api.search_keywords(db, query=normalized_query, limit=limit)
+        except (DatabaseError, InputError) as exc:
+            logger.error("Failed to search media keywords")
+            raise map_db_error_to_http(
+                exc,
+                default_detail="Failed to load media keywords",
+            ) from exc
+        return {"keywords": keywords}
+
     try:
         keywords = db.fetch_all_keywords()
     except (DatabaseError, InputError) as exc:
@@ -236,10 +251,6 @@ async def list_media_keywords(
             exc,
             default_detail="Failed to load media keywords",
         ) from exc
-
-    normalized_query = str(query or "").strip().lower()
-    if normalized_query:
-        keywords = [keyword for keyword in keywords if normalized_query in str(keyword).lower()]
 
     return {"keywords": keywords[:limit]}
 
@@ -681,23 +692,29 @@ async def empty_media_trash_endpoint(
     try:
         media_ids = list_trashed_media_ids(db)
 
-        deleted_count = 0
-        failed_ids: list[int] = []
-        for media_id in media_ids:
-            try:
-                deleted = permanently_delete_item(db, int(media_id))
-                if deleted:
-                    deleted_count += 1
-                else:
-                    failed_ids.append(int(media_id))
-            except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS as exc:
-                logger.error(
-                    "Error permanently deleting trashed media {}: {}",
-                    media_id,
-                    exc,
-                    exc_info=True,
-                )
-                failed_ids.append(int(media_id))
+        # Chunked batch delete off the event loop (was one transaction + FTS
+        # cleanup + RAG invalidation per item, synchronously on the loop).
+        requested_ids = [int(mid) for mid in media_ids]
+        deleted_ids: list[int] = []
+        try:
+            deleted_count = await asyncio.to_thread(
+                _api.permanently_delete_items,
+                db,
+                requested_ids,
+                deleted_ids_out=deleted_ids,
+            )
+            if deleted_ids:
+                deleted_set = set(deleted_ids)
+                failed_ids = [mid for mid in requested_ids if mid not in deleted_set]
+            elif deleted_count == len(requested_ids):
+                failed_ids = []
+            else:
+                failed_ids = requested_ids[deleted_count:]
+        except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Error permanently deleting trashed media batch: {}", exc, exc_info=True)
+            deleted_set = set(deleted_ids)
+            deleted_count = len(deleted_set)
+            failed_ids = [mid for mid in requested_ids if mid not in deleted_set]
 
         remaining_count = -1
         try:

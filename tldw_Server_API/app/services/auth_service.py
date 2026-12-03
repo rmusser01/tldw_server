@@ -365,6 +365,11 @@ async def consume_magic_link(
     raise RuntimeError("Unconfirmed magic-link insert result")
 
 
+async def magic_link_spent(db: Any, *, jti: str) -> bool:
+    """Whether a link was already claimed: a spent link is refused before it can be used to test MFA codes."""
+    return await _fetchrow(db, "SELECT 1 FROM token_blacklist WHERE jti = $1", jti) is not None
+
+
 async def verify_user_email_once(
     db: Any,
     *,

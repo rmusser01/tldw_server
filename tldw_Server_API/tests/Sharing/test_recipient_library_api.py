@@ -16,7 +16,6 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.core.Sharing.share_audit_service import ShareAuditService
 
 
 @pytest.fixture
@@ -50,8 +49,15 @@ def library_clients(repo, monkeypatch, tmp_path):
     async def by_id(user_id, client_id=None):
         return dbs[user_id]
 
-    monkeypatch.setattr(sharing, "_get_repo", lambda: repo)
-    monkeypatch.setattr(sharing, "_get_audit_service", lambda: ShareAuditService(repo))
+    async def pool():
+        return repo.db_pool
+
+    # The endpoint builds its repository from the AuthNZ pool; audit writes are logged, not asserted.
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", pool)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.db_path_utils.DatabasePaths.get_shared_audit_db_path",
+        lambda: tmp_path / "audit_shared.db",
+    )
     monkeypatch.setattr(db_deps, "get_chacha_db_for_user_id", by_id)
     monkeypatch.setattr(db_deps, "get_chacha_db_for_owner", by_id)
     from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo

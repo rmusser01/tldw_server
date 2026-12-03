@@ -12,21 +12,29 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from loguru import logger
 
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.AuthNZ.repos.billing_repo as _billing_repo
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
     get_auth_principal,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-import tldw_Server_API.app.core.AuthNZ.database as _database
-import tldw_Server_API.app.core.AuthNZ.repos.billing_repo as _billing_repo
+
+
+async def _require_billing_schema() -> None:
+    """The OSS AuthNZ migrations intentionally omit the hosted billing tables."""
+    repo = _billing_repo.AuthnzBillingRepo(await _database.get_db_pool())
+    if not await repo.has_admin_billing_tables():
+        raise HTTPException(status_code=404, detail="Billing is not available on this server.")
+
 
 router = APIRouter(
     prefix="/billing",
     tags=["billing"],
-    dependencies=[Depends(RequireRole("admin"))],
+    dependencies=[Depends(RequireRole("admin")), Depends(_require_billing_schema)],
 )
 
 
@@ -73,13 +81,6 @@ def _compute_at_risk_flags(sub: dict[str, Any], now: datetime) -> dict[str, Any]
     if status == "past_due" and current_period_end:
         days_past_due = max((now - current_period_end).days, 0)
 
-    # Usage percentage against plan token limit
-    effective_limits = sub.get("effective_limits") or sub.get("plan_limits") or {}
-    token_limit = effective_limits.get("llm_tokens_month")
-    usage_pct: float | None = None
-    # Note: actual token usage is not stored in the subscription table.
-    # The usage_pct will be None unless we have usage data.
-
     # At-risk determination:
     #   1. past_due for more than 7 days
     #   2. cancel_at_period_end is True (subscription is cancelling)
@@ -103,7 +104,7 @@ def _compute_at_risk_flags(sub: dict[str, Any], now: datetime) -> dict[str, Any]
         "days_since_created": days_since_created,
         "days_past_due": days_past_due,
         "days_until_period_end": days_until_period_end,
-        "usage_pct": usage_pct,
+        "usage_pct": None,  # Subscriptions do not store actual token usage.
         "at_risk": at_risk,
         "at_risk_reasons": at_risk_reasons,
         "cancel_at_period_end": cancel_at_period_end,

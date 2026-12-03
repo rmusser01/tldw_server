@@ -287,12 +287,6 @@
   "sources_deleteConfirmInUseTitle": {
     "message": "Feed is used by active monitors"
   },
-  "sources_deleteConfirmInUseDescription": {
-    "message": "This feed is referenced by {{count}} active monitor{{plural}}. Deleting it may break scheduled runs."
-  },
-  "sources_deleteConfirmInUseMore": {
-    "message": "+{{count}} more active monitor{{plural}}"
-  },
   "sources_deleteUsageLookupError": {
     "message": "Could not verify active monitor usage before deletion."
   },
@@ -304,12 +298,6 @@
   },
   "sources_checkNowSelectedTooltip": {
     "message": "Check now for {{count}} selected sources"
-  },
-  "sources_checkNowSuccess": {
-    "message": "Checked {{count}} source{{plural}}"
-  },
-  "sources_checkNowPartial": {
-    "message": "Checked {{success}} source{{successPlural}}, {{failed}} failed"
   },
   "sources_checkNowError": {
     "message": "Failed to check selected sources"
@@ -340,9 +328,6 @@
   },
   "sources_deleteSourceAria": {
     "message": "Delete {{name}}"
-  },
-  "sources_groupCount": {
-    "message": "{{count}} {{label}}"
   },
   "sources_columns_name": {
     "message": "Name"
@@ -412,9 +397,6 @@
   },
   "sources_form_testSourceRequiresSave": {
     "message": "Create this feed first, then run Test Feed to verify reachability."
-  },
-  "sources_form_testSourceSuccess": {
-    "message": "Test succeeded: found {{count}} preview item{{plural}}."
   },
   "sources_form_testSourceNoItems": {
     "message": "Test completed, but no preview items were returned."
@@ -1370,9 +1352,6 @@
   "sources_importSelectedFile": {
     "message": "Selected: {{file}}"
   },
-  "sources_importConfirm": {
-    "message": "Import {{count}} feed{{plural}}"
-  },
   "sources_importPreviewError": {
     "message": "Failed to preview OPML file"
   },
@@ -1418,17 +1397,11 @@
   "sources_importSummaryDesc": {
     "message": "{{created}} created, {{skipped}} skipped, {{errors}} errors"
   },
-  "sources_importFailedCount": {
-    "message": "{{count}} failed feed{{plural}} ready for recovery actions."
-  },
   "sources_importRetryFailed": {
     "message": "Retry failed only"
   },
   "sources_importRetryFailedNone": {
     "message": "No retryable failed feeds."
-  },
-  "sources_importRetryFailedSuccess": {
-    "message": "Retried {{count}} failed feed{{plural}}."
   },
   "sources_importRetryFailedError": {
     "message": "Failed to retry failed feeds."
@@ -1504,12 +1477,6 @@
   },
   "sources_bulkDeleteConfirmDescription": {
     "message": "This will delete {{count}} feeds ({{active}} active, {{inactive}} inactive). Undo is available for {{seconds}} seconds."
-  },
-  "sources_bulkDeleteConfirmInUseSummary": {
-    "message": "{{sources}} selected feed{{sourcesPlural}} are referenced by {{jobs}} active monitor{{jobsPlural}}."
-  },
-  "sources_bulkDeleteConfirmInUseMore": {
-    "message": "+{{count}} more active monitor{{plural}}"
   },
   "sources_bulkUpdated": {
     "message": "{{count}} feeds updated"
@@ -1657,9 +1624,6 @@
   },
   "runs_detail_filteredSampleTitle": {
     "message": "Filtered item sample"
-  },
-  "runs_detail_filteredSampleSummary": {
-    "message": "Showing {{count}} recently filtered item{{plural}} for quick diagnosis."
   },
   "runs_detail_filteredSampleHelp": {
     "message": "Use this sample with filter tallies below to tune include/exclude rules."
@@ -1994,12 +1958,6 @@
   "templates_deleteConfirmInUseTitle": {
     "message": "Template is used by active monitors"
   },
-  "templates_deleteConfirmInUseDescription": {
-    "message": "This template is referenced by {{count}} active monitor{{plural}}. Deleting it may affect scheduled reports."
-  },
-  "templates_deleteConfirmInUseMore": {
-    "message": "+{{count}} more active monitor{{plural}}"
-  },
   "templates_empty": {
     "message": "No templates yet"
   },
@@ -2017,9 +1975,6 @@
   },
   "templates_historyLabel": {
     "message": "History"
-  },
-  "templates_versionCount": {
-    "message": "{{count}} version{{plural}}"
   },
   "templates_createTitle": {
     "message": "Create Template"
@@ -2293,12 +2248,6 @@
   },
   "overview_onboarding_quickSetup_schedule_weeklyAt": {
     "message": "{{weekday}} at {{time}}"
-  },
-  "overview_onboarding_quickSetup_schedule_everyMinutes": {
-    "message": "Every {{value}} minute{{plural}}"
-  },
-  "overview_onboarding_quickSetup_schedule_everyHours": {
-    "message": "Every {{value}} hour{{plural}}"
   },
   "overview_onboarding_quickSetup_schedule_customCron": {
     "message": "Custom cron: {{cron}}"
@@ -3632,17 +3581,8 @@
   "items_savedViews_importLocal": {
     "message": "Import local views"
   },
-  "items_savedViews_imported": {
-    "message": "Imported {{count}} saved view{{plural}}."
-  },
-  "items_savedViews_importPartialError": {
-    "message": "{{count}} saved view{{plural}} could not be imported and can be retried."
-  },
   "items_savedViews_importError": {
     "message": "Failed to import saved views."
-  },
-  "items_alertSummary_total": {
-    "message": "{{count}} {{label}}"
   },
   "items_alertSummary_openAlerts": {
     "message": "Open Alerts"
@@ -5114,9 +5054,6 @@
   "jobs_deleteConfirmDescription": {
     "message": "You can undo this deletion for {{seconds}} seconds."
   },
-  "jobs_deleteConfirmActiveRunsWarning": {
-    "message": "This monitor has {{count}} active or pending run{{plural}}. Deleting it will not cancel in-progress runs."
-  },
   "jobs_deleteConfirmDeliveryWarning": {
     "message": "This monitor has configured delivery settings (email, chatbook). Deleting it removes scheduled deliveries."
   },
@@ -5288,12 +5225,6 @@
   "reports_builder_includedUpdates": {
     "message": "Included updates"
   },
-  "reports_builder_queuedCount": {
-    "message": "{{count}} queued update{{plural}}"
-  },
-  "reports_builder_sourceCount": {
-    "message": "{{count}} source{{plural}}"
-  },
   "reports_builder_created": {
     "message": "Report generated."
   },
@@ -5302,9 +5233,6 @@
   },
   "reports_builder_excludedTrail": {
     "message": "Left out"
-  },
-  "reports_builder_excludedCount": {
-    "message": "{{count}} update{{plural}} not queued"
   },
   "reports_builder_noExcluded": {
     "message": "Nothing in this run was left out."
@@ -5404,9 +5332,6 @@
   },
   "outputs_activeFiltersDelivery": {
     "message": "Delivery: {{status}}"
-  },
-  "outputs_deliveryIssuesBannerTitle": {
-    "message": "Delivery issues detected in {{count}} report{{plural}}."
   },
   "outputs_deliveryIssuesBannerDescription": {
     "message": "Review failed or partial deliveries and open Activity to investigate monitor/run failures."
@@ -6133,5 +6058,1100 @@
   },
   "items_queue_generated_one": {
     "message": "Created report from {{count}} queued item."
+  },
+  "items_savedViews_imported_one": {
+    "message": "Imported {{count}} saved view."
+  },
+  "items_savedViews_imported_other": {
+    "message": "Imported {{count}} saved views."
+  },
+  "items_savedViews_importPartialError_one": {
+    "message": "{{count}} saved view could not be imported and can be retried."
+  },
+  "items_savedViews_importPartialError_other": {
+    "message": "{{count}} saved views could not be imported and can be retried."
+  },
+  "items_alertSummary_total_one": {
+    "message": "{{count}} match"
+  },
+  "items_alertSummary_total_other": {
+    "message": "{{count}} matches"
+  },
+  "jobs_form_confirmationEmail_one": {
+    "message": "Email delivery will send each run to {{count}} recipient."
+  },
+  "jobs_form_confirmationEmail_other": {
+    "message": "Email delivery will send each run to {{count}} recipients."
+  },
+  "jobs_form_liveSummary_deliveryEmail_one": {
+    "message": "Deliver by email ({{count}} recipient)"
+  },
+  "jobs_form_liveSummary_deliveryEmail_other": {
+    "message": "Deliver by email ({{count}} recipients)"
+  },
+  "jobs_deleteConfirmActiveRunsWarning_one": {
+    "message": "This monitor has {{count}} active or pending run. Deleting it will not cancel in-progress runs."
+  },
+  "jobs_deleteConfirmActiveRunsWarning_other": {
+    "message": "This monitor has {{count}} active or pending runs. Deleting it will not cancel in-progress runs."
+  },
+  "outputs_deliveryIssuesBannerTitle_one": {
+    "message": "Delivery issues detected in {{count}} report."
+  },
+  "outputs_deliveryIssuesBannerTitle_other": {
+    "message": "Delivery issues detected in {{count}} reports."
+  },
+  "runs_detail_filteredSampleSummary_one": {
+    "message": "Showing {{count}} recently filtered item for quick diagnosis."
+  },
+  "runs_detail_filteredSampleSummary_other": {
+    "message": "Showing {{count}} recently filtered items for quick diagnosis."
+  },
+  "sources_form_testSourceSuccess_one": {
+    "message": "Test succeeded: found {{count}} preview item."
+  },
+  "sources_form_testSourceSuccess_other": {
+    "message": "Test succeeded: found {{count}} preview items."
+  },
+  "sources_importRetryFailedSuccess_one": {
+    "message": "Retried {{count}} failed feed."
+  },
+  "sources_importRetryFailedSuccess_other": {
+    "message": "Retried {{count}} failed feeds."
+  },
+  "sources_importFailedCount_one": {
+    "message": "{{count}} failed feed ready for recovery actions."
+  },
+  "sources_importFailedCount_other": {
+    "message": "{{count}} failed feeds ready for recovery actions."
+  },
+  "sources_importConfirm_one": {
+    "message": "Import {{count}} feed"
+  },
+  "sources_importConfirm_other": {
+    "message": "Import {{count}} feeds"
+  },
+  "sources_deleteConfirmInUseDescription_one": {
+    "message": "This feed is referenced by {{count}} active monitor. Deleting it may break scheduled runs."
+  },
+  "sources_deleteConfirmInUseDescription_other": {
+    "message": "This feed is referenced by {{count}} active monitors. Deleting it may break scheduled runs."
+  },
+  "sources_deleteConfirmInUseMore_one": {
+    "message": "+{{count}} more active monitor"
+  },
+  "sources_deleteConfirmInUseMore_other": {
+    "message": "+{{count}} more active monitors"
+  },
+  "sources_bulkDeleteConfirmInUseSummary_one": {
+    "message": "{{count}} selected feed is referenced by {{monitors}}."
+  },
+  "sources_bulkDeleteConfirmInUseSummary_other": {
+    "message": "{{count}} selected feeds are referenced by {{monitors}}."
+  },
+  "sources_activeMonitorCount_one": {
+    "message": "{{count}} active monitor"
+  },
+  "sources_activeMonitorCount_other": {
+    "message": "{{count}} active monitors"
+  },
+  "sources_bulkDeleteConfirmInUseMore_one": {
+    "message": "+{{count}} more active monitor"
+  },
+  "sources_bulkDeleteConfirmInUseMore_other": {
+    "message": "+{{count}} more active monitors"
+  },
+  "sources_checkNowSuccess_one": {
+    "message": "Checked {{count}} source"
+  },
+  "sources_checkNowSuccess_other": {
+    "message": "Checked {{count}} sources"
+  },
+  "sources_groupCount_one": {
+    "message": "{{count}} group"
+  },
+  "sources_groupCount_other": {
+    "message": "{{count}} groups"
+  },
+  "sources_tagCount_one": {
+    "message": "{{count}} tag"
+  },
+  "sources_tagCount_other": {
+    "message": "{{count}} tags"
+  },
+  "templates_deleteConfirmInUseDescription_one": {
+    "message": "This template is referenced by {{count}} active monitor. Deleting it may affect scheduled reports."
+  },
+  "templates_deleteConfirmInUseDescription_other": {
+    "message": "This template is referenced by {{count}} active monitors. Deleting it may affect scheduled reports."
+  },
+  "templates_deleteConfirmInUseMore_one": {
+    "message": "+{{count}} more active monitor"
+  },
+  "templates_deleteConfirmInUseMore_other": {
+    "message": "+{{count}} more active monitors"
+  },
+  "templates_versionCount_one": {
+    "message": "{{count}} version"
+  },
+  "templates_versionCount_other": {
+    "message": "{{count}} versions"
+  },
+  "sources_compactSummary": {
+    "message": "{{groups}} • {{tags}}"
+  },
+  "sources_checkNowPartial_one": {
+    "message": "Checked {{count}} source, {{failed}} failed"
+  },
+  "sources_checkNowPartial_other": {
+    "message": "Checked {{count}} sources, {{failed}} failed"
+  },
+  "reports_builder_queuedCount_one": {
+    "message": "{{count}} queued update"
+  },
+  "reports_builder_queuedCount_other": {
+    "message": "{{count}} queued updates"
+  },
+  "reports_builder_sourceCount_one": {
+    "message": "{{count}} source"
+  },
+  "reports_builder_sourceCount_other": {
+    "message": "{{count}} sources"
+  },
+  "reports_builder_excludedCount_one": {
+    "message": "{{count}} update not queued"
+  },
+  "reports_builder_excludedCount_other": {
+    "message": "{{count}} updates not queued"
+  },
+  "jobs_scope_summary_feedCount_one": {
+    "message": "{{count}} feed"
+  },
+  "jobs_scope_summary_feedCount_other": {
+    "message": "{{count}} feeds"
+  },
+  "jobs_scope_summary_groupCount_one": {
+    "message": "{{count}} group"
+  },
+  "jobs_scope_summary_groupCount_other": {
+    "message": "{{count}} groups"
+  },
+  "jobs_scope_summary_tagCount_one": {
+    "message": "{{count}} tag"
+  },
+  "jobs_scope_summary_tagCount_other": {
+    "message": "{{count}} tags"
+  },
+  "commandPalette_commands_exportRuns": {
+    "message": "Export activity CSV"
+  },
+  "commandPalette_commands_exportSources": {
+    "message": "Export feeds OPML"
+  },
+  "containers_create": {
+    "message": "Create Watchlist"
+  },
+  "containers_createTitle": {
+    "message": "Create Watchlist"
+  },
+  "containers_created": {
+    "message": "Watchlist created"
+  },
+  "containers_descriptionLabel": {
+    "message": "Description"
+  },
+  "containers_domainLabel": {
+    "message": "Domain"
+  },
+  "containers_editTitle": {
+    "message": "Edit Watchlist"
+  },
+  "containers_emptyDescription": {
+    "message": "Use a Watchlist as the workspace for feeds, monitors, activity, updates, and reports."
+  },
+  "containers_emptyTitle": {
+    "message": "Create a Watchlist"
+  },
+  "containers_errorTitle": {
+    "message": "Watchlists unavailable"
+  },
+  "containers_fetchError": {
+    "message": "Failed to load Watchlists"
+  },
+  "containers_loading": {
+    "message": "Loading Watchlists"
+  },
+  "containers_loadingDescription": {
+    "message": "Preparing your monitoring workspaces."
+  },
+  "containers_nameLabel": {
+    "message": "Name"
+  },
+  "containers_namePlaceholder": {
+    "message": "Healthcare ransomware"
+  },
+  "containers_nameRequired": {
+    "message": "Enter a Watchlist name"
+  },
+  "containers_objectiveLabel": {
+    "message": "Objective"
+  },
+  "containers_objectivePlaceholder": {
+    "message": "Track new updates and alert-worthy changes for this investigation."
+  },
+  "containers_priorityLabel": {
+    "message": "Priority"
+  },
+  "containers_saveError": {
+    "message": "Failed to save Watchlist"
+  },
+  "containers_selectorLabel": {
+    "message": "Watchlist"
+  },
+  "containers_shellAria": {
+    "message": "Selected Watchlist"
+  },
+  "containers_statusLabel": {
+    "message": "Status"
+  },
+  "containers_tagsLabel": {
+    "message": "Tags"
+  },
+  "containers_tagsPlaceholder": {
+    "message": "ransomware, hospitals"
+  },
+  "containers_updated": {
+    "message": "Watchlist updated"
+  },
+  "emptyState_activity_title": {
+    "message": "No activity yet"
+  },
+  "emptyState_feeds_title": {
+    "message": "No feeds yet"
+  },
+  "emptyState_monitors_title": {
+    "message": "No monitors yet"
+  },
+  "emptyState_reports_title": {
+    "message": "No reports yet"
+  },
+  "emptyState_templates_title": {
+    "message": "No templates yet"
+  },
+  "errors_operation_apply": {
+    "message": "apply"
+  },
+  "filters_addPreset": {
+    "message": "Add preset"
+  },
+  "filters_advancedApplied": {
+    "message": "Advanced JSON applied"
+  },
+  "filters_advancedHelp": {
+    "message": "Edit filters as raw JSON"
+  },
+  "filters_advancedMode": {
+    "message": "Advanced JSON"
+  },
+  "filters_applyJson": {
+    "message": "Apply JSON"
+  },
+  "filters_arrayRequired": {
+    "message": "Filters JSON must be an array"
+  },
+  "filters_formatJson": {
+    "message": "Format JSON"
+  },
+  "filters_invalidAction": {
+    "message": "Filter action is invalid at index {{index}}"
+  },
+  "filters_invalidEntry": {
+    "message": "Filter at index {{index}} must be an object"
+  },
+  "filters_invalidJson": {
+    "message": "Invalid JSON"
+  },
+  "filters_invalidPriority": {
+    "message": "Filter priority must be a non-negative number"
+  },
+  "filters_invalidType": {
+    "message": "Filter type is invalid at index {{index}}"
+  },
+  "filters_invalidValue": {
+    "message": "Filter value must be an object at index {{index}}"
+  },
+  "filters_moveDown": {
+    "message": "Move down"
+  },
+  "filters_moveUp": {
+    "message": "Move up"
+  },
+  "filters_presets": {
+    "message": "Presets"
+  },
+  "filters_priority": {
+    "message": "Priority"
+  },
+  "filters_selectPreset": {
+    "message": "Select a preset"
+  },
+  "items_articleListAria": {
+    "message": "Updates list"
+  },
+  "items_articleListRegionAria": {
+    "message": "Updates list and triage controls"
+  },
+  "items_batch_chatSelected": {
+    "message": "Chat about selected ({{count}})"
+  },
+  "items_batch_watchlistRequired": {
+    "message": "Select a Watchlist first."
+  },
+  "items_chatAbout": {
+    "message": "Chat about this article"
+  },
+  "items_chatAboutButton": {
+    "message": "Chat"
+  },
+  "items_chatSizeWarningCancel": {
+    "message": "Cancel"
+  },
+  "items_chatSizeWarningContent": {
+    "message": "Selected updates contain {{chars}} characters of content. This may use significant tokens. Continue with full content?"
+  },
+  "items_chatSizeWarningOk": {
+    "message": "Use full content"
+  },
+  "items_chatSizeWarningTitle": {
+    "message": "Large content warning"
+  },
+  "items_createWatchlist": {
+    "message": "Create a watchlist"
+  },
+  "items_emptyNoWatchlists": {
+    "message": "No watchlist feeds yet. Create a watchlist to start collecting updates."
+  },
+  "items_feedFiltersRegionAria": {
+    "message": "Feed filters"
+  },
+  "items_feedListAria": {
+    "message": "Feeds list"
+  },
+  "items_readerRegionAria": {
+    "message": "Update reader"
+  },
+  "items_sourceCapHint": {
+    "message": "Showing first {{limit}} feeds. Use Feeds tab filters to narrow your source list."
+  },
+  "jobs_clone": {
+    "message": "Clone"
+  },
+  "jobs_cloneError": {
+    "message": "Failed to clone monitor"
+  },
+  "jobs_cloneMonitorAria": {
+    "message": "Clone {{name}}"
+  },
+  "jobs_cloneSuccess": {
+    "message": "Monitor cloned as a paused copy. Review and enable it when ready."
+  },
+  "jobs_filters_action_exclude": {
+    "message": "Exclude"
+  },
+  "jobs_filters_action_flag": {
+    "message": "Flag"
+  },
+  "jobs_filters_action_include": {
+    "message": "Include"
+  },
+  "jobs_filters_type_all": {
+    "message": "all"
+  },
+  "jobs_filters_type_author": {
+    "message": "author"
+  },
+  "jobs_filters_type_dateRange": {
+    "message": "date range"
+  },
+  "jobs_filters_type_keyword": {
+    "message": "keyword"
+  },
+  "jobs_filters_type_regex": {
+    "message": "regex"
+  },
+  "jobs_form_applyPreset": {
+    "message": "Apply preset"
+  },
+  "jobs_form_applySavedOutputPreset": {
+    "message": "Apply saved"
+  },
+  "jobs_form_chatbookConversationId": {
+    "message": "Conversation ID (optional)"
+  },
+  "jobs_form_chatbookDelivery": {
+    "message": "Chatbook delivery"
+  },
+  "jobs_form_chatbookDescription": {
+    "message": "Description (optional)"
+  },
+  "jobs_form_chatbookTitle": {
+    "message": "Document title (optional)"
+  },
+  "jobs_form_confidenceChecks": {
+    "message": "{{complete}}/{{total}} checks complete"
+  },
+  "jobs_form_confidenceNeedsAttention": {
+    "message": "Needs attention"
+  },
+  "jobs_form_confidenceNoRisks": {
+    "message": "No unresolved risks."
+  },
+  "jobs_form_confidenceReady": {
+    "message": "Ready to save"
+  },
+  "jobs_form_confidenceRiskEmail": {
+    "message": "Fix invalid email recipients before saving."
+  },
+  "jobs_form_confidenceRiskHiddenAdvanced": {
+    "message": "Advanced settings are preserved and hidden in Basic mode."
+  },
+  "jobs_form_confidenceRiskName": {
+    "message": "Add a monitor name."
+  },
+  "jobs_form_confidenceRiskSchedule": {
+    "message": "Schedule is not set; this monitor will only run manually."
+  },
+  "jobs_form_confidenceRiskScope": {
+    "message": "Select at least one feed, group, or tag."
+  },
+  "jobs_form_confidenceTitle": {
+    "message": "Configuration confidence"
+  },
+  "jobs_form_confirmationAudio": {
+    "message": "Audio briefing will generate on each run ({{voice}}, {{minutes}} min target)."
+  },
+  "jobs_form_confirmationChatbook": {
+    "message": "Chatbook delivery will publish output artifacts on each run."
+  },
+  "jobs_form_confirmationDescription": {
+    "message": "Review these recurring actions before saving this monitor."
+  },
+  "jobs_form_confirmationTitle": {
+    "message": "Confirm recurring delivery settings"
+  },
+  "jobs_form_createScheduledOutput": {
+    "message": "Reports storage"
+  },
+  "jobs_form_createScheduledOutputHint": {
+    "message": "Every briefing includes a required text report saved in Reports."
+  },
+  "jobs_form_defaultTemplate": {
+    "message": "Default template"
+  },
+  "jobs_form_defaultTemplateFormat": {
+    "message": "Default output format"
+  },
+  "jobs_form_defaultTemplateFormatAuto": {
+    "message": "Template/default"
+  },
+  "jobs_form_defaultTemplateName": {
+    "message": "Template name"
+  },
+  "jobs_form_defaultTemplatePlaceholder": {
+    "message": "Select a template"
+  },
+  "jobs_form_defaultTemplateVersion": {
+    "message": "Template version"
+  },
+  "jobs_form_defaultTemplateVersionAuto": {
+    "message": "Latest"
+  },
+  "jobs_form_deleteOutputPreset": {
+    "message": "Delete selected"
+  },
+  "jobs_form_deleteOutputPresetDescription": {
+    "message": "This removes {{name}} for future monitors. Existing monitor settings will not change."
+  },
+  "jobs_form_deleteOutputPresetTitle": {
+    "message": "Delete output preset?"
+  },
+  "jobs_form_emailAttachFile": {
+    "message": "Attach output file"
+  },
+  "jobs_form_emailBodyAuto": {
+    "message": "Auto"
+  },
+  "jobs_form_emailBodyFormat": {
+    "message": "Body format"
+  },
+  "jobs_form_emailBodyHtml": {
+    "message": "HTML"
+  },
+  "jobs_form_emailBodyText": {
+    "message": "Text"
+  },
+  "jobs_form_emailDelivery": {
+    "message": "Email delivery"
+  },
+  "jobs_form_emailRecipients": {
+    "message": "Recipients"
+  },
+  "jobs_form_emailRecipientsPlaceholder": {
+    "message": "Enter email addresses"
+  },
+  "jobs_form_emailSubject": {
+    "message": "Default subject"
+  },
+  "jobs_form_emailSubjectPlaceholder": {
+    "message": "Defaults to output title"
+  },
+  "jobs_form_guidedPresets": {
+    "message": "Guided presets"
+  },
+  "jobs_form_liveSummary_audio": {
+    "message": "Audio briefing"
+  },
+  "jobs_form_liveSummary_audioDisabled": {
+    "message": "Text report only"
+  },
+  "jobs_form_liveSummary_audioEnabled": {
+    "message": "Audio briefing targeting {{minutes}} minutes ({{voice}})"
+  },
+  "jobs_form_liveSummary_delivery": {
+    "message": "Delivery"
+  },
+  "jobs_form_liveSummary_deliveryChatbook": {
+    "message": "Save to Chatbook"
+  },
+  "jobs_form_liveSummary_deliveryReportsOnly": {
+    "message": "Reports (required)"
+  },
+  "jobs_form_liveSummary_hiddenAdvanced": {
+    "message": "Advanced settings are active and hidden in Basic mode."
+  },
+  "jobs_form_liveSummary_manualOutput": {
+    "message": "Save a text report after each manual or test run"
+  },
+  "jobs_form_liveSummary_output": {
+    "message": "Output"
+  },
+  "jobs_form_liveSummary_outputTemplate": {
+    "message": "Template"
+  },
+  "jobs_form_liveSummary_scheduledOutput": {
+    "message": "Save a text report after each scheduled run"
+  },
+  "jobs_form_outputPrefs": {
+    "message": "Output & Delivery"
+  },
+  "jobs_form_outputPresetApplied": {
+    "message": "Saved preset applied"
+  },
+  "jobs_form_outputPresetApplyError": {
+    "message": "Could not apply output preset."
+  },
+  "jobs_form_outputPresetDeleteError": {
+    "message": "Could not delete output preset."
+  },
+  "jobs_form_outputPresetDeleted": {
+    "message": "Output preset deleted"
+  },
+  "jobs_form_outputPresetName": {
+    "message": "Preset name"
+  },
+  "jobs_form_outputPresetNameRequired": {
+    "message": "Enter a preset name before saving."
+  },
+  "jobs_form_outputPresetSaveError": {
+    "message": "Could not save output preset."
+  },
+  "jobs_form_outputPresetSaved": {
+    "message": "Output preset saved"
+  },
+  "jobs_form_outputPresetUpdateError": {
+    "message": "Could not update output preset."
+  },
+  "jobs_form_outputPresetUpdated": {
+    "message": "Output preset updated"
+  },
+  "jobs_form_outputPresetsContext": {
+    "message": "output presets"
+  },
+  "jobs_form_outputPresetsLoadError": {
+    "message": "Could not load saved output presets."
+  },
+  "jobs_form_presetApplied": {
+    "message": "Preset applied"
+  },
+  "jobs_form_presetBriefingMd": {
+    "message": "Daily briefing (Markdown)"
+  },
+  "jobs_form_presetNewsletterHtml": {
+    "message": "Newsletter (HTML + email)"
+  },
+  "jobs_form_presetPlaceholder": {
+    "message": "Choose a preset"
+  },
+  "jobs_form_previewContext": {
+    "message": "monitor preview"
+  },
+  "jobs_form_retentionDefaults": {
+    "message": "Retention defaults"
+  },
+  "jobs_form_retentionHint": {
+    "message": "Set 0 for no expiry. Leave blank to use server defaults. Values are converted safely to seconds when saved."
+  },
+  "jobs_form_saveContext": {
+    "message": "monitor"
+  },
+  "jobs_form_saveOutputPreset": {
+    "message": "Save current setup"
+  },
+  "jobs_form_savedOutputPresetHint": {
+    "message": "Presets reuse output, delivery, and audio settings only. Scope, filters, source rules, dedupe, and cadence stay unchanged."
+  },
+  "jobs_form_savedOutputPresetPlaceholder": {
+    "message": "Choose saved preset"
+  },
+  "jobs_form_savedOutputPresets": {
+    "message": "Saved output presets"
+  },
+  "jobs_form_steps_reviewDelivery": {
+    "message": "Delivery"
+  },
+  "jobs_form_templateSource_current": {
+    "message": "Current selection"
+  },
+  "jobs_form_templateSource_legacy": {
+    "message": "Legacy watchlists template"
+  },
+  "jobs_form_templateSource_outputs": {
+    "message": "Outputs template"
+  },
+  "jobs_form_updateOutputPreset": {
+    "message": "Update selected"
+  },
+  "jobs_outputLinkage_audioTextOnly": {
+    "message": "Text report only"
+  },
+  "jobs_outputLinkage_chatbook": {
+    "message": "Save to Chatbook"
+  },
+  "jobs_outputLinkage_email": {
+    "message": "Deliver by email"
+  },
+  "jobs_outputLinkage_manualReports": {
+    "message": "Manual/test reports only"
+  },
+  "jobs_preview_columns_reason": {
+    "message": "Reason"
+  },
+  "jobs_tableAria": {
+    "message": "Monitors table"
+  },
+  "outputs_chatAbout": {
+    "message": "Chat about this"
+  },
+  "runs_detail_audioRetryError": {
+    "message": "Failed to retry audio"
+  },
+  "runs_detail_audioRetrySkipped": {
+    "message": "Audio retry was not started."
+  },
+  "runs_detail_audioRetrySuccess": {
+    "message": "Audio retry queued."
+  },
+  "runs_detail_audioStatusError": {
+    "message": "Failed to load audio status"
+  },
+  "runs_detail_context": {
+    "message": "run details"
+  },
+  "runs_detail_deliveryRetryError": {
+    "message": "Failed to retry delivery"
+  },
+  "runs_detail_deliveryRetrySkipped": {
+    "message": "Delivery retry was not started."
+  },
+  "runs_detail_deliveryRetrySuccess": {
+    "message": "Delivery retry completed for output #{{id}}."
+  },
+  "runs_detail_diagnosticsExportError": {
+    "message": "Failed to download diagnostics"
+  },
+  "runs_detail_diagnosticsExported": {
+    "message": "Diagnostics downloaded"
+  },
+  "runs_detail_downloadDiagnostics": {
+    "message": "Download diagnostics"
+  },
+  "runs_detail_downloadTalliesCsv": {
+    "message": "Download Tallies CSV"
+  },
+  "runs_detail_retryDelivery": {
+    "message": "Retry delivery"
+  },
+  "runs_detail_talliesEmpty": {
+    "message": "No tallies available to export"
+  },
+  "runs_detail_talliesExportError": {
+    "message": "Failed to export tallies CSV"
+  },
+  "runs_detail_talliesExported": {
+    "message": "Tallies CSV exported"
+  },
+  "runs_exportCsv": {
+    "message": "Export CSV"
+  },
+  "runs_exportCsvWithMode": {
+    "message": "{{label}} ({{mode}})"
+  },
+  "runs_exportEmpty": {
+    "message": "No runs available to export"
+  },
+  "runs_exportMode_aggregate": {
+    "message": "Global tallies summary"
+  },
+  "runs_exportMode_perRun": {
+    "message": "Per-run tallies"
+  },
+  "runs_exportMode_standard": {
+    "message": "Standard CSV"
+  },
+  "runs_statusLabels_queued": {
+    "message": "Queued"
+  },
+  "schedule_cronInvalidValueError": {
+    "message": "Cron field values are outside supported ranges."
+  },
+  "schedule_hourA11y": {
+    "message": "Hour"
+  },
+  "schedule_intervalUnit": {
+    "message": "Unit"
+  },
+  "schedule_intervalUnitA11y": {
+    "message": "Interval unit"
+  },
+  "schedule_intervalValue": {
+    "message": "Every"
+  },
+  "schedule_intervalValueA11y": {
+    "message": "Interval value"
+  },
+  "schedule_minuteA11y": {
+    "message": "Minute"
+  },
+  "schedule_preset_interval_description": {
+    "message": "Runs repeatedly at the interval you choose."
+  },
+  "schedule_preset_interval_label": {
+    "message": "Every N hours/minutes"
+  },
+  "schedule_preset_weekdays_description": {
+    "message": "Runs Monday through Friday at the selected time."
+  },
+  "schedule_preset_weekdays_label": {
+    "message": "Weekdays"
+  },
+  "schedule_weekdayA11y": {
+    "message": "Weekday"
+  },
+  "setupRequired": {
+    "message": "Watchlists depends on your connected tldw server to monitor feeds, run scheduled jobs, and save outputs."
+  },
+  "setupWizard_errors_sources": {
+    "message": "Failed to create all Watchlist sources"
+  },
+  "sources_clone": {
+    "message": "Clone"
+  },
+  "sources_cloneFeedAria": {
+    "message": "Clone {{name}}"
+  },
+  "sources_cloneSuccess": {
+    "message": "Feed cloned as an inactive copy. Review and enable it when ready."
+  },
+  "sources_delete": {
+    "message": "Delete"
+  },
+  "sources_emptyInitialDescription": {
+    "message": "Add a feed, or import the feeds you already follow."
+  },
+  "sources_emptyInitialTitle": {
+    "message": "No feeds yet"
+  },
+  "sources_form_advancedRules": {
+    "message": "Advanced fetch and extraction rules"
+  },
+  "sources_form_contentSelector": {
+    "message": "Content selector"
+  },
+  "sources_form_contentSelectorPlaceholder": {
+    "message": "css:.article-body"
+  },
+  "sources_form_dateSelector": {
+    "message": "Published date selector"
+  },
+  "sources_form_dateSelectorPlaceholder": {
+    "message": "css:time"
+  },
+  "sources_form_dedupePreviewKeyLine": {
+    "message": "Dedupe preview key: {{value}}"
+  },
+  "sources_form_discoverAuto": {
+    "message": "Auto"
+  },
+  "sources_form_discoverFrontpage": {
+    "message": "Front page links"
+  },
+  "sources_form_discoverMethod": {
+    "message": "Discovery method"
+  },
+  "sources_form_discoverSearch": {
+    "message": "Search provider"
+  },
+  "sources_form_fetchErrorLine": {
+    "message": "Fetch issue: {{value}}"
+  },
+  "sources_form_fetchModeLine": {
+    "message": "Fetch mode: {{value}}"
+  },
+  "sources_form_fetchStatusLine": {
+    "message": "Fetch status: HTTP {{value}}"
+  },
+  "sources_form_guidSelector": {
+    "message": "Dedupe identity XPath"
+  },
+  "sources_form_guidSelectorHelp": {
+    "message": "Optional stable per-item identity when URLs alone are not reliable."
+  },
+  "sources_form_guidSelectorPlaceholder": {
+    "message": ".//@data-id"
+  },
+  "sources_form_itemSelector": {
+    "message": "Item selector"
+  },
+  "sources_form_itemSelectorPlaceholder": {
+    "message": "css:article"
+  },
+  "sources_form_linkSelector": {
+    "message": "Link XPath"
+  },
+  "sources_form_linkSelectorPlaceholder": {
+    "message": ".//a/@href"
+  },
+  "sources_form_scrapeLimit": {
+    "message": "Scrape item limit"
+  },
+  "sources_form_scrapeLimitPlaceholder": {
+    "message": "e.g., 20"
+  },
+  "sources_form_scrapeListUrl": {
+    "message": "List page URL"
+  },
+  "sources_form_scrapeListUrlPlaceholder": {
+    "message": "Defaults to source URL"
+  },
+  "sources_form_summarySelector": {
+    "message": "Summary selector"
+  },
+  "sources_form_summarySelectorPlaceholder": {
+    "message": "css:.summary"
+  },
+  "sources_form_testSourceContext": {
+    "message": "feed preflight"
+  },
+  "sources_form_titleSelector": {
+    "message": "Title selector"
+  },
+  "sources_form_titleSelectorPlaceholder": {
+    "message": "css:h2"
+  },
+  "sources_form_topN": {
+    "message": "Top links limit"
+  },
+  "sources_form_topNHelp": {
+    "message": "For websites without scrape rules, choose how many discovered links to inspect."
+  },
+  "sources_form_topNPlaceholder": {
+    "message": "e.g., 10"
+  },
+  "sources_form_validationDiagnostics": {
+    "message": "Validation diagnostics"
+  },
+  "sources_importTooltip": {
+    "message": "Import feeds from an OPML file (standard RSS reader export format)"
+  },
+  "sources_seen_activeBackoff": {
+    "message": "Active ({{n}})"
+  },
+  "sources_seen_adminSection": {
+    "message": "Admin: Inspect Other User"
+  },
+  "sources_seen_backoffDetails": {
+    "message": "Backoff Details"
+  },
+  "sources_seen_backoffStatus": {
+    "message": "Backoff Status"
+  },
+  "sources_seen_clearAll": {
+    "message": "Clear All + Reset Backoff"
+  },
+  "sources_seen_clearAllConfirm": {
+    "message": "Clear seen items AND reset backoff state?"
+  },
+  "sources_seen_clearConfirm": {
+    "message": "Clear all seen items for this source?"
+  },
+  "sources_seen_clearSeen": {
+    "message": "Clear Seen Items"
+  },
+  "sources_seen_consecNotModified": {
+    "message": "Consecutive Not Modified"
+  },
+  "sources_seen_deferUntil": {
+    "message": "Defer Until"
+  },
+  "sources_seen_highBackoff": {
+    "message": "High ({{n}})"
+  },
+  "sources_seen_latestSeen": {
+    "message": "Latest Seen"
+  },
+  "sources_seen_loadUser": {
+    "message": "Load"
+  },
+  "sources_seen_never": {
+    "message": "Never"
+  },
+  "sources_seen_noBackoff": {
+    "message": "None"
+  },
+  "sources_seen_recentKeys": {
+    "message": "Recent Keys ({{count}})"
+  },
+  "sources_seen_resetControls": {
+    "message": "Reset Controls"
+  },
+  "sources_seen_resetError": {
+    "message": "Failed to reset seen data"
+  },
+  "sources_seen_seenCount": {
+    "message": "Seen Count"
+  },
+  "sources_seen_targetUserId": {
+    "message": "User ID"
+  },
+  "sources_tableAria": {
+    "message": "Feeds table"
+  },
+  "tabs_jobsTooltip": {
+    "message": "Scheduled tasks that check your sources for new content"
+  },
+  "tabs_outputsTooltip": {
+    "message": "Generated reports and summaries from your sources"
+  },
+  "tabs_runsTooltip": {
+    "message": "Individual execution records of your monitors"
+  },
+  "tabs_sourcesTooltip": {
+    "message": "RSS feeds, websites, or forums you want to monitor"
+  },
+  "templates_docs_snippets": {
+    "message": "Snippets"
+  },
+  "templates_docs_variables": {
+    "message": "Variables"
+  },
+  "templates_latestLoadError": {
+    "message": "Failed to load latest template"
+  },
+  "templates_latestLoaded": {
+    "message": "Loaded latest template version"
+  },
+  "templates_loadLatest": {
+    "message": "Load latest"
+  },
+  "templates_loadVersion": {
+    "message": "Load version"
+  },
+  "templates_loadedVersionHint": {
+    "message": "Currently loaded: v{{version}}. Saving restores this content as a new latest version."
+  },
+  "templates_selectVersion": {
+    "message": "Select a historical version"
+  },
+  "templates_snippetBriefingSummary": {
+    "message": "Briefing summary"
+  },
+  "templates_snippetGroupsLoop": {
+    "message": "Groups loop"
+  },
+  "templates_unsavedDrift": {
+    "message": "Current editor content differs from the loaded version."
+  },
+  "templates_versionCurrent": {
+    "message": "v{{version}} (current)"
+  },
+  "templates_versionLoadError": {
+    "message": "Failed to load template version"
+  },
+  "templates_versionLoaded": {
+    "message": "Loaded template version {{version}}"
+  },
+  "templates_versionTools": {
+    "message": "Version tools"
+  },
+  "templates_visual_tab": {
+    "message": "Visual"
+  },
+  "jobs_outputLinkage_audioRequested": {
+    "message": "{{format}} audio targeting {{minutes}} minutes"
+  },
+  "jobs_outputLinkage_scheduledReport": {
+    "message": "Save a {{outcome}} in Reports after each run"
+  },
+  "runs_exportError": {
+    "message": "Failed to export activity CSV"
+  },
+  "runs_exported": {
+    "message": "Activity CSV exported"
+  },
+  "sources_emptyTableDescription": {
+    "message": "No sources yet. Add a source or import OPML to begin"
+  },
+  "sources_emptyTableFiltered": {
+    "message": "No sources match the current filters"
+  },
+  "healthBar_runsSourceErrors_one": {
+    "message": "{{count}} source error"
+  },
+  "healthBar_runsSourceErrors_other": {
+    "message": "{{count}} source errors"
+  },
+  "healthBar_runsZeroItemSourceErrors_one": {
+    "message": "{{count}} zero-item source-error run"
+  },
+  "healthBar_runsZeroItemSourceErrors_other": {
+    "message": "{{count}} zero-item source-error runs"
+  },
+  "sources_checkNowMultiConfirmTitle_one": {
+    "message": "Check {{count}} source now?"
+  },
+  "sources_checkNowMultiConfirmTitle_other": {
+    "message": "Check {{count}} sources now?"
+  },
+  "sources_checkNowSelectedTooltip_one": {
+    "message": "Check now for {{count}} selected source"
+  },
+  "sources_checkNowSelectedTooltip_other": {
+    "message": "Check now for {{count}} selected sources"
+  },
+  "sources_seen_resetSuccess_one": {
+    "message": "Cleared {{count}} seen item"
+  },
+  "sources_seen_resetSuccess_other": {
+    "message": "Cleared {{count}} seen items"
   }
 }

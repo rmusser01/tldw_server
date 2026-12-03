@@ -3,11 +3,14 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryFunctionContext,
+  type QueryKey,
   type UseMutationResult,
   type UseQueryResult
 } from "@tanstack/react-query"
 
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
+import type { ApiError } from "@/services/tldw/api-error"
 import type { TldwApiClient } from "@/services/tldw/TldwApiClient"
 import type {
   CreateIngestionSourceRequest,
@@ -58,6 +61,24 @@ const useResolvedApiClient = (api?: IngestionSourcesApiClient): IngestionSources
   return api ?? defaultClient
 }
 
+async function readSourceData<T>(
+  { client, queryKey, signal }: QueryFunctionContext,
+  read: () => Promise<T>,
+  relatedItemsKey?: QueryKey
+): Promise<T> {
+  try {
+    return await read()
+  } catch (error) {
+    const status = (error as ApiError | null)?.status
+    if (!signal.aborted && (status === 401 || status === 403 || status === 404)) {
+      // A later network error must not restore data the server has withdrawn.
+      if (client.getQueryData(queryKey) != null) client.setQueryData(queryKey, null)
+      if (relatedItemsKey) client.removeQueries({ queryKey: relatedItemsKey })
+    }
+    throw error
+  }
+}
+
 export const useIngestionSourcesQuery = (
   api?: IngestionSourcesApiClient,
   options?: { enabled?: boolean }
@@ -74,12 +95,16 @@ export const useIngestionSourceDetailQuery = (
   sourceId: string | null | undefined,
   api?: IngestionSourcesApiClient,
   options?: { enabled?: boolean; refetchInterval?: number | false }
-): UseQueryResult<IngestionSourceSummary, Error> => {
+): UseQueryResult<IngestionSourceSummary | null, Error> => {
   const client = useResolvedApiClient(api)
   const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: ingestionSourceKeys.detail(sourceId ?? "unknown"),
-    queryFn: () => client.getIngestionSource(String(sourceId)),
+    queryFn: context => readSourceData(
+      context,
+      () => client.getIngestionSource(String(sourceId)),
+      ingestionSourceKeys.itemsRoot(String(sourceId))
+    ),
     enabled: Boolean(sourceId) && (options?.enabled ?? true),
     refetchInterval: options?.refetchInterval
   })
@@ -110,11 +135,11 @@ export const useIngestionSourceItemsQuery = (
   filters?: IngestionSourceItemFilters,
   api?: IngestionSourcesApiClient,
   options?: { enabled?: boolean }
-): UseQueryResult<IngestionSourceItemsListResponse, Error> => {
+): UseQueryResult<IngestionSourceItemsListResponse | null, Error> => {
   const client = useResolvedApiClient(api)
   return useQuery({
     queryKey: ingestionSourceKeys.items(sourceId ?? "unknown", filters),
-    queryFn: () => client.listIngestionSourceItems(String(sourceId), filters),
+    queryFn: context => readSourceData(context, () => client.listIngestionSourceItems(String(sourceId), filters)),
     enabled: Boolean(sourceId) && (options?.enabled ?? true)
   })
 }
