@@ -671,7 +671,7 @@ describe("Casual task-based customization", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("keeps selected tool/formatting/interactive response effects visible without turning them off", async () => {
+  it("keeps the selected tool, formatting and interactive answer settings visible", async () => {
     await new Storage().set(
       PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY,
       true
@@ -701,7 +701,7 @@ describe("Casual task-based customization", () => {
       await screen.findByText("MCP tools selected: Required")
     ).toBeVisible()
     expect(screen.getByText("Formatting guide on")).toBeVisible()
-    expect(screen.getByText("Interactive response on")).toBeVisible()
+    expect(screen.getByText("Interactive answer on")).toBeVisible()
     expect(screen.getByText("Story instructions")).toBeVisible()
     expect(screen.getByText("Object responses")).toBeVisible()
     expect(value.onToggleWebSearch).not.toHaveBeenCalled()
