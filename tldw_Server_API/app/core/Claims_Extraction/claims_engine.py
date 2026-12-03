@@ -14,7 +14,7 @@ import contextlib
 import json
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, Protocol
 
@@ -24,7 +24,7 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
     SYNC_ADAPTER_CALL_POOL,
     await_bounded_daemon_with_timeout,
 )
-from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim, align_claim_span
+from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim
 from tldw_Server_API.app.core.Claims_Extraction.analyze_types import ClaimsAnalyzeCallable
 from tldw_Server_API.app.core.Claims_Extraction.budget_guard import (
     ClaimsJobBudget,
@@ -298,6 +298,15 @@ _CLAIMS_VERIFY_RESPONSE_SCHEMA: dict[str, Any] = {
         "label": {"type": "string"},
         "confidence": {"type": "number"},
         "rationale": {"type": "string"},
+        "evidence": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"doc_id": {"type": "string"}, "snippet": {"type": "string"}},
+                "required": ["doc_id", "snippet"],
+                "additionalProperties": False,
+            },
+        },
     },
     "required": ["label"],
     "additionalProperties": True,
@@ -545,30 +554,34 @@ def _first_n_snippets(docs: list[Document], n: int = 3, snippet_len: int = 480) 
 
 
 def _find_offsets(doc_text: str, claim_text: str, snippet: str) -> tuple[int, int]:
-    """Best-effort exact offsets into the full document.
+    """Anchor the verified excerpt (or a literal claim) in original character offsets.
 
-    Strategy:
-    1) Exact match on claim_text/snippet
-    2) Normalized match (case/whitespace)
-    3) Anchored window match for long text
-    4) Fallback to (0, min(len(doc_text), len(snippet)))
+    Fuzzy alignment locates extracted propositions in the answer. Hard source
+    citations require exact text. Only the display ellipsis on a truncated
+    retrieval excerpt may be omitted.
     """
     if not isinstance(doc_text, str) or not doc_text:
         return (0, 0)
-    ct = (claim_text or "").strip()
-    snip = (snippet or "").strip()
-    if snip.endswith("..."):
-        snip = snip[:-3]
-    if snip.endswith("…"):
-        snip = snip[:-1]
+    claim = (claim_text or "").strip()
+    excerpt = (snippet or "").strip()
+    if excerpt:
+        start = doc_text.find(excerpt)
+        if start < 0:
+            excerpt = excerpt.removesuffix("...").removesuffix("…").rstrip()
+            start = doc_text.find(excerpt)
+        if excerpt and start >= 0:
+            local = excerpt.find(claim) if claim else -1
+            if local >= 0:
+                return start + local, start + local + len(claim)
+            return start, start + len(excerpt)
+    start = doc_text.find(claim) if claim else -1
+    return (start, start + len(claim)) if start >= 0 else (0, 0)
 
-    span = align_claim_span(doc_text, ct, mode="fuzzy", threshold=0.6)
-    if span is None and snip:
-        span = align_claim_span(doc_text, snip, mode="fuzzy", threshold=0.6)
-    if span is not None:
-        return span
 
-    return (0, min(len(doc_text), max(len(ct), len(snip))))
+def _source_citation(full: str, claim: str, evidence: Evidence) -> list[dict[str, Any]]:
+    """Map one adjudicated excerpt, omitting missing or empty source spans."""
+    start, end = _find_offsets(full, claim, evidence.snippet)
+    return [{"doc_id": evidence.doc_id, "start": start, "end": end}] if end > start else []
 
 
 def _resolve_claims_llm_config() -> tuple[str, str | None, float]:
@@ -1081,22 +1094,26 @@ class HybridClaimVerifier:
             nli_decision: tuple[str, float, int] | None = None
             if nli is not None:
                 try:
+                    decisions = []
                     best_tuple = ("nei", 0.0, -1)
                     for i, ev in enumerate(evidence_snips):
                         scores = nli({"text": ev.snippet, "text_pair": claim_text})
                         if isinstance(scores, list) and scores:
                             lab, sc = self._nli_best_label(scores[0])
-                            if sc > best_tuple[1]:
-                                best_tuple = (lab, sc, i)
-                    if best_tuple[1] >= conf_threshold:
-                        # Populate citations only for supported/refuted with best-effort exact offsets
-                        cit: list[dict[str, Any]] = []
-                        nli_status = VerificationStatus.VERIFIED if best_tuple[0] == "supported" else VerificationStatus.REFUTED
-                        if best_tuple[0] in {"supported", "refuted"}:
-                            for ev in evidence_snips:
-                                full = _doc_map.get(ev.doc_id, "")
-                                s, e = _find_offsets(full, claim_text, ev.snippet)
-                                cit.append({"doc_id": ev.doc_id, "start": int(s), "end": int(e)})
+                            decisions.append((lab, sc, i))
+                    # A confident neutral verdict on an unrelated document cannot
+                    # outweigh a decisive verdict on a different source.
+                    directional = [d for d in decisions if d[0] in {"supported", "refuted"} and d[1] >= conf_threshold]
+                    best_tuple = max(directional or decisions, key=lambda d: d[1], default=best_tuple)
+                    if best_tuple[0] in {"supported", "refuted"} and best_tuple[1] >= conf_threshold:
+                        nli_status = (
+                            VerificationStatus.VERIFIED if best_tuple[0] == "supported" else VerificationStatus.REFUTED
+                        )
+                        cit = []
+                        for label, score, index in decisions:
+                            if label == best_tuple[0] and score >= conf_threshold:
+                                ev = evidence_snips[index]
+                                cit.extend(_source_citation(_doc_map.get(ev.doc_id, ""), claim_text, ev))
                         # Classify match level
                         best_ev_text = evidence_snips[best_tuple[2]].snippet if best_tuple[2] >= 0 else ""
                         match_lvl, _ = classify_match_confidence(claim_text, best_ev_text, best_tuple[1])
@@ -1136,10 +1153,13 @@ class HybridClaimVerifier:
         system = "You are a precise fact-checking judge. Output strict JSON only."
         judge_prompt = (
             "Given the EVIDENCE snippets and a CLAIM, decide if the claim is Supported, Refuted, or NotEnoughInfo. "
-            "Return JSON as {\"label\": \"supported|refuted|nei\", \"confidence\": float, \"rationale\": str}.\n\n"
+            "For a supported or refuted verdict, identify each contributing document and copy the exact passage. "
+            "Return JSON as {\"label\": \"supported|refuted|nei\", \"confidence\": float, \"rationale\": str, "
+            '"evidence": [{"doc_id": str, "snippet": str}]}.\n\n'
             f"CLAIM: {claim_text}\n\nEVIDENCE:\n{evidence_text}"
         )
         label = "nei"
+        cited_passages: dict[str, list[str]] | None = None
         confidence = 0.5
         rationale = None
         provider, model_override, temperature = _resolve_claims_llm_config()
@@ -1266,6 +1286,17 @@ class HybridClaimVerifier:
                 label = lab
             confidence = float(data.get("confidence", confidence))
             rationale = data.get("rationale")
+            supplied = data.get("evidence")
+            if "evidence" in data:
+                cited_passages = {}
+            if isinstance(supplied, list):
+                for item in supplied:
+                    if (
+                        isinstance(item, dict)
+                        and isinstance(item.get("doc_id"), str)
+                        and isinstance(item.get("snippet"), str)
+                    ):
+                        cited_passages.setdefault(item["doc_id"], []).append(item["snippet"].strip())
         except ClaimsOutputParseError as e:
             record_claims_output_parse_event(
                 provider=provider or "openai",
@@ -1355,11 +1386,28 @@ class HybridClaimVerifier:
 
         # Construct citations for traceability (doc IDs with snippet offsets)
         citations: list[dict[str, Any]] = []
-        if status in {VerificationStatus.VERIFIED, VerificationStatus.REFUTED, VerificationStatus.MISQUOTED, VerificationStatus.NUMERICAL_ERROR}:
-            for ev in evidence_snips:
+        if status in {
+            VerificationStatus.VERIFIED,
+            VerificationStatus.REFUTED,
+            VerificationStatus.MISQUOTED,
+            VerificationStatus.NUMERICAL_ERROR,
+        }:
+            for index, ev in enumerate(evidence_snips):
                 full = _doc_map.get(ev.doc_id, "")
-                s, e = _find_offsets(full, claim_text, ev.snippet)
-                citations.append({"doc_id": ev.doc_id, "start": int(s), "end": int(e)})
+                explicit = next(
+                    (
+                        quote
+                        for quote in (cited_passages or {}).get(ev.doc_id, [])
+                        if quote and quote in ev.snippet and quote in full
+                    ),
+                    None,
+                )
+                if explicit and label in {"supported", "refuted"}:
+                    ev = replace(ev, snippet=explicit)
+                    evidence_snips[index] = ev
+                    citations.extend(_source_citation(full, claim_text, ev))
+                elif cited_passages is None and claim_text and claim_text in ev.snippet:
+                    citations.extend(_source_citation(full, claim_text, replace(ev, snippet=claim_text)))
 
         # Classify match level
         best_ev_text = evidence_snips[0].snippet if evidence_snips else ""

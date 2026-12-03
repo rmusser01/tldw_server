@@ -120,6 +120,9 @@ def rag_result_from_unified_search_result(result: Any) -> RAGResult:
     chunk_citations = _result_field(result, "chunk_citations", None)
     if chunk_citations is None and isinstance(metadata, dict):
         chunk_citations = metadata.get("chunk_citations")
+    if isinstance(chunk_citations, dict):
+        # Agentic sentence-level citations retain their envelope in metadata.
+        chunk_citations = chunk_citations.get("sentences", [])
 
     generated_answer = _result_field(result, "generated_answer", None)
     if generated_answer is None:

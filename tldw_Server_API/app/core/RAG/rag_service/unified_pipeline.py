@@ -2532,12 +2532,11 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
 
             await _generation.run_generation(rcfg, state)
 
-            await _verification.check_citations_and_groundedness(rcfg, state)
+            await _verification.check_fast_groundedness(rcfg, state)
             await _claims.run_claims(rcfg, state)
-
             await _verification.run_numeric_fidelity(rcfg, state)
-
             await _verification.run_post_verification(rcfg, state)
+            _verification.check_answer_citations(state)
 
             await _post_processing.finish_answer(rcfg, state)
 

@@ -12,7 +12,9 @@ run in constrained environments and unit tests without network access.
 
 from __future__ import annotations
 
+import math
 import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
@@ -434,6 +436,14 @@ def check_numeric_precision(
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[\.!?])\s+")
 
 
+def _citation_windows(answer: str) -> tuple[str, ...]:
+    """Keep bounded head/tail evidence searches separate across omitted text."""
+    if len(answer) <= _MAX_GUARDRAIL_TEXT:
+        return (answer,)
+    half = _MAX_GUARDRAIL_TEXT // 2
+    return (answer[:half], answer[-(_MAX_GUARDRAIL_TEXT - half - 1):])
+
+
 def _find_offsets(doc_text: str, target: str) -> tuple[int, int]:
     """Return exact source offsets, or an empty span when text does not match.
 
@@ -449,6 +459,89 @@ def _find_offsets(doc_text: str, target: str) -> tuple[int, int]:
     return (0, 0)
 
 
+def _source_texts(docs: list[Document]) -> Iterator[tuple[str, str]]:
+    """Yield addressable documents for character-offset citations."""
+    for doc in docs:
+        try:
+            if isinstance(doc, Mapping):
+                doc_id, content = doc.get("id"), doc.get("content")
+            else:
+                doc_id, content = doc.id, doc.content
+            if doc_id is not None and str(doc_id).strip() and isinstance(content, str):
+                yield str(doc_id), content
+        except (AttributeError, TypeError, ValueError):
+            logger.debug("Guardrail citation source mapping failed")
+
+
+def _allows_support(record: dict[str, Any]) -> bool:
+    """Legacy evidence may omit stance. An explicit contrary or neutral stance cannot support a claim."""
+    stance = record.get("stance")
+    return record.get("verified") is not False and (
+        stance is None or str(stance).strip().lower() in {"supports", "supported", "entailment"}
+    )
+
+
+def _claim_key(text: str) -> str:
+    """Align answer text to the verifier while keeping source offsets literal."""
+    return " ".join(text.strip().rstrip(".!?").casefold().split())
+
+
+def _verified_claim_citation(claim: dict, citation: dict, sources: dict[str, str]) -> dict | None:
+    """Validate a returned source and resolve its exact claim or adjudicated excerpt offsets."""
+    if not isinstance(citation, dict) or not _allows_support(citation):
+        return None
+    try:
+        offsets = (citation["start"], citation["end"])
+        if any(type(value) not in {str, int} for value in offsets):
+            return None
+        start, end = map(int, offsets)
+    except (KeyError, ValueError):
+        logger.debug("Guardrail citation mapping failed for claim")
+        return None
+    doc_id = str(citation["doc_id"]) if citation.get("doc_id") is not None else ""
+    full = sources.get(doc_id, "")
+    if not doc_id or not 0 <= start < end <= len(full):
+        return None
+
+    items = claim.get("evidence")
+    evidence = (
+        [item for item in items if isinstance(item, dict) and str(item.get("doc_id")) == doc_id]
+        if isinstance(items, list)
+        else []
+    )
+    supporting = [item for item in evidence if _allows_support(item)]
+    if evidence and not supporting:
+        return None
+    # Where the verifier separated stances inside one document, a literal
+    # occurrence in its contrary excerpt is not the supporting anchor.
+    has_stance = any(item.get("stance") is not None for item in evidence)
+    anchors = [] if has_stance else [claim["text"].strip()]
+    for item in supporting:
+        snippet = item.get("snippet")
+        if isinstance(snippet, str) and snippet.strip():
+            excerpt = snippet.strip()
+            if excerpt.endswith(("...", "…")) and excerpt not in full:
+                excerpt = excerpt.removesuffix("...").removesuffix("…").rstrip()
+            if claim.get("status") == "verified":
+                anchors.append(excerpt)
+            elif has_stance and excerpt and excerpt in full:
+                # Legacy records can use a literal claim inside the positive excerpt.
+                text = claim["text"].strip()
+                if text and text in excerpt:
+                    relative = excerpt.index(text)
+                    offset = full.index(excerpt) + relative
+                    return {"doc_id": doc_id, "start": offset, "end": offset + len(text)}
+    if full[start:end] in anchors:
+        return {"doc_id": doc_id, "start": start, "end": end}
+    # Older ClaimsEngine citations may point at an approximate location. Only
+    # repair them when an independently supplied anchor exists in this source.
+    for anchor in anchors:
+        a, b = _find_offsets(full, anchor)
+        if b > a:
+            return {"doc_id": doc_id, "start": a, "end": b}
+    return None
+
+
 def build_hard_citations(
     answer: str,
     docs: list[Document],
@@ -462,89 +555,51 @@ def build_hard_citations(
     out: dict[str, Any] = {"sentences": [], "coverage": 0.0, "total": 0, "supported": 0}
     if not isinstance(answer, str) or not answer.strip():
         return out
-    clipped_answer = _clip_guardrail_text(answer)
+    windows = _citation_windows(answer)
+    if len(windows) > 1:
+        out["truncated"] = True
 
-    # If claims payload exists, prefer it
+    # Retrieved media can carry pre-extracted claims about the source. They
+    # may only establish coverage for the answer sentences they actually map.
+    claims_by_text: dict[str, list[dict]] = {}
     if isinstance(claims_payload, list) and claims_payload:
-        total = 0
-        supported = 0
-        source_texts = {str(d.id): d.content for d in (docs or []) if isinstance(d.content, str)}
-        for c in claims_payload:
-            if not isinstance(c, dict):
+        source_texts = dict(_source_texts(docs or []))
+        for claim in claims_payload:
+            if not isinstance(claim, dict) or not isinstance(claim.get("text"), str):
                 continue
-            text = c.get("text")
-            cits = (c or {}).get("citations") or []
-            if isinstance(text, str) and len(text.strip()) >= 6:
-                total += 1
-                entry_claim: dict[str, Any] = {"text": text, "citations": []}
-                verdict_allows_support = c.get("status") in (None, "verified") and c.get("label") in (None, "supported")
-                for cit in cits if isinstance(cits, list) and verdict_allows_support else []:
-                    if not isinstance(cit, dict):
-                        continue
-                    try:
-                        doc_id = str(cit.get("doc_id"))
-                        start, end = int(cit.get("start", 0)), int(cit.get("end", 0))
-                    except (TypeError, ValueError):
-                        logger.debug("Guardrail citation mapping failed for claim")
-                        continue
-                    full = source_texts.get(doc_id, "")
-                    if not 0 <= start < end <= len(full):
-                        continue
-                    anchors = [text]
-                    if c.get("status") == "verified":
-                        evidence = c.get("evidence")
-                        anchors += (
-                            [
-                                item["snippet"].strip().removesuffix("...").removesuffix("…")
-                                for item in evidence
-                                if isinstance(item, dict)
-                                and str(item.get("doc_id")) == doc_id
-                                and isinstance(item.get("snippet"), str)
-                            ]
-                            if isinstance(evidence, list)
-                            else []
-                        )
-                    for anchor in anchors:
-                        exact_start, exact_end = _find_offsets(full, anchor)
-                        if exact_end > exact_start:
-                            entry_claim["citations"].append({"doc_id": doc_id, "start": exact_start, "end": exact_end})
-                            break
-                if entry_claim["citations"]:
-                    supported += 1
-                out["sentences"].append(entry_claim)
-        out["total"] = total
-        out["supported"] = supported
-        out["coverage"] = (supported / total) if total else 0.0
-        return out
+            matches = []
+            allows_support = (
+                _allows_support(claim)
+                and claim.get("status") in (None, "verified")
+                and claim.get("label") in (None, "supported")
+            )
+            if allows_support and isinstance(claim.get("citations"), list):
+                for citation in claim["citations"]:
+                    resolved = _verified_claim_citation(claim, citation, source_texts)
+                    if resolved and resolved not in matches:
+                        matches.append(resolved)
+            key = _claim_key(claim["text"])
+            existing = claims_by_text.get(key)
+            if existing is None or not matches:
+                claims_by_text[key] = matches
+            elif existing:
+                existing.extend(citation for citation in matches if citation not in existing)
 
-    # Heuristic fallback: sentence split and substring match
-    sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(clipped_answer.strip()) if s.strip()]
-    total = 0
-    supported = 0
+    sentences = [s.strip() for window in windows for s in _SENTENCE_SPLIT_RE.split(window.strip()) if s.strip()]
     for s in sentences:
-        if len(s) < 6:
-            continue
-        total += 1
         entry_sentence: dict[str, Any] = {"text": s, "citations": []}
-        # Search for best offset in top docs
-        for d in (docs or [])[:10]:
-            try:
-                start, end = _find_offsets(getattr(d, "content", ""), s)
-                if end > start:
-                    entry_sentence["citations"].append({
-                        "doc_id": getattr(d, "id", ""),
-                        "start": int(start),
-                        "end": int(end),
-                    })
-            except (AttributeError, TypeError, ValueError):
-                logger.debug("Guardrail hard citation mapping failed")
-                continue
-        if entry_sentence["citations"]:
-            supported += 1
         out["sentences"].append(entry_sentence)
-    out["total"] = total
-    out["supported"] = supported
-    out["coverage"] = (supported / total) if total else 0.0
+        key = _claim_key(s)
+        if key in claims_by_text:
+            entry_sentence["citations"] = claims_by_text[key]
+            continue
+        for doc_id, content in _source_texts((docs or [])[:10]):
+            start, end = _find_offsets(content, s)
+            if end > start:
+                entry_sentence["citations"].append({"doc_id": doc_id, "start": start, "end": end})
+    out["total"] = len(out["sentences"])
+    out["supported"] = sum(bool(entry["citations"]) for entry in out["sentences"])
+    out["coverage"] = out["supported"] / out["total"] if out["total"] else 0.0
     return out
 
 
@@ -555,11 +610,7 @@ _QUOTE_RE = re.compile(r"\"([^\"]{4,})\"|'([^']{4,})'")
 
 def _verify_offsets(doc_text: str, start: int, end: int, target: str) -> bool:
     try:
-        segment = (doc_text or "")[max(0, start):max(0, end)]
-        # Relax whitespace for verification
-        def _norm(x: str) -> str:
-            return re.sub(r"\s+", " ", (x or "").strip())
-        return _norm(segment) in {_norm(target), _norm(target[: len(segment)])}
+        return 0 <= start < end <= len(doc_text) and doc_text[start:end] == target
     except (TypeError, ValueError):
         logger.debug("Guardrail offset verification failed")
         return False
@@ -573,8 +624,10 @@ def build_quote_citations(answer: str, docs: list[Document]) -> dict[str, Any]:
     out: dict[str, Any] = {"quotes": [], "total": 0, "supported": 0, "coverage": 0.0}
     if not isinstance(answer, str) or not answer.strip():
         return out
-    clipped_answer = _clip_guardrail_text(answer)
-    matches = _QUOTE_RE.findall(clipped_answer)
+    windows = _citation_windows(answer)
+    if len(windows) > 1:
+        out["truncated"] = True
+    matches = (match for window in windows for match in _QUOTE_RE.findall(window))
     quotes: list[str] = []
     for a, b in matches:
         q = a or b
@@ -584,20 +637,10 @@ def build_quote_citations(answer: str, docs: list[Document]) -> dict[str, Any]:
     supported = 0
     for q in quotes:
         entry_quote: dict[str, Any] = {"text": q, "citations": []}
-        for d in (docs or [])[:10]:
-            try:
-                start, end = _find_offsets(getattr(d, "content", ""), q)
-                verified = _verify_offsets(getattr(d, "content", ""), start, end, q)
-                if end > start:
-                    entry_quote["citations"].append({
-                        "doc_id": getattr(d, "id", ""),
-                        "start": int(start),
-                        "end": int(end),
-                        "verified": bool(verified),
-                    })
-            except (AttributeError, TypeError, ValueError):
-                logger.debug("Guardrail quote citation mapping failed")
-                continue
+        for doc_id, content in _source_texts((docs or [])[:10]):
+            start, end = _find_offsets(content, q)
+            if _verify_offsets(content, start, end, q):
+                entry_quote["citations"].append({"doc_id": doc_id, "start": start, "end": end, "verified": True})
         if entry_quote["citations"]:
             supported += 1
         out["quotes"].append(entry_quote)
@@ -728,12 +771,20 @@ def gate_docs_by_ocr_confidence(docs: list[Document], threshold: float = 0.0) ->
     kept: list[Document] = []
     dropped = 0
     for d in (docs or []):
-        md = getattr(d, "metadata", None) or {}
+        metadata = getattr(d, "metadata", None)
         conf = None
-        try:
-            conf = float(md.get("ocr_confidence") or md.get("ocr", {}).get("confidence"))
-        except (TypeError, ValueError):
-            conf = None
+        if isinstance(metadata, Mapping):
+            nested = metadata.get("ocr")
+            for raw in (metadata.get("ocr_confidence"), nested.get("confidence") if isinstance(nested, Mapping) else None):
+                if raw is None or isinstance(raw, bool):
+                    continue
+                try:
+                    score = float(raw)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(score):
+                    conf = score
+                    break
         if conf is not None and conf < float(threshold):
             dropped += 1
             continue

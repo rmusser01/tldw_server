@@ -12,15 +12,22 @@ if TYPE_CHECKING:
     from .run_state import PipelineState
 
 
-async def check_citations_and_groundedness(rcfg: RagRunConfig, state: "PipelineState") -> None:
-    """Hard and quote-level citations, the fast groundedness check and the claims-skip flag."""
+def check_answer_citations(state: "PipelineState") -> None:
+    """Map the final candidate answer using verdicts produced by this request’s claims stage."""
+    # ========== QUOTE-LEVEL CITATIONS ==========
+    try:
+        if state.result.generated_answer and up.build_quote_citations:
+            qc = up.build_quote_citations(state.result.generated_answer, state.result.documents or [])
+            if isinstance(qc, dict):
+                state.result.metadata["quote_citations"] = qc
+    except (AttributeError, RuntimeError, TypeError, ValueError) as e:
+        state.result.errors.append(f"Quote citations mapping failed: {str(e)}")
+
     # ========== HARD CITATIONS (per-sentence) ==========
     # Build per-sentence citation map using claims (if available) or heuristic fallback
     try:
         if state.result.generated_answer:
             hc = None
-            # Prefer claims payload if present
-            state.claims_payload = state.result.metadata.get("claims") if isinstance(state.result.metadata, dict) else None
             if up.build_hard_citations:
                 hc = up.build_hard_citations(
                     state.result.generated_answer, state.result.documents or [], claims_payload=state.claims_payload
@@ -30,7 +37,7 @@ async def check_citations_and_groundedness(rcfg: RagRunConfig, state: "PipelineS
                 # If hard-citation coverage is incomplete and strict mode is requested, apply behavior
                 if bool(state.require_hard_citations):
                     cov = float(hc.get("coverage") or 0.0)
-                    if cov < 1.0:
+                    if cov < 1.0 or hc.get("truncated"):
                         state.apply_generation_gate("missing_hard_citations", coverage=cov)
                         try:
                             from tldw_Server_API.app.core.Metrics.metrics_manager import increment_counter
@@ -56,15 +63,9 @@ async def check_citations_and_groundedness(rcfg: RagRunConfig, state: "PipelineS
     except (AttributeError, RuntimeError, TypeError, ValueError) as e:
         state.result.errors.append(f"Hard citations mapping failed: {str(e)}")
 
-    # ========== QUOTE-LEVEL CITATIONS ==========
-    try:
-        if state.result.generated_answer and up.build_quote_citations:
-            qc = up.build_quote_citations(state.result.generated_answer, state.result.documents or [])
-            if isinstance(qc, dict):
-                state.result.metadata["quote_citations"] = qc
-    except (AttributeError, RuntimeError, TypeError, ValueError) as e:
-        state.result.errors.append(f"Quote citations mapping failed: {str(e)}")
 
+async def check_fast_groundedness(rcfg: RagRunConfig, state: "PipelineState") -> None:
+    """Evaluate the original generated answer and determine whether to skip full claims verification."""
     # ========== FAST GROUNDEDNESS CHECK (Self-Correcting RAG Stage 5) ==========
     # Lightweight check before expensive claims extraction
     fast_grounded = True  # default assumption
@@ -523,6 +524,11 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     if isinstance(state.result.metadata, dict)
                     else None
                 )
+                if cov_raw is None and up.build_hard_citations and state.result.generated_answer:
+                    original = up.build_hard_citations(
+                        state.result.generated_answer, state.result.documents or [], claims_payload=state.claims_payload
+                    )
+                    cov_raw = original.get("coverage") if isinstance(original, dict) else None
                 old_cov = float(cov_raw) if cov_raw is not None else None
             except (TypeError, ValueError):
                 old_cov = None

@@ -363,7 +363,8 @@ async def agentic_rag_pipeline(
     # ensures quality-gate tests have at least one document when media exists.
     if (not docs) and media_db_path and effective_search_mode in ("fts", "hybrid"):
         try:
-            from .database_retrievers import MediaDBRetriever as _MDBR, RetrievalConfig as _RCfg
+            from .database_retrievers import MediaDBRetriever as _MDBR
+            from .database_retrievers import RetrievalConfig as _RCfg
             fb_cfg = _RCfg(
                 max_results=effective_top_k,
                 min_score=effective_min_score,
@@ -845,25 +846,6 @@ async def agentic_rag_pipeline(
                 else:
                     logger.debug("Agentic claims verification skipped")
 
-        # Hard citations using assembled spans
-        try:
-            from .guardrails import build_hard_citations
-            hc = build_hard_citations(result.generated_answer, [synthetic], claims_payload=claims_payload)
-            if isinstance(hc, dict):
-                result.metadata["hard_citations"] = hc
-                cov = float(hc.get("coverage") or 0.0)
-                if require_hard_citations and cov < 1.0:
-                    result.metadata.setdefault("generation_gate", {})
-                    result.metadata["generation_gate"].update({
-                        "reason": "missing_hard_citations",
-                        "coverage": cov,
-                        "at": time.time(),
-                    })
-                    # Abstain if strict
-                    result.generated_answer = "Insufficient evidence: missing citations for some statements."
-        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as _ec:
-            result.errors.append(f"Hard citations failed: {str(_ec)}")
-
     # Numeric fidelity check and optional mitigation
         try:
             from .guardrails import check_numeric_fidelity
@@ -1048,6 +1030,28 @@ async def agentic_rag_pipeline(
                 logger.warning("Agentic NLI verification provider unavailable")
             else:
                 result.errors.append(f"NLI verification failed: {str(_enlv)}")
+
+        # Hard citations using assembled spans
+        try:
+            from .guardrails import build_hard_citations, build_quote_citations
+            result.metadata["quote_citations"] = build_quote_citations(result.generated_answer, [synthetic])
+            hc = build_hard_citations(result.generated_answer, [synthetic], claims_payload=claims_payload)
+            if isinstance(hc, dict):
+                result.metadata["hard_citations"] = hc
+                cov = float(hc.get("coverage") or 0.0)
+                if require_hard_citations and (cov < 1.0 or hc.get("truncated")):
+                    result.metadata.setdefault("generation_gate", {})
+                    result.metadata["generation_gate"].update({
+                        "reason": "missing_hard_citations",
+                        "coverage": cov,
+                        "at": time.time(),
+                    })
+                    if low_confidence_behavior == "ask":
+                        result.generated_answer += "\n\n[Note] Some statements lack supporting citations. Please clarify or provide sources."
+                    elif low_confidence_behavior == "decline":
+                        result.generated_answer = "Insufficient evidence: missing citations for some statements."
+        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as _ec:
+            result.errors.append(f"Hard citations failed: {str(_ec)}")
 
     # Include tool trace on debug
     if (debug_mode or cfg.debug_trace) and (not cached_hit) and cfg.enable_tools:
