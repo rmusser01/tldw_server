@@ -255,13 +255,19 @@ def _certified_pre_dispatch(error):
     ],
 )
 def test_shared_fallback_selection_requires_replay_eligibility(enabled, error, expected):
-    state = call_state.NonStreamCall()
-    state.enable_provider_fallback = enabled
-    state.provider_manager = _DummyProviderManager()
-    state.selected_provider = "anthropic"
+    provider_manager = _DummyProviderManager()
+    call_locals = dict.fromkeys(call_state.PARAMS, None)
+    call_locals.update(
+        {
+            "enable_provider_fallback": enabled,
+            "provider_manager": provider_manager,
+            "selected_provider": "anthropic",
+        }
+    )
+    state = call_state.NonStreamCall.from_call_locals(call_locals)
 
     assert chat_service._select_chat_fallback_provider(state, error) == expected
-    assert state.provider_manager.fallback_requests == ([("anthropic",)] if expected else [])
+    assert provider_manager.fallback_requests == ([("anthropic",)] if expected else [])
 
 
 @pytest.mark.parametrize("supports_schema", [False, True], ids=["json-object", "json-schema"])
