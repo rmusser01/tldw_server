@@ -1,5 +1,5 @@
 ---
-id: TASK-15982
+id: TASK-15991
 title: Lint new English Chat and Notes copy in frontend CI
 status: Done
 labels:
@@ -32,6 +32,7 @@ ADR required: no. This adds a lightweight terminology check to the existing fron
 Plan: (1) reproduce missing lint with Git-backed English catalog fixtures. (2) Compare changed leaf values with the PR base under the Chat and Notes dictionaries and report the UX review wording rules at the key. (3) Wire into frontend-required for dev, then verify pass and failure paths, workflow contracts and minimal diff. Use source catalogs because both clients mirror these values.
 Verification: the added and edited copy fixture failed before implementation. The independent review fixtures exposed missed /chat copy and a false positive in Model Playground. All four Node 20 fixtures now pass, including a real Git merge with drift on the base. The current English catalogs pass against origin/dev. The 248 focused workflow contract tests, actionlint, scoped ESLint and diff check passed. Bandit reported zero findings in the touched source directories. Run the check from the repo with `node apps/packages/ui/scripts/check-chat-notes-copy.mjs origin/dev`.
 Renumbered the copy-lint record to avoid the unrelated TASK-15722 already on dev.
+Renumbered from TASK-15982 after PR #4190 reserved that ID concurrently.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
