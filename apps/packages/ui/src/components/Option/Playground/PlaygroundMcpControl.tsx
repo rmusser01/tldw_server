@@ -69,7 +69,7 @@ export const PlaygroundMcpControl: React.FC<PlaygroundMcpControlProps> =
 
     const controlContent = (
       <div onKeyDown={handleEscape} className="flex w-64 flex-col gap-2 p-2">
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+        <div className="text-label font-semibold uppercase tracking-wider text-text-muted">
           {t("playground:composer.mcpToolsLabel", "MCP tools")}
         </div>
         <div className="text-xs text-text-muted">{mcpSummaryLabel}</div>
@@ -94,7 +94,7 @@ export const PlaygroundMcpControl: React.FC<PlaygroundMcpControlProps> =
               {t("playground:composer.toolChoiceNone", "None")}
             </Radio.Button>
           </Radio.Group>
-          <div className="text-[11px] text-text-muted">
+          <div className="text-caption text-text-muted">
             {t("playground:composer.toolRunStatus", "Tool run")}:{" "}
             {toolRunStatusLabel}
           </div>
@@ -124,10 +124,10 @@ export const PlaygroundMcpControl: React.FC<PlaygroundMcpControlProps> =
         data-testid="mcp-tools-toggle"
         className="gap-1.5 min-h-[44px]">
         <span className="inline-flex items-center gap-1.5">
-          <span className="text-[11px] font-semibold">MCP</span>
-          <span className="text-[11px] text-text-muted">{mcpChoiceLabel}</span>
+          <span className="text-caption font-semibold">MCP</span>
+          <span className="text-caption text-text-muted">{mcpChoiceLabel}</span>
           {!mcpToolsLoading && hasMcp && mcpToolsCount > 0 && (
-            <span className="rounded-full bg-surface2 px-1.5 py-0.5 text-[10px] text-text-muted">
+            <span className="rounded-full bg-surface2 px-1.5 py-0.5 text-caption text-text-muted">
               {mcpToolsCount}
             </span>
           )}

@@ -356,7 +356,7 @@ export const PlaygroundRuntimeInspector = ({
                 <dt className="text-text-muted">{setting.label}</dt>
                 <dd className="flex items-center gap-2 font-medium text-text">
                   <span>{setting.value}</span>
-                  <span className="text-[10px] text-text-muted">
+                  <span className="text-caption text-text-muted">
                     {t("cockpit.settingOverride", "Override")}
                   </span>
                 </dd>
@@ -420,7 +420,7 @@ export const PlaygroundRuntimeInspector = ({
                   "cockpit.mcpToolStateCounts",
                   "MCP tool state counts",
                 )}
-                className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1 text-[11px] text-text-muted"
+                className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1 text-caption text-text-muted"
               >
                 {toolSummary.stateCounts.map((count) => (
                   <React.Fragment key={count.label}>

@@ -85,7 +85,7 @@ const CockpitTooltipButton = ({
       <span
         id={tooltipId}
         role="tooltip"
-        className={`pointer-events-none absolute z-50 whitespace-nowrap rounded-md border border-border bg-surface px-2 py-1 text-[11px] font-medium text-text opacity-0 shadow-md transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 ${tooltipPlacementClassNames[tooltipPlacement]}`}
+        className={`pointer-events-none absolute z-50 whitespace-nowrap rounded-md border border-border bg-surface px-2 py-1 text-caption font-medium text-text opacity-0 shadow-md transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 ${tooltipPlacementClassNames[tooltipPlacement]}`}
       >
         {tooltip}
       </span>
@@ -529,7 +529,7 @@ export const PlaygroundCockpitShell = ({
           tooltipId="playground-cockpit-left-rail-restore-tooltip"
           tooltipPlacement="right"
           wrapperClassName={leftRestoreWrapperClassName}
-          className="inline-flex h-24 w-8 flex-col items-center justify-center gap-1.5 rounded-r-md border-y border-r border-border bg-surface2/95 py-1.5 text-[10px] font-semibold text-text shadow-md backdrop-blur-sm hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex h-24 w-8 flex-col items-center justify-center gap-1.5 rounded-r-md border-y border-r border-border bg-surface2/95 py-1.5 text-caption font-semibold text-text shadow-md backdrop-blur-sm hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
           <span className="rotate-180 whitespace-nowrap leading-none [writing-mode:vertical-rl]">
@@ -549,7 +549,7 @@ export const PlaygroundCockpitShell = ({
           tooltipId="playground-cockpit-right-rail-restore-tooltip"
           tooltipPlacement="left"
           wrapperClassName={rightRestoreWrapperClassName}
-          className="inline-flex h-32 w-9 flex-col items-center justify-center gap-2 rounded-l-md border-y border-l border-border bg-surface2/95 py-2 text-[11px] font-semibold text-text shadow-md backdrop-blur-sm hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex h-32 w-9 flex-col items-center justify-center gap-2 rounded-l-md border-y border-l border-border bg-surface2/95 py-2 text-caption font-semibold text-text shadow-md backdrop-blur-sm hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           <span className="whitespace-nowrap leading-none [writing-mode:vertical-rl]">
             {runtimeRailTabLabel}
