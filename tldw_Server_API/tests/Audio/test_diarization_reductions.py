@@ -34,6 +34,21 @@ def test_similarity_matches_pairwise_oracle(rows, dtype):
     assert not service._is_single_speaker(vectors, score + 1e-6)
 
 
+def test_legacy_disk_window_with_explicit_valid_ceiling(monkeypatch):
+    monkeypatch.setattr(
+        diarization, "loaded_config_data", {"diarization": {"segment_duration": 30.0, "max_segment_duration": 3.0}}
+    )
+    monkeypatch.setattr(diarization.DiarizationService, "_check_availability", lambda self: True)
+    service = diarization.DiarizationService(config={"max_segment_duration": 45.0})
+    assert service.config["segment_duration"] == 30.0
+
+
+def test_float32_cosine_roundoff_cannot_exceed_unit_threshold():
+    vectors = np.array([[3, 4], [3, 4]], dtype=np.float32)
+    vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+    assert not _service()._is_single_speaker(vectors, threshold=1.0)
+
+
 def test_single_speaker_ties_and_zero_rows():
     service = _service()
     assert not service._is_single_speaker(np.ones((4, 1)), threshold=1.0)

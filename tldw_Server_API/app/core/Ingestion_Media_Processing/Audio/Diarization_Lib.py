@@ -357,11 +357,13 @@ class DiarizationService:
         logger.info("Initializing DiarizationService...")
 
         # Use provided config loader or default
-        if config_loader is None:
-            config_loader = self._default_config_loader
-
-        # Load configuration
-        self.config = config_loader()
+        self.config = (config_loader or self._default_config_loader)()
+        # Correct the contradictory window in previously shipped disk profiles
+        # only when the caller inherits both settings.
+        if (config_loader is None
+                and not {'segment_duration', 'max_segment_duration'}.intersection(config or {})
+                and (self.config.get('segment_duration'), self.config.get('max_segment_duration')) == (30.0, 3.0)):
+            self.config['segment_duration'] = DEFAULT_SEGMENT_DURATION
 
         # Override with provided config
         if config:
@@ -549,10 +551,6 @@ class DiarizationService:
         if loaded_config_data:
             diarization_config = loaded_config_data.get('diarization', {})
             config = {**default_config, **diarization_config}
-            # Older shipped profiles paired a 30-second window with a 3-second
-            # ceiling. Restore the service default for that contradictory pair.
-            if (diarization_config.get('segment_duration'), diarization_config.get('max_segment_duration')) == (30.0, 3.0):
-                config['segment_duration'] = DEFAULT_SEGMENT_DURATION
         else:
             config = default_config
 
@@ -1656,6 +1654,8 @@ class DiarizationService:
             # Subtract one per row, including zero vectors, as before.
             feature_sum = np.sum(embeddings, axis=0, dtype=np.float64)
             avg_similarity = (feature_sum @ feature_sum - n) / (n * (n - 1))
+            # Rounded float32 unit vectors can yield a cosine just above 1.
+            avg_similarity = min(avg_similarity, 1.0)
 
             logger.debug(f"Average cosine similarity: {avg_similarity:.3f}, threshold: {threshold}")
 
