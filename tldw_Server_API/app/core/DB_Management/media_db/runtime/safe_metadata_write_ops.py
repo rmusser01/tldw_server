@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
@@ -39,21 +40,36 @@ def update_version_safe_metadata_in_transaction(
     """Update one live version and index its metadata on the caller's transaction."""
     now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     query = """
-        UPDATE DocumentVersions SET safe_metadata=?, version=version+1, last_modified=?
+        UPDATE DocumentVersions SET safe_metadata=?, version=version+1, last_modified=?, client_id=?
         WHERE id=? AND deleted=0 AND EXISTS (
             SELECT 1 FROM Media m WHERE m.id=DocumentVersions.media_id
             AND m.deleted=0 AND m.is_trash=0 AND m.system_operation_id IS NULL
         )
     """
-    params = [safe_metadata_json, now, dv_id]
+    params = [safe_metadata_json, now, db.client_id, dv_id]
     if expected_version is not None:
         query += " AND version=?"
         params.append(expected_version)
+    query += " RETURNING uuid, version"
     with version_write_savepoint(db, connection):
-        cursor = db.execute_query(query, tuple(params), connection=connection)
-        if cursor.rowcount != 1:
+        changed = db.execute_query(query, tuple(params), connection=connection).fetchone()
+        if changed is None:
             raise ConflictError(entity="DocumentVersions", identifier=dv_id)
         write_version_identifiers(db, dv_id, merged_metadata, connection)
+        db._log_sync_event(
+            connection, "DocumentVersions", changed["uuid"], "update", changed["version"],
+            {"safe_metadata": safe_metadata_json}, timestamp=now,
+        )
+
+
+def index_replayed_version_metadata(db: Any, uuid: str, serialized: str | None, connection: Any) -> None:
+    """Refresh the peer's identifier projection using its local version row ID."""
+    version = db._fetchone_with_connection(connection, "SELECT id FROM DocumentVersions WHERE uuid=?", (uuid,))
+    try:
+        metadata = json.loads(serialized) if serialized else {}
+    except (ValueError, RecursionError):
+        metadata = {}  # Historical version rows may carry a non-JSON metadata string.
+    write_version_identifiers(db, version["id"], metadata if isinstance(metadata, dict) else {}, connection)
 
 
 def write_version_identifiers(db: Any, dv_id: int, metadata: Mapping[str, Any], connection: Any) -> None:
