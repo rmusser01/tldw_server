@@ -49,6 +49,7 @@ The ingestion and media processing hub for video, audio, PDF, EPUB, documents (t
   - Upload gate: `tldw_Server_API/app/core/Ingestion_Media_Processing/Upload_Sink.py:1` via `FileValidator` (puremagic/python‑magic fallback), MIME/extension allowlists, size caps, optional YARA scanning, safe ZIP/TAR extraction with nesting/size limits.
   - API dependency: `tldw_Server_API/app/api/v1/API_Deps/validations_deps.py:1` provides a singleton validator.
   - Hardened parsers for XML/HTML; executables/scripts blocked by default.
+  - PDF, ebook, document, and code URL batches reserve their output names before writing. For example, if `report.pdf` exists, the next download uses `report_1.pdf`. Failed or cancelled writes remove their own incomplete file.
   - SSRF guard: outbound media URLs are checked against egress policy before download (audio/video + document-like URLs).
     In tests, hostname-based DNS checks are relaxed to avoid flaky resolution; literal IP checks remain enforced.
 - Configuration:

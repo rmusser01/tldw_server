@@ -10,13 +10,14 @@ Provides CRUD operations and query methods for:
 
 import json
 import importlib.util
+import collections.abc
 import os
 import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Literal, NotRequired, Optional, TypedDict
 
 from loguru import logger
 
@@ -33,6 +34,7 @@ from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
     DatabaseBackend,
+    DatabaseError,
     QueryResult,
 )
 from tldw_Server_API.app.core.DB_Management.backends.query_utils import (
@@ -265,6 +267,12 @@ def to_unix_timestamp(value: Any, *, fallback_now: bool = False) -> Optional[int
     # Unknown type
     logger.debug(f"Unsupported timestamp type: {type(value)} value={value!r}")
     return _utc_now_epoch() if fallback_now else None
+
+
+class ABTestCleanupResult(TypedDict):
+    collections_deleted: int
+    abtests_deleted: int
+    receipt: NotRequired[Literal["replay", "conflict"]]
 
 
 class EvaluationsDatabase:
@@ -1353,6 +1361,116 @@ class EvaluationsDatabase:
             conn.commit()
         return arm_id
 
+    @contextmanager
+    def _abtest_collection_transaction(self, owner: str | None):
+        """Serialize reference changes for this actor, including final Chroma deletion."""
+        with self.get_connection() as conn:
+            if self.backend_type == BackendType.SQLITE:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    yield conn
+            else:
+                with self.backend.transaction(conn._conn):
+                    # The facade accepts both the numeric and historical user_ form.
+                    scope = (owner or "").removeprefix("user_")
+                    conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtext('embedding_abtest_arms'), hashtext(?))",
+                        (scope,),
+                    )
+                    yield conn
+
+    def _other_abtest_collection_ref(self, conn, name: str, arm_id: str, owner: str | None) -> bool:
+        query = """SELECT 1 FROM embedding_abtest_arms a JOIN embedding_abtests t ON t.test_id = a.test_id
+                   WHERE a.collection_name = ? AND a.arm_id <> ?"""
+        params = [name, arm_id]
+        if owner:
+            query, params = self._append_user_filter(query, params, "t.created_by", owner)
+        else:
+            query += " AND COALESCE(t.created_by, '') = ''"
+        return conn.execute(query, params).fetchone() is not None
+
+    def _abtest_collection_owner(self, test_id: str, created_by: str | None):
+        with self.get_connection() as conn:
+            query, params = self._append_user_filter(
+                "SELECT created_by FROM embedding_abtests WHERE test_id = ?",
+                [test_id],
+                "created_by",
+                created_by,
+            )
+            return conn.execute(query, params).fetchone()
+
+    def release_abtest_collections(
+        self,
+        test_id: str,
+        *,
+        owner: str | None,
+        delete_history: bool,
+        delete_idempotency: bool,
+        remove_collection: collections.abc.Callable[[str], bool],
+        delete_key: str | None = None,
+    ) -> ABTestCleanupResult:
+        """Release live references atomically with respect to acquisition and other removals."""
+        counts: ABTestCleanupResult = {"collections_deleted": 0, "abtests_deleted": 0}
+        if delete_key and (not owner or not delete_history or not delete_idempotency):
+            raise ValueError("A delete receipt requires an owner and history deletion")
+        actor = owner
+        if actor is None:
+            test = self._abtest_collection_owner(test_id, None)
+            if not test:
+                return counts
+            actor = test["created_by"]
+        scope_query, params = self._append_user_filter(
+            "SELECT created_by FROM embedding_abtests WHERE test_id = ?", [test_id], "created_by", owner
+        )
+        # Commit a successful physical release before attempting another arm. The
+        # pending mapping binds its key across releases and survives interruption.
+        while True:
+            with self._abtest_collection_transaction(actor) as conn:
+                mapping = None
+                if delete_key:
+                    mapping = conn.execute(
+                        """SELECT entity_type, entity_id FROM idempotency_keys
+                           WHERE user_id = ? AND idempotency_key = ?
+                             AND entity_type IN ('emb_abtest_delete', 'emb_abtest_delete_pending')
+                           ORDER BY entity_type LIMIT 1""",
+                        (owner, delete_key),
+                    ).fetchone()
+                    if mapping and mapping["entity_id"] != test_id:
+                        counts["receipt"] = "conflict"
+                        return counts
+                    if mapping and mapping["entity_type"] == "emb_abtest_delete":
+                        counts["receipt"] = "replay"
+                        return counts
+                test = conn.execute(scope_query, params).fetchone()
+                if not test:
+                    return counts
+                arm = conn.execute(
+                    "SELECT arm_id, collection_name FROM embedding_abtest_arms "
+                    "WHERE test_id = ? AND collection_name IS NOT NULL ORDER BY arm_index LIMIT 1",
+                    (test_id,),
+                ).fetchone()
+                if arm is None:
+                    if delete_history:
+                        counts["abtests_deleted"] = self._delete_abtest_rows(
+                            conn, test_id, delete_idempotency, test["created_by"]
+                        )
+                        if conn.execute(scope_query, params).fetchone():
+                            raise DatabaseError("A/B test history was not deleted")
+                        if delete_key:
+                            self._insert_abtest_delete_mapping(conn, owner, delete_key, test_id, "emb_abtest_delete")
+                    return counts
+                if delete_key and not mapping:
+                    self._insert_abtest_delete_mapping(conn, owner, delete_key, test_id, "emb_abtest_delete_pending")
+                name, arm_id = arm["collection_name"], arm["arm_id"]
+                released = conn.execute(
+                    "UPDATE embedding_abtest_arms SET collection_name = NULL WHERE arm_id = ? AND collection_name = ?",
+                    (arm_id, name),
+                )
+                if released.rowcount != 1:
+                    raise DatabaseError("A/B arm reference was not released")
+                if name and not self._other_abtest_collection_ref(conn, name, arm_id, actor):
+                    counts["collections_deleted"] += int(remove_collection(name))
+
     def insert_abtest_queries(self, test_id: str, queries: list[dict[str, Any]]) -> list[str]:
         if self._abtest_store:
             return self._abtest_store.insert_abtest_queries(test_id, queries)
@@ -1583,99 +1701,29 @@ class EvaluationsDatabase:
 
     def delete_abtest(self, test_id: str, *, delete_idempotency: bool = True, created_by: Optional[str] = None) -> int:
         """Delete an embeddings A/B test and related rows."""
-        if self._abtest_store:
-            deleted = int(self._abtest_store.delete_abtest(test_id, created_by=created_by) or 0)
-            if delete_idempotency:
-                try:
-                    with self.get_connection() as conn:
-                        cursor = conn.cursor()
-                        cursor.execute(
-                            """
-                            DELETE FROM idempotency_keys
-                            WHERE entity_type LIKE ? AND (entity_id = ? OR entity_id LIKE ?)
-                            """,
-                            ("emb_abtest%", test_id, f"{test_id}:%"),
-                        )
-                        deleted += int(cursor.rowcount or 0)
-                        with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
-                            conn.commit()
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    pass
-            return deleted
-        deleted = 0
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            try:
-                if created_by:
-                    query = (
-                        "DELETE FROM embedding_abtest_results "
-                        "WHERE test_id = ? AND EXISTS (SELECT 1 FROM embedding_abtests t WHERE t.test_id = ?"
-                    )
-                    params: list[Any] = [test_id, test_id]
-                    query, params = self._append_user_filter(query, params, "t.created_by", created_by)
-                    query += ")"
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtest_results WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                if created_by:
-                    query = (
-                        "DELETE FROM embedding_abtest_queries "
-                        "WHERE test_id = ? AND EXISTS (SELECT 1 FROM embedding_abtests t WHERE t.test_id = ?"
-                    )
-                    params: list[Any] = [test_id, test_id]
-                    query, params = self._append_user_filter(query, params, "t.created_by", created_by)
-                    query += ")"
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                if created_by:
-                    query = (
-                        "DELETE FROM embedding_abtest_arms "
-                        "WHERE test_id = ? AND EXISTS (SELECT 1 FROM embedding_abtests t WHERE t.test_id = ?"
-                    )
-                    params: list[Any] = [test_id, test_id]
-                    query, params = self._append_user_filter(query, params, "t.created_by", created_by)
-                    query += ")"
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtest_arms WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                if created_by:
-                    query = "DELETE FROM embedding_abtests WHERE test_id = ?"
-                    params: list[Any] = [test_id]
-                    query, params = self._append_user_filter(query, params, "created_by", created_by)
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtests WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            if delete_idempotency:
-                try:
-                    cursor.execute(
-                        """
-                        DELETE FROM idempotency_keys
-                        WHERE entity_type LIKE ? AND (entity_id = ? OR entity_id LIKE ?)
-                        """,
-                        ("emb_abtest%", test_id, f"{test_id}:%"),
-                    )
-                    deleted += int(cursor.rowcount or 0)
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    pass
-            with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
-                conn.commit()
-        return int(deleted)
+        test = self._abtest_collection_owner(test_id, created_by)
+        if not test:
+            return 0
+        with self._abtest_collection_transaction(test["created_by"]) as conn:
+            return self._delete_abtest_rows(conn, test_id, delete_idempotency, test["created_by"])
+
+    def _delete_abtest_rows(self, conn, test_id: str, delete_idempotency: bool, owner: str | None) -> int:
+        """Delete children first for historic foreign keys without ON DELETE CASCADE."""
+        children = conn.execute("DELETE FROM embedding_abtest_results WHERE test_id = ?", (test_id,)).rowcount
+        children += conn.execute("DELETE FROM embedding_abtest_queries WHERE test_id = ?", (test_id,)).rowcount
+        children += conn.execute("DELETE FROM embedding_abtest_arms WHERE test_id = ?", (test_id,)).rowcount
+        deleted = conn.execute("DELETE FROM embedding_abtests WHERE test_id = ?", (test_id,)).rowcount
+        if delete_idempotency and deleted:
+            query = """DELETE FROM idempotency_keys WHERE entity_type LIKE ?
+                       AND (entity_id = ? OR substr(entity_id, 1, ?) = ?)"""
+            prefix = f"{test_id}:"
+            params = ["emb_abtest%", test_id, len(prefix), prefix]
+            if owner:
+                query, params = self._append_user_filter(query, params, "user_id", owner)
+            else:
+                query += " AND user_id = ''"
+            deleted += conn.execute(query, params).rowcount
+        return deleted if self._abtest_store else deleted + children
 
     # ============= Idempotency Helpers =============
 
@@ -1734,6 +1782,16 @@ class EvaluationsDatabase:
             except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
                 # Best-effort; safe to ignore failures
                 pass
+
+    @staticmethod
+    def _insert_abtest_delete_mapping(conn, owner: str, key: str, test_id: str, entity_type: str) -> None:
+        inserted = conn.execute(
+            """INSERT INTO idempotency_keys (user_id, entity_type, idempotency_key, entity_id)
+               VALUES (?, ?, ?, ?)""",
+            (owner, entity_type, key, test_id),
+        )
+        if inserted.rowcount != 1:
+            raise DatabaseError("A/B test delete receipt was not recorded")
 
     def update_idempotency_entity(
         self,
@@ -1829,7 +1887,7 @@ class EvaluationsDatabase:
                 )
             row = cursor.fetchone()
             if row:
-                return self._row_to_recipe_run_record(row)
+                return self._row_to_recipe_run_record(cursor, row)
         return None
 
     def cleanup_idempotency_keys(self, ttl_hours: int = 72) -> int:
@@ -2335,7 +2393,7 @@ class EvaluationsDatabase:
             cursor.execute("SELECT * FROM evaluation_recipe_runs WHERE run_id = ?", (run_id,))
             row = cursor.fetchone()
             if row:
-                return self._row_to_recipe_run_record(row)
+                return self._row_to_recipe_run_record(cursor, row)
         return None
 
     def update_recipe_run(
@@ -2412,24 +2470,28 @@ class EvaluationsDatabase:
         """List child run ids for a parent recipe run."""
 
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT child_run_id
-                FROM evaluation_recipe_run_children
-                WHERE parent_run_id = ?
-                ORDER BY child_order ASC, created_at ASC
-                """,
-                (parent_run_id,),
-            )
-            rows = cursor.fetchall()
-            result: list[str] = []
-            for row in rows:
-                if isinstance(row, dict):
-                    result.append(str(row["child_run_id"]))
-                else:
-                    result.append(str(row[0]))
-            return result
+            return self._read_recipe_run_children(conn.cursor(), parent_run_id)
+
+    @staticmethod
+    def _read_recipe_run_children(cursor: Any, parent_run_id: str) -> list[str]:
+        """Read ordered children using the caller's checkout."""
+        cursor.execute(
+            """
+            SELECT child_run_id
+            FROM evaluation_recipe_run_children
+            WHERE parent_run_id = ?
+            ORDER BY child_order ASC, created_at ASC
+            """,
+            (parent_run_id,),
+        )
+        rows = cursor.fetchall()
+        result: list[str] = []
+        for row in rows:
+            if isinstance(row, dict):
+                result.append(str(row["child_run_id"]))
+            else:
+                result.append(str(row[0]))
+        return result
 
     def set_recipe_run_children(self, parent_run_id: str, child_run_ids: list[str]) -> None:
         """Replace the child run ids for a parent recipe run."""
@@ -2532,11 +2594,11 @@ class EvaluationsDatabase:
         except ValueError:
             return datetime.now(timezone.utc)
 
-    def _row_to_recipe_run_record(self, row: Any) -> RecipeRunRecord:
+    def _row_to_recipe_run_record(self, cursor: Any, row: Any) -> RecipeRunRecord:
         confidence_summary = self._json_maybe(row["confidence_summary_json"], default=None)
         recommendation_slots = self._json_maybe(row["recommendation_slots_json"], default={}) or {}
         metadata = self._json_maybe(row["metadata_json"], default={}) or {}
-        child_run_ids = self.list_recipe_run_children(str(row["run_id"]))
+        child_run_ids = self._read_recipe_run_children(cursor, str(row["run_id"]))
 
         payload = {
             "run_id": row["run_id"],

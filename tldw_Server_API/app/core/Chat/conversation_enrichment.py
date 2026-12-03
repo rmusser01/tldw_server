@@ -314,8 +314,15 @@ def cluster_conversations_for_user(
     client_id: str | None = None,
     allow_opt_out: bool = True,
 ) -> ClusterResult:
-    conversations = db.search_conversations(None, client_id=client_id)
+    # Narrow projection: clustering only needs id/topic_label/cluster_id —
+    # never full conversation rows (content-bearing columns).
+    conversations = db.search_conversations(
+        None,
+        client_id=client_id,
+        projection=["id", "topic_label", "cluster_id"],
+    )
     clusters: dict[str, dict[str, object]] = {}
+    changed_by_cluster: dict[str, list[str]] = {}
     updated = 0
     skipped_opt_out = 0
 
@@ -341,8 +348,20 @@ def cluster_conversations_for_user(
         bucket["members"].append(conv_id)
 
         if current_cluster_id != cluster_id:
-            if _update_conversation_with_retry(db, conv_id, {"cluster_id": cluster_id}):
-                updated += 1
+            changed_by_cluster.setdefault(cluster_id, []).append(conv_id)
+
+    # Batched writes: one chunked transactional UPDATE per cluster inside a
+    # single transaction instead of one CAS round-trip per conversation.
+    if changed_by_cluster:
+        with db.transaction() as conn:
+            for cluster_id, conv_ids in changed_by_cluster.items():
+                updated += db.conversation_store.assign_cluster_to_conversations(
+                    conv_ids,
+                    cluster_id,
+                    allow_opt_out=allow_opt_out,
+                    opt_out_value=CLUSTER_ID_OPT_OUT,
+                    conn=conn,
+                )
 
     for cluster_id, data in clusters.items():
         title = data.get("title") if isinstance(data.get("title"), str) else None
