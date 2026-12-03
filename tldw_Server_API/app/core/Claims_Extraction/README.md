@@ -28,6 +28,17 @@ signals and evidence while an answer is being produced.
 - Support clustering, review assignment, dashboard metrics, alert digests, and
   webhook/notification delivery.
 
+## Verification outcomes
+
+Retrieval similarity selects documents for verification. The highest numeric source
+authority is returned as metadata. A supported or refuted verdict requires a directional
+judgment meeting the requested confidence threshold or a deterministic check such as
+a literal quotation or a numeric mismatch. Hybrid verification accepts a confident
+local neutral result when no source supplies a confident directional result. It can
+use the remote judge after a missing or low-confidence local prediction. A neutral,
+unavailable or below-threshold final judgment returns `unverified` with the legacy
+label `nei`. Document-only verification without evidence returns `citation_not_found`.
+
 ## Module Map
 
 - `claims_engine.py` defines extractors, verifiers, and orchestration.
