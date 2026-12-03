@@ -9,6 +9,7 @@ labels:
 references:
 - https://github.com/rmusser01/tldw_server/issues/3132
 - Docs/ADR/098-advisory-ui-design-drift-reporting.md
+- https://github.com/rmusser01/tldw_server/pull/4198
 ---
 
 ## Description
