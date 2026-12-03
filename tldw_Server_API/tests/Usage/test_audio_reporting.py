@@ -25,16 +25,18 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> dict:
     """Ledger seconds the test controls, per period."""
     used = {"today": 0.0, "month": 0.0}
 
-    async def _today(entity_value: str, category: str) -> float:
+    async def _today(scope: str, entity_value: str, category: str) -> float:
         """Today's recorded seconds."""
         return used["today"] if category == "minutes" else 0.0
 
-    async def _month(entity_value: str, category: str) -> float:
+    async def _month(scope, entity_value, category, start, end):
         """This month's recorded seconds."""
-        return used["month"] if category == "minutes" else 0.0
+        return {"total": used["month"] if category == "minutes" else 0.0}
 
-    monkeypatch.setattr(audio_quota, "ledger_used_today", _today)
-    monkeypatch.setattr(audio_quota, "ledger_used_this_month", _month)
+    async def get_ledger():
+        return SimpleNamespace(total_for_day=_today, peek_range=_month)
+
+    monkeypatch.setattr(audio_quota, "_get_daily_ledger", get_ledger)
     return used
 
 
