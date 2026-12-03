@@ -3,9 +3,11 @@
 #
 # Imports
 import asyncio
+import copy
 import datetime
 import json
 import random
+import threading
 import unicodedata
 import weakref
 from typing import Any, Optional
@@ -166,6 +168,15 @@ def _validate_image_size(url_val: str, max_image_bytes: Optional[int]) -> tuple[
 _DEFAULT_CHARACTER_CARD_CACHE: "weakref.WeakKeyDictionary[Any, dict[str, Any]]" = (
     weakref.WeakKeyDictionary()
 )
+_DEFAULT_CHARACTER_CARD_CACHE_LOCK = threading.Lock()
+
+
+def _copy_character_card(card: dict[str, Any]) -> dict[str, Any]:
+    """Return an isolated copy of a cached character card dict."""
+    try:
+        return copy.deepcopy(card)
+    except (TypeError, copy.Error):
+        return dict(card)
 
 
 def invalidate_default_character_id_cache(db: Any) -> None:
@@ -174,11 +185,12 @@ def invalidate_default_character_id_cache(db: Any) -> None:
     Call after any character-card create/update/delete so the next default
     character resolution observes the write instead of a stale cached card.
     """
-    try:
-        _DEFAULT_CHARACTER_CARD_CACHE.pop(db, None)
-    except TypeError:
-        # Non-weakrefable / unhashable db instance (unit-test fakes): nothing cached.
-        pass
+    with _DEFAULT_CHARACTER_CARD_CACHE_LOCK:
+        try:
+            _DEFAULT_CHARACTER_CARD_CACHE.pop(db, None)
+        except TypeError:
+            # Non-weakrefable / unhashable db instance (unit-test fakes): nothing cached.
+            pass
 
 
 def lookup_default_character_card_cached(db: Any) -> Optional[dict[str, Any]]:
@@ -188,12 +200,13 @@ def lookup_default_character_card_cached(db: Any) -> Optional[dict[str, Any]]:
     entry. Synchronous by design: async callers wrap it in ``asyncio.to_thread``
     so the underlying DB lookup stays off the event loop.
     """
-    try:
-        cached = _DEFAULT_CHARACTER_CARD_CACHE.get(db)
-    except TypeError:
-        cached = None
-    if isinstance(cached, dict):
-        return dict(cached)
+    with _DEFAULT_CHARACTER_CARD_CACHE_LOCK:
+        try:
+            cached = _DEFAULT_CHARACTER_CARD_CACHE.get(db)
+        except TypeError:
+            cached = None
+        if isinstance(cached, dict):
+            return _copy_character_card(cached)
 
     getter = getattr(db, "get_character_card_by_name", None)
     if not callable(getter):
@@ -202,21 +215,25 @@ def lookup_default_character_card_cached(db: Any) -> Optional[dict[str, Any]]:
     if not isinstance(card, dict):
         return None
     if card.get("id") is not None:
-        try:
-            _DEFAULT_CHARACTER_CARD_CACHE[db] = card
-        except TypeError:
-            pass
-    return dict(card)
+        stored = _copy_character_card(card)
+        with _DEFAULT_CHARACTER_CARD_CACHE_LOCK:
+            try:
+                _DEFAULT_CHARACTER_CARD_CACHE[db] = stored
+            except TypeError:
+                pass
+    return _copy_character_card(card)
 
 
 def _store_default_character_card(db: Any, card: Optional[dict[str, Any]]) -> None:
     """Best-effort cache population after the default card is ensured/created."""
     if not isinstance(card, dict) or card.get("id") is None:
         return
-    try:
-        _DEFAULT_CHARACTER_CARD_CACHE[db] = card
-    except TypeError:
-        pass
+    stored = _copy_character_card(card)
+    with _DEFAULT_CHARACTER_CARD_CACHE_LOCK:
+        try:
+            _DEFAULT_CHARACTER_CARD_CACHE[db] = stored
+        except TypeError:
+            pass
 
 
 async def get_or_create_character_context(

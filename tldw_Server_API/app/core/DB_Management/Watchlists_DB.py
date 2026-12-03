@@ -2279,8 +2279,8 @@ class WatchlistsDatabase:
     def get_sources_by_ids(self, source_ids: Iterable[int]) -> dict[int, SourceRow]:
         """Batch-fetch sources by ID: ``{source_id: SourceRow}``.
 
-        Equivalent to calling ``get_source`` per ID (same columns, same sorted
-        tags) but with one sources SELECT plus one batched tags SELECT per
+        Equivalent to calling ``get_source`` per ID (same columns, same tag
+        ordering) but with one sources SELECT plus one batched tags SELECT per
         900-ID chunk. Missing or non-owned IDs are absent from the result.
         """
         clean_ids: list[int] = []
@@ -2307,7 +2307,7 @@ class WatchlistsDatabase:
                 f"""
                 SELECT id, user_id, name, url, source_type, active, settings_json,
                        last_scraped_at, etag, last_modified, defer_until, status,
-                       consec_not_modified, consec_errors, created_at, updated_at
+                       consec_not_modified, consec_errors, last_success_at, created_at, updated_at
                 FROM sources
                 WHERE user_id = ? AND id IN ({placeholders})
                 """,  # nosec B608

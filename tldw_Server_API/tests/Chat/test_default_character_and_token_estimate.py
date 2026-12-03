@@ -298,3 +298,110 @@ async def test_continuation_walk_bounded():
     assert len(db.fetches) == 10
     assert [record["id"] for record in chain] == [f"msg-{idx}" for idx in range(40, 50)]
     assert metadata["applied"] is True
+
+
+@pytest.mark.asyncio
+async def test_saved_media_analysis_updates_cached_token_estimate(monkeypatch):
+    """_prepare_saved_media_analysis must refresh state._estimated_request_tokens after injecting media text."""
+    from tldw_Server_API.app.api.v1.API_Deps import DB_Deps
+    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+    from tldw_Server_API.app.api.v1.utils import media_analysis
+    from tldw_Server_API.app.core.Chat.chat_service import estimate_tokens_from_json
+
+    large_media_text = "word " * 500
+
+    monkeypatch.setattr(DB_Deps, "_resolve_media_db_for_user", lambda _user: object())
+    monkeypatch.setattr(
+        media_analysis,
+        "get_media_source_projection",
+        lambda *_a, **_k: {
+            "source_invalid": False,
+            "source_text": large_media_text,
+            "media_type": "text",
+        },
+    )
+
+    msg = SimpleNamespace(role="user", content="Summarize this")
+    request_data = SimpleNamespace(
+        messages=[msg],
+        model="gpt-4o",
+        max_completion_tokens=None,
+        max_tokens=None,
+        model_dump=lambda: {"model": "gpt-4o", "messages": [{"role": msg.role, "content": msg.content}]},
+    )
+    state = SimpleNamespace(
+        request_data=request_data,
+        request_model_was_explicit=True,
+        selected_provider="openai",
+        selected_model="gpt-4o",
+        request=SimpleNamespace(),
+        current_user=SimpleNamespace(id=1),
+        media_analysis_id=42,
+        analyzed_source_sha256=None,
+        request_json='{"model":"gpt-4o","messages":[{"role":"user","content":"Summarize this"}]}',
+        _estimated_request_tokens=15,
+    )
+
+    await chat_endpoint._prepare_saved_media_analysis(state)
+
+    expected = estimate_tokens_from_json(state.request_json)
+    assert state._estimated_request_tokens == expected
+    assert state._estimated_request_tokens > 100
+
+
+@pytest.mark.asyncio
+async def test_default_character_cache_invalidated_on_empty_update_payload():
+    """Empty-payload character touch updates version and must invalidate default character cache."""
+    from tldw_Server_API.app.core.Character_Chat.modules.character_db import (
+        update_existing_character_details,
+    )
+
+    class _TouchingChatDB(_CountingChatDB):
+        def update_character_card(self, _character_id: int, _payload: Dict[str, Any], _expected_version: int) -> bool:
+            return True
+
+    db = _TouchingChatDB({"id": 7, "name": DEFAULT_CHARACTER_NAME, "system_prompt": "p", "version": 1})
+    loop = asyncio.get_running_loop()
+
+    assert await chat_service._resolve_default_character_id(db, loop) == 7
+    assert len(db.name_lookups) == 1
+
+    assert update_existing_character_details(db, 7, {}, expected_version=1) is True
+    assert await chat_service._resolve_default_character_id(db, loop) == 7
+    assert len(db.name_lookups) == 2
+
+
+@pytest.mark.asyncio
+async def test_ensure_default_character_async_clears_pending_on_cancel(monkeypatch):
+    """Cancelling _ensure_default_character_async must clear _default_char_ensure_pending."""
+    from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
+
+    class _FakeRuntime:
+        def executor(self):
+            return None
+
+        def track(self, _fut):
+            pass
+
+        def count(self, _name: str):
+            pass
+
+    monkeypatch.setattr(chacha_db_provider, "get_chacha_runtime", lambda: _FakeRuntime())
+
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def _slow_wait_for(_aw, timeout):
+        started.set()
+        await gate.wait()
+
+    monkeypatch.setattr(chacha_db_provider.asyncio, "wait_for", _slow_wait_for)
+
+    db_stub = SimpleNamespace(_default_char_ensure_pending=True)
+    task = asyncio.create_task(chacha_db_provider._ensure_default_character_async(db_stub, user_id=1))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert db_stub._default_char_ensure_pending is False

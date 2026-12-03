@@ -3670,9 +3670,10 @@ async def export_notes_post(
             nd = fetched_by_id.get(str(nid))
             if not nd:
                 continue
+            item = dict(nd)
             if include_keywords:
-                nd["keywords"] = []
-            results.append(nd)
+                item["keywords"] = []
+            results.append(item)
 
         if include_keywords and results:
             _attach_keywords_bulk(db, results)
@@ -3735,9 +3736,10 @@ async def export_notes_post_csv(
             nd = fetched_by_id.get(str(nid))
             if not nd:
                 continue
+            item = dict(nd)
             if include_keywords:
-                nd["keywords"] = []
-            results.append(nd)
+                item["keywords"] = []
+            results.append(item)
 
         if include_keywords and results:
             _attach_keywords_bulk(db, results)

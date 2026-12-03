@@ -3294,7 +3294,7 @@ class CollectionsDatabase:
 
     def _replace_item_tags(self, item_id: int, tag_ids: Iterable[int]) -> None:
         self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,))
-        resolved = [tag_id for tag_id in tag_ids or []]
+        resolved = list(dict.fromkeys(tag_ids or []))
         if not resolved:
             return
         try:
@@ -3302,7 +3302,7 @@ class CollectionsDatabase:
                 chunk = resolved[chunk_start:chunk_start + 400]
                 values_sql = ",".join("(?, ?)" for _ in chunk)
                 self.backend.execute(
-                    f"INSERT INTO content_item_tags (item_id, tag_id) VALUES {values_sql}",  # nosec B608 - placeholders only; values bound
+                    f"INSERT INTO content_item_tags (item_id, tag_id) VALUES {values_sql} ON CONFLICT DO NOTHING",  # nosec B608 - placeholders only; values bound
                     tuple(param for tag_id in chunk for param in (item_id, tag_id)),
                 )
         except (UniqueConstraintError, DatabaseError):
@@ -3311,7 +3311,7 @@ class CollectionsDatabase:
             for tag_id in resolved:
                 try:
                     self.backend.execute(
-                        "INSERT INTO content_item_tags (item_id, tag_id) VALUES (?, ?)",
+                        "INSERT INTO content_item_tags (item_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
                         (item_id, tag_id),
                     )
                 except DatabaseError:

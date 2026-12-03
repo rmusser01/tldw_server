@@ -230,15 +230,15 @@ def test_verify_cache_ttl_expiry(monkeypatch):
     monkeypatch.setattr(time, "monotonic", lambda: fake_now[0])
 
     cache_key = ("keyid", "storedhash", "digest")
-    _api_key_verify_cache_put(cache_key, {"id": 1})
+    _api_key_verify_cache_put(cache_key)
 
     fake_now[0] += 29.0
-    assert _api_key_verify_cache_get(cache_key) is not None
+    assert _api_key_verify_cache_get(cache_key) is True
 
     fake_now[0] += 2.0  # past the 30s TTL
-    assert _api_key_verify_cache_get(cache_key) is None
+    assert _api_key_verify_cache_get(cache_key) is False
     # The expired entry is dropped from the cache on read.
-    assert _api_key_verify_cache_get(cache_key) is None
+    assert _api_key_verify_cache_get(cache_key) is False
 
 
 def test_verify_cache_max_entries_fifo_eviction():
@@ -249,11 +249,60 @@ def test_verify_cache_max_entries_fifo_eviction():
     )
 
     for index in range(_API_KEY_VERIFY_CACHE_MAX_ENTRIES + 1):
-        _api_key_verify_cache_put((f"kid{index}", f"hash{index}", f"digest{index}"), {"id": index})
+        _api_key_verify_cache_put((f"kid{index}", f"hash{index}", f"digest{index}"))
 
     # Oldest entry evicted once the 256-entry bound is exceeded.
-    assert _api_key_verify_cache_get(("kid0", "hash0", "digest0")) is None
+    assert _api_key_verify_cache_get(("kid0", "hash0", "digest0")) is False
     # Newest entries survive.
-    assert _api_key_verify_cache_get(("kid1", "hash1", "digest1")) is not None
+    assert _api_key_verify_cache_get(("kid1", "hash1", "digest1")) is True
     last = _API_KEY_VERIFY_CACHE_MAX_ENTRIES
-    assert _api_key_verify_cache_get((f"kid{last}", f"hash{last}", f"digest{last}")) is not None
+    assert _api_key_verify_cache_get((f"kid{last}", f"hash{last}", f"digest{last}")) is True
+
+
+def test_verify_cache_expired_reinsert_does_not_leak_or_evict_fresh_keys(monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ import api_key_manager
+    from tldw_Server_API.app.core.AuthNZ.api_key_manager import (
+        _API_KEY_VERIFY_CACHE_MAX_ENTRIES,
+        _api_key_verify_cache_get,
+        _api_key_verify_cache_put,
+    )
+
+    fake_now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: fake_now[0])
+
+    # Repeatedly expire and re-insert the same key; no secondary structure
+    # should accumulate stale entries.
+    repeated_key = ("kid_repeat", "hash_repeat", "digest_repeat")
+    for _ in range(_API_KEY_VERIFY_CACHE_MAX_ENTRIES * 2):
+        _api_key_verify_cache_put(repeated_key)
+        fake_now[0] += 31.0
+        assert _api_key_verify_cache_get(repeated_key) is False
+
+    # Now fill the cache up to the cap with fresh keys and refresh the oldest one.
+    keys = [(f"fresh{i}", f"h{i}", f"d{i}") for i in range(_API_KEY_VERIFY_CACHE_MAX_ENTRIES)]
+    for key in keys:
+        _api_key_verify_cache_put(key)
+
+    # Refreshing keys[0] moves it to the newest position; inserting one more key
+    # must evict keys[1] (the actual oldest), NOT the refreshed keys[0].
+    _api_key_verify_cache_put(keys[0])
+    extra_key = ("fresh_extra", "h_extra", "d_extra")
+    _api_key_verify_cache_put(extra_key)
+
+    assert len(api_key_manager._api_key_verify_cache) == _API_KEY_VERIFY_CACHE_MAX_ENTRIES
+    assert _api_key_verify_cache_get(keys[0]) is True
+    assert _api_key_verify_cache_get(keys[1]) is False
+    assert _api_key_verify_cache_get(extra_key) is True
+
+
+@pytest.mark.asyncio
+async def test_reset_api_key_manager_invalidates_verify_cache():
+    from tldw_Server_API.app.core.AuthNZ import api_key_manager
+
+    cache_key = ("reset_kid", "reset_hash", "reset_digest")
+    api_key_manager._api_key_verify_cache_put(cache_key)
+    assert api_key_manager._api_key_verify_cache_get(cache_key) is True
+
+    await api_key_manager.reset_api_key_manager()
+
+    assert api_key_manager._api_key_verify_cache_get(cache_key) is False

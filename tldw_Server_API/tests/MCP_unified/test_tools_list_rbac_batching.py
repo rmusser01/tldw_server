@@ -252,3 +252,96 @@ async def test_tools_list_trusted_claims_skip_rbac_queries() -> None:
     finally:
         with contextlib.suppress(Exception):
             await registry.unregister_module(_MODULE_ID)
+
+
+@pytest.mark.asyncio
+async def test_resolve_permission_context_admin_short_circuits_after_one_query() -> None:
+    pool = FakeRBACPool(is_admin=True, overrides={"tools.execute:tool_a": 0}, role_permissions={"media.read"})
+    rbac = AuthNZRBAC(db_pool=pool)
+
+    context = await rbac.resolve_permission_context(_USER_ID)
+
+    assert context.is_admin is True
+    assert len(pool.calls) == 1
+    assert pool.calls[0][0] == "fetchone"
+    assert rbac.check_permission_with_context(context, Resource.TOOL, Action.EXECUTE, "tool_a") is True
+
+
+@pytest.mark.asyncio
+async def test_tools_list_preserves_two_arg_permission_overrides() -> None:
+    registry = get_module_registry()
+    await registry.register_module(_MODULE_ID, _RBACToolModule, ModuleConfig(name=_MODULE_ID))
+    try:
+        pool = FakeRBACPool(role_permissions={"modules.read"})
+        proto = MCPProtocol()
+        proto.rbac_policy = AuthNZRBAC(db_pool=pool)
+        module_calls: list[str | None] = []
+        tool_calls: list[str] = []
+
+        async def _module_override(context: RequestContext, module_id: str | None) -> bool:
+            module_calls.append(module_id)
+            return module_id == _MODULE_ID
+
+        async def _tool_override(context: RequestContext, tool_name: str, *, is_write: bool | None = None) -> bool:
+            tool_calls.append(tool_name)
+            return tool_name.endswith("_0")
+
+        proto._has_module_permission = _module_override  # type: ignore[method-assign]
+        proto._has_tool_permission = _tool_override  # type: ignore[method-assign]
+
+        context = RequestContext(request_id="rbac-override-compat", user_id=_USER_ID, client_id="c1")
+        request = MCPRequest(method="tools/list", params={}, id="rbac-override-compat")
+
+        response = await proto.process_request(request, context)
+
+        assert response.error is None
+        listed = {
+            tool["name"]: tool["canExecute"]
+            for tool in response.result["tools"]
+            if tool["name"].startswith("rbac_batch.")
+        }
+        assert len(listed) == _TOOL_COUNT
+        assert listed["rbac_batch.tool_0"] is True
+        assert listed["rbac_batch.tool_1"] is False
+        assert _MODULE_ID in module_calls
+        assert len(tool_calls) == _TOOL_COUNT
+        assert pool.calls == []
+    finally:
+        with contextlib.suppress(Exception):
+            await registry.unregister_module(_MODULE_ID)
+
+
+@pytest.mark.asyncio
+async def test_batched_rbac_check_keys_by_user_and_fails_safe() -> None:
+    class _MultiUserPolicy:
+        def __init__(self) -> None:
+            self.resolved_users: list[str] = []
+
+        async def resolve_permission_context(self, user_id: str) -> str:
+            self.resolved_users.append(user_id)
+            if user_id == "boom":
+                raise RuntimeError("backend failure")
+            return f"ctx:{user_id}"
+
+        def check_permission_with_context(
+            self,
+            ctx: str,
+            resource: Resource,
+            action: Action,
+            resource_id: str | None = None,
+        ) -> bool:
+            return ctx == "ctx:alice"
+
+    proto = MCPProtocol()
+    policy = _MultiUserPolicy()
+    proto.rbac_policy = policy
+    batched = proto._make_batched_rbac_check()
+    assert batched is not None
+
+    assert await batched(None, Resource.TOOL, Action.EXECUTE, "t1") is False
+    assert await batched("", Resource.TOOL, Action.EXECUTE, "t1") is False
+    assert await batched("alice", Resource.TOOL, Action.EXECUTE, "t1") is True
+    assert await batched("alice", Resource.TOOL, Action.EXECUTE, "t2") is True
+    assert await batched("bob", Resource.TOOL, Action.EXECUTE, "t1") is False
+    assert await batched("boom", Resource.TOOL, Action.EXECUTE, "t1") is False
+    assert policy.resolved_users == ["alice", "bob", "boom"]

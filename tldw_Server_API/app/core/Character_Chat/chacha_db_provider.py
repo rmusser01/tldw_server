@@ -255,6 +255,9 @@ async def _ensure_default_character_async(db_instance: CharactersRAGDB, user_id:
             logger.warning(f"Soft-failed ensuring default character for user {user_id}; will retry on next access.")
             return
         runtime.count("default_char_ensures")
+    except asyncio.CancelledError:
+        _set_default_character_pending(db_instance, False)
+        raise
     except asyncio.TimeoutError:
         _set_default_character_pending(db_instance, False)
         runtime.count("default_char_failures")

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db import (
     legacy_content_queries,
     legacy_maintenance,
@@ -1389,12 +1390,21 @@ def permanently_delete_item(db: MediaDbLike, media_id: int) -> bool:
     )
 
 
-def permanently_delete_items(db: MediaDbLike, media_ids: list[int], *, chunk_size: int = 500) -> int:
+def permanently_delete_items(
+    db: MediaDbLike,
+    media_ids: list[int],
+    *,
+    chunk_size: int = 500,
+    deleted_ids_out: list[int] | None = None,
+) -> int:
     """Permanently delete many media items in chunked batch transactions; returns how many were deleted."""
+    kwargs: dict[str, Any] = {"chunk_size": chunk_size}
+    if deleted_ids_out is not None:
+        kwargs["deleted_ids_out"] = deleted_ids_out
     return legacy_maintenance.permanently_delete_items(
         db_instance=db,
         media_ids=media_ids,
-        chunk_size=chunk_size,
+        **kwargs,
     )
 
 
@@ -1437,7 +1447,13 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
             normalized_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         )
         order_expr = db_instance._keyword_order_expression("keyword")
-        like_clause = "keyword LIKE ? ESCAPE '\\' COLLATE NOCASE"
+        is_postgres = getattr(db_instance, "backend_type", None) == BackendType.POSTGRESQL
+        if is_postgres:
+            like_clause = "keyword ILIKE ? ESCAPE '\\'"
+            not_like_clause = "keyword NOT ILIKE ? ESCAPE '\\'"
+        else:
+            like_clause = "keyword LIKE ? ESCAPE '\\' COLLATE NOCASE"
+            not_like_clause = "keyword NOT LIKE ? ESCAPE '\\' COLLATE NOCASE"
         prefix_sql = (
             f"SELECT keyword FROM Keywords "  # nosec B608
             f"WHERE deleted = ? AND {like_clause} "
@@ -1450,7 +1466,7 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
         infix_sql = (
             f"SELECT keyword FROM Keywords "  # nosec B608
             f"WHERE deleted = ? AND {like_clause} "
-            f"AND keyword NOT LIKE ? ESCAPE '\\' COLLATE NOCASE "
+            f"AND {not_like_clause} "
             f"ORDER BY {order_expr} LIMIT ?"
         )
         cursor = db_instance.execute_query(
@@ -1459,15 +1475,17 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
         return results + [row["keyword"] for row in cursor.fetchall()]
 
     # A reader that has not adopted ``search_keywords`` but still lists its
-    # keywords: filter that list here, so such a reader keeps working.
+    # keywords: filter that list here, ranking prefix matches before infix ones.
     fetch_all_keywords = getattr(db_instance, "fetch_all_keywords", None)
     if callable(fetch_all_keywords) and not callable(getattr(db_instance, "search_keywords", None)):
         needle = normalize_keyword_identity(normalized_query)
-        return [
-            keyword
+        matches = [
+            (keyword, normalize_keyword_identity(str(keyword)))
             for keyword in fetch_all_keywords()
             if needle in normalize_keyword_identity(str(keyword))
-        ][:limit]
+        ]
+        matches.sort(key=lambda pair: (not pair[1].startswith(needle),))
+        return [keyword for keyword, _norm in matches[:limit]]
 
     reader = _require_read_method(
         db,

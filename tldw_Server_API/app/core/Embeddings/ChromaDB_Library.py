@@ -94,19 +94,20 @@ from tldw_Server_API.app.core.testing import env_flag_enabled, is_truthy
 from tldw_Server_API.app.core.Utils.Utils import logger  # Assuming this is 'logging' aliased or a custom logger
 
 CONTEXTUAL_CONCURRENCY_DEFAULT = 8
+CONTEXTUAL_CONCURRENCY_MAX = 64
 
 
 def _resolve_contextual_concurrency() -> int:
     """Resolve bounded-concurrency worker count for contextual chunking.
 
-    Reads EMBEDDINGS_CONTEXTUAL_CONCURRENCY (positive int); defaults to 8.
+    Reads EMBEDDINGS_CONTEXTUAL_CONCURRENCY (int clamped to [1, 64]); defaults to 8.
     """
     raw = os.getenv("EMBEDDINGS_CONTEXTUAL_CONCURRENCY", "").strip()
     if raw:
         try:
             value = int(raw)
             if value > 0:
-                return value
+                return max(1, min(value, CONTEXTUAL_CONCURRENCY_MAX))
         except ValueError:
             pass
     return CONTEXTUAL_CONCURRENCY_DEFAULT
@@ -1910,12 +1911,17 @@ class ChromaDBManager:
                 uid = str(md.get('chunk_uid') or md.get('chunk_index') or f"idx_{len(filtered)}")
                 sh_val = _simhash64(txt) if use_simhash else 0
                 is_dup = False
-                required = math.ceil(threshold * len(sh)) if threshold and threshold > 0 else 0
-                probe = sorted(sh, key=lambda shingle: (frequency[shingle], shingle))
-                del probe[max(1, len(sh) - required + 1):]  # keep only the rarest
                 candidate_indexes: set[int] = set()
-                for shingle in probe:
-                    candidate_indexes.update(shingle_index.get(shingle, ()))
+                if threshold is None or threshold <= 0:
+                    candidate_indexes.update(range(len(canon)))
+                else:
+                    required = math.ceil(threshold * len(sh))
+                    while required > 1 and (required - 1) / len(sh) >= threshold:
+                        required -= 1
+                    probe = sorted(sh, key=lambda shingle: (frequency[shingle], shingle))
+                    del probe[max(1, len(sh) - required + 1):]  # keep only the rarest
+                    for shingle in probe:
+                        candidate_indexes.update(shingle_index.get(shingle, ()))
                 if sh_val:
                     if simhash_hamming_thresh >= _BAND_COUNT:
                         # Bands only guarantee a shared band up to 3 differing bits.

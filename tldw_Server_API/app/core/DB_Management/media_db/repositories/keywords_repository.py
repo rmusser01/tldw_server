@@ -301,45 +301,65 @@ class KeywordsRepository:
                 db._log_sync_event(connection, "Keywords", row["uuid"], "update", new_version, payload)
                 touched_fts.append((int(row["id"]), str(row["keyword"])))
 
-        # Insert genuinely-new keywords: one multi-VALUES statement, then one
-        # IN SELECT resolves ids + full payload rows for the create events.
+        # Insert genuinely-new keywords in parameter-bounded chunks, then resolve
+        # ids + full payload rows for the create events.
         if missing:
-            values_sql = ",".join("(?, ?, ?, ?, ?)" for _ in missing)
-            params: list[Any] = []
             new_uuids: dict[str, str] = {}
-            for kw in missing:
-                kw_uuid = db._generate_uuid()
-                new_uuids[kw] = kw_uuid
-                params.extend((kw, kw_uuid, current_time, 1, client_id))
-            db._execute_with_connection(
-                connection,
-                f"INSERT INTO Keywords (keyword, uuid, last_modified, version, client_id) VALUES {values_sql}",  # nosec B608 - placeholders only; values bound
-                tuple(params),
-            )
-            fresh_placeholders = ",".join("?" * len(missing))
-            fresh_rows = db._fetchall_with_connection(
-                connection,
-                f"SELECT * FROM Keywords WHERE keyword IN ({fresh_placeholders})",  # nosec B608 - placeholders only; values bound
-                tuple(missing),
-            )
+            is_postgres = db.backend_type == BackendType.POSTGRESQL
+            conflict_clause = " ON CONFLICT DO NOTHING" if is_postgres else ""
+            for chunk_start in range(0, len(missing), 150):
+                chunk = missing[chunk_start:chunk_start + 150]
+                values_sql = ",".join("(?, ?, ?, ?, ?)" for _ in chunk)
+                params: list[Any] = []
+                for kw in chunk:
+                    kw_uuid = db._generate_uuid()
+                    new_uuids[kw] = kw_uuid
+                    params.extend((kw, kw_uuid, current_time, 1, client_id))
+                db._execute_with_connection(
+                    connection,
+                    f"INSERT INTO Keywords (keyword, uuid, last_modified, version, client_id) VALUES {values_sql}{conflict_clause}",  # nosec B608 - placeholders only; values bound
+                    tuple(params),
+                )
+            fresh_rows: list[dict[str, Any]] = []
+            for chunk_start in range(0, len(missing), 500):
+                chunk = missing[chunk_start:chunk_start + 500]
+                fresh_placeholders = ",".join("?" * len(chunk))
+                fresh_rows.extend(
+                    db._fetchall_with_connection(
+                        connection,
+                        f"SELECT * FROM Keywords WHERE keyword IN ({fresh_placeholders})",  # nosec B608 - placeholders only; values bound
+                        tuple(chunk),
+                    )
+                )
             for row in fresh_rows:
                 kw = row["keyword"]
-                db._log_sync_event(connection, "Keywords", new_uuids[kw], "create", 1, dict(row))
-                touched_fts.append((int(row["id"]), kw))
                 by_identity[normalize_keyword_identity(kw)] = row
+                expected_uuid = new_uuids.get(kw)
+                if expected_uuid and str(row.get("uuid") or "") == expected_uuid:
+                    db._log_sync_event(connection, "Keywords", expected_uuid, "create", 1, dict(row))
+                    touched_fts.append((int(row["id"]), kw))
+            if is_postgres:
+                for kw in missing:
+                    identity = normalize_keyword_identity(kw)
+                    if by_identity.get(identity) is None:
+                        conflict_row = self.active_lower_match(connection, kw)
+                        if conflict_row is not None:
+                            by_identity[identity] = conflict_row
 
-        # Single FTS refresh for the whole batch (SQLite; PostgreSQL refreshes
-        # per keyword like _update_fts_keyword's own backend branch).
+        # Batched FTS refresh for the whole batch (SQLite chunked at 400 rows;
+        # PostgreSQL refreshes per keyword like _update_fts_keyword's own branch).
         if touched_fts:
             if db.backend_type == BackendType.SQLITE:
-                fts_values = ",".join("(?, ?)" for _ in touched_fts)
-                fts_params: list[Any] = []
-                for keyword_id, kw in touched_fts:
-                    fts_params.extend((keyword_id, kw))
-                connection.execute(
-                    f"INSERT OR REPLACE INTO keyword_fts (rowid, keyword) VALUES {fts_values}",  # nosec B608 - placeholders only; values bound
-                    tuple(fts_params),
-                )
+                for chunk_start in range(0, len(touched_fts), 400):
+                    fts_chunk = touched_fts[chunk_start:chunk_start + 400]
+                    fts_values = ",".join("(?, ?)" for _ in fts_chunk)
+                    fts_params: list[Any] = []
+                    for keyword_id, kw in fts_chunk:
+                        fts_params.extend((keyword_id, kw))
+                    connection.execute(
+                        f"INSERT OR REPLACE INTO keyword_fts (rowid, keyword) VALUES {fts_values}",  # nosec B608 - placeholders only; values bound
+                        tuple(fts_params),
+                    )
             else:
                 for keyword_id, kw in touched_fts:
                     db._update_fts_keyword(connection, keyword_id, kw)

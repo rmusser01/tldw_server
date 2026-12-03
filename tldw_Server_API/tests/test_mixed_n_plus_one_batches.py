@@ -181,6 +181,21 @@ class TestNotesExportBatched:
             # response envelope (TASK-13950).
             assert {k: v for k, v in note.items() if k in per_note} == per_note
 
+    def test_duplicate_note_ids_do_not_alias_dicts(self, db: CharactersRAGDB) -> None:
+        ids = _seed_notes(db, 2)
+        response = asyncio.run(
+            notes_endpoints.export_notes_post(
+                NotesExportRequest(note_ids=[ids[0], ids[0]], include_keywords=True),
+                db=db,
+                rate_limiter=_RateLimiter(),
+                current_user=_User(),
+                _=None,
+            )
+        )
+        exported = response["notes"]
+        assert len(exported) == 2
+        assert exported[0] is not exported[1]
+
     def test_csv_export_one_note_query(self, db: CharactersRAGDB) -> None:
         ids = _seed_notes(db, 30)
 
@@ -289,6 +304,24 @@ class TestConversationKeywordLinksBatched:
         assert page["links"] == expected[3:5]
         assert page["total"] == len(expected)
 
+    def test_soft_deleted_keywords_excluded_and_over_500_ids_chunked(
+        self, db: CharactersRAGDB
+    ) -> None:
+        self._seed(db, 4)
+        # Soft-delete a linked keyword and ensure count/list exclude it.
+        conv_kws = db.get_keywords_for_conversation("conv-002")
+        assert conv_kws
+        deleted_kw_id = int(conv_kws[0]["id"])
+        assert db.soft_delete_keyword(deleted_kw_id, expected_version=int(conv_kws[0]["version"]))
+
+        extra_ids = [f"missing-conv-{i:04d}" for i in range(520)]
+        all_ids = [*(f"conv-{i:03d}" for i in range(4)), "conv-002", *extra_ids]
+        count = db.count_conversation_keyword_links_for_ids(all_ids)
+        links = db.list_conversation_keyword_links_for_ids(all_ids, limit=100, offset=0)
+
+        assert count == len(links)
+        assert all(int(link["keyword_id"]) != deleted_kw_id for link in links)
+
 
 # ======================================================================
 # 2. Kanban: grouped card counts
@@ -334,6 +367,22 @@ class TestKanbanCardCountsGrouped:
         with _trace_new_sqlite_connections() as statements:
             assert db.get_card_counts_for_list_ids([]) == {}
         assert not [s for s in statements if "kanban_cards" in s]
+
+    def test_get_card_counts_chunks_over_900_list_ids(self, db: KanbanDB) -> None:
+        _board_id, real_list_ids = _seed_kanban_board(db, 3)
+        # Put a real list ID past index 900 so only a chunked loop counts it.
+        target_id = real_list_ids[2]
+        assert db.get_card_count_for_list(target_id) == 2
+        fake_ids = [900_000 + i for i in range(905)]
+        lookup = [*fake_ids, target_id, target_id]
+
+        with _trace_new_sqlite_connections() as statements:
+            counts = db.get_card_counts_for_list_ids(lookup)
+
+        assert counts[target_id] == 2
+        assert counts[fake_ids[0]] == 0
+        card_queries = [s for s in statements if "kanban_cards" in s]
+        assert len(card_queries) == 2, card_queries
 
     def test_get_lists_endpoint_one_count_query(self, db: KanbanDB) -> None:
         board_id, list_ids = _seed_kanban_board(db, 10)

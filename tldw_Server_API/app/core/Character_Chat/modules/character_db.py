@@ -255,7 +255,10 @@ def update_existing_character_details(
                 'No specific fields to update for character ID {}, DB layer will touch if version matches.',
                 character_id,
             )
-            return bool(db.update_character_card(character_id, {}, expected_version))
+            success = bool(db.update_character_card(character_id, {}, expected_version))
+            if success:
+                _invalidate_default_character_cache(db)
+            return success
 
         new_name = update_payload.get("name")
         if new_name is not None:

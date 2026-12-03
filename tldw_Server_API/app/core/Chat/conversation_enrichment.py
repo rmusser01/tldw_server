@@ -349,19 +349,19 @@ def cluster_conversations_for_user(
 
         if current_cluster_id != cluster_id:
             changed_by_cluster.setdefault(cluster_id, []).append(conv_id)
-            updated += 1
 
-    # Batched writes: one chunked UPDATE per cluster instead of one CAS
-    # round-trip per conversation.
-    for cluster_id, conv_ids in changed_by_cluster.items():
-        for chunk_start in range(0, len(conv_ids), 500):
-            chunk = conv_ids[chunk_start:chunk_start + 500]
-            placeholders = ",".join("?" * len(chunk))
-            db.execute_query(
-                "UPDATE conversations SET cluster_id = ? "
-                f"WHERE id IN ({placeholders})",  # nosec B608 - placeholders only; values bound
-                (cluster_id, *chunk),
-            )
+    # Batched writes: one chunked transactional UPDATE per cluster inside a
+    # single transaction instead of one CAS round-trip per conversation.
+    if changed_by_cluster:
+        with db.transaction() as conn:
+            for cluster_id, conv_ids in changed_by_cluster.items():
+                updated += db.conversation_store.assign_cluster_to_conversations(
+                    conv_ids,
+                    cluster_id,
+                    allow_opt_out=allow_opt_out,
+                    opt_out_value=CLUSTER_ID_OPT_OUT,
+                    conn=conn,
+                )
 
     for cluster_id, data in clusters.items():
         title = data.get("title") if isinstance(data.get("title"), str) else None

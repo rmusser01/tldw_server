@@ -1146,6 +1146,23 @@ class FileValidator:
                     preprocessed = html_content
 
             import bleach
+            from bleach.html5lib_shim import Filter as _BleachTokenFilter
+
+            class _AnchorTargetRelFilter(_BleachTokenFilter):
+                """Enforce rel="noopener noreferrer" on <a ... target=...> in a single pass."""
+
+                def __iter__(self):
+                    for token in super().__iter__():
+                        if token.get("type") in ("StartTag", "EmptyTag") and token.get("name") == "a":
+                            attrs = token.get("data") or {}
+                            if (None, "target") in attrs:
+                                existing = attrs.get((None, "rel"), "")
+                                rel_tokens = set(str(existing).split())
+                                rel_tokens.update({"noopener", "noreferrer"})
+                                attrs[(None, "rel")] = " ".join(sorted(rel_tokens))
+                                token["data"] = attrs
+                        yield token
+
             allowed_tags = (config or {}).get("allowed_tags") or [
                 'p', 'br', 'ul', 'ol', 'li', 'strong', 'em', 'b', 'i', 'u', 'a',
                 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'code', 'pre'
@@ -1155,33 +1172,14 @@ class FileValidator:
             }
             strip = bool((config or {}).get("strip", True))
             allowed_protocols = (config or {}).get("allowed_protocols") or ['http', 'https', 'mailto']
-            cleaner = bleach.Cleaner(tags=allowed_tags, attributes=allowed_attrs, protocols=allowed_protocols, strip=strip)
+            cleaner = bleach.Cleaner(
+                tags=allowed_tags,
+                attributes=allowed_attrs,
+                protocols=allowed_protocols,
+                strip=strip,
+                filters=[_AnchorTargetRelFilter],
+            )
             cleaned_html = cleaner.clean(preprocessed)
-            # Enforce rel="noopener noreferrer" on anchors with target attribute
-            # to prevent tab-nabbing. Regex injection instead of a THIRD DOM
-            # parse: matches only <a ... target=... ...> opening tags.
-            try:
-                import re as _re
-
-                _anchor_target_re = _re.compile(
-                    r'(<a\b[^>]*?\btarget\s*=\s*["\'][^"\']*["\'][^>]*?)>', _re.IGNORECASE
-                )
-
-                def _ensure_rel(match):
-                    tag = match.group(1)
-                    rel_match = _re.search(r'\brel\s*=\s*["\']([^"\']*)["\']', tag, _re.IGNORECASE)
-                    if rel_match:
-                        rel_set = set(rel_match.group(1).split())
-                    else:
-                        rel_set = set()
-                    rel_set.update({"noopener", "noreferrer"})
-                    rel_str = " ".join(sorted(rel_set))
-                    if rel_match:
-                        return tag[: rel_match.start(1)] + rel_str + tag[rel_match.end(1):] + ">"
-                    return tag + f' rel="{rel_str}">'
-            except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS:
-                # If regex processing fails, keep cleaned_html as-is.
-                pass
             logging.info("HTML content sanitized")
             return cleaned_html
         except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS as e:

@@ -1731,12 +1731,17 @@ class LLMReranker(BaseReranker):
                 f"Output exactly {len(batch_passages)} lines: line n is a number between 0 and 1 "
                 "scoring passage [n]. No other text."
             )
+            batch_timeout = min(per_call_timeout * min(len(batch_passages), 4), total_budget)
             try:
                 if self.llm_client and hasattr(self.llm_client, 'analyze'):
                     if getattr(self.llm_client, "credentials_resolved", False):
-                        def analyze_batch(_prompt: str = batch_prompt, _client: Any = self.llm_client) -> Any:
+                        def analyze_batch(
+                            _prompt: str = batch_prompt,
+                            _client: Any = self.llm_client,
+                            _expected: int = len(batch_passages),
+                        ) -> Any:
                             response = _client.analyze(_prompt)
-                            if _has_reranker_score(response):
+                            if _parse_numbered_scores(response, expected=_expected) is not None:
                                 _client.used = True
                             return response
 
@@ -1744,27 +1749,30 @@ class LLMReranker(BaseReranker):
                             analyze_batch,
                             pool=SYNC_ADAPTER_CALL_POOL,
                             name="rag-llm-reranker-batch",
-                            timeout_seconds=max(per_call_timeout, 5.0) * min(len(batch_passages), 4),
+                            timeout_seconds=min(
+                                max(per_call_timeout, 5.0) * min(len(batch_passages), 4),
+                                total_budget,
+                            ),
                             timeout_message="LLM reranker batch timed out",
                             drain_after_timeout=True,
                         )
                     else:
                         out = await asyncio.wait_for(
                             asyncio.to_thread(self.llm_client.analyze, batch_prompt),
-                            timeout=per_call_timeout * min(len(batch_passages), 4),
+                            timeout=batch_timeout,
                         )
                 elif sgl is not None:
                     out = await asyncio.wait_for(
                         asyncio.to_thread(
                             lambda: sgl.analyze(
                                 api_name='openai',
-                                input_data=numbered,
+                                input_data="",
                                 prompt=batch_prompt,
                                 context=None,
                                 user_embedding_config=None,
                             )
                         ),
-                        timeout=per_call_timeout * min(len(batch_passages), 4),
+                        timeout=batch_timeout,
                     )
                 else:
                     out = None
@@ -1783,6 +1791,8 @@ class LLMReranker(BaseReranker):
             except (asyncio.TimeoutError, TimeoutError):
                 _inc_counter("reranker.llm.timeouts")
                 # Fall through to sequential (its own budget check will gate).
+            except LLMPolicyRefusal:
+                raise
             except Exception:  # noqa: BLE001 - batch attempt best-effort
                 _inc_counter("reranker.llm.exceptions")
 
@@ -1902,15 +1912,13 @@ class LLMReranker(BaseReranker):
 
 
 def _parse_numbered_scores(text: Any, *, expected: int) -> Optional[list[float]]:
-    """Parse N newline-separated float scores; None on ANY mismatch."""
-    import math
-
+    """Parse N newline-separated float scores in [0.0, 1.0]; None on ANY mismatch."""
     try:
         lines = [line.strip() for line in str(text).strip().splitlines() if line.strip()]
         if len(lines) != expected:
             return None
         scores = [float(line) for line in lines]
-        if any(not math.isfinite(s) for s in scores):
+        if any(not math.isfinite(s) or s < 0.0 or s > 1.0 for s in scores):
             return None
         return scores
     except (TypeError, ValueError):
@@ -1942,110 +1950,24 @@ def _has_reranker_score(response: Any) -> bool:
     return math.isfinite(score) and 0.0 <= score <= 1.0
 
 
-# Process-level reranker registry: constructing a reranker deserializes its
-# model from disk (flashrank ~43ms warm, cross-encoders seconds). Rerankers are
-# keyed by the construction-relevant identity of their config; `rerank()` calls
-# are stateless with respect to cross-request state (per-call caches are keyed
-# by content and safe to share within a process).
-_RERANKER_REGISTRY: dict[tuple, BaseReranker] = {}
-_RERANKER_REGISTRY_LOCK = __import__("threading").Lock()
-
-
 def reset_reranker_registry() -> None:
-    """Test/config-change hook: drop all cached reranker instances."""
-    with _RERANKER_REGISTRY_LOCK:
-        _RERANKER_REGISTRY.clear()
+    """Test/config-change hook: clear cached reranker model weights."""
+    clear_reranker_model_cache()
 
 
-def _reranker_registry_key(strategy: RerankingStrategy, config: Optional[RerankingConfig], llm_client) -> tuple:
-    def _part(value):
-        if value is None:
-            return None
-        if isinstance(value, (str, int, float, bool)):
-            return value
-        # Config objects: stable JSON of their fields
-        try:
-            import json as _json
-
-            return _json.dumps(getattr(value, "__dict__", {}), sort_keys=True, default=str)
-        except (TypeError, ValueError):
-            return repr(value)
-
-    # Config serialization EXCLUDING per-request call-time knobs (top_k,
-    # min_relevance_prob, sentinel_margin, original-score weights): constructors
-    # consume llama_*, transformers_*, hf_revision, use_gpu etc. (a partial list
-    # would serve a stale reranker), but call-time fields vary per REQUEST at the
-    # unified_pipeline call site — including them would re-trigger a model load
-    # for every distinct top_k.
-    construction_fields = {
-        key: value
-        for key, value in getattr(config, "__dict__", {}).items()
-        if key not in {"top_k", "min_relevance_prob", "sentinel_margin", "fail_closed_on_error"}
-    }
-    try:
-        import json as _json
-
-        config_part = _json.dumps(construction_fields, sort_keys=True, default=str)
-    except (TypeError, ValueError):
-        config_part = repr(sorted(construction_fields.items(), key=lambda kv: str(kv[0])))
-    return (
-        strategy,
-        config_part,
-        id(llm_client) if llm_client is not None else None,
-    )
-
-
-_CALL_TIME_CONFIG_FIELDS = ("top_k", "min_relevance_prob", "sentinel_margin", "fail_closed_on_error")
-
-
-def _refresh_call_time_config(instance: BaseReranker, config: RerankingConfig) -> None:
-    """Sync per-request call-time knobs onto a shared cached instance.
-
-    Rerankers read these fields from ``self.config`` during ``rerank()`` (and
-    TwoTierReranker bakes stage1/stage2 top-k from ``config.top_k``), while the
-    registry key deliberately excludes them so one instance serves many
-    requests — every request must see its OWN values, not the first builder's.
-    Assignments run on the event loop between awaits; no torn reads.
-    """
-    from dataclasses import replace as _replace
-
-    try:
-        instance.config = _replace(
-            instance.config,
-            **{field: getattr(config, field) for field in _CALL_TIME_CONFIG_FIELDS},
-        )
-    except TypeError:
-        for field in _CALL_TIME_CONFIG_FIELDS:
-            setattr(instance.config, field, getattr(config, field, None))
-    if isinstance(instance, TwoTierReranker):
-        try:
-            stage2 = int(max(1, instance.config.top_k))
-        except (TypeError, ValueError):
-            stage2 = 10
-        instance.stage1_top_k = min(100, max(50, stage2 * 5))
-        instance.stage2_top_k = stage2
-        # Nested sub-rerankers truncate to their OWN config.top_k inside
-        # rerank(); the outer stage slices only shrink, never expand — a stale
-        # sub-config would silently cap results at the first builder's values.
-        if getattr(instance, "_cross", None) is not None:
-            instance._cross.config.top_k = instance.stage1_top_k
-        if getattr(instance, "_llm", None) is not None:
-            instance._llm.config.top_k = instance.stage2_top_k
-    # HybridReranker's default sub-strategies were built sharing the
-    # construction-time config OBJECT; _replace above orphaned them on the
-    # first builder's knobs — propagate the call-time fields into each.
-    nested = getattr(instance, "strategies", None)
-    if nested:
-        for sub in nested:
-            sub_config = getattr(sub, "config", None)
-            if sub_config is not None:
-                for field in _CALL_TIME_CONFIG_FIELDS:
-                    setattr(sub_config, field, getattr(instance.config, field, getattr(sub_config, field, None)))
+def clear_reranker_registry() -> None:
+    """Compatibility alias for clearing cached reranker model weights."""
+    clear_reranker_model_cache()
 
 
 def create_reranker(strategy: RerankingStrategy, config: Optional[RerankingConfig] = None, llm_client=None) -> BaseReranker:
     """
-    Factory function to create a reranker.
+    Factory function to create a per-request reranker instance.
+
+    Heavy model weights (FlashRank, CrossEncoder, Qwen3) are shared via the
+    bounded ``@lru_cache`` loaders while each call returns an isolated
+    ``BaseReranker`` so per-request ``config``, ``last_metadata``, and BYOK
+    ``llm_client`` state never leak across concurrent requests.
 
     Args:
         strategy: Reranking strategy to use
@@ -2057,47 +1979,31 @@ def create_reranker(strategy: RerankingStrategy, config: Optional[RerankingConfi
     if config is None:
         config = RerankingConfig(strategy=strategy)
 
-    registry_key = _reranker_registry_key(strategy, config, llm_client)
-    with _RERANKER_REGISTRY_LOCK:
-        cached = _RERANKER_REGISTRY.get(registry_key)
-        if cached is not None:
-            _refresh_call_time_config(cached, config)
-            return cached
-
     if strategy == RerankingStrategy.FLASHRANK:
-        instance: BaseReranker = FlashRankReranker(config)
+        return FlashRankReranker(config)
     elif strategy == RerankingStrategy.DIVERSITY:
-        instance = DiversityReranker(config)
+        return DiversityReranker(config)
     elif strategy == RerankingStrategy.MULTI_CRITERIA:
-        instance = MultiCriteriaReranker(config)
+        return MultiCriteriaReranker(config)
     elif strategy == RerankingStrategy.HYBRID:
-        instance = HybridReranker(config)
+        return HybridReranker(config)
     elif strategy == RerankingStrategy.LLM_SCORING:
-        instance = LLMReranker(config, llm_client=llm_client)
+        return LLMReranker(config, llm_client=llm_client)
     elif strategy == RerankingStrategy.CROSS_ENCODER:
         # Auto-detect Qwen3-Reranker generative models and route to the
         # specialized CausalLM-based reranker that uses the official prompt.
         model_l = str(config.model_name or "").lower()
         if ("qwen3" in model_l and "reranker" in model_l) or model_l.startswith("qwen/qwen3-reranker"):
-            instance = Qwen3CausalLMReranker(config)
-        else:
-            instance = TransformersCrossEncoderReranker(config)
+            return Qwen3CausalLMReranker(config)
+        return TransformersCrossEncoderReranker(config)
     elif strategy == RerankingStrategy.LLAMA_CPP:
-        instance = LlamaCppReranker(config)
+        return LlamaCppReranker(config)
     elif strategy == RerankingStrategy.TWO_TIER:
         # Two-tier uses CE for fast pass and LLM for final scoring
-        instance = TwoTierReranker(config, llm_client=llm_client)
+        return TwoTierReranker(config, llm_client=llm_client)
     else:
         # Default to FlashRank
-        instance = FlashRankReranker(config)
-
-    with _RERANKER_REGISTRY_LOCK:
-        # First constructor to finish wins; identical-key instances are
-        # interchangeable, so the loser is simply dropped for GC. The winner
-        # may have been built from ANOTHER request's call-time knobs — refresh.
-        winner = _RERANKER_REGISTRY.setdefault(registry_key, instance)
-        _refresh_call_time_config(winner, config)
-        return winner
+        return FlashRankReranker(config)
 
 
 class TwoTierReranker(BaseReranker):

@@ -113,36 +113,163 @@ def test_safe_read_file_detection_capped(tmp_path: Path, monkeypatch: pytest.Mon
     assert sizes and max(sizes) <= 65536, sizes
 
 
-def test_mediawiki_no_precache_pass(tmp_path: Path):
-    """The import must not invoke the separate counting pass."""
+def test_mediawiki_no_precache_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Single-pass import: no pre-count, ExitStack-managed ChromaDBManager, indeterminate progress."""
+    from datetime import datetime, timezone
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.MediaWiki import Media_Wiki
+
     source = Path(
         "tldw_Server_API/app/core/Ingestion_Media_Processing/MediaWiki/Media_Wiki.py"
     ).read_text()
     assert "total_pages = count_pages(" not in source
-    assert "_get_shared_chroma_manager" in source
+    assert "_SHARED_CHROMA_MANAGER" not in source
+
+    created_managers: list[object] = []
+
+    class _FakeChromaManager:
+        def __init__(self, user_id, user_embedding_config):
+            self.user_id = user_id
+            self.user_embedding_config = user_embedding_config
+            self.closed = False
+            self.writes: list[str] = []
+            created_managers.append(self)
+
+        def store_in_chroma(self, **kwargs):
+            self.writes.append(kwargs["collection_name"])
+
+        def close(self):
+            self.closed = True
+
+    class _FakeRepo:
+        def __init__(self):
+            self.next_id = 1
+
+        def add_media_with_keywords(self, **kwargs):
+            mid = self.next_id
+            self.next_id += 1
+            return mid, f"uuid-{mid}", "stored"
+
+    dump_path = tmp_path / "dump.xml"
+    dump_path.write_text("<mediawiki />")
+    items = [
+        {
+            "title": f"Page {i}",
+            "content": f"Body {i}",
+            "timestamp": datetime(2024, 1, i + 1, tzinfo=timezone.utc),
+            "namespace": 0,
+            "page_id": i + 1,
+            "revision_id": i + 10,
+        }
+        for i in range(2)
+    ]
+
+    monkeypatch.setattr(Media_Wiki, "sanitize_wiki_name", lambda name: name)
+    monkeypatch.setattr(Media_Wiki, "validate_file_path", lambda *a, **k: dump_path)
+    monkeypatch.setattr(Media_Wiki, "parse_mediawiki_dump", lambda *a, **k: iter(items))
+    monkeypatch.setattr(Media_Wiki, "optimized_chunking", lambda c, o: [{"text": c, "metadata": {}}])
+    monkeypatch.setattr(Media_Wiki, "load_checkpoint", lambda p: 0)
+    monkeypatch.setattr(Media_Wiki, "save_checkpoint", lambda p, pid: None)
+    monkeypatch.setattr(Media_Wiki, "get_safe_checkpoint_path", lambda w, **k: tmp_path / f"{w}.json")
+    monkeypatch.setattr(Media_Wiki, "ChromaDBManager", _FakeChromaManager)
+    monkeypatch.setattr(Media_Wiki, "create_embeddings_batch", lambda **k: [[0.1, 0.2]] * len(k["texts"]))
+    monkeypatch.setattr(
+        Media_Wiki,
+        "_build_mediawiki_embedding_config",
+        lambda **k: {"default_model_id": "test-model", "models": {"test-model": {"provider": "openai"}}},
+    )
+    monkeypatch.setattr(Media_Wiki, "settings", {"USER_DB_BASE_DIR": str(tmp_path), "SINGLE_USER_FIXED_ID": 1})
+
+    events = list(
+        Media_Wiki.import_mediawiki_dump(
+            file_path=str(dump_path),
+            wiki_name="TestWiki",
+            store_to_db=True,
+            store_to_vector_db=True,
+            allowed_dir=tmp_path,
+            media_writer=_FakeRepo(),
+        )
+    )
+    # Exactly one ChromaDBManager created for the whole import and closed on exit.
+    assert len(created_managers) == 1
+    mgr = created_managers[0]
+    assert mgr.closed is True
+    assert len(mgr.writes) == 2
+
+    # Indeterminate progress while streaming; exact total on summary.
+    progress_totals = [e for e in events if e.get("type") == "progress_total"]
+    assert progress_totals and progress_totals[0]["total_pages"] is None
+    item_events = [e for e in events if e.get("type") == "item_result"]
+    assert len(item_events) == 2
+    assert all(e["progress_percent"] is None for e in item_events)
+    assert events[-1]["type"] == "summary"
+    assert events[-1]["total_pages"] == 2
+    assert "2/2 pages" in events[-1]["message"]
+
+    # Empty dump reports total_pages=0 (never None) in summary.
+    monkeypatch.setattr(Media_Wiki, "parse_mediawiki_dump", lambda *a, **k: iter([]))
+    empty_events = list(
+        Media_Wiki.import_mediawiki_dump(
+            file_path=str(dump_path),
+            wiki_name="EmptyWiki",
+            store_to_db=False,
+            store_to_vector_db=False,
+            allowed_dir=tmp_path,
+        )
+    )
+    assert empty_events[0]["type"] == "progress_total"
+    assert empty_events[0]["total_pages"] == 0
+    assert empty_events[-1]["type"] == "summary"
+    assert empty_events[-1]["total_pages"] == 0
+    assert "0/0 pages" in empty_events[-1]["message"]
 
 
 def test_sanitize_rel_injection_replaces_third_parse():
-    """The rel-attribute enforcement works without re-parsing the DOM."""
-    import re
+    """FileValidator.sanitize_html_content enforces rel=noopener noreferrer in a single bleach pass."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
+        FileValidator,
+    )
 
-    pattern = re.compile(r'(<a\b[^>]*?\btarget\s*=\s*["\'][^"\']*["\'][^>]*?)>', re.IGNORECASE)
+    validator = FileValidator()
+    html = (
+        '<a href="https://evil.example" target="_blank">x</a> '
+        '<a href="https://plain.example">plain</a> '
+        '<a href="https://ok.example" target="_blank" rel="nofollow">n</a> '
+        '<a href="https://tricky.example" title="a>b" target="_blank">t</a>'
+    )
+    out = validator.sanitize_html_content(html)
 
-    def ensure(m):
-        tag = m.group(1)
-        rel = re.search(r'\brel\s*=\s*["\']([^"\']*)["\']', tag, re.IGNORECASE)
-        s = set(rel.group(1).split()) if rel else set()
-        s.update({"noopener", "noreferrer"})
-        rs = " ".join(sorted(s))
-        if rel:
-            return tag[: rel.start(1)] + rs + tag[rel.end(1):] + ">"
-        return tag + f' rel="{rs}">'
-
-    html = '<a href="x" target="_blank">link</a> <a href="y">plain</a> <a href="z" target="_blank" rel="nofollow">n</a>'
-    out = pattern.sub(ensure, html)
-    assert 'rel="noopener noreferrer"' in out
+    assert '<a href="https://evil.example" target="_blank" rel="noopener noreferrer">x</a>' in out
+    assert '<a href="https://plain.example">plain</a>' in out
+    assert 'href="https://ok.example"' in out
     assert 'rel="nofollow noopener noreferrer"' in out
-    assert '<a href="y">plain</a>' in out  # untouched
-    # and the production source no longer builds soup2
-    source = Path("tldw_Server_API/app/core/Ingestion_Media_Processing/Upload_Sink.py").read_text()
-    assert "soup2 = BeautifulSoup" not in source
+    assert 'href="https://tricky.example"' in out
+    # Tricky title="a>b" attribute must not break rel injection.
+    tricky_start = out.index('href="https://tricky.example"')
+    tricky_tag = out[tricky_start : out.index(">t</a>", tricky_start)]
+    assert 'rel="noopener noreferrer"' in tricky_tag
+    assert "soup2 = BeautifulSoup" not in Path(
+        "tldw_Server_API/app/core/Ingestion_Media_Processing/Upload_Sink.py"
+    ).read_text()
+
+
+def test_plaintext_html_bs4_failure_does_not_raise_unbound_local(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """If BeautifulSoup fails during HTML conversion, fallback does not raise UnboundLocalError."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Plaintext import (
+        Plaintext_Files,
+    )
+
+    html_file = tmp_path / "sample.html"
+    html_file.write_text("<html><head><title>Hi</title></head><body><p>Hello</p></body></html>", encoding="utf-8")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("bs4 boom")
+
+    monkeypatch.setattr(Plaintext_Files, "BeautifulSoup", boom)
+    content, source_fmt, metadata = Plaintext_Files.convert_document_to_text(html_file, base_dir=tmp_path)
+    assert source_fmt == "html"
+    assert "Hello" in content
+    assert metadata["html_title"] is None
+    assert metadata["html_author"] == "Unknown"

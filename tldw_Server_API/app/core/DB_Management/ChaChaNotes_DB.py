@@ -2196,6 +2196,7 @@ class CharactersRAGDB:
         handle draws from it, and content-backend shutdown owns it. Other threads'
         checkouts are left to those threads, which close them on their own exit.
         """
+        self._last_healthy_at = None
         if self.backend_type == BackendType.POSTGRESQL:
             if self._uses_shared_content_backend:
                 self.close_connection()
@@ -10244,24 +10245,27 @@ class CharactersRAGDB:
             raise
 
     def get_writing_sessions_by_ids(self, session_ids: list[str]) -> list[dict[str, Any]]:
-        """Fetch many writing sessions in one batched query (absent ids omitted).
+        """Fetch many writing sessions in batched queries (absent ids omitted).
 
         Mirrors ``get_writing_session`` row handling (payload_json deserialized).
         """
-        if not session_ids:
+        unique_ids = list(dict.fromkeys(session_ids))
+        if not unique_ids:
             return []
-        placeholders = ",".join("?" * len(session_ids))
-        query = (
-            "SELECT * FROM writing_sessions WHERE id IN (" + placeholders + ") AND deleted = 0"  # nosec B608 - placeholders only; values bound
-        )
         try:
-            cursor = self.execute_query(query, tuple(session_ids))
             items: list[dict[str, Any]] = []
-            for row in cursor.fetchall():
-                item = self._deserialize_row_fields(row, ["payload_json"])
-                if item:
-                    item["payload"] = item.pop("payload_json", None)
-                    items.append(item)
+            for chunk_start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[chunk_start:chunk_start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                query = (
+                    "SELECT * FROM writing_sessions WHERE id IN (" + placeholders + ") AND deleted = 0"  # nosec B608 - placeholders only; values bound
+                )
+                cursor = self.execute_query(query, tuple(chunk))
+                for row in cursor.fetchall():
+                    item = self._deserialize_row_fields(row, ["payload_json"])
+                    if item:
+                        item["payload"] = item.pop("payload_json", None)
+                        items.append(item)
             return items
         except CharactersRAGDBError as exc:
             logger.error(f"Database error batch-fetching writing sessions: {exc}")

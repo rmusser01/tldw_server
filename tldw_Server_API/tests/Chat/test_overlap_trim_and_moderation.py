@@ -103,10 +103,22 @@ class _MessageStub:
 
 
 class _RequestStub:
-    def __init__(self, messages: List[_MessageStub], conversation_id: str):
+    def __init__(
+        self,
+        messages: List[_MessageStub],
+        conversation_id: str,
+        *,
+        history_message_limit: Optional[int] = None,
+        tldw_continuation: Any = None,
+        tldw_history_selection_v1: Any = None,
+        tldw_history_server_existing_input_v1: Any = None,
+    ):
         self.messages = messages
         self.conversation_id = conversation_id
-        self.tldw_history_selection_v1 = None
+        self.history_message_limit = history_message_limit
+        self.tldw_continuation = tldw_continuation
+        self.tldw_history_selection_v1 = tldw_history_selection_v1
+        self.tldw_history_server_existing_input_v1 = tldw_history_server_existing_input_v1
 
 
 class _ModerationPolicy:
@@ -115,14 +127,20 @@ class _ModerationPolicy:
 
 
 class _CountingModeration:
-    def __init__(self):
+    def __init__(self, blocked_substrings: Optional[List[str]] = None):
         self.evaluations = 0
+        self.evaluated_texts: List[str] = []
+        self._blocked = list(blocked_substrings or [])
 
     def get_effective_policy(self, _client_id: str, surface: str | None = None):
         return _ModerationPolicy()
 
     def evaluate_action_with_match(self, text, _policy, _phase):
         self.evaluations += 1
+        self.evaluated_texts.append(text)
+        for token in self._blocked:
+            if token in text:
+                return ("block", text, "blocked", token, token)
         return ("pass", text, None, None, None)
 
 
@@ -154,18 +172,44 @@ def _persisted_row(idx: int, sender: str, content: str) -> Dict[str, Any]:
     }
 
 
-async def _run_moderation(request_data, chat_db):
-    moderation = _CountingModeration()
-    metrics = type("M", (), {"track_moderation": lambda *_a, **_k: None})()
+class _NoopAuditService:
+    async def log_event(self, **_kwargs):
+        return None
+
+    async def flush(self, **_kwargs):
+        return None
+
+
+async def _run_moderation(
+    request_data,
+    chat_db,
+    *,
+    blocked_substrings: Optional[List[str]] = None,
+    supervised_policy_engine: Any = None,
+    self_monitoring_service: Any = None,
+):
+    moderation = _CountingModeration(blocked_substrings=blocked_substrings)
+    metrics = type(
+        "M",
+        (),
+        {
+            "track_moderation": lambda *_a, **_k: None,
+            "track_moderation_input": lambda *_a, **_k: None,
+        },
+    )()
+    audit_service = _NoopAuditService() if blocked_substrings else None
+    audit_context = object() if blocked_substrings else None
     await chat_service.moderate_input_messages(
         request_data,
         request=None,
         moderation_service=moderation,
         topic_monitoring_service=None,
         metrics=metrics,
-        audit_service=None,
-        audit_context=None,
+        audit_service=audit_service,
+        audit_context=audit_context,
         client_id="client",
+        supervised_policy_engine=supervised_policy_engine,
+        self_monitoring_service=self_monitoring_service,
         chat_db=chat_db,
         loop=asyncio.get_running_loop(),
     )
@@ -220,3 +264,140 @@ async def test_moderation_no_chat_db_falls_back_to_all():
     moderation = await _run_moderation(_RequestStub(messages, "conv"), None)
 
     assert moderation.evaluations == 2
+
+
+@pytest.mark.asyncio
+async def test_moderation_blocks_prepended_message_when_overlap_start_gt_zero():
+    """Prepending an unpersisted blocked user turn before persisted history must not bypass moderation."""
+    from fastapi import HTTPException
+
+    rows = [
+        _persisted_row(0, "user", "saved-q"),
+        _persisted_row(1, "assistant", "saved-a"),
+    ]
+    messages = [
+        _MessageStub("user", "FORBIDDEN payload"),
+        _MessageStub("user", "saved-q"),
+        _MessageStub("assistant", "saved-a"),
+        _MessageStub("user", "innocent tail"),
+    ]
+
+    with pytest.raises(HTTPException) as excinfo:
+        await _run_moderation(
+            _RequestStub(messages, "conv"),
+            _BoundaryChatDB(rows),
+            blocked_substrings=["FORBIDDEN"],
+        )
+    assert excinfo.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_moderation_all_user_resend_moderates_all_without_db_query():
+    """User-only messages are not trimmed by default, so moderate all and skip DB lookup."""
+    rows = [
+        _persisted_row(0, "user", "u1"),
+        _persisted_row(1, "user", "u2"),
+    ]
+    messages = [
+        _MessageStub("user", "u1"),
+        _MessageStub("user", "u2"),
+        _MessageStub("user", "u3"),
+    ]
+    db = _BoundaryChatDB(rows)
+
+    moderation = await _run_moderation(_RequestStub(messages, "conv"), db)
+
+    assert db.fetches == 0
+    assert moderation.evaluated_texts == ["u1", "u2", "u3"]
+
+
+@pytest.mark.asyncio
+async def test_moderation_history_message_limit_zero_moderates_all_without_db_query():
+    """history_message_limit=0 disables history loading; moderate every message with zero DB queries."""
+    rows = [
+        _persisted_row(0, "user", "saved-q"),
+        _persisted_row(1, "assistant", "saved-a"),
+    ]
+    messages = [
+        _MessageStub("user", "saved-q"),
+        _MessageStub("assistant", "saved-a"),
+        _MessageStub("user", "new-q"),
+    ]
+    db = _BoundaryChatDB(rows)
+
+    moderation = await _run_moderation(
+        _RequestStub(messages, "conv", history_message_limit=0),
+        db,
+    )
+
+    assert db.fetches == 0
+    assert moderation.evaluated_texts == ["saved-q", "new-q"]
+
+
+@pytest.mark.asyncio
+async def test_moderation_trailing_tool_message_always_moderated():
+    """A trailing tool message must still be moderated even when its text matches persisted history."""
+    rows = [
+        _persisted_row(0, "user", "saved-q"),
+        _persisted_row(1, "assistant", "saved-a"),
+        _persisted_row(2, "tool", "tool-output"),
+    ]
+    messages = [
+        _MessageStub("user", "saved-q"),
+        _MessageStub("assistant", "saved-a"),
+        _MessageStub("tool", "tool-output"),
+    ]
+    db = _BoundaryChatDB(rows)
+
+    moderation = await _run_moderation(_RequestStub(messages, "conv"), db)
+
+    assert "tool-output" in moderation.evaluated_texts
+
+
+@pytest.mark.asyncio
+async def test_moderation_single_message_short_circuits_without_db_query():
+    """Single-message requests never touch chat_db for boundary detection."""
+    db = _BoundaryChatDB([_persisted_row(0, "user", "hello")])
+    messages = [_MessageStub("user", "hello")]
+
+    moderation = await _run_moderation(_RequestStub(messages, "conv"), db)
+
+    assert db.fetches == 0
+    assert moderation.evaluated_texts == ["hello"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "request_kwargs,extra_mod_kwargs",
+    [
+        ({"tldw_continuation": {"from_message_id": "m1", "mode": "branch"}}, {}),
+        ({"tldw_history_selection_v1": object()}, {}),
+        ({"tldw_history_server_existing_input_v1": object()}, {}),
+        ({}, {"supervised_policy_engine": object()}),
+        ({}, {"self_monitoring_service": object()}),
+    ],
+)
+async def test_moderation_special_modes_moderate_all_without_db_query(
+    request_kwargs: Dict[str, Any],
+    extra_mod_kwargs: Dict[str, Any],
+):
+    """Continuation, versioned selection, guardian, and self-monitoring moderate all with 0 DB queries."""
+    rows = [
+        _persisted_row(0, "user", "saved-q"),
+        _persisted_row(1, "assistant", "saved-a"),
+    ]
+    messages = [
+        _MessageStub("user", "saved-q"),
+        _MessageStub("assistant", "saved-a"),
+        _MessageStub("user", "new-q"),
+    ]
+    db = _BoundaryChatDB(rows)
+
+    moderation = await _run_moderation(
+        _RequestStub(messages, "conv", **request_kwargs),
+        db,
+        **extra_mod_kwargs,
+    )
+
+    assert db.fetches == 0
+    assert moderation.evaluated_texts == ["saved-q", "new-q"]

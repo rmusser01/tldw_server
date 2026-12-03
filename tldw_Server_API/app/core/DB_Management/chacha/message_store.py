@@ -1770,12 +1770,13 @@ class MessageStore:
         Non-strict per-message semantics: a failed read contributes an empty
         list rather than raising. Mirrors ``get_message_images`` row shape.
         """
-        images_by_message: dict[str, list[dict[str, Any]]] = {message_id: [] for message_id in message_ids}
-        if not message_ids:
+        unique_ids = list(dict.fromkeys(message_ids))
+        images_by_message: dict[str, list[dict[str, Any]]] = {message_id: [] for message_id in unique_ids}
+        if not unique_ids:
             return images_by_message
         try:
-            for chunk_start in range(0, len(message_ids), 500):
-                chunk = message_ids[chunk_start:chunk_start + 500]
+            for chunk_start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[chunk_start:chunk_start + 500]
                 placeholders = ",".join("?" * len(chunk))
                 cursor = self._ctx.execute_query(
                     "SELECT message_id, position, image_data, image_mime_type FROM message_images "
@@ -3337,7 +3338,7 @@ class MessageStore:
             except _CHACHA_NONCRITICAL_EXCEPTIONS as write_exc:
                 if conn is not None or not self._heal_message_metadata_table_if_missing(write_exc):
                     raise
-                with transaction as transaction_conn:
+                with self._ctx.transaction() as transaction_conn:
                     if self._lock_message_conversation(transaction_conn, message_id) is None:
                         return False
                     return self._add_message_metadata_with_conn(
@@ -3391,7 +3392,7 @@ class MessageStore:
             try:
                 cursor = _fetch()
             except _CHACHA_NONCRITICAL_EXCEPTIONS as fetch_exc:
-                if not self._heal_message_metadata_table_if_missing(fetch_exc):
+                if conn is not None or not self._heal_message_metadata_table_if_missing(fetch_exc):
                     raise
                 cursor = _fetch()
             row = cursor.fetchone()
@@ -3411,52 +3412,44 @@ class MessageStore:
             return None
 
     def get_message_metadata_map(self, message_ids: list[str]) -> dict[str, dict[str, Any]]:
-        """Fetch metadata for multiple messages in a single query."""
-        if not message_ids:
+        """Fetch metadata for multiple messages in batched queries."""
+        unique_ids = list(dict.fromkeys(message_ids))
+        if not unique_ids:
             return {}
 
         try:
             self._ctx.db.ensure_message_metadata_table()
 
-            def _fetch_rows() -> list[Any]:
-                if self._ctx.backend_type == BackendType.SQLITE:
-                    placeholders = ",".join(["?"] * len(message_ids))
-                    query = (
-                        "SELECT message_id, tool_calls_json, extra_json, last_modified "
-                        f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608
-                    )
-                    cursor = self._ctx.execute_query(query, tuple(message_ids))
-                    return cursor.fetchall()
-                placeholders = ",".join(["%s"] * len(message_ids))
+            def _fetch_chunk(chunk: list[str]) -> list[Any]:
+                placeholders = ",".join("?" * len(chunk))
                 query = (
                     "SELECT message_id, tool_calls_json, extra_json, last_modified "
-                    f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608
+                    f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608 - placeholders only; values bound
                 )
-                result = self._ctx.backend.execute(query, tuple(message_ids))
-                return result.fetchall()
+                cursor = self._ctx.execute_query(query, tuple(chunk))
+                return cursor.fetchall()
 
-            try:
-                rows = _fetch_rows()
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as fetch_exc:
-                if not self._heal_message_metadata_table_if_missing(fetch_exc):
-                    raise
-                rows = _fetch_rows()
+            rows: list[Any] = []
+            healed = False
+            for chunk_start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[chunk_start:chunk_start + 500]
+                try:
+                    rows.extend(_fetch_chunk(chunk))
+                except _CHACHA_NONCRITICAL_EXCEPTIONS as fetch_exc:
+                    if healed or not self._heal_message_metadata_table_if_missing(fetch_exc):
+                        raise
+                    healed = True
+                    rows.extend(_fetch_chunk(chunk))
 
             metadata_by_message_id: dict[str, dict[str, Any]] = {}
             for row in rows:
-                try:
-                    message_id = str(row["message_id"])
-                    tc = row["tool_calls_json"]
-                    ex = row["extra_json"]
-                    lm = row["last_modified"]
-                except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                    message_id = str(row[0])
-                    tc = row[1]
-                    ex = row[2]
-                    lm = row[3]
+                message_id = str(self._row_value(row, "message_id", 0))
+                tc = self._row_value(row, "tool_calls_json", 1)
+                ex = self._row_value(row, "extra_json", 2)
+                lm = self._row_value(row, "last_modified", 3)
                 metadata_by_message_id[message_id] = {
-                    "tool_calls": json.loads(tc) if tc else None,
-                    "extra": json.loads(ex) if ex else None,
+                    "tool_calls": self._metadata_json_value(tc) if tc is not None else None,
+                    "extra": self._metadata_json_value(ex) if ex is not None else None,
                     "last_modified": lm,
                 }
             return metadata_by_message_id
@@ -3526,7 +3519,7 @@ class MessageStore:
             except _CHACHA_NONCRITICAL_EXCEPTIONS as write_exc:
                 if conn is not None or not self._heal_message_metadata_table_if_missing(write_exc):
                     raise
-                with transaction as transaction_conn:
+                with self._ctx.transaction() as transaction_conn:
                     if self._lock_message_conversation(transaction_conn, message_id) is None:
                         return False
                     return self._set_message_metadata_extra_with_conn(

@@ -107,6 +107,13 @@ class TestFetchKeywordsForPrompts:
         for pid in ids:
             assert batch.get(pid) == prompts_db.fetch_keywords_for_prompt(pid)
 
+    def test_duplicate_ids_across_chunk_boundary_do_not_double_keywords(self, prompts_db) -> None:
+        ids = _make_prompts(prompts_db, 2)
+        lookup = [ids[0]] + [500_000 + i for i in range(900)] + [ids[0], ids[1]]
+        batch = prompts_db.fetch_keywords_for_prompts(lookup)
+        assert batch[ids[0]] == prompts_db.fetch_keywords_for_prompt(ids[0])
+        assert batch[ids[1]] == prompts_db.fetch_keywords_for_prompt(ids[1])
+
 
 class TestListPageEnrichment:
     def test_100_prompt_page_issues_at_most_3_selects(self, prompts_db) -> None:

@@ -184,6 +184,16 @@ class TestContextualChunkingConcurrency:
         assert summaries == [f"s-c-{i}" for i in range(6)]
         assert tracker.max_in_flight <= 2
 
+    def test_contextual_concurrency_clamped_to_max(self, monkeypatch):
+        from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import (
+            _resolve_contextual_concurrency,
+        )
+
+        monkeypatch.setenv("EMBEDDINGS_CONTEXTUAL_CONCURRENCY", "999")
+        assert _resolve_contextual_concurrency() == 64
+        monkeypatch.setenv("EMBEDDINGS_CONTEXTUAL_CONCURRENCY", "1")
+        assert _resolve_contextual_concurrency() == 1
+
 
 class TestSitemapBoundedConcurrency:
     """Stage 7: the filtered-sitemap scrape runs with bounded thread concurrency.
@@ -249,6 +259,26 @@ class TestSitemapBoundedConcurrency:
         results = ael.scrape_from_filtered_sitemap(str(sitemap_file), lambda u: not u.endswith("/0"))
 
         assert [r["url"] for r in results] == [urls[1], urls[2], urls[4]]
+
+    def test_sitemap_concurrency_clamped_and_error_logs_url(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SCRAPER_SITEMAP_CONCURRENCY", "999")
+        assert ael._sitemap_worker_count() == 64
+
+        monkeypatch.setenv("SCRAPER_SITEMAP_CONCURRENCY", "2")
+        urls = ["https://example.com/ok", "https://example.com/failing-item"]
+        logged: list[str] = []
+
+        def fake_scrape(url, *args, **kwargs):
+            if url.endswith("/failing-item"):
+                raise RuntimeError("boom")
+            return {"url": url, "title": "ok"}
+
+        monkeypatch.setattr(ael, "scrape_article_blocking", fake_scrape)
+        monkeypatch.setattr(ael.logging, "error", lambda msg, *a, **k: logged.append(str(msg)))
+
+        results = ael._scrape_sitemap_urls_concurrently(urls)
+        assert results == [{"url": urls[0], "title": "ok"}, None]
+        assert any("https://example.com/failing-item" in msg for msg in logged)
 
 
 class TestClusterSingleDomAndTagScores:

@@ -6,6 +6,7 @@ Uses environment-based secrets and implements secure token management.
 
 import hashlib
 import secrets
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -69,6 +70,7 @@ class JWTManager:
 
     def __init__(self):
         self.config = get_config()
+        self._token_lock = threading.Lock()
         self._revoked_tokens: dict[str, datetime] = {}  # jti -> expiry horizon (pruned)  # In production, use Redis
         self._refresh_tokens = {}  # In production, use database
 
@@ -77,6 +79,21 @@ class JWTManager:
             raise ValueError("JWT secret key not configured! Set MCP_JWT_SECRET environment variable")
 
         logger.info("JWT Manager initialized with secure configuration")
+
+    def _get_token_lock(self) -> threading.Lock:
+        """Return the per-instance token-store lock (initializing lazily for __new__ stubs)."""
+        lock = getattr(self, "_token_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._token_lock = lock
+        return lock
+
+    @staticmethod
+    def _normalize_utc(dt: datetime) -> datetime:
+        """Normalize naive or offset datetimes to timezone-aware UTC."""
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
 
     def _get_secret_key(self) -> str:
         """Get the JWT secret key from secure configuration"""
@@ -181,8 +198,9 @@ class JWTManager:
             revoked=False
         )
 
-        self._refresh_tokens[token_id] = refresh_token
-        self._prune_expired(now)
+        with self._get_token_lock():
+            self._refresh_tokens[token_id] = refresh_token
+            self._prune_expired_locked(now)
 
         logger.info(f"Refresh token created for user: {subject}", extra={"audit": True})
         return token, token_id
@@ -219,12 +237,15 @@ class JWTManager:
 
             # Check if token is revoked
             jti = payload.get("jti")
-            if jti and jti in self._revoked_tokens:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Token has been revoked",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
+            if jti:
+                with self._get_token_lock():
+                    is_revoked = jti in self._revoked_tokens
+                if is_revoked:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Token has been revoked",
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
 
             return TokenData(**payload)
 
@@ -257,51 +278,56 @@ class JWTManager:
         Returns:
             Tuple of (new_access_token, new_refresh_token, new_token_id)
         """
-        # Verify old refresh token
-        if token_id not in self._refresh_tokens:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid refresh token"
-            )
+        # Verify old refresh token under the token lock so concurrent rotations
+        # cannot both pass the revoked check.
+        with self._get_token_lock():
+            if token_id not in self._refresh_tokens:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid refresh token"
+                )
 
-        refresh_token = self._refresh_tokens[token_id]
+            refresh_token = self._refresh_tokens[token_id]
 
-        if refresh_token.revoked:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Refresh token has been revoked"
-            )
+            if refresh_token.revoked:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Refresh token has been revoked"
+                )
 
-        if refresh_token.token != old_token:
-            # Potential token reuse attack - revoke all tokens
+            if refresh_token.token != old_token:
+                # Potential token reuse attack - revoke token
+                refresh_token.revoked = True
+                logger.warning(
+                    f"Potential token reuse attack for user: {refresh_token.user_id}",
+                    extra={"audit": True}
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid refresh token"
+                )
+
+            if self._normalize_utc(refresh_token.expires_at) < datetime.now(timezone.utc):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Refresh token has expired"
+                )
+
+            # Revoke old token
             refresh_token.revoked = True
-            logger.warning(
-                f"Potential token reuse attack for user: {refresh_token.user_id}",
-                extra={"audit": True}
-            )
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid refresh token"
-            )
+            user_id = refresh_token.user_id
 
-        if refresh_token.expires_at < datetime.now(timezone.utc):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Refresh token has expired"
-            )
-
-        # Revoke old token
-        refresh_token.revoked = True
-
-        # Create new tokens
-        new_access_token = self.create_access_token(subject=refresh_token.user_id)
-        new_refresh_token, new_token_id = self.create_refresh_token(subject=refresh_token.user_id)
+        # Create new tokens outside the lock (create_refresh_token acquires it)
+        new_access_token = self.create_access_token(subject=user_id)
+        new_refresh_token, new_token_id = self.create_refresh_token(subject=user_id)
 
         # Link new token to old for audit trail
-        self._refresh_tokens[new_token_id].rotated_from = token_id
+        with self._get_token_lock():
+            if new_token_id in self._refresh_tokens:
+                self._refresh_tokens[new_token_id].rotated_from = token_id
 
         logger.info(
-            f"Refresh token rotated for user: {refresh_token.user_id}",
+            f"Refresh token rotated for user: {user_id}",
             extra={"audit": True}
         )
 
@@ -317,16 +343,34 @@ class JWTManager:
                 this time passes (the token could no longer validate anyway).
         """
         now = datetime.now(timezone.utc)
-        horizon = expires_at or (now + timedelta(days=self.config.jwt_refresh_token_expire_days))
-        self._revoked_tokens[jti] = horizon
-        self._prune_expired(now)
+        if expires_at is None:
+            horizon = now + timedelta(days=self.config.jwt_refresh_token_expire_days)
+        else:
+            horizon = self._normalize_utc(expires_at)
+        with self._get_token_lock():
+            self._revoked_tokens[jti] = horizon
+            self._prune_expired_locked(now)
         logger.info(f"Token revoked: {jti}", extra={"audit": True})
 
     def _prune_expired(self, now: datetime) -> None:
         """Drop refresh tokens and revocations whose own expiry has passed."""
-        for token_id in [tid for tid, rt in self._refresh_tokens.items() if rt.expires_at <= now]:
+        with self._get_token_lock():
+            self._prune_expired_locked(now)
+
+    def _prune_expired_locked(self, now: datetime) -> None:
+        """Drop expired refresh tokens and revocations; caller must hold _token_lock."""
+        now_utc = self._normalize_utc(now)
+        for token_id in [
+            tid
+            for tid, rt in self._refresh_tokens.items()
+            if self._normalize_utc(rt.expires_at) <= now_utc
+        ]:
             self._refresh_tokens.pop(token_id, None)
-        for jti in [j for j, exp in self._revoked_tokens.items() if exp <= now]:
+        for jti in [
+            j
+            for j, exp in self._revoked_tokens.items()
+            if self._normalize_utc(exp) <= now_utc
+        ]:
             self._revoked_tokens.pop(jti, None)
 
     def revoke_all_user_tokens(self, user_id: str):
@@ -337,9 +381,10 @@ class JWTManager:
             user_id: User ID whose tokens to revoke
         """
         # Revoke refresh tokens
-        for _token_id, refresh_token in self._refresh_tokens.items():
-            if refresh_token.user_id == user_id:
-                refresh_token.revoked = True
+        with self._get_token_lock():
+            for _token_id, refresh_token in self._refresh_tokens.items():
+                if refresh_token.user_id == user_id:
+                    refresh_token.revoked = True
 
         logger.info(f"All tokens revoked for user: {user_id}", extra={"audit": True})
 

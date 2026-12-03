@@ -34,12 +34,62 @@ def test_user_enumeration_cached(tmp_path: Path) -> None:
     again = common.enumerate_user_ids_cached(tmp_path)
     assert again == [1, 2, 42]
 
-    # Expired cache picks it up.
-    stamped_at = common._enumeration_cache[str(tmp_path)][0]
-    common._enumeration_cache[str(tmp_path)] = (stamped_at - 120.0, first)
+    # Expired cache picks it up (cache key is canonicalized via resolve()).
+    key = str(tmp_path.resolve())
+    stamped_at = common._enumeration_cache[key][0]
+    common._enumeration_cache[key] = (stamped_at - 120.0, first)
     refreshed = common.enumerate_user_ids_cached(tmp_path)
     assert refreshed == [1, 2, 42, 99]
     common.reset_enumeration_cache()
+
+
+def test_user_enumeration_does_not_cache_missing_dir_or_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    common.reset_enumeration_cache()
+    try:
+        missing = tmp_path / "not_yet_created"
+        assert common.enumerate_user_ids_cached(missing) == []
+        assert str(missing.resolve()) not in common._enumeration_cache
+
+        # Once created, it is enumerated immediately (no negative cache poison).
+        (missing / "11").mkdir(parents=True)
+        assert common.enumerate_user_ids_cached(missing) == [11]
+
+        # Transient OSError during iterdir() returns [] and is not cached.
+        common.reset_enumeration_cache()
+        real_iterdir = Path.iterdir
+        should_fail = {"flag": True}
+
+        def flaky_iterdir(self: Path):
+            if self == missing and should_fail["flag"]:
+                should_fail["flag"] = False
+                raise OSError("transient I/O error")
+            return real_iterdir(self)
+
+        monkeypatch.setattr(Path, "iterdir", flaky_iterdir)
+        assert common.enumerate_user_ids_cached(missing) == []
+        assert str(missing.resolve()) not in common._enumeration_cache
+        assert common.enumerate_user_ids_cached(missing) == [11]
+    finally:
+        common.reset_enumeration_cache()
+
+
+def test_user_enumeration_returns_defensive_copy(tmp_path: Path) -> None:
+    common.reset_enumeration_cache()
+    try:
+        (tmp_path / "3").mkdir()
+        (tmp_path / "8").mkdir()
+        first = common.enumerate_user_ids_cached(tmp_path)
+        assert first == [3, 8]
+        first.append(999)
+        first.clear()
+
+        second = common.enumerate_user_ids_cached(tmp_path)
+        assert second == [3, 8]
+        assert second is not first
+    finally:
+        common.reset_enumeration_cache()
 
 
 @pytest.fixture

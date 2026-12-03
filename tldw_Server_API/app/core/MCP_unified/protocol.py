@@ -6,6 +6,7 @@ Implements JSON-RPC 2.0 with enhanced error handling and request routing.
 
 import asyncio
 import contextlib
+import contextvars
 import inspect
 import json
 import re
@@ -141,6 +142,9 @@ _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS = (
 
 _MCP_TOOL_EXECUTION_ERROR = "tool_execution_error"
 _TRUTHY_VALUES = {"1", "true", "yes", "y", "on"}
+_ACTIVE_BATCHED_RBAC_CHECK: contextvars.ContextVar[
+    Optional[tuple[Any, Any, Callable[..., Any]]]
+] = contextvars.ContextVar("_active_batched_rbac_check", default=None)
 
 
 def _is_truthy(value: Any) -> bool:
@@ -663,6 +667,11 @@ class MCPProtocol:
         )
 
     async def _rbac_check(self, user_id: Optional[str], resource: Resource, action: Action, resource_id: Optional[str] = None) -> bool:
+        active = _ACTIVE_BATCHED_RBAC_CHECK.get()
+        if active is not None:
+            owner, policy, batched_fn = active
+            if owner is self and policy is self.rbac_policy:
+                return await batched_fn(user_id, resource, action, resource_id)
         return await self._tool_execution_security.rbac_check(
             user_id,
             resource,
@@ -716,17 +725,11 @@ class MCPProtocol:
             scope_matches=self._scope_matches,
         )
 
-    async def _has_module_permission(
-        self,
-        context: RequestContext,
-        module_id: Optional[str],
-        *,
-        rbac_check: Optional[Callable[..., Any]] = None,
-    ) -> bool:
+    async def _has_module_permission(self, context: RequestContext, module_id: Optional[str]) -> bool:
         return await self._tool_execution_security.has_module_permission(
             context,
             module_id,
-            rbac_check=rbac_check or self._rbac_check,
+            rbac_check=self._rbac_check,
             scope_allows=self._scope_allows,
         )
 
@@ -736,33 +739,33 @@ class MCPProtocol:
         tool_name: str,
         *,
         is_write: Optional[bool] = None,
-        rbac_check: Optional[Callable[..., Any]] = None,
     ) -> bool:
         return await self._tool_execution_security.has_tool_permission(
             context,
             tool_name,
             is_write=is_write,
-            rbac_check=rbac_check or self._rbac_check,
+            rbac_check=self._rbac_check,
             scope_allows=self._scope_allows,
             api_key_allows=self._api_key_allows,
             tool_authorization_names=self._tool_authorization_names,
         )
 
     def _make_batched_rbac_check(self) -> Optional[Callable[..., Any]]:
-        """Build an rbac_check callback that resolves the permission context once.
+        """Build an rbac_check callback that resolves the permission context once per user.
 
-        The returned callback lazily resolves the caller's PermissionContext on
+        The returned callback lazily resolves each caller's PermissionContext on
         first use (so scope-only paths such as trusted compatibility claims
         never query the RBAC backend) and then serves every subsequent check
-        from that fixed context. Returns None when the configured policy does
-        not support batched resolution, leaving the per-call path unchanged.
+        for that user_id from the cached context. Returns None when the
+        configured policy does not support batched resolution, leaving the
+        per-call path unchanged.
         """
         policy = self.rbac_policy
         resolve = getattr(policy, "resolve_permission_context", None)
         check_with_context = getattr(policy, "check_permission_with_context", None)
         if not callable(resolve) or not callable(check_with_context):
             return None
-        resolved: list[PermissionContext] = []
+        resolved_by_user: dict[Optional[str], PermissionContext] = {}
 
         async def _batched_rbac_check(
             user_id: Optional[str],
@@ -770,9 +773,20 @@ class MCPProtocol:
             action: Action,
             resource_id: Optional[str] = None,
         ) -> bool:
-            if not resolved:
-                resolved.append(await resolve(user_id))
-            return bool(check_with_context(resolved[0], resource, action, resource_id))
+            if not user_id:
+                return False
+            try:
+                ctx = resolved_by_user.get(user_id)
+                if ctx is None:
+                    result = resolve(user_id)
+                    ctx = await result if inspect.isawaitable(result) else result
+                    resolved_by_user[user_id] = ctx
+                allowed = check_with_context(ctx, resource, action, resource_id)
+                if inspect.isawaitable(allowed):
+                    allowed = await allowed
+                return bool(allowed)
+            except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
+                return False
 
         return _batched_rbac_check
 
@@ -2013,67 +2027,75 @@ class MCPProtocol:
         # Resolve the caller's RBAC permission context at most once for the
         # whole listing (module + per-tool checks) instead of per tool.
         batched_rbac_check = self._make_batched_rbac_check()
-
-        for module_id, module in modules.items():
-            if module_id.lower() == "slides" and not self._slides_tools_allowed(context):
-                continue
-            if allowed_modules is not None and module_id not in allowed_modules:
-                continue
-            if catalog_filter is not None:
-                context.logger.info(
-                    "Catalog filter applied",
-                    catalog=catalog_filter,
-                    module_count=len(modules),
-                )
-            try:
-                if not await self._has_module_permission(context, module_id, rbac_check=batched_rbac_check):
+        rbac_token = (
+            _ACTIVE_BATCHED_RBAC_CHECK.set((self, self.rbac_policy, batched_rbac_check))
+            if batched_rbac_check is not None
+            else None
+        )
+        try:
+            for module_id, module in modules.items():
+                if module_id.lower() == "slides" and not self._slides_tools_allowed(context):
                     continue
-                module_tools = await module.get_tools()
-
-                for tool in module_tools:
-                    tool_copy = tool.copy()
-                    name = tool_copy.get("name")
-                    if isinstance(name, str) and name.startswith("slides.") and not self._slides_tools_allowed(context):
+                if allowed_modules is not None and module_id not in allowed_modules:
+                    continue
+                if catalog_filter is not None:
+                    context.logger.info(
+                        "Catalog filter applied",
+                        catalog=catalog_filter,
+                        module_count=len(modules),
+                    )
+                try:
+                    if not await self._has_module_permission(context, module_id):
                         continue
-                    if isinstance(name, str) and name.strip():
-                        try:
-                            tool_copy = ensure_tool_definition_eval_metadata(tool_copy)
-                        except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as exc:
-                            context.logger.opt(exception=exc).debug(
-                                "Failed to attach eval metadata to listed tool: module_id={module_id} "
-                                "tool_name={tool_name} error_type={error_type}",
-                                module_id=module_id,
-                                tool_name=name,
-                                error_type=exc.__class__.__name__,
-                            )
-                    tool_copy["module"] = module_id
-                    # Scoped tool permissions: when scopes are present, list only matching tools
-                    if self._mcp_scopes(context) and isinstance(name, str):
-                        if not self._scope_allows_tool_name(context, name):
+                    module_tools = await module.get_tools()
+
+                    for tool in module_tools:
+                        tool_copy = tool.copy()
+                        name = tool_copy.get("name")
+                        if isinstance(name, str) and name.startswith("slides.") and not self._slides_tools_allowed(context):
                             continue
-                    # Catalog filter: include only when in selected catalog
-                    if catalog_filter is not None and isinstance(name, str):
-                        meta = tool_copy.get("metadata") if isinstance(tool_copy, dict) else None
-                        exempt = isinstance(meta, dict) and bool(meta.get("catalog_exempt"))
-                        if name not in catalog_filter and not exempt:
-                            continue
-                    is_write = None
-                    try:
-                        if isinstance(tool_copy, dict):
-                            is_write = module.is_write_tool_def(tool_copy)
-                    except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
+                        if isinstance(name, str) and name.strip():
+                            try:
+                                tool_copy = ensure_tool_definition_eval_metadata(tool_copy)
+                            except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as exc:
+                                context.logger.opt(exception=exc).debug(
+                                    "Failed to attach eval metadata to listed tool: module_id={module_id} "
+                                    "tool_name={tool_name} error_type={error_type}",
+                                    module_id=module_id,
+                                    tool_name=name,
+                                    error_type=exc.__class__.__name__,
+                                )
+                        tool_copy["module"] = module_id
+                        # Scoped tool permissions: when scopes are present, list only matching tools
+                        if self._mcp_scopes(context) and isinstance(name, str):
+                            if not self._scope_allows_tool_name(context, name):
+                                continue
+                        # Catalog filter: include only when in selected catalog
+                        if catalog_filter is not None and isinstance(name, str):
+                            meta = tool_copy.get("metadata") if isinstance(tool_copy, dict) else None
+                            exempt = isinstance(meta, dict) and bool(meta.get("catalog_exempt"))
+                            if name not in catalog_filter and not exempt:
+                                continue
                         is_write = None
-                    can_execute = (
-                        await self._has_tool_permission(context, name, is_write=is_write, rbac_check=batched_rbac_check)
-                        if name
-                        else False
-                    )
-                    tool_copy["canExecute"] = can_execute and self._is_tool_allowed_by_effective_policy(
-                        name, None, discovery_policy
-                    )
-                    tools.append(tool_copy)
-            except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as e:
-                context.logger.exception(f"Error getting tools from module {module_id}: {e}")
+                        try:
+                            if isinstance(tool_copy, dict):
+                                is_write = module.is_write_tool_def(tool_copy)
+                        except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
+                            is_write = None
+                        can_execute = (
+                            await self._has_tool_permission(context, name, is_write=is_write)
+                            if name
+                            else False
+                        )
+                        tool_copy["canExecute"] = can_execute and self._is_tool_allowed_by_effective_policy(
+                            name, None, discovery_policy
+                        )
+                        tools.append(tool_copy)
+                except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as e:
+                    context.logger.exception(f"Error getting tools from module {module_id}: {e}")
+        finally:
+            if rbac_token is not None:
+                _ACTIVE_BATCHED_RBAC_CHECK.reset(rbac_token)
 
         response: dict[str, Any] = {"tools": tools}
         if catalog_meta is not None:

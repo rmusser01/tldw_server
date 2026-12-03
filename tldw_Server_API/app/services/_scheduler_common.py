@@ -2,9 +2,8 @@
 
 Every scheduler (workflows, reminders, recurring questions, automation,
 quality evals, claims alerts, reading digest, websub) independently
-enumerated all user directories and re-registered unchanged APScheduler
-jobs on every rescan. These helpers cache the enumeration and skip
-re-registration when a job's arguments are unchanged.
+enumerated all user directories on every rescan. This module provides a
+shared TTL cache for that directory enumeration.
 """
 
 from __future__ import annotations
@@ -22,25 +21,29 @@ def enumerate_user_ids_cached(base_dir: Path, *, ttl: float = _ENUMERATE_TTL_SEC
     Schedulers rescan every ~300s; directory listings rarely change, and with
     U users x N schedulers the repeated iterdir() churn is pure overhead.
     """
-    key = str(base_dir)
+    try:
+        key = str(base_dir.resolve())
+    except OSError:
+        key = str(base_dir)
     now = time.monotonic()
     cached = _enumeration_cache.get(key)
     if cached and now - cached[0] < ttl:
-        return cached[1]
+        return list(cached[1])
     user_ids: set[int] = set()
     try:
-        if base_dir.exists():
-            for entry in base_dir.iterdir():
-                if entry.is_dir():
-                    try:
-                        user_ids.add(int(entry.name))
-                    except ValueError:
-                        continue
+        if not base_dir.exists():
+            return []
+        for entry in base_dir.iterdir():
+            if entry.is_dir():
+                try:
+                    user_ids.add(int(entry.name))
+                except ValueError:
+                    continue
     except OSError:
-        pass
+        return []
     result = sorted(user_ids)
     _enumeration_cache[key] = (now, result)
-    return result
+    return list(result)
 
 
 def reset_enumeration_cache() -> None:

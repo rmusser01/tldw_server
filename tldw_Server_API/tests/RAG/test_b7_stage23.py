@@ -67,9 +67,9 @@ def test_retriever_consults_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls["n"] == 0
 
 
-def test_registry_refreshes_call_time_knobs_on_shared_instance() -> None:
-    """A cached reranker instance serves each request its OWN top_k/gating —
-    the first builder's values must not leak into later requests."""
+def test_create_reranker_isolates_call_time_knobs_per_request() -> None:
+    """Each create_reranker call returns an isolated instance so concurrent requests
+    never overwrite each other's top_k/gating or last_metadata."""
     from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
         RerankingConfig,
         RerankingStrategy,
@@ -84,8 +84,9 @@ def test_registry_refreshes_call_time_knobs_on_shared_instance() -> None:
     first = create_reranker(RerankingStrategy.DIVERSITY, cfg_first)
     second = create_reranker(RerankingStrategy.DIVERSITY, cfg_second)
 
-    assert first is second, "same construction identity -> shared instance"
-    assert second.config.top_k == 20, "call-time knob refreshed to THIS request"
+    assert first is not second, "per-request instances must not be shared globally"
+    assert first.config.top_k == 5
+    assert second.config.top_k == 20
     reset_reranker_registry()
 
 
@@ -110,19 +111,14 @@ def test_effective_query_embedding_model_dict_shapes() -> None:
     assert _effective_query_embedding_model({"default_model_id": "flat"}, None) == "flat"
 
 
-def test_two_tier_nested_configs_refreshed() -> None:
-    """TwoTier sub-rerankers (_cross/_llm) must not keep the first builder's
-    stage top_k — the outer slices only shrink, never expand."""
+def test_two_tier_instances_keep_independent_stage_configs() -> None:
+    """TwoTierReranker instances created for different requests keep independent
+    stage1/stage2 top_k values and nested sub-reranker configs."""
+    from tldw_Server_API.app.core.RAG.rag_service import advanced_reranking as ar
     from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
         RerankingConfig,
         RerankingStrategy,
-        create_reranker,
-        reset_reranker_registry,
     )
-
-    from tldw_Server_API.app.core.RAG.rag_service import advanced_reranking as ar
-
-    reset_reranker_registry()
 
     class _StubReranker(ar.BaseReranker):
         def __init__(self, cfg):
@@ -131,30 +127,23 @@ def test_two_tier_nested_configs_refreshed() -> None:
         async def rerank(self, query, documents, original_scores=None):
             return []
 
-    # Build with stub sub-rerankers (no model downloads), publish through the
-    # real registry, then exercise the real create_reranker refresh path.
     first = ar.TwoTierReranker(
         RerankingConfig(strategy=RerankingStrategy.TWO_TIER, top_k=5),
         llm_client=None,
-        cross_reranker=_StubReranker(RerankingConfig(top_k=25)),
+        cross_reranker=_StubReranker(RerankingConfig(top_k=50)),
         llm_reranker=_StubReranker(RerankingConfig(top_k=5)),
     )
-    key = ar._reranker_registry_key(RerankingStrategy.TWO_TIER, first.config, None)
-    ar._RERANKER_REGISTRY[key] = first
-
-    second = create_reranker(
-        RerankingStrategy.TWO_TIER,
+    second = ar.TwoTierReranker(
         RerankingConfig(strategy=RerankingStrategy.TWO_TIER, top_k=20),
+        llm_client=None,
+        cross_reranker=_StubReranker(RerankingConfig(top_k=100)),
+        llm_reranker=_StubReranker(RerankingConfig(top_k=20)),
     )
-    assert first is second
-    assert second.config.top_k == 20
+    assert first is not second
+    assert first.stage1_top_k == 50
+    assert first.stage2_top_k == 5
+    assert second.stage1_top_k == 100
     assert second.stage2_top_k == 20
-    assert second.stage1_top_k == min(100, max(50, 20 * 5))
-    if getattr(second, "_cross", None) is not None:
-        assert second._cross.config.top_k == second.stage1_top_k
-    if getattr(second, "_llm", None) is not None:
-        assert second._llm.config.top_k == second.stage2_top_k
-    reset_reranker_registry()
 
 
 def test_mmr_precompute_parity() -> None:
@@ -213,7 +202,120 @@ def test_parse_numbered_scores() -> None:
     assert _parse_numbered_scores("0.9\n0.5\n0.1", expected=3) == [0.9, 0.5, 0.1]
     assert _parse_numbered_scores("0.9\n0.5", expected=3) is None  # count mismatch
     assert _parse_numbered_scores("0.9\nabc", expected=2) is None  # non-float
+    assert _parse_numbered_scores("5\n5\n5", expected=3) is None  # out-of-range rejected
+    assert _parse_numbered_scores("-0.1\n0.5", expected=2) is None  # negative rejected
     assert _parse_numbered_scores(None, expected=1) is None
+
+
+def test_llm_reranker_batch_propagates_policy_refusal_and_marks_used() -> None:
+    """LLMPolicyRefusal propagates out of batch scoring; credentials_resolved batch marks client.used."""
+    from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+    from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
+        Document,
+        LLMReranker,
+        RerankingConfig,
+        RerankingStrategy,
+    )
+
+    docs = [Document(id=f"d{i}", content=f"passage {i}", score=0.5, metadata={}) for i in range(3)]
+
+    class _RefusalClient:
+        credentials_resolved = False
+
+        def analyze(self, prompt: str) -> str:
+            raise LLMPolicyRefusal("blocked by policy")
+
+    refusal_reranker = LLMReranker(
+        RerankingConfig(strategy=RerankingStrategy.LLM_SCORING, top_k=10),
+        llm_client=_RefusalClient(),
+    )
+    with pytest.raises(LLMPolicyRefusal):
+        asyncio.run(refusal_reranker.rerank("q", docs))
+
+    class _CredentialedClient:
+        credentials_resolved = True
+        used = False
+
+        def analyze(self, prompt: str) -> str:
+            return "0.8\n0.2\n0.5"
+
+    cred_client = _CredentialedClient()
+    cred_reranker = LLMReranker(
+        RerankingConfig(strategy=RerankingStrategy.LLM_SCORING, top_k=10),
+        llm_client=cred_client,
+    )
+    scored = asyncio.run(cred_reranker.rerank("q", docs))
+    assert cred_client.used is True
+    assert [item.document.id for item in scored] == ["d0", "d2", "d1"]
+
+
+def test_query_embedding_cache_returns_copies_and_scopes_full_tuple() -> None:
+    """Query embedding cache copies vectors on get/put and scopes by (provider, model_id, base_url, dimension)."""
+    clear_query_embedding_cache()
+    try:
+        original = [1.0, 2.0, 3.0]
+        put_cached_query_embedding(
+            "q",
+            "text-embedding-3-small",
+            original,
+            provider="openai",
+            base_url="https://a.example/v1",
+            dimension=1536,
+        )
+        original[0] = 999.0  # mutating caller list after put must not corrupt cache
+        got = get_cached_query_embedding(
+            "q",
+            "text-embedding-3-small",
+            provider="openai",
+            base_url="https://a.example/v1",
+            dimension=1536,
+        )
+        assert got == [1.0, 2.0, 3.0]
+        got[1] = -5.0  # mutating returned list must not corrupt cache
+        assert (
+            get_cached_query_embedding(
+                "q",
+                "text-embedding-3-small",
+                provider="openai",
+                base_url="https://a.example/v1",
+                dimension=1536,
+            )
+            == [1.0, 2.0, 3.0]
+        )
+
+        # Changing any tuple dimension misses the cache.
+        assert (
+            get_cached_query_embedding(
+                "q",
+                "text-embedding-3-small",
+                provider="local_api",
+                base_url="https://a.example/v1",
+                dimension=1536,
+            )
+            is None
+        )
+        assert (
+            get_cached_query_embedding(
+                "q",
+                "text-embedding-3-small",
+                provider="openai",
+                base_url="https://b.example/v1",
+                dimension=1536,
+            )
+            is None
+        )
+        assert (
+            get_cached_query_embedding(
+                "q",
+                "text-embedding-3-small",
+                provider="openai",
+                base_url="https://a.example/v1",
+                dimension=512,
+            )
+            is None
+        )
+    finally:
+        clear_query_embedding_cache()
 
 
 def test_llm_reranker_scores_a_batch_in_one_call() -> None:

@@ -198,7 +198,8 @@ class AuthNZRBAC:
     async def resolve_permission_context(self, user_id: str | None) -> PermissionContext:
         """Resolve a user's admin flag, explicit overrides and role permissions.
 
-        Uses exactly three queries (admin check, user overrides, role-derived
+        Uses 1 query for admins (short-circuiting on the admin check) and 3
+        queries for non-admins (admin check, user overrides, role-derived
         permissions) so callers that check many permissions per request (e.g.
         ``tools/list``) pay a fixed cost instead of 1-5 queries per tool.
 
@@ -220,6 +221,8 @@ class AuthNZRBAC:
                 """,
                 uid,
             )
+            if admin_row is not None:
+                return PermissionContext(user_id=uid, is_admin=True)
             override_rows = await pool.fetchall(
                 """
                 SELECT p.name, up.granted FROM user_permissions up
@@ -251,7 +254,7 @@ class AuthNZRBAC:
             return PermissionContext(user_id=user_id, denied_all=True)
         return PermissionContext(
             user_id=uid,
-            is_admin=admin_row is not None,
+            is_admin=False,
             user_overrides=overrides,
             role_permissions=role_permissions,
         )

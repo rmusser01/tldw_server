@@ -227,10 +227,16 @@ class TestGroupListingLimit:
 class TestGetSourcesByIds:
     def test_matches_per_source_fetch(self, db) -> None:
         ids = _make_sources(db, 5)
+        # Set a non-null last_success_at to verify full column parity with get_source.
+        db.backend.execute(
+            "UPDATE sources SET last_success_at = ? WHERE id = ?",
+            ("2026-04-01T12:34:56Z", ids[0]),
+        )
 
         batch = db.get_sources_by_ids([ids[0], ids[0], *ids[1:], MISSING_SOURCE_ID])
 
         assert set(batch) == set(ids)
+        assert batch[ids[0]].last_success_at == "2026-04-01T12:34:56Z"
         for sid in ids:
             per_source = db.get_source(sid)
             assert batch[sid] == per_source

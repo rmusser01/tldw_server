@@ -10,7 +10,6 @@ import json
 import os
 import threading
 import time
-from collections import deque
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional, Union
@@ -79,54 +78,50 @@ _MAX_API_KEY_USAGE_TOUCH_CACHE_SIZE = 4096
 _API_KEY_VERIFY_CACHE_TTL_SECONDS = 30.0
 _API_KEY_VERIFY_CACHE_MAX_ENTRIES = 256
 
-# (key_identifier, stored_hash, presented_key_digest) -> (cached_at, key_info)
-_api_key_verify_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
-_api_key_verify_cache_order: deque[tuple[str, str, str]] = deque()
+# (key_identifier, stored_hash, presented_key_digest) -> cached_at (monotonic seconds)
+# Insertion-ordered dict avoids a separate eviction deque and retains no
+# caller-mutable key_info payloads.
+_api_key_verify_cache: dict[tuple[str, str, str], float] = {}
 _api_key_verify_cache_guard = threading.Lock()
 
 
 def _api_key_verify_cache_get(
     cache_key: tuple[str, str, str],
-) -> Optional[dict[str, Any]]:
-    """Return the cached key_info for a fresh cache hit, else None.
+) -> bool:
+    """Return True for a fresh cache hit, else False.
 
     Expired entries are dropped on read.
     """
     now_mono = time.monotonic()
     with _api_key_verify_cache_guard:
-        entry = _api_key_verify_cache.get(cache_key)
-        if entry is None:
-            return None
-        if (now_mono - entry[0]) > _API_KEY_VERIFY_CACHE_TTL_SECONDS:
+        cached_at = _api_key_verify_cache.get(cache_key)
+        if cached_at is None:
+            return False
+        if (now_mono - cached_at) > _API_KEY_VERIFY_CACHE_TTL_SECONDS:
             _api_key_verify_cache.pop(cache_key, None)
-            return None
-        return entry[1]
+            return False
+        return True
 
 
 def _api_key_verify_cache_put(
     cache_key: tuple[str, str, str],
-    key_info: dict[str, Any],
 ) -> None:
-    """Insert a successful-verification entry, evicting oldest past the cap."""
+    """Insert or refresh a successful-verification entry, evicting oldest past the cap."""
     now_mono = time.monotonic()
     with _api_key_verify_cache_guard:
-        if cache_key not in _api_key_verify_cache:
-            _api_key_verify_cache_order.append(cache_key)
-        _api_key_verify_cache[cache_key] = (now_mono, key_info)
-        while (
-            len(_api_key_verify_cache) > _API_KEY_VERIFY_CACHE_MAX_ENTRIES
-            and _api_key_verify_cache_order
-        ):
-            # FIFO eviction; deque may hold stale (already-expired) keys whose
-            # dict pop is a no-op, so keep popping until the cap is met.
-            _api_key_verify_cache.pop(_api_key_verify_cache_order.popleft(), None)
+        # Remove before re-inserting so refreshed keys move to the newest slot
+        # and are not prematurely evicted ahead of older entries.
+        _api_key_verify_cache.pop(cache_key, None)
+        _api_key_verify_cache[cache_key] = now_mono
+        while len(_api_key_verify_cache) > _API_KEY_VERIFY_CACHE_MAX_ENTRIES:
+            oldest_key = next(iter(_api_key_verify_cache))
+            _api_key_verify_cache.pop(oldest_key, None)
 
 
 def invalidate_api_key_verify_cache() -> None:
     """Drop every cached successful verification (called on key write paths)."""
     with _api_key_verify_cache_guard:
         _api_key_verify_cache.clear()
-        _api_key_verify_cache_order.clear()
 
 
 
@@ -609,11 +604,11 @@ class APIKeyManager:
                 stored_hash,
                 hashlib.sha256(api_key.encode("utf-8")).hexdigest(),
             )
-            if _api_key_verify_cache_get(cache_key) is None:
+            if not _api_key_verify_cache_get(cache_key):
                 # Pure CPU work: run off the event loop.
                 if not await asyncio.to_thread(verify_kdf_hash, api_key, stored_hash):
                     return None
-                _api_key_verify_cache_put(cache_key, key_info)
+                _api_key_verify_cache_put(cache_key)
             return key_info, None
 
         hash_candidates = self.hash_candidates(api_key)
@@ -721,9 +716,6 @@ class APIKeyManager:
                     actor_kind=actor_kind,
                     actor_roles=actor_roles,
                 )
-
-            # A new key hash was committed: drop any cached verifications.
-            invalidate_api_key_verify_cache()
 
             # Keep legacy API-key audit mirror as best-effort compatibility.
             await self._log_action(key_id, "created", user_id)
@@ -841,9 +833,6 @@ class APIKeyManager:
                     actor_kind=actor_kind,
                     actor_roles=actor_roles,
                 )
-
-            # A new key hash was committed: drop any cached verifications.
-            invalidate_api_key_verify_cache()
 
             # Keep legacy API-key audit mirror as best-effort compatibility.
             await self._log_action(key_id, "created_virtual", user_id, {
@@ -1448,6 +1437,7 @@ async def reset_api_key_manager() -> None:
     global _api_key_manager
     async with _get_api_key_manager_lock():
         _api_key_manager = None
+        invalidate_api_key_verify_cache()
 
 #
 # End of api_key_manager.py

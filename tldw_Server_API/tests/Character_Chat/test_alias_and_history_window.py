@@ -124,3 +124,62 @@ def test_alias_cache_hit_on_same_count(chat_db, monkeypatch) -> None:
     chat_db.add_message({"conversation_id": conv_id, "sender": "User", "content": "again"})
     load_chat_and_character(chat_db, conv_id, "Friend")
     assert calls["count"] == 2
+
+
+def test_explicit_messages_limit_above_default_window_is_honored(chat_db) -> None:
+    """Explicit messages_limit > CONTEXT_WINDOW_MESSAGES must not be silently clamped down to 400."""
+    char_id = chat_db.add_character_card({"name": "Botty", "first_message": "Hi {{user}}"})
+    conv_id = chat_db.add_conversation({"character_id": char_id, "title": "LongExplicit"})
+    _bulk_insert_messages(chat_db, conv_id, 700)
+
+    spy = _MessageFetchSpy(chat_db)
+    try:
+        char_data, history, _ = load_chat_and_character(
+            chat_db, conv_id, "Friend", messages_limit=600
+        )
+    finally:
+        spy.uninstall()
+
+    assert char_data and char_data["name"] == "Botty"
+    assert len(spy.calls) == 1
+    assert spy.calls[0]["limit"] == 600
+    contents = [content for user_msg, char_msg in history for content in (user_msg, char_msg) if content]
+    assert "msg 699" in contents
+    assert "msg 100" in contents
+    assert "msg 99" not in contents
+
+
+def test_alias_cache_returns_copies_and_handles_non_weakrefable_db() -> None:
+    """Mutating returned alias lists must not poison the cache, and non-weakrefable DBs must not raise."""
+    class _WeakrefDB:
+        pass
+
+    class _SlottedDB:
+        __slots__ = ()
+
+    window = [
+        {"id": "1", "sender": "OldName", "content": "hi"},
+        {"id": "2", "sender": "User", "content": "hello"},
+        {"id": "3", "sender": "OldName", "content": "again"},
+    ]
+
+    db = _WeakrefDB()
+    char_aliases_1, user_aliases_1 = character_chat_module._cached_additional_char_aliases(
+        db, "conv-copy", 1, "Botty", "Friend", window
+    )
+    assert "OldName" in char_aliases_1
+    char_aliases_1.append("MutatedAlias")
+    user_aliases_1.append("MutatedUser")
+
+    char_aliases_2, user_aliases_2 = character_chat_module._cached_additional_char_aliases(
+        db, "conv-copy", 1, "Botty", "Friend", window
+    )
+    assert "MutatedAlias" not in char_aliases_2
+    assert "MutatedUser" not in user_aliases_2
+    assert "OldName" in char_aliases_2
+
+    # Non-weakrefable DB double falls back without TypeError.
+    slotted_char_aliases, _slotted_user_aliases = character_chat_module._cached_additional_char_aliases(
+        _SlottedDB(), "conv-slotted", 1, "Botty", "Friend", window
+    )
+    assert "OldName" in slotted_char_aliases

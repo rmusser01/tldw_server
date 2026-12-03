@@ -2618,7 +2618,14 @@ def _longest_request_prefix_in_history(
     return 0
 
 
-async def _moderation_resend_boundary(request_data: Any, chat_db: Any, loop: Any | None) -> int:
+async def _moderation_resend_boundary(
+    request_data: Any,
+    chat_db: Any,
+    loop: Any | None,
+    *,
+    supervised_policy_engine: Any | None = None,
+    self_monitoring_service: Any | None = None,
+) -> int:
     """Index of the first request message that still needs input moderation.
 
     Chat clients routinely resend the whole conversation; turns already
@@ -2630,9 +2637,34 @@ async def _moderation_resend_boundary(request_data: Any, chat_db: Any, loop: Any
     safe pre-existing behavior.
     """
     try:
+        if supervised_policy_engine or self_monitoring_service:
+            return 0
         conv_id = getattr(request_data, "conversation_id", None)
         messages = getattr(request_data, "messages", None)
-        if not conv_id or not messages or chat_db is None:
+        if not conv_id or not messages or len(messages) <= 1 or chat_db is None:
+            return 0
+        if (
+            getattr(request_data, "tldw_history_selection_v1", None) is not None
+            or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None
+            or getattr(request_data, "tldw_continuation", None) is not None
+        ):
+            return 0
+        requested_history_limit = getattr(request_data, "history_message_limit", None)
+        parsed_history_limit: int | None = None
+        if requested_history_limit is not None:
+            try:
+                parsed_history_limit = int(requested_history_limit)
+            except _CHAT_NONCRITICAL_EXCEPTIONS:
+                parsed_history_limit = None
+            if parsed_history_limit is not None and parsed_history_limit <= 0:
+                return 0
+        # Match history_context.py overlap trimming: user-only resends are not
+        # trimmed by default (CHAT_TRIM_USER_ONLY_OVERLAP=false), so moderate
+        # every message without paying a DB round-trip.
+        has_non_user_role = any(
+            getattr(msg, "role", None) in {"assistant", "tool"} for msg in messages
+        )
+        if not has_non_user_role:
             return 0
 
         def _normalize(value: Any) -> Any:
@@ -2655,12 +2687,17 @@ async def _moderation_resend_boundary(request_data: Any, chat_db: Any, loop: Any
             })
 
         # The boundary only needs as many newest history rows as there are
-        # request messages to match against.
+        # request messages to match against (bounded by history_message_limit).
+        fetch_limit = max(1, len(messages))
+        if parsed_history_limit is not None:
+            fetch_limit = min(fetch_limit, parsed_history_limit)
         raw_rows = await asyncio.to_thread(
-            chat_db.get_messages_for_conversation, conv_id, max(1, len(messages)), 0, "DESC"
+            chat_db.get_messages_for_conversation, conv_id, fetch_limit, 0, "DESC"
         )
+        if not raw_rows:
+            return 0
         metadata_map: dict[str, dict[str, Any]] = {}
-        row_ids = [row.get("id") for row in raw_rows or [] if row.get("id")]
+        row_ids = [row.get("id") for row in raw_rows if row.get("id")]
         if row_ids and hasattr(chat_db, "get_message_metadata_map"):
             try:
                 metadata_map = await asyncio.to_thread(chat_db.get_message_metadata_map, row_ids)
@@ -2668,7 +2705,7 @@ async def _moderation_resend_boundary(request_data: Any, chat_db: Any, loop: Any
                 logger.debug("Moderation boundary metadata lookup failed: {}", exception_summary(meta_err))
         hist_sigs: list[bytes] = []
         # Rows arrive newest-first; restore chronological order for matching.
-        for row in reversed(raw_rows or []):
+        for row in reversed(raw_rows):
             metadata = metadata_map.get(row.get("id")) if row.get("id") else None
             extra = (metadata or {}).get("extra") or {} if metadata else {}
             if not isinstance(extra, dict):
@@ -2694,14 +2731,18 @@ async def _moderation_resend_boundary(request_data: Any, chat_db: Any, loop: Any
             })
             for msg in messages
         ]
-        # The trailing ordinary user message is the new turn even when its
-        # text repeats a persisted turn; it must still be moderated.
-        if getattr(messages[-1], "role", None) == "user":
+        # The trailing user or tool message is the new turn even when its text
+        # repeats a persisted turn; it must still be moderated.
+        if getattr(messages[-1], "role", None) in {"user", "tool"}:
             req_sigs = req_sigs[:-1]
-        start, k = _find_history_tail_overlap(hist_sigs, req_sigs)
-        if start is None or k == 0:
+        if not req_sigs:
             return 0
-        return start + k
+        start, k = _find_history_tail_overlap(hist_sigs, req_sigs)
+        # Only skip a strict prefix anchored at index 0; returning start + k
+        # when start > 0 would skip unpersisted messages at 0..start-1.
+        if start != 0 or k == 0:
+            return 0
+        return k
     except _CHAT_NONCRITICAL_EXCEPTIONS as e:
         logger.debug("Moderation resend boundary skipped: {}", exception_summary(e))
         return 0
@@ -2933,7 +2974,19 @@ async def moderate_input_messages(
             # Resent history was moderated on its original submission; only
             # messages past the conversation overlap boundary are new.
             boundary_index = (
-                await _moderation_resend_boundary(request_data, chat_db, loop) if chat_db is not None else 0
+                await _moderation_resend_boundary(
+                    request_data,
+                    chat_db,
+                    loop,
+                    supervised_policy_engine=supervised_policy_engine,
+                    self_monitoring_service=self_monitoring_service,
+                )
+                if (
+                    chat_db is not None
+                    and not supervised_policy_engine
+                    and not self_monitoring_service
+                )
+                else 0
             )
             for m in request_data.messages[boundary_index:]:
                 if getattr(m, "role", None) not in MODERATED_ROLES:

@@ -8,6 +8,7 @@ injection. It does not change provider dispatch behavior.
 from __future__ import annotations
 
 import json
+import threading
 import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -81,6 +82,7 @@ def build_recent_world_book_scan_text(
 
 
 _SHARED_WORLD_BOOK_SERVICES: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
+_SHARED_WORLD_BOOK_SERVICES_LOCK = threading.RLock()
 
 
 def get_shared_world_book_service(db: Any) -> Any:
@@ -88,15 +90,23 @@ def get_shared_world_book_service(db: Any) -> Any:
 
     The registry is weakly keyed on the DB instance so services (and their
     entry caches) are reused across turns for the same DB without leaking
-    when the DB connection goes away.
+    when the DB connection goes away. Non-weakrefable test doubles fall back
+    to a fresh WorldBookService instance.
     """
     from tldw_Server_API.app.core.Character_Chat.world_book_manager import WorldBookService
 
-    service = _SHARED_WORLD_BOOK_SERVICES.get(db)
-    if service is None:
-        service = WorldBookService(db)
-        _SHARED_WORLD_BOOK_SERVICES[db] = service
-    return service
+    with _SHARED_WORLD_BOOK_SERVICES_LOCK:
+        try:
+            service = _SHARED_WORLD_BOOK_SERVICES.get(db)
+        except TypeError:
+            return WorldBookService(db)
+        if service is None:
+            service = WorldBookService(db)
+            try:
+                _SHARED_WORLD_BOOK_SERVICES[db] = service
+            except TypeError:
+                return service
+        return service
 
 
 def build_world_book_prompt_context(

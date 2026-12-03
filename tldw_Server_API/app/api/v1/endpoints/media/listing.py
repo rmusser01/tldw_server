@@ -694,15 +694,27 @@ async def empty_media_trash_endpoint(
 
         # Chunked batch delete off the event loop (was one transaction + FTS
         # cleanup + RAG invalidation per item, synchronously on the loop).
+        requested_ids = [int(mid) for mid in media_ids]
+        deleted_ids: list[int] = []
         try:
             deleted_count = await asyncio.to_thread(
-                _api.permanently_delete_items, db, [int(mid) for mid in media_ids]
+                _api.permanently_delete_items,
+                db,
+                requested_ids,
+                deleted_ids_out=deleted_ids,
             )
-            failed_ids = []
+            if deleted_ids:
+                deleted_set = set(deleted_ids)
+                failed_ids = [mid for mid in requested_ids if mid not in deleted_set]
+            elif deleted_count == len(requested_ids):
+                failed_ids = []
+            else:
+                failed_ids = requested_ids[deleted_count:]
         except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS as exc:
             logger.error("Error permanently deleting trashed media batch: {}", exc, exc_info=True)
-            deleted_count = 0
-            failed_ids = [int(mid) for mid in media_ids]
+            deleted_set = set(deleted_ids)
+            deleted_count = len(deleted_set)
+            failed_ids = [mid for mid in requested_ids if mid not in deleted_set]
 
         remaining_count = -1
         try:

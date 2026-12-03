@@ -2166,7 +2166,7 @@ async def export_sources_opml(
     # Base selection
     if group:
         try:
-            rows = target_db.list_sources_by_group_ids([int(g) for g in group])
+            rows = target_db.list_sources_by_group_ids([int(g) for g in group], limit=limit)
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
             rows = []
         # Apply tag filter manually (AND semantics)
@@ -2178,6 +2178,7 @@ async def export_sources_opml(
                 return needed <= src_tags
 
             rows = [r for r in rows if _has_all_tags(r)]
+        rows = rows[:limit]
     else:
         # Bulk export path: the 10000 cap is intentional; per-request listing
         # stays capped at _SOURCE_SCOPE_MAX so tag enrichment batches cleanly.
@@ -3661,16 +3662,23 @@ async def preview_job(
         scope = {}
 
     selected: dict[int, Any] = {}
-    # One batched fetch for explicit scope source IDs instead of one get_source per ID.
-    try:
-        scope_source_rows = db.get_sources_by_ids(
-            [int(sid) for sid in scope.get("sources", []) or []]
-        ).values()
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        scope_source_rows = []
-    for r in scope_source_rows:
-        if int(r.active or 0) == 1:
-            selected[int(r.id)] = r
+    # One batched fetch for explicit scope source IDs instead of one get_source per ID,
+    # skipping invalid IDs individually and preserving scope["sources"] order.
+    scope_source_ids: list[int] = []
+    for raw_sid in scope.get("sources", []) or []:
+        try:
+            scope_source_ids.append(int(raw_sid))
+        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+            continue
+    if scope_source_ids:
+        try:
+            scope_sources_by_id = db.get_sources_by_ids(scope_source_ids)
+        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+            scope_sources_by_id = {}
+        for sid in scope_source_ids:
+            r = scope_sources_by_id.get(sid)
+            if r is not None and int(r.active or 0) == 1:
+                selected[int(r.id)] = r
     tag_names = scope.get("tags") or []
     if tag_names:
         # Listing path: capped at _SOURCE_SCOPE_MAX (env-tunable) so tag
@@ -3682,7 +3690,7 @@ async def preview_job(
     group_ids = scope.get("groups") or []
     if group_ids:
         try:
-            rows = db.list_sources_by_group_ids(group_ids)
+            rows = db.list_sources_by_group_ids(group_ids, limit=_SOURCE_SCOPE_MAX)
             for r in rows:
                 if int(r.active or 0) == 1:
                     selected[int(r.id)] = r

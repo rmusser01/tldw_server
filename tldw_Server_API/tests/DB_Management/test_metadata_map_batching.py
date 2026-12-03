@@ -160,3 +160,24 @@ def test_rag_context_output_matches_per_message_reference(tmp_path: Path) -> Non
         db.close_all_connections()
 
     assert batched == reference
+
+
+def test_metadata_and_images_map_dedup_and_chunk_over_500_ids(tmp_path: Path) -> None:
+    """Batch metadata/image map reads deduplicate IDs and chunk at 500 without doubling."""
+    db, _conversation_id, message_ids = build_chachanotes_conversation(tmp_path, 3)
+    try:
+        db.add_message_metadata(message_ids[0], tool_calls=[{"id": "tc-1"}], extra={"k": "v"})
+        db.append_message_image(message_ids[0], b"\x89PNG\r\n", "image/png")
+
+        # Duplicate message_ids[0] across the 500-ID chunk boundary.
+        padded_ids = [message_ids[0], *(f"missing-msg-{i}" for i in range(510)), message_ids[0]]
+
+        meta_map = db.get_message_metadata_map(padded_ids)
+        assert set(meta_map) == {message_ids[0]}
+        assert meta_map[message_ids[0]]["tool_calls"] == [{"id": "tc-1"}]
+        assert meta_map[message_ids[0]]["extra"] == {"k": "v"}
+
+        images_map = db.message_store.get_message_images_map(padded_ids)
+        assert len(images_map[message_ids[0]]) == 1
+    finally:
+        db.close_all_connections()

@@ -210,6 +210,67 @@ def test_distinct_text_is_not_flagged():
     assert len(filtered) == 600
 
 
+def test_ieee754_ceil_boundary_threshold_055_len_100(monkeypatch):
+    """Regression: 0.55 * 100 == 55.00000000000001 in IEEE-754 float; ceil gave 56 instead of 55."""
+    _dedupe_config(monkeypatch, use_simhash=False, hamming_threshold=0)
+    # Build strings with 7-char shingle sets of exact sizes 55 (shared) and 100
+    # (55 shared + 45 unique). Unique shingles have frequency 1 while shared
+    # shingles have frequency 2, so the 45 unique shingles sort FIRST in probe.
+    # With the old off-by-one bug (required=56 -> probe len 45), none of the 55
+    # shared shingles were probed and c1 was missed despite Jaccard == 55/100 == 0.55.
+    alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+    def _unique_shingle_text(target_shingles: int, offset: int) -> str:
+        # Generate a string where every 7-char window is distinct.
+        parts = []
+        idx = offset
+        while len("".join(parts)) < target_shingles + _K - 1:
+            token = f"{alphabet[idx // 62]}{alphabet[idx % 62]}."
+            parts.append(token)
+            idx += 1
+        text = "".join(parts)[: target_shingles + _K - 1]
+        assert len(_shingles(text)) == target_shingles
+        return text
+
+    shared_text = _unique_shingle_text(55, offset=0)
+    # Append 45 more distinct shingles so combined has exactly 100 shingles
+    # (55 shared with shared_text, 45 unique to extended_text).
+    tail = _unique_shingle_text(60, offset=400)
+    extended_text = shared_text
+    for ch in tail:
+        candidate = extended_text + ch
+        if len(_shingles(candidate)) > len(_shingles(extended_text)):
+            extended_text = candidate
+        if len(_shingles(extended_text)) == 100:
+            break
+    sh_a = _shingles(shared_text)
+    sh_b = _shingles(extended_text)
+    assert len(sh_a) == 55
+    assert len(sh_b) == 100
+    assert len(sh_a & sh_b) == 55
+    assert len(sh_a & sh_b) / len(sh_a | sh_b) == 0.55
+
+    chunks = _chunks([shared_text, extended_text])
+    filtered, dmap = _manager()._dedupe_text_chunks(chunks, threshold=0.55)
+    ref_filtered, ref_dmap = _all_pairs_reference(chunks, 0.55, use_simhash=False, hamming_threshold=0)
+
+    assert ref_dmap == {"c1": "c0"}
+    assert dmap == ref_dmap
+    assert [c["metadata"]["chunk_uid"] for c in filtered] == [c["metadata"]["chunk_uid"] for c in ref_filtered]
+
+
+def test_zero_threshold_matches_all_pairs(monkeypatch):
+    """Regression: threshold <= 0 matches all canonical chunks rather than probing only 1 shingle."""
+    _dedupe_config(monkeypatch, use_simhash=False, hamming_threshold=0)
+    chunks = _chunks(["completely alpha text", "totally beta content", "gamma delta epsilon"])
+    filtered, dmap = _manager()._dedupe_text_chunks(chunks, threshold=0.0)
+    ref_filtered, ref_dmap = _all_pairs_reference(chunks, 0.0, use_simhash=False, hamming_threshold=0)
+
+    assert ref_dmap == {"c1": "c0", "c2": "c0"}
+    assert dmap == ref_dmap
+    assert [c["metadata"]["chunk_uid"] for c in filtered] == [c["metadata"]["chunk_uid"] for c in ref_filtered]
+
+
 @pytest.mark.performance
 def test_candidate_search_grows_linearly_not_quadratically():
     """Doubling the chunks about doubles the indexed scan and more than triples the all-pairs scan.

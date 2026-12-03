@@ -6,6 +6,7 @@ from __future__ import annotations
 # Imports
 import configparser
 import contextlib
+import copy
 import json
 import os
 import platform
@@ -217,6 +218,8 @@ _CONFIG_SOURCE_METADATA: dict[str, Any] = {
 # refresh_config_cache(); an error build (None) is never cached so broken
 # configs keep retrying as before.
 _LOAD_AND_LOG_SNAPSHOT: Optional[dict[str, Any]] = None
+_LOAD_AND_LOG_SIGNATURE: Optional[tuple[Any, Any, tuple[tuple[str, str], ...]]] = None
+_LOAD_AND_LOG_GENERATION: int = 0
 _LOAD_AND_LOG_LOCK = threading.Lock()
 
 # Guard logging during module import so Loguru does not enqueue records before
@@ -5737,6 +5740,15 @@ def _build_and_log_configs(
         return None
 
 
+def _current_load_and_log_signature() -> tuple[Any, Any, tuple[tuple[str, str], ...]]:
+    """Return a cache validation key covering builder, loader, and process env."""
+    return (
+        _build_and_log_configs,
+        load_comprehensive_config,
+        tuple(sorted(os.environ.items())),
+    )
+
+
 def load_and_log_configs(
     *,
     environment: Mapping[str, str] | None = None,
@@ -5747,21 +5759,32 @@ def load_and_log_configs(
     calls; the 2026-10 mutation audit found no caller writes into the returned
     dict, so sharing is safe and avoids rebuilding the ~2000-line dict on every
     chat call and provider fallback. ``refresh_config_cache()`` drops the
-    snapshot. Passing an explicit ``environment`` view (BYOK snapshots) always
-    builds fresh because the snapshot is only valid for the process env. An
-    error build (``None``) is never cached, preserving retry-on-next-call
-    behavior for broken configs.
+    snapshot and bumps a generation counter so in-flight builds cannot
+    overwrite a newer invalidation. Snapshot validity is also keyed against
+    ``(_build_and_log_configs, load_comprehensive_config, os.environ)`` so
+    runtime or test env/loader changes never return stale data. Passing an
+    explicit ``environment`` view (BYOK snapshots) always builds fresh because
+    the snapshot is only valid for the process env. An error build (``None``)
+    is never cached, preserving retry-on-next-call behavior for broken configs.
     """
-    global _LOAD_AND_LOG_SNAPSHOT
+    global _LOAD_AND_LOG_SNAPSHOT, _LOAD_AND_LOG_SIGNATURE
     if environment is not None:
         return _build_and_log_configs(environment=environment)
-    snapshot = _LOAD_AND_LOG_SNAPSHOT
-    if snapshot is not None:
-        return snapshot
+    sig = _current_load_and_log_signature()
     with _LOAD_AND_LOG_LOCK:
-        if _LOAD_AND_LOG_SNAPSHOT is None:
-            _LOAD_AND_LOG_SNAPSHOT = _build_and_log_configs()
-        return _LOAD_AND_LOG_SNAPSHOT
+        if _LOAD_AND_LOG_SNAPSHOT is not None and sig == _LOAD_AND_LOG_SIGNATURE:
+            return _LOAD_AND_LOG_SNAPSHOT
+        start_generation = _LOAD_AND_LOG_GENERATION
+    built = _build_and_log_configs()
+    if built is None:
+        return None
+    post_sig = _current_load_and_log_signature()
+    with _LOAD_AND_LOG_LOCK:
+        if start_generation == _LOAD_AND_LOG_GENERATION:
+            _LOAD_AND_LOG_SNAPSHOT = built
+            _LOAD_AND_LOG_SIGNATURE = post_sig
+            return _LOAD_AND_LOG_SNAPSHOT
+    return built
 
 
 # --- Lazy Configuration Proxies ---
@@ -5891,6 +5914,8 @@ def _config_loader():
     data = load_and_log_configs()
     if data is None:
         data = {}
+    else:
+        data = copy.deepcopy(data)
     global default_api_endpoint
     default_api_endpoint = data.get('default_api', 'openai')
     return data
@@ -5968,14 +5993,18 @@ _flush_startup_logs()
 
 def refresh_config_cache() -> None:
     """Refresh cached config.txt data (for tests or dynamic reloads)."""
-    global _CONFIG_PARSER_CACHE, _LOAD_AND_LOG_SNAPSHOT
-    _CONFIG_PARSER_CACHE = None
-    _LOAD_AND_LOG_SNAPSHOT = None
-    _CONFIG_SOURCE_METADATA.update({"path": None, "loaded": False})
-    load_comprehensive_config.cache_clear()
-    _route_toggle_policy.cache_clear()
-    should_disable_cors.cache_clear()
-    should_allow_cors_credentials.cache_clear()
+    global _CONFIG_PARSER_CACHE, _LOAD_AND_LOG_SNAPSHOT, _LOAD_AND_LOG_SIGNATURE, _LOAD_AND_LOG_GENERATION
+    with _LOAD_AND_LOG_LOCK:
+        _CONFIG_PARSER_CACHE = None
+        _LOAD_AND_LOG_SNAPSHOT = None
+        _LOAD_AND_LOG_SIGNATURE = None
+        _LOAD_AND_LOG_GENERATION += 1
+        _CONFIG_SOURCE_METADATA.update({"path": None, "loaded": False})
+        if hasattr(load_comprehensive_config, "cache_clear"):
+            load_comprehensive_config.cache_clear()
+        _route_toggle_policy.cache_clear()
+        should_disable_cors.cache_clear()
+        should_allow_cors_credentials.cache_clear()
 
 
 def clear_config_cache() -> None:

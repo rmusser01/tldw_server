@@ -244,6 +244,7 @@ directly instead of going through the per-turn loader."""
 _ALIAS_CACHE_BY_DB: "weakref.WeakKeyDictionary[CharactersRAGDB, dict[tuple[Any, ...], tuple[list[str], list[str]]]]" = (
     weakref.WeakKeyDictionary()
 )
+_ALIAS_CACHE_LOCK = threading.Lock()
 _ALIAS_CACHE_MAX_PER_DB = 64
 
 
@@ -252,12 +253,12 @@ def _load_recent_conversation_window(
     conversation_id: str,
     messages_limit: int,
 ) -> list[dict[str, Any]]:
-    """Load the trailing chat window in ascending order, bounded per turn.
+    """Load the trailing chat window in ascending order, bounded by ``messages_limit``.
 
     Fetches the newest rows first (DESC) and reverses in memory so the row
     sequence matches an ASC fetch without loading the whole conversation.
     """
-    window_limit = max(0, min(int(messages_limit), CONTEXT_WINDOW_MESSAGES))
+    window_limit = max(0, int(messages_limit))
     raw_db_messages = db.get_messages_for_conversation(
         conversation_id,
         limit=window_limit,
@@ -293,23 +294,37 @@ def _cached_additional_char_aliases(
         len(window_messages),
         last_message_id,
     )
-    per_db_cache = _ALIAS_CACHE_BY_DB.get(db)
-    if per_db_cache is None:
-        per_db_cache = {}
-        _ALIAS_CACHE_BY_DB[db] = per_db_cache
-    cached = per_db_cache.get(cache_key)
-    if cached is not None:
-        return cached
+    can_cache = True
+    with _ALIAS_CACHE_LOCK:
+        try:
+            per_db_cache = _ALIAS_CACHE_BY_DB.get(db)
+        except TypeError:
+            can_cache = False
+            per_db_cache = None
+        if per_db_cache is not None:
+            cached = per_db_cache.get(cache_key)
+            if cached is not None:
+                return list(cached[0]), list(cached[1])
     result = _compute_additional_char_aliases(
         window_messages,
         char_name_from_card,
         user_name,
         actual_user_sender_id_in_db="User",
     )
-    if len(per_db_cache) >= _ALIAS_CACHE_MAX_PER_DB:
-        per_db_cache.clear()
-    per_db_cache[cache_key] = result
-    return result
+    if can_cache:
+        stored = (list(result[0]), list(result[1]))
+        with _ALIAS_CACHE_LOCK:
+            try:
+                per_db_cache = _ALIAS_CACHE_BY_DB.get(db)
+                if per_db_cache is None:
+                    per_db_cache = {}
+                    _ALIAS_CACHE_BY_DB[db] = per_db_cache
+                if len(per_db_cache) >= _ALIAS_CACHE_MAX_PER_DB:
+                    per_db_cache.clear()
+                per_db_cache[cache_key] = stored
+            except TypeError:
+                pass
+    return list(result[0]), list(result[1])
 
 
 def process_db_messages_to_ui_history(
@@ -705,7 +720,7 @@ def load_chat_and_character(
     db: CharactersRAGDB,
     conversation_id_str: str,
     user_name: Optional[str],
-    messages_limit: int = 2000,
+    messages_limit: int = CONTEXT_WINDOW_MESSAGES,
 ) -> tuple[
     Optional[dict[str, Any]],
     list[tuple[Optional[str], Optional[str]]],

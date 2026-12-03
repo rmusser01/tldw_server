@@ -1754,13 +1754,15 @@ async def shared_with_me(
             from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner
 
             owner_ids = {item.owner_user_id for item in items}
+            owner_db_sem = asyncio.Semaphore(8)
 
             async def _open_owner_db(oid: int) -> tuple[int, Any | None]:
-                try:
-                    return oid, await get_chacha_db_for_owner(oid)
-                except Exception:
-                    logger.debug("Skipping shared workspace name preload")
-                    return oid, None
+                async with owner_db_sem:
+                    try:
+                        return oid, await get_chacha_db_for_owner(oid)
+                    except Exception:
+                        logger.debug("Skipping shared workspace name preload")
+                        return oid, None
 
             owner_dbs: dict[int, Any] = {
                 oid: db
@@ -1782,7 +1784,26 @@ async def shared_with_me(
                 if store is None:
                     continue
                 try:
-                    workspaces_by_owner[oid] = {str(row.get("id")): row for row in store.get_workspaces_by_ids(ids)}
+                    batch_reader = getattr(store, "get_workspaces_by_ids", None)
+                    if callable(batch_reader):
+                        rows = await run_in_threadpool(batch_reader, ids)
+                    else:
+                        single_reader = getattr(store, "get_workspace", None)
+                        if not callable(single_reader):
+                            continue
+
+                        def _read_workspaces_single(
+                            reader: Any, workspace_ids: list[str]
+                        ) -> list[dict[str, Any]]:
+                            loaded: list[dict[str, Any]] = []
+                            for ws_id in workspace_ids:
+                                row = reader(ws_id)
+                                if row:
+                                    loaded.append(row)
+                            return loaded
+
+                        rows = await run_in_threadpool(_read_workspaces_single, single_reader, ids)
+                    workspaces_by_owner[oid] = {str(row.get("id")): row for row in rows}
                 except Exception:
                     logger.debug("Failed to resolve shared workspace name")
 

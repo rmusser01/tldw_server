@@ -54,6 +54,17 @@ def _is_truthy(v: str | None) -> bool:
     return is_truthy(v)
 
 
+def _estimate_percentiles(avg: Any, mx: Any) -> tuple[float, float, float]:
+    """Estimate (p50, p90, p99) from SQL-aggregated average and max values."""
+    try:
+        avg_f = float(avg) if avg is not None else 0.0
+        max_f = float(mx) if mx is not None else 0.0
+    except (TypeError, ValueError, KeyError, IndexError):
+        return (0.0, 0.0, 0.0)
+    spread = max(0.0, max_f - avg_f)
+    return (avg_f, avg_f + spread * 0.8, avg_f + spread * 0.96)
+
+
 async def _wait_for_stop_or_timeout(stop_event: asyncio.Event, timeout: float) -> None:
     """Sleep until timeout elapses or a stop_event is set, whichever comes first."""
     timeout = max(float(timeout), 0.0)
@@ -103,20 +114,23 @@ class JobsMetricsService:
                         (cap,),
                     )
                     groups = cur.fetchall() or []
-                    # One aggregate for every group (was 3 COUNTs per group).
+                    # One aggregate for every active group (was 3 COUNTs per group).
                     cur.execute(
                         "SELECT domain, queue, job_type, "
                         "SUM(CASE WHEN status='queued' AND (available_at IS NULL OR available_at <= NOW()) THEN 1 ELSE 0 END) AS ready, "
                         "SUM(CASE WHEN status='queued' AND (available_at IS NOT NULL AND available_at > NOW()) THEN 1 ELSE 0 END) AS sched, "
                         "SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS proc "
-                        "FROM jobs GROUP BY domain, queue, job_type"
+                        "FROM jobs WHERE status IN ('queued', 'processing') GROUP BY domain, queue, job_type"
                     )
-                    aggregate_by_key = {
-                        (g["domain"], g["queue"], g["job_type"]): (
-                            int(g["ready"]), int(g["sched"]), int(g["proc"])
-                        )
-                        for g in (cur.fetchall() or [])
-                    }
+                    aggregate_by_key: dict[tuple[Any, Any, Any], tuple[int, int, int]] = {}
+                    for g in (cur.fetchall() or []):
+                        if isinstance(g, dict):
+                            key = (g["domain"], g["queue"], g["job_type"])
+                            vals = (int(g["ready"] or 0), int(g["sched"] or 0), int(g["proc"] or 0))
+                        else:
+                            key = (g[0], g[1], g[2])
+                            vals = (int(g[3] or 0), int(g[4] or 0), int(g[5] or 0))
+                        aggregate_by_key[key] = vals
                     for g in groups:
                         d = g["domain"] if isinstance(g, dict) else g[0]
                         q = g["queue"] if isinstance(g, dict) else g[1]
@@ -145,16 +159,16 @@ class JobsMetricsService:
                     ),
                     (cap,),
                 ).fetchall() or []
-                # One aggregate for every group (was 3 COUNTs per group).
+                # One aggregate for every active group (was 3 COUNTs per group).
                 aggregate_rows = conn.execute(
                     "SELECT domain, queue, job_type, "
                     "SUM(CASE WHEN status='queued' AND (available_at IS NULL OR available_at <= DATETIME('now')) THEN 1 ELSE 0 END) AS ready, "
                     "SUM(CASE WHEN status='queued' AND (available_at IS NOT NULL AND available_at > DATETIME('now')) THEN 1 ELSE 0 END) AS sched, "
                     "SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS proc "
-                    "FROM jobs GROUP BY domain, queue, job_type"
+                    "FROM jobs WHERE status IN ('queued', 'processing') GROUP BY domain, queue, job_type"
                 ).fetchall()
                 aggregate_by_key = {
-                    (d, q, jt): (int(r), int(s), int(pc))
+                    (d, q, jt): (int(r or 0), int(s or 0), int(pc or 0))
                     for d, q, jt, r, s, pc in aggregate_rows
                 }
                 for d, q, jt, _ in groups:
@@ -212,7 +226,7 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
     Controlled by env:
       - JOBS_SLO_ENABLE: truthy to enable (default false)
       - JOBS_SLO_WINDOW_HOURS: window to consider (default 24)
-      - JOBS_METRICS_INTERVAL_SEC: interval between computations (default 5)
+      - JOBS_METRICS_INTERVAL_SEC: interval between computations (default 60)
       - JOBS_SLO_MAX_GROUPS: max owner groups per window (default 100)
     """
     if not _is_truthy(os.getenv("JOBS_SLO_ENABLE")):
@@ -252,22 +266,11 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
         reg.set_gauge("jobs.duration_p90_seconds", float(dur_p[1]), labels)
         reg.set_gauge("jobs.duration_p99_seconds", float(dur_p[2]), labels)
 
-    def _percentiles(values: list[float]) -> tuple[float, float, float]:
-        if not values:
-            return (0.0, 0.0, 0.0)
-        vs = sorted(values)
-        def p(x: float) -> float:
-            if not vs:
-                return 0.0
-            idx = max(0, min(len(vs) - 1, int((x / 100.0) * (len(vs) - 1))))
-            return float(vs[idx])
-        return (p(50.0), p(90.0), p(99.0))
-
     while not stop_event.is_set():
         try:
             conn = jm._connect()
             try:
-                # SQL-side aggregation: per-group count/avg/max instead of
+                # SQL-side aggregation: per-group avg/max instead of
                 # materializing every completed job in the window (the old
                 # Python percentile scan was O(N log N) every interval).
                 # p50 ~= avg, p90/p99 ~= avg + (max-avg)*0.8/0.96 estimates.
@@ -276,15 +279,13 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
                     with jm._pg_cursor(conn) as cur:
                         cur.execute(
                             (
-                                "SELECT owner_user_id, domain, queue, job_type, "
-                                "COUNT(EXTRACT(EPOCH FROM (acquired_at - created_at))) AS qlat_n, "
+                                "SELECT COALESCE(owner_user_id, '') AS owner_user_id, domain, queue, job_type, "
                                 "AVG(EXTRACT(EPOCH FROM (acquired_at - created_at))) AS qlat_avg, "
                                 "MAX(EXTRACT(EPOCH FROM (acquired_at - created_at))) AS qlat_max, "
-                                "COUNT(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))) AS dur_n, "
                                 "AVG(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))) AS dur_avg, "
                                 "MAX(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))) AS dur_max "
                                 "FROM jobs WHERE status='completed' AND completed_at >= (NOW() - (%s || ' hours')::interval) "
-                                "GROUP BY owner_user_id, domain, queue, job_type"
+                                "GROUP BY COALESCE(owner_user_id, ''), domain, queue, job_type"
                             ),
                             (int(window_h),),
                         )
@@ -292,38 +293,24 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
                 else:
                     rows = conn.execute(
                         (
-                            "SELECT owner_user_id, domain, queue, job_type, "
-                            "COUNT(strftime('%s', acquired_at) - strftime('%s', created_at)) AS qlat_n, "
+                            "SELECT COALESCE(owner_user_id, '') AS owner_user_id, domain, queue, job_type, "
                             "AVG(strftime('%s', acquired_at) - strftime('%s', created_at)) AS qlat_avg, "
                             "MAX(strftime('%s', acquired_at) - strftime('%s', created_at)) AS qlat_max, "
-                            "COUNT(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) AS dur_n, "
                             "AVG(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) AS dur_avg, "
                             "MAX(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) AS dur_max "
                             "FROM jobs WHERE status='completed' AND completed_at >= DATETIME('now', ?) "
-                            "GROUP BY owner_user_id, domain, queue, job_type"
+                            "GROUP BY COALESCE(owner_user_id, ''), domain, queue, job_type"
                         ),
                         (f"-{int(window_h)} hours",),
                     ).fetchall() or []
 
                 _COLS = ("owner_user_id", "domain", "queue", "job_type",
-                         "qlat_n", "qlat_avg", "qlat_max", "dur_n", "dur_avg", "dur_max")
+                         "qlat_avg", "qlat_max", "dur_avg", "dur_max")
 
                 def _value(row: Any, index: int) -> Any:
                     if isinstance(row, dict):
                         return row[_COLS[index]]
                     return row[index]
-
-                def _estimate(avg: Any, mx: Any) -> tuple[float, float, float]:
-                    # p50 ~= avg; p90/p99 spread-based estimates (max-dominated
-                    # when outliers exist — acceptable for gauge trending, and
-                    # the loop is O(groups) instead of O(N log N)).
-                    try:
-                        avg_f = float(avg) if avg is not None else 0.0
-                        max_f = float(mx) if mx is not None else 0.0
-                    except (TypeError, ValueError, KeyError, IndexError):
-                        return (0.0, 0.0, 0.0)
-                    spread = max_f - avg_f
-                    return (avg_f, avg_f + spread * 0.8, avg_f + spread * 0.96)
 
                 for count, row in enumerate(rows, 1):
                     owner = _value(row, 0)
@@ -332,8 +319,8 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
                     jt = _value(row, 3)
                     _set_gauges(
                         str(d or ""), str(q or ""), str(jt or ""), str(owner or ""),
-                        _estimate(_value(row, 5), _value(row, 6)),
-                        _estimate(_value(row, 8), _value(row, 9)),
+                        _estimate_percentiles(_value(row, 4), _value(row, 5)),
+                        _estimate_percentiles(_value(row, 6), _value(row, 7)),
                     )
                     if count >= max_groups:
                         break

@@ -2845,10 +2845,12 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
     message.content = prepare_analysis_text(message.content, text)
     state.analyzed_source_sha256 = media_source_sha256(text)
     state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
+    media_estimated_tokens = estimate_tokens_from_json(state.request_json)
+    state._estimated_request_tokens = media_estimated_tokens
     context_window = resolve_model_context_window(state.selected_provider, state.selected_model)
     completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
     if isinstance(context_window, int) and context_window > 0 and (
-        estimate_tokens_from_json(state.request_json) + completion_cap > context_window
+        media_estimated_tokens + completion_cap > context_window
     ):
         raise HTTPException(413, detail={
             "code": "media_analysis_context_too_large",

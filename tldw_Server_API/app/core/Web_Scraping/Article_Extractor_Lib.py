@@ -528,19 +528,20 @@ def scrape_and_no_summarize_then_ingest(url, keywords, custom_article_title):
 
 
 SITEMAP_CONCURRENCY_DEFAULT = 4
+SITEMAP_CONCURRENCY_MAX = 64
 
 
 def _sitemap_worker_count() -> int:
     """Resolve bounded-concurrency worker count for sitemap scraping.
 
-    Reads SCRAPER_SITEMAP_CONCURRENCY (positive int); defaults to 4.
+    Reads SCRAPER_SITEMAP_CONCURRENCY (int clamped to [1, 64]); defaults to 4.
     """
     raw = os.getenv("SCRAPER_SITEMAP_CONCURRENCY", "").strip()
     if raw:
         try:
             value = int(raw)
             if value > 0:
-                return value
+                return max(1, min(value, SITEMAP_CONCURRENCY_MAX))
         except ValueError:
             pass
     return SITEMAP_CONCURRENCY_DEFAULT
@@ -570,11 +571,11 @@ def _scrape_sitemap_urls_concurrently(urls: list) -> list:
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="sitemap-scrape") as pool:
         futures = [pool.submit(scrape_article_blocking, url) for url in urls]
         results = []
-        for future in futures:
+        for url, future in zip(urls, futures):
             try:
                 results.append(future.result())
             except _ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS as e:
-                logging.error(f"Error scraping sitemap URL: {e}")
+                logging.error(f"Error scraping sitemap URL {url}: {e}")
                 results.append(None)
         return results
 

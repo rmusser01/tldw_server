@@ -402,6 +402,12 @@ class PromptsDatabase:
                     use_wal=False,
                     busy_timeout_ms=1000,
                 )
+                conn.create_function(
+                    "unicode_contains",
+                    2,
+                    self._unicode_contains,
+                    deterministic=True,
+                )
                 self._local.conn = conn
                 logging.debug(
                     f"Opened/Reopened SQLite connection to {self.db_path_str} [Client: {self.client_id}, Thread: {threading.current_thread().name}]")
@@ -2520,6 +2526,33 @@ class PromptsDatabase:
             logger.error(f"Error fetching keywords for prompt ID {prompt_id}: {e}")
             raise DatabaseError(f"Failed to fetch keywords for prompt {prompt_id}") from e  # noqa: TRY003
 
+    @staticmethod
+    def _unicode_contains(haystack: Any, needle: Any) -> int:
+        """Case-insensitive Unicode substring check registered as SQLite UDF."""
+        if haystack is None or needle is None:
+            return 0
+        return 1 if str(needle).casefold() in str(haystack).casefold() else 0
+
+    @staticmethod
+    def _build_fts5_prefix_expression(search_query: str) -> Optional[str]:
+        """Tokenize ``search_query`` on whitespace into an FTS5 token-prefix query.
+
+        Each whitespace-delimited token containing at least one alphanumeric
+        character is quoted (escaping internal ``"`` as ``""``) and suffixed
+        with ``*`` so both multi-word non-adjacent queries and prefix queries
+        match via FTS5 without syntax errors or full-table scans. Returns
+        ``None`` when no FTS-searchable tokens remain.
+        """
+        tokens: list[str] = []
+        for raw_token in str(search_query or "").split():
+            if not any(ch.isalnum() for ch in raw_token):
+                continue
+            escaped = raw_token.replace('"', '""')
+            tokens.append(f'"{escaped}"*')
+        if not tokens:
+            return None
+        return " ".join(tokens)
+
     def fetch_keywords_for_prompts(self, prompt_ids: list[int], include_deleted: bool = False) -> dict[int, list[str]]:
         """Fetch keywords for many prompts in batched queries (one per 900-id chunk).
 
@@ -2529,10 +2562,11 @@ class PromptsDatabase:
         ``{}`` without querying.
         """
         keywords_by_prompt_id: dict[int, list[str]] = {}
-        if not prompt_ids:
+        unique_ids = list(dict.fromkeys(prompt_ids))
+        if not unique_ids:
             return keywords_by_prompt_id
-        for chunk_start in range(0, len(prompt_ids), 900):
-            chunk = prompt_ids[chunk_start:chunk_start + 900]
+        for chunk_start in range(0, len(unique_ids), 900):
+            chunk = unique_ids[chunk_start:chunk_start + 900]
             placeholders = ",".join("?" * len(chunk))
             query = (
                 "SELECT pkl.prompt_id, k.keyword FROM PromptKeywordsTable k "
@@ -2700,18 +2734,20 @@ class PromptsDatabase:
         )
 
         if search_query and search_fields and not prefer_naive:
+            fts_terms = self._build_fts5_prefix_expression(search_query)
+            if fts_terms is None:
+                return [], 0
+
             matching_prompt_ids = set()
             text_search_fields = {"name", "author", "details", "system_prompt", "user_prompt"}
 
-            # Search in prompt text fields using column-qualified FTS query restricted to requested fields
+            # Search in prompt text fields using column-qualified FTS5 token-prefix query
+            # restricted to requested fields (matches non-adjacent tokens and prefixes).
             selected_text_fields = [f for f in search_fields if f in text_search_fields]
             if selected_text_fields:
                 try:
-                    # Quote user input as an FTS5 literal phrase (TASK-13516):
-                    # punctuation must not raise FTS syntax errors, and a
-                    # syntax miss must not be answered with a full-table scan.
-                    literal = search_query.replace('"', '""')
-                    fts_query = " OR ".join([f'{fld}:"{literal}"' for fld in selected_text_fields])
+                    field_filter = "{" + " ".join(selected_text_fields) + "}"
+                    fts_query = f"{field_filter}:({fts_terms})"
                     cursor = self.execute_query("SELECT rowid FROM prompts_fts WHERE prompts_fts MATCH ?", (fts_query,))
                     used_fts = True
                     matching_prompt_ids.update(row['rowid'] for row in cursor.fetchall())
@@ -2723,9 +2759,8 @@ class PromptsDatabase:
             # Search in keywords
             if "keywords" in search_fields:
                 try:
-                    # 1. Find keyword IDs matching the query (quoted literal phrase)
-                    kw_literal = search_query.replace('"', '""')
-                    kw_cursor = self.execute_query("SELECT rowid FROM prompt_keywords_fts WHERE prompt_keywords_fts MATCH ?", (f'"{kw_literal}"',))
+                    # 1. Find keyword IDs matching the tokenized prefix query
+                    kw_cursor = self.execute_query("SELECT rowid FROM prompt_keywords_fts WHERE prompt_keywords_fts MATCH ?", (fts_terms,))
                     used_fts = True
                     matching_keyword_ids = {row['rowid'] for row in kw_cursor.fetchall()}
 
@@ -2871,7 +2906,7 @@ class PromptsDatabase:
         def likes(alias: str, keys: tuple[str, ...]) -> str:
             return " OR ".join(
                 f"json_type({alias}.value, '$.{key}') = 'text' "
-                f"AND trim(json_extract({alias}.value, '$.{key}')) LIKE ? ESCAPE '\\' COLLATE NOCASE"
+                f"AND unicode_contains(trim(json_extract({alias}.value, '$.{key}')), ?) = 1"
                 for key in keys
             )
 
@@ -2894,41 +2929,34 @@ class PromptsDatabase:
         search_query: str,
         search_fields: Optional[list[str]],
     ) -> tuple[Optional[str], list[Any]]:
-        """Build one bounded SQL LIKE condition mirroring the naive scan's field semantics.
+        """Build one bounded SQL condition mirroring the naive scan's field semantics.
 
-        Covers the requested text columns, the definition's searchable text
-        (``_structured_definition_search_sql``, when any text field is scanned,
-        as the naive scan's haystack does) and, when ``keywords`` is requested
-        (or no fields were given), prompt IDs linked to matching active
-        keywords. Returns ``(None, [])`` when no requested field is searchable.
+        Uses ``unicode_contains`` for full Unicode case-insensitive substring
+        matching across the requested text columns, the definition's searchable
+        text (``_structured_definition_search_sql``), and active keywords.
+        Returns ``(None, [])`` when no requested field is searchable.
         """
         text_fields = ("name", "author", "details", "system_prompt", "user_prompt")
         requested = set(search_fields) if search_fields else (set(text_fields) | {"keywords"})
-        literal = (
-            str(search_query)
-            .replace("\\", "\\\\")
-            .replace("%", "\\%")
-            .replace("_", "\\_")
-        )
-        pattern = f"%{literal}%"
+        needle = str(search_query)
         like_parts: list[str] = []
         like_params: list[Any] = []
         selected_text = [f for f in text_fields if f in requested]
         for fld in selected_text:
-            like_parts.append(f"p.{fld} LIKE ? ESCAPE '\\' COLLATE NOCASE")
-            like_params.append(pattern)
+            like_parts.append(f"unicode_contains(p.{fld}, ?) = 1")
+            like_params.append(needle)
         if selected_text:
             like_parts.append(self._structured_definition_search_sql())
             like_params.extend(
-                [pattern] * (len(self._DEFINITION_VARIABLE_KEYS) + len(self._DEFINITION_BLOCK_KEYS))
+                [needle] * (len(self._DEFINITION_VARIABLE_KEYS) + len(self._DEFINITION_BLOCK_KEYS))
             )
         if "keywords" in requested:
             like_parts.append(
                 "p.id IN (SELECT pkl.prompt_id FROM PromptKeywordLinks pkl "
                 "JOIN PromptKeywordsTable k ON k.id = pkl.keyword_id "
-                "WHERE k.deleted = 0 AND k.keyword LIKE ? ESCAPE '\\' COLLATE NOCASE)"
+                "WHERE k.deleted = 0 AND unicode_contains(k.keyword, ?) = 1)"
             )
-            like_params.append(pattern)
+            like_params.append(needle)
         if not like_parts:
             return None, []
         return "(" + " OR ".join(like_parts) + ")", like_params

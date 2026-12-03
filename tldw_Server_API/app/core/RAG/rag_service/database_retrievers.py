@@ -12,6 +12,7 @@ import copy
 import json
 import re
 import sqlite3
+import threading
 import time
 import urllib.parse as _urlparse
 from abc import ABC, abstractmethod
@@ -57,6 +58,7 @@ from tldw_Server_API.app.core.testing import is_production_like_env
 
 from .hyde import (
     _embedding_model_from_config,
+    _embedding_model_spec_from_config,
     _embedding_provider_from_config,
     _mark_runtime_used_for_embeddings,
     _resolve_runtime_embedding_call,
@@ -101,31 +103,88 @@ def reset_late_chunker() -> None:
 
 # Query-embedding memoization: the same query text is embedded up to 4x per
 # pipeline run (main pass + expansion variants + follow-ups + HyDE) and repeats
-# across requests. Bounded process LRU keyed (model_id, text digest).
-_QUERY_EMBEDDING_CACHE: "OrderedDict[tuple[str, str], Any]" = OrderedDict()
+# across requests. Bounded, lock-guarded process LRU keyed on
+# (provider, model_id, base_url, dimension, text digest).
+_QUERY_EMBEDDING_CACHE: "OrderedDict[tuple[str, str, str, str, str], Any]" = OrderedDict()
+_QUERY_EMBEDDING_CACHE_LOCK = threading.Lock()
 _QUERY_EMBEDDING_CACHE_MAX = 128
 
 
-def _query_embedding_cache_key(text: str, model_id) -> tuple[str, str]:
+def _copy_query_embedding(vector: Any) -> Any:
+    """Return a defensive copy of a cached embedding vector."""
+    if hasattr(vector, "copy") and callable(vector.copy):
+        return vector.copy()
+    if isinstance(vector, tuple):
+        return tuple(vector)
+    try:
+        return list(vector)
+    except TypeError:
+        return vector
+
+
+def _query_embedding_cache_key(
+    text: str,
+    model_id: Any,
+    *,
+    provider: Any = None,
+    base_url: Any = None,
+    dimension: Any = None,
+) -> tuple[str, str, str, str, str]:
     import hashlib
 
-    return (str(model_id or ""), hashlib.sha256(text.encode("utf-8")).hexdigest())
+    return (
+        str(provider or "").strip().lower(),
+        str(model_id or "").strip(),
+        str(base_url or "").strip(),
+        str(dimension if dimension is not None else "").strip(),
+        hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    )
 
 
-def get_cached_query_embedding(text: str, model_id) -> Any | None:
-    key = _query_embedding_cache_key(text, model_id)
-    if key in _QUERY_EMBEDDING_CACHE:
-        _QUERY_EMBEDDING_CACHE.move_to_end(key)
-        return _QUERY_EMBEDDING_CACHE[key]
+def get_cached_query_embedding(
+    text: str,
+    model_id: Any,
+    *,
+    provider: Any = None,
+    base_url: Any = None,
+    dimension: Any = None,
+) -> Any | None:
+    key = _query_embedding_cache_key(
+        text,
+        model_id,
+        provider=provider,
+        base_url=base_url,
+        dimension=dimension,
+    )
+    with _QUERY_EMBEDDING_CACHE_LOCK:
+        if key in _QUERY_EMBEDDING_CACHE:
+            _QUERY_EMBEDDING_CACHE.move_to_end(key)
+            return _copy_query_embedding(_QUERY_EMBEDDING_CACHE[key])
     return None
 
 
-def put_cached_query_embedding(text: str, model_id, vector: Any) -> None:
-    key = _query_embedding_cache_key(text, model_id)
-    _QUERY_EMBEDDING_CACHE[key] = vector
-    _QUERY_EMBEDDING_CACHE.move_to_end(key)
-    while len(_QUERY_EMBEDDING_CACHE) > _QUERY_EMBEDDING_CACHE_MAX:
-        _QUERY_EMBEDDING_CACHE.popitem(last=False)
+def put_cached_query_embedding(
+    text: str,
+    model_id: Any,
+    vector: Any,
+    *,
+    provider: Any = None,
+    base_url: Any = None,
+    dimension: Any = None,
+) -> None:
+    key = _query_embedding_cache_key(
+        text,
+        model_id,
+        provider=provider,
+        base_url=base_url,
+        dimension=dimension,
+    )
+    stored = _copy_query_embedding(vector)
+    with _QUERY_EMBEDDING_CACHE_LOCK:
+        _QUERY_EMBEDDING_CACHE[key] = stored
+        _QUERY_EMBEDDING_CACHE.move_to_end(key)
+        while len(_QUERY_EMBEDDING_CACHE) > _QUERY_EMBEDDING_CACHE_MAX:
+            _QUERY_EMBEDDING_CACHE.popitem(last=False)
 
 
 def _effective_query_embedding_model(embedding_config: Any, model_id_override: Any) -> Any:
@@ -146,9 +205,62 @@ def _effective_query_embedding_model(embedding_config: Any, model_id_override: A
     return getattr(embedding_config, "default_model_id", None)
 
 
+def _resolve_query_embedding_cache_scope(
+    embedding_config: Any,
+    model_id_override: Any,
+    call_kwargs: Optional[dict[str, Any]] = None,
+) -> tuple[Optional[str], Any, Optional[str], Any]:
+    """Resolve (provider, model_id, base_url, dimension) for query-embedding cache scoping."""
+    model_id = _effective_query_embedding_model(embedding_config, model_id_override)
+    kwargs = call_kwargs if isinstance(call_kwargs, dict) else {}
+    provider: Optional[str] = None
+    model_spec: Any = None
+    inner: dict[str, Any] = {}
+    if isinstance(embedding_config, dict):
+        raw_inner = embedding_config.get("embedding_config") or embedding_config.get("EMBEDDING_CONFIG")
+        if isinstance(raw_inner, dict):
+            inner = raw_inner
+        provider = _embedding_provider_from_config(embedding_config, model_id_override)
+        model_spec = _embedding_model_spec_from_config(embedding_config, model_id_override)
+    else:
+        provider = getattr(embedding_config, "provider", None)
+
+    def _spec_field(spec: Any, *names: str) -> Any:
+        for name in names:
+            val = spec.get(name) if isinstance(spec, dict) else getattr(spec, name, None)
+            if val is not None and val != "":
+                return val
+        return None
+
+    base_url = (
+        kwargs.get("base_url_override")
+        or kwargs.get("api_url")
+        or _spec_field(model_spec, "api_url", "base_url")
+        or inner.get("api_url")
+        or inner.get("base_url")
+    )
+    dimension = (
+        kwargs.get("dimensions")
+        if kwargs.get("dimensions") is not None
+        else kwargs.get("dimension")
+    )
+    if dimension is None:
+        dimension = _spec_field(model_spec, "dimension", "dimensions", "embedding_dim")
+    if dimension is None:
+        dimension = inner.get("dimension") if inner.get("dimension") is not None else inner.get("embedding_dim")
+
+    return (
+        str(provider).strip().lower() if provider else None,
+        model_id,
+        str(base_url).strip() if base_url else None,
+        dimension,
+    )
+
+
 def clear_query_embedding_cache() -> None:
     """Test/config-rotation hook."""
-    _QUERY_EMBEDDING_CACHE.clear()
+    with _QUERY_EMBEDDING_CACHE_LOCK:
+        _QUERY_EMBEDDING_CACHE.clear()
 
 
 class DatabasePathError(ValueError):
@@ -1510,7 +1622,7 @@ class MediaDBRetriever(BaseRetriever):
         documents, _raw_count = self._retrieve_chunk_fts_with_stats(query, media_type, **kwargs)
         return documents
 
-    async     def _late_chunk_media_documents(
+    async def _late_chunk_media_documents(
         self,
         query: str,
         media_documents: list[Document],
@@ -2283,13 +2395,30 @@ class MediaDBRetriever(BaseRetriever):
 
         if credential_runtime is not None:
             return await embed()
-        effective_model_id = _effective_query_embedding_model(user_app_config, model_id_override)
-        cached_vector = get_cached_query_embedding(query, effective_model_id)
+        provider, effective_model_id, base_url, dimension = _resolve_query_embedding_cache_scope(
+            user_app_config,
+            model_id_override,
+            call_kwargs,
+        )
+        cached_vector = get_cached_query_embedding(
+            query,
+            effective_model_id,
+            provider=provider,
+            base_url=base_url,
+            dimension=dimension,
+        )
         if cached_vector is not None:
             return [cached_vector]
         embeddings = await embed()
         if embeddings and embeddings[0]:
-            put_cached_query_embedding(query, effective_model_id, embeddings[0])
+            put_cached_query_embedding(
+                query,
+                effective_model_id,
+                embeddings[0],
+                provider=provider,
+                base_url=base_url,
+                dimension=dimension,
+            )
         return embeddings
 
     async def _retrieve_vector(self, query: str, media_type: Optional[str] = None, **kwargs) -> list[Document]:

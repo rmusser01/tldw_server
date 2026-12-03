@@ -4,7 +4,6 @@ import hashlib
 import math
 import os
 import re
-from collections import Counter
 from typing import Any, Callable, Optional
 
 from bs4 import BeautifulSoup
@@ -286,13 +285,6 @@ def _cluster_blocks_greedy(
     return clusters
 
 
-# Keywords made purely of word characters can be scored against tokenized
-# text (every occurrence lies within a single token), which lets keyword
-# scoring reuse one tokenization pass instead of rescanning the text per
-# keyword. Anything else (e.g. "$") falls back to an exact substring scan.
-_WORD_ONLY_KEYWORD = re.compile(r"^\w+$", re.UNICODE)
-
-
 def _tag_cluster_text(
     text: str,
     *,
@@ -301,7 +293,6 @@ def _tag_cluster_text(
 ) -> tuple[list[str], dict[str, int]]:
     if top_k <= 0 or not text:
         return [], {}
-    token_counts = Counter(_tokenize_cluster_text(text))
     text_lower = text.lower()
     scores: dict[str, int] = {}
     for tag, keywords in tag_keywords.items():
@@ -312,12 +303,7 @@ def _tag_cluster_text(
             if not keyword:
                 continue
             normalized = str(keyword).lower()
-            if _WORD_ONLY_KEYWORD.fullmatch(normalized):
-                for token, occurrences in token_counts.items():
-                    if normalized in token:
-                        score += occurrences * token.count(normalized)
-            else:
-                score += text_lower.count(normalized)
+            score += text_lower.count(normalized)
         if score > 0:
             scores[tag] = score
     if not scores:

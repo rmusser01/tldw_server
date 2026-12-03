@@ -272,6 +272,41 @@ class TestStage2PromptsSearchNaiveFallback:
         for unsearchable in ("Vardefaulttoken", "Disabledblockcontent", "Disabledblockname"):
             assert prompts_db.search_prompts(unsearchable) == ([], 0), unsearchable
 
+    def test_fts_token_prefix_matches_non_adjacent_and_prefixes(self, prompts_db, monkeypatch) -> None:
+        monkeypatch.delenv("TEST_MODE", raising=False)
+        pid, _, _ = prompts_db.add_prompt(
+            name="Summarize any python script",
+            author="tester",
+            details="A complete developer guide",
+            keywords=["python-guide"],
+            overwrite=False,
+        )
+        # Multi-word non-adjacent query matches via FTS5 token prefix.
+        rows, total = prompts_db.search_prompts("summarize python", search_fields=["name", "details"])
+        assert total == 1
+        assert [int(r["id"]) for r in rows] == [int(pid)]
+
+        # Partial-word prefix query matches via FTS5 token prefix.
+        rows, total = prompts_db.search_prompts("guid", search_fields=["name", "details"])
+        assert total == 1
+        assert [int(r["id"]) for r in rows] == [int(pid)]
+
+        # Punctuation-only query returns empty cleanly without FTS syntax error.
+        assert prompts_db.search_prompts("--- !!!", search_fields=["name", "details"]) == ([], 0)
+
+    def test_unicode_case_insensitive_search_in_listing_mode(self, prompts_db, monkeypatch) -> None:
+        monkeypatch.setenv("TEST_MODE", "1")
+        pid, _, _ = prompts_db.add_prompt(
+            name="Café Éclair Guide",
+            author="tester",
+            details="Résumé notes",
+            overwrite=False,
+        )
+        for query in ("éclair", "ÉCLAIR", "café", "CAFÉ"):
+            rows, total = prompts_db.search_prompts(query)
+            assert total == 1, query
+            assert [int(r["id"]) for r in rows] == [int(pid)], query
+
 
 # =========================================================================
 # Stage 3 — Chat analytics GROUP BY
@@ -543,6 +578,16 @@ class TestStage4KeywordAutocomplete:
         assert search_keywords(reader, "al", limit=100) == ["alpha", "almanac"]
         assert search_keywords(reader, "BETA", limit=1) == ["beta"]
         assert search_keywords(reader, "", limit=2) == ["alpha", "almanac"]
+
+        prefix_reader = SimpleNamespace(
+            fetch_all_keywords=lambda: ["photograph", "graph-theory", "paragraph", "graphics"]
+        )
+        assert search_keywords(prefix_reader, "graph", limit=4) == [
+            "graph-theory",
+            "graphics",
+            "photograph",
+            "paragraph",
+        ]
 
     def test_keyword_endpoint_serves_a_reader_with_only_the_legacy_keyword_list(self) -> None:
         from types import SimpleNamespace

@@ -821,6 +821,18 @@ class JobManager:
             logger.warning(f"Jobs schema backfill for batch_group failed: {exc}")
             return False
 
+    @staticmethod
+    def _pg_transaction(conn: Any) -> Any:
+        """Open a PostgreSQL transaction without closing ``conn``.
+
+        In psycopg3, ``with conn:`` closes unpooled connections on exit, whereas
+        ``with conn.transaction():`` commits/rolls back and leaves ``conn`` open
+        and ``IDLE``. Minimal test doubles that omit ``transaction()`` fall back
+        to ``conn`` itself as a context manager.
+        """
+        tx = getattr(conn, "transaction", None)
+        return tx() if callable(tx) else conn
+
     def _pg_cursor(self, conn):
         from psycopg.rows import dict_row  # type: ignore
 
@@ -2506,7 +2518,7 @@ class JobManager:
             conn = self._connect()
         try:
             if self.backend == "postgres":
-                with conn, self._pg_cursor(conn) as cur:
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
                     cur.execute(
                         "SELECT paused, drain FROM job_queue_controls WHERE domain=%s AND queue=%s", (domain, queue)
                     )
@@ -4867,7 +4879,7 @@ class JobManager:
                 if job_type is not None:
                     where.append("child.job_type = %s")
                     params.append(job_type)
-                with self._pg_cursor(conn) as cur:
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
                     cur.execute(
                         (
                             "SELECT child.id, child.uuid, child.domain, child.job_type, "
@@ -6731,102 +6743,100 @@ class JobManager:
                     workflow_enrollment_projection,
                 )
 
-                enrollment = workflow_enrollment_projection(conn, backend=self.backend)
-                if enrollment == "workflow_capability_version":
-                    where[1] = (
-                        "(leased_until IS NULL OR leased_until <= CASE WHEN workflow_capability_version=1 THEN clock_timestamp() ELSE NOW() END)"
-                    )
-                with (
-                    conn,
-                    self._resource_pg_cursor(
+                with self._pg_transaction(conn):
+                    enrollment = workflow_enrollment_projection(conn, backend=self.backend)
+                    if enrollment == "workflow_capability_version":
+                        where[1] = (
+                            "(leased_until IS NULL OR leased_until <= CASE WHEN workflow_capability_version=1 THEN clock_timestamp() ELSE NOW() END)"
+                        )
+                    with self._resource_pg_cursor(
                         conn, where=" AND ".join(where), params=tuple(params), expired_recovery_limit=batch_size
-                    ) as (cur, mutation),
-                ):
-                    where, params = [mutation.where], list(mutation.params)
-                    counter_deltas: dict[tuple[str, str, str], tuple[int, int]] = {}
-                    cur.execute(
-                        (
-                            "SELECT id, uuid, domain, queue, job_type, owner_user_id, request_id, trace_id, "
-                            f"{enrollment}, "  # nosec B608
-                            "COALESCE(retry_count, 0) AS effective_retry_count, "
-                            "COALESCE(max_retries, %s) AS effective_max_retries, "
-                            "COALESCE(expired_lease_policy, 'consume_retry') AS effective_expired_lease_policy "
-                            f"FROM jobs WHERE {' AND '.join(where)} "  # nosec B608
-                            "ORDER BY leased_until ASC NULLS FIRST, id ASC "
-                            "LIMIT %s FOR UPDATE SKIP LOCKED"
-                        ),
-                        (_DEFAULT_MAX_RETRIES, *params, batch_size),
-                    )
-                    rows = cur.fetchall() or []
-                    for raw_row in rows:
-                        row = dict(raw_row)
-                        if row.get("workflow_capability_version") is not None:
-                            from .operations.workflow_bindings import workflow_backend_hooks
-
-                            result = recover_workflow_expiry_in_transaction(
-                                conn,
-                                backend=self.backend,
-                                locked_root=row,
-                                decode_payload=self._maybe_decrypt_json,
-                                hooks=workflow_backend_hooks(self.backend),
-                            )
-                            if result.receipt is not None:
-                                attrs = {"origin": "recovery"}
-                                if result.receipt.resulting_status == "failed":
-                                    attrs["error_code"] = "no_progress_exhausted"
-                                recovered.append((effect_event_type(result.receipt), row, attrs))
-                            continue
-                        event_type, attrs, requeue = self._transition_expired_legacy_job_postgres(cur, row)
-                        if cur.rowcount != 1:
-                            continue
-
-                        job = {
-                            "id": int(row["id"]),
-                            "uuid": row.get("uuid"),
-                            "domain": row.get("domain"),
-                            "queue": row.get("queue"),
-                            "job_type": row.get("job_type"),
-                            "owner_user_id": row.get("owner_user_id"),
-                            "request_id": row.get("request_id"),
-                            "trace_id": row.get("trace_id"),
-                        }
-                        if counters_enabled:
-                            counter_key = (job["domain"], job["queue"], job["job_type"])
-                            ready_delta, processing_delta = counter_deltas.get(counter_key, (0, 0))
-                            counter_deltas[counter_key] = (
-                                ready_delta + int(requeue),
-                                processing_delta + 1,
-                            )
-                        if outbox_enabled:
-                            cur.execute(
-                                (
-                                    "INSERT INTO job_events(job_id,domain,queue,job_type,event_type,attrs_json,owner_user_id,request_id,trace_id,created_at) "
-                                    "VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,NOW())"
-                                ),
-                                (
-                                    job["id"],
-                                    job["domain"],
-                                    job["queue"],
-                                    job["job_type"],
-                                    event_type,
-                                    json.dumps(attrs),
-                                    job["owner_user_id"],
-                                    job["request_id"],
-                                    job["trace_id"],
-                                ),
-                            )
-                        recovered.append((event_type, job, attrs))
-                    for counter_key in sorted(counter_deltas):
-                        ready_delta, processing_delta = counter_deltas[counter_key]
+                    ) as (cur, mutation):
+                        where, params = [mutation.where], list(mutation.params)
+                        counter_deltas: dict[tuple[str, str, str], tuple[int, int]] = {}
                         cur.execute(
                             (
-                                "INSERT INTO job_counters(domain,queue,job_type,ready_count,scheduled_count,processing_count,quarantined_count) "
-                                "VALUES(%s,%s,%s,%s,0,0,0) ON CONFLICT (domain,queue,job_type) DO UPDATE SET "
-                                "ready_count=job_counters.ready_count + EXCLUDED.ready_count, "
-                                "processing_count=GREATEST(job_counters.processing_count - %s, 0), updated_at=NOW()"
+                                "SELECT id, uuid, domain, queue, job_type, owner_user_id, request_id, trace_id, "
+                                f"{enrollment}, "  # nosec B608
+                                "COALESCE(retry_count, 0) AS effective_retry_count, "
+                                "COALESCE(max_retries, %s) AS effective_max_retries, "
+                                "COALESCE(expired_lease_policy, 'consume_retry') AS effective_expired_lease_policy "
+                                f"FROM jobs WHERE {' AND '.join(where)} "  # nosec B608
+                                "ORDER BY leased_until ASC NULLS FIRST, id ASC "
+                                "LIMIT %s FOR UPDATE SKIP LOCKED"
                             ),
-                            (*counter_key, ready_delta, processing_delta),
+                            (_DEFAULT_MAX_RETRIES, *params, batch_size),
                         )
+                        rows = cur.fetchall() or []
+                        for raw_row in rows:
+                            row = dict(raw_row)
+                            if row.get("workflow_capability_version") is not None:
+                                from .operations.workflow_bindings import workflow_backend_hooks
+
+                                result = recover_workflow_expiry_in_transaction(
+                                    conn,
+                                    backend=self.backend,
+                                    locked_root=row,
+                                    decode_payload=self._maybe_decrypt_json,
+                                    hooks=workflow_backend_hooks(self.backend),
+                                )
+                                if result.receipt is not None:
+                                    attrs = {"origin": "recovery"}
+                                    if result.receipt.resulting_status == "failed":
+                                        attrs["error_code"] = "no_progress_exhausted"
+                                    recovered.append((effect_event_type(result.receipt), row, attrs))
+                                continue
+                            event_type, attrs, requeue = self._transition_expired_legacy_job_postgres(cur, row)
+                            if cur.rowcount != 1:
+                                continue
+
+                            job = {
+                                "id": int(row["id"]),
+                                "uuid": row.get("uuid"),
+                                "domain": row.get("domain"),
+                                "queue": row.get("queue"),
+                                "job_type": row.get("job_type"),
+                                "owner_user_id": row.get("owner_user_id"),
+                                "request_id": row.get("request_id"),
+                                "trace_id": row.get("trace_id"),
+                            }
+                            if counters_enabled:
+                                counter_key = (job["domain"], job["queue"], job["job_type"])
+                                ready_delta, processing_delta = counter_deltas.get(counter_key, (0, 0))
+                                counter_deltas[counter_key] = (
+                                    ready_delta + int(requeue),
+                                    processing_delta + 1,
+                                )
+                            if outbox_enabled:
+                                cur.execute(
+                                    (
+                                        "INSERT INTO job_events(job_id,domain,queue,job_type,event_type,attrs_json,owner_user_id,request_id,trace_id,created_at) "
+                                        "VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,NOW())"
+                                    ),
+                                    (
+                                        job["id"],
+                                        job["domain"],
+                                        job["queue"],
+                                        job["job_type"],
+                                        event_type,
+                                        json.dumps(attrs),
+                                        job["owner_user_id"],
+                                        job["request_id"],
+                                        job["trace_id"],
+                                    ),
+                                )
+                            recovered.append((event_type, job, attrs))
+                        for counter_key in sorted(counter_deltas):
+                            ready_delta, processing_delta = counter_deltas[counter_key]
+                            cur.execute(
+                                (
+                                    "INSERT INTO job_counters(domain,queue,job_type,ready_count,scheduled_count,processing_count,quarantined_count) "
+                                    "VALUES(%s,%s,%s,%s,0,0,0) ON CONFLICT (domain,queue,job_type) DO UPDATE SET "
+                                    "ready_count=job_counters.ready_count + EXCLUDED.ready_count, "
+                                    "processing_count=GREATEST(job_counters.processing_count - %s, 0), updated_at=NOW()"
+                                ),
+                                (*counter_key, ready_delta, processing_delta),
+                            )
             else:
                 where = [
                     "status = 'processing'",
@@ -7027,6 +7037,7 @@ class JobManager:
                 reconciliation_scope["owner_user_id"] = owner_user_id
             self._reconcile_terminal_dependents(**reconciliation_scope, conn=tick_conn)
             # Domain/user inflight limit
+            max_inflight = 0
             try:
                 max_inflight = self._quota_get("JOBS_QUOTA_MAX_INFLIGHT", domain, owner_user_id)
                 if _test_mode:
@@ -7034,7 +7045,7 @@ class JobManager:
                         logger.info(f"[JM TEST] inflight quota={max_inflight} owner={owner_user_id}")
                 if max_inflight and owner_user_id:
                     if self.backend == "postgres":
-                        with self._pg_cursor(tick_conn) as curq:
+                        with self._pg_transaction(tick_conn), self._pg_cursor(tick_conn) as curq:
                             curq.execute(
                                 "SELECT COUNT(*) AS c FROM jobs WHERE domain=%s AND owner_user_id=%s AND status='processing' AND leased_until IS NOT NULL AND leased_until > NOW()",
                                 (domain, owner_user_id),

@@ -543,10 +543,12 @@ def safe_read_file(file_path):
             return 0.0
         return sum(c.isprintable() or c in "\n\r\t" for c in sample) / len(sample)
 
-    # Fast path: utf-8 with a clean prefix short-circuits detection entirely.
+    # Fast path: utf-8 (or utf-8-sig when a BOM is present) with a clean prefix
+    # short-circuits detection entirely.
+    fast_encoding = "utf-8-sig" if raw_data.startswith(b"\xef\xbb\xbf") else "utf-8"
     try:
-        decoded_content = raw_data.decode("utf-8")
-        if _printable_ratio(decoded_content) > 0.90:
+        decoded_content = raw_data.decode(fast_encoding)
+        if decoded_content and _printable_ratio(decoded_content) > 0.90:
             return decoded_content
     except UnicodeDecodeError:
         pass
@@ -554,9 +556,10 @@ def safe_read_file(file_path):
     # Detection on a bounded prefix only (chardet scans everything given;
     # 64KB is ample for encoding detection).
     detected = chardet.detect(raw_data[:65536])
-    if detected['encoding'] is not None and detected['encoding'] not in encodings:
-        encodings.insert(0, detected['encoding'])
-        logging.info(f"Detected encoding: {detected['encoding']}")
+    detected_enc = detected.get('encoding') if isinstance(detected, dict) else None
+    if detected_enc is not None:
+        encodings = [detected_enc] + [e for e in encodings if e.lower() != detected_enc.lower()]
+        logging.info(f"Detected encoding: {detected_enc}")
 
     for encoding in encodings:
         logging.info(f"Trying encoding: {encoding}")

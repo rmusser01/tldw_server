@@ -44,6 +44,43 @@ _DEFAULT_CONVERSATION_STATE = "in-progress"
 _ALLOWED_CONVERSATION_ASSISTANT_KINDS: tuple[str, ...] = ("character", "persona")
 _ALLOWED_PERSONA_MEMORY_MODES: tuple[str, ...] = ("read_only", "read_write")
 _ALLOWED_SCOPE_TYPES: tuple[str, ...] = ("global", "workspace")
+_CONVERSATION_PROJECTION_COLUMNS: frozenset[str] = frozenset(
+    {
+        "id",
+        "root_id",
+        "forked_from_message_id",
+        "parent_conversation_id",
+        "character_id",
+        "title",
+        "rating",
+        "created_at",
+        "last_modified",
+        "deleted",
+        "client_id",
+        "version",
+        "state",
+        "topic_label",
+        "cluster_id",
+        "source",
+        "external_ref",
+        "topic_label_source",
+        "topic_last_tagged_at",
+        "topic_last_tagged_message_id",
+        "assistant_kind",
+        "assistant_id",
+        "persona_memory_mode",
+        "scope_type",
+        "workspace_id",
+        "history_version",
+        "assistant_startup_json",
+        "required_projection_version",
+        "native_creation_operation_kind",
+        "native_creation_operation_id",
+        "native_bundle_json",
+        "create_request_fingerprint",
+        "source_incarnation_id",
+    }
+)
 
 _LIVE_DOCUMENT_CHAT_JOIN = """
     FROM document_chat_links AS link
@@ -322,28 +359,20 @@ class ConversationStore:
         ``{}`` without touching the database.
         """
         settings_by_conversation_id: dict[str, dict[str, Any]] = {}
-        if not conversation_ids:
+        unique_ids = list(dict.fromkeys(conversation_ids))
+        if not unique_ids:
             return settings_by_conversation_id
         try:
             self._ensure_conversation_settings_table()
-            for chunk_start in range(0, len(conversation_ids), 500):
-                chunk = conversation_ids[chunk_start:chunk_start + 500]
-                if self._ctx.backend_type == BackendType.SQLITE:
-                    placeholders = ",".join("?" * len(chunk))
-                    cursor = self._ctx.execute_query(
-                        "SELECT conversation_id, settings_json, settings_version, last_modified "
-                        f"FROM conversation_settings WHERE conversation_id IN ({placeholders})",  # nosec B608 - placeholders only; values bound
-                        tuple(chunk),
-                    )
-                    rows = cursor.fetchall()
-                else:
-                    placeholders = ",".join("%s" * len(chunk))
-                    result = self._ctx.backend.execute(
-                        "SELECT conversation_id, settings_json, settings_version, last_modified "
-                        f"FROM conversation_settings WHERE conversation_id IN ({placeholders})",  # nosec B608 - placeholders only; values bound
-                        tuple(chunk),
-                    )
-                    rows = result.fetchall()
+            for chunk_start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[chunk_start:chunk_start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                cursor = self._ctx.execute_query(
+                    "SELECT conversation_id, settings_json, settings_version, last_modified "
+                    f"FROM conversation_settings WHERE conversation_id IN ({placeholders})",  # nosec B608 - placeholders only; values bound
+                    tuple(chunk),
+                )
+                rows = cursor.fetchall()
                 for row in rows:
                     record = row if isinstance(row, dict) else {
                         "conversation_id": row[0],
@@ -352,8 +381,14 @@ class ConversationStore:
                         "last_modified": row[3],
                     }
                     settings_json = record.get("settings_json")
+                    if isinstance(settings_json, str):
+                        parsed_settings = json.loads(settings_json) if settings_json else {}
+                    elif isinstance(settings_json, dict):
+                        parsed_settings = settings_json
+                    else:
+                        parsed_settings = {}
                     settings_by_conversation_id[str(record.get("conversation_id"))] = {
-                        "settings": json.loads(settings_json) if settings_json else {},
+                        "settings": parsed_settings,
                         "settings_version": record.get("settings_version"),
                         "last_modified": record.get("last_modified"),
                     }
@@ -1457,10 +1492,11 @@ class ConversationStore:
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             eff_ts = "COALESCE(c.last_modified, c.created_at)"
+            eff_ts_utc = f"({eff_ts} AT TIME ZONE 'UTC')"
             bucket_expr = (
-                f"to_char(date_trunc('week', {eff_ts}), 'YYYY-MM-DD')"
+                f"to_char(date_trunc('week', {eff_ts_utc}), 'YYYY-MM-DD')"
                 if group_expr == "week"
-                else f"to_char({eff_ts}, 'YYYY-MM-DD')"
+                else f"to_char({eff_ts_utc}, 'YYYY-MM-DD')"
             )
             range_clause = f"{eff_ts} >= ? AND {eff_ts} <= ?"
             deleted_false = "FALSE"
@@ -1502,6 +1538,47 @@ class ConversationStore:
                 "Database error grouping conversations for client_id {}: {}", client_id, exc
             )
             raise
+
+    def assign_cluster_to_conversations(
+        self,
+        conversation_ids: Sequence[str],
+        cluster_id: str,
+        *,
+        allow_opt_out: bool = False,
+        opt_out_value: str = "opt-out",
+        conn: Any | None = None,
+    ) -> int:
+        """Assign ``cluster_id`` to active conversations in chunked transactions.
+
+        Increments ``version`` and updates ``last_modified`` on every updated row
+        so optimistic concurrency and sync triggers stay consistent. When
+        ``allow_opt_out`` is True, rows currently marked with ``opt_out_value``
+        are left untouched.
+        """
+        unique_ids = list(dict.fromkeys(str(cid) for cid in (conversation_ids or []) if cid))
+        if not unique_ids:
+            return 0
+        normalized_cluster_id = self._ctx.normalize_nullable_text(cluster_id)
+        deleted_false = "FALSE" if self._ctx.backend_type == BackendType.POSTGRESQL else "0"
+        now = self._ctx.utc_now_iso()
+        updated = 0
+        for chunk_start in range(0, len(unique_ids), 500):
+            chunk = unique_ids[chunk_start:chunk_start + 500]
+            placeholders = ",".join("?" * len(chunk))
+            sql = (
+                "UPDATE conversations "
+                "SET cluster_id = ?, version = version + 1, last_modified = ? "
+                f"WHERE id IN ({placeholders}) AND deleted = {deleted_false}"  # nosec B608 - placeholders only; values bound
+            )
+            params: list[Any] = [normalized_cluster_id, now, *chunk]
+            if allow_opt_out:
+                sql += " AND (cluster_id IS NULL OR cluster_id != ?)"
+                params.append(opt_out_value)
+            tx = nullcontext(conn) if conn is not None else self._ctx.transaction()
+            with tx as tx_conn:
+                cursor = tx_conn.execute(sql, tuple(params))
+                updated += int(getattr(cursor, "rowcount", 0) or 0)
+        return updated
 
     def get_conversation_cluster(self, cluster_id: str) -> dict[str, Any] | None:
         query = "SELECT * FROM conversation_clusters WHERE cluster_id = ?"
@@ -2477,18 +2554,30 @@ class ConversationStore:
     ) -> list[dict[str, Any]]:
         client_filter = self._ctx.client_id if client_id is None else client_id
         safe_query = (query or "").strip() or None
-        # Narrow column projection (default keeps the historical c.* shape).
-        safe_projection = [col for col in (projection or []) if col and str(col).strip()]
-        select_columns = ", ".join(safe_projection) if safe_projection else "c.*"
+        # Narrow column projection validated against an explicit allowlist and
+        # qualified with the table alias to prevent SQL injection and FTS ambiguity.
+        if projection:
+            validated_cols: list[str] = []
+            for raw_col in projection:
+                col_name = str(raw_col).strip()
+                if not col_name:
+                    continue
+                if col_name not in _CONVERSATION_PROJECTION_COLUMNS:
+                    raise InputError(f"Unsupported conversation projection column: {col_name!r}")  # noqa: TRY003
+                validated_cols.append(f"c.{col_name}")
+            select_columns = ", ".join(validated_cols) if validated_cols else "c.*"
+        else:
+            select_columns = "c.*"
+
+        is_postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        order_sql = " ORDER BY c.last_modified DESC, c.id ASC"
         pagination_sql = ""
         pagination_params: list[Any] = []
         if limit is not None:
             pagination_sql = " LIMIT ? OFFSET ?"
             pagination_params = [limit, offset]
         elif offset:
-            # PostgreSQL rejects negative LIMIT; LIMIT ALL is standard there
-            # and SQLite accepts it too (>=3.8.6).
-            pagination_sql = " LIMIT ALL OFFSET ?"
+            pagination_sql = " LIMIT ALL OFFSET ?" if is_postgres else " LIMIT -1 OFFSET ?"
             pagination_params = [offset]
 
         if date_field not in {"last_modified", "created_at"}:
@@ -2542,7 +2631,7 @@ class ConversationStore:
             params.extend(filter_params)
             if filters:
                 base_query += " AND " + " AND ".join(filters)
-            base_query += pagination_sql
+            base_query += order_sql + pagination_sql
             params.extend(pagination_params)
             cursor = self._ctx.execute_query(base_query, tuple(params))
             return [dict(row) for row in cursor.fetchall()]
@@ -2594,7 +2683,7 @@ class ConversationStore:
         params.extend(extra_params)
         if filters:
             base_query += " AND " + " AND ".join(filters)
-        base_query += pagination_sql
+        base_query += order_sql + pagination_sql
         params.extend(pagination_params)
 
         try:
