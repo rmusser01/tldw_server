@@ -361,9 +361,11 @@ async def test_snapshot_start_cancellation_keeps_only_child_owned_directory(tmp_
                 await task
             if phase in {"spawn", "readiness"}:
                 assert directories[0].exists()
-                assert runner.status().pid == child.pid
-                await runner.stop()
+                # Retain the generation directory and reaped child for supervisor cleanup.
+                assert runner.snapshot_process is child
+                assert runner.status().pid is None
                 assert child.returncode is not None
+                await runner.stop()
             else:
                 assert not directories[0].exists()
         finally:
