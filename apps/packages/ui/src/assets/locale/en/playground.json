@@ -525,8 +525,6 @@
       "sending": "Sending..."
     },
     "coreTools": "Conversation options",
-    "openuiMode": "Interactive answer",
-    "openuiModeTooltip": "Reply with buttons and forms where useful",
     "toolChoiceLabel": "Tool choice",
     "toolChoiceAuto": "Auto",
     "toolChoiceRequired": "Required",
@@ -763,6 +761,8 @@
     "mcpSelectedSummary": "MCP tools selected: {{choice}}",
     "formattingGuideActive": "Formatting guide on",
     "interactiveResponseActive": "Interactive answer on",
+    "openuiMode": "Interactive answer",
+    "openuiModeTooltip": "Reply with buttons and forms where useful",
     "groups": {
       "researchContext": "Research & context",
       "characterRole": "Character & your role",
