@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { renderWithProviders } from '@web/__tests__/testUtils/renderWithProviders';
@@ -308,6 +308,253 @@ describe('ResearchRunsPage', () => {
       }
       return () => {};
     });
+  });
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: Error) => void;
+    const promise = new Promise<T>((accept, fail) => {
+      resolve = accept;
+      reject = fail;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function mockCompletedSelections() {
+    const runs = ['First', 'Second'].map((name) =>
+      makeRun({
+        id: name,
+        query: name + ' question',
+        status: 'completed',
+        phase: 'completed',
+        latest_checkpoint_id: null,
+      })
+    );
+    mocks.listResearchRuns.mockResolvedValue(runs);
+    mocks.getResearchRun.mockImplementation(async (id: string) =>
+      runs.find((run) => run.id === id)
+    );
+    mocks.subscribeResearchRunEvents.mockImplementation(({ sessionId, onEvent }) => {
+      onEvent({
+        event: 'snapshot',
+        id: 1,
+        payload: makeSnapshot({
+          run: runs.find((run) => run.id === sessionId),
+          checkpoint: null,
+          artifacts: [...makeSnapshot().artifacts, ...makeTrustArtifacts()],
+        }),
+      });
+      return () => {};
+    });
+  }
+
+  it.each(['Load bundle', 'Load plan.json', 'Load trust details'])(
+    'keeps results with their selected run when %s finishes out of order',
+    async (control) => {
+      mockCompletedSelections();
+      const first = deferred<string>();
+      const summary = (id: string) =>
+        id === 'First' ? first.promise : Promise.resolve('Selected second result');
+      mocks.getResearchBundle.mockImplementation(async (id: string) => ({
+        report: await summary(id),
+      }));
+      mocks.getResearchArtifact.mockImplementation(async (id: string) => ({
+        content: await summary(id),
+      }));
+      const user = userEvent.setup();
+      renderWithProviders(<ResearchRunsPage />);
+      await user.click(await screen.findByRole('button', { name: control }));
+      await user.click(screen.getByRole('button', { name: /Second question/ }));
+      await user.click(await screen.findByRole('button', { name: control }));
+      expect((await screen.findAllByText(/Selected second result/))[0]).toBeVisible();
+      await act(async () => {
+        first.resolve('Obsolete first result');
+        await first.promise;
+      });
+      expect(screen.queryAllByText(/Obsolete first result/)).toHaveLength(0);
+      expect(screen.getAllByText(/Selected second result/)[0]).toBeVisible();
+    }
+  );
+
+  it.each(['Load bundle', 'Load plan.json'])(
+    'reports %s failures only for the active run',
+    async (control) => {
+      mockCompletedSelections();
+      const previous = deferred<unknown>();
+      const read = control === 'Load bundle' ? mocks.getResearchBundle : mocks.getResearchArtifact;
+      read
+        .mockReturnValueOnce(previous.promise)
+        .mockRejectedValueOnce(new Error('Selected read failed'));
+      const user = userEvent.setup();
+      renderWithProviders(<ResearchRunsPage />);
+      await user.click(await screen.findByRole('button', { name: control }));
+      await user.click(screen.getByRole('button', { name: /Second question/ }));
+      await act(async () => {
+        previous.reject(new Error('Unselected read failed'));
+      });
+      expect(screen.queryByText('Unselected read failed')).not.toBeInTheDocument();
+      await user.click(await screen.findByRole('button', { name: control }));
+      expect(await screen.findByText('Selected read failed')).toBeVisible();
+    }
+  );
+
+  it('ignores an earlier request after selecting the same run again', async () => {
+    mockCompletedSelections();
+    const firstVisit = deferred<{ report: string }>();
+    mocks.getResearchBundle
+      .mockReturnValueOnce(firstVisit.promise)
+      .mockResolvedValueOnce({ report: 'New visit result' });
+    const user = userEvent.setup();
+    renderWithProviders(<ResearchRunsPage />);
+    await user.click(await screen.findByRole('button', { name: 'Load bundle' }));
+    await user.click(screen.getByRole('button', { name: /Second question/ }));
+    await user.click(screen.getByRole('button', { name: /First question/ }));
+    await user.click(await screen.findByRole('button', { name: 'Load bundle' }));
+    expect(await screen.findByText(/New visit result/)).toBeVisible();
+    await act(async () => {
+      firstVisit.resolve({ report: 'Previous visit result' });
+      await firstVisit.promise;
+    });
+    expect(screen.queryByText(/Previous visit result/)).not.toBeInTheDocument();
+    expect(screen.getByText(/New visit result/)).toBeVisible();
+  });
+
+  it('keeps a new trust request pending when a previous run fails', async () => {
+    mockCompletedSelections();
+    const old = deferred<unknown>();
+    const active = deferred<unknown>();
+    mocks.getResearchArtifact.mockImplementation((id: string) =>
+      id === 'First' ? old.promise : active.promise
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<ResearchRunsPage />);
+    await user.click(await screen.findByRole('button', { name: 'Load trust details' }));
+    await user.click(screen.getByRole('button', { name: /Second question/ }));
+    await user.click(await screen.findByRole('button', { name: 'Load trust details' }));
+    await act(async () => {
+      old.reject(new Error('First trust failed'));
+    });
+    expect(screen.queryByText(/First trust failed/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /loading trust details/i })).toBeDisabled();
+    await act(async () => {
+      active.reject(new Error('Second trust failed'));
+    });
+    expect(await screen.findByText(/Second trust failed/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Load trust details' })).toBeEnabled();
+  });
+
+  it('starts once on repeated submit and permits a deliberate retry after failure', async () => {
+    const pending = deferred<ReturnType<typeof makeRun>>();
+    mocks.createResearchRun.mockReturnValueOnce(pending.promise);
+    const user = userEvent.setup();
+    renderWithProviders(<ResearchRunsPage />);
+    const input = await screen.findByLabelText('Research question');
+    await user.type(input, 'Compare the evidence');
+    const form = screen.getByRole('button', { name: 'Start run' }).closest('form')!;
+    act(() => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    expect(mocks.createResearchRun).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /starting run/i })).toBeDisabled();
+    await act(async () => {
+      pending.reject(new Error('Launch unavailable'));
+    });
+    expect(input).toHaveValue('Compare the evidence');
+    await user.click(screen.getByRole('button', { name: 'Start run' }));
+    expect(mocks.createResearchRun).toHaveBeenCalledTimes(2);
+    expect(
+      await screen.findByRole('heading', { name: 'Selected run: Compare the evidence' })
+    ).toBeVisible();
+    expect(input).toHaveValue('');
+    await user.type(input, 'Another question');
+    await user.click(screen.getByRole('button', { name: 'Start run' }));
+    expect(mocks.createResearchRun).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses the requested id and exact match when a deep link is outside the recent page', async () => {
+    window.history.replaceState({}, '', '/research?run=off-page');
+    const recent = Array.from({ length: 25 }, (_, i) =>
+      makeRun({ id: 'recent-' + i, query: 'Recent question ' + i })
+    );
+    const match = deferred<ReturnType<typeof makeRun>[]>();
+    mocks.listResearchRuns.mockImplementation((_limit?: number, id?: string) =>
+      id ? match.promise : Promise.resolve(recent)
+    );
+    mocks.getResearchRun.mockResolvedValue({
+      id: 'off-page',
+      phase: 'completed',
+      status: 'completed',
+      control_state: 'running',
+    });
+    renderWithProviders(<ResearchRunsPage />);
+    await waitFor(() => expect(mocks.getResearchRun).toHaveBeenCalledWith('off-page'));
+    expect(screen.getByRole('heading', { name: 'Selected run: off-page' })).toBeVisible();
+    await waitFor(() => expect(mocks.listResearchRuns).toHaveBeenCalledWith(1, 'off-page'));
+    await act(async () => {
+      match.resolve([recent[0], makeRun({ id: 'off-page', query: 'Older question' })]);
+    });
+    expect(
+      await screen.findByRole('heading', { name: 'Selected run: Older question' })
+    ).toBeVisible();
+    expect(
+      screen.queryByRole('heading', { name: /^Selected run: Recent question/ })
+    ).not.toBeInTheDocument();
+  });
+
+  it('retries an off-page title when the exact lookup fails', async () => {
+    window.history.replaceState({}, '', '/research?run=off-page');
+    const recent = makeRun({ id: 'recent', query: 'Newer question' });
+    const old = makeRun({ id: 'off-page', query: 'Older question' });
+    const lookup = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Temporary failure'))
+      .mockResolvedValueOnce([old]);
+    mocks.listResearchRuns.mockImplementation((_limit?: number, id?: string) =>
+      id ? lookup() : Promise.resolve([recent])
+    );
+    mocks.getResearchRun.mockResolvedValue({
+      id: old.id,
+      status: 'completed',
+      phase: 'completed',
+      control_state: 'running',
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<ResearchRunsPage />);
+    await waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('heading', { name: 'Selected run: off-page' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Refresh selected run' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Selected run: Older question' })
+    ).toBeVisible();
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('retains an unavailable linked id and recovers through Refresh selected run', async () => {
+    window.history.replaceState({}, '', '/research?run=off-page');
+    const recent = makeRun({ id: 'recent', query: 'Unrelated recent question' });
+    const matched = makeRun({ id: 'off-page', query: 'Recovered question' });
+    mocks.listResearchRuns.mockImplementation(async (_limit?: number, id?: string) =>
+      id ? [matched] : [recent]
+    );
+    mocks.getResearchRun
+      .mockRejectedValueOnce(new Error('Forbidden'))
+      .mockResolvedValue({
+        id: 'off-page',
+        status: 'completed',
+        phase: 'completed',
+        control_state: 'running',
+      });
+    const user = userEvent.setup();
+    renderWithProviders(<ResearchRunsPage />);
+    await waitFor(() => expect(mocks.getResearchRun).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('heading', { name: 'Selected run: off-page' })).toBeVisible();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load this research run.');
+    expect(mocks.listResearchRuns).not.toHaveBeenCalledWith(1, 'off-page');
+    await user.click(screen.getByRole('button', { name: 'Refresh selected run' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Selected run: Recovered question' })
+    ).toBeVisible();
   });
 
   it('shows research-run loading failure and recovers with one manual retry', async () => {

@@ -768,6 +768,7 @@ describe("background proxy web token refresh", () => {
   it.each([
     "/api/v1/writing/manuscripts/scenes/scene-a",
     "/api/v1/writing/manuscripts/projects/project-a/characters?role=protagonist",
+    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships",
     "/api/v1/writing/manuscripts/projects/project-a/world-info?kind=location",
   ])("dispatches the scoped manuscript read %s through the real transport", async (path) => {
     mocks.store.tldwConfig = {

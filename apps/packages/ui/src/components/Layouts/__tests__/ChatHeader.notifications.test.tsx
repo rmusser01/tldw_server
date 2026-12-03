@@ -6,6 +6,16 @@ import type { TFunction } from "i18next"
 
 import { ChatHeader } from "../ChatHeader"
 
+vi.mock("@/design-system/states", async (importOriginal) => {
+  const registry = await importOriginal<typeof import("@/design-system/states")>()
+  return {
+    ...registry,
+    getDesignSystemState(key: keyof typeof registry.DESIGN_SYSTEM_STATES) {
+      const state = registry.getDesignSystemState(key)
+      return key === "auth_required" ? { ...state, label: "Registry sign-in required" } : state
+    }
+  }
+})
 vi.mock("antd", async (importOriginal) => ({
   ...await importOriginal<typeof import("antd")>(),
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -135,6 +145,28 @@ describe("ChatHeader notification lifecycle", () => {
   ] as const)("exposes %s with a truthful accessible name", (state, name) => {
     render(<ChatHeader {...props({ notificationState: state, notificationCount: 0 })} />)
     expect(screen.getByRole("button", { name })).toBeEnabled()
+  })
+
+  it.each([
+    ["shared fallback", undefined, "Registry sign-in required"],
+    ["notification translation", "Connexion requise", "Connexion requise"]
+  ] as const)("uses the %s for the notification sign-in title", async (_, translatedTitle, title) => {
+    const user = userEvent.setup()
+    const resourceT = ((
+      key: string,
+      fallback?: string | { defaultValue?: string }
+    ) => {
+      if (key === "option:header.notificationsSignInTitle" && translatedTitle) {
+        return translatedTitle
+      }
+      return typeof fallback === "string" ? fallback : fallback?.defaultValue || ""
+    }) as TFunction
+    render(<ChatHeader {...props({ notificationState: "auth-required", t: resourceT })} />)
+
+    await user.click(screen.getByRole("button", { name: "Notifications, sign-in required" }))
+
+    const dialog = screen.getByRole("dialog", { name: title })
+    expect(within(dialog).getByText(title)).toBeVisible()
   })
 
   it("renders no notification control while the internal lifecycle is idle", () => {

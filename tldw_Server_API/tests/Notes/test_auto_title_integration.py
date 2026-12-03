@@ -1,7 +1,6 @@
 import asyncio
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,6 +8,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase
 from tldw_Server_API.app.core.Writing import note_title as note_title_module
+from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 
 pytestmark = pytest.mark.integration
 
@@ -43,7 +43,6 @@ def client_user_only(monkeypatch, tmp_path: Path):
     import importlib
 
     from tldw_Server_API.app import main as app_main
-    from tldw_Server_API.app.api.v1.endpoints import notes as notes_module
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 
     # Reload after env tweaks so router gating sees MINIMAL_TEST_APP=0
@@ -83,16 +82,11 @@ def _enable_llm(
         "NOTES_TITLE_DEFAULT_STRATEGY": "heuristic",
         "NOTES_TITLE_MAX_LEN": 1_000,
     }
-    from tldw_Server_API.app.api.v1.endpoints import notes as notes_module
 
     monkeypatch.setattr("tldw_Server_API.app.core.config.settings", settings)
     monkeypatch.setattr(note_title_module, "core_settings", settings)
     adapter = _RecordingAdapter(titles)
-    monkeypatch.setattr(
-        note_title_module,
-        "get_registry",
-        lambda: SimpleNamespace(get_adapter=lambda provider: adapter if provider == "openai" else None),
-    )
+    route_gateway_adapters(monkeypatch, lambda provider: adapter if provider == "openai" else None)
     return adapter
 
 
@@ -125,7 +119,6 @@ def _make_prompts_db_unavailable(
 ) -> None:
     from fastapi import HTTPException
 
-    from tldw_Server_API.app.api.v1.endpoints import notes as notes_module
 
     async def unavailable_direct(_request, _current_user):
         raise HTTPException(status_code=500, detail="Prompts DB unavailable")
@@ -278,7 +271,6 @@ def test_bulk_llm_then_heuristic_preserves_legacy_heuristic_call_shape(
     _enable_llm(monkeypatch, titles=[])
     calls: list[tuple[str, bool]] = []
 
-    from tldw_Server_API.app.api.v1.endpoints import notes as notes_module
 
     def generate_title(content: str, options=None, **kwargs) -> str:
         has_service_prompt = "service_prompt" in kwargs
@@ -425,7 +417,6 @@ def test_disabled_llm_strategy_uses_heuristic_without_loading_prompt(
     client_user_only: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.api.v1.endpoints import notes as notes_module
 
     disabled_settings = {
         "NOTES_TITLE_LLM_ENABLED": False,

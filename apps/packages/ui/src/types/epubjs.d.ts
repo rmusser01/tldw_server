@@ -11,8 +11,21 @@ declare module "epubjs" {
     end?: { cfi: string; href: string }
   }
 
+  export interface EpubSection {
+    index: number
+    href: string
+    url: string
+    document?: Document
+    load: (request: (url: string) => Promise<Document>) => Promise<Element>
+    find: (query: string) => Array<{ cfi: string; excerpt: string }>
+    unload: () => void
+  }
+
   export interface Book {
     open: (input: string | ArrayBuffer, format?: string) => Promise<object>
+    opened: Promise<Book>
+    load: (chapterUrl: string) => Promise<Document>
+    getRange: (cfiRange: string) => Promise<Range>
     ready: Promise<void>
     loaded: { navigation: Promise<void> }
     navigation: { toc: NavItem[] }
@@ -24,13 +37,9 @@ declare module "epubjs" {
       locationFromCfi: (cfi: string) => number | null
       cfiFromLocation: (location: number) => string | null
     }
-    spine: { get: (href: string) => { index: number } | null; length: number }
-    search: (query: string) => Promise<Array<{ cfi: string; excerpt?: string }>>
+    spine: { get: (target: string | number) => EpubSection | null; length: number }
     destroy: () => void
-    renderTo: (
-      element: HTMLElement,
-      options?: Record<string, unknown>
-    ) => Rendition
+    renderTo: (element: HTMLElement, options?: Record<string, unknown>) => Rendition
   }
 
   export interface Rendition {

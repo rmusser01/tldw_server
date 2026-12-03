@@ -340,3 +340,6 @@ async def test_feed_with_some_unreadable_articles_is_partial(monkeypatch, tmp_pa
     assert result["status"] == "partial"  # nosec B101 - Pytest failure-state regression assertion.
     assert entry["status"] == "partial:extraction"  # nosec B101 - Pytest failure-state regression assertion.
     assert entry["error"] == "1 of 2 articles could not be read"  # nosec B101 - Pytest failure-state regression assertion.
+    # The feed answered, so unreadable articles must not count toward pausing it.
+    feed = db.get_source(source.id)
+    assert feed.consec_errors == 0 and feed.last_success_at  # nosec B101 - Pytest failure-state regression assertion.

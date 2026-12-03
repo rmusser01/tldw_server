@@ -31,7 +31,7 @@ Existing unscoped data is associated with a default `Imported Watchlist`. New so
 ## Endpoints
 
 Watchlists:
-- `GET /`
+- `GET /` (`include_summary=true` adds unread, feed and monitor health and next run to each Watchlist)
 - `POST /`
 - `GET /{watchlist_id}`
 - `PATCH /{watchlist_id}`
@@ -82,6 +82,7 @@ Runs:
 Items:
 - `GET /items`
 - `GET /items/smart-counts`
+- `GET /items/stories?item_ids=<id>&item_ids=<id>` (up to 200 ids)
 - `POST /items/batch-update` (batch triage flags)
 - `GET /items/{item_id}`
 - `PATCH /items/{item_id}` (flagging)
@@ -454,6 +455,10 @@ The selected Watchlist review queue is user-facing "Updates" copy in the WebUI w
 
 `GET /items/smart-counts` accepts the same Watchlist, source, search, date, status, and alert filters. It also supports `queue_run_id` for queued-count scoping.
 
+A run records an article every time it meets it. Outside a `run_id` or `job_id` scope, lists and counts show each article once per Watchlist: full text first, then the latest failed or filtered copy, then a repeat. A repeat keeps the read state; getting the full text makes an article unread again. Articles left out by filters are not unread unless `status=filtered` is asked for.
+
+`GET /items/stories` groups the given items that report the same story. Two items are linked when they come from different feeds within three days and share a claim cluster, or have closely matching headlines (at least four shared content words, covering 80% of the shorter one). Items in no story are left out. Claim clusters only exist for items saved to the Media DB with claims extracted and clusters built.
+
 When `include_alert_summary=true`, each item may include:
 - `total`, `unread`, `read`, and `dismissed` alert counts.
 - `highest_severity`, `latest_alert_id`, `latest_alert_status`, and `latest_alert_created_at`.
@@ -483,6 +488,8 @@ A finished run is `succeeded`, `partial`, `failed` or `cancelled` (see `Docs/ADR
 - `failed`: no source was usable, or the run itself failed. No briefing is produced.
 
 `stats.source_statuses` lists every source with its `status`, `error`, `items_found` and `items_ingested`. `error:backoff` is a source waiting to retry after errors; `deferred` is a source waiting because its feed is unchanged or asked for a delay.
+
+A source that cannot be reached 10 times in a row is paused (see `Docs/ADR/116-watchlists-feed-auto-pause.md`): `active` is false and `status` is `paused` or `paused:<code>`. Runs list paused sources in scope; a run with only paused sources is `failed`. Setting `active` to true on an inactive source clears its errors and wait. Sources report `last_success_at`, `consec_errors`, `consec_not_modified` and `defer_until`.
 
 ### Testing a web page as a feed
 

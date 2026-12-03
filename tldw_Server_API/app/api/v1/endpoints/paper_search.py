@@ -198,6 +198,16 @@ def _ingest_paper_search_media(
     )
 
 
+async def _arxiv_ingest_metadata(arxiv_id: str) -> tuple[dict[str, Any], str]:
+    """Resolve metadata and the download URL from the same Atom response."""
+    try:
+        entry, _ = await asyncio.to_thread(Arxiv.get_arxiv_by_id, arxiv_id)
+    except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
+        entry = None
+    metadata = entry or {}
+    return metadata, metadata.get("pdf_url") or f"https://arxiv.org/pdf/{arxiv_id}.pdf"
+
+
 async def _download_pdf_bytes(
     url: str,
     *,
@@ -1073,18 +1083,7 @@ async def arxiv_ingest(
           POST /api/v1/paper-search/arxiv/ingest?arxiv_id=1706.03762&perform_analysis=true
         """
         # Metadata & PDF URL
-        xml_text = Arxiv.fetch_arxiv_xml(arxiv_id) or ""
-        meta = {}
-        if xml_text:
-            try:
-                parsed = Arxiv.parse_arxiv_feed(xml_text.encode("utf-8"))
-                if parsed:
-                    meta = parsed[0]
-            except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                meta = {}
-        pdf_url = Arxiv.fetch_arxiv_pdf_url(arxiv_id)
-        if not pdf_url:
-            pdf_url = f"https://arxiv.org/pdf/{arxiv_id}.pdf"
+        meta, pdf_url = await _arxiv_ingest_metadata(arxiv_id)
         content = await _download_pdf_bytes(pdf_url)
 
         # Process PDF
@@ -3294,27 +3293,7 @@ async def ingest_batch(
 
             # 3) arXiv path
             if arxiv_id and not pdf_url:
-                # Best-effort XML for title/author
-                xml_text = None
-                try:
-                    xml_text = Arxiv.fetch_arxiv_xml(arxiv_id) or ""
-                except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                    xml_text = None
-                meta = {}
-                if xml_text:
-                    try:
-                        parsed = Arxiv.parse_arxiv_feed(xml_text.encode("utf-8"))
-                        if parsed:
-                            meta = parsed[0]
-                    except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                        meta = {}
-                pdf_guess = None
-                try:
-                    pdf_guess = Arxiv.fetch_arxiv_pdf_url(arxiv_id)
-                except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                    pdf_guess = None
-                if not pdf_guess:
-                    pdf_guess = f"https://arxiv.org/pdf/{arxiv_id}.pdf"
+                meta, pdf_guess = await _arxiv_ingest_metadata(arxiv_id)
                 content = await _download_pdf_bytes(pdf_guess)
                 result = await process_pdf_task(
                     file_bytes=content,

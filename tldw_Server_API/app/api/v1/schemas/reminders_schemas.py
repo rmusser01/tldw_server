@@ -115,6 +115,8 @@ NotificationKind = Literal[
     "automation_run_approval_required",
     # New-sign-in alert (TASK-15649), written by core/AuthNZ/sign_in_alert.py.
     "new_sign_in",
+    # What an account take-back paused and removed (TASK-15683), written by core/AuthNZ/take_back_sweep.py.
+    "account_taken_back",
 ]
 
 

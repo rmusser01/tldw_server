@@ -3,6 +3,7 @@
 import React from "react"
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
+import watchlistsEn from "@/assets/locale/en/watchlists.json"
 import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { ItemsTab } from "../ItemsTab"
 import { useWatchlistsStore } from "@/store/watchlists"
@@ -48,6 +49,12 @@ const stableTranslate = (
   fallbackOrOptions?: string | { defaultValue?: string },
   maybeOptions?: Record<string, unknown>
 ) => {
+  if (maybeOptions?.count === 1) {
+    const singular = `${key.replace(/^watchlists:/, "")}_one`
+      .split(".")
+      .reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], watchlistsEn)
+    if (typeof singular === "string") return interpolate(singular, maybeOptions)
+  }
   if (typeof fallbackOrOptions === "string") {
     return interpolate(fallbackOrOptions, maybeOptions)
   }
@@ -411,7 +418,7 @@ describe("ItemsTab batch throughput controls", () => {
     const confirmConfig = uiMocks.modalConfirm.mock.calls[0]?.[0] as Record<string, unknown>
     expect(confirmConfig?.title).toBe("Mark selected updates as reviewed?")
     expect(confirmConfig?.content).toBe(
-      "Scope: selected item. This will mark 1 update as reviewed."
+      "Scope: selected update. This will mark 1 update as read."
     )
 
     await waitFor(() => {
@@ -422,7 +429,7 @@ describe("ItemsTab batch throughput controls", () => {
       })
     })
     expect(serviceMocks.updateScrapedItem).not.toHaveBeenCalled()
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Marked 1 selected item as reviewed.")
+    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Marked 1 selected update as reviewed.")
   })
 
   it("respects persisted page-size, supports mark-page, and persists changed size", async () => {
@@ -447,7 +454,7 @@ describe("ItemsTab batch throughput controls", () => {
     const confirmConfig = uiMocks.modalConfirm.mock.calls[0]?.[0] as Record<string, unknown>
     expect(confirmConfig?.title).toBe("Mark this page of updates as reviewed?")
     expect(confirmConfig?.content).toBe(
-      "Scope: updates on this page. This will mark 2 updates as reviewed."
+      "Scope: updates on this page. This will mark 2 updates as read."
     )
 
     await waitFor(() => {
@@ -494,7 +501,7 @@ describe("ItemsTab batch throughput controls", () => {
     const confirmConfig = uiMocks.modalConfirm.mock.calls[0]?.[0] as Record<string, unknown>
     expect(confirmConfig?.title).toBe("Mark all filtered updates as reviewed?")
     expect(confirmConfig?.content).toBe(
-      "Scope: all filtered updates. This will mark 2 updates as reviewed."
+      "Scope: all filtered updates. This will mark 2 updates as read."
     )
 
     await waitFor(() => {
@@ -1288,7 +1295,7 @@ describe("ItemsTab batch throughput controls", () => {
     const confirmConfig = uiMocks.modalConfirm.mock.calls[0]?.[0] as Record<string, unknown>
     expect(confirmConfig?.title).toBe("Mark all filtered updates as reviewed?")
     expect(confirmConfig?.content).toBe(
-      "Scope: all filtered updates. This will mark 45 updates as reviewed."
+      "Scope: all filtered updates. This will mark 45 updates as read."
     )
 
     await waitFor(() => {
@@ -1376,7 +1383,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
     const confirmConfig = uiMocks.modalConfirm.mock.calls[0]?.[0] as Record<string, unknown>
     expect(confirmConfig?.content).toBe(
-      "Scope: all filtered updates. This will mark 1 update as reviewed."
+      "Scope: all filtered updates. This will mark 1 update as read."
     )
 
     await waitFor(() => {
@@ -1456,7 +1463,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
 
     expect(uiMocks.messageWarning).toHaveBeenCalledWith(
-      "Marked 1 selected item as reviewed; 1 failed."
+      "Marked 1 selected update as reviewed; 1 failed."
     )
     await waitFor(() =>
       expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Reviewed")

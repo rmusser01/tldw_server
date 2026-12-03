@@ -21,6 +21,16 @@ describe("B09 scoped analysis versions", () => {
 })
 describe("Service Prompt scope policy", () => {
   it.each([
+    ["/api/v1/buddies/import-preview", "POST", true],
+    ["/api/v1/buddies/import", "POST", true],
+    ["/api/v1/buddies/import", "GET", false],
+    ["/api/v1/buddies/import/extra", "POST", false],
+    ["https://other.invalid/api/v1/buddies/import", "POST", false]
+  ])("bounds reviewed Buddy archive upload %s %s", (path, method, allowed) => {
+    expect(isServicePromptRequestPath(path, method)).toBe(allowed)
+  })
+
+  it.each([
     ["/api/v1/config/docs-info", "GET", true],
     ["/api/v1/config/docs-info", "POST", false],
     ["/api/v1/config/docs-info/extra", "GET", false],
@@ -118,6 +128,7 @@ describe("Service Prompt scope policy", () => {
   it.each([
     "/api/v1/writing/manuscripts/scenes/scene-a",
     "/api/v1/writing/manuscripts/projects/project-a/characters?role=protagonist",
+    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships",
     "/api/v1/writing/manuscripts/projects/project-a/world-info?kind=location",
   ])("allows only GET for the bounded context read %s", (path) => {
     expect(isServicePromptRequestPath(path, "GET")).toBe(true)
@@ -129,7 +140,7 @@ describe("Service Prompt scope policy", () => {
   it.each([
     "/api/v1/writing/manuscripts/projects/project-a",
     "/api/v1/writing/manuscripts/scenes/scene-a/annotations",
-    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships",
+    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships/relationship-a",
     "/api/v1/writing/manuscripts/projects/%2e%2e/characters",
     "/api/v1/writing/manuscripts/scenes/a%2fb",
     "/api/v1/writing/manuscripts/scenes/a%5cb",

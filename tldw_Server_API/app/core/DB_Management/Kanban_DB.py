@@ -2463,7 +2463,10 @@ END;
         include_archived: bool = False,
         include_deleted: bool = False,
         limit: int = 50,
-        offset: int = 0
+        offset: int = 0,
+        *,
+        name: str | None = None,
+        archived_only: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         """
         List boards for the user with pagination.
@@ -2473,6 +2476,8 @@ END;
             include_deleted: If True, include soft-deleted boards.
             limit: Maximum number of boards to return.
             offset: Number of boards to skip.
+            name: Case-insensitive literal substring of the board name.
+            archived_only: Return archived boards exclusively.
 
         Returns:
             Tuple of (list of boards, total count).
@@ -2483,8 +2488,13 @@ END;
                 conditions = ["user_id = ?"]
                 params: list[Any] = [self.user_id]
 
-                if not include_archived:
+                if archived_only:
+                    conditions.append("archived = 1")
+                elif not include_archived:
                     conditions.append("archived = 0")
+                if name:
+                    conditions.append("instr(lower(name), lower(?)) > 0")
+                    params.append(name)
                 if not include_deleted:
                     conditions.append("deleted = 0")
 
@@ -2502,7 +2512,7 @@ END;
                            deleted, deleted_at, version, metadata
                     FROM kanban_boards
                     WHERE {where_clause}
-                    ORDER BY updated_at DESC
+                    ORDER BY updated_at DESC, id DESC
                     LIMIT ? OFFSET ?
                 """.format_map(locals())  # nosec B608
                 params.extend([limit, offset])
@@ -5343,6 +5353,34 @@ END;
                     (list_id,)
                 )
                 return cur.fetchone()["cnt"]
+            finally:
+                conn.close()
+
+    def get_card_counts_for_list_ids(self, list_ids: list[int]) -> dict[int, int]:
+        """Get non-deleted, non-archived card counts for many lists in batched queries.
+
+        Lists with zero cards are present with value 0. An empty id list
+        returns ``{}`` without querying.
+        """
+        unique_ids = list(dict.fromkeys(list_ids))
+        counts = {list_id: 0 for list_id in unique_ids}
+        if not unique_ids:
+            return counts
+        with self._lock:
+            conn = self._connect()
+            try:
+                for start in range(0, len(unique_ids), 900):
+                    chunk = unique_ids[start:start + 900]
+                    placeholders = ",".join("?" * len(chunk))
+                    cur = conn.execute(
+                        "SELECT list_id, COUNT(*) as cnt FROM kanban_cards "
+                        f"WHERE list_id IN ({placeholders}) AND deleted = 0 AND archived = 0 "  # nosec B608 - placeholders only; values bound
+                        "GROUP BY list_id",
+                        tuple(chunk),
+                    )
+                    for row in cur.fetchall():
+                        counts[row["list_id"]] = row["cnt"]
+                return counts
             finally:
                 conn.close()
 

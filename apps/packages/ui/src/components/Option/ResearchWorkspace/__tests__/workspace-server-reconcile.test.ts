@@ -143,6 +143,101 @@ describe("research workspace server reconciliation", () => {
     expect(result.errors).toEqual([])
   })
 
+  it("recognizes an already selected server row for multiple local media aliases without changing its version", async () => {
+    const client = makeClient([{ id: "server-22", media_id: 77, selected: true }])
+    const result = await reconcileResearchWorkspaceServerState({
+      client,
+      workspaceId: "workspace-1",
+      sources: [
+        makeSource({ id: "local-11", mediaId: 77 }),
+        makeSource({ id: "local-copy", mediaId: 77 })
+      ],
+      selectedSourceIds: ["local-11", "local-copy", "server-22"]
+    })
+
+    expect(client.addWorkspaceSource).not.toHaveBeenCalled()
+    expect(client.updateWorkspaceSourceSelection).not.toHaveBeenCalled()
+    expect(result.skippedSourceIds).toEqual(["local-11", "local-copy"])
+    expect(result.errors).toEqual([])
+  })
+
+  it("uses a returned creation ID for every alias while retaining unresolved IDs and partial errors", async () => {
+    const client = makeClient()
+    client.addWorkspaceSource
+      .mockResolvedValueOnce({ id: "server-created", media_id: 77, selected: false })
+      .mockRejectedValueOnce(new Error("source unavailable"))
+    const result = await reconcileResearchWorkspaceServerState({
+      client,
+      workspaceId: "workspace-1",
+      sources: [
+        makeSource({ id: "local-created", mediaId: 77 }),
+        makeSource({ id: "local-copy", mediaId: 77 }),
+        makeSource({ id: "local-failed", mediaId: 99 })
+      ],
+      selectedSourceIds: ["local-copy", "local-created", "local-failed", "unresolved"]
+    })
+
+    expect(client.addWorkspaceSource).toHaveBeenCalledTimes(2)
+    expect(client.updateWorkspaceSourceSelection).toHaveBeenCalledExactlyOnceWith(
+      "workspace-1", ["server-created", "local-failed", "unresolved"]
+    )
+    expect(result.addedSourceIds).toEqual(["local-created"])
+    expect(result.skippedSourceIds).toEqual(["local-copy"])
+    expect(result.errors).toEqual(["Failed to add source local-failed: source unavailable"])
+  })
+
+  it("prefers an exact source ID over a conflicting media match and includes each selected row once", async () => {
+    const client = makeClient([
+      { id: "server-by-media", media_id: 77, selected: false },
+      { id: "server-exact", media_id: 99, selected: false }
+    ])
+    await reconcileResearchWorkspaceServerState({
+      client,
+      workspaceId: "workspace-1",
+      sources: [
+        makeSource({ id: "server-exact", mediaId: 77 }),
+        makeSource({ id: "local-alias", mediaId: 77 })
+      ],
+      selectedSourceIds: ["server-exact", "local-alias", "server-by-media"]
+    })
+    expect(client.addWorkspaceSource).not.toHaveBeenCalled()
+    expect(client.updateWorkspaceSourceSelection).toHaveBeenCalledExactlyOnceWith(
+      "workspace-1", ["server-exact", "server-by-media"]
+    )
+  })
+
+  it("resolves a selected source after another local alias successfully adds its media", async () => {
+    const client = makeClient()
+    client.addWorkspaceSource
+      .mockRejectedValueOnce(new Error("temporarily unavailable"))
+      .mockResolvedValueOnce({ id: "server-retry", media_id: 77, selected: false })
+    const result = await reconcileResearchWorkspaceServerState({
+      client,
+      workspaceId: "workspace-1",
+      sources: [
+        makeSource({ id: "local-first", mediaId: 77 }),
+        makeSource({ id: "local-retry", mediaId: 77 })
+      ],
+      selectedSourceIds: ["local-first"]
+    })
+    expect(client.updateWorkspaceSourceSelection).toHaveBeenCalledExactlyOnceWith("workspace-1", ["server-retry"])
+    expect(result.errors).toEqual(["Failed to add source local-first: temporarily unavailable"])
+  })
+
+  it("retains the selected server row when an imported media alias has several existing matches", async () => {
+    const client = makeClient([
+      { id: "server-unselected", media_id: 77, selected: false },
+      { id: "server-selected", media_id: 77, selected: true }
+    ])
+    await reconcileResearchWorkspaceServerState({
+      client, workspaceId: "workspace-1",
+      sources: [makeSource({ id: "local-11", mediaId: 77 })],
+      selectedSourceIds: ["local-11"]
+    })
+    expect(client.addWorkspaceSource).not.toHaveBeenCalled()
+    expect(client.updateWorkspaceSourceSelection).not.toHaveBeenCalled()
+  })
+
   it("sends needs-review only for sources explicitly added for review", async () => {
     const client = makeClient()
 

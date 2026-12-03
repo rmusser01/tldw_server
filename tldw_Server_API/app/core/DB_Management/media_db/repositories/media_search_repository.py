@@ -318,7 +318,6 @@ class MediaSearchRepository:
             )
             conditions.extend(keyword_clauses)
             params.extend(keyword_params)
-
         fts_search_active = False
         if search_query:
             like_conditions: list[str] = []

@@ -209,18 +209,57 @@ def create_and_prepare_chacha_db(user_id: int, client_id: str) -> CharactersRAGD
 # --- Default-character seeding ---
 
 
+def _set_default_character_pending(db_instance: CharactersRAGDB, pending: bool) -> None:
+    """Mark whether this instance still needs its default-character ensure run.
+
+    The marker lives on the cached instance, so a rebuilt instance (eviction,
+    shutdown, fresh open) naturally starts without it and is ensured again.
+    """
+    try:
+        db_instance._default_char_ensure_pending = pending
+    except (AttributeError, TypeError):
+        # Instances without attribute storage simply re-ensure on every access.
+        pass
+
+
+def _schedule_default_character_ensure(db_instance: CharactersRAGDB, user_id: int) -> None:
+    """Spawn the default-character ensure task once per cached instance.
+
+    The marker is set when the task is scheduled (before any await) so
+    concurrent requests for the same warm user cannot stack duplicate tasks.
+    On failure the marker is cleared and the next access retries, matching the
+    previous per-request behavior for error paths.
+    """
+    if getattr(db_instance, "_default_char_ensure_pending", False):
+        return
+    _set_default_character_pending(db_instance, True)
+    runtime = get_chacha_runtime()
+    runtime.track(asyncio.create_task(_ensure_default_character_async(db_instance, user_id)))
+
+
 async def _ensure_default_character_async(db_instance: CharactersRAGDB, user_id: int) -> None:
     runtime = get_chacha_runtime()
     loop = asyncio.get_running_loop()
     try:
         future = loop.run_in_executor(runtime.executor(), _ensure_default_character_owned, db_instance)
         runtime.track(future)
-        await asyncio.wait_for(
+        ensure_result = await asyncio.wait_for(
             asyncio.shield(future),
             timeout=5,
         )
+        if ensure_result is None:
+            # Soft failure: the executor path swallows most error paths and
+            # returns None — clear the marker so the next access retries.
+            _set_default_character_pending(db_instance, False)
+            runtime.count("default_char_failures")
+            logger.warning(f"Soft-failed ensuring default character for user {user_id}; will retry on next access.")
+            return
         runtime.count("default_char_ensures")
+    except asyncio.CancelledError:
+        _set_default_character_pending(db_instance, False)
+        raise
     except asyncio.TimeoutError:
+        _set_default_character_pending(db_instance, False)
         runtime.count("default_char_failures")
         logger.warning(f"Timed out ensuring default character for user {user_id}; will retry on next access.")
     except (
@@ -233,6 +272,7 @@ async def _ensure_default_character_async(db_instance: CharactersRAGDB, user_id:
         RuntimeError,
         ValueError,
     ) as e:
+        _set_default_character_pending(db_instance, False)
         runtime.count("default_char_failures")
         logger.warning(
             "Error ensuring default character ({}); continuing; will retry on next access.",
@@ -375,9 +415,8 @@ async def get_chacha_db_for_user_id(user_id: int, client_id: str | None = None) 
     if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
         raise InvalidChaChaOwnerError()
     db_instance = await _open(user_id, client_id)
-    runtime = get_chacha_runtime()
-    if not runtime.shutting_down:
-        runtime.track(asyncio.create_task(_ensure_default_character_async(db_instance, user_id)))
+    if not get_chacha_runtime().shutting_down:
+        _schedule_default_character_ensure(db_instance, user_id)
     return db_instance
 
 
@@ -398,9 +437,8 @@ async def warm_chacha_db_for_user(user_id: int, client_id: str | None = None) ->
         return
     try:
         db_instance = await _open(user_id, client_id)
-        runtime = get_chacha_runtime()
-        runtime.count("warm_startups")
-        runtime.track(asyncio.create_task(_ensure_default_character_async(db_instance, user_id)))
+        get_chacha_runtime().count("warm_startups")
+        _schedule_default_character_ensure(db_instance, user_id)
     # The runtime's errors are RuntimeErrors.
     except (OSError, RuntimeError, ValueError, TypeError) as e:
         logger.warning("Warm-up for ChaChaNotes failed ({})", type(e).__name__)

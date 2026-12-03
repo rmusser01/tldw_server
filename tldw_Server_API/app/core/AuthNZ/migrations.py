@@ -6588,7 +6588,15 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(108, "Add users.previous_email and users.email_changed_at", migration_108_add_users_email_change_columns),
         Migration(109, "Add account security lock columns", migration_109_add_account_lock_columns),
         Migration(110, "Rebuild password_reset_tokens with token_hash", migration_110_rebuild_password_reset_tokens),
+        Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
     ]
+
+
+def migration_111_create_share_library_links(conn: sqlite3.Connection) -> None:
+    """Add recipient library links without changing existing workspace share IDs."""
+    from .share_library_schema import create_share_library_links
+
+    create_share_library_links(conn)
 
 
 def migration_110_rebuild_password_reset_tokens(conn: sqlite3.Connection) -> None:

@@ -207,6 +207,38 @@ export function useDecksQuery(options?: UseFlashcardQueriesOptions & { scope?: S
   return { ...query, data, isSuccess: current && query.isSuccess }
 }
 
+// GET /flashcards/decks returns up to 100 entries by default, without a total.
+const DECK_PAGE_SIZE = 100
+
+export function useReviewDeckCatalog(options: UseFlashcardQueriesOptions, deckId: number | null | undefined) {
+  const catalog = useDecksQuery(options)
+  const missingFromFirstPage = deckId != null && catalog.isFetchedAfterMount &&
+    catalog.isSuccess && catalog.fetchStatus === "idle" && !catalog.isPlaceholderData &&
+    catalog.data !== undefined && !catalog.data.some(deck => deck.id === deckId)
+  const checkLaterPages = missingFromFirstPage && (catalog.data?.length ?? 0) >= DECK_PAGE_SIZE
+  const visibility = buildWorkspaceVisibilityParams(options)
+  const laterPages = useQuery({
+    queryKey: ["flashcards:review-deck", visibility,
+      checkLaterPages ? deckId : null, checkLaterPages ? catalog.dataUpdatedAt : null],
+    enabled: checkLaterPages,
+    queryFn: async ({ signal }) => {
+      for (let offset = DECK_PAGE_SIZE; ; offset += DECK_PAGE_SIZE) {
+        const page = await listDecks({ ...visibility, offset, limit: DECK_PAGE_SIZE, signal })
+        signal.throwIfAborted()
+        if (page.some(deck => deck.id === deckId)) return true
+        if (page.length < DECK_PAGE_SIZE) return false
+      }
+    }
+  })
+  return {
+    data: catalog.data,
+    refetch: catalog.refetch,
+    selectedDeckMissing: missingFromFirstPage && (
+      !checkLaterPages || (laterPages.isSuccess && laterPages.fetchStatus === "idle" && laterPages.data === false)
+    )
+  }
+}
+
 /**
  * Hook for fetching next due card for review
  */

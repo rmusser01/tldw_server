@@ -202,6 +202,7 @@ class ChaChaRuntimeManager:
         max_workers: int = 4,
         init_timeout_secs: float = 30.0,
         watchdog_secs: float = 5.0,
+        health_probe_ttl_secs: float = 60.0,
     ) -> None:
         self._lock = threading.RLock()
         self._shutting_down = False
@@ -209,6 +210,9 @@ class ChaChaRuntimeManager:
         # Read on every get_db, so a test can change them on the instance.
         self.init_timeout_secs = init_timeout_secs
         self.watchdog_secs = watchdog_secs
+        # A cached instance whose last successful health probe is younger than this
+        # TTL is returned without re-probing, removing a per-request thread hop.
+        self.health_probe_ttl_secs = health_probe_ttl_secs
         self._executor: ThreadPoolExecutor | None = None
         self._executor_shutdown = False
         self._executor_lock = threading.Lock()
@@ -424,15 +428,31 @@ class ChaChaRuntimeManager:
             logger.warning("ChaChaNotes health probe failed ({})", type(e).__name__)
             return False
 
+    def _probe_within_ttl(self, db_instance: CharactersRAGDB) -> bool:
+        """Whether a recent successful probe makes re-probing this instance unnecessary."""
+        last_healthy = getattr(db_instance, "_last_healthy_at", None)
+        return (
+            last_healthy is not None
+            and (time.monotonic() - last_healthy) < self.health_probe_ttl_secs
+        )
+
     async def _is_healthy(self, db_instance: CharactersRAGDB) -> bool:
         try:
             result = await asyncio.wait_for(
                 asyncio.to_thread(self._probe, db_instance),
                 timeout=1.0,
             )
-            return bool(result)
         except (asyncio.TimeoutError, OSError, RuntimeError):
             return False
+        if result:
+            # The stamp lives on the cached instance, so a rebuilt one (eviction,
+            # close, fresh open) is probed before its first use.
+            try:
+                db_instance._last_healthy_at = time.monotonic()
+            except (AttributeError, TypeError):
+                # Exotic proxies without attribute storage simply lose the TTL cache.
+                pass
+        return bool(result)
 
     async def get_db(self, key: str, factory: Callable[[], CharactersRAGDB], *, user_id: int) -> CharactersRAGDB:
         """Return a cached owner database or serialize and publish its initialization."""
@@ -445,7 +465,11 @@ class ChaChaRuntimeManager:
             # Re-probing could evict it mid-request (the probe has a 1s deadline)
             # and hand a nested accessor a different instance, splitting one request
             # across two connections that cannot see each other's pending writes.
-            if current_operation_holds_connection(db_instance) or await self._is_healthy(db_instance):
+            if (
+                current_operation_holds_connection(db_instance)
+                or self._probe_within_ttl(db_instance)
+                or await self._is_healthy(db_instance)
+            ):
                 return db_instance
             logger.warning(f"ChaChaNotes cached instance unhealthy for user {user_id}; evicting and rebuilding.")
             with self._cache_lock:
@@ -604,6 +628,7 @@ def get_chacha_runtime() -> ChaChaRuntimeManager:
                     max_workers=max(1, int(os.getenv("CHACHA_EXECUTOR_MAX_WORKERS", "4"))),
                     init_timeout_secs=float(os.getenv("CHACHA_INIT_TIMEOUT_SECS", "30")),
                     watchdog_secs=float(os.getenv("CHACHA_INIT_WATCHDOG_SECS", "5")),
+                    health_probe_ttl_secs=float(os.getenv("CHACHA_HEALTH_PROBE_TTL_SECS", "60")),
                 )
                 logger.debug("Using LRUCache for ChaChaNotes DB instances (maxsize={}).", max_cached)
     return services.chacha_runtime

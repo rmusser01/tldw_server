@@ -8,6 +8,7 @@ import { useWatchlistsStore } from "@/store/watchlists"
 import type { WatchlistTab } from "@/types/watchlists"
 
 const WATCHLIST_TABS: Set<WatchlistTab> = new Set([
+  "all",
   "overview",
   "sources",
   "jobs",

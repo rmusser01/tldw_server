@@ -197,6 +197,31 @@ def test_candidate_hints_mark_missing_key_for_remote_provider(monkeypatch) -> No
     assert result["candidates"][0]["status"] == "missing_key"
 
 
+def test_candidate_hints_mark_unimplemented_provider(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints.get_simplified_embeddings_config",
+        lambda: {
+            "default_provider": "voyage",
+            "default_model": "voyage-3",
+            "providers": [{"name": "voyage", "models": ["voyage-3"], "api_key": "sk-present"}],
+        },
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints.get_allowed_embedding_providers",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints.get_allowed_embedding_models",
+        lambda: None,
+    )
+
+    result = build_embedding_recipe_candidate_hints(user=None)
+
+    candidate = result["candidates"][0]
+    assert candidate["status"] == "disallowed_provider"
+    assert "Provider 'voyage' not implemented for embeddings." in repr(candidate)
+
+
 def test_candidate_hints_include_current_model_when_provider_models_drift(monkeypatch) -> None:
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints.get_simplified_embeddings_config",

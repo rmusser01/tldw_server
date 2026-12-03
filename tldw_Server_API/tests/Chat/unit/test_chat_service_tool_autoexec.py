@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.chat_service import execute_non_stream_call
+from tldw_Server_API.app.core.Chat.prompt_cost_guardrails import PromptCostGuardrailConfig
 from tldw_Server_API.app.core.Chat.tool_auto_exec import (
     ToolExecutionBatchResult,
     ToolExecutionRecord,
@@ -3075,8 +3076,10 @@ async def test_non_stream_provider_fallback_refreshes_run_first_metric_context(
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+@pytest.mark.parametrize("budget_blocked", [False, True], ids=["tool-guard", "cost-guard-first"])
 async def test_tool_autoexec_rejects_multi_choice_fallback_args_before_provider_call(
     monkeypatch: pytest.MonkeyPatch,
+    budget_blocked: bool,
 ) -> None:
     async def fake_log_llm_usage(**_kwargs):
         return None
@@ -3098,6 +3101,11 @@ async def test_tool_autoexec_rejects_multi_choice_fallback_args_before_provider_
     monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fake_fallback_call)
+    monkeypatch.setattr(
+        chat_service,
+        "load_prompt_cost_guardrail_config",
+        lambda: PromptCostGuardrailConfig(enabled=budget_blocked, block_total_estimated_tokens=64),
+    )
 
     provider_manager = _ProviderManagerStub("anthropic")
     primary_error = chat_service.ChatAPIError("primary failed")
@@ -3115,7 +3123,7 @@ async def test_tool_autoexec_rejects_multi_choice_fallback_args_before_provider_
                 {
                     "api_endpoint": fallback_provider,
                     "api_key": "fallback-key",
-                    "messages_payload": [{"role": "user", "content": "hi"}],
+                    "messages_payload": [{"role": "user", "content": "long fallback prompt " * 100}],
                     "model": "claude-3-7-sonnet",
                     "streaming": False,
                     "n": 2,
@@ -3126,11 +3134,15 @@ async def test_tool_autoexec_rejects_multi_choice_fallback_args_before_provider_
         )
 
     assert fallback_provider_called is False
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == {
-        "code": "unsupported_multi_choice_tool_autoexec",
-        "message": "Local tool auto-execution supports one assistant choice per request.",
-    }
+    if budget_blocked:
+        assert exc_info.value.status_code == 413
+        assert exc_info.value.detail["code"] == "prompt_cost_guardrail_block"
+    else:
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == {
+            "code": "unsupported_multi_choice_tool_autoexec",
+            "message": "Local tool auto-execution supports one assistant choice per request.",
+        }
     assert provider_manager.failures == [("openai", "SanitizedProviderStreamError")]
 
 

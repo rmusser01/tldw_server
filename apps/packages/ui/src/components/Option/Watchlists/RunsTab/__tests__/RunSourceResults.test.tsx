@@ -49,6 +49,16 @@ describe("RunSourceResults", () => {
     expect(screen.getByText("29 updates from 2 of 3 sources.")).toBeInTheDocument()
   })
 
+  it("does not count a paused feed as working", () => {
+    renderResults([
+      statuses[0],
+      { source_id: 4, name: "Paused blog", status: "paused:404", error: "Paused after repeated failed checks" }
+    ])
+    expect(screen.getByText("10 updates from 1 of 2 sources.")).toBeInTheDocument()
+    expect(screen.getByText("Paused: Not found (404)")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Edit feed: Paused blog" })).toBeInTheDocument()
+  })
+
   it("offers to fix only the sources with problems", () => {
     const { onEditSource } = renderResults(statuses)
 

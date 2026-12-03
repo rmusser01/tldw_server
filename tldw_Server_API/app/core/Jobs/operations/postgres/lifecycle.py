@@ -458,6 +458,9 @@ def _candidate_sql(command: AcquireJobCommand) -> tuple[str, list[Any]]:
     elif command.job_types is not None:
         sql += " AND job_type = ANY(%s)"
         params.append(list(command.job_types))
+    if command.excluded_owner_ids:
+        sql += " AND (owner_user_id IS NULL OR NOT (owner_user_id = ANY(%s)))"
+        params.append(list(command.excluded_owner_ids))
     sql += _order_clause(command)
     return sql, params
 

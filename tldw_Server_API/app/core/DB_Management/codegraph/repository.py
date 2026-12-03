@@ -121,8 +121,9 @@ class CodeGraphRepository:
         status: str,
         errors: list[str] | tuple[str, ...],
         node_count: int = 0,
+        preserve_existing: bool = False,
     ) -> None:
-        """Insert or update a workspace-relative file inventory row."""
+        """Write a file row, optionally retaining an existing last-known observation."""
         if Path(path).is_absolute():
             raise ValueError("file path must be workspace-relative")
         with self._connection() as conn:
@@ -136,6 +137,7 @@ class CodeGraphRepository:
                 status=status,
                 errors=errors,
                 node_count=node_count,
+                preserve_existing=preserve_existing,
             )
             conn.commit()
 
@@ -180,6 +182,15 @@ class CodeGraphRepository:
                 """
             ).fetchone()
         return _index_run_from_row(row) if row else None
+
+    def file_paths_for_languages(self, languages: Sequence[str]) -> set[str]:
+        """Return stored source paths in the scope of a language-filtered sync."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT path FROM files WHERE language IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(languages)),),
+            )
+            return {row["path"] for row in rows}
 
     def delete_missing_files(self, current_paths: set[str]) -> int:
         """Remove files and graph rows not present in the current discovery set."""
@@ -956,6 +967,7 @@ def _upsert_file(
     status: str,
     errors: list[str] | tuple[str, ...],
     node_count: int = 0,
+    preserve_existing: bool = False,
 ) -> None:
     """Insert or update a file row using an existing transaction."""
     conn.execute(
@@ -971,6 +983,7 @@ def _upsert_file(
             node_count = excluded.node_count,
             status = excluded.status,
             errors = excluded.errors
+        WHERE NOT ?
         """,
         (
             path,
@@ -982,6 +995,7 @@ def _upsert_file(
             int(node_count),
             status,
             json.dumps(list(errors)),
+            preserve_existing,
         ),
     )
 
