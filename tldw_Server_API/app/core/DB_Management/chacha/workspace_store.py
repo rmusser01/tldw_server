@@ -3,6 +3,7 @@ activity, runtime bindings and source-review plans (TASK-13950.22 PR I2)."""
 
 from __future__ import annotations
 
+import collections.abc
 import contextlib
 import json
 import re
@@ -11,7 +12,7 @@ import time
 import unicodedata
 import uuid
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Literal, overload
 
@@ -133,19 +134,6 @@ _WORKSPACE_ARTIFACT_JSON_FIELDS: tuple[tuple[str, str, Any], ...] = (
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
     from tldw_Server_API.app.core.Sharing.clone_models import WorkspaceCloneSnapshot
-
-
-@contextlib.contextmanager
-def _workspace_savepoint(conn: Any) -> Iterator[None]:
-    """Undo just this write when the enclosing transaction belongs to a caller."""
-    conn.execute("SAVEPOINT workspace_write")
-    try:
-        yield
-    except BaseException:
-        conn.execute("ROLLBACK TO SAVEPOINT workspace_write")
-        conn.execute("RELEASE SAVEPOINT workspace_write")
-        raise
-    conn.execute("RELEASE SAVEPOINT workspace_write")
 
 
 class WorkspaceStore:
@@ -6545,3 +6533,16 @@ class WorkspaceStore:
             raise CharactersRAGDBError(f"Failed to delete source review plan: {exc}") from exc  # noqa: TRY003
         except BackendDatabaseError as exc:
             raise CharactersRAGDBError(f"Failed to delete source review plan: {exc}") from exc  # noqa: TRY003
+
+
+@contextlib.contextmanager
+def _workspace_savepoint(conn: Any) -> collections.abc.Iterator[None]:
+    """Undo just this write when the enclosing transaction belongs to a caller."""
+    conn.execute("SAVEPOINT workspace_write")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK TO SAVEPOINT workspace_write")
+        conn.execute("RELEASE SAVEPOINT workspace_write")
+        raise
+    conn.execute("RELEASE SAVEPOINT workspace_write")
