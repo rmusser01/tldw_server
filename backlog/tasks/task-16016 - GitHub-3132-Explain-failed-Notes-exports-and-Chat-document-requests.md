@@ -26,6 +26,7 @@ Report a first-page Notes export request failure as an error in Markdown, CSV, a
 Q14 and related Notes export defect NL-02. Reuse the shared backend failure classifier for localized toast recovery. A failed first request currently returns an empty collection and bypasses the bulk export error handlers. No ADR is needed because this reuses the established request and translation contracts.
 Issue: https://github.com/rmusser01/tldw_server/issues/3132. All 33 focused Notes export, Chat drawer, and error formatter tests passed. The backend classifier suite passed as well. All 14 checked English error strings match the extension mirror and the copy lint from #3735 passed. The full Playground mirror test finds the same two unrelated ACP keys missing on dev and this branch, already covered by #4199. Scoped ESLint reported no new findings and shared UI typecheck matched the 12 existing diagnostics. Bandit found no Python in the touched scope.
 Final verification passed all 57 focused tests. The Chat request-toast test is independent of the drawer typography tests so the related draft remains mergeable.
+Draft PR: https://github.com/rmusser01/tldw_server/pull/4240. Trial merges with the copy lint, drawer typography, Notes save copy, and #4199 were clean. The full English Playground mirror matches in the #4199 trial merge.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
