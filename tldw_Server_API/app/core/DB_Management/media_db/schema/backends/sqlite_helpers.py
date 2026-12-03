@@ -25,6 +25,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media 
 from tldw_Server_API.app.core.DB_Management.media_db.schema.features.fts import (
     ensure_sqlite_fts_structures,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_post_core_structures import (
+    ensure_sqlite_claims_delivery_receipts,
+)
 
 try:
     from loguru import logger
@@ -163,6 +166,7 @@ def ensure_sqlite_post_core_structures(
     conn.executescript(_SQLITE_COLLECTIONS_AND_CONTENT_ITEMS_SQL)
     conn.executescript(db._AUDIO_PRESETS_TABLE_SQL)
     ensure_sqlite_document_workspace_schema(conn)
+    ensure_sqlite_claims_delivery_receipts(db, conn)
     db._ensure_sqlite_visibility_columns(conn)
     db._ensure_sqlite_source_hash_column(conn)
     db._ensure_sqlite_email_schema(conn)
