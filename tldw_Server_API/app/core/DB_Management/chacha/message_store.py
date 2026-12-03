@@ -2493,6 +2493,24 @@ class MessageStore:
     # Message listing / querying
     # ------------------------------------------------------------------
 
+    def get_recent_conversation_text(self, conversation_id: str, limit: int) -> list[dict[str, Any]]:
+        """Read recent active messages for a text prompt without fetching attachment bytes."""
+        if limit <= 0:
+            return []
+        query = """
+            SELECT m.sender, m.content, m.timestamp,
+                   (m.image_mime_type IS NOT NULL OR EXISTS (
+                       SELECT 1 FROM message_images mi WHERE mi.message_id = m.id
+                   )) AS has_image
+            FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+        """
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
+        query += owner_filter + " ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?"
+        cursor = self._ctx.execute_query(query, (conversation_id, *owner_params, limit), read_only=True)
+        columns = [column[0] for column in cursor.description]
+        return [dict(row) if isinstance(row, dict) else dict(zip(columns, row)) for row in cursor.fetchall()]
+
     def get_messages_for_conversation(self, conversation_id: str, limit: int = 100, offset: int = 0,
                                       order_by_timestamp: str = "ASC", include_deleted: bool = False, *,
                                       strict_images: bool = False,
@@ -2595,24 +2613,6 @@ class MessageStore:
         except CharactersRAGDBError as e:
             logger.error(f"Database error fetching messages for conversation ID {conversation_id}: {e}")
             raise
-
-    def get_recent_conversation_text(self, conversation_id: str, limit: int) -> list[dict[str, Any]]:
-        """Read recent active messages for a text prompt without fetching attachment bytes."""
-        if limit <= 0:
-            return []
-        query = """
-            SELECT m.sender, m.content, m.timestamp,
-                   (m.image_mime_type IS NOT NULL OR EXISTS (
-                       SELECT 1 FROM message_images mi WHERE mi.message_id = m.id
-                   )) AS has_image
-            FROM messages m JOIN conversations c ON c.id = m.conversation_id
-            WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
-            ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC
-            LIMIT ?
-        """
-        cursor = self._ctx.execute_query(query, (conversation_id, limit), read_only=True)
-        columns = [column[0] for column in cursor.description]
-        return [dict(row) if isinstance(row, dict) else dict(zip(columns, row)) for row in cursor.fetchall()]
 
     def count_root_messages_for_conversation(self, conversation_id: str) -> int:
         """Count root (parentless) messages for a conversation."""

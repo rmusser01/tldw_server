@@ -172,6 +172,21 @@ class TestDocumentGeneratorService:
         if focus:
             assert "requested event" in context
 
+    def test_timeline_postgres_read_binds_the_database_owner(self, real_db):
+        from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+        from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
+        from tldw_Server_API.app.core.DB_Management.chacha.message_store import MessageStore
+
+        # Exercise the PostgreSQL owner predicate against the real fixture rows.
+        with patch.object(real_db, "execute_query", wraps=real_db.execute_query) as execute:
+            db = SimpleNamespace(backend_type=BackendType.POSTGRESQL, owner_user_id=real_db.owner_user_id,
+                                 client_id="writer-label", execute_query=execute)
+            result = MessageStore(ChaChaContext(db)).get_recent_conversation_text(real_db.test_conversation_id, 1)
+        assert len(result) == 1
+        sql, parameters = execute.call_args.args
+        assert "c.client_id = ?" in sql
+        assert parameters == (real_db.test_conversation_id, real_db.owner_user_id, 1)
+
     def test_timeline_text_read_obeys_limit_and_soft_deletion(self, service, real_db):
         conversation_id = real_db.test_conversation_id
         message = {"conversation_id": conversation_id, "sender": "user", "timestamp": "2050-02-01T10:00:00Z"}
