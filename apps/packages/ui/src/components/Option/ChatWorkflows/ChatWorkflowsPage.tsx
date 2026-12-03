@@ -1498,6 +1498,7 @@ export const ChatWorkflowsPage: React.FC = () => {
             ) : activeRunQuery.isError ? (
               <Alert
                 variant="error"
+                className="break-words"
                 title={<span className="text-text">Unable to load the active workflow run.</span>}
               >
                 <span className="text-text">

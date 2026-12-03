@@ -372,7 +372,8 @@ describe("ChatWorkflowsPage", () => {
   })
 
   it("shows the active run load error and its details as an alert", async () => {
-    state.activeRunError = new Error("The run could not be retrieved.")
+    const diagnostic = "run_error_" + "a".repeat(200)
+    state.activeRunError = new Error(diagnostic)
     render(<ChatWorkflowsPage />)
 
     fireEvent.click(screen.getByRole("button", { name: "Start Run" }))
@@ -380,7 +381,8 @@ describe("ChatWorkflowsPage", () => {
     const panel = await screen.findByRole("tabpanel", { name: "Run" })
     const alert = await within(panel).findByRole("alert")
     expect(alert).toHaveTextContent("Unable to load the active workflow run.")
-    expect(alert).toHaveTextContent("The run could not be retrieved.")
+    expect(alert).toHaveTextContent(diagnostic)
+    expect(alert).toHaveClass("break-words")
   })
 
   it("starts a guided run from the current builder draft", async () => {
@@ -495,6 +497,8 @@ describe("ChatWorkflowsPage", () => {
     })
     expect(screen.getByRole("status", { name: "Workflow run status" })).toBe(runStatus)
     expect(runStatus).toHaveTextContent("Workflow complete")
+    const run = within(screen.getByRole("tabpanel", { name: "Run" }))
+    expect(run.getByText("Workflow complete")).toBeVisible()
 
     fireEvent.click(screen.getByRole("button", { name: "Continue to Chat" }))
 
@@ -529,5 +533,6 @@ describe("ChatWorkflowsPage", () => {
     expect(screen.getByRole("status", { name: "Workflow run status" })).toBe(runStatus)
     expect(runStatus).toHaveTextContent("Workflow canceled")
     expect(runStatus).toHaveTextContent("You can return to the library or launch a fresh run.")
+    expect(run.getByText("Workflow canceled")).toBeVisible()
   })
 })
