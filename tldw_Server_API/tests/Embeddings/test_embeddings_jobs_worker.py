@@ -797,8 +797,8 @@ class _UnreadableStore:
         return False
 
 
-@pytest.mark.asyncio
-async def test_a_worker_that_cannot_read_the_override_store_names_the_settings_it_needs():
+async def _enter_store_and_capture_errors(store: object) -> str:
+    """Enter ``store`` as a worker does; expect the refresh error and return what was logged at ERROR."""
     import contextlib
 
     from loguru import logger as loguru_logger
@@ -810,12 +810,62 @@ async def test_a_worker_that_cannot_read_the_override_store_names_the_settings_i
     try:
         with pytest.raises(LLMProviderOverridesRefreshError):
             async with contextlib.AsyncExitStack() as stack:
-                await jobs_worker._enter_override_store(stack, _UnreadableStore())
+                await jobs_worker._enter_override_store(stack, store)
     finally:
         loguru_logger.remove(sink)
-    text = "".join(messages)
-    for name in ("AUTH_MODE", "DATABASE_URL", "SINGLE_USER_API_KEY", "JWT_SECRET_KEY"):
+    return "".join(messages)
+
+
+_SETTING_NAMES = ("AUTH_MODE", "DATABASE_URL", "SINGLE_USER_API_KEY", "JWT_SECRET_KEY")
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_cannot_read_the_override_store_names_the_settings_it_needs(authnz_users_db):
+    authnz_users_db.touch()  # the file check passes, so the store itself is what fails
+    text = await _enter_store_and_capture_errors(_UnreadableStore())
+    for name in _SETTING_NAMES:
         assert name in text
+    assert "users.db was not found" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_worker_whose_auth_settings_do_not_load_names_the_settings_it_needs(authnz_users_db, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+
+    authnz_users_db.touch()
+    for name in ("SINGLE_USER_API_KEY", "SINGLE_USER_TEST_API_KEY", "API_KEY"):
+        monkeypatch.delenv(name, raising=False)  # no key at all: the settings refuse to load (ValueError)
+    reset_settings()
+    order: list[str] = []
+    text = await _enter_store_and_capture_errors(_RecordingStore(order))
+    for name in _SETTING_NAMES:
+        assert name in text
+    assert order == []
+
+
+@pytest.mark.asyncio
+async def test_single_user_with_a_postgres_url_still_needs_the_api_users_db(monkeypatch, tmp_path):
+    """AuthNZ ignores a PostgreSQL URL in single-user mode and opens ./Databases/users.db, so the check must too."""
+    import tldw_Server_API.app.core.AuthNZ.database as authnz_database
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+
+    # Outside tests: the fallback keeps a PostgreSQL URL under pytest so integration tests can use one.
+    monkeypatch.setattr(authnz_database, "is_test_mode", lambda: False)
+    monkeypatch.setattr(authnz_database, "is_explicit_pytest_runtime", lambda: False)
+    monkeypatch.delenv("TLDW_USER_DB_BACKEND", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pw@postgres:5432/tldw_users")
+    reset_settings()
+    try:
+        order: list[str] = []
+        text = await _enter_store_and_capture_errors(_RecordingStore(order))
+    finally:
+        monkeypatch.undo()
+        reset_settings()
+    assert "users.db was not found" in text
+    assert order == []
+    assert not (tmp_path / "Databases" / "users.db").exists()
 
 
 @pytest.mark.asyncio

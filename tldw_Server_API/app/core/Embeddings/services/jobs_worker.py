@@ -106,23 +106,29 @@ def _policy_job_error(exc: HTTPException) -> EmbeddingsJobError:
 
 _OVERRIDE_STORE_SETTINGS = (
     "Embeddings worker cannot read the admin provider-override store and stops. Give it the API's AUTH_MODE and "
-    "DATABASE_URL, and its SINGLE_USER_API_KEY (single-user) or JWT_SECRET_KEY (multi-user). With SQLite it must also "
-    "mount the API's Databases directory: the API's users.db was not found at {path}."
+    "DATABASE_URL, and its SINGLE_USER_API_KEY (single-user) or JWT_SECRET_KEY (multi-user)."
 )
+_MISSING_USERS_DB = " With SQLite it must also mount the API's Databases directory: the API's users.db was not found at {path}."
 
 
 def _require_authnz_sqlite_file() -> None:
     """Stop before the store is entered when AuthNZ would open a SQLite file that is not there (it would create an empty one)."""
+    from tldw_Server_API.app.core.AuthNZ.database import _apply_single_user_fallback
     from tldw_Server_API.app.core.AuthNZ.settings import _database_url_is_postgres, get_settings
     from tldw_Server_API.app.core.AuthNZ.startup_integrity import _resolve_authnz_sqlite_path
     from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
 
-    cfg = get_settings()
-    if _database_url_is_postgres(cfg.DATABASE_URL):
+    try:
+        cfg = get_settings()
+    except ValueError as exc:  # a missing, placeholder or short key, or multi-user without JWT_SECRET_KEY
+        logger.error(_OVERRIDE_STORE_SETTINGS)
+        raise LLMProviderOverridesRefreshError() from exc
+    # Single-user mode ignores a PostgreSQL URL and opens the default SQLite file, as AuthNZ does.
+    if _database_url_is_postgres(_apply_single_user_fallback(cfg.DATABASE_URL, auth_mode=cfg.AUTH_MODE)):
         return
     path = _resolve_authnz_sqlite_path(database_url=cfg.DATABASE_URL, auth_mode=cfg.AUTH_MODE)
     if path is not None and not path.exists():
-        logger.error(_OVERRIDE_STORE_SETTINGS.format(path=path))
+        logger.error(_OVERRIDE_STORE_SETTINGS + _MISSING_USERS_DB.format(path=path))
         raise LLMProviderOverridesRefreshError()
 
 
@@ -134,7 +140,7 @@ async def _enter_override_store(stack: contextlib.AsyncExitStack, store: Any) ->
     try:
         await stack.enter_async_context(store)
     except LLMProviderOverridesRefreshError:
-        logger.error(_OVERRIDE_STORE_SETTINGS.format(path="the configured DATABASE_URL"))
+        logger.error(_OVERRIDE_STORE_SETTINGS)
         raise
 
 
