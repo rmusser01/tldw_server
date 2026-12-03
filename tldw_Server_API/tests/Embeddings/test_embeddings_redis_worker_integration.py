@@ -1,11 +1,9 @@
 import asyncio
-import contextlib
 
 import pytest
 
 from tldw_Server_API.app.core.Embeddings import redis_pipeline
 from tldw_Server_API.app.core.Embeddings.services import redis_worker
-
 
 pytestmark = pytest.mark.integration
 
@@ -17,9 +15,14 @@ def test_redis_worker_chunking_roundtrip_real_redis(redis_client, monkeypatch, t
     class _SharedClient:
         def __init__(self, client):
             self._client = client
+            self.read_timeouts = []
 
         def __getattr__(self, name):
             return getattr(self._client, name)
+
+        async def xreadgroup(self, *args, **kwargs):
+            self.read_timeouts.append(kwargs["block"])
+            return await self._client.xreadgroup(*args, **kwargs)
 
         async def close(self):
             return None
@@ -51,25 +54,69 @@ def test_redis_worker_chunking_roundtrip_real_redis(redis_client, monkeypatch, t
         "chunk_size": 1000,
         "chunk_overlap": 200,
     }
-    redis_client.run(redis_client.xadd(streams.streams["chunking"], payload))
 
     async def _run_worker_once():
         stop_event = asyncio.Event()
+        db = str((await redis_client.client_info())["db"])
         task = asyncio.create_task(redis_worker._worker_loop("chunking", "test-worker", stop_event))
         try:
+            async with asyncio.timeout(2):
+                while not any(
+                    str(connection["db"]) == db and connection["cmd"] == "xreadgroup" and "b" in connection["flags"]
+                    for connection in await redis_client.client_list()
+                ):
+                    await asyncio.sleep(0.01)
+            await redis_client.xadd(streams.streams["chunking"], payload)
             for _ in range(50):
                 if await redis_client.xlen(streams.streams["embedding"]) > 0:
                     break
                 await asyncio.sleep(0.05)
         finally:
             stop_event.set()
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(task, timeout=1)
-        if not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            await asyncio.wait_for(task, timeout=2)
         return await redis_client.xlen(streams.streams["embedding"])
 
     embedding_len = redis_client.run(_run_worker_once())
     assert embedding_len == 1
+    assert set(shared_client.read_timeouts) == {50}
+
+
+@pytest.mark.asyncio
+async def test_idle_stage_workers_allow_heartbeat_and_shutdown(monkeypatch):
+    from collections import Counter
+
+    from tldw_Server_API.app.core.Infrastructure import redis_factory
+
+    monkeypatch.setenv("EMBEDDINGS_REDIS_ALLOW_STUB", "true")
+    monkeypatch.setattr(redis_factory, "aioredis", None)
+    monkeypatch.setattr(redis_factory, "_ASYNC_STUB_CACHE", {})
+    polls = Counter()
+    intervals = []
+    stop = asyncio.Event()
+    original = redis_factory.InMemoryAsyncRedis.xreadgroup
+
+    async def observe_read(client, group, worker_id, **kwargs):
+        polls[worker_id] += 1
+        intervals.append(kwargs["block"])
+        # Bound the baseline busy loop so the regression reports a failure on old code.
+        if polls[worker_id] > 8:
+            stop.set()
+            return []
+        return await original(client, group, worker_id, **kwargs)
+
+    monkeypatch.setattr(redis_factory.InMemoryAsyncRedis, "xreadgroup", observe_read)
+    monkeypatch.setenv("EMBEDDINGS_REDIS_POLL_INTERVAL_MS", "25")
+    tasks = [asyncio.create_task(redis_worker._worker_loop(stage, stage, stop)) for stage in ("chunking", "embedding")]
+    try:
+        await asyncio.sleep(0)
+        assert set(polls) == {"chunking", "embedding"}
+        assert not stop.is_set()
+        await asyncio.sleep(0.055)
+        stop.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), 1)
+        assert all(1 <= n <= 6 for n in polls.values())
+        assert set(intervals) == {25}
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
