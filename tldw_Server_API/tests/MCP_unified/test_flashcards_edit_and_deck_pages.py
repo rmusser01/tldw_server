@@ -65,6 +65,18 @@ async def test_cloze_conversion_and_subsequent_edits(flashcards):
 
 
 @pytest.mark.asyncio
+async def test_mcp_unrelated_edit_on_legacy_cloze_preserves_front(flashcards):
+    db, call = flashcards
+    deck = db.flashcard_store.add_deck("Deck", workspace_id="study")
+    key = db.flashcard_store.add_flashcard(
+        {"deck_id": deck, "model_type": "cloze", "is_cloze": True, "front": "Legacy front", "back": "Previous"}
+    )
+    await call("update", card_uuid=key, updates={"back": "Edited"})
+    saved = (await call("get", card_uuid=key))["card"]
+    assert (saved["front"], saved["back"]) == ("Legacy front", "Edited")
+
+
+@pytest.mark.asyncio
 async def test_full_final_deck_page_has_no_continuation(flashcards):
     db, call = flashcards
     db.flashcard_store.add_deck("Only", workspace_id="study")
