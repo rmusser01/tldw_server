@@ -698,6 +698,12 @@
   "requestError_rateLimited": {
     "message": "Wait a moment and try again."
   },
+  "requestError_scopeChanged": {
+    "message": "The active server or account changed. Reopen the page and try again."
+  },
+  "requestError_chatRequestFailed": {
+    "message": "Could not complete the chat request."
+  },
   "requestError_connection": {
     "message": "Check the server connection and try again."
   },

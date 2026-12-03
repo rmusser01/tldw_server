@@ -1553,6 +1553,22 @@
   "libraryView": "Library View",
   "notes": "Notes",
   "notesSearch": {
+    "requestErrors": {
+      "importNotes": "Could not import notes.",
+      "refreshAfterImport": "Import finished. Reload Notes to see the latest list.",
+      "loadTags": "Could not load tags.",
+      "deleteTag": "Could not delete the tag.",
+      "renameTag": "Could not rename the tag.",
+      "mergeTags": "Could not merge the tags.",
+      "createManualLink": "Could not create the manual link.",
+      "removeManualLink": "Could not remove the manual link.",
+      "verifyNoteVersion": "Could not check whether the note changed.",
+      "moveToTrash": "Could not move the note to Trash.",
+      "restoreNote": "Could not restore the note.",
+      "restoreNotes": "Could not finish restoring the notes.",
+      "moveNotesToTrash": "Could not finish moving the notes to Trash.",
+      "addTagsToNotes": "Could not finish adding tags to the selected notes."
+    },
     "toolbarHeading1": "Heading 1",
     "toolbarHeading2": "Heading 2",
     "toolbarHeading3": "Heading 3",

@@ -417,6 +417,8 @@
     "forbidden": "Your account does not have permission for this action.",
     "tooLarge": "Try again with less content.",
     "rateLimited": "Wait a moment and try again.",
+    "scopeChanged": "The active server or account changed. Reopen the page and try again.",
+    "chatRequestFailed": "Could not complete the chat request.",
     "connection": "Check the server connection and try again.",
     "retry": "Try again."
   },

@@ -6,6 +6,7 @@ import { createContinueSavedReply, savedReplyActionFeedback } from "./native-his
 import { captureChatDraftSource } from "./chat-draft-transition"
 import { bindActorSceneAfterLoad, captureActorSceneSend, type ActorSceneSend } from "./actor-scene-source"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import type { GreetingSeed } from "@/utils/character-greetings"
 import {
   captureLocalMutationOwner,
@@ -547,6 +548,13 @@ type UseChatActionsOptions = {
   visualIdentityManualExpressionOverride?: string | null;
   setVisualIdentityManualExpressionOverride?: (expressionKey: string) => void;
 };
+
+const describeChatRequestScopeChange = (error: unknown, t: TFunction): string | null => {
+  if (!isRequestConfigScopeChangedError(error)) return null
+  return formatServerRequestErrorToast(
+    error, t("common:requestError.chatRequestFailed", "Could not complete the chat request."), t
+  )
+}
 
 export const useChatActions = ({
   t,
@@ -4986,15 +4994,17 @@ export const useChatActions = ({
         }
       }
     } catch (e) {
-      const errorMessage =
+      const scopeFeedback = describeChatRequestScopeChange(e, t)
+      const errorMessage = scopeFeedback ?? (
         e instanceof Error ? e.message : t("somethingWentWrong")
+      )
       const requestCancelled =
         signal.aborted &&
         isAbortLikeError(e) &&
-        !isRequestConfigScopeChangedError(e)
+        scopeFeedback === null
       if ((!preparingOriginalScene || preparationSourceIsCurrent() ||
         ((e instanceof NativeHistoryBranchRefusal || e instanceof NativeHistoryContextRefusal || e instanceof NativeHistorySettingsReadError || e instanceof NativeHistoryRoleplaySendError) && e.isCurrent())) && (!historyRegenerate || historyRegenerate.isOriginCurrent()) && (!continuationSource || continuationSource.isCurrent()) && !((e instanceof NativeHistoryBranchRefusal || e instanceof NativeHistoryContextRefusal || e instanceof NativeHistorySettingsReadError || e instanceof NativeHistoryRoleplaySendError) && !e.isCurrent()) && !greetingSeed && !requestCancelled && !isChatPromotionIncompleteError(e)) {
-        const preflightMessage = nativeCharacterPreflightMessage(e, t)
+        const preflightMessage = scopeFeedback ?? nativeCharacterPreflightMessage(e, t)
         const roleplayRecovery = !historyRegenerate && !preflightMessage && (e instanceof NativeHistoryRoleplaySendError || isSavedRoleplayConversation(historySelection))
           ? classifyCharacterChatFailureRecovery(e, t)
           : null
@@ -5225,10 +5235,11 @@ export const useChatActions = ({
       )
     } catch (e) {
       if (!replySourceIsCurrent()) return
+      const scopeFeedback = describeChatRequestScopeChange(e, t)
       if (
         signal.aborted &&
         isAbortLikeError(e) &&
-        !isRequestConfigScopeChangedError(e)
+        scopeFeedback === null
       ) {
         return
       }
@@ -5236,7 +5247,7 @@ export const useChatActions = ({
         e instanceof Error ? e.message : t("somethingWentWrong")
       notification.error({
         message: t("error"),
-        description: nativeCharacterPreflightMessage(e, t) ?? errorMessage
+        description: scopeFeedback ?? nativeCharacterPreflightMessage(e, t) ?? errorMessage
       })
     } finally {
       replyServicePromptSnapshot?.release()

@@ -18,6 +18,9 @@ Report a first-page Notes export request failure as an error in Markdown, CSV, a
 <!-- AC:BEGIN -->
 - [x] #1 First-page errors show a plain export failure with relevant recovery instructions. Empty libraries, partial exports, and cancellation keep their own outcomes.
 - [x] #2 Chat document request error toasts also use shared recovery copy and omit raw request information.
+- [x] #3 Show shared recovery guidance for Notes import, tag management, manual link, and Trash request failures.
+- [x] #4 Keep the result of an accepted import distinct from a later list refresh failure.
+- [x] #5 Map the structured request-scope-change error to plain recovery text.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -27,12 +30,15 @@ Q14 and related Notes export defect NL-02. Reuse the shared backend failure clas
 Issue: https://github.com/rmusser01/tldw_server/issues/3132. All 33 focused Notes export, Chat drawer, and error formatter tests passed. The backend classifier suite passed as well. All 14 checked English error strings match the extension mirror and the copy lint from #3735 passed. The full Playground mirror test finds the same two unrelated ACP keys missing on dev and this branch, already covered by #4199. Scoped ESLint reported no new findings and shared UI typecheck matched the 12 existing diagnostics. Bandit found no Python in the touched scope.
 Final verification passed all 57 focused tests. The Chat request-toast test is independent of the drawer typography tests so the related draft remains mergeable.
 Draft PR: https://github.com/rmusser01/tldw_server/pull/4240. Trial merges with the copy lint, drawer typography, Notes save copy, and #4199 were clean. The full English Playground mirror matches in the #4199 trial merge.
+Continuation on the same latest-dev base and the existing unreviewed #4240 draft. The next changes apply its shared toast formatter to Notes management. Keep the transport scope detector and known conflict behavior intact. Use explicit refresh error handling after an accepted import so a retry does not imply that the write failed.
+The shared scope-change recovery also covers the native Chat submit and per-model reply notifications. Keep saved-reply recovery and request cancellation behavior in their existing owner-aware branches.
+The extension passed 192 focused tests across Notes management, export, Chat submit and document requests, and the shared formatter. Verified all 30 English request-feedback keys in the extension mirror and ran the pending Chat and Notes copy lint. Scoped ESLint and shared UI typecheck introduced no findings. Bandit found no Python in the touched scope.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Notes reports a failed first request for any bulk export format. Partial exports, legitimate empty results, and cancellation retain their own feedback. Both Notes bulk exports and Chat document toasts use shared localized recovery based on the request failure.
+Notes bulk exports distinguish failures from empty results. Notes imports, tags, manual links, and Trash actions use shared request recovery feedback. The import stays accepted when the later list refresh fails. Chat document toasts and native chat scope-change notifications use the same formatter, while saved reply recovery remains tailored to that action.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

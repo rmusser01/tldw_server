@@ -1,4 +1,5 @@
 import { classifyBackendUnreachableError } from "@/services/backend-unreachable"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { formatErrorMessage } from "@/utils/format-error-message"
 
 const MAX_ERROR_LENGTH = 220
@@ -8,6 +9,7 @@ const requestRecoveryCopy = {
   forbidden: "Your account does not have permission for this action.",
   tooLarge: "Try again with less content.",
   rateLimited: "Wait a moment and try again.",
+  scopeChanged: "The active server or account changed. Reopen the page and try again.",
   connection: "Check the server connection and try again.",
   retry: "Try again."
 }
@@ -28,8 +30,9 @@ export const formatServerRequestErrorToast = (
   const failure = classifyBackendUnreachableError(error)
   const connectionIssue = failure.kind === "backend_unreachable" &&
     failure.subtype !== "timeout" && failure.subtype !== "server_error"
-  const recovery = requestRecoveryByStatus[failure.status ?? 0] ??
-    (connectionIssue ? "connection" : "retry")
+  const recovery = isRequestConfigScopeChangedError(error)
+    ? "scopeChanged"
+    : requestRecoveryByStatus[failure.status ?? 0] ?? (connectionIssue ? "connection" : "retry")
   return `${summary} ${translate(`common:requestError.${recovery}`, {
     defaultValue: requestRecoveryCopy[recovery]
   })}`
