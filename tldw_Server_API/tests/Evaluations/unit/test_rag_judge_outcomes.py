@@ -117,6 +117,7 @@ async def test_rag_endpoint_serializes_ordered_context_evidence(monkeypatch, tmp
     runtime = AsyncMock()
     handle = SimpleNamespace(api_key=None, app_config={}, provider="openai")
     monkeypatch.setattr(api, "enforce_llm_quota", AsyncMock())
+    monkeypatch.setattr(api, "_estimate_tokens_from_texts", Mock(return_value=1))
     monkeypatch.setattr(
         api, "_resolve_and_validate_eval_provider", AsyncMock(return_value=("openai", "judge", handle, runtime))
     )
