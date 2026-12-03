@@ -549,11 +549,12 @@ type UseChatActionsOptions = {
   setVisualIdentityManualExpressionOverride?: (expressionKey: string) => void;
 };
 
-const describeChatRequestScopeChange = (error: unknown, t: TFunction): string | null => {
+const describeChatRequestScopeChange = (error: unknown, t: TFunction, beforeAdmission = false): string | null => {
   if (!isRequestConfigScopeChangedError(error)) return null
-  return formatServerRequestErrorToast(
-    error, t("common:requestError.chatRequestFailed", "Could not complete the chat request."), t
-  )
+  const summary = beforeAdmission
+    ? t("common:requestError.chatMessageNotAdded", "Your message wasn't added to the chat.")
+    : t("common:requestError.chatRequestFailed", "Could not complete the chat request.")
+  return formatServerRequestErrorToast(error, summary, t)
 }
 
 export const useChatActions = ({
@@ -3760,6 +3761,7 @@ export const useChatActions = ({
       shouldConsumeSteering || turnDynamicUIRequest || turnUserMetadataExtra
     )) return chatSubmitFailed("unsupported_history_action_context")
     let identityPreflightRefused = false
+    let preAdmissionScopeRefusal: (() => boolean) | undefined
     try {
       if (
         isSavedRoleplayConversation(historySelection) &&
@@ -3901,6 +3903,18 @@ export const useChatActions = ({
         usePlaygroundSessionStore.getState().restoreRevision === commandSession.restoreRevision &&
         usePlaygroundSessionStore.getState().sourceSelectionRevision === commandSession.sourceSelectionRevision)
       if (!actorSceneSend.isCurrent()) throw new Error("actor_settings_scope_changed")
+      // These awaits run before a chat mode can admit or display the question.
+      const prepareBeforeAdmission = async <T,>(prepare: () => Promise<T>): Promise<T> => {
+        try {
+          return await prepare()
+        } catch (error) {
+          if (isRequestConfigScopeChangedError(error)) {
+            preAdmissionScopeRefusal = () => commandViewSource.isCurrent() &&
+              actorSceneSend.scene.target.account?.isCurrent() === true
+          }
+          throw error
+        }
+      }
       if (historyServerExistingInput && (
         !historyServerExistingInput.isCurrent() || !historySelection || temporaryChat || compareModeActive ||
         turnResolvedSendMode !== (isPlainSavedQuestion(historyServerExistingInput) ? "plain" : "tracked_character") || isRegenerate || isContinue ||
@@ -3921,11 +3935,16 @@ export const useChatActions = ({
       // Every persisted turn needs an owner, including local Compare and image
       // histories that have no server conversation or service prompt yet.
       if (turnPromptIds.length > 0 || !temporaryChat) {
-        const loadedSnapshot = await loadServicePromptSnapshot(turnPromptIds, {
-          signal, requestScope: actorSceneSend.requestScope
+        const loadedSnapshot = await prepareBeforeAdmission(async () => {
+          const snapshot = await loadServicePromptSnapshot(turnPromptIds, {
+            signal, requestScope: actorSceneSend.requestScope
+          })
+          if (chatDraftOwnerKey(snapshot.requestScope) !== chatDraftOwnerKey(actorSceneSend.requestScope)) {
+            snapshot.release()
+            throw createServicePromptScopeChangedError()
+          }
+          return snapshot
         })
-        if (chatDraftOwnerKey(loadedSnapshot.requestScope) !== chatDraftOwnerKey(actorSceneSend.requestScope))
-          throw createServicePromptScopeChangedError()
         if (compareModeActive) {
           compareServicePromptSnapshot = loadedSnapshot
         } else {
@@ -4739,9 +4758,11 @@ export const useChatActions = ({
             if (temporaryChat) {
               activeHistoryId = "temp"
             } else {
-              const compareTitle = activeHistoryId ? null : buildCompareHistoryTitle(await generateTitle(
-                uniqueModels[0] || effectiveSelectedModel || "", message, message,
-                { signal: compareServicePromptSnapshot.scopeSignal, requestScope: compareServicePromptSnapshot.requestScope }
+              const compareSnapshot = compareServicePromptSnapshot
+              const compareTitle = activeHistoryId ? null : buildCompareHistoryTitle(await prepareBeforeAdmission(() =>
+                generateTitle(uniqueModels[0] || effectiveSelectedModel || "", message, message, {
+                  signal: compareSnapshot.scopeSignal, requestScope: compareSnapshot.requestScope
+                })
               ))
               assertCompareCurrent()
               const existingHistoryId = activeHistoryId
@@ -4994,7 +5015,12 @@ export const useChatActions = ({
         }
       }
     } catch (e) {
-      const scopeFeedback = describeChatRequestScopeChange(e, t)
+      const restoreDraftIsCurrent = !isRegenerate && !isContinue && !greetingSeed &&
+        !historyServerExistingInput && !historyRetryAdmission && !historyRecoveryRetry && !historyEditResend &&
+        !historyRegenerate && !historyEditBoundary && !historyRegenerateBoundary
+        ? preAdmissionScopeRefusal
+        : undefined
+      const scopeFeedback = describeChatRequestScopeChange(e, t, restoreDraftIsCurrent !== undefined)
       const errorMessage = scopeFeedback ?? (
         e instanceof Error ? e.message : t("somethingWentWrong")
       )
@@ -5020,9 +5046,11 @@ export const useChatActions = ({
         setIsProcessing(false)
         setStreaming(false)
       }
-      return requestCancelled
-        ? chatSubmitSkipped("Request cancelled")
-        : { ...chatSubmitFailed(errorMessage), ...(identityPreflightRefused ? { restoreDraft: true as const } : {}) }
+      if (requestCancelled) return chatSubmitSkipped("Request cancelled")
+      if (restoreDraftIsCurrent) return { status: "failed", errorMessage, restoreDraft: true, restoreDraftIsCurrent }
+      return identityPreflightRefused
+        ? { status: "failed", errorMessage, restoreDraft: true }
+        : chatSubmitFailed(errorMessage)
     } finally {
       if (discardCurrentTurnOnAbortSignalRef.current === signal) {
         discardCurrentTurnOnAbortSignalRef.current = null

@@ -5,6 +5,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useChatActions as useRawChatActions } from "../useChatActions";
+import type { ChatSubmitResult } from "../chat-action-utils";
 import {
   HistorySelectionContext,
   useHistorySelection,
@@ -730,6 +731,19 @@ describe("useChatActions Compare service prompt snapshot", () => {
       expect(useStoreMessageOption.getState().history).toEqual(replacementHistory);
       expect(view.options.notification.error).not.toHaveBeenCalled();
     });
+    it("does not restore a draft after normal dispatch started", async () => {
+      normalChatModeMock.mockRejectedValueOnce(createServicePromptScopeChangedError("request_config_scope_changed"));
+      const view = mount(false, false);
+
+      let outcome!: ChatSubmitResult;
+      await act(async () => {
+        outcome = await view.result.current.onSubmit({ message: "Look this up", image: "" });
+      });
+
+      expect(normalChatModeMock).toHaveBeenCalledOnce();
+      expect(outcome).toMatchObject({ status: "failed" });
+      expect(outcome).not.toHaveProperty("restoreDraft");
+    });
     it.each(["publication", "error"])("does not expose a retired per-model reply %s in New", async boundary => {
       const held = deferred<void>();
       const entered = vi.fn();
@@ -1093,7 +1107,7 @@ describe("useChatActions Compare service prompt snapshot", () => {
     );
   });
 
-  it("leaves no shared UI or title state when scoped title generation returns 412", async () => {
+  it("keeps the Comparison draft when scoped title generation refuses the send", async () => {
     const scopeChangedError = Object.assign(new Error("scope changed"), {
       status: 412,
       details: { code: "request_config_scope_changed" },
@@ -1108,10 +1122,13 @@ describe("useChatActions Compare service prompt snapshot", () => {
     options.setMessages.mockClear();
     options.setHistory.mockClear();
 
+    let outcome!: ChatSubmitResult;
     await act(async () => {
-      await result.current.onSubmit({ message: "Compare this", image: "" });
+      outcome = await result.current.onSubmit({ message: "Compare this", image: "" });
     });
 
+    expect(outcome).toMatchObject({ status: "failed", restoreDraft: true });
+    expect(outcome.status === "failed" && outcome.restoreDraftIsCurrent?.()).toBe(true);
     expect(options.setMessages).not.toHaveBeenCalled();
     expect(options.setHistory).not.toHaveBeenCalled();
     expect(runChatPersistenceTransactionMock).not.toHaveBeenCalled();
@@ -1460,16 +1477,17 @@ describe("useChatActions Compare service prompt snapshot", () => {
     });
   });
 
+  const scopeChangeDescription = "Your message wasn't added to the chat. The active server or account changed. Reopen the page and try again.";
   it.each([
-    ["workflow unavailable", new Error("Workflow prompts are unavailable"), "Workflow prompts are unavailable"],
-    [
-      "request scope changed",
-      createServicePromptScopeChangedError("request_config_scope_changed"),
-      "Could not complete the chat request. The active server or account changed. Reopen the page and try again."
-    ]
-  ])("does not create a shared user message or history when snapshot loading fails (%s)", async (_, error, description) => {
+    { name: "workflow unavailable", compareModeActive: true, restoreDraft: false,
+      error: new Error("Workflow prompts are unavailable"), description: "Workflow prompts are unavailable" },
+    ...[true, false].map(compareModeActive => ({
+      name: "request scope changed", compareModeActive, restoreDraft: true,
+      error: createServicePromptScopeChangedError("request_config_scope_changed"), description: scopeChangeDescription
+    }))
+  ])("handles prompt preflight failure ($name, Compare=$compareModeActive)", async ({ error, description, restoreDraft, compareModeActive }) => {
     loadServicePromptSnapshotMock.mockRejectedValueOnce(error);
-    const options = createHookOptions();
+    const options = { ...createHookOptions({ webSearch: compareModeActive }), compareModeActive };
     options.t = (key, fallback?: string | { defaultValue?: string }) =>
       typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key;
     const { result } = renderHook(() =>
@@ -1481,10 +1499,21 @@ describe("useChatActions Compare service prompt snapshot", () => {
     options.setMessages.mockClear();
     options.setHistory.mockClear();
 
+    let outcome!: ChatSubmitResult;
     await act(async () => {
-      await result.current.onSubmit({ message: "Compare this", image: "" });
+      outcome = await result.current.onSubmit({ message: "Compare this", image: "" });
     });
 
+    expect(outcome).toMatchObject({ status: "failed", errorMessage: description });
+    if (restoreDraft) {
+      expect(outcome).toMatchObject({ restoreDraft: true });
+      const sourceIsCurrent = outcome.status === "failed" ? outcome.restoreDraftIsCurrent : undefined;
+      expect(sourceIsCurrent?.()).toBe(true);
+      act(() => { useStoreMessageOption.getState().startNewChatDraft(); });
+      expect(sourceIsCurrent?.()).toBe(false);
+    } else {
+      expect(outcome).not.toHaveProperty("restoreDraft");
+    }
     expect(options.setMessages).not.toHaveBeenCalled();
     expect(options.setHistory).not.toHaveBeenCalled();
     expect(generateTitleMock).not.toHaveBeenCalled();

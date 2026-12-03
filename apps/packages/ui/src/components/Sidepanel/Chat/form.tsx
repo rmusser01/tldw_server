@@ -2464,7 +2464,7 @@ export const SidepanelForm = ({
             markPromptAssistAttemptSaved(promptAssistAttemptId, true)
             clearDraft(promptAssistAttemptId)
           } else if (shouldRestoreDraftAfterSubmit(outcome)) {
-            restorePromptAssistAttempt(promptAssistAttemptId)
+            restorePromptAssistAttempt(promptAssistAttemptId, outcome.status === "failed" ? outcome.restoreDraftIsCurrent : undefined)
           }
         },
         onSendError: () => {

@@ -21,6 +21,7 @@ Report a first-page Notes export request failure as an error in Markdown, CSV, a
 - [x] #3 Show shared recovery guidance for Notes import, tag management, manual link, and Trash request failures.
 - [x] #4 Keep the result of an accepted import distinct from a later list refresh failure.
 - [x] #5 Map the structured request-scope-change error to plain recovery text.
+- [x] #6 Keep unsent composer text after a structured scope refusal before admission, subject to the original draft and account guard.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -33,12 +34,14 @@ Draft PR: https://github.com/rmusser01/tldw_server/pull/4240. Trial merges with 
 Continuation on the same latest-dev base and the existing unreviewed #4240 draft. The next changes apply its shared toast formatter to Notes management. Keep the transport scope detector and known conflict behavior intact. Use explicit refresh error handling after an accepted import so a retry does not imply that the write failed.
 The shared scope-change recovery also covers the native Chat submit and per-model reply notifications. Keep saved-reply recovery and request cancellation behavior in their existing owner-aware branches.
 The extension passed 192 focused tests across Notes management, export, Chat submit and document requests, and the shared formatter. Verified all 30 English request-feedback keys in the extension mirror and ran the pending Chat and Notes copy lint. Scoped ESLint and shared UI typecheck introduced no findings. Bandit found no Python in the touched scope.
+Q14 and §10.4: mark the verified prompt and Compare title preflight cases as restorable. Reuse the submission result and check the live source before changing composer state.
+The Chat composer restores its own draft after a typed scope refusal during prompt loading or Compare title generation. The submitted result includes the originating account and view check, and both composers check it again before restoring text. All 250 focused tests passed. The 30 updated English strings match the extension mirror. Scoped ESLint found no new warnings or errors, and shared UI typecheck reported the same 12 dev diagnostics. The diff copy lint passed; Bandit found no Python in the touched scope.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Notes bulk exports distinguish failures from empty results. Notes imports, tags, manual links, and Trash actions use shared request recovery feedback. The import stays accepted when the later list refresh fails. Chat document toasts and native chat scope-change notifications use the same formatter, while saved reply recovery remains tailored to that action.
+Notes bulk exports distinguish failures from empty results. Notes imports, tags, manual links, and Trash use shared request recovery feedback. An accepted import remains accepted if the list refresh fails. Chat document toasts and scope-change notifications use the same localized formatter. The WebUI and side panel restore still-owned unsent drafts after the known pre-admission prompt and Compare title refusals. Saved reply recovery stays action-specific.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
