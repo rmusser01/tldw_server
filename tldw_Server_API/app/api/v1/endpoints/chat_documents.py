@@ -15,17 +15,17 @@ from loguru import logger
 from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
 
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.chat_documents_deps import get_document_generator_service
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.document_generator_schemas import (
     AsyncGenerationResponse,
     BulkGenerateRequest,
     BulkGenerateResponse,
     DocumentListResponse,
-    DocumentType as DocType,
     GeneratedDocument,
     GenerateDocumentRequest,
     GenerateDocumentResponse,
@@ -34,7 +34,11 @@ from tldw_Server_API.app.api.v1.schemas.document_generator_schemas import (
     PromptConfigResponse,
     SavePromptConfigRequest,
 )
+from tldw_Server_API.app.api.v1.schemas.document_generator_schemas import (
+    DocumentType as DocType,
+)
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     DaemonCapacityError,
@@ -45,6 +49,8 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.Chat.document_generator import (
     DocumentGeneratorService,
     DocumentType,
+)
+from tldw_Server_API.app.core.Chat.document_generator import (
     GenerationStatus as GenStatus,
 )
 from tldw_Server_API.app.core.Chat.streaming_utils import (
@@ -69,8 +75,6 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     ProviderCredentialRuntime,
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
-import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 
 router = APIRouter()
 MAX_GENERATED_DOCUMENTS_OFFSET = 10_000
@@ -743,6 +747,8 @@ async def generate_document(
             type(e).__name__,
         )
         raise map_db_error_to_http(e) from e
+    except CharactersRAGDBError as e:
+        raise map_db_error_to_http(e, default_detail="Failed to generate document") from e
     except ChatAPIError as e:
         logger.error(
             "API error generating document error_type={}",
@@ -970,6 +976,34 @@ async def list_generated_documents(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to list generated documents",
+        ) from e
+
+
+# Literal GET routes must precede their one-segment ID route.
+@router.get(
+    "/documents/statistics",
+    response_model=GenerationStatistics,
+    summary="Get generation statistics",
+    description="Aggregate statistics across generated documents (counts, durations, errors).",
+    tags=["chat-documents"],
+)
+async def get_generation_statistics(
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    service_cls: type[DocumentGeneratorService] = Depends(get_document_generator_service),
+) -> GenerationStatistics:
+    """Get statistics about document generation."""
+    try:
+        return GenerationStatistics(**service_cls(db).get_generation_statistics())
+    except CharactersRAGDBError as e:
+        raise map_db_error_to_http(e, default_detail="Failed to get generation statistics") from e
+    except _CHAT_DOCS_NONCRITICAL_EXCEPTIONS as e:
+        logger.error(
+            "Error getting generation statistics error_type={}",
+            type(e).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to get generation statistics",
         ) from e
 
 
@@ -1219,77 +1253,4 @@ async def bulk_generate_documents(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create bulk generation jobs",
-        ) from e
-
-
-@router.get(
-    "/documents/statistics",
-    response_model=GenerationStatistics,
-    summary="Get generation statistics",
-    description="Aggregate statistics across generated documents (counts, durations, errors).",
-    tags=["chat-documents"],
-)
-async def get_generation_statistics(
-    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
-    service_cls: type[DocumentGeneratorService] = Depends(get_document_generator_service),
-) -> GenerationStatistics:
-    """Get statistics about document generation."""
-    try:
-        service = service_cls(db)
-
-        all_docs = service.get_generated_documents(limit=1000)
-
-        if not all_docs:
-            return GenerationStatistics(
-                total_documents=0,
-                by_type={},
-                by_provider={},
-                average_generation_time_ms=0,
-                total_tokens_used=None,
-                last_generated=None,
-                most_used_model=None,
-            )
-
-        by_type: dict[str, int] = {}
-        by_provider: dict[str, int] = {}
-        total_time = 0
-        total_tokens = 0
-        models: dict[str, int] = {}
-
-        for doc in all_docs:
-            doc_type = doc["document_type"]
-            by_type[doc_type] = by_type.get(doc_type, 0) + 1
-
-            provider = doc["provider"]
-            by_provider[provider] = by_provider.get(provider, 0) + 1
-
-            total_time += doc.get("generation_time_ms", 0)
-
-            if doc.get("token_count"):
-                total_tokens += doc["token_count"]
-
-            model = doc["model"]
-            models[model] = models.get(model, 0) + 1
-
-        most_used_model = max(models, key=models.get) if models else None
-
-        last_doc = max(all_docs, key=lambda d: d["created_at"])
-
-        return GenerationStatistics(
-            total_documents=len(all_docs),
-            by_type=by_type,
-            by_provider=by_provider,
-            average_generation_time_ms=total_time / len(all_docs) if all_docs else 0,
-            total_tokens_used=total_tokens if total_tokens > 0 else None,
-            last_generated=last_doc["created_at"],
-            most_used_model=most_used_model,
-        )
-    except _CHAT_DOCS_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(
-            "Error getting generation statistics error_type={}",
-            type(e).__name__,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to get generation statistics",
         ) from e
