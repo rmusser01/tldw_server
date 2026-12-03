@@ -126,8 +126,8 @@ class DatasetLoader:
 
     @staticmethod
     def stream_large_file(source: str, format: str = 'jsonl',
-                         chunk_size: int = 1000) -> Generator[list[dict[str, Any]], None, None]:
-        """Stream large datasets in chunks."""
+                         chunk_size: int = 1000, *, delimiter: str = ',') -> Generator[list[dict[str, Any]], None, None]:
+        """Stream records in chunks, using the supplied delimiter for CSV sources."""
         if format == 'jsonl':
             chunk = []
 
@@ -161,7 +161,7 @@ class DatasetLoader:
             if format == 'json':
                 data = DatasetLoader.load_json(source)
             elif format == 'csv':
-                data = DatasetLoader.load_csv(source)
+                data = DatasetLoader.load_csv(source, delimiter=delimiter)
             else:
                 raise ValueError(f"Unsupported format for streaming: {format}")
 
@@ -363,6 +363,8 @@ def load_benchmark_dataset(benchmark_name: str,
                           **kwargs) -> list[dict[str, Any]]:
     """Load dataset for a specific benchmark.
 
+    For generic CSV sources, pass delimiter to select a field separator other than comma.
+
     Args:
         benchmark_name: Name of the benchmark
         source: Optional custom source (file, URL, or HF dataset)
@@ -405,7 +407,7 @@ def load_benchmark_dataset(benchmark_name: str,
         elif source.endswith('.json'):
             data = DatasetLoader.load_json(source)
         elif source.endswith('.csv'):
-            data = DatasetLoader.load_csv(source)
+            data = DatasetLoader.load_csv(source, delimiter=kwargs.get('delimiter', ','))
         else:
             logger.error(f"Cannot determine format for source: {source}")
             return []
