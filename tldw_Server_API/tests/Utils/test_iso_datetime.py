@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from pydantic import TypeAdapter
 
-from tldw_Server_API.app.core.Utils.iso_datetime import UtcDatetime, parse_iso_utc, utc_now_iso
+from tldw_Server_API.app.core.Utils.iso_datetime import UtcDatetime, parse_iso_utc, utc_iso_sort_key, utc_now_iso
 
 _EXPECTED = datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 
@@ -37,6 +37,14 @@ def test_fractional_seconds_are_kept():
 @pytest.mark.parametrize("value", [None, "", "   ", "garbage", "2024-13-40", 1700000000, object()])
 def test_unparseable_input_is_none_never_now(value):
     assert parse_iso_utc(value) is None
+
+
+@pytest.mark.unit
+def test_utc_sort_keys_preserve_microseconds_and_handle_unrepresentable_bounds():
+    instant = "2025-01-01T23:59:59.000001+00:00"
+    assert utc_iso_sort_key("2025-01-02 00:59:59.000001+01:00") == instant
+    assert utc_iso_sort_key("2025-01-01 23:59:59") < instant
+    assert utc_iso_sort_key("0001-01-01T00:00:00+02:00") is None
 
 
 @pytest.mark.unit
