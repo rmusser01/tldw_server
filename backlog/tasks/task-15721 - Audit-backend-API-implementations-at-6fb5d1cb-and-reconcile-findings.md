@@ -330,6 +330,7 @@ Both merge orders for the four PRs produced the same tree on dev 87cd1eb0e5. Com
 PR #4268 records the reconciliation for the open A/B scoring (#4265), significance (#3936) and retention (#4053) changes. Their four-way composition passed 98 tests on Python 3.14, with 11 PostgreSQL skips. The #4269 engine merged cleanly with #4258 and passed 61 combined checks. The older #3480 changes judge dispatch too and will need reconciliation if both land.
 
 The next groups confirmed on dev are claim-vector replacement and retry (.2433), streaming claim verification and incremental segmentation (.2439/.2440), and RAG query expansion and deterministic synonym rewriting (.2445/.2446). In the current inventory 1,854 findings are To Do, 559 In Progress and 57 Done.
+Verified one earlier finding on merged dev. TASK-15721.2184 is Done after PRs #3497 and #4150 landed. The merged benchmark API and dataset suites passed 35 tests. Six real evaluators scored an offline sample and five retired names returned a named 404. The original two historical acceptance boxes remain unchecked under owner decision D1. Current inventory after this closure: 1,854 To Do, 558 In Progress and 58 Done.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
