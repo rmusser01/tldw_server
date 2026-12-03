@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
     DatabaseError,
+    InactiveMediaParentError,
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
@@ -78,7 +79,7 @@ class DocumentVersionsRepository:
 
                 media_info = self._lock_active_parent(conn, media_id)
                 if not media_info:
-                    raise InputError(f"Parent Media ID {media_id} not found or deleted.")  # noqa: TRY003, TRY301
+                    raise InactiveMediaParentError(f"Parent Media ID {media_id} not found or deleted.")  # noqa: TRY003, TRY301
                 media_uuid = media_info["uuid"]
 
                 next_version_row = _fetchone(

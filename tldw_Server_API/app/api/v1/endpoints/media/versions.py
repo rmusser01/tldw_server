@@ -42,6 +42,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
     DatabaseError,
+    InactiveMediaParentError,
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
@@ -427,6 +428,8 @@ async def create_version(
                 detail="Media not found after version creation",
             )
         return MediaDetailResponse(**details)
+    except InactiveMediaParentError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media not found or deleted") from exc
     except InputError as exc:
         logger.warning(
             "Cannot create version for media {}: {}",

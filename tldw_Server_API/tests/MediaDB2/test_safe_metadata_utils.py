@@ -9,6 +9,8 @@ class _FakeMetadataDB:
         from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 
         self.backend_type = BackendType.SQLITE
+        self.client_id = "writer"
+        self.events = []
         self.index_error = index_error
         self.queries = []
 
@@ -16,7 +18,10 @@ class _FakeMetadataDB:
         self.queries.append((query, params, connection))
         if "DocumentVersionIdentifiers" in query and self.index_error is not None:
             raise self.index_error
-        return SimpleNamespace(rowcount=1)
+        return SimpleNamespace(rowcount=1, fetchone=lambda: {"uuid": "uuid", "version": 2})
+
+    def _log_sync_event(self, *args, **kwargs):
+        self.events.append((args, kwargs))
 
 
 def test_normalize_safe_metadata_doi_valid():

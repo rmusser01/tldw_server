@@ -338,6 +338,7 @@ def test_caught_identifier_failure_only_rolls_back_the_version_operation(version
 def test_suppressed_version_update_does_not_write_identifiers_or_report_success(version_store):
     db, _, client, _, media_id, url = version_store
     before = _index(db, media_id)
+    cursor = db.get_sync_log_entries()[-1]["change_id"]
     if db.backend_type.value == "postgresql":
         db.execute_query(
             "CREATE FUNCTION ignore_test_version() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'",
@@ -354,6 +355,7 @@ def test_suppressed_version_update_does_not_write_identifiers_or_report_success(
         )
     response = client.patch(url + "/metadata", json={"safe_metadata": {"pmid": "55"}})
     assert response.status_code == 409  # nosec B101
+    assert db.get_sync_log_entries(cursor) == []
     assert _index(db, media_id) == before  # nosec B101
 
 
@@ -519,3 +521,122 @@ def test_reference_merge_preserves_a_public_edit_and_targets_the_latest_version(
     assert (rows[-1]["pmid"], rows[-1]["doi"]) == ("61", "10.1000/reference")  # nosec B101
     if rollover:
         assert json.loads(rows[0]["safe_metadata"]) == {"historical": {"source": "archive"}}  # nosec B101
+
+
+def _version_state(db, uuid):
+    row = db.execute_query(
+        """SELECT dv.uuid, dv.version, dv.client_id, dv.safe_metadata, dv.last_modified,
+                  i.doi, i.pmid, i.pmcid, i.arxiv_id, i.s2_paper_id
+           FROM DocumentVersions dv LEFT JOIN DocumentVersionIdentifiers i ON i.dv_id=dv.id WHERE dv.uuid=?""",
+        (uuid,),
+    ).fetchone()
+    return dict(row)
+
+
+def _wire_event(event):
+    """Convert the cursor's unpacked JSON into the client engine's change envelope."""
+    return {**event, "timestamp": str(event["timestamp"]), "payload": json.dumps(event["payload"])}
+
+
+@pytest.mark.parametrize(
+    "method,path", [("PATCH", "/metadata"), ("PUT", "/versions/2/metadata"), ("POST", "/versions/advanced")]
+)
+def test_inplace_version_emits_one_replayable_metadata_change(version_store, method, path, monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.Sync.Sync_Client import ClientSyncEngine
+
+    db, _, client, _, media_id, url = version_store
+    # The write must record the editor even when a different device authored the original version.
+    with monkeypatch.context() as seed:
+        seed.setattr(db, "client_id", "original-device")
+        result = DocumentVersionsRepository(db).create(
+            media_id, "Historical content", "Historical prompt", "Historical analysis"
+        )
+    original = db.get_sync_log_entries()[-1]
+    cursor = original["change_id"]
+    peer = MediaDatabase(str(tmp_path / "peer.sqlite"), client_id="peer")
+    try:
+        peer_media_id, _, _ = MediaRepository(peer).add_text_media(
+            title="Peer baseline", content="Baseline", media_type="document"
+        )
+        engine = ClientSyncEngine(peer, "https://example.invalid", "peer", str(tmp_path / "peer-state.json"))
+        # Install the prior version on the peer, bound to its local parent ID.
+        initial = _wire_event({**original, "payload": {**original["payload"], "media_id": peer_media_id}})
+        assert engine._apply_remote_changes_batch([initial])
+        assert (
+            client.request(method, url + path, json={"new_version": False, "safe_metadata": ALIASES}).status_code == 200
+        )
+        events = db.get_sync_log_entries(cursor)
+        assert [(e["entity"], e["entity_uuid"], e["operation"], e["version"], e["client_id"]) for e in events] == [
+            ("DocumentVersions", result["uuid"], "update", original["version"] + 1, "401")
+        ]
+        state = _version_state(db, result["uuid"])
+        assert state["client_id"] == "401"
+        assert state["safe_metadata"] == events[0]["payload"]["safe_metadata"]
+        assert (state["doi"], state["pmid"], state["pmcid"], state["arxiv_id"], state["s2_paper_id"]) == (
+            "10.1000/Example",
+            "00123",
+            "456",
+            "2301.01234v2",
+            "paper-9",
+        )
+        peer_cursor = peer.get_sync_log_entries()[-1]["change_id"]
+        assert engine._apply_remote_changes_batch(events)
+        assert engine._apply_remote_changes_batch([_wire_event(events[0])])
+        peer_state = _version_state(peer, result["uuid"])
+        assert peer_state == state
+        assert peer.get_sync_log_entries(peer_cursor) == []
+    finally:
+        peer.close_connection()
+
+
+def test_failed_sync_publication_rolls_back_version_and_identifiers_inside_owned_transaction(
+    version_store, monkeypatch
+):
+    db, _, _, _, media_id, _ = version_store
+    repo = DocumentVersionsRepository(db)
+    version = repo.get(media_id)
+    before = _version_state(db, version["uuid"])
+    cursor = db.get_sync_log_entries()[-1]["change_id"]
+    original = db._log_sync_event
+
+    def fail(*args, **kwargs):
+        original(*args, **kwargs)
+        raise DatabaseError("sync publication failed")
+
+    monkeypatch.setattr(db, "_log_sync_event", fail)
+    with db.transaction(), pytest.raises(DatabaseError, match="sync publication failed"):
+        repo.update_metadata(media_id, {"pmid": "8"}, merge=True)
+    assert _version_state(db, version["uuid"]) == before
+    assert db.get_sync_log_entries(cursor) == []
+
+
+def test_trashed_parent_rejects_all_version_mutations_without_side_effects(version_store):
+    db, _, client, _, media_id, url = version_store
+    assert db.mark_as_trash(media_id)
+    before = _index(db, media_id)
+    cursor = db.get_sync_log_entries()[-1]["change_id"]
+    for method, path, body in (
+        ("POST", "/versions", ORDINARY),
+        ("PATCH", "/metadata", {}),
+        ("PUT", "/versions/1/metadata", {}),
+        ("POST", "/versions/advanced", {"new_version": False}),
+        ("POST", "/versions/advanced", {"new_version": True}),
+    ):
+        response = client.request(method, url + path, json={**body, "safe_metadata": {"pmid": "2"}})
+        assert response.status_code == 404, response.text
+        assert _index(db, media_id) == before
+        assert db.get_sync_log_entries(cursor) == []
+    assert client.get(url + "/versions/1").status_code == 200
+
+
+def test_trash_winning_race_with_public_creation_has_no_version_side_effects(version_store, monkeypatch):
+    db, other, client, _, media_id, url = version_store
+    before = _index(db, media_id)
+    with _pending_write(
+        db, monkeypatch, client.post, url + "/versions", json={**ORDINARY, "safe_metadata": {"pmid": "1"}}
+    ) as pending:
+        assert other.mark_as_trash(media_id)
+        cursor = other.get_sync_log_entries()[-1]["change_id"]
+    assert pending.result().status_code == 404
+    assert _index(db, media_id) == before
+    assert db.get_sync_log_entries(cursor) == []
