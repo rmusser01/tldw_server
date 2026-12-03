@@ -1,0 +1,527 @@
+"""Pure admission controls; these tests never start application processes."""
+
+import copy
+import fnmatch
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+
+def driver():
+    path = Path(__file__).with_name("uat390_391_hosted.py")
+    assert path.is_file(), "The hosted admission driver has not been implemented"
+    spec = importlib.util.spec_from_file_location("uat390_hosted_controls", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def report():
+    names = [
+        (
+            "ingest-search-chat.spec.ts",
+            "Ingest -> Search -> Chat journey",
+            "retains the exact owned Rowan source through cited QA, Chat and reload",
+        ),
+        (
+            "notes-flashcards.spec.ts",
+            "Notes -> Flashcards journey",
+            "save five sourced generated cards and persist five Easy reviews",
+        ),
+    ]
+    return {
+        "config": {"rootDir": "/source/apps/tldw-frontend/e2e"},
+        "stats": {"expected": 2, "skipped": 0, "unexpected": 0, "flaky": 0},
+        "errors": [],
+        "suites": [
+            {
+                "title": describe,
+                "specs": [
+                    {
+                        "file": f"workflows/journeys/{file}",
+                        "title": title,
+                        "ok": True,
+                        "tests": [
+                            {
+                                "projectName": "journeys",
+                                "expectedStatus": "passed",
+                                "status": "expected",
+                                "annotations": [],
+                                "results": [
+                                    {"status": "passed", "retry": 0, "duration": 1000, "errors": [], "attachments": []}
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+            for file, describe, title in names
+        ],
+    }
+
+
+def first_test(value):
+    return value["suites"][0]["specs"][0]["tests"][0]
+
+
+def test_two_original_positive_journeys_are_admitted():
+    assert len(driver().validate_report(report(), Path("/source/apps/tldw-frontend"))) == 2
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "missing",
+        "duplicate",
+        "wrong_file",
+        "wrong_title",
+        "wrong_project",
+        "global_error",
+        "skip",
+        "xfail",
+        "empty_xfail",
+        "xpass",
+        "retry",
+        "missing_result",
+        "failed_teardown",
+        "timeout",
+        "wrong_counts",
+        "outside_root",
+    ],
+)
+def test_green_summary_cannot_hide_unqualified_cases(defect):
+    value = report()
+    case = first_test(value)
+    if defect == "missing":
+        value["suites"].pop()
+    elif defect == "duplicate":
+        value["suites"][1] = copy.deepcopy(value["suites"][0])
+    elif defect == "wrong_file":
+        value["suites"][0]["specs"][0]["file"] = "other/ingest-search-chat.spec.ts"
+    elif defect == "wrong_title":
+        value["suites"][0]["specs"][0]["title"] = "a weaker generic answer"
+    elif defect == "wrong_project":
+        case["projectName"] = "chromium"
+    elif defect == "global_error":
+        value["errors"] = [{"message": "fixture teardown failed"}]
+    elif defect == "skip":
+        case["results"][0]["status"] = "skipped"
+    elif defect in {"xfail", "empty_xfail"}:
+        case["annotations"] = [{"type": "fail", "description": "known failure" if defect == "xfail" else ""}]
+    elif defect == "xpass":
+        case["expectedStatus"] = "failed"
+    elif defect == "retry":
+        case["results"].append(copy.deepcopy(case["results"][0]))
+    elif defect == "missing_result":
+        case["results"] = []
+    elif defect == "failed_teardown":
+        case["results"][0]["errors"] = [{"message": "afterEach failed"}]
+    elif defect == "timeout":
+        case["results"][0]["duration"] = 360001
+    elif defect == "wrong_counts":
+        value["stats"]["expected"] = 0
+    else:
+        value["config"]["rootDir"] = "/unowned/e2e"
+    with pytest.raises(ValueError):
+        driver().validate_report(value, Path("/source/apps/tldw-frontend"))
+
+
+def events():
+    return [
+        {"model": "gpt-4.1-mini", "stream": streaming, "response": response}
+        for response, streaming in [
+            ("chat/ci-rowan-facts.json", False),
+            ("chat/ci-rowan-facts.json", True),
+            ("chat/ci-rowan-price-rewrite.json", False),
+            ("chat/ci-rowan-price.json", False),
+            ("chat/ci-biology-cards.json", False),
+        ]
+    ]
+
+
+def test_actual_provider_operations_are_required():
+    counts = driver().validate_provider_events(events())
+    assert counts["chat/ci-biology-cards.json"] == 1
+
+
+@pytest.mark.parametrize(
+    "defect", ["missing_rewrite", "missing_chat", "default", "model", "duplicate_generation", "error"]
+)
+def test_provider_readiness_or_generic_answers_do_not_qualify(defect):
+    value = events()
+    if defect == "missing_rewrite":
+        value.pop(2)
+    elif defect == "missing_chat":
+        value.pop(1)
+    elif defect == "default":
+        value.append({"model": "gpt-4.1-mini", "stream": False, "response": "chat/default.json"})
+    elif defect == "model":
+        value[0]["model"] = "unowned-model"
+    elif defect == "duplicate_generation":
+        value.append(copy.deepcopy(value[-1]))
+    else:
+        value[0]["error"] = "ValueError"
+    with pytest.raises(ValueError):
+        driver().validate_provider_events(value)
+
+
+def test_admin_and_external_secrets_never_reach_children(tmp_path):
+    external = str(object())
+    env = driver().child_env(
+        {
+            "PATH": "/bin",
+            "POSTGRES_TEST_DSN": "admin-secret",
+            "JOBS_DB_URL": "admin-secret",
+            "OPENAI_API_KEY": external,
+            "AWS_SECRET_ACCESS_KEY": external,
+            "PYTEST_CURRENT_TEST": "parent",
+            "HOME": "/unowned",
+        },
+        tmp_path,
+    )
+    assert "admin-secret" not in env.values()
+    assert external not in env.values()
+    assert "PYTEST_CURRENT_TEST" not in env
+    assert env["HOME"] == str(tmp_path)
+    assert env["AUTO_DOWNLOAD_MODELS"] == "false"
+
+
+@pytest.mark.parametrize("head,dirty", [("wrong-head", ""), ("5ed9317ce0a8b82dd20a65cf2ecff777718ca963", " M app.py")])
+def test_changed_source_cannot_qualify(head, dirty):
+    with pytest.raises(ValueError):
+        driver().validate_source_state(head, dirty)
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"returncode": None, "escalated": False, "groupGone": True},
+        {"returncode": 0, "escalated": True, "groupGone": True},
+        {"returncode": 0, "escalated": False, "groupGone": False},
+        {"returncode": 1, "escalated": False, "groupGone": True},
+    ],
+)
+def test_cleanup_failure_overrides_browser_success(state):
+    with pytest.raises(ValueError):
+        driver().validate_cleanup([state])
+
+
+def test_owned_graceful_shutdown_is_distinct_from_test_completion():
+    driver().validate_cleanup(
+        [
+            {"returncode": 0, "escalated": False, "groupGone": True},
+            {"returncode": -15, "escalated": False, "groupGone": True},
+        ]
+    )
+
+
+def qualification():
+    return {
+        "browserQualified": True,
+        "sourceCleanBefore": True,
+        "sourceCleanAfter": True,
+        "cleanup": [{"returncode": 0, "escalated": False, "groupGone": True}],
+        "phases": [{"phase": phase, "outcome": "passed", "xfail": False} for phase in ("setup", "call", "teardown")],
+    }
+
+
+def test_final_verdict_waits_for_official_fixture_teardown():
+    assert driver().is_qualified(qualification(), 0)
+
+
+@pytest.mark.parametrize(
+    "defect", ["exit", "teardown", "missing", "duplicate", "xfail", "cleanup", "source", "browser"]
+)
+def test_browser_green_does_not_override_final_lifecycle_failure(defect):
+    state = qualification()
+    exitstatus = 0
+    if defect == "exit":
+        exitstatus = 1
+    elif defect == "teardown":
+        state["phases"][-1]["outcome"] = "failed"
+    elif defect == "missing":
+        state["phases"].pop()
+    elif defect == "duplicate":
+        state["phases"][-1] = copy.deepcopy(state["phases"][0])
+    elif defect == "xfail":
+        state["phases"][-1]["xfail"] = True
+    elif defect == "cleanup":
+        state["cleanup"][0]["escalated"] = True
+    elif defect == "source":
+        state["sourceCleanAfter"] = False
+    else:
+        state["browserQualified"] = False
+    assert driver().is_qualified(state, exitstatus) is False
+
+
+@pytest.mark.parametrize(
+    "url", ["file:///etc/passwd", "http://example.org/", "https://127.0.0.1/", "http://user:password@127.0.0.1/"]
+)
+def test_readiness_cannot_follow_external_or_file_urls(url):
+    with pytest.raises(ValueError):
+        driver().readiness_target(url)
+
+
+def test_loopback_readiness_is_explicitly_addressed():
+    assert driver().readiness_target("http://127.0.0.1:8101/v1/models") == ("127.0.0.1", 8101, "/v1/models")
+
+
+@pytest.mark.parametrize("teardown_fails", [False, True])
+def test_real_pytest_plugin_observes_fixture_teardown(tmp_path, teardown_fails):
+    """Exercise actual pytest hooks with no application imports or runtime starts."""
+    driver()
+    path = tmp_path / "test_plugin_probe.py"
+    path.write_text(
+        "import pytest, uat390_391_hosted as d\n"
+        "@pytest.fixture\ndef lifecycle():\n    yield\n"
+        + ("    raise ValueError('deliberate teardown failure')\n" if teardown_fails else "")
+        + "def test_controlled_journeys(lifecycle):\n"
+        "    d.STATE.update(browserQualified=True, sourceCleanBefore=True, sourceCleanAfter=True,\n"
+        "      cleanup=[dict(returncode=0, escalated=False, groupGone=True)])\n"
+    )
+    env = {key: os.environ[key] for key in ("PATH", "HOME") if key in os.environ}
+    env.update(
+        PYTHONPATH=str(Path(__file__).parent),
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        UAT_REPORT_DIR=str(tmp_path / "capsule"),
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-c",
+            "/dev/null",
+            f"--confcutdir={tmp_path}",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "uat390_391_hosted",
+            str(path),
+            "-q",
+            "--tb=no",
+        ],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    capsule = json.loads((tmp_path / "capsule/capsule.json").read_text())
+    assert result.returncode == (1 if teardown_fails else 0)
+    assert capsule["qualified"] is (not teardown_fails)
+    assert capsule["phases"][-1]["outcome"] == ("failed" if teardown_fails else "passed")
+
+
+@pytest.mark.parametrize("failure", [None, "swallowed_connect", "drop"])
+def test_official_fixture_cleanup_observer_detects_swallowed_failure(failure):
+    module = driver()
+    finalizers = []
+
+    def connect(*args):
+        if failure == "swallowed_connect":
+            raise OSError("synthetic fixture connection failure")
+        return object()
+
+    def drop(*args):
+        try:
+            fake._connect_admin()
+        except OSError:
+            return
+        if failure == "drop":
+            raise ValueError("synthetic fixture drop failure")
+
+    fake = SimpleNamespace(_connect_admin=connect, _drop_database=drop)
+    module.observe_pg_cleanup(SimpleNamespace(addfinalizer=finalizers.append), fake)
+    if failure == "drop":
+        with pytest.raises(ValueError, match="synthetic fixture drop failure"):
+            fake._drop_database()
+    else:
+        fake._drop_database()
+    state = qualification()
+    state.update(cell="pg-single", pgFixture=module.STATE["pgFixture"])
+    assert module.is_qualified(state, 0) is (failure is None)
+    finalizers[0]()
+    assert fake._connect_admin is connect
+    assert fake._drop_database is drop
+
+
+def test_natural_browser_exit_is_reaped_without_hiding_early_server_exit(monkeypatch):
+    module = driver()
+    process = SimpleNamespace(pid=123, returncode=0, poll=lambda: 0, wait=lambda timeout: 0)
+
+    def gone(pid, sig):
+        raise ProcessLookupError
+
+    monkeypatch.setattr(module.os, "killpg", gone)
+    module.validate_cleanup([module.stop_owned(process, expected_running=False)])
+    with pytest.raises(ValueError):
+        module.validate_cleanup([module.stop_owned(process, expected_running=True)])
+
+
+BRANCH = "codex/uat390-391-controlled-qualification-20261203"
+OWNED_PATHS = {
+    ".github/workflows/uat390-391-controlled-qualification.yml",
+    "Helper_Scripts/ci/uat390_391_hosted.py",
+    "Helper_Scripts/ci/test_uat390_391_hosted.py",
+}
+
+
+def workflow():
+    root = Path(__file__).resolve().parents[2]
+    document = yaml.safe_load((root / ".github/workflows/uat390-391-controlled-qualification.yml").read_text())
+    # PyYAML's YAML 1.1 resolver treats the Actions key `on` as boolean True.
+    if True in document:
+        document["on"] = document.pop(True)
+    return document
+
+
+def trigger_selected(event, branch, changed):
+    trigger = workflow()["on"].get(event)
+    return (
+        isinstance(trigger, dict)
+        and any(fnmatch.fnmatchcase(branch, pattern) for pattern in trigger.get("branches", []))
+        and any(fnmatch.fnmatchcase(changed, pattern) for pattern in trigger.get("paths", []))
+    )
+
+
+def test_first_push_admits_only_the_two_owned_cells():
+    document = workflow()
+    assert set(document["on"]) == {"push"}
+    assert document["on"]["push"]["branches"] == [BRANCH]
+    assert set(document["on"]["push"]["paths"]) == OWNED_PATHS
+    job = document["jobs"]["journeys"]
+    assert set(job["strategy"]["matrix"]["cell"]) == {"sqlite-single", "pg-single"}
+    assert job["strategy"]["fail-fast"] is False
+    assert document["permissions"] == {"contents": "read"}
+    assert " ".join(job["if"].split()) == (
+        f"github.event_name == 'push' && github.ref == 'refs/heads/{BRANCH}' && github.run_attempt == 1"
+    )
+    assert all(trigger_selected("push", BRANCH, path) for path in OWNED_PATHS)
+
+
+@pytest.mark.parametrize(
+    "event,branch,path",
+    [
+        ("workflow_dispatch", BRANCH, "Helper_Scripts/ci/uat390_391_hosted.py"),
+        ("pull_request", BRANCH, "Helper_Scripts/ci/uat390_391_hosted.py"),
+        ("push", "dev", "Helper_Scripts/ci/uat390_391_hosted.py"),
+        ("push", BRANCH + "-other", "Helper_Scripts/ci/uat390_391_hosted.py"),
+        ("push", BRANCH, "apps/tldw-frontend/e2e/workflows/journeys/notes-flashcards.spec.ts"),
+        ("push", BRANCH, "backlog/tasks/another-task.md"),
+    ],
+)
+def test_unowned_event_branch_or_path_does_not_select_native_jobs(event, branch, path):
+    assert trigger_selected(event, branch, path) is False
+
+
+def test_only_the_original_owned_push_context_reaches_the_driver():
+    driver().require_run_context("push", f"refs/heads/{BRANCH}", "1")
+
+
+@pytest.mark.parametrize(
+    "event,ref,attempt",
+    [
+        ("workflow_dispatch", f"refs/heads/{BRANCH}", "1"),
+        ("pull_request", f"refs/heads/{BRANCH}", "1"),
+        ("push", "refs/heads/dev", "1"),
+        ("push", f"refs/heads/{BRANCH}-other", "1"),
+        ("push", f"refs/heads/{BRANCH}", "2"),
+        ("push", f"refs/heads/{BRANCH}", ""),
+    ],
+)
+def test_driver_refuses_unowned_context_and_same_head_retry(event, ref, attempt):
+    with pytest.raises(ValueError):
+        driver().require_run_context(event, ref, attempt)
+
+
+@pytest.mark.parametrize("mode,teardown_fails", [("importlib", False), ("workflow", False), ("workflow", True)])
+def test_same_driver_plugin_and_collection_share_state(tmp_path, mode, teardown_fails):
+    """Exercise the actual sparse path and root config without running app code."""
+    source = Path(__file__).with_name("uat390_391_hosted.py")
+    sparse = tmp_path / ".uat390-391-diagnostic/Helper_Scripts/ci"
+    sparse.mkdir(parents=True)
+    target = sparse / source.name
+    target.write_bytes(source.read_bytes())
+    marker = tmp_path / "identity.json"
+    # Keep the real driver file unchanged. Replace only its collected callable,
+    # whose builtin fixtures do not resolve PG or start any application process.
+    (tmp_path / "conftest.py").write_text(
+        "import json, os, sys\nfrom pathlib import Path\nimport uat390_391_hosted as plugin\n"
+        "def pytest_collection_modifyitems(items):\n"
+        "    item = items[0]\n    collected = item.module\n"
+        "    Path(os.environ['PROBE_IDENTITY']).write_text(json.dumps(dict(\n"
+        "        plugin=plugin.__name__, collected=collected.__name__,\n"
+        "        shared=plugin.STATE is collected.STATE)))\n"
+        "    def synthetic(request, tmp_path):\n"
+        "        collected.STATE.update(browserQualified=True, sourceCleanBefore=True,\n"
+        "            sourceCleanAfter=True, cleanup=[dict(returncode=0, escalated=False, groupGone=True)])\n"
+        "        def fail_teardown():\n            raise ValueError('deliberate teardown failure')\n"
+        "        if os.environ['PROBE_TEARDOWN'] == 'fail':\n"
+        "            request.addfinalizer(fail_teardown)\n"
+        "    item.obj = synthetic\n"
+        "def pytest_sessionfinish(session, exitstatus):\n"
+        "    if any(name.startswith('tldw_Server_API.app') for name in sys.modules):\n"
+        "        raise RuntimeError('application import escaped the pure probe')\n"
+    )
+    run = next(
+        step["run"]
+        for step in workflow()["jobs"]["journeys"]["steps"]
+        if step.get("name") == "Original journeys with official provisioning"
+    )
+    selected = re.search(r"--import-mode=(\w+)", run)
+    extra = (
+        ["--import-mode=importlib"]
+        if mode == "importlib"
+        else ([f"--import-mode={selected.group(1)}"] if selected else [])
+    )
+    env = {key: os.environ[key] for key in ("PATH", "HOME") if key in os.environ}
+    env.update(
+        PYTHONPATH=str(sparse),
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        UAT_REPORT_DIR=str(tmp_path / "capsule"),
+        PROBE_IDENTITY=str(marker),
+        PROBE_TEARDOWN="fail" if teardown_fails else "pass",
+    )
+    repo = Path(__file__).resolve().parents[2]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-c",
+            str(repo / "pyproject.toml"),
+            f"--rootdir={tmp_path}",
+            f"--confcutdir={tmp_path}",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "uat390_391_hosted",
+            *extra,
+            str(target) + "::test_controlled_journeys",
+            "-q",
+            "--tb=no",
+        ],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+    identity = json.loads(marker.read_text())
+    capsule = json.loads((tmp_path / "capsule/capsule.json").read_text())
+    assert result.returncode == (1 if teardown_fails else 0)
+    assert identity["shared"] is (mode != "importlib")
+    assert capsule["qualified"] is (mode != "importlib" and not teardown_fails)
+    assert capsule["phases"][-1]["outcome"] == ("failed" if teardown_fails else "passed")

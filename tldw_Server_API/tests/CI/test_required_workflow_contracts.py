@@ -479,6 +479,9 @@ PLAYWRIGHT_BROWSER_JOBS = {
     "ui-watchlists-extension-e2e.yml": [
         "watchlists-extension-e2e"
     ],
+    "uat390-391-controlled-qualification.yml": [
+        "journeys"
+    ],
     "ux-regression-nightly.yml": [
         "ux-regression"
     ]
