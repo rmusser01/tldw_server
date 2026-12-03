@@ -10,6 +10,7 @@ app/core/RAG/rag_service/claims.py and is designed to be extended.
 from __future__ import annotations
 
 import asyncio
+import collections.abc
 import contextlib
 import json
 import re
@@ -22,7 +23,9 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     SYNC_ADAPTER_CALL_POOL,
+    DaemonCapacityError,
     await_bounded_daemon_with_timeout,
+    await_owned_worker,
 )
 from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim, align_claim_span
 from tldw_Server_API.app.core.Claims_Extraction.analyze_types import ClaimsAnalyzeCallable
@@ -106,7 +109,7 @@ CLAIMS_PROVIDER_CALL_TIMEOUT_SECONDS = 60.0
 
 
 async def _run_bounded_claims_analyze(
-    analyze_fn: ClaimsAnalyzeCallable,
+    analyze_fn: collections.abc.Callable[..., Any],
     *args: Any,
     **kwargs: Any,
 ) -> Any:
@@ -733,6 +736,104 @@ async def _log_claims_llm_usage(
     )
 
 
+class _ClaimsAdmissionDenied(RuntimeError):
+    """The provider is throttled or this job cannot reserve the prompt."""
+
+    def __init__(self, reason: str, *, budget_denied: bool = False):
+        super().__init__(reason)
+        self.budget_denied = budget_denied
+
+
+@dataclass
+class _ClaimsProviderCall:
+    """One provider dispatch, retaining its outcome until the bounded worker has exited."""
+
+    mode: str
+    provider: str
+    model: str
+    prompt: str
+    budget: ClaimsJobBudget | None
+    job_context: ClaimsJobContext | None
+    cost: float | None = None
+    started: float | None = field(default=None, init=False)
+    response: str = field(default="", init=False)
+    error: str | None = field(default=None, init=False)
+    status: int = field(default=200, init=False)
+
+    def _admit(self) -> None:
+        """Check health and reserve this prompt inside the admitted pool slot."""
+        labels = {"provider": self.provider, "model": self.model, "mode": self.mode}
+        throttle, reason = should_throttle_claims_provider(
+            provider=self.provider, model=self.model,
+            budget_ratio=self.budget.remaining_ratio() if self.budget else None,
+        )
+        if throttle:
+            reason = reason or "throttle"
+            record_claims_throttle(**labels, reason=reason)
+            raise _ClaimsAdmissionDenied(reason)
+        self.cost = estimate_claims_cost(provider=self.provider, model=self.model, text=self.prompt)
+        if self.budget is not None and not self.budget.reserve(
+            cost_usd=self.cost, tokens=estimate_claims_tokens(self.prompt),
+        ):
+            reason = self.budget.exhausted_reason or "budget"
+            record_claims_budget_exhausted(**labels, reason=reason)
+            raise _ClaimsAdmissionDenied(reason, budget_denied=True)
+
+    async def record(self) -> None:
+        """Charge the actual completed response once the worker has drained."""
+        if self.started is None:
+            return
+        latency = time.monotonic() - self.started
+        if self.budget is not None:
+            self.budget.add_usage(tokens=estimate_claims_tokens(self.response))
+        if self.status != 499:
+            with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
+                record_claims_provider_request(
+                    provider=self.provider, model=self.model, mode=self.mode, latency_s=latency,
+                    estimated_cost=self.cost, error=self.error,
+                )
+        with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
+            await _log_claims_llm_usage(
+                job_context=self.job_context, operation=f"claims_{self.mode}", provider=self.provider,
+                model=self.model, prompt_text=self.prompt, response_text=self.response,
+                latency_ms=int(latency * 1000), status=self.status,
+            )
+
+    async def run(self, call: collections.abc.Callable[[], Any], *, reserve: bool = False) -> str:
+        """Run the adapter under the shared pool and retain the result even on caller cancellation."""
+        def invoke() -> str:
+            if reserve:
+                self._admit()
+            self.started = time.monotonic()
+            try:
+                raw = call()
+                self.response = coerce_llm_response_text(raw) if raw is not None else ""
+            except asyncio.CancelledError:
+                self.status = 499
+                raise
+            except Exception as exc:
+                self.status = 500
+                self.error = type(exc).__name__
+                raise
+            return self.response
+
+        try:
+            with llm_call_context(records_itself=True):
+                return await _run_bounded_claims_analyze(invoke)
+        except TimeoutError:
+            self.status = 500
+            self.error = "TimeoutError"
+            raise
+
+    async def extract(self, call: collections.abc.Callable[[], Any]) -> str:
+        """Admit and account for a single extraction prompt before returning to its parser."""
+        try:
+            return await self.run(call, reserve=True)
+        finally:
+            # The pool drains the sync worker before propagating cancellation.
+            await self.record()
+
+
 # --------------------------- Extractors ---------------------------
 
 class HeuristicSentenceExtractor:
@@ -792,53 +893,10 @@ class LLMBasedClaimExtractor:
             mode="extract",
             response_format=response_format,
         )
-        cost_estimate = estimate_claims_cost(
-            provider=provider or "openai",
-            model=model_override or "",
-            text=prompt,
-        )
-        budget_ratio = budget.remaining_ratio() if budget is not None else None
-        throttle, reason = should_throttle_claims_provider(
-            provider=provider or "openai",
-            model=model_override or "",
-            budget_ratio=budget_ratio,
-        )
-        if throttle:
-            record_claims_throttle(
-                provider=provider or "openai",
-                model=model_override or "",
-                mode="extract",
-                reason=reason or "throttle",
-            )
-            record_claims_fallback(
-                provider=provider or "openai",
-                model=model_override or "",
-                mode="extract",
-                reason=reason or "throttle",
-            )
-            return await HeuristicSentenceExtractor().extract(answer, max_claims)
-        if budget is not None:
-            prompt_tokens = estimate_claims_tokens(prompt)
-            if not budget.reserve(cost_usd=cost_estimate, tokens=prompt_tokens):
-                record_claims_budget_exhausted(
-                    provider=provider or "openai",
-                    model=model_override or "",
-                    mode="extract",
-                    reason=budget.exhausted_reason or "budget",
-                )
-                if budget.strict:
-                    return []
-                record_claims_fallback(
-                    provider=provider or "openai",
-                    model=model_override or "",
-                    mode="extract",
-                    reason=budget.exhausted_reason or "budget",
-                )
-                return await HeuristicSentenceExtractor().extract(answer, max_claims)
+        usage = _ClaimsProviderCall("extract", provider or "openai", model_override or "", prompt, budget, job_context)
         try:
-            start_time = time.time()
-            with llm_call_context(records_itself=True):
-                raw = await _run_bounded_claims_analyze(
+            text = await usage.extract(
+                partial(
                     self._analyze,
                     provider or "openai",
                     answer,
@@ -852,30 +910,8 @@ class LLMBasedClaimExtractor:
                     chunk_options=None,
                     model_override=model_override,
                     response_format=response_format,
-                )
-            latency_s = time.time() - start_time
-            record_claims_provider_request(
-                provider=provider or "openai",
-                model=model_override or "",
-                mode="extract",
-                latency_s=latency_s,
-                estimated_cost=cost_estimate,
+                ),
             )
-            text = coerce_llm_response_text(raw)
-            if budget is not None:
-                budget.add_usage(tokens=estimate_claims_tokens(text))
-            with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
-                await _log_claims_llm_usage(
-                    job_context=job_context,
-                    operation="claims_extract",
-                    provider=provider or "openai",
-                    model=model_override or "",
-                    prompt_text=prompt,
-                    response_text=text,
-                    latency_ms=int(latency_s * 1000),
-                    status=200,
-                    estimated=True,
-                )
             parsed = parse_claims_llm_output(
                 text,
                 parse_mode=parse_mode,
@@ -930,27 +966,13 @@ class LLMBasedClaimExtractor:
             )
             logger.warning(f"Claim extraction JSON parse failed; falling back to heuristics: {e}")
             return await HeuristicSentenceExtractor().extract(answer, max_claims)
+        except _ClaimsAdmissionDenied as exc:
+            if exc.budget_denied and budget is not None and budget.strict:
+                return []
+            record_claims_fallback(provider=provider or "openai", model=model_override or "",
+                                   mode="extract", reason=str(exc))
+            return await HeuristicSentenceExtractor().extract(answer, max_claims)
         except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
-            record_claims_provider_request(
-                provider=provider or "openai",
-                model=model_override or "",
-                mode="extract",
-                latency_s=None,
-                error=str(e),
-                estimated_cost=cost_estimate,
-            )
-            with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
-                await _log_claims_llm_usage(
-                    job_context=job_context,
-                    operation="claims_extract",
-                    provider=provider or "openai",
-                    model=model_override or "",
-                    prompt_text=prompt,
-                    response_text="",
-                    latency_ms=0,
-                    status=500,
-                    estimated=True,
-                )
             logger.warning(f"Claim extraction via LLM failed: {e}")
             record_claims_fallback(
                 provider=provider or "openai",
@@ -979,7 +1001,7 @@ class HybridClaimVerifier:
         self._analyze = analyze_fn
         self._nli = None
         self._nli_lock = asyncio.Lock()
-        self._nli_load_attempted = False
+        self._nli_load: asyncio.Future[Any] | None = None
         self._nli_model_name = nli_model
 
     async def _get_nli(self):
@@ -988,9 +1010,6 @@ class HybridClaimVerifier:
                 return self._nli
             if not _claims_local_nli_enabled():
                 return None
-            if self._nli_load_attempted:
-                return None
-            self._nli_load_attempted = True
 
             def _load():
                 try:
@@ -1010,8 +1029,9 @@ class HybridClaimVerifier:
                     return None
 
             try:
-                loop = asyncio.get_running_loop()
-                self._nli = await loop.run_in_executor(None, _load)
+                if self._nli_load is None:
+                    self._nli_load = asyncio.get_running_loop().run_in_executor(None, _load)
+                self._nli = await asyncio.shield(self._nli_load)
             except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
                 self._nli = None
             return self._nli
@@ -1210,43 +1230,19 @@ class HybridClaimVerifier:
                     citations=[],
                     rationale="Budget exhausted",
                 )
+        usage = _ClaimsProviderCall(
+            "verify", provider or "openai", model_override or "", judge_prompt, budget, job_context, cost_estimate,
+        )
         try:
-            start_time = time.time()
-            with llm_call_context(records_itself=True):
-                raw = await _run_bounded_claims_analyze(
-                    self._analyze,
-                    provider or "openai",
-                    claim_text,
-                    judge_prompt,
-                    None,
-                    system,
-                    temperature,
-                    model_override=model_override,
-                    response_format=response_format,
-                )
-            latency_s = time.time() - start_time
-            record_claims_provider_request(
-                provider=provider or "openai",
-                model=model_override or "",
-                mode="verify",
-                latency_s=latency_s,
-                estimated_cost=cost_estimate,
-            )
-            text = coerce_llm_response_text(raw)
-            if budget is not None:
-                budget.add_usage(tokens=estimate_claims_tokens(text))
-            with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
-                await _log_claims_llm_usage(
-                    job_context=job_context,
-                    operation="claims_verify",
-                    provider=provider or "openai",
-                    model=model_override or "",
-                    prompt_text=judge_prompt,
-                    response_text=text,
-                    latency_ms=int(latency_s * 1000),
-                    status=200,
-                    estimated=True,
-                )
+            try:
+                text = await usage.run(partial(
+                    self._analyze, provider or "openai", claim_text, judge_prompt, None, system, temperature,
+                    model_override=model_override, response_format=response_format,
+                ))
+            except asyncio.CancelledError:
+                await usage.record()
+                raise
+            await usage.record()
             data = parse_claims_llm_output(
                 text,
                 parse_mode=parse_mode,
@@ -1386,6 +1382,41 @@ class HybridClaimVerifier:
         )
 
 
+async def _verify_claim_batch(
+    claims: list[Claim], concurrency: int, verify: collections.abc.Callable[[Claim], collections.abc.Awaitable[ClaimVerification]],
+) -> list[ClaimVerification]:
+    """Stop sibling verifications on cancellation and drain any admitted provider work."""
+    semaphore = asyncio.Semaphore(concurrency)
+    tasks: list[asyncio.Task[ClaimVerification]] = []
+    stopped = False
+
+    async def bounded(claim: Claim) -> ClaimVerification:
+        nonlocal stopped
+        async with semaphore:
+            if stopped:
+                raise asyncio.CancelledError
+            try:
+                return await verify(claim)
+            except asyncio.CancelledError:
+                stopped = True
+                # Cancel siblings before releasing the permit to a queued claim.
+                current = asyncio.current_task()
+                for sibling in tasks:
+                    if sibling is not current and not sibling.cancelling():
+                        sibling.cancel()
+                raise
+
+    tasks.extend(asyncio.create_task(bounded(claim)) for claim in claims)
+    try:
+        return await asyncio.gather(*tasks)
+    except asyncio.CancelledError:
+        # gather can raise as soon as a queued sibling acknowledges cancellation.
+        # Keep ownership until the already running workers have written their usage.
+        with contextlib.suppress(asyncio.CancelledError):
+            await await_owned_worker(asyncio.gather(*tasks, return_exceptions=True))
+        raise
+
+
 class ClaimsEngine:
     """High-level entry: extracts and verifies claims for a generated answer."""
 
@@ -1476,7 +1507,13 @@ class ClaimsEngine:
             claim.id = f"c{idx}"
         return deduped
 
-    async def _extract_aps_claim_texts(self, answer: str, max_claims: int) -> list[str]:
+    async def _extract_aps_claim_texts(
+        self, answer: str, max_claims: int, *,
+        budget: ClaimsJobBudget | None = None, job_context: ClaimsJobContext | None = None,
+    ) -> list[str]:
+        """Extract ordered APS propositions, admitting at most one window at a time."""
+        if max_claims <= 0 or not answer.strip():
+            return []
         try:
             from tldw_Server_API.app.core.Chunking.strategies.propositions import (
                 PropositionChunkingStrategy,
@@ -1486,34 +1523,31 @@ class ClaimsEngine:
             return []
 
         provider, model_override, temperature = _resolve_claims_llm_config()
-        try:
-            strategy = PropositionChunkingStrategy(
-                language="en",
-                llm_call_func=self._analyze,
-                llm_config={
-                    "window_chars": 1200,
-                    "api_name": provider or "openai",
-                    "temp": temperature,
-                    "model_override": model_override,
-                },
-            )
-            prop_chunks = await _run_bounded_claims_analyze(
-                strategy.chunk,
-                text=answer,
-                max_size=1,
-                overlap=0,
-                engine="llm",
-                proposition_prompt_profile="gemma_aps",
-            )
-        except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(f"APS extractor failed: {exc}")
-            return []
-
-        out: list[str] = []
-        for ptxt in (prop_chunks or [])[:max_claims]:
-            if isinstance(ptxt, str) and ptxt.strip():
-                out.append(ptxt.strip())
-        return out
+        provider = provider or "openai"
+        strategy = PropositionChunkingStrategy(
+            language="en", llm_call_func=self._analyze,
+            llm_config={"api_name": provider, "temp": temperature, "model_override": model_override},
+        )
+        propositions: list[str] = []
+        for prompt in strategy.llm_window_prompts(answer, "gemma_aps"):
+            try:
+                usage = _ClaimsProviderCall("extract", provider, model_override or "", prompt, budget, job_context)
+                text = await usage.extract(partial(strategy.call_llm_window, prompt))
+            except (_ClaimsAdmissionDenied, DaemonCapacityError, TimeoutError) as exc:
+                # Keep completed windows and do not attempt more provider work.
+                reason = str(exc) if isinstance(exc, _ClaimsAdmissionDenied) else type(exc).__name__
+                record_claims_fallback(provider=provider, model=model_override or "", mode="extract", reason=reason)
+                break
+            except Exception as exc:  # noqa: BLE001 - the proposition chunker skips failed adapter windows
+                logger.warning("APS provider failed on a window; error_type={}", type(exc).__name__)
+                continue
+            strategy.append_llm_window(propositions, text, min_prop_len=15)
+            if len(propositions) >= max_claims:
+                break
+        if not propositions:
+            chunks = await asyncio.to_thread(strategy.chunk, answer, max_size=1, engine="heuristic")
+            return chunks[:max_claims]
+        return [strategy._join_props([prop]) for prop in propositions[:max_claims]]
 
     async def _extract_claims_by_mode(
         self,
@@ -1534,7 +1568,7 @@ class ClaimsEngine:
             return [c.text for c in claim_objs if isinstance(c.text, str) and c.text.strip()]
 
         async def _aps_strategy(text: str, max_items: int, _language: str | None) -> list[str]:
-            return await self._extract_aps_claim_texts(text, max_items)
+            return await self._extract_aps_claim_texts(text, max_items, budget=budget, job_context=job_context)
 
         strategy_map = {
             "heuristic": extract_heuristic_claims_texts,
@@ -1574,6 +1608,11 @@ class ClaimsEngine:
             )
             if pass_claims:
                 collected_claims.extend(pass_claims)
+            if mode == "aps" and run_passes > 1:
+                if budget is not None and budget.exhausted:
+                    break
+                if len(self._dedupe_claims(collected_claims, max_claims=claims_max)) >= claims_max:
+                    break
 
         if run_passes > 1 or context_window_chars > 0:
             claims = self._dedupe_claims(collected_claims, max_claims=claims_max)
@@ -1625,7 +1664,6 @@ class ClaimsEngine:
             budget=budget,
             job_context=job_context,
         )
-        verifications: list[ClaimVerification] = []
 
         # Initialize verifier once if a specific NLI model is requested
         if nli_model:
@@ -1661,15 +1699,7 @@ class ClaimsEngine:
             )
         except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
             pass
-        sem = asyncio.Semaphore(max_conc)
-
-        async def _bounded_verify(c: Claim) -> ClaimVerification:
-            async with sem:
-                return await _verify_one(c)
-
-        tasks = [_bounded_verify(c) for c in claims]
-        if tasks:
-            verifications = await asyncio.gather(*tasks)
+        verifications = await _verify_claim_batch(claims, max_conc, _verify_one)
 
         supported = sum(1 for v in verifications if v.label == "supported")
         refuted = sum(1 for v in verifications if v.label == "refuted")
@@ -1875,13 +1905,7 @@ class ClaimsEngine:
         except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
             pass
 
-        sem = asyncio.Semaphore(max_conc)
-
-        async def _bounded_verify(c: Claim) -> ClaimVerification:
-            async with sem:
-                return await _verify_one(c)
-
-        verifications = await asyncio.gather(*[_bounded_verify(c) for c in claims])
+        verifications = await _verify_claim_batch(claims, max_conc, _verify_one)
 
         # Build summary
         total = len(verifications)

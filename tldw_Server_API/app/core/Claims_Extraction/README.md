@@ -46,6 +46,20 @@ signals and evidence while an answer is being produced.
 - Watchlists and monitoring can deliver claim alert notifications.
 - Embeddings/Chroma support semantic claim clustering and refresh flows.
 
+## Provider execution
+
+APS extraction admits each sentence window against the shared provider pool,
+provider health and job budget. Each dispatched window has its own usage row.
+Windows run in source order and extraction stops once the requested claims are
+available. A denied window keeps earlier propositions. When a pass yields no
+propositions, the engine uses local proposition heuristics.
+
+Cancelling extraction or verification stops subsequent windows, queued claims
+and fallback work. An already running synchronous provider retains its permit
+until it exits. The engine accounts for its actual outcome before propagating
+cancellation. An adapter that itself cancels produces a usage row with status
+499 and contributes no provider-health sample.
+
 ## Extension Points
 
 - Add extractors through the extractor registry/catalog and cover strict parsing
