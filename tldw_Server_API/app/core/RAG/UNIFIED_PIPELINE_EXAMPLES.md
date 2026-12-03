@@ -41,8 +41,9 @@ match whole words or phrases in query order, then follow the alias order in the
 corpus dictionary. Entity expansion adds terms such as `events` for a date and
 `changelog` for a version. Semantic expansion uses the first broader WordNet concept
 for up to three key terms. With no local WordNet corpus or no matching concept,
-the semantic strategy contributes no variation. Requests selecting only `entity`
-or `semantic` use their provider output. Dictionary strategies can also generate
+the semantic strategy contributes no variation. Semantic lookups use installed NLP
+files and run in a worker thread. Requests that include `semantic` or select only
+`entity` use fresh provider output. Other dictionary selections can also generate
 general rewrites, such as a clarified question. The original search and up to
 `max_query_variations` additional searches run.
 

@@ -545,6 +545,14 @@ async def entity_recognition_expansion(query: str) -> list[str]:
     return expanded.variations or []
 
 
+def _local_semantic_variation(query: str) -> Optional[str]:
+    """Look up a broader concept using only installed NLP files."""
+    from .query_features import QueryRewriter
+
+    rewrites = QueryRewriter(local_only=True).rewrite_query(query, strategies=["semantic"])
+    return rewrites[0].rewritten_query if rewrites else None
+
+
 async def multi_strategy_expansion(query: str, strategies: Optional[list[str]] = None, corpus: Optional[str] = None) -> str:
     """Combined quick expansion used by unified pipeline tests.
 
@@ -601,14 +609,7 @@ async def multi_strategy_expansion(query: str, strategies: Optional[list[str]] =
         if variants:
             first_variation = variants[0]
     if not first_variation and "semantic" in strategies:
-        try:
-            from .query_features import QueryRewriter
-
-            rewrites = QueryRewriter().rewrite_query(query, strategies=["semantic"])
-            if rewrites:
-                first_variation = rewrites[0].rewritten_query
-        except (ImportError, LookupError):
-            logger.debug("WordNet unavailable; skipping semantic expansion")
+        first_variation = await asyncio.to_thread(_local_semantic_variation, query)
 
     return f"{query} {first_variation}".strip() if first_variation else query
 
