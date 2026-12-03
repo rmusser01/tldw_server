@@ -10,6 +10,7 @@ import ssl
 import time
 from contextlib import contextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
@@ -22,6 +23,7 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     CLAIMS_ADMIN,
     CLAIMS_REVIEW,
 )
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
@@ -72,14 +74,17 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-from tldw_Server_API.app.core.exceptions import EgressPolicyError, LLMPolicyRefusal, LLMQuotaExceededError, RetryExhaustedError
-from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
-from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
+from tldw_Server_API.app.core.exceptions import (
+    EgressPolicyError,
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+    RetryExhaustedError,
+)
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAdmission, ResourceAdmissionRequest, ResourceScope
 from tldw_Server_API.app.core.Jobs.resource_policy import resource_requirement_for
+from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.Setup import setup_manager
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_ROLES
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -118,6 +123,7 @@ _CLAIMS_NONCRITICAL_EXCEPTIONS = (
 ) + _CLAIMS_PG_EXCEPTIONS
 
 _CLAIMS_REBUILD_ALL_IDEMPOTENCY_SCOPE_WINDOW_SEC = 300
+_CLAIMS_SETTINGS_LOCK = Lock()
 
 _ROLE_HIERARCHY = {
     "owner": 4,
@@ -2193,7 +2199,8 @@ def claim_notifications_digest(
 
 def get_claims_settings(principal: AuthPrincipal) -> dict[str, Any]:
     _ensure_claims_admin(principal)
-    return _claims_settings_snapshot()
+    with _CLAIMS_SETTINGS_LOCK:
+        return _claims_settings_snapshot()
 
 
 def list_claims_extractors(principal: AuthPrincipal) -> dict[str, Any]:
@@ -2288,16 +2295,15 @@ def update_claims_settings(
     if not updates:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No updates provided")
 
-    for key, value in updates.items():
-        settings[key] = value
-
-    if payload.get("persist"):
-        try:
-            setup_manager.update_config({"Claims": updates})
-        except _CLAIMS_NONCRITICAL_EXCEPTIONS as exc:
-            raise HTTPException(status_code=500, detail="Failed to update claims settings") from exc
-
-    return _claims_settings_snapshot()
+    # Keep publication and the response in the same order as the config writes.
+    with _CLAIMS_SETTINGS_LOCK:
+        if payload.get("persist"):
+            try:
+                setup_manager.update_config({"Claims": updates})
+            except _CLAIMS_NONCRITICAL_EXCEPTIONS as exc:
+                raise HTTPException(status_code=500, detail="Failed to update claims settings") from exc
+        settings.update(updates)
+        return _claims_settings_snapshot()
 
 
 def _normalize_monitoring_config_row(row: dict[str, Any]) -> dict[str, Any]:
