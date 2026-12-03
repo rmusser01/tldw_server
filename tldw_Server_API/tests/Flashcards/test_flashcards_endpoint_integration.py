@@ -4,7 +4,7 @@ import os
 import sqlite3
 import uuid
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -3016,6 +3016,93 @@ def test_fsrs_review_bootstraps_scheduler_state_and_returns_scheduler_type(
     ).fetchone()
     assert review_row is not None
     assert review_row["scheduler_type"] == "fsrs"
+
+
+@pytest.mark.parametrize(
+    ("label", "rating", "unfuzzed_days"), [("again", 0, 1), ("hard", 2, 9), ("good", 3, 13), ("easy", 5, 21)]
+)
+@pytest.mark.parametrize("fuzz", [False, True])
+def test_fsrs_previews_match_saved_interval_with_legacy_memory(
+    client_with_flashcards_db,
+    flashcards_db,
+    label,
+    rating,
+    unfuzzed_days,
+    fuzz,
+):
+    store = flashcards_db.flashcard_store
+    deck = store.add_deck(
+        "Configured FSRS",
+        scheduler_type="fsrs",
+        scheduler_settings={
+            "fsrs": {"target_retention": 0.95, "maximum_interval_days": 28, "enable_fuzz": fuzz},
+        },
+    )
+    now = datetime.now(timezone.utc)
+    uuid = store.add_flashcard(
+        {
+            "deck_id": deck,
+            "front": "Recall",
+            "back": "Answer",
+            "queue_state": "review",
+            "interval_days": 3,
+            "last_reviewed_at": (now - timedelta(days=10, hours=12)).isoformat(),
+            "due_at": (now - timedelta(days=1)).isoformat(),
+        }
+    )
+    with flashcards_db.transaction() as conn:
+        conn.execute(
+            "UPDATE flashcards SET scheduler_state_json = ? WHERE uuid = ?", ('{"stability":10,"difficulty":5}', uuid)
+        )
+
+    client = client_with_flashcards_db
+    listed = client.get("/api/v1/flashcards", params={"deck_id": deck, "include_scheduler_preview": True})
+    due = client.get("/api/v1/flashcards/review/next", params={"deck_id": deck})
+    assert listed.status_code == due.status_code == 200
+    reviewed = client.post("/api/v1/flashcards/review", json={"card_uuid": uuid, "rating": rating})
+    assert reviewed.status_code == 200, reviewed.text
+    saved = store.get_flashcard(uuid)
+    days = saved["interval_days"]
+    if not fuzz:
+        assert days == unfuzzed_days
+    assert 1 <= days <= 28
+    expected_label = "1 day" if days == 1 else f"{days} days"
+    assert listed.json()["items"][0]["next_intervals"][label] == expected_label
+    assert due.json()["card"]["next_intervals"][label] == expected_label
+    assert datetime.fromisoformat(saved["due_at"]) - datetime.fromisoformat(saved["last_reviewed_at"]) == timedelta(
+        days=days
+    )
+    assert json.loads(saved["scheduler_state_json"])["stability"] != 10
+
+
+@pytest.mark.parametrize(("queue", "delay"), [("new", 4), ("learning", 4), ("relearning", 11)])
+def test_fsrs_deck_uses_shared_learning_steps(client_with_flashcards_db, flashcards_db, queue, delay):
+    store = flashcards_db.flashcard_store
+    deck = store.add_deck(
+        "Learning steps",
+        scheduler_type="fsrs",
+        scheduler_settings={"sm2_plus": {"new_steps_minutes": [4, 9], "relearn_steps_minutes": [11]}},
+    )
+    card = store.add_flashcard(
+        {
+            "deck_id": deck,
+            "front": "Recall",
+            "back": "Answer",
+            "queue_state": queue,
+            "due_at": "2020-01-01T00:00:00Z",
+        }
+    )
+    client = client_with_flashcards_db
+    due = client.get("/api/v1/flashcards/review/next", params={"deck_id": deck})
+    assert due.status_code == 200
+    assert due.json()["card"]["next_intervals"]["again"] == f"{delay} min"
+    reviewed = client.post("/api/v1/flashcards/review", json={"card_uuid": card, "rating": 0})
+    assert reviewed.status_code == 200, reviewed.text
+    saved = store.get_flashcard(card)
+    assert datetime.fromisoformat(saved["due_at"]) - datetime.fromisoformat(saved["last_reviewed_at"]) == timedelta(
+        minutes=delay
+    )
+    assert json.loads(saved["scheduler_state_json"]) == {}
 
 
 def test_fsrs_review_returns_400_for_invalid_deck_settings(
