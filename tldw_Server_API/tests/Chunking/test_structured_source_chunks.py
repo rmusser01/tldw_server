@@ -100,6 +100,8 @@ def test_xml_ingestion_formats_decoded_content_and_retains_the_source_envelope()
     options = {"method": "xml", "max_size": 100, "overlap": 0}
     (row,) = improved_chunking_process(XML_SOURCE, options)
     assert row["text"] == "\n".join(decoded for decoded, _, _ in XML_SLOTS)
+    (explicit_decoded,) = improved_chunking_process(XML_SOURCE, {**options, "align_text_to_source": False})
+    assert explicit_decoded["text"] == row["text"]
     start = XML_SLOTS[0][1]
     end = XML_SLOTS[-1][1] + len(XML_SLOTS[-1][2])
     assert (row["metadata"]["start_index"], row["metadata"]["end_index"]) == (start, end)
