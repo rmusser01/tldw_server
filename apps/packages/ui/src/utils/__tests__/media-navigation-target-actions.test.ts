@@ -150,4 +150,3 @@ describe("media-navigation-target-actions", () => {
     window.removeEventListener(MEDIA_NAVIGATION_TARGET_EVENT, handler)
   })
 })
-
