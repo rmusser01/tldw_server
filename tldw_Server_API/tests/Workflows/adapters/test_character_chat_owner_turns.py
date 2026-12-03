@@ -427,3 +427,83 @@ async def test_workflow_reports_safe_provider_http_error(live_actions, monkeypat
     )
     assert result == {"error": "character_provider_failed", "conversation_id": cid}
     assert db.count_messages_for_conversation(cid) == 1
+
+
+@pytest.mark.parametrize(
+    ("stored_owner", "scope", "accepted"),
+    [
+        (" 741 ", None, True),
+        ("741", "global", True),
+        ("742", "global", False),
+        ("workflow_engine", "global", False),
+        ("741", "workspace", False),
+    ],
+)
+@pytest.mark.parametrize("postgres", [False, True])
+def test_owned_global_conversation_contract(stored_owner, scope, accepted, postgres):
+    from unittest.mock import MagicMock
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import ConversationStore
+
+    ctx = MagicMock(backend_type=BackendType.POSTGRESQL if postgres else BackendType.SQLITE)
+    conn = MagicMock()
+    conn.execute.return_value.fetchone.return_value = {"client_id": stored_owner, "scope_type": scope}
+    visible = ConversationStore(ctx).lock_owned_global_conversation("record", "741", conn=conn)
+    assert visible is accepted
+    query, params = conn.execute.call_args.args
+    assert params == ("record",)
+    assert "deleted" in query and ("FOR UPDATE" in query) == postgres
+
+
+@pytest.mark.asyncio
+async def test_workflow_revalidates_conversation_after_provider_wait(live_actions, monkeypatch):
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.Character_Chat.modules import character_chat
+
+    db, cid = await start_character(live_actions, 742)
+    db.workspace_store.upsert_workspace("fixture", "Fixture")
+
+    async def moved_while_generating(request, **kwargs):
+        with db.transaction() as conn:
+            conn.execute(
+                "UPDATE conversations SET scope_type = 'workspace', workspace_id = 'fixture' WHERE id = ?", (cid,)
+            )
+        return returning("Scoped reply.")
+
+    route_gateway_adapters(
+        monkeypatch, lambda provider: SimpleNamespace(async_chat_is_native=True, achat=moved_while_generating)
+    )
+    config = {"action": "message", "conversation_id": cid, "message": "Question."}
+    owner = {"user_id": "742"}
+    result = await live_actions(config, owner)
+    assert result == {"error": "conversation_not_found", "conversation_id": cid}
+    assert db.count_messages_for_conversation(cid) == 1
+    load_character = Mock(spec=character_chat.load_character_and_image)
+    monkeypatch.setattr(character_chat, "load_character_and_image", load_character)
+    again = await live_actions({"action": "load", "conversation_id": cid}, owner)
+    load_character.assert_not_called()
+    assert again == result
+    assert await live_actions(config, owner) == result
+    load_character.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_owned_legacy_global_chat_loads_and_publishes(live_actions, monkeypatch):
+    db, cid = await start_character(live_actions, 743)
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE conversations SET client_id = ?, source = ? WHERE id = ?", (" 743 ", "import", cid)
+        )
+    owner = {"user_id": "743"}
+    loaded = await live_actions({"action": "load", "conversation_id": cid}, owner)
+    assert loaded["history"] == [{"role": "character", "content": "Welcome."}]
+
+    async def reply(request, **kwargs):
+        return returning("Here.")
+
+    route_gateway_adapters(monkeypatch, lambda provider: SimpleNamespace(async_chat_is_native=True, achat=reply))
+    result = await live_actions({"action": "message", "conversation_id": cid, "message": "Where?"}, owner)
+    assert result["response"] == "Here."
+    assert [m["content"] for m in db.get_messages_for_conversation(cid)] == ["Welcome.", "Where?", "Here."]

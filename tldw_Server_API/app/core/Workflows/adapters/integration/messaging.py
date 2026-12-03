@@ -811,7 +811,7 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
         from tldw_Server_API.app.core.Character_Chat.character_limits import check_message_limit
         from tldw_Server_API.app.core.Character_Chat.modules.character_chat import (
             CharacterTurnWriteError,
-            load_chat_and_character,
+            load_owned_global_chat_and_character,
             post_character_turn,
             start_new_chat_session,
         )
@@ -826,6 +826,7 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
         from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
             InputError as CharacterInputError,
         )
+        from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError as ChatNotFoundError
 
         # The engine binds the run owner outside its user-controlled inputs.
         owner = context.get("user_id")
@@ -835,7 +836,8 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
             owner = DatabasePaths.get_single_user_id()
         if not str(owner).isascii() or not str(owner).isdecimal() or int(owner) < 1:
             return {"error": "invalid_user_id"}
-        db = await get_chacha_db_for_user_id(int(owner))
+        owner_id = int(owner)
+        db = await get_chacha_db_for_user_id(owner_id)
 
         if action == "start":
             character_id = config.get("character_id")
@@ -875,9 +877,10 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
                 return {"error": "missing_conversation_id"}
 
             char_data, history, _ = await asyncio.to_thread(
-                chacha_operation(independent=True)(load_chat_and_character),
+                chacha_operation(independent=True)(load_owned_global_chat_and_character),
                 db=db,
                 conversation_id_str=str(conversation_id),
+                owner_id=str(owner_id),
                 user_name=user_name,
             )
 
@@ -921,9 +924,10 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
             system_prompt = _render(config.get("system_prompt")) if config.get("system_prompt") else None
 
             char_data, history, _ = await asyncio.to_thread(
-                chacha_operation(independent=True)(load_chat_and_character),
+                chacha_operation(independent=True)(load_owned_global_chat_and_character),
                 db=db,
                 conversation_id_str=str(conversation_id),
+                owner_id=str(owner_id),
                 user_name=user_name,
             )
             if char_data is None:
@@ -989,7 +993,7 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
             try:
                 await asyncio.to_thread(
                     chacha_operation(independent=True)(post_character_turn),
-                    db, str(conversation_id), char_name, message, response_text, cancelled,
+                    db, str(conversation_id), char_name, message, response_text, cancelled, str(owner_id),
                 )
             except asyncio.CancelledError:
                 stopped.set()  # let an active writer observe cancellation before commit
@@ -997,6 +1001,8 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
                 if task is not None and task.cancelling():
                     raise
                 return {"__status__": "cancelled"}
+            except ChatNotFoundError:
+                return {"error": "conversation_not_found", "conversation_id": conversation_id}
             except CharacterTurnWriteError as exc:
                 return {"error": "failed_to_post_message", "conversation_id": conversation_id, "message_role": exc.role}
             except HTTPException as exc:

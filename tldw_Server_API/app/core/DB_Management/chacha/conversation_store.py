@@ -740,6 +740,18 @@ class ConversationStore:
             raise
         return None
 
+    def lock_owned_global_conversation(self, conversation_id: str, owner_id: str, *, conn: Any) -> bool:
+        """Keep an owned global chat visible for the caller's transaction."""
+        query = "SELECT client_id, scope_type FROM conversations WHERE id = ? AND NOT deleted"
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        row = conn.execute(query, (conversation_id,)).fetchone()
+        return (
+            row is not None
+            and str(row["client_id"]).strip() == owner_id
+            and (row["scope_type"] or "global") == "global"
+        )
+
     def get_conversation_by_id(
         self,
         conversation_id: str,
