@@ -40,6 +40,7 @@ Idempotency:
 - Supply `Idempotency-Key` to `POST /embeddings/abtest` to avoid creating duplicate tests when retrying.
 - `POST /embeddings/abtest/{test_id}/run` also accepts `Idempotency-Key`; repeated calls with the same key return the current running status without enqueuing an additional job.
   - Launches background job; returns `{ test_id, status: 'running' }`
+- `DELETE /api/v1/evaluations/embeddings/abtest/{test_id}` accepts an optional `Idempotency-Key`. While the receipt is retained, the same owner, key and test return the original deletion response with `X-Idempotent-Replay: true`. Reusing that key for a different test returns HTTP 409. A new request for a missing test returns HTTP 404. If a collection release fails, the original request can retry with its key.
 - `GET /api/v1/evaluations/embeddings/abtest/{test_id}`
   - Returns status + summary with per-arm metrics, latency, and doc/chunk counts.
 - `GET /api/v1/evaluations/embeddings/abtest/{test_id}/results?page=&page_size=`
