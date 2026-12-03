@@ -39,15 +39,10 @@ const setViewport = (width: number) => {
   })
 }
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-      if (typeof defaultValue !== "string") return _key
-      if (!options) return defaultValue
-      return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options[token] ?? ""))
-    }
-  })
-}))
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return { useTranslation: () => ({ t: watchlistsT }) }
+})
 
 vi.mock("antd", () => {
   const Button = ({ children, icon, onClick, loading, disabled, danger: _danger, ...rest }: any) => (

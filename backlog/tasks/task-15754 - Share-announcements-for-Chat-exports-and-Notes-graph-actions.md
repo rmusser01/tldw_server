@@ -32,6 +32,7 @@ ADR required: no. The new provider follows the existing AppShell composition and
 Plan: (1) reproduce the missing Chat export announcements. (2) Mount two stable announcement regions in AppShell and connect the existing Chat export and Notes tag feedback. (3) Verify the provider across both shell modes, the two action paths, and native browser accessibility markup before the local commit.
 Refined the Notes integration after review. Tag management needs an in-dialog announcement while its modal stays open. The Notes Graph already has inline link, suggestion and run feedback, so it adopts the shared live region in this slice. The WebUI AppProviders and extension AppShell each host app-level announcements.
 Verification on remote dev 99bb66c1ae: 118 shared UI tests and nine WebUI tests passed. Chromium verified the real Ant Design toast, polite and assertive regions, repeated feedback, focus retention and expiry. The regression tests covered batched and repeated messages, retired exports, both shell entry points, and the Notes Graph relationship action. Scoped ESLint, WebUI typecheck, diff check and Bandit passed. The shared UI typecheck reports the two existing Watchlists test diagnostics. File-level merge checks with PRs #3700 and #3725 passed.
+Resolved the merge with dev cd42402a6a by retaining the current account-scoped query provider and adding the announcer import. The shared UI shell, export, and Notes Graph suites passed 44 tests. The WebUI provider suites passed 18 tests, including account changes and token rotation. The WebUI typecheck and scoped lint passed, and shared UI typecheck matched the 12 dev diagnostics. Bandit found no Python files in the changed shell scope.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -42,10 +43,10 @@ Mounted shared polite and assertive status regions in the WebUI and extension sh
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

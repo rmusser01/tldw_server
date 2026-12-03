@@ -6,9 +6,12 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import time
 import urllib.parse
+from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 from uuid import uuid4
 
@@ -113,19 +116,59 @@ def _copy_sqlite_database_via_backup(
 
         with sqlite3.connect(target_path, timeout=timeout, uri=target_is_uri) as target:
             target.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
-            busy_started_at: float | None = None
+            _backup_sqlite_pages(source, target, timeout)
 
-            def _backup_progress(status: int, _remaining: int, _total: int) -> None:
-                nonlocal busy_started_at
-                if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                    if busy_started_at is None:
-                        busy_started_at = time.monotonic()
-                    elif timeout > 0 and (time.monotonic() - busy_started_at) >= timeout:
-                        raise sqlite3.OperationalError("database is busy")
-                else:
-                    busy_started_at = None
 
-            source.backup(target, pages=256, progress=_backup_progress, sleep=0.05)
+def _backup_sqlite_pages(source: sqlite3.Connection, target: sqlite3.Connection, timeout: float) -> None:
+    """Copy pages online, limiting how long the backup retries a busy lock."""
+    busy_started_at: float | None = None
+
+    def progress(status: int, _remaining: int, _total: int) -> None:
+        nonlocal busy_started_at
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            now = time.monotonic()
+            if busy_started_at is None:
+                busy_started_at = now
+            elif timeout > 0 and now - busy_started_at >= timeout:
+                raise sqlite3.OperationalError("database is busy")
+        else:
+            busy_started_at = None
+
+    source.backup(target, pages=256, progress=progress, sleep=0.05)
+
+
+def backup_sqlite_database_file(source_path: Path, destination: Path) -> Path:
+    """Publish a standalone snapshot to an explicit local CLI destination."""
+    if destination.is_dir():
+        destination = destination / source_path.name
+    source_path = source_path.resolve(strict=True)
+    destination = destination.resolve()
+    sidecars = ("-wal", "-shm", "-journal")
+    for suffix in ("", *sidecars):
+        protected = Path(f"{source_path}{suffix}")
+        if destination == protected or (
+            destination.exists() and protected.exists() and destination.samefile(protected)
+        ):
+            raise ValueError("Backup destination must differ from the source database and its sidecars")
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # Stage next to the destination so replacement stays on the same filesystem.
+    with tempfile.TemporaryDirectory(prefix=".sqlite-backup-", dir=destination.parent) as directory:
+        staged = Path(directory) / "backup.db"
+        staged.touch(mode=0o600)
+        timeout = 0.5
+        with closing(sqlite3.connect(f"{source_path.as_uri()}?mode=ro", uri=True, timeout=timeout)) as source:
+            # Pin one read snapshot even if the WAL writer commits between batches.
+            source.execute("BEGIN")
+            source.execute("SELECT rootpage FROM sqlite_schema LIMIT 1").fetchone()
+            with closing(sqlite3.connect(staged, timeout=timeout)) as target:
+                _backup_sqlite_pages(source, target, timeout)
+                target.execute("PRAGMA journal_mode=DELETE").fetchone()
+        # Old WAL frames or a rollback journal must never be paired with a new main file.
+        if any(os.path.lexists(f"{destination}{suffix}") for suffix in sidecars):
+            raise ValueError("Backup destination has SQLite sidecars; close it and finish recovery before replacing it")
+        os.replace(staged, destination)
+    return destination
 
 
 def restore_sqlite_database_file(

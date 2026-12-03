@@ -51,7 +51,23 @@ for (const width of [1440, 390]) {
         await expect(answer).toHaveAttribute('data-message-view', view);
         const table = answer.getByRole('table');
         await expect(table).toBeVisible();
+        if (width < 400) {
+          await expect(table).toHaveCSS('display', 'block');
+          await expect(table.getByRole('columnheader', { name: 'What to look for' })).toBeAttached();
+          const cell = table.getByRole('cell', { name: 'An independent account of the same claim' });
+          await expect(cell).toBeVisible();
+          expect(await cell.evaluate(element => getComputedStyle(element, '::before').content))
+            .toContain('What to look for');
+          await expect.poll(() => table.evaluate(element => {
+            const region = element.closest('[role="region"]')!;
+            return region.scrollWidth - region.clientWidth;
+          })).toBeLessThanOrEqual(1);
+          const axe = await new AxeBuilder({ page }).include('[data-testid="table-scroll-region"]').analyze();
+          expect(axe.violations).toEqual([]);
+          await table.screenshot({ path: info.outputPath(`table-${view}-${width}-${theme}.png`), animations: 'disabled' });
+        }
         if (width === 1440) {
+          await expect(table).toHaveCSS('display', 'table');
           await expect.poll(() => table.evaluate(element => {
             const frame = element.closest('[role="region"]');
             const width = element.getBoundingClientRect().width;
@@ -89,6 +105,16 @@ for (const width of [1440, 390]) {
     }
   }
 }
+
+test('Markdown table reflow switches at 400 pixels', async ({ page }) => {
+  await page.setViewportSize({ width: 399, height: 844 });
+  await prepare(page, 'light');
+  const table = page.getByRole('table');
+  await expect(table).toHaveCSS('display', 'block');
+
+  await page.setViewportSize({ width: 400, height: 844 });
+  await expect(table).toHaveCSS('display', 'table');
+});
 
 test('switching views preserves messages, drafts and explicit source disclosure', async ({ page }) => {
   await prepare(page, 'light');

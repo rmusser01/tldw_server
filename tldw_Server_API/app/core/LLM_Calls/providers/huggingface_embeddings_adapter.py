@@ -12,10 +12,12 @@ from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
 )
 from tldw_Server_API.app.core.testing import is_truthy
 
-from .base import EmbeddingsAdapterUnavailableError, EmbeddingsProvider
+from .base import EmbeddingsAdapterUnavailableError, EmbeddingsProvider, EmbeddingsUpstreamError
+from .embeddings_http import post_embeddings_json
+from .engine_embeddings_adapters import EngineEmbeddingsMixin
 
 
-class HuggingFaceEmbeddingsAdapter(EmbeddingsProvider):
+class HuggingFaceEmbeddingsAdapter(EngineEmbeddingsMixin, EmbeddingsProvider):
     name = "huggingface-embeddings"
 
     def capabilities(self) -> dict[str, Any]:
@@ -147,3 +149,42 @@ class HuggingFaceEmbeddingsAdapter(EmbeddingsProvider):
         )
         logger.debug(msg)
         raise EmbeddingsAdapterUnavailableError(msg)
+
+    async def aembed(self, request: dict[str, Any]) -> dict[str, Any]:
+        texts = request["input"]
+        base_url = request.get("base_url")
+        if not base_url:
+            return await EngineEmbeddingsMixin.aembed(self, request)
+        api_key = request.get("api_key")
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise EmbeddingsUpstreamError(503, "Hugging Face API key not configured")
+        raw_model = str(request.get("model") or "").strip()
+        try:
+            encoded_model = encode_huggingface_model_path(raw_model)
+        except ValueError:
+            raise EmbeddingsUpstreamError(400, "Invalid Hugging Face embedding model identifier") from None
+        data = await post_embeddings_json(
+            request,
+            url=f"{str(base_url).rstrip('/')}/{encoded_model}",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            payload={"inputs": texts, "options": {"wait_for_model": True}},
+            error_message="Hugging Face embeddings error",
+        )
+        if isinstance(data, dict):
+            if isinstance(data.get("data"), list):
+                data = [item.get("embedding") if isinstance(item, dict) else None for item in data["data"]]
+            else:
+                data = data.get("embeddings")
+        if len(texts) == 1 and isinstance(data, list) and data and not isinstance(data[0], list):
+            data = [data]
+        if (
+            not isinstance(data, list)
+            or len(data) != len(texts)
+            or any(not isinstance(vector, list) or not vector for vector in data)
+        ):
+            raise EmbeddingsUpstreamError(502, "Invalid Hugging Face embeddings response format")
+        return {
+            "data": [{"index": i, "embedding": vec} for i, vec in enumerate(data)],
+            "object": "list",
+            "model": request.get("model"),
+        }

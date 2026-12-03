@@ -10,6 +10,7 @@ from starlette.requests import Request
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as emb_mod
+import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.permissions import EMBEDDINGS_ADMIN
 
@@ -116,7 +117,7 @@ def test_embeddings_stage_status_200_with_embeddings_admin_permission(monkeypatc
     async def _fake_ensure_async_client_closed(_client):
         return None
 
-    monkeypatch.setattr(emb_mod, "_get_redis_client", _fake_get_redis_client)
+    monkeypatch.setattr(emb_requests, "_get_redis_client", _fake_get_redis_client)
     monkeypatch.setattr("tldw_Server_API.app.core.Infrastructure.redis_factory.ensure_async_client_closed", _fake_ensure_async_client_closed)
 
     with TestClient(app) as client:

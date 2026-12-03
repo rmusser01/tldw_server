@@ -1473,10 +1473,12 @@ export const workspaceApiMethods = {
 
   // ── Workspace sub-resource methods ──
 
-  async listWorkspaces(): Promise<WorkspaceListApiResponse> {
+  async listWorkspaces(options?: ScopedRequestOptions): Promise<WorkspaceListApiResponse> {
     const response = await bgRequest<WorkspaceListApiResponse>({
       path: "/api/v1/workspaces/",
-      method: "GET"
+      method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
     })
     return {
       ...response,
@@ -1783,11 +1785,14 @@ export const workspaceApiMethods = {
   },
 
   async getWorkspaceContext(
-    workspaceId: string
+    workspaceId: string,
+    options?: ScopedRequestOptions
   ): Promise<WorkspaceContextResponse> {
     return await bgRequest<WorkspaceContextResponse>({
       path: workspacePath(workspaceId, "/context"),
-      method: "GET"
+      method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
     })
   },
 

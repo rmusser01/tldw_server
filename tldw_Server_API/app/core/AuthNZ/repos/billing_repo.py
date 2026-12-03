@@ -33,6 +33,22 @@ class AuthnzBillingRepo:
         """
         return getattr(self.db_pool, "pool", None) is not None
 
+    async def has_admin_billing_tables(self) -> bool:
+        """Detect hosted billing while letting partially provisioned schemas report errors."""
+        if self._is_postgres():
+            query = """
+                SELECT COALESCE(to_regclass('org_subscriptions'),
+                                to_regclass('subscription_plans'),
+                                to_regclass('billing_audit_log')) IS NOT NULL
+            """
+        else:
+            query = """
+                SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view')
+                  AND name COLLATE NOCASE IN ('org_subscriptions', 'subscription_plans', 'billing_audit_log')
+                LIMIT 1
+            """
+        return bool(await self.db_pool.fetchval(query))
+
     @staticmethod
     def _row_to_dict(cursor, row: tuple) -> dict[str, Any]:
         """Convert a SQLite row tuple to a dict using cursor.description."""

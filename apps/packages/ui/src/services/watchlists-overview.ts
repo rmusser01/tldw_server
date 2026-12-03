@@ -268,10 +268,13 @@ const fetchAllPages = async <T>(
 }
 
 export const classifySourceHealth = (source: WatchlistSource): SourceHealthBucket => {
-  if (!source.active) return "inactive"
   const normalized = normalizeStatus(source.status)
+  // The server pauses a feed after repeated failures; that needs the user, unlike one they switched off.
+  if (normalized.startsWith("paused")) return "degraded"
+  if (!source.active) return "inactive"
   if (!normalized) return "unknown"
-  if (normalized.startsWith("error")) return "degraded"
+  if (normalized.startsWith("error") || normalized.startsWith("partial")) return "degraded"
+  if (normalized.startsWith("not modified")) return "healthy"
   if (HEALTHY_SOURCE_STATUSES.has(normalized)) return "healthy"
   if (DEGRADED_SOURCE_STATUSES.has(normalized)) return "degraded"
   return "unknown"

@@ -9,6 +9,7 @@ creating share links (tokens), and admin management.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -91,6 +92,8 @@ from ..schemas.sharing_schemas import (
     AuditEventResponse,
     AuditLogResponse,
     CreateTokenRequest,
+    LinkedChatbookList,
+    LinkedChatbookPreview,
     PrototypeLinkExchangeRequest,
     PrototypeLinkExchangeResponse,
     PublicImportRequest,
@@ -110,6 +113,7 @@ from ..schemas.sharing_schemas import (
 )
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
     from tldw_Server_API.app.core.Sharing.shared_workspace_access_service import (
         SharedWorkspaceAccessContext,
     )
@@ -1520,50 +1524,11 @@ def _chatbook_ownership_exists_sync(
     db: Any | None,
 ) -> bool:
     """Run sync chatbook ownership checks away from the event loop."""
-    from pathlib import Path
+    from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
+    from tldw_Server_API.app.core.Sharing.linked_chatbooks import resolve_chatbook
 
-    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-
-    if db is not None:
-        try:
-            from tldw_Server_API.app.core.Chatbooks.chatbook_models import ExportStatus
-            from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
-
-            service = ChatbookService(user_id, db, user_id_int=user_id_int)
-            export_job = service.get_export_job(normalized_id)
-            if export_job and str(export_job.user_id) == str(user_id):
-                job_status = getattr(export_job.status, "value", export_job.status)
-                if job_status == ExportStatus.COMPLETED.value and export_job.output_path:
-                    output_path = Path(export_job.output_path).resolve()
-                    export_dir = Path(service.export_dir).resolve()
-                    try:
-                        output_path.relative_to(export_dir)
-                    except ValueError:
-                        return False
-                    if output_path.is_file():
-                        return True
-        except Exception:
-            logger.debug("Chatbook export job ownership check skipped")
-
-    candidate_names = {Path(normalized_id).name}
-    if not normalized_id.endswith(".chatbook"):
-        candidate_names.add(f"{Path(normalized_id).name}.chatbook")
-
-    for root in (
-        DatabasePaths.get_user_chatbooks_exports_dir(user_id),
-        DatabasePaths.get_user_chatbooks_imports_dir(user_id),
-    ):
-        root_path = root.resolve()
-        for name in candidate_names:
-            candidate = (root_path / name).resolve()
-            try:
-                candidate.relative_to(root_path)
-            except ValueError:
-                continue
-            if candidate.is_file():
-                return True
-
-    return False
+    service = ChatbookService(user_id, db, user_id_int=user_id_int) if db is not None else None
+    return resolve_chatbook(normalized_id, user_id, service) is not None
 
 
 async def _verify_chatbook_ownership(chatbook_id: str, user: User) -> None:
@@ -1692,7 +1657,7 @@ async def update_share(
     audit = _get_audit_service()
 
     existing = await repo.get_share(share_id)
-    if not existing:
+    if not existing or existing.get("share_scope_type") == "token":
         raise HTTPException(status_code=404, detail="Share not found")
     if existing["owner_user_id"] != user.id:
         raise HTTPException(status_code=403, detail="Not the workspace owner")
@@ -1732,7 +1697,7 @@ async def revoke_share(
     audit = _get_audit_service()
 
     existing = await repo.get_share(share_id)
-    if not existing:
+    if not existing or existing.get("share_scope_type") == "token":
         raise HTTPException(status_code=404, detail="Share not found")
     if existing["owner_user_id"] != user.id:
         raise HTTPException(status_code=403, detail="Not the workspace owner")
@@ -1760,7 +1725,7 @@ async def revoke_share(
 @router.get(
     "/shared-with-me",
     response_model=SharedWithMeResponse,
-    dependencies=[Depends(rbac_rate_limit("sharing.read"))],
+    dependencies=_RECIPIENT_READ_DEPENDENCIES,
     summary="List workspaces shared with the current user",
 )
 async def shared_with_me(
@@ -1769,6 +1734,8 @@ async def shared_with_me(
     repo = await _maybe_await(_get_repo())
 
     shares = await repo.list_active_shares_for_user(user.id)
+    linked_ids = {share["id"] for share in shares if share.get("share_scope_type") == "token"}
+    live_linked_ids: set[int] = set()
     items = [
         SharedWithMeItem(
             share_id=share["id"],
@@ -1787,26 +1754,140 @@ async def shared_with_me(
             from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner
 
             owner_ids = {item.owner_user_id for item in items}
-            owner_dbs: dict[int, Any] = {}
-            for oid in owner_ids:
+            owner_db_sem = asyncio.Semaphore(8)
+
+            async def _open_owner_db(oid: int) -> tuple[int, Any | None]:
+                async with owner_db_sem:
+                    try:
+                        return oid, await get_chacha_db_for_owner(oid)
+                    except Exception:
+                        logger.debug("Skipping shared workspace name preload")
+                        return oid, None
+
+            owner_dbs: dict[int, Any] = {
+                oid: db
+                for oid, db in await asyncio.gather(*[_open_owner_db(oid) for oid in owner_ids])
+                if db is not None
+            }
+
+            # One batched workspace read per owner. The rows carry what the
+            # per-item read did: the name, and whether a linked share is live.
+            workspaces_by_owner: dict[int, dict[str, dict[str, Any]]] = {}
+            workspace_ids_by_owner: dict[int, set[str]] = {}
+            for item in items:
+                workspace_ids_by_owner.setdefault(item.owner_user_id, set()).add(item.workspace_id)
+            for oid, db in owner_dbs.items():
+                ids = sorted(workspace_ids_by_owner.get(oid, ()))
+                if not ids:
+                    continue
+                store = getattr(db, "workspace_store", None)
+                if store is None:
+                    continue
                 try:
-                    owner_dbs[oid] = await get_chacha_db_for_owner(oid)
+                    batch_reader = getattr(store, "get_workspaces_by_ids", None)
+                    if callable(batch_reader):
+                        rows = await run_in_threadpool(batch_reader, ids)
+                    else:
+                        single_reader = getattr(store, "get_workspace", None)
+                        if not callable(single_reader):
+                            continue
+
+                        def _read_workspaces_single(
+                            reader: Any, workspace_ids: list[str]
+                        ) -> list[dict[str, Any]]:
+                            loaded: list[dict[str, Any]] = []
+                            for ws_id in workspace_ids:
+                                row = reader(ws_id)
+                                if row:
+                                    loaded.append(row)
+                            return loaded
+
+                        rows = await run_in_threadpool(_read_workspaces_single, single_reader, ids)
+                    workspaces_by_owner[oid] = {str(row.get("id")): row for row in rows}
                 except Exception:
-                    logger.debug("Skipping shared workspace name preload")
+                    logger.debug("Failed to resolve shared workspace name")
 
             for item in items:
-                db = owner_dbs.get(item.owner_user_id)
-                if db:
-                    try:
-                        ws = db.workspace_store.get_workspace(item.workspace_id)
-                        if ws:
-                            item.workspace_name = ws.get("name")
-                    except Exception:
-                        logger.debug("Failed to resolve shared workspace name")
+                ws = workspaces_by_owner.get(item.owner_user_id, {}).get(str(item.workspace_id))
+                if ws:
+                    item.workspace_name = ws.get("name")
+                    if item.share_id in linked_ids and not ws.get("archived") and not ws.get("deleted"):
+                        live_linked_ids.add(item.share_id)
         except Exception:
             logger.debug("Shared workspace name population skipped")
 
+    items = [item for item in items if item.share_id not in linked_ids or item.share_id in live_linked_ids]
     return SharedWithMeResponse(items=items, total=len(items))
+
+
+async def _linked_chatbook_service(owner_user_id: int) -> ChatbookService:
+    from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
+
+    from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner
+
+    db = await get_chacha_db_for_owner(owner_user_id)
+    return await run_in_threadpool(ChatbookService, owner_user_id, db, user_id_int=owner_user_id)
+
+
+async def _require_live_import_source(token: dict[str, Any]) -> None:
+    """Avoid charging a use for a resource the owner already removed."""
+    from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner
+
+    owner, resource_id = token["owner_user_id"], token["resource_id"]
+    if token["resource_type"] == ResourceType.WORKSPACE.value:
+        db = await get_chacha_db_for_owner(owner)
+        workspace = await run_in_threadpool(db.workspace_store.get_workspace, resource_id)
+        if workspace and not workspace.get("archived") and not workspace.get("deleted"):
+            return
+    elif token["resource_type"] == ResourceType.CHATBOOK.value:
+        from tldw_Server_API.app.core.Sharing.linked_chatbooks import resolve_chatbook
+
+        service = await _linked_chatbook_service(owner)
+        if await run_in_threadpool(resolve_chatbook, resource_id, owner, service) is not None:
+            return
+    raise HTTPException(404, "Resource not found")
+
+
+@router.get("/linked-chatbooks", response_model=LinkedChatbookList, dependencies=_RECIPIENT_READ_DEPENDENCIES)
+async def list_linked_chatbooks(response: Response, user: User = Depends(get_request_user)):
+    """List live Chatbook links the current user imported from an owner."""
+    from tldw_Server_API.app.core.Sharing.linked_chatbooks import resolve_chatbook
+
+    response.headers["Cache-Control"] = "private, no-store"
+    repo = await _maybe_await(_get_repo())
+    services = {}
+    items = []
+    for row in await repo.list_library_chatbooks(user.id):
+        owner = row["owner_user_id"]
+        if owner not in services:
+            services[owner] = await _linked_chatbook_service(owner)
+        target = await run_in_threadpool(resolve_chatbook, row["resource_id"], owner, services[owner])
+        if target is not None:
+            items.append({"link_id": row["link_id"], "owner_user_id": owner, "name": target.name})
+    return {"items": items}
+
+
+@router.get(
+    "/linked-chatbooks/{link_id}/preview",
+    response_model=LinkedChatbookPreview,
+    dependencies=_RECIPIENT_READ_DEPENDENCIES,
+)
+async def preview_linked_chatbook(link_id: int, response: Response, user: User = Depends(get_request_user)):
+    """Read the shared archive's manifest after checking current recipient access."""
+    from tldw_Server_API.app.core.Sharing.linked_chatbooks import chatbook_preview, resolve_chatbook
+
+    response.headers["Cache-Control"] = "private, no-store"
+    repo = await _maybe_await(_get_repo())
+    row = await repo.get_library_chatbook(link_id, user.id)
+    if row is None:
+        raise HTTPException(404, "Shared Chatbook unavailable")
+    owner = row["owner_user_id"]
+    service = await _linked_chatbook_service(owner)
+    target = await run_in_threadpool(resolve_chatbook, row["resource_id"], owner, service)
+    preview = await run_in_threadpool(chatbook_preview, target) if target is not None else None
+    if preview is None or await repo.get_library_chatbook(link_id, user.id) is None:
+        raise HTTPException(404, "Shared Chatbook unavailable")
+    return preview
 
 
 @recipient_router.get(
@@ -2678,7 +2759,7 @@ async def public_prototype_session_exchange(
 
 @router.post(
     "/public/{token}/import",
-    dependencies=[Depends(rbac_rate_limit("sharing.read"))],
+    dependencies=_RECIPIENT_READ_DEPENDENCIES,
     summary="Import resource from share token (requires auth)",
 )
 async def public_import(
@@ -2691,7 +2772,9 @@ async def public_import(
     audit = _get_audit_service()
 
     validated = await svc.validate_token(token, allow_exhausted=True)
-    if not validated or validated.get("is_use_exhausted"):
+    if not validated:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    if validated.get("is_use_exhausted") and not await svc.has_library_receipt(validated["id"], user.id):
         raise HTTPException(status_code=404, detail="Resource not found")
 
     if validated.get("resource_type") == ResourceType.PROTOTYPE_WORKSPACE.value:
@@ -2720,30 +2803,32 @@ async def public_import(
         if not ok:
             raise HTTPException(status_code=403, detail="Invalid password")
 
-    claimed = await svc.claim_token_use(validated["id"])
-    if not claimed:
+    await _require_live_import_source(validated)
+    redemption = await svc.redeem_library_link(validated["id"], user.id)
+    if redemption is None:
         raise HTTPException(
             status_code=404,
             detail="Resource not found",
         )
 
-    await _audit_log_best_effort(
-        audit,
-        "token.used",
-        resource_type=validated["resource_type"],
-        resource_id=validated["resource_id"],
-        owner_user_id=validated["owner_user_id"],
-        actor_user_id=user.id,
-        token_id=validated["id"],
-        ip_address=_client_ip(request),
-    )
+    if redemption == "created":
+        await _audit_log_best_effort(
+            audit,
+            "token.used",
+            resource_type=validated["resource_type"],
+            resource_id=validated["resource_id"],
+            owner_user_id=validated["owner_user_id"],
+            actor_user_id=user.id,
+            token_id=validated["id"],
+            ip_address=_client_ip(request),
+        )
 
     return {
         "resource_type": validated["resource_type"],
         "resource_id": validated["resource_id"],
         "access_level": validated["access_level"],
         "owner_user_id": validated["owner_user_id"],
-        "message": "Resource access granted. Use the resource_id to interact.",
+        "message": "This shared resource is in your Shared With Me library.",
     }
 
 

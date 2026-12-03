@@ -390,10 +390,22 @@ describe("NotesGraphWorkspace first-class view mode", () => {
       onCreateNote
     })
 
-    expect(screen.getByTestId("notes-editor-empty-state")).toBeInTheDocument()
+    const empty = screen.getByTestId("notes-editor-empty-state")
+    expect(empty).toHaveAttribute("data-ds-component", "EmptyState")
+    expect(
+      within(empty).getByRole("heading", { name: "Select or create a note" })
+    ).toBeInTheDocument()
+    expect(
+      within(empty).getByText(
+        "Choose a note from the list to start editing, or create a new one."
+      )
+    ).toBeInTheDocument()
+    expect(
+      within(empty).getByText("Tip: Type [[ in a note to link to another note.")
+    ).toBeInTheDocument()
     expect(screen.queryByTestId("notes-graph-canvas")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Create note" }))
-    expect(onCreateNote).toHaveBeenCalled()
+    fireEvent.click(within(empty).getByRole("button", { name: "Create note" }))
+    expect(onCreateNote).toHaveBeenCalledTimes(1)
   })
 
   it("uses the server-reported non-default All notes cap and concise disabled reason", () => {

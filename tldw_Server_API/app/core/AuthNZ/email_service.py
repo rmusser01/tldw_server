@@ -188,7 +188,7 @@ If you didn't create an account, please ignore this email.
             </center>
             <p>If the button does not work, copy the token below into the "Magic link token" field in Settings (WebUI or extension):</p>
             <div class="code-box">{{ magic_token }}</div>
-            {% if restores_address %}<div class="note">Using this link makes this address the account's email again and removes the current password.</div>{% endif %}
+            {% if restores_address %}<div class="note">Using this link makes this address the account's email again, removes the current password and turns off two-factor authentication.</div>{% else %}<p>If the account uses two-factor authentication, open the link instead: the token field cannot ask for the code.</p>{% endif %}
         </div>
         <div class="footer">
             <p>This is an automated message from {{ app_name }}.</p>
@@ -212,7 +212,9 @@ Use this link to unlock the account (expires in {{ expiry_minutes }} minute(s)):
 Or copy this token into the "Magic link token" field in Settings (WebUI or extension):
 {{ magic_token }}
 {% if restores_address %}
-Using this link makes this address the account's email again and removes the current password.
+Using this link makes this address the account's email again, removes the current password and turns off two-factor authentication.
+{% else %}
+If the account uses two-factor authentication, open the link instead: the token field cannot ask for the code.
 {% endif %}
 """
     },

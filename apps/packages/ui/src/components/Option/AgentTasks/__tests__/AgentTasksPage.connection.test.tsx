@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { MemoryRouter, useLocation } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -292,6 +292,132 @@ describe("AgentTasksPage connection and payload normalization", () => {
     expect(
       buildTaskDetailRequestUrl(API_BASE, 11, { runSummaryMode: "redacted" })
     ).toBe(`${API_BASE}/tasks/11?run_summary_mode=redacted`)
+  })
+
+  describe("selected project's tasks", () => {
+    const projectTasks = (project: number, title: string) => Response.json([{
+      id: project * 10, project_id: project, title, status: "review",
+      review_count: 0, max_review_attempts: 3
+    }])
+
+    const mountProjects = () => {
+      const fallback = global.fetch
+      const lists = new Map<number, ReturnType<typeof deferred<Response>>[]>()
+      const reviews = new Map<string, ReturnType<typeof deferred<Response>>>()
+      const details = new Map<string, ReturnType<typeof deferred<Response>>>()
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url === PROJECTS_URL) {
+          return Response.json([{ id: 7, name: "Alpha" }, { id: 8, name: "Beta" }])
+        }
+        for (const id of [7, 8]) {
+          if (url === `${PROJECTS_URL}/${id}/tasks`) {
+            const request = deferred<Response>()
+            const requests = lists.get(id) ?? []
+            requests.push(request)
+            lists.set(id, requests)
+            return request.promise
+          }
+          if (url === `${API_BASE}/tasks/${id * 10}/review` && init?.method === "POST") {
+            const request = deferred<Response>()
+            reviews.set(url, request)
+            return request.promise
+          }
+          if (url === buildTaskDetailRequestUrl(API_BASE, id * 10)) {
+            const request = deferred<Response>()
+            details.set(url, request)
+            return request.promise
+          }
+        }
+        return fallback(input, init)
+      }))
+      const page = renderAgentTasksPage()
+      const select = async (name: string) => fireEvent.click(await screen.findByText(name, { exact: true }))
+      return { select, lists, reviews, details, page }
+    }
+
+    it.each(["success", "failure", "unsupported"] as const)(
+      "keeps Beta's rows and review target after Alpha's late %s", async (outcome) => {
+        const { select, lists, reviews } = mountProjects()
+        await select("Alpha")
+        await select("Beta")
+        await act(async () => lists.get(8)![0].resolve(projectTasks(8, "Beta review")))
+        await screen.findByText("Beta review")
+        await act(async () => {
+          const alpha = lists.get(7)![0]
+          if (outcome === "success") alpha.resolve(projectTasks(7, "Obsolete Alpha review"))
+          else if (outcome === "failure") alpha.reject(new Error("Old Alpha failure"))
+          else alpha.resolve(new Response(null, { status: 404 }))
+        })
+        expect(screen.queryByText("Old Alpha failure")).not.toBeInTheDocument()
+        expect(screen.queryByText("Obsolete Alpha review")).not.toBeInTheDocument()
+        expect(screen.getByText("Beta review")).toBeVisible()
+        fireEvent.click(screen.getByRole("button", { name: "Approve" }))
+        const url = `${API_BASE}/tasks/80/review`
+        expect([...reviews.keys()]).toEqual([url])
+        await act(async () => reviews.get(url)!.resolve(Response.json({})))
+        expect(lists.get(7)).toHaveLength(1)
+        expect(lists.get(8)).toHaveLength(2)
+        await act(async () => lists.get(8)![1].resolve(Response.json([])))
+        expect(screen.getByText("No tasks yet")).toBeVisible()
+      }
+    )
+
+    it("keeps a returned project's loading state and its newest list", async () => {
+      const { select, lists } = mountProjects()
+      await select("Alpha")
+      await select("Beta")
+      await select("Alpha")
+      await act(async () => lists.get(7)![0].resolve(projectTasks(7, "First visit to Alpha")))
+      expect(screen.queryByText("First visit to Alpha")).not.toBeInTheDocument()
+      expect(screen.getByText("Loading...")).toBeVisible()
+      await act(async () => lists.get(7)![1].resolve(projectTasks(7, "Current Alpha review")))
+      await act(async () => lists.get(8)![0].resolve(projectTasks(8, "Old Beta review")))
+      expect(screen.getByText("Current Alpha review")).toBeVisible()
+    })
+
+    it.each([200, 404])("ignores a previous project's review completion (%s)", async (status) => {
+      const { select, lists, reviews } = mountProjects()
+      await select("Alpha")
+      await act(async () => lists.get(7)![0].resolve(projectTasks(7, "Alpha review")))
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }))
+      await select("Beta")
+      expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument()
+      await act(async () => lists.get(8)![0].resolve(projectTasks(8, "Beta review")))
+      await act(async () => reviews.get(`${API_BASE}/tasks/70/review`)!.resolve(new Response(null, { status })))
+      expect(lists.get(7)).toHaveLength(1)
+      expect(screen.getByText("Beta review")).toBeVisible()
+    })
+
+    it("drops a pending diagnostic when its project is left", async () => {
+      const { select, lists, details } = mountProjects()
+      await select("Alpha")
+      await act(async () => lists.get(7)![0].resolve(projectTasks(7, "Alpha review")))
+      fireEvent.click(screen.getByRole("button", { name: "Inspect" }))
+      await select("Beta")
+      await act(async () => lists.get(8)![0].resolve(projectTasks(8, "Beta review")))
+      await act(async () => details.get(buildTaskDetailRequestUrl(API_BASE, 70))!
+        .resolve(new Response(null, { status: 404 })))
+      expect(screen.getByText("Beta review")).toBeVisible()
+    })
+
+    it("retires the previous task list while a different server connection resolves", async () => {
+      const { select, lists, page } = mountProjects()
+      await select("Alpha")
+      const nextConfig = deferred<{ serverUrl: string; authMode: string; apiKey: string }>()
+      configMocks.getConfig.mockReturnValue(nextConfig.promise)
+      storageMocks.useStorage.mockImplementation((key: string, fallback: unknown) =>
+        [key === "serverUrl" ? "http://localhost:9000" : fallback, vi.fn()]
+      )
+      page.rerender(<MemoryRouter><AgentTasksPage /></MemoryRouter>)
+      await act(async () => lists.get(7)![0].resolve(projectTasks(7, "Previous server review")))
+      expect(screen.queryByText("Previous server review")).not.toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument()
+      await act(async () => nextConfig.resolve({
+        serverUrl: "http://localhost:9000", authMode: "single-user", apiKey: "new-fixture"
+      }))
+      expect(screen.queryByText("Previous server review")).not.toBeInTheDocument()
+    })
   })
 
   it("loads projects and tasks from canonical config-backed requests even when legacy storage is stale", async () => {

@@ -39,3 +39,24 @@ describe("formatRelativeTime", () => {
     expect(formatRelativeTime(at(40_000), t)).toBe("Just now")
   })
 })
+
+describe("formatRelativeTime with a page's own namespace", () => {
+  it("reads the shared relative-time copy from common, in the reader's language", async () => {
+    const { createInstance } = await import("i18next")
+    const { default: ICUWithInterpolation } = await import("@/i18n/icu-format")
+    const { default: commonDe } = await import("@/assets/locale/de/common.json")
+    const i18n = createInstance()
+    await i18n.use(ICUWithInterpolation).init({
+      lng: "de",
+      fallbackLng: false,
+      resources: { de: { common: commonDe, watchlists: {} } },
+      interpolation: { escapeValue: false }
+    })
+    // useTranslation(["watchlists", "common"]) binds unprefixed keys to the first namespace.
+    const pageT = i18n.getFixedT("de", "watchlists")
+    const now = Date.now()
+
+    expect(formatRelativeTime(new Date(now - 5 * MINUTE).toISOString(), pageT)).toBe("vor 5 Minuten")
+    expect(formatRelativeTime(new Date(now - DAY - MINUTE).toISOString(), pageT)).toBe("vor 1 Tag")
+  })
+})

@@ -41,7 +41,6 @@ import {
   deleteWatchlistSource,
   exportOpml,
   fetchWatchlistJobs,
-  getSourceSeenStats,
   fetchWatchlistSources,
   fetchWatchlistGroups,
   fetchWatchlistTags,
@@ -50,7 +49,6 @@ import {
   updateWatchlistSource
 } from "@/services/watchlists"
 import type {
-  SourceSeenStats,
   WatchlistGroup,
   WatchlistJob,
   WatchlistSource,
@@ -80,8 +78,8 @@ import {
   SOURCE_DELETE_UNDO_WINDOW_SECONDS,
   toSourceRestoreId
 } from "./source-undo"
-import { Badge, type BadgeVariant } from "@/components/ui/primitives/Badge"
-import { getSourceStatusVisual, type SourceStatusIconToken, type SourceStatusVisual } from "./sourceStatus"
+import { Badge } from "@/components/ui/primitives/Badge"
+import { SOURCE_STATUS_BADGE, getSourceStatusVisual, isSourcePaused, type SourceStatusIconToken } from "./sourceStatus"
 import { findActiveSourceUsage, mapActiveSourceUsage } from "./source-usage"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
@@ -94,7 +92,6 @@ const SOURCE_TYPE_COLORS: Record<SourceType, string> = {
   site: "green",
   forum: "purple"
 }
-type SourceHealthSnapshot = Pick<SourceSeenStats, "defer_until" | "consec_not_modified">
 const EMPTY_SOURCES: WatchlistSource[] = []
 const EMPTY_GROUPS: WatchlistGroup[] = []
 const EMPTY_TAGS: WatchlistTag[] = []
@@ -128,14 +125,6 @@ const persistDisclosureState = (key: string, value: boolean): void => {
 }
 
 // The app stylesheet gives every antd Tag the same neutral colours; Badge keeps the meaning.
-const SOURCE_STATUS_BADGE: Record<SourceStatusVisual["color"], BadgeVariant> = {
-  green: "success",
-  blue: "info",
-  gold: "warning",
-  red: "danger",
-  default: "secondary"
-}
-
 const renderSourceStatusIcon = (iconToken: SourceStatusIconToken) => {
   if (iconToken === "healthy") return <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
   if (iconToken === "activity") return <LoaderCircle className="h-3.5 w-3.5" aria-hidden />
@@ -249,28 +238,6 @@ export const SourcesTab: React.FC = () => {
   const { data: tagsPage } = useWatchlistsQuery("tags", CATALOG_PARAMS, ({ signal }) => fetchWatchlistTags(CATALOG_PARAMS, signal))
   const tags = Array.isArray(tagsPage?.items) ? tagsPage.items : EMPTY_TAGS
   const { data: settings } = useWatchlistsQuery("settings", {}, ({ signal }) => getWatchlistSettings(signal))
-
-  const sourceIds = sources.map((source) => source.id)
-  const healthParams = { keys_limit: 1 }
-  const { data: sourceHealthById } = useWatchlistsQuery(
-    "source-seen",
-    { sourceIds, ...healthParams },
-    async ({ signal }) => {
-      const results = await Promise.allSettled(
-        sourceIds.map((id) => getSourceSeenStats(id, healthParams, signal))
-      )
-      const health: Record<number, SourceHealthSnapshot> = {}
-      results.forEach((result, index) => {
-        if (result.status !== "fulfilled") return
-        health[sourceIds[index]] = {
-          defer_until: result.value.defer_until,
-          consec_not_modified: result.value.consec_not_modified
-        }
-      })
-      return health
-    },
-    { enabled: sourceIds.length > 0 }
-  )
 
   const selectedSources = useMemo(
     () => sources.filter((source) => selectedRowKeys.includes(source.id)),
@@ -426,10 +393,9 @@ export const SourcesTab: React.FC = () => {
           <p>
             {t(
               "watchlists:sources.deleteConfirmInUseDescription",
-              "This feed is referenced by {{count}} active monitor{{plural}}. Deleting it may break scheduled runs.",
+              "This feed is referenced by {{count}} active monitors. Deleting it may break scheduled runs.",
               {
-                count: usageCount,
-                plural: usageCount === 1 ? "" : "s"
+                count: usageCount
               }
             )}
           </p>
@@ -449,10 +415,9 @@ export const SourcesTab: React.FC = () => {
             <p className="text-xs text-text-muted">
               {t(
                 "watchlists:sources.deleteConfirmInUseMore",
-                "+{{count}} more active monitor{{plural}}",
+                "+{{count}} more active monitors",
                 {
-                  count: usageCount - 5,
-                  plural: usageCount - 5 === 1 ? "" : "s"
+                  count: usageCount - 5
                 }
               )}
             </p>
@@ -737,12 +702,12 @@ export const SourcesTab: React.FC = () => {
               <p>
                 {t(
                   "watchlists:sources.bulkDeleteConfirmInUseSummary",
-                  "{{sources}} selected feed{{sourcesPlural}} are referenced by {{jobs}} active monitor{{jobsPlural}}.",
+                  "{{count}} selected feeds are referenced by {{monitors}}.",
                   {
-                    sources: impactedSourcesCount,
-                    sourcesPlural: impactedSourcesCount === 1 ? "" : "s",
-                    jobs: impactedJobs.length,
-                    jobsPlural: impactedJobs.length === 1 ? "" : "s"
+                    count: impactedSourcesCount,
+                    monitors: t("watchlists:sources.activeMonitorCount", "{{count}} active monitors", {
+                      count: impactedJobs.length
+                    })
                   }
                 )}
               </p>
@@ -755,10 +720,9 @@ export const SourcesTab: React.FC = () => {
                 <p className="text-xs text-text-muted">
                   {t(
                     "watchlists:sources.bulkDeleteConfirmInUseMore",
-                    "+{{count}} more active monitor{{plural}}",
+                    "+{{count}} more active monitors",
                     {
-                      count: impactedJobs.length - 5,
-                      plural: impactedJobs.length - 5 === 1 ? "" : "s"
+                      count: impactedJobs.length - 5
                     }
                   )}
                 </p>
@@ -942,10 +906,9 @@ export const SourcesTab: React.FC = () => {
             <span>
               {t(
                 "watchlists:sources.checkNowSuccess",
-                "Checked {{count}} source{{plural}}",
+                "Checked {{count}} sources",
                 {
-                  count: successCount,
-                  plural: successCount === 1 ? "" : "s"
+                  count: successCount
                 }
               )}{" "}
               {viewRunsAction}
@@ -958,10 +921,9 @@ export const SourcesTab: React.FC = () => {
             <span>
               {t(
                 "watchlists:sources.checkNowPartial",
-                "Checked {{success}} source{{successPlural}}, {{failed}} failed",
+                "Checked {{count}} sources, {{failed}} failed",
                 {
-                  success: successCount,
-                  successPlural: successCount === 1 ? "" : "s",
+                  count: successCount,
                   failed: failedCount
                 }
               )}{" "}
@@ -1167,18 +1129,12 @@ export const SourcesTab: React.FC = () => {
             <div className="text-xs text-text-muted" data-testid={`source-compact-summary-${record.id}`}>
               {t(
                 "watchlists:sources.compactSummary",
-                "{{groups}} {{groupLabel}} • {{tags}} {{tagLabel}}",
+                "{{groups}} • {{tags}}",
                 {
-                  groups: toNormalizedGroupIds(record).length,
-                  groupLabel:
-                    toNormalizedGroupIds(record).length === 1
-                      ? t("watchlists:sources.compactSummaryGroupSingular", "group")
-                      : t("watchlists:sources.compactSummaryGroupPlural", "groups"),
-                  tags: (record.tags || []).length,
-                  tagLabel:
-                    (record.tags || []).length === 1
-                      ? t("watchlists:sources.compactSummaryTagSingular", "tag")
-                      : t("watchlists:sources.compactSummaryTagPlural", "tags")
+                  groups: t("watchlists:sources.groupCount", "{{count}} groups", {
+                    count: toNormalizedGroupIds(record).length
+                  }),
+                  tags: t("watchlists:sources.tagCount", "{{count}} tags", { count: (record.tags || []).length })
                 }
               )}
             </div>
@@ -1322,11 +1278,10 @@ export const SourcesTab: React.FC = () => {
     : columns
 
   const renderSourceStatus = (source: WatchlistSource) => {
-    const statusVisual = getSourceStatusVisual(source.status, source.active)
-    const health = sourceHealthById?.[source.id]
-    const deferUntil = health?.defer_until
-    const consecutiveNotModified = health?.consec_not_modified ?? 0
-    const hasBackoff = typeof deferUntil === "string" && Date.parse(deferUntil) > Date.now()
+    const statusVisual = getSourceStatusVisual(source.status, source.active, t)
+    const deferUntil = source.defer_until
+    const consecutiveNotModified = source.consec_not_modified ?? 0
+    const hasBackoff = source.active && typeof deferUntil === "string" && Date.parse(deferUntil) > Date.now()
 
     return (
       <div className="flex flex-wrap items-center gap-1">
@@ -1352,6 +1307,15 @@ export const SourcesTab: React.FC = () => {
             </Tag>
           </Tooltip>
         )}
+        {isSourcePaused(source) && (
+          <Button
+            size="small"
+            aria-label={t("watchlists:sources.resumeAria", "Resume feed: {{name}}", { name: source.name })}
+            onClick={() => void handleToggleActive(source)}
+          >
+            {t("watchlists:sources.resume", "Resume feed")}
+          </Button>
+        )}
       </div>
     )
   }
@@ -1360,9 +1324,6 @@ export const SourcesTab: React.FC = () => {
     <div className="space-y-3" data-testid="watchlists-sources-constrained-list">
       {(Array.isArray(sources) ? sources : []).map((source) => {
         const groupCount = toNormalizedGroupIds(source).length
-        const groupLabel = groupCount === 1
-          ? t("watchlists:sources.compactSummaryGroupSingular", "group")
-          : t("watchlists:sources.compactSummaryGroupPlural", "groups")
         const sourceTags = Array.isArray(source.tags) ? source.tags : []
         const checkNowLoading = checkingSourceIds.includes(source.id)
         const isSelected = selectedRowKeys.some((key) => String(key) === String(source.id))
@@ -1420,10 +1381,7 @@ export const SourcesTab: React.FC = () => {
               ))}
               {sourceTags.length > 4 ? <Tag>+{sourceTags.length - 4}</Tag> : null}
               <Tag>
-                {t("watchlists:sources.groupCount", "{{count}} {{label}}", {
-                  count: groupCount,
-                  label: groupLabel
-                })}
+                {t("watchlists:sources.groupCount", "{{count}} groups", { count: groupCount })}
               </Tag>
             </div>
 
@@ -1751,7 +1709,9 @@ export const SourcesTab: React.FC = () => {
                     <Empty
                       image={Empty.PRESENTED_IMAGE_SIMPLE}
                       description={t(
-                        "watchlists:sources.emptyTableDescription",
+                        hasActiveFilters
+                          ? "watchlists:sources.emptyTableFiltered"
+                          : "watchlists:sources.emptyTableDescription",
                         tableEmptyDescription
                       )}
                     />
@@ -1813,7 +1773,8 @@ export const SourcesTab: React.FC = () => {
         open={seenDrawerSourceId !== null}
         onClose={() => setSeenDrawerSourceId(null)}
         sourceId={seenDrawerSourceId}
-        sourceName={sources.find((s) => s.id === seenDrawerSourceId)?.name}
+        source={sources.find((s) => s.id === seenDrawerSourceId)}
+        onResume={(source) => void handleToggleActive(source)}
       />
     </div>
   )

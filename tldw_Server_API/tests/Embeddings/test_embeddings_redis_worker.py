@@ -117,3 +117,65 @@ async def test_embeddings_redis_worker_storage_marks_media_complete_after_root(m
         ("root", "root-2", "completed"),
         ("complete", "user2", 2),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["embedding", "content"], ids=["redis-embedding", "redis-content"])
+async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monkeypatch, stage):
+    client = InMemoryAsyncRedis(decode_responses=True)
+    streams = redis_pipeline.RedisEmbeddingsQueues(
+        streams={
+            "chunking": "embeddings:chunking",
+            "embedding": "embeddings:embedding",
+            "storage": "embeddings:storage",
+            "content": "embeddings:content",
+        },
+        groups={
+            "chunking": "chunking-workers",
+            "embedding": "embedding-workers",
+            "storage": "storage-workers",
+            "content": "content-workers",
+        },
+        dlq_prefix="embeddings:dlq",
+    )
+    root_calls: list[tuple[object, ...]] = []
+    sent: list[tuple[str, dict]] = []
+
+    async def fake_xadd(stream, fields, *_a, **_kw):
+        sent.append((stream, dict(fields)))
+
+    monkeypatch.setattr(client, "xadd", fake_xadd)
+
+    def _must_not_run(*_a, **_kw):
+        raise AssertionError("an unimplemented provider must be refused before any embedding work")
+
+    for name in ("generate_embeddings_for_media", "_handle_custom_content_job", "_artifact_dir"):
+        monkeypatch.setattr(redis_worker.jobs_worker, name, _must_not_run)
+    monkeypatch.setattr(redis_worker.jobs_worker, "_resolve_model_provider", lambda *_a: ("voyage-3", "voyage"))
+    monkeypatch.setattr(
+        redis_worker.jobs_worker,
+        "_update_root_job",
+        lambda root_uuid, *, status, result=None, error=None: root_calls.append((root_uuid, status, error)),
+    )
+    monkeypatch.setattr(redis_worker.jobs_worker, "_mark_media_embeddings_error_safely", lambda **_kw: None)
+
+    await redis_worker._handle_stage_message(
+        stage=stage,
+        message_id="1-0",
+        fields={
+            "root_job_uuid": "root-9",
+            "media_id": "9",
+            "user_id": "user9",
+            "embedding_model": "voyage-3",
+            "embedding_provider": "voyage",
+            "content": "text",
+            "collection_name": "coll",
+            "document_id": "doc-1",
+        },
+        client=client,
+        streams=streams,
+    )
+
+    assert root_calls == [("root-9", "failed", "Provider 'voyage' not implemented")]
+    assert [stream for stream, _ in sent] == [f"embeddings:dlq:{stage}"]
+    assert sent[0][1]["error"] == "Provider 'voyage' not implemented"

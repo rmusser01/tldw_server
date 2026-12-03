@@ -74,7 +74,7 @@ describe("/auth/magic-link", () => {
 
   it.each([
     [{ email: "a@example.com", purpose: "account_unlock", restore_email: false }, "This link unlocks the account with the address a@example.com"],
-    [{ email: "a@example.com", purpose: "account_unlock", restore_email: true }, "This link makes a@example.com the account's email address again"]
+    [{ email: "a@example.com", purpose: "account_unlock", restore_email: true }, "This link makes a@example.com the account's email address again, replaces the password with one nobody knows, turns off two-factor authentication, unlocks the account and signs you in"]
   ])("says what an unlock or take-back link will do (%j)", async (claims, text) => {
     routerMock.query = { token: link(claims) }
     render(<MagicLinkPage />)
@@ -232,6 +232,92 @@ describe("/auth/magic-link", () => {
       "This server does not use emailed sign-in links. Sign in with your API key in Settings.")
     expect(screen.getByRole("link", { name: "Open Settings" })).toHaveAttribute("href", "/settings/tldw")
     expect(screen.queryByLabelText("Your email address")).toBeNull()
+  })
+
+  // Two-factor authentication (TASK-15680): the server asks for the code before it spends the link.
+  const CODE_LABEL = "Authenticator code or backup code"
+  const askForCode = async () => {
+    const token = link({ email: "alice@example.com", user_id: 7 })
+    routerMock.query = { token }
+    authMock.verifyMagicLink.mockRejectedValueOnce(refusal(401, { code: "mfa_required", message: "m" }))
+    await clickSignIn()
+    return { token, field: await screen.findByLabelText(CODE_LABEL) }
+  }
+  const signInWith = (field: HTMLElement, code: string) => {
+    fireEvent.change(field, { target: { value: code } })
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+  }
+
+  it("asks for the code after mfa_required and redeems again with it", async () => {
+    const { token, field } = await askForCode()
+    expect(screen.getByText(
+      "This account uses two-factor authentication. Enter the code from your authenticator app, or one of your backup codes, then press Sign in."
+    )).toBeInTheDocument()
+    expect(screen.queryByRole("alert")).toBeNull()
+    await waitFor(() => expect(field).toHaveFocus())
+    // A screen reader hears why the field is there, and a phone does not "correct" a backup code.
+    expect(field).toHaveAccessibleDescription(/This account uses two-factor authentication/)
+    expect(field).toHaveAttribute("autocapitalize", "off")
+    expect(field).toHaveAttribute("spellcheck", "false")
+    expect(authMock.verifyMagicLink).toHaveBeenLastCalledWith(token, undefined)
+    signInWith(field, "123456")
+    await waitFor(() => expect(routerMock.replace).toHaveBeenLastCalledWith("/"))
+    expect(authMock.verifyMagicLink).toHaveBeenLastCalledWith(token, undefined, "123456")
+  })
+
+  it("strips spaces from the code before sending it", async () => {
+    const { token, field } = await askForCode()
+    signInWith(field, " 123 456 ")
+    await waitFor(() => expect(authMock.verifyMagicLink).toHaveBeenLastCalledWith(token, undefined, "123456"))
+  })
+
+  it("keeps the field and says so when the code is wrong", async () => {
+    const { field } = await askForCode()
+    authMock.verifyMagicLink.mockRejectedValueOnce(refusal(401, { code: "mfa_invalid", message: "Invalid MFA token" }))
+    signInWith(field, "000000")
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "That code did not work. Enter a new code from your authenticator app, or a backup code.")
+    // The field keeps the keyboard focus and its text is selected, so the next code replaces the wrong one.
+    const again = screen.getByLabelText(CODE_LABEL) as HTMLInputElement
+    expect(again).toHaveFocus()
+    expect(again).not.toBeDisabled()
+    expect([again.selectionStart, again.selectionEnd]).toEqual([0, 6])
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled()
+    expect(screen.queryByLabelText("Your email address")).toBeNull()
+  })
+
+  it("sends nothing for an empty code", async () => {
+    const { field } = await askForCode()
+    signInWith(field, "   ")
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Enter the code from your authenticator app, or a backup code.")
+    expect(authMock.verifyMagicLink).toHaveBeenCalledTimes(1)
+  })
+
+  it("says to wait after too many codes", async () => {
+    const { field } = await askForCode()
+    authMock.verifyMagicLink.mockRejectedValueOnce(refusal(429, "Too many MFA attempts. Please try again later."))
+    signInWith(field, "123456")
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Too many codes were tried. Wait a minute, then press Sign in again.")
+    expect(screen.getByLabelText(CODE_LABEL)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled()
+  })
+
+  it("drops the code field when the link itself is refused", async () => {
+    const { field } = await askForCode()
+    authMock.verifyMagicLink.mockRejectedValueOnce(refusal(400, "Invalid magic link token"))
+    signInWith(field, "123456")
+    expect(await screen.findByRole("alert")).toHaveTextContent(/This link cannot be used\./)
+    expect(screen.queryByLabelText(CODE_LABEL)).toBeNull()
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+  })
+
+  it("still says the account cannot sign in for another 401", async () => {
+    authMock.verifyMagicLink.mockRejectedValue(refusal(401, "Invalid or inactive user"))
+    await clickSignIn()
+    expect(await screen.findByRole("alert")).toHaveTextContent("This account cannot sign in. Ask an administrator.")
+    expect(screen.queryByLabelText(CODE_LABEL)).toBeNull()
   })
 
   it("asks for the link again when the page has no token", async () => {

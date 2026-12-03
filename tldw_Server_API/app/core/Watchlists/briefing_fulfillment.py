@@ -325,7 +325,7 @@ def _source_counts(run: Any) -> dict[str, int]:
         return counts
     for entry in statuses:
         status = str(entry.get("status") or "") if isinstance(entry, Mapping) else ""
-        if status == "deferred" or status.startswith("not_modified_backoff"):
+        if status == "deferred" or status.startswith(("not_modified_backoff", "paused")):
             counts["deferred"] += 1
         elif status.startswith(("error", "partial:")):
             counts["failed"] += 1

@@ -2,14 +2,13 @@ import React, { useEffect, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import { App as AntdApp, ConfigProvider, Empty } from "antd"
 import { StyleProvider } from "@ant-design/cssinjs"
-import { QueryClientProvider } from "@tanstack/react-query"
+import { AccountQueryClientProvider } from "@/components/Common/AccountQueryClientProvider"
 import { useTranslation } from "react-i18next"
 import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import { useTheme } from "@/hooks/useTheme"
 import { PageAssistProvider } from "@/components/Common/PageAssistProvider"
 import { FontSizeProvider } from "@/context/FontSizeProvider"
 import { DemoModeProvider } from "@/context/demo-mode"
-import { getQueryClient } from "@/services/query-client"
 import { useSplashScreen } from "@/hooks/useSplashScreen"
 import { SPLASH_TRIGGER_EVENT } from "@/services/splash-events"
 import { patchStaticAntdNotificationCompat } from "@/utils/antd-notification-compat"
@@ -28,7 +27,6 @@ const SplashOverlay = dynamic(
   { ssr: false, loading: () => null }
 );
 
-const queryClient = getQueryClient()
 const EMPTY_STYLES = { image: { height: 60 } }
 patchStaticAntdNotificationCompat()
 
@@ -71,20 +69,13 @@ export const AppProviders: React.FC<AppProvidersProps> = ({
 
   useEffect(() => {
     if (typeof window === "undefined") return
-    const onSplashTrigger = (event: Event) => {
-      const detail =
-        event instanceof CustomEvent
-          ? (event as CustomEvent<{ force?: boolean }>).detail
-          : undefined
-      splash.show({ force: detail?.force === true })
-    }
-    window.addEventListener(SPLASH_TRIGGER_EVENT, onSplashTrigger)
-    return () => window.removeEventListener(SPLASH_TRIGGER_EVENT, onSplashTrigger)
+    window.addEventListener(SPLASH_TRIGGER_EVENT, splash.show)
+    return () => window.removeEventListener(SPLASH_TRIGGER_EVENT, splash.show)
   }, [splash.show])
 
   return (
     <StyleProvider hashPriority="high">
-      <QueryClientProvider client={queryClient}>
+      <AccountQueryClientProvider>
         <DemoModeProvider>
           <PageAssistProvider>
             <FontSizeProvider>
@@ -111,7 +102,7 @@ export const AppProviders: React.FC<AppProvidersProps> = ({
             </FontSizeProvider>
           </PageAssistProvider>
         </DemoModeProvider>
-      </QueryClientProvider>
+      </AccountQueryClientProvider>
     </StyleProvider>
   )
 }

@@ -1,4 +1,5 @@
 import type { InitialChatSetupAttempt } from "@/utils/settings-return"
+import { useMfaLoginPrompt } from "@/components/Common/useMfaLoginPrompt"
 import {
   Alert,
   Form,
@@ -107,6 +108,7 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
   const [rememberApiKey, setRememberApiKey] = useState(true)
   const { isLoggedIn, setIsLoggedIn, loggedInUsername, signInTargetSaved, refreshLoginStatus } = useSettingsLoginStatus(form, !initializing)
   const authAttempt = useRef<AbortController | null>(null)
+  const { confirmMfa, mfaPrompt } = useMfaLoginPrompt()
   const saveAttempt = useRef<AbortController | null>(null)
   const initialSave = useRef<InitialChatSetupAttempt | null>(null)
   const authBoundaryRevision = useRef(0)
@@ -114,7 +116,14 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
     const unwatch = watchChatAccountChanges(invalidated => {
       if (invalidated) authBoundaryRevision.current += 1
     })
-    return () => { authAttempt.current?.abort(); saveAttempt.current?.abort(); initialSave.current?.cancel(); unwatch() }
+    return () => {
+      authAttempt.current?.abort()
+      authAttempt.current = null
+      saveAttempt.current?.abort()
+      saveAttempt.current = null
+      initialSave.current?.cancel()
+      unwatch()
+    }
   }, [])
   const beginAuthAttempt = (): AuthConnectionAttempt => {
     authAttempt.current?.abort()
@@ -135,6 +144,7 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
     assertAuthConnectionAttempt(attempt, form.getFieldsValue())
   }
   const showChangedAuthTarget = (error: unknown): boolean => {
+    if (!authAttempt.current) return true
     if (!isRequestConfigScopeChangedError(error)) return false
     message.warning(t('settings:tldw.login.saveFirst', 'Save connection settings before signing in.'))
     return true
@@ -475,6 +485,7 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
       }
     } catch (error) {
       initialSetup?.cancel()
+      if (saveAttempt.current !== attempt) return
       // Ant Design displays field validation failures beside the inputs.
       if (error && typeof error === 'object' && 'errorFields' in error) return
       const apiKeyRejected = error instanceof Error &&
@@ -816,10 +827,15 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
       await checkAuthAttempt(attempt)
       setLoading(true)
 
-      await tldwAuth.login({
+      const result = await tldwAuth.login({
         username: values.username,
         password: values.password
       }, attempt)
+      if (result?.mfa_required) {
+        form.setFieldValue('password', '')
+        setLoading(false)
+        if (!await confirmMfa(result)) return
+      }
 
       await refreshLoginStatus()
       message.success(t('settings:tldw.login.success', 'Login successful!'))
@@ -1074,6 +1090,7 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
       spinning={loading}
       tip={loading ? t('common:saving', 'Saving...') : undefined}>
       <div className="max-w-2xl">
+        {mfaPrompt}
         <RouteLeavePrompt
           when={connectionDirty}
           message={t('settings:tldw.unsaved.leave', 'You have unsaved connection settings. Leave this page and discard these changes?')}

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { getSourceStatusVisual } from "../sourceStatus"
 
 describe("getSourceStatusVisual", () => {
@@ -56,6 +56,29 @@ describe("getSourceStatusVisual", () => {
     ["skipped:no_urls", "Skipped", "gold", "attention"]
   ])("maps %s", (status, label, color, iconToken) => {
     expect(getSourceStatusVisual(status, true)).toEqual({ color, label, iconToken })
+  })
+
+  it.each([
+    ["paused:404", "Paused: Not found (404)"],
+    ["paused", "Paused after errors"]
+  ])("says why a feed was paused: %s", (status, label) => {
+    const visual = { color: "gold", label, iconToken: "attention" }
+    expect(getSourceStatusVisual(status, false)).toEqual(visual)
+    expect(getSourceStatusVisual(status, true)).toEqual(visual)
+  })
+
+  it("translates labels and keeps the code as a variable", () => {
+    const t = vi.fn((key: string, _text: string, vars?: Record<string, unknown>) =>
+      `${key}${vars ? JSON.stringify(vars) : ""}`
+    )
+    expect(getSourceStatusVisual("error:404", true, t).label).toBe(
+      'watchlists:sources.statusLabels.notFound{"code":"404"}'
+    )
+    expect(getSourceStatusVisual("ok", false, t).label).toBe("watchlists:sources.statusLabels.inactive")
+    getSourceStatusVisual("paused:503", false, t)
+    expect(t).toHaveBeenLastCalledWith("watchlists:sources.statusLabels.pausedReason", "Paused: {{reason}}", {
+      reason: 'watchlists:sources.statusLabels.serverError{"code":"503"}'
+    })
   })
 
   it("returns unknown when status is empty", () => {

@@ -154,7 +154,7 @@ async def test_mfa_setup_verify_disable_integration(isolated_test_environment, t
         async def get_user_mfa_status(self, user_id: int):
             return {"enabled": False}
 
-        async def enable_mfa(self, user_id: int, secret: str, backup_codes: list[str]) -> bool:
+        async def enable_mfa(self, user_id: int, secret: str, backup_codes: list[str], *, conn=None) -> bool:
             self.last_backup_codes = list(backup_codes)
             return True
 
@@ -225,12 +225,17 @@ async def test_mfa_setup_verify_disable_integration(isolated_test_environment, t
         assert len(data["backup_codes"]) >= 2
         setup_codes = data["backup_codes"]
 
-        # Verify using header-secret and token
+        # Verify using header-secret and token; the route asks for the password (TASK-15680)
         secret = data["secret"]
+        no_password = client.post(
+            "/api/v1/auth/mfa/verify", headers={"X-MFA-Secret": secret}, json={"token": "000000"}
+        )
+        assert (no_password.status_code, no_password.json()["detail"]["code"]) == (403, "current_password_required")
+        assert stub_mfa_instance.last_backup_codes is None
         r2 = client.post(
             "/api/v1/auth/mfa/verify",
             headers={"X-MFA-Secret": secret},
-            json={"token": "000000"},
+            json={"token": "000000", "current_password": test_user["password"]},
         )
         assert r2.status_code == 200, r2.text
         out = r2.json()

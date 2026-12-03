@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 type QueryResult = {
   data?: unknown
-  isLoading?: boolean
+  isFetching?: boolean
 }
 
 const mockState = vi.hoisted(() => ({
@@ -12,6 +12,12 @@ const mockState = vi.hoisted(() => ({
   queryResults: [] as QueryResult[],
 }))
 
+vi.mock("@/hooks/useChatDraftOwner", () => ({
+  useChatDraftOwner: () => ({
+    ownerKey: "test-owner", verificationState: "ready",
+    requestScope: { config: { serverUrl: "https://manuscript.test", authMode: "single-user" }, userId: null }
+  })
+}))
 vi.mock("@/store/writing-playground", () => ({
   useWritingPlaygroundStore: () => ({
     activeProjectId: mockState.activeProjectId,
@@ -23,7 +29,7 @@ vi.mock("@tanstack/react-query", () => ({
     () =>
       mockState.queryResults.shift() ?? {
         data: undefined,
-        isLoading: false,
+        isFetching: false,
       },
   ),
 }))
@@ -61,9 +67,9 @@ describe("ConnectionWebModal design-system feedback states", () => {
   it("renders the loading branch through LoadingState", () => {
     mockState.activeProjectId = "project-1"
     setQueryResults([
-      { data: undefined, isLoading: true },
-      { data: undefined, isLoading: false },
-      { data: undefined, isLoading: false },
+      { data: undefined, isFetching: true },
+      { data: undefined, isFetching: false },
+      { data: undefined, isFetching: false },
     ])
 
     renderModal()
@@ -76,9 +82,9 @@ describe("ConnectionWebModal design-system feedback states", () => {
   it("renders the no-data state through EmptyState", () => {
     mockState.activeProjectId = "project-1"
     setQueryResults([
-      { data: { characters: [] }, isLoading: false },
-      { data: { relationships: [] }, isLoading: false },
-      { data: { items: [] }, isLoading: false },
+      { data: { characters: [] }, isFetching: false },
+      { data: { relationships: [] }, isFetching: false },
+      { data: { items: [] }, isFetching: false },
     ])
 
     renderModal()

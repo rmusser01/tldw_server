@@ -14,7 +14,7 @@ from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
     EmbeddingsABTestConfig,
 )
 from tldw_Server_API.app.core.Chunking import Chunker, ChunkerConfig
-from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+from tldw_Server_API.app.core.DB_Management.Evaluations_DB import ABTestCleanupResult, EvaluationsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
@@ -132,7 +132,7 @@ def _model_allowed(model: str, allowed_models: list[str]) -> bool:
 
 def validate_abtest_policy(config: EmbeddingsABTestConfig, *, user: object | None = None) -> None:
     try:
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+        from tldw_Server_API.app.core.Embeddings.request_policy import (
             _get_allowed_models,
             _get_allowed_providers,
             _should_enforce_policy,
@@ -231,7 +231,7 @@ async def _embed_texts(
     texts: list[str],
     metadata: dict[str, Any] | None = None,
 ) -> list[list[float]]:
-    from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
         create_embeddings_batch_async,
     )
     vectors = await create_embeddings_batch_async(
@@ -266,17 +266,31 @@ def _get_model_revision(provider: str, model: str) -> dict[str, str | None]:
 
 def _collection_exists(manager: ChromaDBManager, name: str) -> bool:
     try:
-        collections = manager.list_collections()
+        return name in _collection_names(manager)
     except _ABTEST_NONCRITICAL_EXCEPTIONS:
         return False
-    for coll in collections:
-        if isinstance(coll, dict):
-            if coll.get("name") == name:
-                return True
+
+
+def _collection_names(manager: ChromaDBManager):
+    for collection in manager.list_collections():
+        if isinstance(collection, str):
+            yield collection
+        elif isinstance(collection, dict):
+            yield collection.get("name")
         else:
-            if getattr(coll, "name", None) == name:
-                return True
-    return False
+            yield getattr(collection, "name", None)
+
+
+def _delete_collection_if_present(manager: ChromaDBManager, name: str) -> bool:
+    try:
+        manager.delete_collection(name)
+    except _ABTEST_NONCRITICAL_EXCEPTIONS:
+        # A process can exit after deleting bytes and before committing the DB release.
+        # Only a successful inventory can confirm that retry has nothing left to remove.
+        if name in _collection_names(manager):
+            raise
+        return False
+    return True
 
 
 def get_collection_manager(
@@ -931,39 +945,25 @@ def cleanup_abtest_resources(
     delete_idempotency: bool,
     created_by: str | None = None,
     manager_factory: Any | None = None,
-) -> dict[str, int]:
+    delete_key: str | None = None,
+) -> ABTestCleanupResult:
     from tldw_Server_API.app.core.config import settings as app_settings
 
-    deleted = 0
-    embedding_config = _resolve_abtest_embedding_config(app_settings)
-    manager = get_collection_manager(
-        user_id=str(user_id),
-        embedding_config=embedding_config,
-        manager_factory=manager_factory,
+    manager = None
+
+    def remove_collection(name: str) -> bool:
+        nonlocal manager
+        if manager is None:
+            manager = get_collection_manager(
+                user_id=str(user_id), embedding_config=_resolve_abtest_embedding_config(app_settings),
+                manager_factory=manager_factory,
+            )
+        return _delete_collection_if_present(manager, name)
+
+    return db.release_abtest_collections(
+        test_id, owner=created_by, delete_history=delete_db, delete_idempotency=delete_idempotency,
+        remove_collection=remove_collection, delete_key=delete_key,
     )
-    arms = db.get_abtest_arms(test_id, created_by=created_by)
-    for arm in arms:
-        cname = arm.get("collection_name")
-        if not cname:
-            continue
-        try:
-            meta = json.loads(arm.get("metadata_json") or "{}") if arm.get("metadata_json") else {}
-        except _ABTEST_NONCRITICAL_EXCEPTIONS:
-            meta = {}
-        if isinstance(meta, dict) and meta.get("shared_collection"):
-            continue
-        try:
-            manager.delete_collection(cname)
-            deleted += 1
-        except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(f"Cleanup failed for collection {cname}: {exc}")
-    db_deleted = 0
-    if delete_db:
-        try:
-            db_deleted = int(db.delete_abtest(test_id, delete_idempotency=delete_idempotency, created_by=created_by))
-        except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(f"Cleanup failed for A/B test rows {test_id}: {exc}")
-    return {"collections_deleted": deleted, "abtests_deleted": db_deleted}
 
 
 def _sign_test_pvalue(wins: int, losses: int) -> float:

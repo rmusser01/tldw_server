@@ -40,11 +40,11 @@ vi.mock("@/components/Common/SplashScreen/SplashOverlay", () => {
   }
 })
 
-import { SPLASH_TRIGGER_EVENT } from "@/services/splash-events"
+import { emitSplashAfterLoginSuccess, SPLASH_TRIGGER_EVENT } from "@/services/splash-events"
 import { AppShell } from "../AppShell"
 import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import { useSetting } from "@/hooks/useSetting"
-import { clearSetting } from "@/services/settings/registry"
+import { clearSetting, setSetting } from "@/services/settings/registry"
 import {
   SPLASH_DISABLED_SETTING,
   SPLASH_ENABLED_CARD_NAMES_SETTING,
@@ -167,26 +167,23 @@ describe("AppShell splash integration", () => {
     })
   })
 
-  it("shows splash on forced login trigger even when splash preference is disabled", async () => {
-    localStorage.setItem("tldw_splash_disabled", "true")
+  it.each([
+    { disabled: true, cards: ["minimal_fade"] },
+    { disabled: false, cards: [] }
+  ])("suppresses login splashes for the saved selection %o", async ({ disabled, cards }) => {
+    await setSetting(SPLASH_DISABLED_SETTING, disabled)
+    await setSetting(SPLASH_ENABLED_CARD_NAMES_SETTING, cards)
     render(
       <AppShell router={Router} direction="ltr" emptyDescription="No data">
         <SplashPreference />
       </AppShell>
     )
-
+    await waitFor(() => expect(screen.getByLabelText("Splash preference")).toHaveTextContent(String(disabled)))
+    await act(async () => {
+      emitSplashAfterLoginSuccess()
+      await vi.dynamicImportSettled()
+    })
     expect(screen.queryByTestId("splash-overlay")).not.toBeInTheDocument()
-
-    await waitFor(() => expect(screen.getByLabelText("Splash preference")).toHaveTextContent("true"))
-    act(() => {
-      window.dispatchEvent(
-        new CustomEvent(SPLASH_TRIGGER_EVENT, { detail: { force: true } })
-      )
-    })
-
-    await waitFor(() => {
-      expect(screen.getByTestId("splash-overlay")).toBeInTheDocument()
-    })
   })
 
   it("suspends child rendering when hidden and quick ingest is not open", async () => {

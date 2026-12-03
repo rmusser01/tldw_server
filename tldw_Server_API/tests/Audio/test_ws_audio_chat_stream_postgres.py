@@ -24,7 +24,7 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 def pg_owners(pg_database_config, tmp_path, monkeypatch):
-    """Three users' cached handles on one pool that records who holds each checkout."""
+    """Three cached handles for the session user on one pool that records who holds each checkout."""
     pg_database_config.pool_timeout = 5.0  # a pinned pool fails in 5 s, not 30
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     pool = backend.get_pool()
@@ -43,10 +43,12 @@ def pg_owners(pg_database_config, tmp_path, monkeypatch):
 
     monkeypatch.setattr(pool, "get_connection", get_connection)
     monkeypatch.setattr(pool, "return_connection", return_connection)
-    # New users: their concurrent first sessions race to create the default character.
+    # A new user: concurrent first sessions race to create the default character. Every handle is
+    # bound to the session user (1), as production binds it: on PostgreSQL the message store locks
+    # a conversation to the handle's owner (TASK-13950.23).
     owners = {
-        user_id: CharactersRAGDB(tmp_path / f"user{user_id}.db", client_id=str(user_id), backend=backend)
-        for user_id in (1, 2, 3)
+        handle: CharactersRAGDB(tmp_path / f"handle{handle}.db", client_id="1", backend=backend)
+        for handle in (1, 2, 3)
     }
     for db in owners.values():
         db.close_connection()

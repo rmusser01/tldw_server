@@ -188,6 +188,10 @@ class SQLiteConnectionPool(ConnectionPool):
 
             # Register once on the real handle before any statement can use it.
             conn.create_function("h1_sha256", 1, history_sha256, deterministic=True)
+            # SQLite's built-in LOWER handles ASCII only.
+            conn.create_function(
+                "tldw_unicode_lower", 1, lambda s: s.lower() if s is not None else None, deterministic=True
+            )
         except BaseException:
             conn.close()
             raise

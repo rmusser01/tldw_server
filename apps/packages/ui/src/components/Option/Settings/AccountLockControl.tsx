@@ -140,7 +140,7 @@ export const AccountLockControl = (): JSX.Element | null => {
           <li>
             {t(
               "settings:activeSessions.lockConfirm3",
-              "Scheduled tasks and queued jobs are not paused yet and keep running."
+              "While the account is locked, scheduled tasks are skipped and queued jobs wait. Running workflows are cancelled. A job that is already running finishes."
             )}
           </li>
           <li>

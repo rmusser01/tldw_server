@@ -31,6 +31,7 @@ import { DOCUMENTATION_URL } from "@/config/constants"
 import { tldwClient, type TldwConfig } from "@/services/tldw/TldwApiClient"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
 import { mapMultiUserLoginErrorMessage } from "@/services/auth-errors"
+import { useMfaLoginPrompt } from "@/components/Common/useMfaLoginPrompt"
 import { emitSplashAfterSingleUserAuthSuccess } from "@/services/splash-auth"
 import { getTldwServerURL, DEFAULT_TLDW_API_KEY } from "@/services/tldw-server";
 import {
@@ -281,6 +282,7 @@ export function OnboardingConnectForm({
   const navigate = useNavigate()
   const { setDemoEnabled } = useDemoMode()
   const { capabilities } = useServerCapabilities()
+  const { confirmMfa, mfaPrompt } = useMfaLoginPrompt()
   const familyGuardrailsAvailable = Boolean(capabilities?.hasGuardian)
   const connectionState = useConnectionState()
   const actions = useConnectionActions()
@@ -641,7 +643,7 @@ export function OnboardingConnectForm({
       // Validate auth credentials
       let authResult: ValidationResult | null = null
       if (authMode === "multi-user" && loginMethod === "password" && username && password) {
-        authResult = await validateMultiUserAuth(username, password, t)
+        authResult = await validateMultiUserAuth(username, password, t, confirmMfa)
       } else if (authMode === "multi-user" && loginMethod === "magic-link" && magicToken) {
         authResult = await validateMagicLinkAuth(magicToken, t)
       } else if (
@@ -788,6 +790,7 @@ export function OnboardingConnectForm({
     t,
     actions,
     dispatchUi,
+    confirmMfa,
   ])
 
   const setupDiagnostic = useMemo(
@@ -1580,6 +1583,7 @@ export function OnboardingConnectForm({
 
   return (
     <div className="mx-auto w-full max-w-2xl rounded-3xl border border-border/70 bg-surface/95 p-8 shadow-lg shadow-black/5 backdrop-blur">
+      {mfaPrompt}
       {/* Header */}
       <div className="mb-8">
         <span className="mb-3 inline-flex rounded-full border border-state-setupRequired/30 bg-state-setupRequired/10 px-2 py-0.5 text-xs font-semibold text-state-setupRequired">

@@ -6,7 +6,7 @@ import {
   assertNoCriticalErrors,
 } from "../../utils/fixtures"
 import { expectApiCall } from "../../utils/api-assertions"
-import { waitForConnection } from "../../utils/helpers"
+import { seedAuth, waitForConnection } from "../../utils/helpers"
 import { NotificationsPage } from "../../utils/page-objects"
 
 type MockWatchlistSource = {
@@ -334,6 +334,8 @@ test.describe("Watchlist -> Ingest -> Notify journey", () => {
     diagnostics,
   }) => {
     skipIfServerUnavailable(serverInfo)
+    // The inbox only loads over a verified connection, not the offline bypass.
+    await seedAuth(page, { allowOffline: false })
     await setupWatchlistJourneyRoutes(page)
 
     await test.step("Open the monitors section with a seeded monitor", async () => {

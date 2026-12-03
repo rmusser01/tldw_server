@@ -1,4 +1,9 @@
 {
+  "dictionaries": {
+    "stats": {
+      "initialActivityFailed": "Could not load activity."
+    }
+  },
   "assistant": {
     "trackedPersonaUnavailable": "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.",
     "usePersonaOverlay": "Use a persona prompt overlay",
@@ -651,6 +656,21 @@
     "fitWidth": "Fit width"
   },
   "writingPlayground": {
+    "analysisConnectionWeb": "Connection Web",
+    "connectionWeb": {
+      "selectProject": "Select a project first",
+      "accountError": "Could not verify the manuscript account. Check your connection and retry.",
+      "characters": "Characters",
+      "relationships": "Relationships",
+      "worldInfo": "World info",
+      "partial": "Some manuscript connections are unavailable.",
+      "failed": "Could not load the manuscript connections.",
+      "signedOut": "Sign in to view this manuscript data.",
+      "denied": "Request access to view this manuscript data.",
+      "missing": "This manuscript data is no longer available.",
+      "empty": "Add characters or world info to visualize connections",
+      "graph": "Manuscript connections"
+    },
     "title": "Writing Playground",
     "subtitle": "Draft long-form prompts, manage sessions, and generate with your tldw server.",
     "offlineTitle": "Server required",
@@ -693,6 +713,9 @@
     "savingLabel": "Saving...",
     "savedLabel": "Saved {{time}}",
     "unsavedLabel": "Unsaved changes",
+    "sessionSaveConflict": "{{name}} changed on the server. Retry to apply your edits to the latest version.",
+    "leaveWithFailedSessionDraft": "Your session edits are still unsaved. Leave this page and keep them in this tab until you return?",
+    "sessionSaveError": "Could not save {{name}}. Your edits are still available.",
     "saveError": "Failed to save session: {{detail}}",
     "editorModeEdit": "Edit",
     "editorModePreview": "Preview",

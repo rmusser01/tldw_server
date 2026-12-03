@@ -26,6 +26,7 @@ import {
   UserCircle2
 } from "lucide-react"
 import { HeaderShortcuts } from "./HeaderShortcuts"
+import { getDesignSystemState } from "@/design-system/states"
 import { focusFirstVisibleElement } from "@/utils/focus-return"
 import logoImage from "~/assets/icon.png"
 import type { NotificationLifecycleState } from "@/services/notification-lifecycle"
@@ -318,7 +319,10 @@ export function ChatHeader({
               )
             ),
             title: toText(
-              t("option:header.notificationsSignInTitle", "Sign in required")
+              t(
+                "option:header.notificationsSignInTitle",
+                getDesignSystemState("auth_required").label
+              )
             ),
             description: toText(
               t(
