@@ -1058,6 +1058,8 @@ def test_postgres_data_tables_structures_ensure_postgres_data_tables_runs_create
         ("CREATE INDEX idx_data_tables_workspace_tag ON data_tables(workspace_tag)", conn),
         ("DROP INDEX IF EXISTS ux_data_table_columns_table_position_active", conn),
         ("DROP INDEX IF EXISTS ux_data_table_rows_table_index_active", conn),
+        ("DROP INDEX IF EXISTS ux_data_table_columns_table_column", conn),
+        ("DROP INDEX IF EXISTS ux_data_table_rows_table_row", conn),
     ]
 
 
@@ -2120,6 +2122,8 @@ def test_sqlite_post_core_structures_ensure_sqlite_data_tables_executes_sql_and_
         "ALTER TABLE data_tables ADD COLUMN generation_job_json TEXT",
         "DROP INDEX IF EXISTS ux_data_table_columns_table_position_active",
         "DROP INDEX IF EXISTS ux_data_table_rows_table_index_active",
+        "DROP INDEX IF EXISTS ux_data_table_columns_table_column",
+        "DROP INDEX IF EXISTS ux_data_table_rows_table_row",
     ]
 
 
