@@ -742,6 +742,45 @@
     "pageHelp": "Seitenhilfe",
     "tutorials": "Tutorials",
     "shortcuts": "Tastenkürzel",
+    "glossary": "Glossar",
+    "glossaryTerms": {
+      "chat": {
+        "label": "Chat",
+        "definition": "Eine Folge von Nachrichten zwischen dir und einem Modell."
+      },
+      "temporaryChat": {
+        "label": "Temporärer Chat",
+        "definition": "Ein Chat, der nicht in deinem Chatverlauf landet."
+      },
+      "saved": {
+        "label": "Gespeichert",
+        "definition": "Die App hat deine letzten Änderungen auf diesem Gerät oder auf dem Server gespeichert."
+      },
+      "tag": {
+        "label": "Schlagwort",
+        "definition": "Ein Schlagwort, das du hinzufügst, damit zusammengehörige Notizen oder Chats leichter zu finden sind."
+      },
+      "character": {
+        "label": "Charakter",
+        "definition": "Eine Rolle mit Anweisungen, die bestimmen, wie das Modell antwortet."
+      },
+      "avatar": {
+        "label": "Profilbild",
+        "definition": "Das Bild, das für einen Charakter angezeigt wird."
+      },
+      "knowledge": {
+        "label": "Wissen",
+        "definition": "Quellen, die du durchsuchen und zur Untermauerung von Antworten nutzen kannst."
+      },
+      "searchContext": {
+        "label": "Suche & Kontext",
+        "definition": "Das Panel, in dem du Quellen findest und auswählst, was das Modell in einem Chat lesen darf."
+      },
+      "compareModels": {
+        "label": "Modelle vergleichen",
+        "definition": "Sende auf der vollständigen Chatseite dieselbe Nachricht an mehrere Modelle und vergleiche ihre Antworten."
+      }
+    },
     "tutorialsHint": "Absolvieren Sie Tutorials, um die Oberfläche kennenzulernen",
     "tutorialList": "Tutorial-Liste",
     "shortcutList": "Liste der Tastenkürzel"

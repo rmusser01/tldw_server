@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "Notiz öffnen"
+  },
+  "help_glossary": {
+    "message": "Glossar"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "Eine Folge von Nachrichten zwischen dir und einem Modell."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Temporärer Chat"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "Ein Chat, der nicht in deinem Chatverlauf landet."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Gespeichert"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "Die App hat deine letzten Änderungen auf diesem Gerät oder auf dem Server gespeichert."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Schlagwort"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "Ein Schlagwort, das du hinzufügst, damit zusammengehörige Notizen oder Chats leichter zu finden sind."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Charakter"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "Eine Rolle mit Anweisungen, die bestimmen, wie das Modell antwortet."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Profilbild"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "Das Bild, das für einen Charakter angezeigt wird."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Wissen"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Quellen, die du durchsuchen und zur Untermauerung von Antworten nutzen kannst."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Suche & Kontext"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "Das Panel, in dem du Quellen findest und auswählst, was das Modell in einem Chat lesen darf."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Modelle vergleichen"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "Sende auf der vollständigen Chatseite dieselbe Nachricht an mehrere Modelle und vergleiche ihre Antworten."
   }
 }

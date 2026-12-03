@@ -2419,5 +2419,62 @@
   },
   "openNote": {
     "message": "Відкрити нотатку"
+  },
+  "help_glossary": {
+    "message": "Глосарій"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Чат"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "Послідовність повідомлень між вами та моделлю."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Тимчасовий чат"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "Чат, який не зберігається в історії чатів."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Збережено"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "Застосунок зберіг ваші останні зміни на цьому пристрої або на сервері."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Тег"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "Мітка, яку ви додаєте, щоб пов’язані нотатки чи чати було легше знайти."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Персонаж"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "Роль з інструкціями, що визначають, як відповідає модель."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Аватар"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "Зображення, яке показується для персонажа."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Знання"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Джерела, у яких можна шукати й на які можна спиратися у відповідях."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Пошук і контекст"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "Панель, де ви знаходите джерела й вибираєте, що модель може прочитати в чаті."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Порівняти моделі"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "На повній сторінці чату надішліть те саме повідомлення кільком моделям і порівняйте їхні відповіді."
   }
 }

@@ -53,7 +53,7 @@
       "description": "探索知識搜尋、檔案上傳與進階工具",
       "toolsButtonTitle": "工具與附件",
       "toolsButtonContent": "在此開啟知識搜尋、上傳檔案、設定 MCP 工具，以及使用更多進階功能。",
-      "knowledgeTitle": "知識搜尋",
+      "knowledgeTitle": "搜尋與上下文",
       "knowledgeContent": "搜尋你的文件、筆記與媒體，並將找到的內容加入聊天作為上下文。非常適合研究與查證事實。",
       "webSearchTitle": "網頁搜尋",
       "webSearchContent": "開啟網頁搜尋，讓 AI 在網路上搜尋最新資訊。非常適合查詢近期新聞或知識庫中沒有的主題。",

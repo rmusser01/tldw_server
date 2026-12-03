@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "Ouvrir la note"
+  },
+  "help_glossary": {
+    "message": "Glossaire"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "Une série de messages entre vous et un modèle."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Chat temporaire"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "Un chat qui n’apparaît pas dans votre historique de chats."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Enregistré"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "L’application a enregistré vos dernières modifications sur cet appareil ou sur le serveur."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Étiquette"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "Une étiquette que vous ajoutez pour retrouver plus facilement des notes ou des chats liés."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Personnage"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "Un rôle doté d’instructions qui orientent la façon dont le modèle répond."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Photo de profil"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "L’image affichée pour un personnage."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Connaissances"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Des sources dans lesquelles vous pouvez chercher et que vous pouvez utiliser pour étayer les réponses."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Recherche et contexte"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "Le panneau où vous trouvez des sources et choisissez ce que le modèle peut lire dans un chat."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Comparer les modèles"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "Sur la page de chat complète, envoyez le même message à plusieurs modèles et comparez leurs réponses."
   }
 }

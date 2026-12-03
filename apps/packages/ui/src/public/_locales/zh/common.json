@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "打开笔记"
+  },
+  "help_glossary": {
+    "message": "术语表"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "聊天"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "你与模型之间的一系列消息。"
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "临时聊天"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "不会保留在聊天记录中的聊天。"
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "已保存"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "应用已将你的最新更改保存到此设备或服务器。"
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "标签"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "你添加的标记，便于查找相关的笔记或聊天。"
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "角色"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "带有指令的角色，这些指令决定模型的回复方式。"
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "头像"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "为角色显示的图片。"
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "知识"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "可供搜索并用于支撑回答的来源。"
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "搜索与上下文"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "用于查找来源并选择模型在聊天中可读取哪些内容的面板。"
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "对比模型"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "在完整聊天页面中，将同一条消息发送给多个模型并比较它们的回复。"
   }
 }

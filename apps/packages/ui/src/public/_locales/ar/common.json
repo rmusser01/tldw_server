@@ -2467,5 +2467,62 @@
   },
   "openNote": {
     "message": "فتح الملاحظة"
+  },
+  "help_glossary": {
+    "message": "مسرد المصطلحات"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "الدردشة"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "سلسلة من الرسائل بينك وبين نموذج."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "دردشة مؤقتة"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "دردشة لا تُحفظ في سجل الدردشات."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "محفوظ"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "حفظ التطبيق أحدث تغييراتك على هذا الجهاز أو على الخادم."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "وسم"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "تسمية تضيفها لتسهيل العثور على الملاحظات أو الدردشات المترابطة."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "الشخصية"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "دور مزوّد بتعليمات تحدد طريقة ردّ النموذج."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "الصورة الرمزية"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "الصورة المعروضة للشخصية."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "المعرفة"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "مصادر يمكنك البحث فيها واستخدامها لدعم الإجابات."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "البحث والسياق"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "اللوحة التي تجد فيها المصادر وتختار ما يمكن للنموذج قراءته في الدردشة."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "مقارنة النماذج"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "في صفحة الدردشة الكاملة، أرسل الرسالة نفسها إلى عدة نماذج وقارن ردودها."
   }
 }

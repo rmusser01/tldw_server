@@ -2419,5 +2419,62 @@
   },
   "openNote": {
     "message": "Открыть заметку"
+  },
+  "help_glossary": {
+    "message": "Глоссарий"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Чат"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "Последовательность сообщений между вами и моделью."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Временный чат"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "Чат, который не сохраняется в истории чатов."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Сохранено"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "Приложение сохранило ваши последние изменения на этом устройстве или на сервере."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Тег"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "Метка, которую вы добавляете, чтобы связанные заметки или чаты было проще найти."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Персонаж"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "Роль с инструкциями, определяющими, как отвечает модель."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Аватар"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "Изображение, которое показывается для персонажа."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Знания"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Источники, по которым можно искать и на которые можно опираться в ответах."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Поиск и контекст"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "Панель, где вы находите источники и выбираете, что модель может прочитать в чате."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Сравнить модели"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "На полной странице чата отправьте одно и то же сообщение нескольким моделям и сравните их ответы."
   }
 }

@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "Abrir nota"
+  },
+  "help_glossary": {
+    "message": "Glosario"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "Una serie de mensajes entre tú y un modelo."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Chat temporal"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "Un chat que no se guarda en tu historial de chats."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Guardado"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "La aplicación guardó tus cambios más recientes en este dispositivo o en el servidor."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Etiqueta"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "Una etiqueta que añades para encontrar más fácilmente notas o chats relacionados."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Personaje"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "Un rol con instrucciones que determinan cómo responde el modelo."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Imagen de perfil"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "La imagen que se muestra para un personaje."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Conocimiento"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Fuentes en las que puedes buscar y que puedes usar para respaldar las respuestas."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Búsqueda y contexto"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "El panel donde encuentras fuentes y eliges lo que el modelo puede leer en un chat."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Comparar modelos"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "En la página de chat completa, envía el mismo mensaje a varios modelos y compara sus respuestas."
   }
 }

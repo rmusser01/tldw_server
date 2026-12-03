@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "노트 열기"
+  },
+  "help_glossary": {
+    "message": "용어집"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "채팅"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "사용자와 모델이 주고받는 일련의 메시지입니다."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "임시 채팅"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "채팅 기록에 남지 않는 채팅입니다."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "저장됨"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "앱이 최근 변경 사항을 이 기기 또는 서버에 저장했습니다."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "태그"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "관련 노트나 채팅을 쉽게 찾을 수 있도록 추가하는 라벨입니다."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "캐릭터"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "모델이 답하는 방식을 정하는 지침이 담긴 역할입니다."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "아바타"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "캐릭터에 표시되는 이미지입니다."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "지식"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "검색하고 답변의 근거로 사용할 수 있는 소스입니다."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "검색 및 컨텍스트"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "소스를 찾고 채팅에서 모델이 읽을 수 있는 내용을 고르는 패널입니다."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "모델 비교"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "전체 채팅 페이지에서 같은 메시지를 여러 모델에 보내고 답변을 비교합니다."
   }
 }

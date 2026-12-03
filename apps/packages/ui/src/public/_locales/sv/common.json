@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "Öppna anteckning"
+  },
+  "help_glossary": {
+    "message": "Ordlista"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chatt"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "En följd av meddelanden mellan dig och en modell."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Tillfällig chatt"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "En chatt som inte sparas i din chatthistorik."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Sparad"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "Appen har sparat dina senaste ändringar på den här enheten eller på servern."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Tagg"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "En tagg du lägger till för att lättare hitta relaterade anteckningar eller chattar."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Karaktär"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "En roll med instruktioner som formar hur modellen svarar."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Profilbild"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "Bilden som visas för en karaktär."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Kunskap"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Källor som du kan söka i och använda för att underbygga svar."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Sök och kontext"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "Panelen där du hittar källor och väljer vad modellen får läsa i en chatt."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Jämför modeller"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "På den fullständiga chattsidan skickar du samma meddelande till flera modeller och jämför deras svar."
   }
 }

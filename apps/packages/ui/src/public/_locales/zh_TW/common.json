@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "開啟筆記"
+  },
+  "help_glossary": {
+    "message": "詞彙表"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "聊天"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "你與模型之間的一系列訊息。"
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "臨時聊天"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "不會保留在聊天記錄中的聊天。"
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "已儲存"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "應用程式已將你的最新變更儲存到此裝置或伺服器。"
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "標籤"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "你新增的標記，方便尋找相關的筆記或聊天。"
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "角色"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "附有指示的角色，這些指示決定模型的回覆方式。"
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "頭像"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "為角色顯示的圖片。"
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "知識"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "可供搜尋並用來支撐回答的來源。"
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "搜尋與上下文"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "用來尋找來源並選擇模型在聊天中可讀取哪些內容的面板。"
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "比較模型"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "在完整聊天頁面中，將同一則訊息傳送給多個模型並比較它們的回覆。"
   }
 }

@@ -742,6 +742,45 @@
     "pageHelp": "ページのヘルプ",
     "tutorials": "チュートリアル",
     "shortcuts": "ショートカット",
+    "glossary": "用語集",
+    "glossaryTerms": {
+      "chat": {
+        "label": "チャット",
+        "definition": "あなたとモデルの間でやり取りされる一連のメッセージ。"
+      },
+      "temporaryChat": {
+        "label": "一時チャット",
+        "definition": "チャット履歴に残らないチャット。"
+      },
+      "saved": {
+        "label": "保存済み",
+        "definition": "アプリが最新の変更をこのデバイスまたはサーバーに保存した状態。"
+      },
+      "tag": {
+        "label": "タグ",
+        "definition": "関連するノートやチャットを見つけやすくするために付けるラベル。"
+      },
+      "character": {
+        "label": "キャラクター",
+        "definition": "モデルの返答の仕方を決める指示を持つ役割。"
+      },
+      "avatar": {
+        "label": "アバター",
+        "definition": "キャラクターに表示される画像。"
+      },
+      "knowledge": {
+        "label": "ナレッジ",
+        "definition": "検索して回答の裏付けに使えるソース。"
+      },
+      "searchContext": {
+        "label": "検索とコンテキスト",
+        "definition": "ソースを探し、チャットでモデルが読める内容を選ぶパネル。"
+      },
+      "compareModels": {
+        "label": "モデルを比較",
+        "definition": "フルチャットページで同じメッセージを複数のモデルに送り、返答を比較します。"
+      }
+    },
     "tutorialsHint": "チュートリアルを完了して操作方法を学びましょう",
     "tutorialList": "チュートリアル一覧",
     "shortcutList": "ショートカット一覧"

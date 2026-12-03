@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "ノートを開く"
+  },
+  "help_glossary": {
+    "message": "用語集"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "チャット"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "あなたとモデルの間でやり取りされる一連のメッセージ。"
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "一時チャット"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "チャット履歴に残らないチャット。"
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "保存済み"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "アプリが最新の変更をこのデバイスまたはサーバーに保存した状態。"
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "タグ"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "関連するノートやチャットを見つけやすくするために付けるラベル。"
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "キャラクター"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "モデルの返答の仕方を決める指示を持つ役割。"
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "アバター"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "キャラクターに表示される画像。"
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "ナレッジ"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "検索して回答の裏付けに使えるソース。"
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "検索とコンテキスト"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "ソースを探し、チャットでモデルが読める内容を選ぶパネル。"
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "モデルを比較"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "フルチャットページで同じメッセージを複数のモデルに送り、返答を比較します。"
   }
 }

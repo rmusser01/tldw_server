@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "Åpne notat"
+  },
+  "help_glossary": {
+    "message": "Ordliste"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "En rekke meldinger mellom deg og en modell."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Midlertidig chat"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "En chat som ikke lagres i chatloggen din."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Lagret"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "Appen har lagret de siste endringene dine på denne enheten eller på serveren."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Etikett"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "En etikett du legger til for å gjøre relaterte notater eller chatter lettere å finne."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Karakter"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "En rolle med instruksjoner som former hvordan modellen svarer."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Profilbilde"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "Bildet som vises for en karakter."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Kunnskap"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Kilder du kan søke i og bruke til å underbygge svar."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Søk og kontekst"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "Panelet der du finner kilder og velger hva modellen kan lese i en chat."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Sammenlign modeller"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "På den fullstendige chatsiden kan du sende den samme meldingen til flere modeller og sammenligne svarene."
   }
 }

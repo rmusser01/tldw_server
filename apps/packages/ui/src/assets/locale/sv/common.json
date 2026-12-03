@@ -742,6 +742,45 @@
     "pageHelp": "Hjälp för sidan",
     "tutorials": "Guider",
     "shortcuts": "Genvägar",
+    "glossary": "Ordlista",
+    "glossaryTerms": {
+      "chat": {
+        "label": "Chatt",
+        "definition": "En följd av meddelanden mellan dig och en modell."
+      },
+      "temporaryChat": {
+        "label": "Tillfällig chatt",
+        "definition": "En chatt som inte sparas i din chatthistorik."
+      },
+      "saved": {
+        "label": "Sparad",
+        "definition": "Appen har sparat dina senaste ändringar på den här enheten eller på servern."
+      },
+      "tag": {
+        "label": "Tagg",
+        "definition": "En tagg du lägger till för att lättare hitta relaterade anteckningar eller chattar."
+      },
+      "character": {
+        "label": "Karaktär",
+        "definition": "En roll med instruktioner som formar hur modellen svarar."
+      },
+      "avatar": {
+        "label": "Profilbild",
+        "definition": "Bilden som visas för en karaktär."
+      },
+      "knowledge": {
+        "label": "Kunskap",
+        "definition": "Källor som du kan söka i och använda för att underbygga svar."
+      },
+      "searchContext": {
+        "label": "Sök och kontext",
+        "definition": "Panelen där du hittar källor och väljer vad modellen får läsa i en chatt."
+      },
+      "compareModels": {
+        "label": "Jämför modeller",
+        "definition": "På den fullständiga chattsidan skickar du samma meddelande till flera modeller och jämför deras svar."
+      }
+    },
     "tutorialsHint": "Gå igenom guiderna för att lära dig gränssnittet",
     "tutorialList": "Lista över guider",
     "shortcutList": "Lista över genvägar"

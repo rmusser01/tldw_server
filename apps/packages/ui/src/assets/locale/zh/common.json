@@ -742,6 +742,45 @@
     "pageHelp": "页面帮助",
     "tutorials": "教程",
     "shortcuts": "快捷键",
+    "glossary": "术语表",
+    "glossaryTerms": {
+      "chat": {
+        "label": "聊天",
+        "definition": "你与模型之间的一系列消息。"
+      },
+      "temporaryChat": {
+        "label": "临时聊天",
+        "definition": "不会保留在聊天记录中的聊天。"
+      },
+      "saved": {
+        "label": "已保存",
+        "definition": "应用已将你的最新更改保存到此设备或服务器。"
+      },
+      "tag": {
+        "label": "标签",
+        "definition": "你添加的标记，便于查找相关的笔记或聊天。"
+      },
+      "character": {
+        "label": "角色",
+        "definition": "带有指令的角色，这些指令决定模型的回复方式。"
+      },
+      "avatar": {
+        "label": "头像",
+        "definition": "为角色显示的图片。"
+      },
+      "knowledge": {
+        "label": "知识",
+        "definition": "可供搜索并用于支撑回答的来源。"
+      },
+      "searchContext": {
+        "label": "搜索与上下文",
+        "definition": "用于查找来源并选择模型在聊天中可读取哪些内容的面板。"
+      },
+      "compareModels": {
+        "label": "对比模型",
+        "definition": "在完整聊天页面中，将同一条消息发送给多个模型并比较它们的回复。"
+      }
+    },
     "tutorialsHint": "完成教程以熟悉界面",
     "tutorialList": "教程列表",
     "shortcutList": "快捷键列表"

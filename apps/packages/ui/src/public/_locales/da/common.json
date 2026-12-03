@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "Åbn note"
+  },
+  "help_glossary": {
+    "message": "Ordliste"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "En række beskeder mellem dig og en model."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Midlertidig chat"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "En chat, der ikke gemmes i din chathistorik."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Gemt"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "Appen har gemt dine seneste ændringer på denne enhed eller på serveren."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Mærke"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "Et mærke, du tilføjer, så relaterede noter eller chats er lettere at finde."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Karakter"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "En rolle med instruktioner, der former, hvordan modellen svarer."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Profilbillede"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "Billedet, der vises for en karakter."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Viden"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Kilder, du kan søge i og bruge til at underbygge svar."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Søgning og kontekst"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "Panelet, hvor du finder kilder og vælger, hvad modellen må læse i en chat."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Sammenlign modeller"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "På den fulde chatside kan du sende den samme besked til flere modeller og sammenligne deres svar."
   }
 }

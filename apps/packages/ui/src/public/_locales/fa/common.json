@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "باز کردن یادداشت"
+  },
+  "help_glossary": {
+    "message": "واژه‌نامه"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "گفتگو"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "مجموعه‌ای از پیام‌ها میان شما و یک مدل."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "گفتگوی موقت"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "گفتگویی که در تاریخچهٔ گفتگوهای شما ثبت نمی‌شود."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "ذخیره‌شده"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "برنامه آخرین تغییرات شما را روی این دستگاه یا روی سرور ذخیره کرد."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "برچسب"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "برچسبی که اضافه می‌کنید تا یادداشت‌ها یا گفتگوهای مرتبط آسان‌تر پیدا شوند."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "شخصیت"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "نقشی همراه با دستورالعمل‌هایی که شیوهٔ پاسخ‌دادن مدل را شکل می‌دهند."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "آواتار"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "تصویری که برای یک شخصیت نمایش داده می‌شود."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "دانش"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "منابعی که می‌توانید در آن‌ها جستجو کنید و برای پشتیبانی از پاسخ‌ها به کار ببرید."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "جستجو و زمینه"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "پنلی که در آن منابع را پیدا می‌کنید و انتخاب می‌کنید مدل در یک گفتگو چه چیزهایی را بخواند."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "مقایسه مدل‌ها"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "در صفحهٔ کامل گفتگو، یک پیام را به چند مدل بفرستید و پاسخ‌هایشان را مقایسه کنید."
   }
 }

@@ -742,6 +742,45 @@
     "pageHelp": "Ajuda da página",
     "tutorials": "Tutoriais",
     "shortcuts": "Atalhos",
+    "glossary": "Glossário",
+    "glossaryTerms": {
+      "chat": {
+        "label": "Chat",
+        "definition": "Uma série de mensagens entre você e um modelo."
+      },
+      "temporaryChat": {
+        "label": "Chat temporário",
+        "definition": "Um chat que não fica no seu histórico de chats."
+      },
+      "saved": {
+        "label": "Salvo",
+        "definition": "O app salvou suas alterações mais recentes neste dispositivo ou no servidor."
+      },
+      "tag": {
+        "label": "Etiqueta",
+        "definition": "Uma etiqueta que você adiciona para encontrar notas ou chats relacionados com mais facilidade."
+      },
+      "character": {
+        "label": "Personagem",
+        "definition": "Um papel com instruções que definem como o modelo responde."
+      },
+      "avatar": {
+        "label": "Foto do perfil",
+        "definition": "A imagem exibida para um personagem."
+      },
+      "knowledge": {
+        "label": "Conhecimento",
+        "definition": "Fontes que você pode pesquisar e usar para embasar as respostas."
+      },
+      "searchContext": {
+        "label": "Busca e contexto",
+        "definition": "O painel onde você encontra fontes e escolhe o que o modelo pode ler em um chat."
+      },
+      "compareModels": {
+        "label": "Comparar modelos",
+        "definition": "Na página de chat completa, envie a mesma mensagem para vários modelos e compare as respostas."
+      }
+    },
     "tutorialsHint": "Conclua os tutoriais para aprender a usar a interface",
     "tutorialList": "Lista de tutoriais",
     "shortcutList": "Lista de atalhos"

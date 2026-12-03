@@ -120,7 +120,7 @@
     "message": "在此開啟知識搜尋、上傳檔案、設定 MCP 工具，以及使用更多進階功能。"
   },
   "playground_tools_knowledgeTitle": {
-    "message": "知識搜尋"
+    "message": "搜尋與上下文"
   },
   "playground_tools_knowledgeContent": {
     "message": "搜尋你的文件、筆記與媒體，並將找到的內容加入聊天作為上下文。非常適合研究與查證事實。"

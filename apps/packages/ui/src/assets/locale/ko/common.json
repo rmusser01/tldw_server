@@ -742,6 +742,45 @@
     "pageHelp": "페이지 도움말",
     "tutorials": "튜토리얼",
     "shortcuts": "단축키",
+    "glossary": "용어집",
+    "glossaryTerms": {
+      "chat": {
+        "label": "채팅",
+        "definition": "사용자와 모델이 주고받는 일련의 메시지입니다."
+      },
+      "temporaryChat": {
+        "label": "임시 채팅",
+        "definition": "채팅 기록에 남지 않는 채팅입니다."
+      },
+      "saved": {
+        "label": "저장됨",
+        "definition": "앱이 최근 변경 사항을 이 기기 또는 서버에 저장했습니다."
+      },
+      "tag": {
+        "label": "태그",
+        "definition": "관련 노트나 채팅을 쉽게 찾을 수 있도록 추가하는 라벨입니다."
+      },
+      "character": {
+        "label": "캐릭터",
+        "definition": "모델이 답하는 방식을 정하는 지침이 담긴 역할입니다."
+      },
+      "avatar": {
+        "label": "아바타",
+        "definition": "캐릭터에 표시되는 이미지입니다."
+      },
+      "knowledge": {
+        "label": "지식",
+        "definition": "검색하고 답변의 근거로 사용할 수 있는 소스입니다."
+      },
+      "searchContext": {
+        "label": "검색 및 컨텍스트",
+        "definition": "소스를 찾고 채팅에서 모델이 읽을 수 있는 내용을 고르는 패널입니다."
+      },
+      "compareModels": {
+        "label": "모델 비교",
+        "definition": "전체 채팅 페이지에서 같은 메시지를 여러 모델에 보내고 답변을 비교합니다."
+      }
+    },
     "tutorialsHint": "튜토리얼을 완료하여 인터페이스 사용법을 익히세요",
     "tutorialList": "튜토리얼 목록",
     "shortcutList": "단축키 목록"

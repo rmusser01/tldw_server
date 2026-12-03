@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "Abrir nota"
+  },
+  "help_glossary": {
+    "message": "Glossário"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "Uma série de mensagens entre você e um modelo."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Chat temporário"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "Um chat que não fica no seu histórico de chats."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Salvo"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "O app salvou suas alterações mais recentes neste dispositivo ou no servidor."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Etiqueta"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "Uma etiqueta que você adiciona para encontrar notas ou chats relacionados com mais facilidade."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Personagem"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "Um papel com instruções que definem como o modelo responde."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Foto do perfil"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "A imagem exibida para um personagem."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Conhecimento"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Fontes que você pode pesquisar e usar para embasar as respostas."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Busca e contexto"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "O painel onde você encontra fontes e escolhe o que o modelo pode ler em um chat."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Comparar modelos"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "Na página de chat completa, envie a mesma mensagem para vários modelos e compare as respostas."
   }
 }

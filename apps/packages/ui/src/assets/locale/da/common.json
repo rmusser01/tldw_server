@@ -742,6 +742,45 @@
     "pageHelp": "Hjælp til siden",
     "tutorials": "Vejledninger",
     "shortcuts": "Genveje",
+    "glossary": "Ordliste",
+    "glossaryTerms": {
+      "chat": {
+        "label": "Chat",
+        "definition": "En række beskeder mellem dig og en model."
+      },
+      "temporaryChat": {
+        "label": "Midlertidig chat",
+        "definition": "En chat, der ikke gemmes i din chathistorik."
+      },
+      "saved": {
+        "label": "Gemt",
+        "definition": "Appen har gemt dine seneste ændringer på denne enhed eller på serveren."
+      },
+      "tag": {
+        "label": "Mærke",
+        "definition": "Et mærke, du tilføjer, så relaterede noter eller chats er lettere at finde."
+      },
+      "character": {
+        "label": "Karakter",
+        "definition": "En rolle med instruktioner, der former, hvordan modellen svarer."
+      },
+      "avatar": {
+        "label": "Profilbillede",
+        "definition": "Billedet, der vises for en karakter."
+      },
+      "knowledge": {
+        "label": "Viden",
+        "definition": "Kilder, du kan søge i og bruge til at underbygge svar."
+      },
+      "searchContext": {
+        "label": "Søgning og kontekst",
+        "definition": "Panelet, hvor du finder kilder og vælger, hvad modellen må læse i en chat."
+      },
+      "compareModels": {
+        "label": "Sammenlign modeller",
+        "definition": "På den fulde chatside kan du sende den samme besked til flere modeller og sammenligne deres svar."
+      }
+    },
     "tutorialsHint": "Gennemfør vejledningerne for at lære brugerfladen at kende",
     "tutorialList": "Liste over vejledninger",
     "shortcutList": "Liste over genveje"

@@ -2374,5 +2374,62 @@
   },
   "openNote": {
     "message": "നോട്ട് തുറക്കുക"
+  },
+  "help_glossary": {
+    "message": "പദാവലി"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "ചാറ്റ്"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "നിങ്ങളും ഒരു മോഡലും തമ്മിലുള്ള സന്ദേശങ്ങളുടെ ഒരു പരമ്പര."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "താൽക്കാലിക ചാറ്റ്"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "നിങ്ങളുടെ ചാറ്റ് ചരിത്രത്തിൽ ഉൾപ്പെടാത്ത ഒരു ചാറ്റ്."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "സംരക്ഷിച്ചു"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "നിങ്ങളുടെ ഏറ്റവും പുതിയ മാറ്റങ്ങൾ ആപ്പ് ഈ ഉപകരണത്തിലോ സെർവറിലോ സംരക്ഷിച്ചു."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "ടാഗ്"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "ബന്ധപ്പെട്ട കുറിപ്പുകളോ ചാറ്റുകളോ എളുപ്പത്തിൽ കണ്ടെത്താൻ നിങ്ങൾ ചേർക്കുന്ന ഒരു ലേബൽ."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "കഥാപാത്രം"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "മോഡൽ എങ്ങനെ മറുപടി നൽകുന്നു എന്ന് രൂപപ്പെടുത്തുന്ന നിർദ്ദേശങ്ങളുള്ള ഒരു റോൾ."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "അവതാർ"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "ഒരു കഥാപാത്രത്തിനായി കാണിക്കുന്ന ചിത്രം."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "അറിവ്"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "നിങ്ങൾക്ക് തിരയാനും ഉത്തരങ്ങളെ പിന്തുണയ്ക്കാൻ ഉപയോഗിക്കാനും കഴിയുന്ന ഉറവിടങ്ങൾ."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "തിരയലും സന്ദർഭവും"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "ഉറവിടങ്ങൾ കണ്ടെത്തുകയും ഒരു ചാറ്റിൽ മോഡലിന് എന്ത് വായിക്കാമെന്ന് തിരഞ്ഞെടുക്കുകയും ചെയ്യുന്ന പാനൽ."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "മോഡലുകൾ താരതമ്യം ചെയ്യുക"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "പൂർണ്ണ ചാറ്റ് പേജിൽ, ഒരേ സന്ദേശം നിരവധി മോഡലുകൾക്ക് അയച്ച് അവയുടെ മറുപടികൾ താരതമ്യം ചെയ്യുക."
   }
 }

@@ -2371,5 +2371,62 @@
   },
   "openNote": {
     "message": "Apri nota"
+  },
+  "help_glossary": {
+    "message": "Glossario"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "Una serie di messaggi tra te e un modello."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Chat temporanea"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "Una chat che non compare nella cronologia delle chat."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Salvato"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "L’app ha salvato le tue ultime modifiche su questo dispositivo o sul server."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Etichetta"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "Un’etichetta che aggiungi per trovare più facilmente note o chat correlate."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Personaggio"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "Un ruolo con istruzioni che determinano come risponde il modello."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Immagine profilo"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "L’immagine mostrata per un personaggio."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Conoscenza"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Fonti in cui puoi cercare e che puoi usare per supportare le risposte."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Ricerca e contesto"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "Il pannello in cui trovi le fonti e scegli cosa può leggere il modello in una chat."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Confronta modelli"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "Nella pagina di chat completa, invia lo stesso messaggio a più modelli e confronta le loro risposte."
   }
 }

@@ -742,6 +742,45 @@
     "pageHelp": "Aide de la page",
     "tutorials": "Tutoriels",
     "shortcuts": "Raccourcis",
+    "glossary": "Glossaire",
+    "glossaryTerms": {
+      "chat": {
+        "label": "Chat",
+        "definition": "Une série de messages entre vous et un modèle."
+      },
+      "temporaryChat": {
+        "label": "Chat temporaire",
+        "definition": "Un chat qui n’apparaît pas dans votre historique de chats."
+      },
+      "saved": {
+        "label": "Enregistré",
+        "definition": "L’application a enregistré vos dernières modifications sur cet appareil ou sur le serveur."
+      },
+      "tag": {
+        "label": "Étiquette",
+        "definition": "Une étiquette que vous ajoutez pour retrouver plus facilement des notes ou des chats liés."
+      },
+      "character": {
+        "label": "Personnage",
+        "definition": "Un rôle doté d’instructions qui orientent la façon dont le modèle répond."
+      },
+      "avatar": {
+        "label": "Photo de profil",
+        "definition": "L’image affichée pour un personnage."
+      },
+      "knowledge": {
+        "label": "Connaissances",
+        "definition": "Des sources dans lesquelles vous pouvez chercher et que vous pouvez utiliser pour étayer les réponses."
+      },
+      "searchContext": {
+        "label": "Recherche et contexte",
+        "definition": "Le panneau où vous trouvez des sources et choisissez ce que le modèle peut lire dans un chat."
+      },
+      "compareModels": {
+        "label": "Comparer les modèles",
+        "definition": "Sur la page de chat complète, envoyez le même message à plusieurs modèles et comparez leurs réponses."
+      }
+    },
     "tutorialsHint": "Suivez les tutoriels pour découvrir l’interface",
     "tutorialList": "Liste des tutoriels",
     "shortcutList": "Liste des raccourcis"
