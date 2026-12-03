@@ -8,6 +8,7 @@ import inspect
 import re
 import traceback
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Protocol
@@ -809,8 +810,14 @@ class GatewayExternalRuntimeManager:
         transport: ExternalFederationTransport,
     ) -> None:
         close_error: str | None = None
+        close_task = asyncio.create_task(transport.close())
         try:
-            await transport.close()
+            await asyncio.shield(close_task)
+        except asyncio.CancelledError:
+            # The registry already released this transport. Finish closing it before leaving.
+            with suppress(Exception):
+                await asyncio.shield(close_task)
+            raise
         except Exception as exc:  # noqa: BLE001 - stop must still clear state.
             close_error = self._exception_summary(exc)
         payload: dict[str, Any] = {

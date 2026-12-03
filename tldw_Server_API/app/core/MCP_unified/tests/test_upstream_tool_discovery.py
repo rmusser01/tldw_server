@@ -293,3 +293,97 @@ async def test_cancelled_gateway_publication_releases_discovered_transport(monke
         manager._lock.release()
     assert transport.close_count == 1
     assert await manager.list_virtual_tools() == []
+
+
+@pytest.mark.asyncio
+async def test_reader_failure_during_initialize_finishes_socket_shutdown():
+    """The handshake and reader can observe the same failure while close is still draining."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
+
+    class Socket(_FakeWebSocket):
+        async def recv(self):
+            await started.wait()
+            raise OSError("upstream disconnected")
+
+        async def send(self, data):
+            started.set()
+
+        async def close(self):
+            await release.wait()
+            closed.set()
+
+    socket = Socket()
+    adapter = WebSocketExternalMCPAdapter(ws_config(), ws_connector=AsyncMock(return_value=socket))
+    # Wait until the handshake observes the reader error and invokes public close.
+    cleanup = asyncio.Event()
+    original = adapter.close
+
+    async def close_adapter():
+        cleanup.set()
+        await original()
+
+    adapter.close = close_adapter
+    task = asyncio.create_task(adapter.connect())
+    try:
+        await asyncio.wait_for(cleanup.wait(), 2)
+    finally:
+        release.set()
+    with pytest.raises(OSError, match="upstream disconnected"):
+        await task
+    assert closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_reconnect_while_old_socket_is_closing_keeps_new_session(monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowSocket(_FakeWebSocket):
+        async def close(self):
+            started.set()
+            await release.wait()
+
+    new = _FakeWebSocket()
+    adapter = WebSocketExternalMCPAdapter(ws_config(), ws_connector=AsyncMock(side_effect=[SlowSocket(), new]))
+    monkeypatch.setattr(adapter, "_jsonrpc_request", AsyncMock(return_value={"result": {}}))
+    await adapter.connect()
+    old_close = asyncio.create_task(adapter.close())
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        await adapter.connect()
+        release.set()
+        await old_close
+        assert (await adapter.health_check())["initialized"]
+    finally:
+        release.set()
+        await old_close
+        await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_restart_finishes_disposing_detached_transport(monkeypatch):
+    server = _server()
+    active = RecordingExternalTransport(server_id=server.id)
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([server]), transport_factory=lambda _: active
+    )
+    await manager.start_server(server.id)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def close():
+        entered.set()
+        await release.wait()
+        closed.set()
+
+    monkeypatch.setattr(active, "close", close)
+    task = asyncio.create_task(manager.start_server(server.id))
+    await asyncio.wait_for(entered.wait(), 2)
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert closed.is_set()
