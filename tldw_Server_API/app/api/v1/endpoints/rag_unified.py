@@ -433,7 +433,7 @@ def _build_standard_request_bundle(
     prompts_db: Optional[PromptsDatabase] = None,
 ) -> ResolvedRequestBundle:
     """Resolve a standard request once and attach endpoint-owned pipeline resources."""
-    if request.strategy == "agentic":
+    if current_user is not None or request.strategy == "agentic":
         request = _copy_rag_request_with_updates(request, {"user_id": _authenticated_retrieval_owner(current_user)})
     return rag_transport.build_standard_request_bundle(
         request=request,

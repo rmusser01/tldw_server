@@ -106,6 +106,29 @@ async def test_agentic_search_builds_storage_plan_from_principal(monkeypatch):
     assert plan.index_namespace == "approved-index"
 
 
+@pytest.mark.parametrize("strategy", ["standard", "agentic"])
+def test_standard_request_bundle_binds_authenticated_owner_for_both_strategies(strategy):
+    search = routes.UnifiedRAGRequest(
+        query="same query",
+        strategy=strategy,
+        user_id="73",
+        feedback_user_id="feedback-label",
+        index_namespace="approved-index",
+        enable_generation=False,
+    )
+    bundle = routes._build_standard_request_bundle(
+        search,
+        current_user=User(id=42, username="reader"),
+        db_paths={"media_db": None, "chacha_db": None, "prompts_db": None},
+        media_db=None,
+        chacha_db=None,
+    )
+    assert bundle.resolved_request.user_id == "42"
+    assert bundle.resolved_request.feedback_user_id == "feedback-label"
+    assert bundle.retrieval_plan.collection_names["media_db"] == "user_42_media_embeddings"
+    assert bundle.retrieval_plan.index_namespace == "approved-index"
+
+
 @pytest.mark.parametrize("endpoint", ["advanced", "ablate"])
 async def test_authenticated_retrieval_requires_an_owner(endpoint):
     with pytest.raises(HTTPException) as failure:
