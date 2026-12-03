@@ -1038,15 +1038,21 @@ async def get_auth_principal(
         return legacy_request_user_principal
 
     principal = await _resolve_auth_principal(request)
+    enforce_maintenance_for_principal(principal)
+    return principal
+
+
+def enforce_maintenance_for_principal(principal: AuthPrincipal, *, fail_closed: bool = False) -> None:
+    """Apply the existing maintenance policy without resolving another credential."""
     try:
         from tldw_Server_API.app.services.admin_system_ops_service import (
             get_maintenance_state as _get_maintenance_state,
         )
 
-        state = _get_maintenance_state()
+        state = _get_maintenance_state(strict=True) if fail_closed else _get_maintenance_state()
         if state.get("enabled"):
             if _principal_has_admin_bypass_claims(principal):
-                return principal
+                return
             allowlist_ids = set()
             for val in state.get("allowlist_user_ids") or []:
                 try:
@@ -1060,9 +1066,9 @@ async def get_auth_principal(
                 if val
             }
             if principal.user_id is not None and principal.user_id in allowlist_ids:
-                return principal
+                return
             if principal.email and principal.email.lower() in allowlist_emails:
-                return principal
+                return
             message = state.get("message") or "Service temporarily unavailable for maintenance."
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1071,8 +1077,9 @@ async def get_auth_principal(
     except HTTPException:
         raise
     except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
+        if fail_closed:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE) from None
         logger.debug("Maintenance guard skipped: error_type={}", type(exc).__name__)
-    return principal
 
 
 async def require_expected_user(

@@ -110,6 +110,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (  # n
     ExternalConnection,
     chacha_operation,
     current_connection_state,
+    current_operation_holds_connection,
 )
 from tldw_Server_API.app.core.DB_Management.content_backend import get_content_backend  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError  # noqa: E402,F401  # re-exported: Chat persistence and Buddy import it from here
@@ -1284,8 +1285,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 86  # Document Workspace conversation links
-    _POSTGRES_SCHEMA_VERSION = 92
+    _CURRENT_SCHEMA_VERSION = 88  # Owned Workspace tool-binding revisions (unbound only)
+    _POSTGRES_SCHEMA_VERSION = 94
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -1830,6 +1831,16 @@ class CharactersRAGDB:
     def backend_type(self) -> BackendType:
         return self.backend.backend_type
 
+    def backend_for_revision_read(self, *, for_worker: bool = False) -> DatabaseBackend | None:
+        """Use an initialized backend without refreshing or bootstrapping a target."""
+        if for_worker and self._uses_shared_content_backend and not current_operation_holds_connection(self):
+            # A legacy thread-local pin is not observable in the revision worker.
+            return None
+        pinned = self._get_pinned_backend()
+        if pinned is not None or self._uses_shared_content_backend:
+            return pinned
+        return self._backend
+
     @overload
     def _prepare_backend_statement(
         self,
@@ -2061,6 +2072,8 @@ class CharactersRAGDB:
         if conn is not None and getattr(conn, "closed", False):
             if getattr(state, "borrowed", False):
                 raise CharactersRAGDBError("The borrowed database connection is closed")
+            if isinstance(state, ConnectionState) and state.prepared_checkout:
+                raise CharactersRAGDBError("The prepared database connection is closed")
             self._release_connection(conn, backend=backend)
             _disarm_legacy_checkout(state)
             conn = None

@@ -1049,6 +1049,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_job_status.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
+              tldw_Server_API/tests/Workspaces/test_workspace_tool_preview.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
@@ -2815,6 +2816,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_job_status.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
+              tldw_Server_API/tests/Workspaces/test_workspace_tool_preview.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
@@ -4390,6 +4392,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_job_status.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
+              tldw_Server_API/tests/Workspaces/test_workspace_tool_preview.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
@@ -5869,6 +5872,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_job_status.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
+              tldw_Server_API/tests/Workspaces/test_workspace_tool_preview.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
@@ -7339,6 +7343,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_job_status.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
+              tldw_Server_API/tests/Workspaces/test_workspace_tool_preview.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.

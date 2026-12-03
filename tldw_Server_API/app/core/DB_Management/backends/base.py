@@ -433,6 +433,11 @@ class DatabaseBackend(ABC):
         return self._features
 
     @property
+    def initialized_pool(self) -> ConnectionPool | None:
+        """Return an existing pool without starting a lazy backend."""
+        return self._pool
+
+    @property
     @abstractmethod
     def backend_type(self) -> BackendType:
         """Get the backend type."""

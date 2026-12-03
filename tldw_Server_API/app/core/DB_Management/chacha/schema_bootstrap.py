@@ -1086,9 +1086,8 @@ def _initialize_schema_postgres(ctx):
             postgres_schema._set_schema_version_postgres(ctx, conn, 72)
             current_version = 72
 
-        if current_version in (71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90) and target_version >= 72:
-            # Completed dev schemas need only the new migrations, avoiding
-            # replay of the earlier schema reconciliation and its DDL.
+        if current_version in (71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 92, 93) and target_version >= 72:
+            # Keep v91 on its existing reconciliation path; v92 and v93 only need newer migrations.
             if current_version == 71:
                 postgres_schema._ensure_study_pack_sync_triggers_postgres(ctx, conn)
                 postgres_schema._set_schema_version_postgres(ctx, conn, 72)

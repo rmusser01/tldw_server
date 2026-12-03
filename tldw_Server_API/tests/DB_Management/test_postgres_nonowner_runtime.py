@@ -192,6 +192,165 @@ def test_migrated_chacha_supports_nonowner_runtime_as_connected_control(migrated
         db.close_all_connections()
 
 
+@pytest.mark.asyncio
+@pytest.mark.postgres
+@pytest.mark.parametrize("pin_source", ["ordinary-read", "prepared"])
+async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login(
+    migrated_runtime, monkeypatch, request, pin_source,
+):
+    from threading import Event
+
+    from anyio import CancelScope
+    from psycopg_pool import PoolTimeout
+
+    from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
+    from tldw_Server_API.app.core.DB_Management import content_backend
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
+        chacha_operation,
+        current_connection_state,
+        current_operation_holds_connection,
+    )
+    from tldw_Server_API.app.core.DB_Management.chacha.preview_pin import prepare_workspace_preview_pin
+    from tldw_Server_API.app.core.Workspaces import tool_policy_preview
+
+    runtime = migrated_runtime
+    config = configparser.ConfigParser()
+    config.read_dict({"Database": {"pg_pool_size": "2"}})
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
+    monkeypatch.setenv("TLDW_CONTENT_PG_DSN", runtime.backend.config.postgres_connection_string())
+    monkeypatch.setattr(content_backend, "_cached_backend", None)
+    monkeypatch.setattr(content_backend, "_cached_backend_signature", None)
+    monkeypatch.setattr(chacha_module, "load_comprehensive_config", lambda: config)
+    backend = content_backend.get_content_backend(config)
+    assert backend is not None
+    pool = backend.get_pool()
+    request.addfinalizer(pool.close_all)
+    assert pool.config.pool_size == 2
+    db = CharactersRAGDB(":memory:", client_id="101", config=config)
+
+    def read_ready():
+        return db.workspace_store.preview_storage_ready(owner_id="101")
+
+    def read_session():
+        return db.ctx.read_committed_revision_row(
+            """SELECT pg_backend_pid() AS pid, session_user::text AS login, current_user::text AS effective_role,
+                      current_setting('transaction_read_only') AS read_only,
+                      current_setting('statement_timeout') AS statement_timeout,
+                      current_setting('app.current_user_id') AS owner_id,
+                      current_setting('row_security') AS row_security""",
+            postgres_guard="", sqlite_guard="", params=(), owner_id="101",
+        )
+
+    getconn = pool._pool.getconn
+    checkouts = []
+
+    def observe_checkout(*, timeout=None):
+        try:
+            conn = getconn(timeout=timeout)
+        except PoolTimeout:
+            checkouts.append((timeout, None))
+            raise
+        checkouts.append((timeout, conn.info.backend_pid))
+        return conn
+
+    def take_checkouts():
+        recorded = checkouts.copy()
+        checkouts.clear()
+        return recorded
+
+    def check_reader(pin_pid):
+        [(timeout, reader_pid)] = take_checkouts()
+        assert timeout == 1.0 and reader_pid not in (None, pin_pid)
+        return reader_pid
+
+    run_in_worker = tool_policy_preview.run_revision_in_worker
+    started, finished = Event(), Event()
+
+    async def observe_reader(read, **kwargs):
+        started.clear()
+        finished.clear()
+
+        def track():
+            started.set()
+            try:
+                return read()
+            finally:
+                finished.set()
+
+        return await run_in_worker(track, **kwargs)
+
+    monkeypatch.setattr(pool._pool, "getconn", observe_checkout)
+    monkeypatch.setattr(tool_policy_preview, "run_revision_in_worker", observe_reader)
+    read_revision = tool_policy_preview.read_workspace_preview_revision
+    pinned = None
+    returned = Event()
+    checkin = pool.return_connection
+
+    def observe_return(conn):
+        checkin(conn)
+        if conn is pinned:
+            returned.set()
+
+    monkeypatch.setattr(pool, "return_connection", observe_return)
+    try:
+        with scoped_context(user_id=101, is_admin=False), chacha_operation(independent=True):
+            try:
+                assert await read_revision(db, read_ready) is None
+                assert not current_operation_holds_connection(db) and take_checkouts() == []
+
+                if pin_source == "prepared":
+                    assert await prepare_workspace_preview_pin(db, owner_id="101", can_attach=lambda: True) is pool
+                else:
+                    db.workspace_store.list_workspaces()
+                pin = current_connection_state(db).conn
+                pinned = pin
+                pin_pid = pin.info.backend_pid
+                assert take_checkouts() == [(1.0 if pin_source == "prepared" else None, pin_pid)]
+                assert pin.info.user == runtime.role and pin.info.transaction_status.name == "IDLE"
+                with pin.transaction():
+                    pin_roles = pin.execute(
+                        "SELECT session_user::text AS login, current_user::text AS effective_role"
+                    ).fetchone()
+                assert pin_roles == {"login": runtime.role, "effective_role": runtime.role}
+                assert pin.info.transaction_status.name == "IDLE"
+                session = await read_revision(db, read_session)
+                assert session is not None and session.pop("pid") == check_reader(pin_pid)
+                assert session == {
+                    "login": runtime.role, "effective_role": runtime.role, "read_only": "on",
+                    "statement_timeout": "1s", "owner_id": "101", "row_security": "on",
+                }
+                assert await read_revision(db, read_ready) is True
+                check_reader(pin_pid)
+
+                with pool.connection(timeout=1.0) as spare:
+                    assert spare.info.backend_pid != pin_pid
+                    assert take_checkouts() == [(1.0, spare.info.backend_pid)]
+                    with pytest.raises(CharactersRAGDBError, match="Query execution failed"):
+                        await read_revision(db, read_ready)
+                    assert take_checkouts() == [(1.0, None)]
+
+                assert await read_revision(db, read_ready) is True
+                check_reader(pin_pid)
+                assert current_connection_state(db).conn is pin and pin.info.transaction_status.name == "IDLE"
+            finally:
+                # A deadline can release the caller before its reader finishes.
+                with CancelScope(shield=True):
+                    if started.is_set():
+                        assert await run_in_worker(finished.wait, 6.0)
+
+        if pin_source == "prepared":
+            # Checkin must complete even while this request loop cannot run another callback.
+            assert returned.wait(4)
+
+        def check_both_slots():
+            with pool.connection(timeout=1.0) as first, pool.connection(timeout=1.0) as second:
+                assert first.info.backend_pid != second.info.backend_pid
+
+        await run_in_worker(check_both_slots)
+    finally:
+        db.close_all_connections()
+
+
 @pytest.mark.parametrize("table", ["schema_version", "db_schema_version", "chacha_schema_migration_progress"])
 def test_runtime_cannot_publish_migration_completion(migrated_runtime, table):
     """A DML runtime cannot forge the version trusted by catalog validation."""
