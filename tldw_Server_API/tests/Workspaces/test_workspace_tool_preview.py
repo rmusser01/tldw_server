@@ -1382,12 +1382,15 @@ async def test_unmounted_ingress_prepares_an_idle_pin_without_leaking_capacity(
 @pytest.mark.postgres
 @pytest.mark.parametrize("chat_db", ["shared-postgres-nonowner-2"], indirect=True)
 @pytest.mark.parametrize("initialized_workspace_preview", ["separate-postgres"], indirect=True)
+@pytest.mark.parametrize("cancel_at", [None, "checkout", "reader"], ids=["admission", "cancel-checkout", "cancel-reader"])
 async def test_signed_preview_prepares_pin_through_assembled_middleware(
     chat_db, migrated_runtime, initialized_preview_app_services, initialized_workspace_preview,
-    preview_maintenance, ingress_fallback_lookups, monkeypatch,
+    preview_maintenance, ingress_fallback_lookups, monkeypatch, cancel_at,
 ) -> None:
     """Join the real ingress gates and the non-owner checkout without registering a route."""
+    import asyncio
     from secrets import token_urlsafe
+    from threading import Lock
 
     from httpx import ASGITransport, AsyncClient
 
@@ -1405,6 +1408,7 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
         current_operation_is_open,
     )
     from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor
+    from tldw_Server_API.app.core.Workspaces import tool_policy_preview
     from tldw_Server_API.app.services.app_lifecycle import get_or_create_lifecycle_state
     from tldw_Server_API.tests.helpers.app_main_state import app_main_isolated, reload_app_main
 
@@ -1452,23 +1456,66 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
     backend = chat_db.backend
     pool = backend.initialized_pool
     assert pool is not None and pool.config.pool_size == 2
-    borrow, execute = pool.get_connection, backend.execute
+    borrow, return_connection, execute = pool.get_connection, pool.return_connection, backend.execute
     borrows, reader_roles, pins = [], [], []
-    checkout_started, cleanup_finished = Event(), Event()
-    checkin = preview_pin._PinLease._checkin
+    paused, resume, reader_returned = Event(), Event(), Event()
+    adapter_cancelled = Event()
+    lease_events = {}
+    lease_lock = Lock()
+    revision_workers = []
+    held_reader = None
+    checkout_attempts = 0
+    acquire, checkin = preview_pin._PinLease.acquire, preview_pin._PinLease._checkin
     hub_ready = McpHubRepo.workspace_preview_storage_ready
+    run_revision = tool_policy_preview.run_revision_in_worker
+
+    def lease_snapshot():
+        with lease_lock:
+            return tuple(lease_events.values())
+
+    async def drain_leases(since=0):
+        results = [await anyio.to_thread.run_sync(done.wait, 4) for done in lease_snapshot()[since:]]
+        return all(results)
+
+    def observe_preparation(lease, backend, owner_id):
+        with lease_lock:
+            lease_events[lease] = Event()
+        return acquire(lease, backend, owner_id)
 
     def observe_borrow(*, timeout=None):
-        checkout_started.set()
+        nonlocal checkout_attempts
+        checkout_attempts += 1
         conn = borrow(timeout=timeout)
         borrows.append((timeout, conn.info.backend_pid, conn.info.user))
+        if cancel_at == "checkout" and not paused.is_set():
+            paused.set()
+            resume.wait(10)
         return conn
+
+    def observe_return(conn):
+        return_connection(conn)
+        if conn is held_reader:
+            reader_returned.set()
 
     def observe_checkin(lease, conn, *, discard=False):
         try:
             checkin(lease, conn, discard=discard)
         finally:
-            cleanup_finished.set()
+            with lease_lock:
+                lease_events[lease].set()
+
+    async def observe_revision(read, **kwargs):
+        entered, finished = Event(), Event()
+        revision_workers.append((entered, finished))
+
+        def track_worker():
+            entered.set()
+            try:
+                return read()
+            finally:
+                finished.set()
+
+        return await run_revision(track_worker, **kwargs)
 
     async def observe_hub(repo, *, require_candidate):
         state = current_connection_state(chat_db)
@@ -1478,8 +1525,13 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
         return await hub_ready(repo, require_candidate=require_candidate)
 
     def observe_reader(query, *args, **kwargs):
+        nonlocal held_reader
         # The committed query supplies its bound parameters; transaction setup does not.
         if args and kwargs.get("connection") is not None:
+            if cancel_at == "reader" and not paused.is_set():
+                held_reader = kwargs["connection"]
+                paused.set()
+                resume.wait(10)
             reader_roles.append(execute(
                 "SELECT session_user::text AS login, current_user::text AS role, "
                 "current_setting('transaction_read_only') AS read_only, "
@@ -1490,9 +1542,13 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
         return execute(query, *args, **kwargs)
 
     monkeypatch.setattr(pool, "get_connection", observe_borrow)
+    monkeypatch.setattr(pool, "return_connection", observe_return)
+    monkeypatch.setattr(preview_pin._PinLease, "acquire", observe_preparation)
     monkeypatch.setattr(preview_pin._PinLease, "_checkin", observe_checkin)
     monkeypatch.setattr(McpHubRepo, "workspace_preview_storage_ready", observe_hub)
     monkeypatch.setattr(backend, "execute", observe_reader)
+    if cancel_at is not None:
+        monkeypatch.setattr(tool_policy_preview, "run_revision_in_worker", observe_revision)
 
     path = "/api/v1/__verification__"
     loader = SimpleNamespace(
@@ -1505,8 +1561,14 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
         request = Request(scope, receive)
         assert current_operation_is_open() and not current_operation_holds_connection(chat_db)
         assert request.state.rg_policy_id == "probe"
+        is_cancellation_target = cancel_at is not None and not arrivals
         arrivals.append(request.state.rg_ingress_entity)
-        response = await workspace_tool_preview.serve_workspace_tool_preview_ingress(request)
+        try:
+            response = await workspace_tool_preview.serve_workspace_tool_preview_ingress(request)
+        except asyncio.CancelledError:
+            if is_cancellation_target:
+                adapter_cancelled.set()
+            raise
         await response(scope, receive, send)
 
     with app_main_isolated():
@@ -1523,34 +1585,79 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
         body = {"conversation_id": "saved-chat", "candidate_profile_id": initialized_workspace_preview.profile}
         async with AsyncClient(transport=ASGITransport(app=probe), base_url="http://127.0.0.1") as client:
             async def post(request_headers):
-                checkout_started.clear()
-                cleanup_finished.clear()
+                before = len(lease_snapshot())
                 try:
                     return await client.post(path, headers=request_headers, json=body)
                 finally:
-                    if checkout_started.is_set():
-                        assert await anyio.to_thread.run_sync(cleanup_finished.wait, 4)
+                    assert await drain_leases(before)
 
-            lifecycle.draining = True
-            response = await post(headers)
-            assert response.status_code == 503 and response.json()["reason"] == "shutdown_in_progress"
-            lifecycle.draining = False
-            probe.state.rg_policy_loader = None
-            assert (await post(headers)).status_code == 503
-            assert not arrivals and not auth_reads and not borrows
-            probe.state.rg_policy_loader = loader
+            async def overlap():
+                async with asyncio.timeout(2):  # Shorter than the first request's preparation/read wait.
+                    return await client.post(path, headers=headers, json=body)
 
-            cookie = f"{settings.SINGLE_USER_SESSION_COOKIE_NAME}=ignored"
-            key_response = await post({"x-api-key": "ignored", "cookie": cookie})
-            assert key_response.status_code == 401
-            assert not auth_reads and not borrows
-            preview_maintenance["enabled"] = True
-            assert (await post(headers)).status_code == 503
-            assert auth_reads == ["revocation", "user"] and not borrows
-            preview_maintenance["enabled"] = False
+            if cancel_at is None:
+                lifecycle.draining = True
+                response = await post(headers)
+                assert response.status_code == 503 and response.json()["reason"] == "shutdown_in_progress"
+                lifecycle.draining = False
+                probe.state.rg_policy_loader = None
+                assert (await post(headers)).status_code == 503
+                assert not arrivals and not auth_reads and not borrows
+                probe.state.rg_policy_loader = loader
+
+                cookie = f"{settings.SINGLE_USER_SESSION_COOKIE_NAME}=ignored"
+                key_response = await post({"x-api-key": "ignored", "cookie": cookie})
+                assert key_response.status_code == 401
+                assert not auth_reads and not borrows
+                preview_maintenance["enabled"] = True
+                assert (await post(headers)).status_code == 503
+                assert auth_reads == ["revocation", "user"] and not borrows
+                preview_maintenance["enabled"] = False
+            else:
+                pending = asyncio.create_task(client.post(path, headers=headers, json=body))
+                try:
+                    assert await anyio.to_thread.run_sync(paused.wait, 4)
+                    (original_cleanup,) = lease_snapshot()
+                    expected_borrows = 1 if cancel_at == "checkout" else 2
+                    assert len(borrows) == expected_borrows
+                    if cancel_at == "reader":
+                        assert (await overlap()).status_code == 503
+                        assert checkout_attempts == expected_borrows and not reader_returned.is_set()
+                    assert not pending.done()
+                    pending.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await pending
+                    assert adapter_cancelled.is_set()
+                    if cancel_at == "checkout":
+                        assert not pins and not original_cleanup.is_set()
+                        # Cancellation cannot make the still-borrowed slot available.
+                        assert (await overlap()).status_code == 503
+                        assert checkout_attempts == expected_borrows and not pins
+                    else:
+                        # The abandoned read must keep its own checkout, not the request's pin.
+                        assert await anyio.to_thread.run_sync(original_cleanup.wait, 4)
+                        assert not reader_returned.is_set()
+                finally:
+                    resume.set()
+                    if not pending.done():
+                        pending.cancel()
+                    try:
+                        with suppress(asyncio.CancelledError):
+                            await pending
+                    finally:
+                        pins_clean = await drain_leases()
+                        # A worker entering after adapter exit sees abandonment before borrowing.
+                        readers_clean = [
+                            await anyio.to_thread.run_sync(finished.wait, 4)
+                            for entered, finished in revision_workers if entered.is_set()
+                        ]
+                        assert pins_clean and all(readers_clean)
+                        assert held_reader is None or reader_returned.is_set()
+                assert len(pins) == (0 if cancel_at == "checkout" else 1)
 
             role = migrated_runtime.role
-            for attempt in range(2):
+            prior_pins = len(pins)
+            for attempt in range(2 if cancel_at is None else 1):
                 borrows.clear()
                 reader_roles.clear()
                 response = await post(headers)
@@ -1560,7 +1667,7 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
                     "name": "media.search", "disposition": "conditional", "max_calls_per_turn": 2,
                     "requires_confirmation": True,
                 }]}
-                assert len(pins) == attempt + 1
+                assert len(pins) == prior_pins + attempt + 1
                 (pin_checkout, *readers) = borrows
                 pid = pins[-1].info.backend_pid
                 assert pin_checkout == (1.0, pid, role)
@@ -1570,7 +1677,7 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
                 ] * len(readers)
         assert not probe.routes and not ingress_fallback_lookups
 
-    assert arrivals == ["ip:127.0.0.1"] + [f"user:{owner}"] * 3
+    assert arrivals == (["ip:127.0.0.1"] if cancel_at is None else []) + [f"user:{owner}"] * 3
     assert auth_reads == ["revocation", "user"] * 3
 
 
