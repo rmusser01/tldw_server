@@ -37,6 +37,7 @@ _REQUIRED_TABLES = set(_POSTGRES_REQUIRED_TABLES) | {
     "document_reading_progress",
     "document_annotations",
     "document_parsed_references_cache",
+    "claim_vector_work",
     "claims_review_log",
     "claims_review_extractor_metrics_daily",
     "claims_review_rules",
@@ -62,6 +63,7 @@ _REQUIRED_TABLES = set(_POSTGRES_REQUIRED_TABLES) | {
     "email_backfill_state",
 }
 _ADDITIVE_COLUMNS = {
+    "claim_vector_work": {"owner_user_id", "claim_uuid", "media_id", "chunk_index", "revision", "vector_id"},
     "media": _EXPECTED_MEDIA_COLUMNS,
     "document_reading_progress": {"cfi", "percentage"},
     "document_annotations": {"chapter_title", "percentage", "client_id"},
