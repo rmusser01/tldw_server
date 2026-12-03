@@ -707,6 +707,15 @@
   "requestError_continueFailed": {
     "message": "Could not confirm the continued reply."
   },
+  "requestError_characterImportFailed": {
+    "message": "Could not confirm the character import."
+  },
+  "requestError_checkCharacterFile": {
+    "message": "Check that the file is a valid character card, or choose another file."
+  },
+  "requestError_reviewCharacterImport": {
+    "message": "Check the character list before importing again."
+  },
   "requestError_chatMessageNotAdded": {
     "message": "Your message wasn't added to the chat."
   },

@@ -10,6 +10,7 @@ import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useStorage } from "@plasmohq/storage/hook"
 import { collectGreetings, pickGreeting } from "@/utils/character-greetings"
 import { createImageDataUrl, safeImageUrl } from "@/utils/image-utils"
+import { describeCharacterImportError } from "@/utils/server-error-message"
 import {
   CHARACTER_MOOD_OPTIONS,
   getCharacterMoodImagesFromExtensions,
@@ -1202,16 +1203,11 @@ export const CharacterSelect: React.FC<Props> = ({
 
   const showImportError = React.useCallback(
     (error: unknown) => {
-      const messageText = error instanceof Error ? error.message : String(error)
       notification.error({
         message: t("settings:manageCharacters.notification.error", {
           defaultValue: "Error"
         }),
-        description:
-          messageText ||
-          t("settings:manageCharacters.notification.someError", {
-            defaultValue: "Something went wrong. Please try again later"
-          })
+        description: describeCharacterImportError(error, t)
       })
     },
     [notification, t]

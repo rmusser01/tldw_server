@@ -21,6 +21,7 @@ import { useConfirmModal } from "@/hooks/useConfirmModal"
 import { useSelectedCharacter } from "@/hooks/useSelectedCharacter"
 import { collectGreetings } from "@/utils/character-greetings"
 import { createImageDataUrl, safeImageUrl } from "@/utils/image-utils"
+import { describeCharacterImportError } from "@/utils/server-error-message"
 import {
   CHARACTER_MOOD_OPTIONS,
   getCharacterMoodImagesFromExtensions,
@@ -1075,17 +1076,17 @@ export const CharacterSelect: React.FC<Props> = ({
 
       const importCharacter = (allowImageOnly = false) =>
         tldwClient.importCharacterFile(file, { allowImageOnly })
+      const showImportError = (error: unknown) =>
+        notification.error({
+          message: t("settings:manageCharacters.notification.error", {
+            defaultValue: "Error"
+          }),
+          description: describeCharacterImportError(error, t)
+        })
 
       try {
         setIsImporting(true)
-        try {
-          await tldwClient.initialize()
-        } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : String(error)
-          throw new Error(
-            `Failed to initialize character service: ${errorMessage}`
-          )
-        }
+        await tldwClient.initialize()
         const imported = await importCharacter()
         handleImportSuccess(imported)
       } catch (error) {
@@ -1099,36 +1100,12 @@ export const CharacterSelect: React.FC<Props> = ({
               const imported = await importCharacter(true)
               handleImportSuccess(imported)
             } catch (retryError) {
-              const messageText =
-                retryError instanceof Error
-                  ? retryError.message
-                  : String(retryError)
-              notification.error({
-                message: t("settings:manageCharacters.notification.error", {
-                  defaultValue: "Error"
-                }),
-                description:
-                  messageText ||
-                  t("settings:manageCharacters.notification.someError", {
-                    defaultValue: "Something went wrong. Please try again later"
-                  })
-              })
+              showImportError(retryError)
             }
           }
           return
         }
-        const messageText =
-          error instanceof Error ? error.message : String(error)
-        notification.error({
-          message: t("settings:manageCharacters.notification.error", {
-            defaultValue: "Error"
-          }),
-          description:
-            messageText ||
-            t("settings:manageCharacters.notification.someError", {
-              defaultValue: "Something went wrong. Please try again later"
-            })
-        })
+        showImportError(error)
       } finally {
         setIsImporting(false)
         event.target.value = ""

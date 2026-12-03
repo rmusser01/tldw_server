@@ -13,7 +13,9 @@ const requestRecoveryCopy = {
   scopeChanged: "The active server or account changed. Reopen the page and try again.",
   connection: "Check the server connection and try again.",
   retry: "Try again.",
-  reattach: "Remove the file and attach it again."
+  reattach: "Remove the file and attach it again.",
+  checkCharacterFile: "Check that the file is a valid character card, or choose another file.",
+  reviewCharacterImport: "Check the character list before importing again."
 }
 
 const requestRecoveryByStatus: Partial<Record<number, keyof typeof requestRecoveryCopy>> = {
@@ -28,14 +30,14 @@ export const formatServerRequestErrorToast = (
   error: unknown,
   summary: string,
   translate: RequestErrorTranslator,
-  retry: "retry" | "reattach" = "retry"
+  defaultRecovery: "retry" | "reattach" | "checkCharacterFile" | "reviewCharacterImport" = "retry"
 ): string => {
   const failure = classifyBackendUnreachableError(error)
   const connectionIssue = failure.kind === "backend_unreachable" &&
     failure.subtype !== "timeout" && failure.subtype !== "server_error"
   const recovery = isRequestConfigScopeChangedError(error)
     ? "scopeChanged"
-    : requestRecoveryByStatus[failure.status ?? 0] ?? (connectionIssue ? "connection" : retry)
+    : requestRecoveryByStatus[failure.status ?? 0] ?? (connectionIssue ? "connection" : defaultRecovery)
   return `${summary} ${translate(`common:requestError.${recovery}`, {
     defaultValue: requestRecoveryCopy[recovery]
   })}`
@@ -45,6 +47,13 @@ export const describeAttachmentCheckError = (error: unknown, translate: RequestE
   formatServerRequestErrorToast(error, translate("common:requestError.attachmentCheckFailed", {
     defaultValue: "Could not check this attachment."
   }), translate, "reattach")
+
+export const describeCharacterImportError = (error: unknown, translate: RequestErrorTranslator): string => {
+  const { status } = classifyBackendUnreachableError(error)
+  return formatServerRequestErrorToast(error, translate("common:requestError.characterImportFailed", {
+    defaultValue: "Could not confirm the character import."
+  }), translate, status === 400 || status === 422 ? "checkCharacterFile" : "reviewCharacterImport")
+}
 
 export const describeChatRequestError = (error: unknown, translate: RequestErrorTranslator): string =>
   formatServerRequestErrorToast(error, translate("common:requestError.chatRequestFailed", {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, render } from "@testing-library/react"
+import { act, fireEvent, render, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 // Real zustand store so the derived-boolean selector semantics (re-render only
@@ -9,6 +9,9 @@ import { useStoreMessageOption } from "@/store/option"
 
 const dropdownRenders = vi.hoisted(() => ({ count: 0 }))
 const useQueryMock = vi.hoisted(() => vi.fn())
+const importCharacterFile = vi.hoisted(() => vi.fn())
+const notifyError = vi.hoisted(() => vi.fn())
+const confirmImageOnly = vi.hoisted(() => vi.fn(async () => true))
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -73,6 +76,7 @@ vi.mock("antd", async () => {
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     initialize: vi.fn(async () => null),
+    importCharacterFile,
     listPersonaProfiles: vi.fn(async () => []),
     fetchWithAuth: vi.fn(async () => ({ ok: false, json: async () => [], text: async () => "" }))
   }
@@ -113,7 +117,7 @@ vi.mock("@/components/Common/MyChatIdentityMenu", () => ({
 vi.mock("@/hooks/useAntdNotification", () => ({
   useAntdNotification: () => ({
     success: vi.fn(),
-    error: vi.fn(),
+    error: notifyError,
     warning: vi.fn(),
     info: vi.fn()
   })
@@ -129,7 +133,7 @@ vi.mock("@/hooks/useAntdModal", () => ({
 }))
 
 vi.mock("@/hooks/useConfirmModal", () => ({
-  useConfirmModal: () => vi.fn(async () => true)
+  useConfirmModal: () => confirmImageOnly
 }))
 
 vi.mock("@/hooks/useSelectedCharacter", () => ({
@@ -177,6 +181,12 @@ const resetStore = () => {
   })
 }
 
+const pickCharacterFile = (container: HTMLElement, file: File) => {
+  const input = container.querySelector<HTMLInputElement>('input[accept^=".json"]')
+  if (!input) throw new Error("Character import input is missing")
+  fireEvent.change(input, { target: { files: [file] } })
+}
+
 describe.each([
   {
     label: "Sidepanel/Chat/CharacterSelect",
@@ -192,9 +202,10 @@ describe.each([
     label: "Common/CharacterSelect",
     mount: () => render(<CommonCharacterSelect />)
   }
-])("$label derived-boolean selector (WP-06)", ({ mount }) => {
+])("$label", ({ mount }) => {
   beforeEach(() => {
     vi.clearAllMocks()
+    importCharacterFile.mockReset()
     resetStore()
     dropdownRenders.count = 0
     useQueryMock.mockImplementation(() => ({
@@ -202,6 +213,41 @@ describe.each([
       isLoading: false,
       refetch: vi.fn()
     }))
+  })
+
+  it.each([
+    [401, "Sign in again or check your API key in Settings."],
+    [400, "Check that the file is a valid character card, or choose another file."],
+    [500, "Check the character list before importing again."]
+  ])("shows actionable import recovery for status %i", async (status, hint) => {
+    importCharacterFile.mockRejectedValueOnce(Object.assign(new Error("Internal detail for file /private/test-card.json"), { status }))
+    const { container } = mount()
+    pickCharacterFile(container, new File(["{}"], "card.json", { type: "application/json" }))
+
+    await waitFor(() => expect(notifyError).toHaveBeenCalledExactlyOnceWith({
+      message: "Error",
+      description: `Could not confirm the character import. ${hint}`
+    }))
+    expect(importCharacterFile).toHaveBeenCalledOnce()
+  })
+
+  it("keeps image-only confirmation and explains a failed confirmed import", async () => {
+    importCharacterFile
+      .mockRejectedValueOnce(Object.assign(new Error("Missing character data"), {
+        status: 422,
+        details: { detail: { code: "missing_character_data" } }
+      }))
+      .mockRejectedValueOnce(Object.assign(new Error("Internal rate-limit details"), { status: 429 }))
+    const { container } = mount()
+    const image = new File(["image only"], "portrait.png", { type: "image/png" })
+    pickCharacterFile(container, image)
+
+    await waitFor(() => expect(notifyError).toHaveBeenCalledExactlyOnceWith({
+      message: "Error",
+      description: "Could not confirm the character import. Wait a moment and try again."
+    }))
+    expect(confirmImageOnly).toHaveBeenCalledOnce()
+    expect(importCharacterFile).toHaveBeenNthCalledWith(2, image, { allowImageOnly: true })
   })
 
   it("does not re-render on last-message text changes and re-renders only when hasActiveChat flips", async () => {
