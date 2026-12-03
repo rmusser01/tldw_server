@@ -172,7 +172,7 @@ beforeEach(() => {
   })
   mocks.fetchRuns.mockResolvedValue({ items: [], total: 0, has_more: false })
   mocks.createJob.mockResolvedValue({ id: 303, active: false })
-  mocks.createSource.mockResolvedValue({ id: 501, active: true })
+  mocks.createSource.mockResolvedValue({ id: 501, active: true, was_created: true, was_attached: true })
   mocks.updateSource.mockResolvedValue({ id: 501, active: true })
   mocks.updateJob.mockResolvedValue({ id: 303, active: true })
   mocks.triggerRun.mockResolvedValue({ id: 404 })

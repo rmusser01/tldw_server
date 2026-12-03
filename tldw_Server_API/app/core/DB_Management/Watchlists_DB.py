@@ -213,6 +213,7 @@ class SourceRow:
     tags: list[str]
     was_created: bool = False
     last_success_at: str | None = None
+    was_attached: bool = False
 
 
 @dataclass
@@ -1844,8 +1845,8 @@ class WatchlistsDatabase:
 
     def add_source_to_watchlist(
         self, watchlist_id: int, source_id: int, *, expected_source: SourceRow | None = None
-    ) -> None:
-        """Attach a source, optionally requiring the URL and type verified during import."""
+    ) -> bool:
+        """Attach a source and report whether this call inserted the membership."""
         self.get_watchlist(watchlist_id)
         now = _utcnow_iso()
         if expected_source is not None:
@@ -1862,11 +1863,11 @@ class WatchlistsDatabase:
                 current = self.get_source_by_url(expected_source.url)
                 if current is None or current.id != source_id or current.source_type != expected_source.source_type:
                     raise WatchlistSourceConflictError("The source URL or type changed. Reload the source and try again.")
-            return
+            return result.rowcount > 0
 
         self.get_source(source_id)
         try:
-            self.backend.execute(
+            result = self.backend.execute(
                 """
                 INSERT INTO watchlist_sources (watchlist_id, source_id, created_at)
                 VALUES (?, ?, ?)
@@ -1875,7 +1876,7 @@ class WatchlistsDatabase:
                 (watchlist_id, source_id, now),
             )
         except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-            self.backend.execute(
+            result = self.backend.execute(
                 """
                 INSERT INTO watchlist_sources (watchlist_id, source_id, created_at)
                 SELECT ?, ?, ?
@@ -1885,6 +1886,16 @@ class WatchlistsDatabase:
                 """,
                 (watchlist_id, source_id, now, watchlist_id, source_id),
             )
+        return result.rowcount > 0
+
+    def detach_source_from_watchlist(self, watchlist_id: int, source_id: int) -> None:
+        """Remove this watchlist's membership for a source owned by the same user."""
+        self.get_watchlist(watchlist_id)
+        self.get_source(source_id)
+        self.backend.execute(
+            "DELETE FROM watchlist_sources WHERE watchlist_id = ? AND source_id = ?",
+            (watchlist_id, source_id),
+        )
 
     def list_watchlist_sources(
         self,
@@ -2215,9 +2226,10 @@ class WatchlistsDatabase:
                         (sid, gid, sid, gid),
                     )
         target_watchlist_id = int(watchlist_id) if watchlist_id is not None else int(self.ensure_default_watchlist().id)
-        self.add_source_to_watchlist(target_watchlist_id, sid)
+        was_attached = self.add_source_to_watchlist(target_watchlist_id, sid)
         row = self.get_source(sid)
         row.was_created = created_new
+        row.was_attached = was_attached
         return row
 
     def get_source_by_url(self, url: str) -> SourceRow | None:

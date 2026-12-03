@@ -202,6 +202,7 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     Source,
     SourceCheckNowItem,
     SourceCreateRequest,
+    SourceCreateResponse,
     SourceDeleteResponse,
     SourcePreviewDiagnostics,
     SourcesCheckNowRequest,
@@ -2021,7 +2022,7 @@ def _read_log_tail(
         return None, 0, None, False
 
 
-@router.post("/sources", response_model=Source, summary="Create a source")
+@router.post("/sources", response_model=SourceCreateResponse, summary="Create a source")
 async def create_source(
     payload: SourceCreateRequest = Body(...),
     current_user: User = Depends(get_request_user),
@@ -2068,7 +2069,26 @@ async def create_source(
         raise HTTPException(status_code=400, detail="source_create_failed") from e
     source = _source_response_from_row(db, row)
     record_watchlist_source_created(user_id=current_user.id, source=source)
-    return source
+    return SourceCreateResponse(**source.model_dump(), was_created=row.was_created, was_attached=row.was_attached)
+
+
+@router.delete(
+    "/{watchlist_id}/sources/{source_id}",
+    status_code=204,
+    response_class=Response,
+    summary="Detach a source from a watchlist",
+)
+async def detach_watchlist_source(
+    watchlist_id: int = Path(..., ge=1),
+    source_id: int = Path(..., ge=1),
+    db: WatchlistsDatabase = Depends(get_watchlists_db_for_user),
+) -> Response:
+    """Remove one membership while preserving the source and its other memberships."""
+    try:
+        db.detach_source_from_watchlist(watchlist_id, source_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0])) from None
+    return Response(status_code=204)
 
 
 @router.get("/sources", response_model=SourcesListResponse, summary="List sources")
@@ -3074,6 +3094,7 @@ async def bulk_create_sources(
                     status="created",
                     source_type=row.source_type,  # type: ignore[assignment]
                     was_created=row.was_created,
+                    was_attached=row.was_attached,
                 )
             )
             created_count += 1

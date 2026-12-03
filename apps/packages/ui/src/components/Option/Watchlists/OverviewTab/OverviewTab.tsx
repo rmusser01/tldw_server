@@ -63,7 +63,7 @@ import {
   type PipelineWizardDraft,
   waitForPipelineWizardBriefing
 } from "./pipeline-wizard-state"
-import { syncPipelineWizardSources, testPipelineWizardSources } from "./pipeline-wizard-sources"
+import { getWizardSourceLink, syncPipelineWizardSources, testPipelineWizardSources } from "./pipeline-wizard-sources"
 import {
   getFocusableActiveElement,
   restoreFocusToElement
@@ -674,12 +674,18 @@ export const OverviewTab: React.FC = () => {
       watchlistId: selectedWatchlistId,
       sessionKey: pipelineSessionKey,
       binding: pipelineSourceBindingRef.current,
-      create: async (payloads) => {
+      create: async (payloads, recordCreated) => {
         const ids: number[] = []
-        for (const payload of payloads) ids.push((await createWatchlistSource(payload)).id)
+        for (const [index, payload] of payloads.entries()) {
+          const created = await createWatchlistSource(payload)
+          const link = getWizardSourceLink(created)
+          recordCreated(index, created.id, selectedWatchlistId == null && link === "attached" ? "existing" : link)
+          ids.push(created.id)
+        }
         return ids
       },
-      update: updateWatchlistSource
+      update: updateWatchlistSource,
+      savePartial: (partial) => { pipelineSourceBindingRef.current = partial }
     })
     if (wizardDraft.sourceMode === "new") void invalidate("overview", "sources")
     pipelineSourceBindingRef.current = binding

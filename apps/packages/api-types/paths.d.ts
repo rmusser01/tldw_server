@@ -2016,6 +2016,7 @@ export type ApiPath =
   | "/api/v1/watchlists/{watchlist_id}/item-views"
   | "/api/v1/watchlists/{watchlist_id}/item-views/{view_id}"
   | "/api/v1/watchlists/{watchlist_id}/restore"
+  | "/api/v1/watchlists/{watchlist_id}/sources/{source_id}"
   | "/api/v1/web-clipper/save"
   | "/api/v1/web-clipper/{clip_id}"
   | "/api/v1/web-clipper/{clip_id}/enrichments"

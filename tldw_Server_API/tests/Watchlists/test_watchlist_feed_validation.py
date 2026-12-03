@@ -228,6 +228,38 @@ def test_bulk_distinguishes_a_new_feed_from_a_reused_feed(client):
 
 
 @pytest.mark.integration
+def test_setup_can_detach_only_the_membership_it_created_for_a_reused_feed(client):
+    original = client.post("/watchlists", json={"name": "Original"}).json()["id"]
+    setup = client.post("/watchlists", json={"name": "Setup"}).json()["id"]
+    feed = client.post(SOURCES, json={**source("/news"), "watchlist_id": original}).json()
+
+    payload = {"sources": [{**source("/news"), "watchlist_id": setup}, source("/website.xml")]}
+    first = client.post(f"{SOURCES}/bulk", json=payload).json()
+    assert first["items"][0]["was_created"] is False
+    assert first["items"][0]["was_attached"] is True
+    assert first["items"][1]["status"] == "error"
+    replay = client.post(f"{SOURCES}/bulk", json=payload).json()
+    assert replay["items"][0]["was_attached"] is False
+
+    url = f"/watchlists/{setup}/sources/{feed['id']}"
+    assert client.delete(url).status_code == 204
+    assert client.delete(url).status_code == 204
+    assert client.delete(f"/watchlists/99999/sources/{feed['id']}").status_code == 404
+    kept = client.get(f"{SOURCES}/{feed['id']}").json()
+    assert kept["watchlist_ids"] == [original]
+    assert kept["url"] == BASE + "/news"
+
+
+@pytest.mark.integration
+def test_single_create_reports_whether_a_reused_feed_joined_the_watchlist(client):
+    first = client.post(SOURCES, json=source("/news")).json()
+    watchlist = client.post("/watchlists", json={"name": "Setup"}).json()["id"]
+    reused = client.post(SOURCES, json={**source("/news"), "watchlist_id": watchlist}).json()
+    assert reused["id"] == first["id"]
+    assert (reused["was_created"], reused["was_attached"]) == (False, True)
+
+
+@pytest.mark.integration
 def test_opml_rechecks_a_legacy_feed_before_adding_it_to_another_watchlist(client, offline_feed_documents):
     db = watchlists.WatchlistsDatabase.for_user(user_id=7)
     db.ensure_schema()

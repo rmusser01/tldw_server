@@ -61,7 +61,7 @@ import type {
   WatchlistStatus,
   WatchlistTab
 } from "@/types/watchlists"
-import type { RecordCreatedSource } from "./OverviewTab/pipeline-wizard-sources"
+import { getWizardSourceLink, type RecordCreatedSource } from "./OverviewTab/pipeline-wizard-sources"
 import {
   WatchlistSetupWizard,
   type WatchlistSetupCompleteResult
@@ -623,6 +623,7 @@ const WatchlistsPage: React.FC = () => {
     if (scopedSources.length === 0) return []
     if (scopedSources.length === 1) {
       const created = await createWatchlistSource(scopedSources[0])
+      recordCreated(0, created.id, getWizardSourceLink(created))
       return [created.id]
     }
 
@@ -631,10 +632,12 @@ const WatchlistsPage: React.FC = () => {
       .filter((item) => item.status === "created" && typeof item.id === "number")
       .map((item) => item.id as number)
 
+    response.items.forEach((item, index) => {
+      if (item.status === "created" && typeof item.id === "number") {
+        recordCreated(index, item.id, getWizardSourceLink(item))
+      }
+    })
     if (createdIds.length !== scopedSources.length) {
-      response.items.forEach((item, index) => {
-        if (item.was_created && typeof item.id === "number") recordCreated(index, item.id)
-      })
       const rejected = response.items.find((item) => item.status === "error")
       throw new Error(
         rejected?.error
