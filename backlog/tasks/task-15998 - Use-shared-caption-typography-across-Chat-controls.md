@@ -10,6 +10,7 @@ references:
 - https://github.com/rmusser01/tldw_server/issues/3132
 - Docs/ADR/098-advisory-ui-design-drift-reporting.md
 - Docs/Design/2026-10-02-notes-chat-ux-review.md
+- https://github.com/rmusser01/tldw_server/pull/4204
 ---
 
 ## Description
