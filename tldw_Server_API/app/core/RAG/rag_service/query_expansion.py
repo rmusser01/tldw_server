@@ -20,6 +20,7 @@ from typing import Any, Optional
 
 from loguru import logger
 
+from .synonym_rewrites import match_case, synonym_rewrites, term_pattern
 from .types import DataSource, RetrieverStrategy, SearchResult
 
 
@@ -27,7 +28,7 @@ class ExpansionStrategy(Enum):
     """Available query expansion strategies."""
     SYNONYM = "synonym"           # Basic synonym expansion
     MULTI_QUERY = "multi_query"   # Generate query variations
-    SEMANTIC = "semantic"         # Use embeddings for semantic similarity
+    SEMANTIC = "semantic"         # Broader concepts from WordNet
     LINGUISTIC = "linguistic"     # Advanced linguistic processing
     ENTITY = "entity"            # Named entity recognition
     ACRONYM = "acronym"          # Expand/contract acronyms
@@ -120,37 +121,38 @@ class SynonymExpansion(QueryExpansionStrategy):
         Returns:
             ExpandedQuery with synonym variations
         """
-        words = query.lower().split()
+        pattern = term_pattern(self.synonym_dict)
         found_synonyms = {}
-        variations = set()
+        for match in pattern.finditer(query):
+            term = match[0].lower()
+            aliases = self.synonym_dict.get(term)
+            if aliases:
+                found_synonyms[term] = aliases
 
-        # Find synonyms for each word
-        for word in words:
-            if word in self.synonym_dict:
-                found_synonyms[word] = self.synonym_dict[word]
+        variations: dict[str, None] = {}
+        for term, aliases in found_synonyms.items():
+            for _, variation in synonym_rewrites(query, term, aliases):
+                variations[variation] = None
+                if len(variations) == 5:
+                    break
+            if len(variations) == 5:
+                break
 
-                # Create variations by replacing the word with each synonym
-                for synonym in self.synonym_dict[word]:
-                    variation = query.lower().replace(word, synonym)
-                    if variation != query.lower():
-                        variations.add(variation)
+        if found_synonyms and len(variations) < 5:
+            def with_alias(match: re.Match[str]) -> str:
+                original = match[0]
+                aliases = found_synonyms.get(original.lower())
+                if not aliases:
+                    return original
+                return f"({original} OR {match_case(original, aliases[0])})"
 
-        # Also create a variation with all synonyms combined
-        if found_synonyms:
-            expanded_words = []
-            for word in words:
-                if word in found_synonyms:
-                    # Add original and first synonym
-                    expanded_words.append(f"({word} OR {found_synonyms[word][0]})")
-                else:
-                    expanded_words.append(word)
-            variations.add(" ".join(expanded_words))
+            variations[pattern.sub(with_alias, query)] = None
 
         return ExpandedQuery(
             original_query=query,
-            variations=list(variations)[:5],  # Limit variations
+            variations=list(variations),
             synonyms=found_synonyms,
-            keywords=words,
+            keywords=query.lower().split(),
             entities=[],
             metadata={"strategy": "synonym_expansion"}
         )
@@ -593,6 +595,20 @@ async def multi_strategy_expansion(query: str, strategies: Optional[list[str]] =
                 first_variation = dom[0]
         except Exception:
             logger.debug("Domain expansion failed; continuing")
+
+    if not first_variation and "entity" in strategies:
+        variants = await entity_recognition_expansion(query)
+        if variants:
+            first_variation = variants[0]
+    if not first_variation and "semantic" in strategies:
+        try:
+            from .query_features import QueryRewriter
+
+            rewrites = QueryRewriter().rewrite_query(query, strategies=["semantic"])
+            if rewrites:
+                first_variation = rewrites[0].rewritten_query
+        except (ImportError, LookupError):
+            logger.debug("WordNet unavailable; skipping semantic expansion")
 
     return f"{query} {first_variation}".strip() if first_variation else query
 

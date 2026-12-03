@@ -34,6 +34,18 @@ curl -X POST http://localhost:8000/api/v1/rag/search \
   }'
 ```
 
+With query expansion enabled, the default strategies are `acronym` and `synonym`.
+The first matching strategy in the precedence order `acronym`, `synonym`, `domain`,
+`entity`, `semantic` supplies the first additional search. Corpus synonym aliases
+match whole words or phrases in query order, then follow the alias order in the
+corpus dictionary. Entity expansion adds terms such as `events` for a date and
+`changelog` for a version. Semantic expansion uses the first broader WordNet concept
+for up to three key terms. With no local WordNet corpus or no matching concept,
+the semantic strategy contributes no variation. Requests selecting only `entity`
+or `semantic` use their provider output. Dictionary strategies can also generate
+general rewrites, such as a clarified question. The original search and up to
+`max_query_variations` additional searches run.
+
 ## Search With Generated Answer And Citations
 
 ```bash

@@ -12,6 +12,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import lru_cache
+from itertools import islice
 from typing import Any, Optional, cast
 
 from loguru import logger
@@ -20,14 +21,13 @@ from loguru import logger
 # scipy, sklearn and pandas (~1.0 s, ~1,800 modules) into every process that
 # imported the RAG package -- which route registration does at startup, whether
 # or not any query-feature code ever runs.
-
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled,
     is_explicit_pytest_runtime,
     is_test_mode,
 )
 
-
+from .synonym_rewrites import synonym_rewrites
 
 # --- lazy nltk access -------------------------------------------------------
 # `import nltk` at module scope cost ~1.0 s and pulled scipy, sklearn and pandas
@@ -144,7 +144,7 @@ def _has_punkt() -> bool:
 
 @lru_cache(maxsize=None)
 def _has_wordnet() -> bool:
-    return _ensure_resource('corpora/wordnet', 'wordnet')
+    return _ensure_resource('corpora/wordnet/', 'wordnet')
 
 
 @lru_cache(maxsize=None)
@@ -508,6 +508,10 @@ class QueryRewriter:
         for strategy in strategies:
             if strategy == "synonym":
                 rewrites.extend(self._rewrite_with_synonyms(query, analysis))
+            elif strategy == "semantic":
+                expanded = self._expand_with_related_concepts(query, analysis)
+                if expanded:
+                    rewrites.append(QueryRewrite(expanded, "semantic", 0.55, "Added a broader WordNet concept"))
             elif strategy == "decompose":
                 rewrites.extend(self._decompose_query(query, analysis))
             elif strategy == "generalize":
@@ -532,15 +536,13 @@ class QueryRewriter:
         for term in analysis.key_terms:
             synonyms = self._get_synonyms(term)
 
-            for synonym in synonyms[:2]:  # Limit to 2 synonyms per term
-                rewritten = query.replace(term, synonym)
-                if rewritten != query:
-                    rewrites.append(QueryRewrite(
-                        rewritten_query=rewritten,
-                        rewrite_type="synonym",
-                        confidence=0.8,
-                        explanation=f"Replaced '{term}' with synonym '{synonym}'"
-                    ))
+            for synonym, rewritten in islice(synonym_rewrites(query, term, synonyms), 2):
+                rewrites.append(QueryRewrite(
+                    rewritten_query=rewritten,
+                    rewrite_type="synonym",
+                    confidence=0.8,
+                    explanation=f"Replaced '{term}' with synonym '{synonym}'"
+                ))
 
         return rewrites
 
@@ -661,7 +663,7 @@ class QueryRewriter:
         """Get synonyms for a word using WordNet."""
         if not _has_wordnet():
             return []
-        synonyms = set()
+        synonyms: dict[str, None] = {}
 
         try:
             synsets = _lazy_nltk("wordnet").synsets(word)
@@ -677,7 +679,7 @@ class QueryRewriter:
             for lemma in synset.lemmas():
                 synonym = lemma.name().replace('_', ' ')
                 if synonym.lower() != word.lower():
-                    synonyms.add(synonym)
+                    synonyms[synonym] = None
 
         return list(synonyms)
 
@@ -904,31 +906,19 @@ class QueryRewriter:
         analysis: QueryAnalysis,
     ) -> Optional[str]:
         """Expand query with semantically related concepts."""
-        # Get hypernyms (broader concepts) for key terms
-        expanded_terms = []
-        for term in analysis.key_terms[:3]:  # Limit to first 3 key terms
+        for term in analysis.key_terms[:3]:
             try:
-                synsets = _lazy_nltk("wordnet").synsets(term)
-                for syn in synsets[:1]:  # First synset
-                    hypernyms = syn.hypernyms()
-                    for hyp in hypernyms[:1]:  # First hypernym
-                        lemma = hyp.lemmas()[0].name().replace('_', ' ')
-                        if lemma.lower() not in query.lower():
-                            expanded_terms.append(lemma)
-                            break
-            except LookupError as exc:
-                logger.debug(
-                    "NLTK WordNet unavailable; skipping related concept expansion for '{}': {}",
-                    term,
-                    exc,
-                )
-                continue
-
-        if not expanded_terms:
-            return None
-
-        # Add the first expanded term
-        return f"{query} ({expanded_terms[0]})"
+                for synset in _lazy_nltk("wordnet").synsets(term)[:1]:
+                    for hypernym in synset.hypernyms()[:1]:
+                        lemmas = hypernym.lemmas()
+                        if lemmas:
+                            concept = lemmas[0].name().replace("_", " ")
+                            if concept.lower() not in query.lower():
+                                return f"{query} ({concept})"
+            except (ImportError, LookupError):
+                logger.debug("WordNet unavailable; skipping related concept expansion")
+                return None
+        return None
 
     def _keyword_fallback_for_retrieval(
         self,
