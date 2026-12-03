@@ -1286,6 +1286,18 @@ def citation_request(mock_user, mock_db):
     return request
 
 
+def _paper_transport(scholar, crossref):
+    """Dispatch the shared checked JSON transport to each provider's fake upstream."""
+
+    def fetch(*, url, **kwargs):
+        if url.startswith("https://api.crossref.org/"):
+            return crossref(url=url, **kwargs)
+        assert url.startswith("https://api.semanticscholar.org/")
+        return scholar(url=url, **kwargs)
+
+    return fetch
+
+
 def _scholar_paper():
     return {
         "paperId": "scholar-id",
@@ -1305,7 +1317,7 @@ async def test_citation_cache_retries_expired_throttle_and_reuses_success(
     citation_cache, citation_request, monkeypatch, retry_after
 ):
     from tldw_Server_API.app.core import http_client
-    from tldw_Server_API.app.core.Third_Party import Arxiv, Crossref
+    from tldw_Server_API.app.core.Third_Party import Arxiv
 
     scholar_calls = []
     crossref_calls = []
@@ -1320,16 +1332,17 @@ async def test_citation_cache_retries_expired_throttle_and_reuses_success(
     def fetch_crossref(*, url, **_kwargs):
         crossref_calls.append(url)
         return Response(
-            200, json={"message": {"title": ["A study of citations"], "container-title": ["Crossref Journal"]}}
+            200,
+            json={"message": {"title": ["A study of citations"], "container-title": ["Crossref Journal"]}},
+            request=Request("GET", url),
         )
 
-    monkeypatch.setattr(http_client, "_httpx_request_io", fetch_scholar)
+    monkeypatch.setattr(http_client, "_httpx_request_io", _paper_transport(fetch_scholar, fetch_crossref))
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
         lambda *_, **__: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))],
     )
-    monkeypatch.setattr(Crossref, "fetch", fetch_crossref)
     monkeypatch.setattr(Arxiv, "fetch", lambda **_: Response(404))
     assert (await citation_request())["references"][0]["venue"] == "Crossref Journal"
     assert [ttl for _, ttl in citation_cache.cooldown_writes] == [7]
@@ -1357,7 +1370,7 @@ async def test_citation_cache_retries_expired_throttle_and_reuses_success(
 async def test_citation_cache_outage_preserves_provider_metadata(
     citation_cache, citation_request, monkeypatch, provider, outage
 ):
-    from tldw_Server_API.app.core.Third_Party import Arxiv, Crossref, _http_helpers
+    from tldw_Server_API.app.core.Third_Party import Arxiv, _http_helpers
 
     if outage == "disabled":
         monkeypatch.setattr(refs_mod._cache, "get_cache_client", lambda: None)
@@ -1400,8 +1413,7 @@ async def test_citation_cache_outage_preserves_provider_metadata(
             ("arxiv", arxiv),
         )
     }
-    monkeypatch.setattr(_http_helpers, "fetch", fetchers["semantic_scholar"])
-    monkeypatch.setattr(Crossref, "fetch", fetchers["crossref"])
+    monkeypatch.setattr(_http_helpers, "fetch", _paper_transport(fetchers["semantic_scholar"], fetchers["crossref"]))
     monkeypatch.setattr(Arxiv, "fetch", fetchers["arxiv"])
     result = await citation_request()
     pdf_name = "scholar" if provider == "semantic_scholar" else provider
@@ -1417,7 +1429,7 @@ def test_external_lookup_cache_distinguishes_provider_errors_and_misses(citation
 
     module, lookup, identifier = {
         "semantic_scholar": (_http_helpers, Semantic_Scholar.get_paper_details_semantic_scholar, "DOI:10.1234/foo"),
-        "crossref": (Crossref, Crossref.get_crossref_by_doi, "10.1234/foo"),
+        "crossref": (_http_helpers, Crossref.get_crossref_by_doi, "10.1234/foo"),
         "arxiv": (Arxiv, Arxiv.get_arxiv_by_id, "2401.00001"),
     }[provider]
     monkeypatch.setattr(module, "fetch", lambda **_: Response(status, headers={"Retry-After": "9"}, json={}))
@@ -1435,7 +1447,7 @@ def test_external_lookup_cache_distinguishes_provider_errors_and_misses(citation
 
 @pytest.mark.asyncio
 async def test_failed_cooldown_write_still_allows_fallback(citation_cache, citation_request, monkeypatch):
-    from tldw_Server_API.app.core.Third_Party import Arxiv, Crossref, _http_helpers
+    from tldw_Server_API.app.core.Third_Party import Arxiv, _http_helpers
 
     citation_cache.fail_write = True
     scholar = MagicMock(return_value=Response(429, headers={"Retry-After": "30"}))
@@ -1450,8 +1462,7 @@ async def test_failed_cooldown_write_still_allows_fallback(citation_cache, citat
             },
         )
     )
-    monkeypatch.setattr(_http_helpers, "fetch", scholar)
-    monkeypatch.setattr(Crossref, "fetch", crossref)
+    monkeypatch.setattr(_http_helpers, "fetch", _paper_transport(scholar, crossref))
     monkeypatch.setattr(Arxiv, "fetch", lambda **_: Response(404))
     result = await citation_request()
     assert result["references"][0]["venue"] == "Crossref Journal"
@@ -1461,10 +1472,10 @@ async def test_failed_cooldown_write_still_allows_fallback(citation_cache, citat
 
 @pytest.mark.parametrize(("header", "ttl"), [(None, 300), ("invalid", 300), ("0", 0)])
 def test_citation_cache_uses_default_or_immediate_retry(citation_cache, monkeypatch, header, ttl):
-    from tldw_Server_API.app.core.Third_Party import Crossref
+    from tldw_Server_API.app.core.Third_Party import Crossref, _http_helpers
 
     response = Response(429, headers={} if header is None else {"Retry-After": header})
-    monkeypatch.setattr(Crossref, "fetch", lambda **_: response)
+    monkeypatch.setattr(_http_helpers, "fetch", lambda **_: response)
     _, err = Crossref.get_crossref_by_doi("10.1234/foo")
     assert err == "Crossref HTTP Error: 429"
     refs_mod._set_provider_cooldown("crossref", err)

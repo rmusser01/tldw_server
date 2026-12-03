@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from tldw_Server_API.app.core.exceptions import JSONDecodeError, ThirdPartyHTTPStatusError
-from tldw_Server_API.app.core.http_client import SyncResponseLike, fetch
+from tldw_Server_API.app.core.http_client import RetryPolicy, SyncResponseLike, fetch
 
 
 def check_provider_status(response: SyncResponseLike) -> None:
@@ -33,8 +33,11 @@ def fetch_json_checked(
     url: str,
     require_json_ct: bool = True,
     max_bytes: int | None = None,
+    retry: RetryPolicy | None = None,
     **kwargs: Any,
 ) -> Any:
+    if retry is not None:
+        kwargs["retry"] = retry
     response = fetch(method=method, url=url, **kwargs)
     try:
         check_provider_status(response)
