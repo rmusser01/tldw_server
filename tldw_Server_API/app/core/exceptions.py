@@ -1418,6 +1418,10 @@ class WritingAnnotationReviewEnqueueError(RuntimeError):
         self.error_code = error_code
 
 
+class OCRThresholdError(ValueError):
+    """An OCR threshold cannot be applied to the requested metrics."""
+
+
 class ExplainerValidationError(ValueError):
     """Raised when an Explainer API request violates workspace rules."""
 
