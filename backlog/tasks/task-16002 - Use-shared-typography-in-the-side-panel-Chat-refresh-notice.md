@@ -1,5 +1,5 @@
 ---
-id: TASK-15980
+id: TASK-16002
 title: Use shared typography in the side panel Chat refresh notice
 status: Done
 labels:
@@ -31,6 +31,7 @@ ADR required: no. The existing notice reuses shared typography and small Button 
 Verification. The updated route test failed on the previous notice typography. Chromium reproduced overflow on a long translated Refresh label and measured Dismiss below 28 px before the change. All 128 final cases passed at 200, 240, 320, and 420 px across both client styles, light and dark themes, and default and enlarged text. The extension keyboard check followed Refresh then Dismiss. The four focused Vitest files passed 30 tests. Extension compile, scoped ESLint, and code pre-commit passed. The shared UI typecheck and product-state guard matched the 12 existing diagnostics and 27 existing baseline exceptions. Bandit found no Python files in the touched scope.
 The WebUI typecheck passed. No documentation changes were needed for the existing refresh flow.
 Opened draft PR #4184 against dev. Publication verification repeated 30 focused Vitest tests and 128 Chromium layout cases successfully.
+Give the refresh-notice task its own ID after the concurrent PR #4200 also assigned TASK-15980.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
