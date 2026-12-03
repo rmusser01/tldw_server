@@ -9,6 +9,7 @@ labels:
 references:
 - https://github.com/rmusser01/tldw_server/issues/3132
 - Docs/Design/2026-10-02-notes-chat-ux-review.md
+- https://github.com/rmusser01/tldw_server/pull/4185
 ---
 
 ## Description
@@ -28,6 +29,7 @@ Continue N25 in GitHub #3132 in the Chat composer model recommendations panel.
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The existing recommendations panel reuses shared type roles and Button variants while keeping its current actions.
 Verification. The updated integration test failed on the old heading size. Chromium reproduced overflow, undersized controls, and low dark-theme contrast before the change. All 96 final cases passed at 200, 240, 320, and 768 px in both client styles and themes with standard and enlarged text. Rendered text met 4.5:1 contrast. The six focused Vitest files passed 31 tests. Strict scoped ESLint, WebUI typecheck, and extension compile passed. The shared UI typecheck and product-state guard matched the 12 existing diagnostics and 27 baseline exceptions. Bandit found no Python files in the touched scope. No documentation changes were needed.
+Opened draft PR #4185 against dev. Publication verification repeated 31 focused Vitest tests and 96 Chromium layout and contrast cases successfully.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
