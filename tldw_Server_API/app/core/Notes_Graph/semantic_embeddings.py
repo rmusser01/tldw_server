@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
     capture_provider_override_call_snapshot,
 )
+from tldw_Server_API.app.core.Usage.llm_call_context import USER_KEY_SOURCE, billed_credential_source
 
 from .semantic_capabilities import (
     resolve_semantic_provider_endpoint,
@@ -261,13 +262,19 @@ class NotesEmbeddingExecutor:
             or credentials.status != ByokResolutionStatus.RESOLVED
         ):
             raise SemanticEmbeddingSystemError("durable_credentials_unavailable")
+        resolved_base_url = _credential_base_url(credentials, provider)
         # ADR-086: an admin-disabled provider or a denied model is refused on every credential; a model left off
-        # allowed_models is refused unless the credential is the user's own (TASK-15582).
+        # allowed_models is refused unless the credential is the user's own key at its vendor (TASK-15582).
+        own_key = (
+            billed_credential_source(
+                provider, credentials.source, credentials.app_config, base_urls=(resolved_base_url,)
+            )
+            == USER_KEY_SOURCE
+        )
         try:
-            capture_provider_override_call_snapshot(provider).enforce(model, allowlist=credentials.source != "user")
+            capture_provider_override_call_snapshot(provider).enforce(model, allowlist=not own_key)
         except ByokResolutionError as exc:
             raise SemanticEmbeddingSystemError(getattr(exc, "policy_code", exc.code)) from None
-        resolved_base_url = _credential_base_url(credentials, provider)
         endpoint_origin = canonical_semantic_endpoint_origin(resolved_base_url)
         if endpoint_origin != self._config.endpoint_origin:
             raise SemanticEmbeddingSystemError("endpoint_origin_mismatch")

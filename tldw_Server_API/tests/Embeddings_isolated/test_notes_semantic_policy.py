@@ -935,6 +935,31 @@ async def test_notes_user_key_runs_a_model_left_off_allowed_models() -> None:
 
 
 @pytest.mark.asyncio
+async def test_notes_refuses_a_user_key_sent_to_an_operator_gateway_for_a_model_off_allowed_models() -> None:
+    _set_openai_override(allowed_models=["text-embedding-3-large"])
+    adapter = _vector_adapter()
+    gateway = "https://gateway.operator.example/v1"
+
+    async def resolver(provider: str, **kwargs: object) -> ResolvedByokCredentials:
+        del provider, kwargs
+        credentials = _credentials(source="user", base_url=gateway)
+        credentials.credential_fields.clear()
+        return credentials
+
+    executor = NotesEmbeddingExecutor(
+        config=_config(credential_source="user", endpoint_origin="https://gateway.operator.example"),
+        user_id="7",
+        credential_resolver=resolver,
+        adapter_registry=Registry(adapter),
+    )
+    with pytest.raises(SemanticEmbeddingSystemError) as exc_info:
+        await executor.create(["input"], provider="openai", model="text-embedding-3-small", dimensions=2)
+
+    assert exc_info.value.code == "model_not_allowed"
+    assert adapter.requests == []
+
+
+@pytest.mark.asyncio
 async def test_notes_fails_closed_when_the_override_store_is_unreadable() -> None:
     _set_openai_override(healthy=False)
     adapter = _vector_adapter()
