@@ -1816,8 +1816,11 @@ async def test_character_chat_adapter_message_uses_current_core_writer(monkeypat
     ]
     # One quota preflight precedes generation, another protects the commit.
     assert fake_db.count_messages_for_conversation.call_args_list == [call("conv-123"), call("conv-123")]
-    assert fake_load_chat_and_character in offloaded
-    from tldw_Server_API.app.core.Character_Chat.modules.character_chat import post_character_turn
+    from tldw_Server_API.app.core.Character_Chat.modules.character_chat import (
+        load_owned_global_chat_and_character,
+        post_character_turn,
+    )
+    assert offloaded.count(load_owned_global_chat_and_character) == 1
     assert offloaded.count(post_character_turn) == 1
 
 

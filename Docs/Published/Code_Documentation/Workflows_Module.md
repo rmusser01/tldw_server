@@ -52,7 +52,7 @@ Operational Tips
 Character Chat Adapter (`character_chat`)
 
 - `start` creates a conversation for the run owner and records `workflow` as its source. The owner can reopen it through `GET /api/v1/chats/{chat_id}` and read its messages at `GET /api/v1/chats/{chat_id}/messages`.
-- `load` retrieves the character and recent conversation history. `message` passes the history, user text and configured generation settings to the selected provider. An explicit temperature of zero is supported.
+- `load` and `message` accept the run owner's global chats, including previously created chats with a matching owner. The adapter checks the owner and scope before reading the character or history and again before saving a generated reply. `message` passes the history, user text and configured generation settings to the selected provider. An explicit temperature of zero is supported.
 - A successful message step returns the response and conversation ID after saving the user message and its linked character reply together. Provider or write failures leave the turn available for retry.
 
 ACP Stage Adapter (`acp_stage`)

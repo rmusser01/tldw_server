@@ -76,6 +76,10 @@ async def test_character_chat_in_a_task_that_outlived_its_creators_operation(pg_
              "message": "Where?"}, {"user_id": "1"}
         )
         assert result.get("response") == "Here.", result
+        with chacha_operation(independent=True), db.transaction() as conn:
+            check = db.conversation_store.lock_owned_global_conversation
+            assert check(started["conversation_id"], "1", conn=conn)
+            assert not check(started["conversation_id"], "888", conn=conn)
         assert not active
         return started, loaded, missing
 
