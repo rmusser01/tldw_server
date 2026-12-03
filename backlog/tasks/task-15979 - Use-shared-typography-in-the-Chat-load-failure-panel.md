@@ -9,6 +9,7 @@ labels:
 references:
 - https://github.com/rmusser01/tldw_server/issues/3132
 - Docs/Design/2026-10-02-notes-chat-ux-review.md
+- https://github.com/rmusser01/tldw_server/pull/4183
 ---
 
 ## Description
@@ -29,6 +30,7 @@ Continue N25 in GitHub #3132 in the existing failed saved-chat recovery panel.
 ADR required: no. The existing panel reuses shared typography and Button variants without introducing new design rules.
 Verification. The regression assertion failed on the old classes. Chromium reproduced horizontal overflow in 16 of 96 baseline cases and found the old Retry foreground failed contrast in dark mode. The updated panel passed all 96 Chromium cases at 200, 240, 320, and 768 px in both client styles, light and dark themes, and standard and enlarged text. Text met 4.5:1 contrast, including Retry at rest and on hover. All 28 tests in the five focused Vitest files passed, including retry after message-list and history-selection recovery. Extension compile passed. Scoped ESLint matched the three existing warnings in the test file. The product-state guard matched the existing dev findings. Bandit found no Python files in the touched scope.
 WebUI typecheck and scoped pre-commit passed. The shared UI typecheck reproduced exactly the 12 diagnostics on dev. No documentation changes were needed for the existing recovery flow.
+Opened draft PR #4183 against dev. Publication verification repeated 28 focused Vitest tests and 96 Chromium layout and contrast cases successfully.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
