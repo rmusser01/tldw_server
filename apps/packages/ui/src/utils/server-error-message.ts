@@ -16,10 +16,14 @@ const requestRecoveryCopy = {
   reattach: "Remove the file and attach it again.",
   checkCharacterFile: "Check that the file is a valid character card, or choose another file.",
   reviewCharacterImport: "Check the character list before importing again.",
-  reloadCharacterList: "Reload the character list before trying again."
+  reloadCharacterList: "Reload the character list before trying again.",
+  reviewSavedReplyNote: "Check Notes before trying again.",
+  reviewSavedReplyFlashcard: "Check Flashcards and Notes before trying again."
 }
 
-const requestRecoveryByStatus: Partial<Record<number, keyof typeof requestRecoveryCopy>> = {
+type RequestRecovery = keyof typeof requestRecoveryCopy
+
+const requestRecoveryByStatus: Partial<Record<number, RequestRecovery>> = {
   401: "signInAgain",
   403: "forbidden",
   413: "tooLarge",
@@ -31,14 +35,16 @@ export const formatServerRequestErrorToast = (
   error: unknown,
   summary: string,
   translate: RequestErrorTranslator,
-  defaultRecovery: "retry" | "reattach" | "checkCharacterFile" | "reviewCharacterImport" | "reloadCharacterList" = "retry"
+  defaultRecovery: RequestRecovery = "retry",
+  options?: { connectionRecovery?: RequestRecovery }
 ): string => {
   const failure = classifyBackendUnreachableError(error)
   const connectionIssue = failure.kind === "backend_unreachable" &&
     failure.subtype !== "timeout" && failure.subtype !== "server_error"
   const recovery = isRequestConfigScopeChangedError(error)
     ? "scopeChanged"
-    : requestRecoveryByStatus[failure.status ?? 0] ?? (connectionIssue ? "connection" : defaultRecovery)
+    : requestRecoveryByStatus[failure.status ?? 0] ??
+      (connectionIssue ? options?.connectionRecovery ?? "connection" : defaultRecovery)
   return `${summary} ${translate(`common:requestError.${recovery}`, {
     defaultValue: requestRecoveryCopy[recovery]
   })}`
@@ -48,6 +54,18 @@ export const describeAttachmentCheckError = (error: unknown, translate: RequestE
   formatServerRequestErrorToast(error, translate("common:requestError.attachmentCheckFailed", {
     defaultValue: "Could not check this attachment."
   }), translate, "reattach")
+
+export const describeChatReplySaveError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  destination: "notes" | "flashcards"
+): string => {
+  const summary = destination === "notes"
+    ? translate("common:requestError.saveReplyToNotesFailed", { defaultValue: "Could not confirm the save to Notes." })
+    : translate("common:requestError.saveReplyToFlashcardsFailed", { defaultValue: "Could not confirm the save to Flashcards." })
+  const recovery = destination === "notes" ? "reviewSavedReplyNote" : "reviewSavedReplyFlashcard"
+  return formatServerRequestErrorToast(error, summary, translate, recovery, { connectionRecovery: recovery })
+}
 
 export const describeCharacterImportError = (error: unknown, translate: RequestErrorTranslator): string => {
   const { status } = classifyBackendUnreachableError(error)
