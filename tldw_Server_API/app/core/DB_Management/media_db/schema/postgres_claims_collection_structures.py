@@ -417,6 +417,11 @@ def ensure_postgres_claims_extensions(
             f"ADD COLUMN IF NOT EXISTS {ident('delivered_at')} TIMESTAMPTZ",
             connection=conn,
         )
+        backend.execute(
+            f"ALTER TABLE {ident('claims_monitoring_events')} "
+            "ADD COLUMN IF NOT EXISTS delivery_receipts TEXT NOT NULL DEFAULT '{}'",
+            connection=conn,
+        )
         for statement in POSTGRES_CLAIMS_JSON_HELPER_DDL:
             backend.execute(statement, connection=conn)
         backend.execute(
@@ -547,6 +552,11 @@ def ensure_postgres_claims_extensions(
                 "created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, "
                 "delivered_at TIMESTAMPTZ)"
             ),
+            connection=conn,
+        )
+        backend.execute(
+            f"ALTER TABLE {ident('claims_notifications')} "
+            "ADD COLUMN IF NOT EXISTS delivery_receipts TEXT NOT NULL DEFAULT '{}'",
             connection=conn,
         )
         backend.execute(

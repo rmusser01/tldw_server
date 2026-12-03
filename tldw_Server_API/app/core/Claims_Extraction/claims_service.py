@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     CLAIMS_ADMIN,
     CLAIMS_REVIEW,
 )
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
@@ -47,6 +48,7 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_alert_delivery import (
     normalize_claims_alert_channels as _normalize_channels,
 )
 from tldw_Server_API.app.core.Claims_Extraction.claims_clustering import rebuild_claim_clusters_embeddings
+from tldw_Server_API.app.core.Claims_Extraction.claims_delivery_receipts import claim_destination
 from tldw_Server_API.app.core.Claims_Extraction.claims_embeddings import claim_embedding_id
 from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
     dispatch_claim_review_notifications,
@@ -72,14 +74,17 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-from tldw_Server_API.app.core.exceptions import EgressPolicyError, LLMPolicyRefusal, LLMQuotaExceededError, RetryExhaustedError
-from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
-from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
+from tldw_Server_API.app.core.exceptions import (
+    EgressPolicyError,
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+    RetryExhaustedError,
+)
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAdmission, ResourceAdmissionRequest, ResourceScope
 from tldw_Server_API.app.core.Jobs.resource_policy import resource_requirement_for
+from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.Setup import setup_manager
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_ROLES
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -880,32 +885,6 @@ def _enqueue_claims_alert_delivery_jobs(
     return enqueued
 
 
-async def _send_claims_alert_email_digest(
-    *,
-    recipients: list[str],
-    subject: str,
-    html_body: str,
-    text_body: str,
-    email_service: Any | None = None,
-) -> bool:
-    if not recipients:
-        return False
-    service = email_service or _get_email_service()
-    deliveries: list[bool] = []
-    for addr in recipients:
-        try:
-            ok = await service.send_email(
-                to_email=addr,
-                subject=subject,
-                html_body=html_body,
-                text_body=text_body,
-            )
-            deliveries.append(bool(ok))
-        except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-            deliveries.append(False)
-    return any(deliveries)
-
-
 def _format_alert_digest_entry(event: dict[str, Any], alert_name: str) -> tuple[str, str]:
     payload = event.get("payload") or {}
     created_at = event.get("created_at") or "unknown"
@@ -978,8 +957,8 @@ async def send_claims_alert_email_digest_for_scheduler(
 
     normalized_events = [_normalize_monitoring_event_row(row) for row in raw_events]
     grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
-    group_alert_names: dict[tuple[str, ...], dict[int, str]] = {}
-    undelivered_ids: list[int] = []
+    alert_names: dict[int, str] = {}
+    completed_ids: list[int] = []
 
     for event in normalized_events:
         payload = event.get("payload") or {}
@@ -1006,70 +985,50 @@ async def send_claims_alert_email_digest_for_scheduler(
 
         key = tuple(sorted({str(r) for r in recipients if r}))
         grouped.setdefault(key, []).append(event)
-        names = group_alert_names.setdefault(key, {})
-        if alert_id is not None:
-            try:
-                names[int(alert_id)] = config_row.get("name") if config_row else alert_name
-            except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-                names[int(alert_id)] = alert_name
-        else:
-            names[-1] = alert_name
+        alert_names[event["id"]] = str((config_row or {}).get("name") or alert_name)
 
     sent_groups = 0
     for recipients, events in grouped.items():
-        if not events:
-            continue
-        lines: list[str] = []
-        html_lines: list[str] = []
-        name_map = group_alert_names.get(recipients, {})
-        for event in events:
-            payload = event.get("payload") or {}
-            alert_id = payload.get("alert_id")
-            if alert_id is not None and int(alert_id) in name_map:
-                alert_name = str(name_map[int(alert_id)])
-            else:
-                alert_name = str(payload.get("alert_name") or "Claims alert")
-            text_line, html_line = _format_alert_digest_entry(event, alert_name)
-            lines.append(text_line)
-            html_lines.append(html_line)
-
-        subject = f"Claims alert digest ({len(events)} events)"
-        text_body = "Claims alert digest:\n" + "\n".join(lines)
-        html_body = (
-            "<h2>Claims alert digest</h2>"
-            f"<p>{len(events)} events.</p>"
-            "<ul>"
-            + "".join(html_lines)
-            + "</ul>"
-        )
-        start_ts = time.time()
-        ok = await _send_claims_alert_email_digest(
-            recipients=list(recipients),
-            subject=subject,
-            html_body=html_body,
-            text_body=text_body,
-            email_service=email_service,
-        )
-        duration = time.time() - start_ts
-        if ok:
+        ids = [int(event["id"]) for event in events]
+        complete = set(ids)
+        for recipient in recipients:
+            with claim_destination(
+                db, source="alert", owner=str(target_user_id), ids=ids, channel="email", address=recipient,
+            ) as attempt:
+                if attempt.pending:
+                    entries = [
+                        _format_alert_digest_entry(event, alert_names[event["id"]])
+                        for event in events if event["id"] in attempt.pending
+                    ]
+                    lines, html_lines = zip(*entries)
+                    count = len(entries)
+                    start_ts = time.monotonic()
+                    try:
+                        service = email_service or _get_email_service()
+                        attempt.accepted = bool(await service.send_email(
+                            to_email=recipient,
+                            subject=f"Claims alert digest ({count} events)",
+                            text_body="Claims alert digest:\n" + "\n".join(lines),
+                            html_body=f"<h2>Claims alert digest</h2><p>{count} events.</p><ul>"
+                                      + "".join(html_lines) + "</ul>",
+                        ))
+                    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
+                        attempt.accepted = False
+                    record_claims_alert_email_delivery(
+                        status="success" if attempt.accepted else "failure",
+                        latency_s=time.monotonic() - start_ts,
+                    )
+            complete.intersection_update(attempt.delivered)
+        if complete:
+            completed_ids.extend(sorted(complete))
             sent_groups += 1
-            for event in events:
-                try:
-                    undelivered_ids.append(int(event.get("id")))
-                except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-                    continue
-            record_claims_alert_email_delivery(status="success", latency_s=duration)
-        else:
-            record_claims_alert_email_delivery(status="failure", latency_s=duration)
 
-    if undelivered_ids:
-        db.mark_claims_monitoring_events_delivered(undelivered_ids)
-
-    return {
-        "sent": sent_groups,
-        "events": len(undelivered_ids),
-        "skipped": None if sent_groups else "no_recipients",
-    }
+    if not grouped:
+        return {"sent": 0, "events": 0, "skipped": "no_recipients"}
+    if not completed_ids:
+        return {"sent": 0, "events": 0, "skipped": "delivery_pending"}
+    marked = db.mark_claims_monitoring_events_delivered(completed_ids)
+    return {"sent": sent_groups, "events": marked, "skipped": None}
 
 
 def _refresh_claim_embedding(
