@@ -941,8 +941,8 @@ enable_torch_hub_fetch = true
 # Path to silero_vad_v6.onnx (installed via Helper_Scripts/install_silero_vad_weights.py or manually).
 onnx_model_path = models/silero_vad/silero_vad_v6.onnx
 
-# Segmentation
-segment_duration = 30.0
+# Speaker embedding windows are measured in seconds. Choose a duration within the configured bounds.
+segment_duration = 2.0
 segment_overlap = 0.5
 min_segment_duration = 1.0
 max_segment_duration = 3.0

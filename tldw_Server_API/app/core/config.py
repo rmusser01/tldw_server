@@ -770,7 +770,7 @@ DIARIZATION_CONFIG = {
     "onnx_model_path": "models/silero_vad/silero_vad_v6.onnx",
 
     # Segmentation settings
-    "segment_duration": 30.0,  # Maximum segment duration in seconds
+    "segment_duration": 2.0,  # Target embedding window in seconds
     "segment_overlap": 0.5,
     "min_segment_duration": 1.0,
     "max_segment_duration": 3.0,
@@ -4638,7 +4638,7 @@ def _build_and_log_configs(
             diarization_config['nemo_multitalk_disable_cuda_graphs'] = _get_bool('Diarization', 'nemo_multitalk_disable_cuda_graphs', diarization_config.get('nemo_multitalk_disable_cuda_graphs', True))
 
             # Segmentation
-            diarization_config['segment_duration'] = _get_float('Diarization', 'segment_duration', diarization_config.get('segment_duration', 30.0))
+            diarization_config['segment_duration'] = _get_float('Diarization', 'segment_duration', diarization_config['segment_duration'])
             diarization_config['segment_overlap'] = _get_float('Diarization', 'segment_overlap', diarization_config.get('segment_overlap', 0.5))
             diarization_config['min_segment_duration'] = _get_float('Diarization', 'min_segment_duration', diarization_config.get('min_segment_duration', 1.0))
             diarization_config['max_segment_duration'] = _get_float('Diarization', 'max_segment_duration', diarization_config.get('max_segment_duration', 3.0))
