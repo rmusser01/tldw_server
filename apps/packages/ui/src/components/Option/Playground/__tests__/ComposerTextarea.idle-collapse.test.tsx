@@ -217,3 +217,98 @@ describe("ComposerTextarea slash suggestions", () => {
     await waitFor(() => expect(screen.getByTestId("suggestion-count-status")).toHaveTextContent("No results found"))
   })
 })
+
+describe("ComposerTextarea browser-tab suggestions", () => {
+  const tabs = [
+    { id: 1, title: "Design doc", url: "https://docs.example.com/design" },
+    { id: 2, title: "API reference", url: "https://api.example.com/reference" },
+    { id: 3, title: "Release notes", url: "https://docs.example.com/release" }
+  ]
+  const tabProps = () => ({
+    ...createProps(),
+    showMentions: true,
+    filteredTabs: tabs,
+    mentionPosition: { start: 0, end: 1, query: "" }
+  })
+
+  it("announces the active tab in displayed host order while focus stays in the textarea", () => {
+    const props = tabProps()
+    const view = render(<ComposerTextarea {...props} />)
+    const textarea = screen.getByRole("textbox", { name: "Message input" })
+    textarea.focus()
+
+    const listbox = screen.getByRole("listbox", { name: "Tab mention suggestions" })
+    const options = within(listbox).getAllByRole("option")
+    expect(options.map((option) => option.textContent)).toEqual([
+      "Design doc", "Release notes", "API reference"
+    ])
+    expect(listbox.id).toBeTruthy()
+    expect(textarea).toHaveAttribute("aria-controls", listbox.id)
+    expect(textarea).toHaveAttribute("aria-activedescendant", options[0].id)
+
+    fireEvent.keyDown(textarea, { key: "ArrowUp" })
+    expect(textarea).toHaveAttribute("aria-activedescendant", options[2].id)
+    fireEvent.keyDown(textarea, { key: "ArrowDown" })
+    fireEvent.keyDown(textarea, { key: "ArrowDown" })
+    expect(textarea).toHaveAttribute("aria-activedescendant", options[1].id)
+    expect(options[1]).toHaveAttribute("aria-selected", "true")
+    expect(textarea).toHaveFocus()
+
+    fireEvent.keyDown(textarea, { key: "Enter" })
+    expect(props.onMentionSelect).toHaveBeenCalledExactlyOnceWith(tabs[2])
+    expect(props.onKeyDown).not.toHaveBeenCalled()
+    fireEvent.keyDown(textarea, { key: "Escape" })
+    expect(props.onMentionsClose).toHaveBeenCalledTimes(1)
+    view.rerender(<ComposerTextarea {...props} showMentions={false} />)
+    expect(textarea).not.toHaveAttribute("aria-controls")
+    expect(textarea).not.toHaveAttribute("aria-activedescendant")
+    view.rerender(<ComposerTextarea {...props} />)
+    expect(textarea).toHaveAttribute("aria-activedescendant", options[0].id)
+
+    view.rerender(
+      <ComposerTextarea
+        {...props}
+        showSlashMenu
+        slashCommands={[{ id: "slash-search", command: "search", label: "Search" }]}
+      />
+    )
+    const commands = screen.getByRole("listbox", { name: "Commands" })
+    expect(textarea).toHaveAttribute("aria-controls", commands.id)
+    expect(screen.queryByRole("listbox", { name: "Tab mention suggestions" })).toBeNull()
+  })
+
+  it("activates Refresh and Close from their buttons without selecting a tab", async () => {
+    const user = userEvent.setup()
+    const props = tabProps()
+    render(<ComposerTextarea {...props} />)
+    const listbox = screen.getByRole("listbox", { name: "Tab mention suggestions" })
+    expect(within(listbox).queryByRole("button")).toBeNull()
+
+    const refresh = screen.getByRole("button", { name: "Refresh tabs" })
+    refresh.focus()
+    await user.keyboard("{Enter}")
+    expect(props.onMentionRefetch).toHaveBeenCalledTimes(1)
+    const close = screen.getByRole("button", { name: "Close" })
+    close.focus()
+    await user.keyboard("{Enter}")
+    expect(props.onMentionsClose).toHaveBeenCalledTimes(1)
+    expect(props.onMentionSelect).not.toHaveBeenCalled()
+    expect(screen.getByRole("textbox", { name: "Message input" })).toHaveFocus()
+  })
+
+  it("omits the empty listbox and only consumes plain Enter", () => {
+    const props = { ...tabProps(), filteredTabs: [] }
+    render(<ComposerTextarea {...props} />)
+    const textarea = screen.getByRole("textbox", { name: "Message input" })
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(textarea).not.toHaveAttribute("aria-controls")
+    expect(textarea).not.toHaveAttribute("aria-activedescendant")
+
+    expect(fireEvent.keyDown(textarea, { key: "Enter" })).toBe(false)
+    expect(props.onKeyDown).not.toHaveBeenCalled()
+    expect(fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true })).toBe(true)
+    expect(fireEvent.keyDown(textarea, { key: "Enter", keyCode: 229 })).toBe(true)
+    expect(props.onKeyDown).toHaveBeenCalledTimes(2)
+    expect(props.onMentionSelect).not.toHaveBeenCalled()
+  })
+})
