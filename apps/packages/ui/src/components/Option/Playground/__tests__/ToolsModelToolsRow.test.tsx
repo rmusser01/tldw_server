@@ -67,6 +67,7 @@ describe("ToolsModelToolsRow", () => {
     const p = props()
     render(<ToolsModelToolsRow {...p} />)
     const choices = screen.getByRole("group", { name: "Model tools" })
+    expect(choices).toHaveAccessibleDescription("Uses MCP tools configured on your server")
     expect(within(choices).getByRole("button", { name: "Off" })).toHaveAttribute("aria-pressed", "true")
     fireEvent.click(within(choices).getByRole("button", { name: "Always" }))
     expect(p.onChoiceChange).toHaveBeenCalledWith("required")
