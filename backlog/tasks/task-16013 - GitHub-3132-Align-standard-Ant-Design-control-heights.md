@@ -25,6 +25,7 @@ Bring shared Ant Design controls into the 28/32/40 px standard height scale for 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 N25 sets the standard control heights. Both frontend shells consume buildAntdThemeConfig. Ant Design derives a 24 px small token from its 32 px base. Set the existing override for standard layouts and continue to use the library compact algorithm for compact layouts. No ADR is needed because the change applies the established control scale through the existing shared theme builder.
 Issue: https://github.com/rmusser01/tldw_server/issues/3132. Verified 227 theme tests. Chromium measured real Ant Design Button, Input, and Select controls at 28/32/40 px in standard layouts, with compact dimensions identical to dev in light and dark modes. Scoped ESLint reported zero findings. Shared UI typecheck exactly matched the 12 pre-existing dev diagnostics. Bandit cannot scan TypeScript; this change contains no Python. The existing issue records the control scale.
+Draft PR: https://github.com/rmusser01/tldw_server/pull/4229.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
