@@ -848,6 +848,15 @@
   "requestError_clipPlayFailed": {
     "message": "Could not play this clip."
   },
+  "requestError_readAloudFailed": {
+    "message": "Could not read this text aloud."
+  },
+  "requestError_chooseSpeechFormat": {
+    "message": "Try another speech provider or choose MP3 or WAV in Settings."
+  },
+  "requestError_checkReadAloudSetup": {
+    "message": "Check the speech provider, its credentials, and the voice in Settings."
+  },
   "requestError_chatMessageNotAdded": {
     "message": "Your message wasn't added to the chat."
   },

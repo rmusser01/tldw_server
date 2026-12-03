@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   runtime: {} as { id?: string },
   browserSpeak: vi.fn(),
   browserStop: vi.fn(),
+  errorToast: vi.fn(),
   synthesize: vi.fn(async () => ({
     buffer: new ArrayBuffer(8),
     mimeType: "audio/mpeg",
@@ -51,13 +52,14 @@ vi.mock("@/db/dexie/tts-clips", () => ({ saveTtsClip: vi.fn() }))
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key
+    t: (key: string, fallback?: string | { defaultValue: string }) =>
+      (typeof fallback === "string" ? fallback : fallback?.defaultValue) ?? key
   })
 }))
 
 vi.mock("@/hooks/useAntdNotification", () => ({
   useAntdNotification: () => ({
-    error: vi.fn(),
+    error: mocks.errorToast,
     warning: vi.fn(),
     success: vi.fn(),
     info: vi.fn(),
@@ -105,6 +107,87 @@ describe("useTTS cancel-during-playback", () => {
     vi.clearAllMocks()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it("uses shared request recovery when the speech service refuses Read aloud", async () => {
+    mocks.synthesize.mockRejectedValueOnce(Object.assign(new Error("Private speech API response"), { status: 429 }))
+    const { result } = renderHook(() => useTTS())
+
+    await act(async () => { await result.current.speak({ utterance: "Hello world." }) })
+
+    expect(mocks.errorToast).toHaveBeenCalledWith({
+      message: "Error",
+      description: "Could not read this text aloud. Wait a moment and try again."
+    })
+    expect(result.current.isSpeaking).toBe(false)
+  })
+
+  it("explains missing provider setup without exposing configuration details", async () => {
+    vi.mocked(resolveTtsProviderContext).mockRejectedValueOnce(new Error("Missing ElevenLabs configuration"))
+    const { result } = renderHook(() => useTTS())
+
+    await act(async () => { await result.current.speak({ utterance: "Hello world." }) })
+
+    expect(mocks.errorToast).toHaveBeenCalledWith({
+      message: "Error",
+      description: "Could not read this text aloud. Check the speech provider, its credentials, and the voice in Settings."
+    })
+  })
+
+  it("shares browser playback recovery with saved audio clips", async () => {
+    class BlockedAudio extends HangingAudio {
+      play() {
+        return Promise.reject(new DOMException("Private playback diagnostic", "NotAllowedError"))
+      }
+    }
+    vi.stubGlobal("Audio", BlockedAudio)
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:read-aloud")
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+    const { result } = renderHook(() => useTTS())
+
+    await act(async () => { await result.current.speak({ utterance: "Hello world." }) })
+
+    expect(mocks.errorToast).toHaveBeenCalledWith({
+      message: "Error",
+      description: "Could not read this text aloud. Allow audio playback in your browser, then try again."
+    })
+    expect(revoke).toHaveBeenCalledWith("blob:read-aloud")
+  })
+
+  it("suggests another speech provider or format when audio cannot play", async () => {
+    class UnsupportedAudio extends HangingAudio {
+      canPlayType() { return "" }
+    }
+    vi.stubGlobal("Audio", UnsupportedAudio)
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:unsupported-read-aloud")
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+    const { result } = renderHook(() => useTTS())
+
+    await act(async () => { await result.current.speak({ utterance: "Hello world." }) })
+
+    expect(mocks.errorToast).toHaveBeenCalledWith({
+      message: "Error",
+      description: "Could not read this text aloud. Try another speech provider or choose MP3 or WAV in Settings."
+    })
+  })
+
+  it("keeps a canceled Read aloud request quiet when synthesis rejects later", async () => {
+    let rejectSpeech!: (error: unknown) => void
+    mocks.synthesize.mockReturnValueOnce(new Promise<ReturnType<typeof audioResult>>((_resolve, reject) => {
+      rejectSpeech = reject
+    }))
+    const { result } = renderHook(() => useTTS())
+    let pending!: Promise<void>
+    await act(async () => { pending = result.current.speak({ utterance: "Hello world." }) })
+    expect(mocks.synthesize).toHaveBeenCalledOnce()
+
+    act(() => result.current.cancel())
+    await act(async () => {
+      rejectSpeech(new Error("Private late speech error"))
+      await pending
+    })
+
+    expect(mocks.errorToast).not.toHaveBeenCalled()
   })
 
   it("uses the extension browser TTS abstraction and stops it on cancellation", async () => {
