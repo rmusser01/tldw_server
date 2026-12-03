@@ -216,5 +216,51 @@ def test_vixra_probe_does_not_request_another_transport_chunk_after_the_signatur
             response.close()
 
     monkeypatch.setattr(Vixra, "stream_response", stream)
-    assert Vixra._try_pdf(DECLARED) == DECLARED
+    assert Vixra._try_pdf(DECLARED, VID) == DECLARED
     assert body.closed
+
+
+@pytest.mark.parametrize(
+    "vid,redirect_target,matches",
+    [
+        (VID, "/pdf/1812.0001.pdf", False),
+        (VID, "/pdf/1812%2E0001.pdf", False),
+        (f"{VID}v3", f"/pdf/{VID}v2.pdf", False),
+        (VID, f"/pdf/{VID}v4.pdf", True),
+        (VID, "https://cdn.example.org/pdf/1812.0001.pdf", True),
+    ],
+    ids=["other-paper", "encoded-other-paper", "different-version", "own-version", "cdn-filename"],
+)
+def test_vixra_redirect_chain_checks_only_recognizable_provider_ids(vid, redirect_target, matches, monkeypatch):
+    from urllib.parse import urljoin
+
+    declared = "https://vixra.org/pdf/declared.pdf"
+    hop = "https://vixra.org/pdf/next.pdf"
+    target = urljoin(hop, redirect_target)
+    own = f"https://vixra.org/pdf/{vid}.pdf"
+    html = f'<meta name="citation_pdf_url" content="{declared}"><a href="{own}">PDF</a>'
+    monkeypatch.setattr(Vixra, "fetch", lambda **kwargs: httpx.Response(200, text=html))
+    seen = []
+    closed = []
+
+    @contextmanager
+    def stream(**kwargs):
+        url = kwargs["url"]
+        seen.append(url)
+        if url == declared:
+            response = httpx.Response(302, headers={"location": hop})
+        elif url == hop:
+            response = httpx.Response(302, headers={"location": redirect_target})
+        else:
+            response = httpx.Response(200, stream=ProbeBody(b"%PDF-"))
+        try:
+            yield response
+        finally:
+            response.close()
+            closed.append(url)
+
+    monkeypatch.setattr(Vixra, "stream_response", stream)
+    paper, error = Vixra.get_vixra_by_id(vid)
+    assert (error, paper["pdf_url"]) == (None, declared if matches else own)
+    assert seen == [declared, hop, target if matches else own]
+    assert closed == seen

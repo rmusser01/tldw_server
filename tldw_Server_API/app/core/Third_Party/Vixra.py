@@ -4,8 +4,8 @@ from __future__ import annotations
 import contextlib
 import re
 from typing import Any
+from urllib.parse import SplitResult, unquote, urljoin, urlsplit
 from urllib.parse import quote as urlquote
-from urllib.parse import urljoin, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -32,9 +32,22 @@ _VIXRA_NONCRITICAL_EXCEPTIONS = (
 )
 
 _PDF_SIGNATURE = b"%PDF-"
+_VIXRA_HOSTS = {"vixra.org", "www.vixra.org"}
 
 
-def _try_pdf(url: str) -> str | None:
+def _matches_pdf_id(parsed: SplitResult, vid: str) -> bool | None:
+    """Return None for URLs that do not name a viXra paper."""
+    path = unquote(parsed.path).lower()
+    if (parsed.hostname or "").rstrip(".") not in _VIXRA_HOSTS or not path.startswith("/pdf/"):
+        return None
+    paper = re.fullmatch(r"(\d{4}\.\d{4,5})(?:v(\d+))?\.pdf", path.rsplit("/", 1)[-1])
+    if paper is None:
+        return None
+    own_id, _, version = vid.lower().partition("v")
+    return paper[1] == own_id and (not version or version == paper[2])
+
+
+def _try_pdf(url: str, vid: str) -> str | None:
     """Check the file signature and close the response even if Range is ignored."""
     current = url
     headers = {"Range": f"bytes=0-{len(_PDF_SIGNATURE) - 1}", "Accept-Encoding": "identity"}
@@ -42,6 +55,8 @@ def _try_pdf(url: str) -> str | None:
         with stream_response(method="GET", url=current, headers=headers, timeout=15) as response:
             if response.is_redirect and response.headers.get("location"):
                 current = urljoin(current, response.headers["location"])
+                if _matches_pdf_id(urlsplit(current), vid) is False:
+                    return None
                 continue
             if response.status_code in (404, 410, 416):
                 return None
@@ -59,7 +74,6 @@ def _try_pdf(url: str) -> str | None:
 def _declared_pdfs(page: BeautifulSoup, abs_url: str, vid: str) -> list[str]:
     """Select the citation metadata, the requested paper's link, and its download button."""
     meta = page.find("meta", attrs={"name": re.compile("^citation_pdf_url$", re.I)})
-    own_id, _, version = vid.lower().partition("v")
     selected: dict[str, str] = {}
     for tag in page.find_all(["meta", "a"]):
         if tag.name == "meta" and tag is not meta:
@@ -70,15 +84,15 @@ def _declared_pdfs(page: BeautifulSoup, abs_url: str, vid: str) -> list[str]:
         url = urljoin(abs_url, href.strip())
         parsed = urlsplit(url)
         path = parsed.path.lower()
-        if (parsed.scheme not in ("http", "https") or parsed.netloc.lower() not in {"vixra.org", "www.vixra.org"}
+        if (parsed.scheme not in ("http", "https") or parsed.netloc.lower() not in _VIXRA_HOSTS
                 or not path.startswith("/pdf/") or not path.endswith(".pdf")):
             continue
-        paper = re.fullmatch(r"(\d{4}\.\d{4,5})(?:v(\d+))?\.pdf", path.rsplit("/", 1)[-1])
-        if paper and (paper[1] != own_id or (version and version != paper[2])):
+        matches = _matches_pdf_id(parsed, vid)
+        if matches is False:
             continue
         if tag is meta:
             selected["meta"] = url
-        elif paper:
+        elif matches:
             selected.setdefault("own", url)
         elif tag.has_attr("download") or re.fullmatch(
             r"download(?:\s+(?:pdf|paper|article|full\s+text))?", tag.get_text(" ", strip=True), re.I
@@ -109,7 +123,7 @@ def get_vixra_by_id(vid: str) -> tuple[dict[str, Any] | None, str | None]:
         candidates.extend(PDF_BASE.format(suffix=f"{vid}v{n}.pdf") for n in range(1, 6))
         pdf_url = None
         for candidate in dict.fromkeys(candidates):
-            pdf_url = _try_pdf(candidate)
+            pdf_url = _try_pdf(candidate, vid)
             if pdf_url:
                 break
         if not any((title, authors, pub_date, declared, pdf_url)):
