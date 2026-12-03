@@ -554,12 +554,36 @@
     "agoShort": "hace",
     "minutesAgoShort": "hace {{count}}m",
     "hoursAgoShort": "hace {{count}}h",
-    "daysAgoShort": "hace {{count}}d"
+    "daysAgoShort": "hace {{count}}d",
+    "inMinutesShort": "en {{count}}m",
+    "inHoursShort": "en {{count}}h",
+    "inDaysShort": "en {{count}}d",
+    "minutesAgo_one": "hace {{count}} minuto",
+    "minutesAgo_other": "hace {{count}} minutos",
+    "inMinutes_one": "en {{count}} minuto",
+    "inMinutes_other": "en {{count}} minutos",
+    "hoursAgo_one": "hace {{count}} hora",
+    "hoursAgo_other": "hace {{count}} horas",
+    "inHours_one": "en {{count}} hora",
+    "inHours_other": "en {{count}} horas",
+    "daysAgo_one": "hace {{count}} día",
+    "daysAgo_other": "hace {{count}} días",
+    "inDays_one": "en {{count}} día",
+    "inDays_other": "en {{count}} días"
   },
   "help": {
     "loadFailed": "No se pudo cargar la ayuda. Vuelve a conectarte, guarda los cambios y recarga la página.",
     "loading": "Cargando ayuda…",
     "confirmReload": "¿Recargar esta página? Se pueden perder los cambios sin guardar.",
     "reload": "Recargar página"
+  },
+  "back": "Atrás",
+  "clear": "Borrar",
+  "disabled": "Desactivado",
+  "enabled": "Activado",
+  "no": "No",
+  "yes": "Sí",
+  "pagination": {
+    "itemsPerPage": "{{count}} / página"
   }
 }

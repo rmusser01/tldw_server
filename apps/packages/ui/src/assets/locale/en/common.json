@@ -767,7 +767,22 @@
     "agoShort": "ago",
     "minutesAgoShort": "{{count}}m ago",
     "hoursAgoShort": "{{count}}h ago",
-    "daysAgoShort": "{{count}}d ago"
+    "daysAgoShort": "{{count}}d ago",
+    "inMinutesShort": "in {{count}}m",
+    "inHoursShort": "in {{count}}h",
+    "inDaysShort": "in {{count}}d",
+    "minutesAgo_one": "{{count}} minute ago",
+    "minutesAgo_other": "{{count}} minutes ago",
+    "hoursAgo_one": "{{count}} hour ago",
+    "hoursAgo_other": "{{count}} hours ago",
+    "daysAgo_one": "{{count}} day ago",
+    "daysAgo_other": "{{count}} days ago",
+    "inMinutes_one": "in {{count}} minute",
+    "inMinutes_other": "in {{count}} minutes",
+    "inHours_one": "in {{count}} hour",
+    "inHours_other": "in {{count}} hours",
+    "inDays_one": "in {{count}} day",
+    "inDays_other": "in {{count}} days"
   },
   "help": {
     "loadFailed": "Help could not be loaded. Reconnect, save any edits, then reload the page.",
@@ -943,5 +958,14 @@
     "failed": "We could not confirm the continued reply. Your original exchange and draft are kept. Reload this chat and check for the saved reply before trying again."
   },
   "saveToNotesUnavailable": "Notes isn't available on this server.",
-  "openNote": "Open note"
+  "openNote": "Open note",
+  "back": "Back",
+  "clear": "Clear",
+  "disabled": "Disabled",
+  "enabled": "Enabled",
+  "no": "No",
+  "yes": "Yes",
+  "pagination": {
+    "itemsPerPage": "{{count}} / page"
+  }
 }

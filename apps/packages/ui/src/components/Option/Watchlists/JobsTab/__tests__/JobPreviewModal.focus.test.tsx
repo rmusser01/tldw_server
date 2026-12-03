@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { JobPreviewModal } from "../JobPreviewModal"
@@ -115,7 +116,7 @@ describe("JobPreviewModal focus restoration", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     setViewport(1024)
-    mocks.previewWatchlistJobMock.mockResolvedValue({
+    mocks.previewWatchlistJobMock.mockReset().mockResolvedValue({
       items: [],
       total: 0,
       ingestable: 0,
@@ -172,6 +173,60 @@ describe("JobPreviewModal focus restoration", () => {
     await act(async () => { finishFirstRequest({ items: [], total: 0, ingestable: 0, filtered: 0 }) })
 
     expect(screen.getByText("7 candidates: 2 ingestable, 5 filtered")).toBeInTheDocument()
+  })
+
+  it("announces a failed preview and retries the same monitor from the keyboard", async () => {
+    const user = userEvent.setup()
+    const job = buildJob()
+    const onClose = vi.fn()
+    mocks.previewWatchlistJobMock
+      .mockRejectedValueOnce(new Error("Preview unavailable"))
+      .mockResolvedValueOnce({
+        items: [{ source_id: 1, title: "Recovered article", decision: "ingest" }],
+        total: 1, ingestable: 1, filtered: 0
+      })
+
+    render(<JobPreviewModal job={job} open onClose={onClose} />)
+    const error = await screen.findByRole("alert")
+    expect(error).toHaveTextContent("Could not load the monitor preview.")
+    expect(screen.queryByText("No preview data available")).not.toBeInTheDocument()
+    const retry = within(error).getByRole("button", { name: "Retry" })
+    await user.tab()
+    expect(retry).toHaveFocus()
+    await user.keyboard("{Enter}")
+
+    expect(await screen.findByText("Recovered article")).toBeVisible()
+    expect(screen.getByText("1 candidates: 1 ingestable, 0 filtered")).toBeVisible()
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(mocks.previewWatchlistJobMock.mock.calls.map(([id, params]) => [id, params])).toEqual([
+      [job.id, { limit: 50, per_source: 10 }],
+      [job.id, { limit: 50, per_source: 10 }]
+    ])
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it("keeps a successful empty preview when a closed monitor's retry rejects late", async () => {
+    const user = userEvent.setup()
+    const first = buildJob()
+    const second = { ...first, id: 12 }
+    const onClose = vi.fn()
+    let rejectRetry!: (error: Error) => void
+    mocks.previewWatchlistJobMock
+      .mockRejectedValueOnce(new Error("Preview unavailable"))
+      .mockReturnValueOnce(new Promise((_resolve, reject) => { rejectRetry = reject }))
+      .mockResolvedValueOnce({ items: [], total: 0, ingestable: 0, filtered: 0 })
+    const view = render(<JobPreviewModal job={first} open onClose={onClose} />)
+
+    await user.click(await screen.findByRole("button", { name: "Retry" }))
+    await screen.findByText("Loading...")
+    view.rerender(<JobPreviewModal job={null} open={false} onClose={onClose} />)
+    view.rerender(<JobPreviewModal job={second} open onClose={onClose} />)
+    await screen.findByText("0 candidates: 0 ingestable, 0 filtered")
+    await act(async () => { rejectRetry(new Error("Earlier monitor failed")) })
+
+    expect(screen.getByText("0 candidates: 0 ingestable, 0 filtered")).toBeVisible()
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(screen.queryByText("No preview data available")).not.toBeInTheDocument()
   })
 
   it("renders preview candidates as constrained cards in a full-width dialog", async () => {

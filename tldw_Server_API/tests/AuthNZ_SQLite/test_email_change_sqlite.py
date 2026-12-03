@@ -122,7 +122,7 @@ async def test_own_profile_email_edit_records_the_previous_address(owner_db):
     async with owner_db.pool.transaction() as conn:
         result = await UserProfileUpdateService(owner_db.pool).apply_updates(
             user_id=owner_db.user_id, updates=(("identity.email", "Second@Example.com"),), roles={"user"},
-            dry_run=False, db_conn=conn, updated_by=owner_db.user_id,
+            dry_run=False, db_conn=conn, updated_by=owner_db.user_id, own_email_authorized=True,
         )
     assert result.applied == ["identity.email"]
     assert (await _columns(owner_db))[:2] == ("second@example.com", OWNER_EMAIL)

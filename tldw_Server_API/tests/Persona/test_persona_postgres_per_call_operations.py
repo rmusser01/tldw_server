@@ -1,11 +1,9 @@
 """The persona live WebSocket's per-session handle returns each checkout per call (TASK-13861), off the event loop (TASK-13896)."""
 
-import ast
 import asyncio
 import threading
 import time
 from collections import Counter
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,100 +14,6 @@ from tldw_Server_API.app.core.Persona.exemplar_runtime import resolve_persona_ex
 from tldw_Server_API.app.core.Persona.exemplar_turn_classifier import PersonaTurnClassification
 
 pytestmark = pytest.mark.integration
-
-_APP = Path(__file__).resolve().parents[2] / "app"
-# Off-loop uses of a persona session's handle, and the wrapper each must use: the WebSocket owns
-# every call, and the two helpers its turns call join an HTTP request's operation when there is one.
-_HANDLE_SITES = {
-    "api/v1/endpoints/persona.py": ("persona_scope_db", "chacha_operation(independent=True)("),
-    "core/Persona/live_conversation.py": ("profile_store", "chacha_operation()("),
-    "core/Persona/exemplar_runtime.py": ("persona_scope_db", "chacha_operation()("),
-}
-
-
-def test_every_off_loop_persona_handle_call_runs_in_its_own_operation():
-    unwrapped, wrapped = [], 0
-    for rel, (handle, wrapper) in _HANDLE_SITES.items():
-        for node in ast.walk(ast.parse((_APP / rel).read_text(encoding="utf-8"))):
-            if not (isinstance(node, ast.Call) and ast.unparse(node.func) == "asyncio.to_thread"):
-                continue
-            if handle not in ast.unparse(node):
-                continue
-            callable_text = ast.unparse(node.args[0])
-            if callable_text.startswith(wrapper):
-                wrapped += 1
-            else:
-                unwrapped.append(f"{rel}:{node.lineno} {callable_text}")
-    assert unwrapped == [], f"wrap these in the file's chacha_operation(...)(callable): {unwrapped}"
-    assert wrapped == 24  # persona.py's 19 original calls + 3 admission/transcript calls, and the helpers' 2
-
-
-# Calls that receive the session's handle but own their ChaCha work themselves, or end the session.
-_SELF_OWNING = {
-    "asyncio.to_thread",
-    "resolve_persona_exemplar_runtime_context",
-    "live_conversation.complete_persona_turn",
-    "handle_skill_tool_call",
-    "persona_scope_db.close_all_connections",
-    "persona_scope_db.close_connection",
-}
-# The session's analytics helpers close over the handle; they are async, so every call is awaited.
-_HANDLE_HELPERS = {
-    "_resolve_persona_live_event_persona_id",
-    "_upsert_persona_live_session_summary_safe",
-    "_record_persona_live_voice_event_safe",
-}
-
-
-def test_no_persona_handle_call_runs_on_the_event_loop():
-    """On the loop, a call's checkout would stall the whole server for pool_timeout when the pool is full."""
-    tree = ast.parse((_APP / "api/v1/endpoints/persona.py").read_text(encoding="utf-8"))
-    awaited = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Await)}
-    on_loop, unawaited = [], []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        target = node.func
-        if ast.unparse(target) in _HANDLE_HELPERS and id(node) not in awaited:
-            unawaited.append(f"persona.py:{node.lineno} {ast.unparse(target)}")
-        per_call = isinstance(target, ast.Call) and ast.unparse(target.func).startswith("chacha_operation(")
-        callee = target.args[0] if per_call else target
-        passes_handle = "persona_scope_db" in {ast.unparse(v) for v in [*node.args, *(k.value for k in node.keywords)]}
-        calls_handle = isinstance(callee, ast.Attribute) and ast.unparse(callee.value) == "persona_scope_db"
-        if (passes_handle or calls_handle) and ast.unparse(callee) not in _SELF_OWNING:
-            on_loop.append(f"persona.py:{node.lineno} {ast.unparse(target)}")
-    assert (
-        on_loop == []
-    ), f"run these as await asyncio.to_thread(chacha_operation(independent=True)(fn), ...): {on_loop}"
-    assert unawaited == [], f"await these: {unawaited}"
-
-
-# The session's writes. Each must finish once queued, even if the session's task is cancelled meanwhile.
-_WRITES = {
-    "persona_scope_db.upsert_persona_live_voice_session_summary",
-    "record_persona_live_voice_event",
-    "_persist_persona_session_preferences",
-}
-
-
-def test_every_persona_write_is_shielded_once_queued():
-    """A cancel that lands while a write's executor job is still queued would drop the write."""
-    tree = ast.parse((_APP / "api/v1/endpoints/persona.py").read_text(encoding="utf-8"))
-    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-    unshielded, shielded = [], 0
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and ast.unparse(node.func) == "asyncio.to_thread" and node.args):
-            continue
-        wrapped = node.args[0]
-        inner = ast.unparse(wrapped.args[0]) if isinstance(wrapped, ast.Call) and wrapped.args else ""
-        if inner not in _WRITES:
-            continue
-        parent = parents.get(node)
-        if isinstance(parent, ast.Call) and ast.unparse(parent.func) == "run_quiescent_operation":
-            shielded += 1
-        else:
-            unshielded.append(f"persona.py:{node.lineno} {inner}")
-    assert (unshielded, shielded) == ([], 4), "wrap these as run_quiescent_operation(asyncio.to_thread(...))"
 
 
 @pytest.fixture

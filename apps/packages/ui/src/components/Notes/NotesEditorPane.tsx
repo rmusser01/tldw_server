@@ -781,7 +781,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         studioBadgeLabel={studioBadgeLabel}
       />
       <div className="flex-1 flex flex-col px-4 py-3 overflow-auto" data-testid="notes-editor-body">
-        {notesServerUnavailable && <NotesServerUnavailableBanner />}
+        <NotesServerUnavailableBanner unavailable={notesServerUnavailable} />
         {showStudioMarkdownOnlyNotice ? (
           <div className="mb-3 flex items-center justify-between gap-3 rounded border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn">
             <span>

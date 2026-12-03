@@ -19,6 +19,7 @@ import {
   getUnreadCount,
   listNotifications,
   markNotificationsRead,
+  notificationItemFromStream,
   parseNotificationStreamEvent,
   runNotificationMutation,
   snoozeNotification,
@@ -30,6 +31,22 @@ describe("notifications service", () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
+
+  it("maps streamed destination fields and accepts the legacy string event ID", () => {
+    expect(notificationItemFromStream({
+      event_id: "27", link_type: "document", link_id: "77", link_url: "/notes?id=77"
+    })).toMatchObject({ id: 27, link_type: "document", link_id: "77", link_url: "/notes?id=77" })
+    expect(notificationItemFromStream({
+      notification_id: 4, event_id: 8, link_type: {}, link_id: [], link_url: 37
+    })).toMatchObject({ id: 4, link_type: null, link_id: null, link_url: null })
+  })
+
+  it.each([null, [], {}, { notification_id: 0 }, { event_id: -1 }, { event_id: false },
+    { event_id: true }, { event_id: 1.5 }, { event_id: "invalid" }])(
+    "ignores an event without a usable notification identity", payload => {
+      expect(notificationItemFromStream(payload)).toBeNull()
+    }
+  )
 
   it("lists notifications through shared UI services", async () => {
     mocks.bgRequest.mockResolvedValue({

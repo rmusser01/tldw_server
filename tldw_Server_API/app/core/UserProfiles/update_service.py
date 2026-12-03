@@ -135,6 +135,7 @@ class UserProfileUpdateService:
         db_conn: Any,
         updated_by: int | None,
         scope: ProfileUpdateScope | None = None,
+        own_email_authorized: bool = False,
     ) -> UpdateResult:
         catalog = load_user_profile_catalog()
         catalog_map = {entry.key: entry for entry in catalog.entries}
@@ -292,6 +293,7 @@ class UserProfileUpdateService:
                     is_postgres_backend=is_postgres_backend,
                     anchor=anchor,
                     result=result,
+                    own_email_authorized=own_email_authorized,
                 )
             except ValueError as exc:
                 result.skipped.append({"key": key, "message": str(exc)})
@@ -321,6 +323,7 @@ class UserProfileUpdateService:
         is_postgres_backend: bool,
         anchor: _CallerOwnedAnchor,
         result: UpdateResult,
+        own_email_authorized: bool = False,
     ) -> bool:
         if key == "identity.email":
             try:
@@ -328,6 +331,10 @@ class UserProfileUpdateService:
             except ValidationError as exc:
                 logger.debug("Invalid email update for user {}", user_id)
                 raise ValueError("invalid_email") from exc
+            # Changing one's own email needs the caller's proof of identity (password or step-up);
+            # only a caller that has checked it passes own_email_authorized=True.
+            if updated_by == user_id and not own_email_authorized:
+                raise ValueError("current_password_required")
             if not dry_run:
                 if updated_by == user_id:
                     await _update_own_email(db_conn, user_id, email, anchor=anchor)

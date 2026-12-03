@@ -255,7 +255,8 @@ async def test_e2e_embeddings_tokens_daily_cap_denies(monkeypatch, tmp_path, rg_
     _reset_rg_state(app)
 
     # Patch embeddings execution to avoid external dependencies.
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as _emb_ep
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
+    import tldw_Server_API.app.core.Embeddings.engine_execution as emb_engine
 
     cache_scope_sensitive_values: list[bool] = []
 
@@ -274,8 +275,8 @@ async def test_e2e_embeddings_tokens_daily_cap_denies(monkeypatch, tmp_path, rg_
         cache_scope_sensitive_values.append(cache_scope_sensitive)
         return [[0.0, 0.0, 0.0] for _t in (texts or [])]
 
-    monkeypatch.setattr(_emb_ep, "EMBEDDINGS_AVAILABLE", True, raising=False)
-    monkeypatch.setattr(_emb_ep, "create_embeddings_batch_async", _fake_create_embeddings_batch_async, raising=False)
+    monkeypatch.setattr(emb_engine, "EMBEDDINGS_AVAILABLE", True)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", _fake_create_embeddings_batch_async)
 
     body = {
         "model": "text-embedding-3-small",

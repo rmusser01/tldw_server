@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Button, Empty, Input, Modal, Pagination, Select, Switch, Tag, Tooltip, message } from "antd"
 import {
   BellRing,
@@ -16,11 +16,14 @@ import {
   deleteWatchlistContentAlertRule,
   fetchWatchlistContentAlertRules,
   fetchWatchlistContentAlerts,
+  fetchWatchlistSources,
   updateWatchlistContentAlert,
   updateWatchlistContentAlertRule
 } from "@/services/watchlists"
+import { useWatchlistsCatalog, WatchlistsCatalogPagination } from "../shared/WatchlistsCatalog"
 import { Alert } from "@/components/ui/primitives"
 import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import { useDebounce } from "@/hooks/useDebounce"
 import { safeExternalUrl } from "@/utils/safe-external-url"
 import { useWatchlistsStore } from "@/store/watchlists"
 import type {
@@ -36,7 +39,6 @@ type AlertStatusFilter = WatchlistContentAlertStatus | "all"
 type SeverityFilter = WatchlistContentAlertSeverity | "all"
 const ALERTS_PAGE_SIZE = 50
 const ALERTS_FILTER_DEBOUNCE_MS = 300
-const RULES_PARAMS = { page: 1, size: 100 }
 const EMPTY_RULES: WatchlistContentAlertRule[] = []
 const EMPTY_ALERTS: WatchlistContentAlert[] = []
 
@@ -102,12 +104,6 @@ const toSourceTags = (value: string): string[] =>
     .map((entry) => entry.trim())
     .filter(Boolean)
 
-const toNumberFilter = (value: string): number | undefined => {
-  if (!value.trim()) return undefined
-  const parsed = Number(value.trim())
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
-}
-
 const formatTimestamp = (value: string | null | undefined): string => {
   if (!value) return ""
   const parsed = new Date(value)
@@ -128,56 +124,54 @@ const severityColor = (severity: WatchlistContentAlertSeverity): string => {
   return "default"
 }
 
-const useDebouncedValue = <T,>(value: T, delayMs: number): T => {
-  const [debounced, setDebounced] = useState(value)
-
-  useEffect(() => {
-    const timer = globalThis.setTimeout(() => setDebounced(value), delayMs)
-    return () => globalThis.clearTimeout(timer)
-  }, [delayMs, value])
-
-  return debounced
-}
-
 export const AlertsTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
   const invalidateWatchlists = useInvalidateWatchlists()
 
   const [retryError, setRetryError] = useState<{ watchlistId: number; title: string } | null>(null)
-  const [ruleFormOpen, setRuleFormOpen] = useState(false)
+  const [ruleFormOwner, setRuleFormOwner] = useState<number | null>(null)
+  const editorSession = useRef<object | null>(null)
   const [ruleSaving, setRuleSaving] = useState(false)
   const [ruleForm, setRuleForm] = useState<RuleFormState>(DEFAULT_RULE_FORM)
   const [ruleFormError, setRuleFormError] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState<AlertStatusFilter>("unread")
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all")
-  const [ruleFilter, setRuleFilter] = useState<string>("all")
-  const [sourceFilterText, setSourceFilterText] = useState("")
+  const [selectedRule, setSelectedRule] = useState<WatchlistContentAlertRule | null>(null)
+  const activeRule = selectedRule?.watchlist_id === selectedWatchlistId ? selectedRule : null
+  const ruleFilter = activeRule ? String(activeRule.id) : "all"
+  const [sourceFilter, setSourceFilter] = useState("all")
   const [searchText, setSearchText] = useState("")
   const [alertsPage, setAlertsPage] = useState(1)
   const [updatingAlertId, setUpdatingAlertId] = useState<number | null>(null)
-  const debouncedSourceFilterText = useDebouncedValue(sourceFilterText, ALERTS_FILTER_DEBOUNCE_MS)
-  const debouncedSearchText = useDebouncedValue(searchText, ALERTS_FILTER_DEBOUNCE_MS)
+  const debouncedSearchText = useDebounce(searchText, ALERTS_FILTER_DEBOUNCE_MS)
 
   const alertParams = {
     status: statusFilter === "all" ? undefined : statusFilter,
     severity: severityFilter === "all" ? undefined : severityFilter,
     rule_id: ruleFilter === "all" ? undefined : Number(ruleFilter),
-    source_id: toNumberFilter(debouncedSourceFilterText),
+    source_id: sourceFilter === "all" ? undefined : Number(sourceFilter),
     q: debouncedSearchText.trim() || undefined,
     page: alertsPage,
     size: ALERTS_PAGE_SIZE
   }
-  const rulesQuery = useWatchlistsQuery(
-    "alert-rules",
-    { watchlist_id: selectedWatchlistId, ...RULES_PARAMS },
-    ({ signal }) => fetchWatchlistContentAlertRules(selectedWatchlistId!, RULES_PARAMS, signal),
-    { enabled: selectedWatchlistId != null }
+  const catalog = useWatchlistsCatalog(
+    "alert-rules", selectedWatchlistId,
+    (params, signal) => fetchWatchlistContentAlertRules(selectedWatchlistId!, params, signal),
+    selectedWatchlistId != null
   )
+  const rulesQuery = catalog.query
   const alertsQuery = useWatchlistsQuery(
     "alerts",
     { watchlist_id: selectedWatchlistId, ...alertParams },
     ({ signal }) => fetchWatchlistContentAlerts(selectedWatchlistId!, alertParams, signal),
+    { enabled: selectedWatchlistId != null }
+  )
+  const sourcesParams = { watchlist_id: selectedWatchlistId ?? undefined, page: 1, size: 200 }
+  const { data: sourcesPage } = useWatchlistsQuery(
+    "sources",
+    sourcesParams,
+    ({ signal }) => fetchWatchlistSources(sourcesParams, signal),
     { enabled: selectedWatchlistId != null }
   )
   const { isFetching: rulesLoading, refetch: reloadRules } = rulesQuery
@@ -201,21 +195,41 @@ export const AlertsTab: React.FC = () => {
 
   useEffect(() => {
     setAlertsPage(1)
-  }, [debouncedSearchText, debouncedSourceFilterText, ruleFilter, selectedWatchlistId, severityFilter, statusFilter])
+  }, [debouncedSearchText, sourceFilter, ruleFilter, selectedWatchlistId, severityFilter, statusFilter])
 
-  const ruleOptions = useMemo(
-    () => [
+  useEffect(() => {
+    editorSession.current = null
+    setRuleFormOwner(null)
+    setRuleSaving(false)
+    setSelectedRule(null)
+  }, [selectedWatchlistId])
+
+  const ruleNames = useMemo(() => {
+    const names = new Map(catalog.first.data?.items.map(rule => [rule.id, rule.name]))
+    if (activeRule) names.set(activeRule.id, activeRule.name)
+    for (const rule of rules) names.set(rule.id, rule.name)
+    return names
+  }, [activeRule, catalog.first.data, rules])
+
+  const ruleOptions = useMemo(() => {
+    const items = activeRule && !rules.some(rule => rule.id === activeRule.id) ? [activeRule, ...rules] : rules
+    return [
       { value: "all", label: t("watchlists:alerts.filters.allRules", "All rules") },
-      ...rules.map((rule) => ({ value: String(rule.id), label: rule.name }))
-    ],
-    [rules, t]
-  )
+      ...items.map(rule => ({ value: String(rule.id), label: rule.name }))
+    ]
+  }, [activeRule, rules, t])
+
+  const updateRuleField = <K extends keyof RuleFormState>(field: K, value: RuleFormState[K]) => {
+    setRuleForm(current => ({ ...current, [field]: value }))
+  }
 
   const openCreateRule = useCallback(() => {
     setRuleForm(DEFAULT_RULE_FORM)
     setRuleFormError(null)
-    setRuleFormOpen(true)
-  }, [])
+    editorSession.current = {}
+    setRuleSaving(false)
+    setRuleFormOwner(selectedWatchlistId)
+  }, [selectedWatchlistId])
 
   const openEditRule = useCallback((rule: WatchlistContentAlertRule) => {
     setRuleForm({
@@ -228,11 +242,14 @@ export const AlertsTab: React.FC = () => {
       sourceTagsText: toCsv(rule.source_constraints?.source_tags)
     })
     setRuleFormError(null)
-    setRuleFormOpen(true)
-  }, [])
+    editorSession.current = {}
+    setRuleSaving(false)
+    setRuleFormOwner(selectedWatchlistId)
+  }, [selectedWatchlistId])
 
   const saveRule = useCallback(async () => {
-    if (selectedWatchlistId == null) return
+    if (selectedWatchlistId == null || ruleFormOwner !== selectedWatchlistId || ruleSaving) return
+    const session = editorSession.current
     const name = ruleForm.name.trim()
     const pattern = ruleForm.pattern.trim()
     if (!name || !pattern) {
@@ -254,18 +271,22 @@ export const AlertsTab: React.FC = () => {
     setRuleFormError(null)
     try {
       if (ruleForm.id != null) {
-        await updateWatchlistContentAlertRule(selectedWatchlistId, ruleForm.id, payload)
+        const updated = await updateWatchlistContentAlertRule(selectedWatchlistId, ruleForm.id, payload)
+        setSelectedRule(current => current?.watchlist_id === selectedWatchlistId && current.id === ruleForm.id
+          ? { ...current, name: updated?.name ?? name } : current)
       } else {
         await createWatchlistContentAlertRule(selectedWatchlistId, payload)
       }
-      setRuleFormOpen(false)
+      if (editorSession.current === session) setRuleFormOwner(null)
       await invalidateWatchlists("alert-rules", "alerts")
     } catch {
-      setRuleFormError(t("watchlists:alerts.validation.saveFailed", "Failed to save content alert rule"))
+      if (editorSession.current === session) {
+        setRuleFormError(t("watchlists:alerts.validation.saveFailed", "Failed to save content alert rule"))
+      }
     } finally {
-      setRuleSaving(false)
+      if (editorSession.current === session) setRuleSaving(false)
     }
-  }, [invalidateWatchlists, ruleForm, selectedWatchlistId, t])
+  }, [invalidateWatchlists, ruleForm, ruleFormOwner, ruleSaving, selectedWatchlistId, t])
 
   const toggleRule = useCallback(async (rule: WatchlistContentAlertRule, enabled: boolean) => {
     if (selectedWatchlistId == null) return
@@ -298,6 +319,7 @@ export const AlertsTab: React.FC = () => {
       onOk: async () => {
         try {
           await deleteWatchlistContentAlertRule(selectedWatchlistId, rule.id)
+          setSelectedRule(current => current?.watchlist_id === selectedWatchlistId && current.id === rule.id ? null : current)
           await invalidateWatchlists("alert-rules", "alerts")
           message.success(t("watchlists:alerts.deleteSuccess", "Content alert rule deleted."))
         } catch (err) {
@@ -341,16 +363,6 @@ export const AlertsTab: React.FC = () => {
 
   return (
     <div className="space-y-4" data-testid="watchlists-alerts-tab">
-      <Alert
-        variant="info"
-        title={t("watchlists:alerts.healthBoundary", "Run failures and source problems are health issues, not content alerts.")}
-      >
-        {t(
-          "watchlists:alerts.boundaryDescription",
-          "Use content alert rules for newly collected items that match a descriptor, keyword, classification, entity, IOC, CVE, or source constraint."
-        )}
-      </Alert>
-
       {visibleError && (
         <Alert
           variant="error"
@@ -372,7 +384,7 @@ export const AlertsTab: React.FC = () => {
             <p className="mt-1 max-w-3xl text-sm text-text-muted">
               {t(
                 "watchlists:alerts.rulesDescription",
-                "Create a rule to be notified when new Watchlist items match a descriptor, keyword, classification, entity, or source constraint."
+                "Be notified when a new update matches a keyword, descriptor, classification, entity or source. Failed runs and feed problems are shown in Activity."
               )}
             </p>
           </div>
@@ -386,7 +398,7 @@ export const AlertsTab: React.FC = () => {
           </div>
         </div>
 
-        {ruleFormOpen && (
+        {ruleFormOwner === selectedWatchlistId && (
           <div className="mt-4 rounded-md border border-border bg-background p-3" data-testid="watchlists-alert-rule-form">
             <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_180px_160px_150px]">
               <label className="text-sm font-medium text-text">
@@ -395,7 +407,7 @@ export const AlertsTab: React.FC = () => {
                   aria-label={t("watchlists:alerts.form.name", "Rule name")}
                   className="mt-1"
                   value={ruleForm.name}
-                  onChange={(event) => setRuleForm((prev) => ({ ...prev, name: event.currentTarget.value }))}
+                  onChange={event => updateRuleField("name", event.currentTarget.value)}
                 />
               </label>
               <label className="text-sm font-medium text-text">
@@ -405,10 +417,7 @@ export const AlertsTab: React.FC = () => {
                   className="mt-1 w-full"
                   value={ruleForm.rule_kind}
                   options={RULE_KIND_OPTIONS}
-                  onChange={(value) => setRuleForm((prev) => ({
-                    ...prev,
-                    rule_kind: value as WatchlistContentAlertRuleKind
-                  }))}
+                  onChange={value => updateRuleField("rule_kind", value as WatchlistContentAlertRuleKind)}
                 />
               </label>
               <label className="text-sm font-medium text-text">
@@ -418,10 +427,7 @@ export const AlertsTab: React.FC = () => {
                   className="mt-1 w-full"
                   value={ruleForm.match_mode}
                   options={MATCH_MODE_OPTIONS}
-                  onChange={(value) => setRuleForm((prev) => ({
-                    ...prev,
-                    match_mode: value as WatchlistContentAlertMatchMode
-                  }))}
+                  onChange={value => updateRuleField("match_mode", value as WatchlistContentAlertMatchMode)}
                 />
               </label>
               <label className="text-sm font-medium text-text">
@@ -431,10 +437,7 @@ export const AlertsTab: React.FC = () => {
                   className="mt-1 w-full"
                   value={ruleForm.severity}
                   options={SEVERITY_OPTIONS}
-                  onChange={(value) => setRuleForm((prev) => ({
-                    ...prev,
-                    severity: value as WatchlistContentAlertSeverity
-                  }))}
+                  onChange={value => updateRuleField("severity", value as WatchlistContentAlertSeverity)}
                 />
               </label>
             </div>
@@ -445,7 +448,7 @@ export const AlertsTab: React.FC = () => {
                   aria-label={t("watchlists:alerts.form.pattern", "Pattern")}
                   className="mt-1"
                   value={ruleForm.pattern}
-                  onChange={(event) => setRuleForm((prev) => ({ ...prev, pattern: event.currentTarget.value }))}
+                  onChange={event => updateRuleField("pattern", event.currentTarget.value)}
                 />
               </label>
               <label className="text-sm font-medium text-text">
@@ -454,7 +457,7 @@ export const AlertsTab: React.FC = () => {
                   aria-label={t("watchlists:alerts.form.sourceTags", "Source tags")}
                   className="mt-1"
                   value={ruleForm.sourceTagsText}
-                  onChange={(event) => setRuleForm((prev) => ({ ...prev, sourceTagsText: event.currentTarget.value }))}
+                  onChange={event => updateRuleField("sourceTagsText", event.currentTarget.value)}
                   placeholder={t("watchlists:alerts.form.sourceTagsPlaceholder", "advisory, cti")}
                 />
               </label>
@@ -466,7 +469,7 @@ export const AlertsTab: React.FC = () => {
               <Button type="primary" onClick={() => void saveRule()} loading={ruleSaving}>
                 {t("watchlists:alerts.saveRule", "Save rule")}
               </Button>
-              <Button onClick={() => setRuleFormOpen(false)}>
+              <Button onClick={() => setRuleFormOwner(null)}>
                 {t("common:cancel", "Cancel")}
               </Button>
             </div>
@@ -474,8 +477,8 @@ export const AlertsTab: React.FC = () => {
         )}
 
         <div className="mt-4 grid gap-2">
-          {rules.length === 0 && !rulesLoading ? (
-            <Empty description={t("watchlists:alerts.emptyRules", "No content alert rules yet.")} />
+          {rules.length === 0 && !rulesLoading && !rulesQuery.isError ? (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("watchlists:alerts.emptyRules", "No content alert rules yet.")} />
           ) : (
             rules.map((rule) => (
               <div
@@ -518,6 +521,7 @@ export const AlertsTab: React.FC = () => {
             ))
           )}
         </div>
+        <WatchlistsCatalogPagination label={t("watchlists:catalog.rulePages", "Rule pages")} {...catalog.pagination} />
       </section>
 
       <section className="rounded-lg border border-border bg-surface p-4" aria-label={t("watchlists:alerts.inboxTitle", "Alert inbox")}>
@@ -564,17 +568,22 @@ export const AlertsTab: React.FC = () => {
             options={ruleOptions}
             onChange={(value) => {
               setAlertsPage(1)
-              setRuleFilter(String(value))
+              if (String(value) !== ruleFilter) {
+                setSelectedRule(rules.find(rule => String(rule.id) === String(value)) ?? null)
+              }
             }}
           />
-          <Input
-            aria-label={t("watchlists:alerts.filters.sourceId", "Source ID")}
-            value={sourceFilterText}
-            onChange={(event) => {
+          <Select
+            aria-label={t("watchlists:alerts.filters.feed", "Feed")}
+            value={sourceFilter}
+            options={[
+              { value: "all", label: t("watchlists:alerts.filters.allFeeds", "All feeds") },
+              ...(sourcesPage?.items ?? []).map((source) => ({ value: String(source.id), label: source.name }))
+            ]}
+            onChange={(value) => {
               setAlertsPage(1)
-              setSourceFilterText(event.currentTarget.value)
+              setSourceFilter(String(value))
             }}
-            placeholder={t("watchlists:alerts.filters.sourceId", "Source ID")}
           />
           <Input
             aria-label={t("watchlists:alerts.filters.search", "Search alerts")}
@@ -589,13 +598,18 @@ export const AlertsTab: React.FC = () => {
 
         <div className="mt-4 grid gap-3">
           {alerts.length === 0 && !alertsLoading ? (
-            <Empty description={t("watchlists:alerts.emptyInbox", "No content alerts match these filters.")} />
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={catalog.first.data?.total === 0
+                ? t("watchlists:alerts.emptyInboxNoRules", "Alerts appear here when an update matches one of your rules.")
+                : t("watchlists:alerts.emptyInbox", "No content alerts match these filters.")}
+            />
           ) : (
             alerts.map((alert) => {
               const sourceName = alert.evidence?.source_name || `Source ${alert.source_id}`
               const sourceUrl = safeExternalUrl(alert.evidence?.source_url)
               const itemUrl = safeExternalUrl(alert.evidence?.url)
-              const rule = rules.find((candidate) => candidate.id === alert.rule_id)
+              const ruleName = ruleNames.get(alert.rule_id)
               const nextReadStatus: WatchlistContentAlertStatus = alert.status === "read" ? "unread" : "read"
               return (
                 <article
@@ -608,7 +622,7 @@ export const AlertsTab: React.FC = () => {
                       <div className="flex flex-wrap items-center gap-2">
                         <Tag color={severityColor(alert.severity)}>{alert.severity}</Tag>
                         <Tag>{alert.status}</Tag>
-                        {rule && <Tag>{rule.name}</Tag>}
+                        {ruleName && <Tag>{ruleName}</Tag>}
                         <span className="text-xs text-text-muted">{formatTimestamp(alert.created_at)}</span>
                       </div>
                       <h4 className="m-0 break-words text-base font-semibold text-text">
@@ -670,7 +684,7 @@ export const AlertsTab: React.FC = () => {
             pageSize={ALERTS_PAGE_SIZE}
             total={alertsTotal}
             showSizeChanger={false}
-            showTotal={(total) => t("watchlists:alerts.totalItems", "{{total}} alerts", { total })}
+            showTotal={(total) => t("watchlists:alerts.totalItems", "{{total}} alerts", { total, count: total })}
             onChange={setAlertsPage}
           />
         )}

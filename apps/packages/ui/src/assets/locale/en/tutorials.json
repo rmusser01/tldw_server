@@ -268,15 +268,15 @@
   "watchlists": {
     "basics": {
       "label": "Watchlists Basics",
-      "description": "Learn how to add feeds, create monitors, and review collected articles",
-      "setupTitle": "Quick Setup",
-      "setupContent": "Start here to add your first feed and create a monitor. The guided setup walks you through it step by step.",
+      "description": "Learn how to add feeds, create monitors, and review collected updates",
+      "setupTitle": "Your Watchlist",
+      "setupContent": "Pick a Watchlist here. Create Watchlist walks you through sources, schedule, format and delivery.",
       "feedsTitle": "Add Feeds",
       "feedsContent": "Feeds are sources like RSS feeds or websites that your monitors check for new content.",
       "monitorsTitle": "Create Monitors",
-      "monitorsContent": "Monitors run on a schedule to fetch and process content from your feeds. Choose a preset schedule like daily or hourly.",
-      "articlesTitle": "Review Articles",
-      "articlesContent": "Articles are collected content from successful monitor runs. Switch to the Articles tab to browse and read them."
+      "monitorsContent": "Monitors run on a schedule to fetch and process content from your feeds. Find them beside your feeds, and choose a preset schedule like daily or hourly.",
+      "articlesTitle": "Review Updates",
+      "articlesContent": "Updates are what your monitors collected. Open Updates to read and triage them."
     }
   },
   "monitoring": {

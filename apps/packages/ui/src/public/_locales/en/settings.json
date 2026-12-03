@@ -188,6 +188,9 @@
   "chatbooksPlayground_exportSelectedCta": {
     "message": "Export selected"
   },
+  "chatbooksPlayground_incompleteExportList": {
+    "message": "Could not load all {{label}}. Retry, select individual items, or use Backup all."
+  },
   "chatbooksPlayground_archiveRestoreDefaults": {
     "message": "Archive restore defaults"
   },
@@ -559,6 +562,12 @@
   },
   "generalSettings_systemData_export_button": {
     "message": "Export Data"
+  },
+  "generalSettings_systemData_export_description": {
+    "message": "Exports a JSON backup of local chats, their attached files, prompts, model nicknames, and custom models."
+  },
+  "generalSettings_systemData_export_error": {
+    "message": "Backup failed. Select Export Data to try again."
   },
   "generalSettings_systemData_export_success": {
     "message": "Export Success"

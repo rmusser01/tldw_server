@@ -10,7 +10,7 @@ from psycopg import sql
 
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id, search_media
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_distinct_media_types, get_media_by_id, search_media
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import factory
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
@@ -139,6 +139,26 @@ def test_migrated_media_supports_nonowner_runtime_reads_search_and_writes(migrat
         assert created != f.source_id and get_media_by_id(db, created)["content"] == "New source after migration"  # nosec B101
     finally:
         db.close_connection()
+
+
+@pytest.mark.parametrize("migrated_runtime", [False], indirect=True)
+def test_media_type_facets_follow_each_ordinary_readers_library(migrated_runtime):
+    with scoped_context(user_id=202, org_ids=[], team_ids=[], is_admin=False):
+        media = MediaDatabase(":memory:", client_id="202", backend=migrated_runtime.backend)
+        try:
+            media.add_media_with_keywords(
+                title="Music lesson", content="Recording for the second reader", media_type="audio",
+                owner_user_id=202, visibility="personal",
+            )
+            assert get_distinct_media_types(media, limit=500) == ["audio"]
+        finally:
+            media.close_connection()
+    with scoped_context(user_id=101, org_ids=[], team_ids=[], is_admin=False):
+        media = MediaDatabase(":memory:", client_id="101", backend=migrated_runtime.backend)
+        try:
+            assert get_distinct_media_types(media, limit=500) == ["document"]
+        finally:
+            media.close_connection()
 
 
 def test_migrated_media_passes_actual_startup_validation_as_nonowner(migrated_runtime):

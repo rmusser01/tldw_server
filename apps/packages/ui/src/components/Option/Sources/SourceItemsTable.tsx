@@ -1,10 +1,13 @@
 import React from "react"
 import { Button, Card, Empty, Space, Typography } from "antd"
+import { useTranslation } from "react-i18next"
 
+import { Pagination } from "@/components/Media/Pagination"
 import { getDesignSystemState } from "@/design-system"
 import type { IngestionSourceItem } from "@/types/ingestion-sources"
 
 export type SourceItemsFilter = "all" | "detached" | "degraded"
+const PAGE_SIZE = 50
 
 type SourceItemsTableProps = {
   items: IngestionSourceItem[]
@@ -21,22 +24,44 @@ export const SourceItemsTable: React.FC<SourceItemsTableProps> = ({
   onReattach,
   isReattaching = false
 }) => {
+  const { t } = useTranslation(["sources"])
   const degradedState = getDesignSystemState("degraded")
+  const [page, setPage] = React.useState(1)
+  const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE))
+  const currentPage = Math.min(page, pages)
+  const start = (currentPage - 1) * PAGE_SIZE
+  const visibleItems = items.slice(start, start + PAGE_SIZE)
+  const list = React.useRef<HTMLDivElement>(null)
+  const reattachButton = React.useRef<HTMLElement | null>(null)
+
+  React.useEffect(() => {
+    if (page > pages) setPage(pages)
+    const previous = reattachButton.current
+    if (previous && !previous.isConnected) {
+      if (document.activeElement === document.body) list.current?.focus()
+      reattachButton.current = null
+    }
+  }, [items, page, pages])
+
+  const selectFilter = (next: SourceItemsFilter) => {
+    if (next !== filter) setPage(1)
+    onFilterChange(next)
+  }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" role="region" aria-label={t("sources:items.title", "Tracked items")} tabIndex={-1} ref={list}>
       <Space wrap>
-        <Button type={filter === "all" ? "primary" : "default"} onClick={() => onFilterChange("all")}>
+        <Button type={filter === "all" ? "primary" : "default"} aria-pressed={filter === "all"} onClick={() => selectFilter("all")}>
           All items
         </Button>
         <Button
           type={filter === "detached" ? "primary" : "default"}
-          onClick={() => onFilterChange("detached")}>
+          aria-pressed={filter === "detached"} onClick={() => selectFilter("detached")}>
           Detached
         </Button>
         <Button
           type={filter === "degraded" ? "primary" : "default"}
-          onClick={() => onFilterChange("degraded")}>
+          aria-pressed={filter === "degraded"} onClick={() => selectFilter("degraded")}>
           {degradedState.label}
         </Button>
       </Space>
@@ -45,7 +70,7 @@ export const SourceItemsTable: React.FC<SourceItemsTableProps> = ({
         <Empty description="No tracked items match this filter." />
       ) : (
         <div className="space-y-3">
-          {items.map((item) => (
+          {visibleItems.map((item) => (
             <Card key={item.id} size="small">
               <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                 <div className="space-y-1">
@@ -55,13 +80,18 @@ export const SourceItemsTable: React.FC<SourceItemsTableProps> = ({
                   </div>
                 </div>
                 {item.sync_status === "conflict_detached" ? (
-                  <Button loading={isReattaching} onClick={() => onReattach(item.id)}>
+                  <Button loading={isReattaching} onClick={event => {
+                    reattachButton.current = event.currentTarget
+                    onReattach(item.id)
+                  }}>
                     Reattach
                   </Button>
                 ) : null}
               </div>
             </Card>
           ))}
+          <Pagination currentPage={currentPage} totalPages={pages} onPageChange={setPage}
+            totalItems={items.length} itemsPerPage={PAGE_SIZE} currentItemsCount={visibleItems.length} />
         </div>
       )}
     </div>

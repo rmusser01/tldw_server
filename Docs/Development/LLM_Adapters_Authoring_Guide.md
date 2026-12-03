@@ -105,5 +105,8 @@ class MyProviderAdapter(ChatProvider):
 - For embeddings, implement `EmbeddingsProvider` in `providers/base.py` and return an OpenAI-like shape:
   `{ "data": [{"index": 0, "embedding": [...]}, ...], "model": "...", "object": "list" }`.
 - Register in `embeddings_adapter_registry.DEFAULT_ADAPTERS`.
-- The enhanced embeddings endpoint can route to adapters when `LLM_EMBEDDINGS_ADAPTERS_ENABLED=1`.
+- The enhanced embeddings endpoint runs every provider through the registry's async `aembed(request)` (ADR-110). The default `aembed` runs `embed` in the default executor; override it for a native async path over `core.http_client.afetch`.
+- Providers served by the in-process engine (OpenAI, keyless HuggingFace, ONNX, local API) mix in `EngineEmbeddingsMixin`, which calls the `request["run_engine"]` callable the runtime injects. `core.LLM_Calls` must not import `core.Embeddings`.
+- On the embeddings endpoint the synchronous `embed` path is used only when `LLM_EMBEDDINGS_ADAPTERS_ENABLED=1`; set `supports_sync_embed = False` on adapters that have none (cohere, onnx, local_api). Notes semantic indexing calls `embed` directly, with no flag.
+- A new embeddings provider needs more than the adapter and its registry entry: ADR-110 lists the seven steps.
 - Optional: support native HTTP behind flags like `LLM_EMBEDDINGS_NATIVE_HTTP_<PROVIDER>` to allow mock-friendly tests.

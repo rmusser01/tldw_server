@@ -289,7 +289,6 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     ;(window as { __TLDW_WATCHLISTS_IA_EXPERIMENT__?: unknown }).__TLDW_WATCHLISTS_IA_EXPERIMENT__ = false
     localStorage.removeItem("watchlists:guided-tour:v1")
     localStorage.removeItem("watchlists:ia-experiment:v1")
-    localStorage.removeItem("watchlists:secondary-expanded:v1")
     localStorage.removeItem("watchlists:teach-points:v1")
   })
 
@@ -298,7 +297,6 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     delete (window as { __TLDW_WATCHLISTS_IA_EXPERIMENT__?: unknown }).__TLDW_WATCHLISTS_IA_EXPERIMENT__
     localStorage.removeItem("watchlists:guided-tour:v1")
     localStorage.removeItem("watchlists:ia-experiment:v1")
-    localStorage.removeItem("watchlists:secondary-expanded:v1")
     localStorage.removeItem("watchlists:teach-points:v1")
   })
 
@@ -359,8 +357,7 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     )
     showTabGuidance()
     fireEvent.click(screen.getByTestId("watchlists-orientation-action-open-monitors"))
-    expect(mocks.state.setActiveTab).toHaveBeenCalledWith("sources")
-    expect(localStorage.getItem("watchlists:secondary-expanded:v1")).toContain("\"monitors\":true")
+    expect(mocks.state.setActiveTab).toHaveBeenCalledWith("jobs")
 
     mocks.state.activeTab = "jobs"
     rerender(
@@ -370,8 +367,7 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
     )
     showTabGuidance()
     fireEvent.click(screen.getByTestId("watchlists-orientation-action-open-activity"))
-    expect(mocks.state.setActiveTab).toHaveBeenCalledWith("items")
-    expect(localStorage.getItem("watchlists:secondary-expanded:v1")).toContain("\"activity\":true")
+    expect(mocks.state.setActiveTab).toHaveBeenCalledWith("runs")
 
     mocks.state.activeTab = "runs"
     rerender(
@@ -387,7 +383,7 @@ describe("WatchlistsPlaygroundPage orientation guidance", () => {
   it("keeps command palette reachable through Help without duplicate jump strips", async () => {
     renderPage()
 
-    expect(await screen.findByTestId("watchlists-health-bar")).toBeInTheDocument()
+    await screen.findByTestId("watchlists-container-shell")
     expect(screen.queryByTestId("watchlists-repeat-actions")).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     fireEvent.click(screen.getByTestId("watchlists-open-command-palette"))

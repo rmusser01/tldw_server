@@ -65,11 +65,21 @@ const translationMock = vi.hoisted(() => ({
 const mockMessageHandle = (): ReturnType<typeof message.error> =>
   undefined as unknown as ReturnType<typeof message.error>
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: translationMock.t
-  })
+vi.mock("../../shared/AudioProviderNotice", () => ({
+  AudioProviderNotice: () => <div data-testid="audio-provider-notice" />
 }))
+
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return {
+    useTranslation: () => ({
+      t: (key: string, fallbackOrOptions?: string | { defaultValue?: string }, maybeOptions?: Record<string, unknown>) =>
+        translationMock.catalog[key]
+          ? translationMock.t(key, fallbackOrOptions, maybeOptions)
+          : watchlistsT(key, fallbackOrOptions, maybeOptions)
+    })
+  }
+})
 
 vi.mock("@/services/watchlists", () => ({
   applyWatchlistOutputPreset: (...args: unknown[]) => servicesMock.applyWatchlistOutputPreset(...args),
@@ -1341,6 +1351,7 @@ describe("JobFormModal live summary", () => {
 
     const audioSwitch = screen.getByTestId("job-form-audio-enabled-switch")
     expect(audioSwitch).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByTestId("audio-provider-notice")).toBeInTheDocument()
     expect(screen.getByDisplayValue("1.25")).toBeInTheDocument()
     expect(screen.getByDisplayValue("12")).toBeInTheDocument()
     fireEvent.click(audioSwitch)

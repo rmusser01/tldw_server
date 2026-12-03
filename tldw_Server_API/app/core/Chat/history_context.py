@@ -271,6 +271,22 @@ def project_history_context(
     )
 
 
+def project_request_history_context(
+    state: dict[str, Any], request_data: Any, question: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, int | None, dict[str, Any]]:
+    """Project saved context for a versioned request.
+
+    Decision 22: only a plain chat's existing-input Retry carries current
+    System/Prompt instructions. A character answers under its frozen context,
+    so a character Retry that sends system messages is refused.
+    """
+    context = project_history_context(state, character_override=getattr(request_data, "character_id", None))
+    if question is not None and (context[0] is not None or context[1] is not None) and any(
+            message.role == "system" for message in request_data.messages):
+        raise HistorySelectionError("unsupported_history_context_existing_input_instructions")
+    return context
+
+
 def require_history_skill_absence(base_path: Path, *, registry_may_be_visible: bool) -> None:
     """Fail closed on potentially model-visible skills, without syncing or mkdir.
 
@@ -370,7 +386,7 @@ async def build_context_and_messages(
     admission = None
     if versioned:
         from tldw_Server_API.app.core.Chat.history_context import (
-            project_history_context,
+            project_request_history_context,
             selected_unanswered_text_question,
         )
 
@@ -406,7 +422,7 @@ async def build_context_and_messages(
                 )
                 question = (selected_unanswered_text_question(snap, content, selection)
                     if server_existing_input is not None else None)
-                context = project_history_context(state, character_override=getattr(request_data, "character_id", None))
+                context = project_request_history_context(state, request_data, question)
                 dictionary_plan = context[2].pop("history_dictionary_plan", None)
                 if dictionary_plan is not None:
                     from tldw_Server_API.app.core.Character_Chat.frozen_dictionary_context import (

@@ -295,6 +295,7 @@ it("keeps both diagnostics actions within an embedded settings destination", asy
 })
 
 it.each(["unmount", "foreign account ABA", "edited key"])("does not commit a visible Save after %s during held validation", async (boundary) => {
+  const reportError = vi.spyOn(console, "error").mockImplementation(() => {})
   const config: TldwConfig = { serverUrl: target.serverUrl, authMode: "single-user", apiKey: "synthetic-old-key", authSource: "manual" }
   await storage.set("tldwConfig", config)
   mocks.getConfig.mockResolvedValue(config)
@@ -318,6 +319,9 @@ it.each(["unmount", "foreign account ABA", "edited key"])("does not commit a vis
   await act(async () => { release(true) })
   expect(mocks.saveManualSingleUserCredential).not.toHaveBeenCalled()
   await waitFor(() => expect(saving).toHaveBeenLastCalledWith(false))
+  if (boundary === "unmount") {
+    expect(reportError).not.toHaveBeenCalledWith("Failed to save config:", expect.anything())
+  }
 })
 
 it.each([

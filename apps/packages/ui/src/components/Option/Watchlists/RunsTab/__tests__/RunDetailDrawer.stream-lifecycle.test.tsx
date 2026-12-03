@@ -1232,7 +1232,8 @@ describe("RunDetailDrawer stream lifecycle", () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByText(/Live stream: Disconnected/)).toBeInTheDocument()
+      // A finished run has nothing left to stream.
+      expect(screen.queryByText(/Live stream:/)).not.toBeInTheDocument()
     })
     await waitFor(() => expect(screen.getByTestId("cached-run-status")).toHaveTextContent("completed"))
   })

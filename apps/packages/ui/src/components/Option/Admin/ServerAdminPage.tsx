@@ -1,4 +1,5 @@
 import React from "react"
+import { useQueryClient } from "@tanstack/react-query"
 import {
   Typography,
   Card,
@@ -19,12 +20,11 @@ import { useTranslation } from "react-i18next"
 import {
   tldwClient,
   type TldwConfig,
-  type AdminUserListResponse,
   type AdminUserSummary,
   type AdminRole,
   type MediaIngestionBudgetDiagnostics
 } from "@/services/tldw/TldwApiClient"
-import { useSystemStats } from "@/services/tldw/adminQueries"
+import { adminKeys, useAdminRoles, useSystemStats, useUsersPage } from "@/services/tldw/adminQueries"
 import { PageShell } from "@/components/Common/PageShell"
 import { isTimeoutLikeError } from "@/utils/request-timeout"
 import {
@@ -37,7 +37,7 @@ import {
   RecoveryCallout,
   StatePanel
 } from "@/components/ui/state"
-import { Alert } from "@/components/ui/primitives"
+import { Alert, Badge } from "@/components/ui/primitives"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
@@ -119,12 +119,6 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
   const loading = systemStatsQuery.isFetching
   const [error, setError] = React.useState<string | null>(null)
   const [adminGuard, setAdminGuard] = React.useState<"forbidden" | "notFound" | null>(null)
-  const [usersData, setUsersData] = React.useState<AdminUserListResponse | null>(null)
-  const [usersLoading, setUsersLoading] = React.useState(false)
-  const [usersError, setUsersError] = React.useState<string | null>(null)
-  const [roles, setRoles] = React.useState<AdminRole[]>([])
-  const [rolesLoading, setRolesLoading] = React.useState(false)
-  const [rolesError, setRolesError] = React.useState<string | null>(null)
   const [mediaBudget, setMediaBudget] = React.useState<MediaIngestionBudgetDiagnostics | null>(null)
   const [mediaBudgetLoading, setMediaBudgetLoading] = React.useState(false)
   const [mediaBudgetError, setMediaBudgetError] = React.useState<string | null>(null)
@@ -138,10 +132,23 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
   const [userActiveFilter, setUserActiveFilter] = React.useState<string | undefined>(undefined)
   const [usersPage, setUsersPage] = React.useState(1)
   const [usersPageSize, setUsersPageSize] = React.useState(20)
+  const queryClient = useQueryClient()
+  const usersQuery = useUsersPage(usersPage, usersPageSize, undefined, {
+    config, role: userRoleFilter,
+    active: userActiveFilter === undefined ? undefined : userActiveFilter === "active"
+  })
+  const usersLoading = usersQuery.isFetching
+  const usersData = usersLoading || usersQuery.isError ? undefined : usersQuery.data
+  const usersError = !usersLoading && usersQuery.error && sanitizeAdminErrorMessage(usersQuery.error, "Failed to load users.")
+  const rolesQuery = useAdminRoles(config)
+  const roles = rolesQuery.data ?? []
+  const rolesLoading = rolesQuery.isFetching
+  const rolesError = !rolesLoading && rolesQuery.error && sanitizeAdminErrorMessage(rolesQuery.error, "Failed to load roles.")
+  const loadRoles = rolesQuery.refetch
   const [updatingUserId, setUpdatingUserId] = React.useState<number | null>(null)
   const [userChange, setUserChange] = React.useState<{
     user: AdminUserSummary
-    patch: { is_active: boolean } | { role: "user" | "admin" }
+    patch: { is_active: boolean } | { role: "user" | "admin" } | { security_unlock: true }
   } | null>(null)
   const [userChangeError, setUserChangeError] = React.useState<string | null>(null)
   const [userChangeForm] = Form.useForm<{ reason: string; admin_password?: string }>()
@@ -154,12 +161,19 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
   } | null>(null)
   const [creatingRole, setCreatingRole] = React.useState(false)
   const [deletingRoleId, setDeletingRoleId] = React.useState<number | null>(null)
+  const [createRoleError, setCreateRoleError] = React.useState<string | null>(null)
+  const [deleteRoleError, setDeleteRoleError] = React.useState<{ id: number; message: string } | null>(null)
+  const roleWriteLifetime = React.useRef<AbortController | null>(null)
+  React.useEffect(() => {
+    const controller = new AbortController()
+    roleWriteLifetime.current = controller
+    return () => controller.abort()
+  }, [])
   const [roleForm] = Form.useForm()
   const [createUserForm] = Form.useForm()
   const [createUserOpen, setCreateUserOpen] = React.useState(false)
   const [creatingUser, setCreatingUser] = React.useState(false)
   const [createUserError, setCreateUserError] = React.useState<string | null>(null)
-  const initialLoadRef = React.useRef(false)
   const openAdminDocumentation = React.useCallback(() => {
     window.open(TLDW_SERVER_DOCUMENTATION_URL, "_blank", "noopener,noreferrer")
   }, [])
@@ -171,48 +185,17 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
     }
   }, [])
 
-  const loadUsers = React.useCallback(
-    async (
-      page: number,
-      limit: number,
-      role?: string,
-      activeFilter?: string
-    ) => {
-      try {
-        setUsersLoading(true)
-        const is_active =
-          activeFilter === "active" ? true : activeFilter === "inactive" ? false : undefined
-        const data = await tldwClient.listAdminUsers({
-          page,
-          limit,
-          role,
-          is_active
-        })
-        setUsersData(data)
-        setUsersError(null)
-      } catch (e: any) {
-        setUsersError(sanitizeAdminErrorMessage(e, "Failed to load users."))
-        markAdminGuardFromError(e)
-      } finally {
-        setUsersLoading(false)
-      }
-    },
-    [markAdminGuardFromError]
-  )
+  React.useEffect(() => {
+    if (!usersLoading && usersQuery.error) markAdminGuardFromError(usersQuery.error)
+    if (!rolesLoading && rolesQuery.error) markAdminGuardFromError(rolesQuery.error)
+  }, [usersLoading, usersQuery.error, rolesLoading, rolesQuery.error, markAdminGuardFromError])
 
-  const loadRoles = React.useCallback(async () => {
-    try {
-      setRolesLoading(true)
-      const data = await tldwClient.listAdminRoles()
-      setRoles(data || [])
-      setRolesError(null)
-    } catch (e: any) {
-      setRolesError(sanitizeAdminErrorMessage(e, "Failed to load roles."))
-      markAdminGuardFromError(e)
-    } finally {
-      setRolesLoading(false)
-    }
-  }, [markAdminGuardFromError])
+  const refreshUsersAfterWrite = async () => {
+    // Even an initial read with no cached rows must yield to the completed write.
+    const pages = { queryKey: adminKeys.usersForConnection(config) }
+    await queryClient.cancelQueries(pages)
+    await queryClient.invalidateQueries(pages)
+  }
 
   const loadMediaBudget = React.useCallback(
     async (userId: number, policyId: string = "media.default") => {
@@ -263,21 +246,6 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
   }, [systemStatsQuery.error, markAdminGuardFromError, t])
 
 
-  React.useEffect(() => {
-    if (initialLoadRef.current) return
-    initialLoadRef.current = true
-    // System stats arrive via useSystemStats (mount fetch or shared cache);
-    // the users table and roles stay on their page-local loaders.
-    void loadUsers(1, usersPageSize, userRoleFilter, userActiveFilter)
-    void loadRoles()
-  }, [
-    loadRoles,
-    loadUsers,
-    userActiveFilter,
-    userRoleFilter,
-    usersPageSize
-  ])
-
   const handleRefresh = async () => {
     await systemStatsQuery.refetch()
     if (mediaBudgetUserId !== null && !adminGuard) {
@@ -319,7 +287,6 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
     const pageSize = pagination.pageSize || usersPageSize
     setUsersPage(page)
     setUsersPageSize(pageSize)
-    void loadUsers(page, pageSize, userRoleFilter, userActiveFilter)
   }
 
   const handleUserFilterChange = (nextRole?: string, nextActive?: string) => {
@@ -328,13 +295,18 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
     setUserRoleFilter(role)
     setUserActiveFilter(active)
     setUsersPage(1)
-    void loadUsers(1, usersPageSize, role, active)
   }
 
   const handleToggleUserActive = React.useCallback((user: AdminUserSummary, nextActive: boolean) => {
     if (!config || updatingUserId !== null || nextActive === user.is_active) return
     setUserChangeError(null)
     setUserChange({ user, patch: { is_active: nextActive } })
+  }, [config, updatingUserId])
+
+  const handleUnlockUser = React.useCallback((user: AdminUserSummary) => {
+    if (!config || updatingUserId !== null) return
+    setUserChangeError(null)
+    setUserChange({ user, patch: { security_unlock: true } })
   }, [config, updatingUserId])
 
   const closeUserChange = () => {
@@ -352,19 +324,33 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
     setUpdatingUserId(userChange.user.id)
     setUserChangeError(null)
     try {
-      await tldwClient.updateAdminUser(userChange.user.id, {
-        ...userChange.patch,
+      const credentials = {
         reason: values.reason.trim(),
         ...(values.admin_password ? { admin_password: values.admin_password } : {})
-      }, { configSnapshot: { ...config }, abortSignal: controller.signal })
+      }
+      const requestOptions = { configSnapshot: { ...config }, abortSignal: controller.signal }
+      const unlocking = "security_unlock" in userChange.patch
+      let unlocked = false
+      if (unlocking) {
+        unlocked = (await tldwClient.securityUnlockAdminUser(userChange.user.id, credentials, requestOptions)).unlocked
+      } else {
+        await tldwClient.updateAdminUser(userChange.user.id, { ...userChange.patch, ...credentials }, requestOptions)
+      }
       if (controller.signal.aborted) return
       userChangeForm.resetFields()
       setUserChange(null)
-      await loadUsers(usersPage, usersPageSize, userRoleFilter, userActiveFilter)
-      if (!controller.signal.aborted) message.success(t("settings:admin.users.updated", "User updated"))
+      await refreshUsersAfterWrite()
+      if (!controller.signal.aborted) {
+        if (!unlocking) message.success(t("settings:admin.users.updated", "User updated"))
+        else if (unlocked) message.success(t("settings:admin.users.unlocked", "Account unlocked"))
+        else message.info(t("settings:admin.users.notLocked", "This account was not locked."))
+      }
     } catch (err) {
       if (controller.signal.aborted) return
-      setUserChangeError(sanitizeAdminErrorMessage(err, t("settings:admin.users.updateFailed", "Unable to update user")))
+      const fallback = "security_unlock" in userChange.patch
+        ? t("settings:admin.users.unlockFailed", "Unable to unlock the account")
+        : t("settings:admin.users.updateFailed", "Unable to update user")
+      setUserChangeError(sanitizeAdminErrorMessage(err, fallback))
     } finally {
       userChangeSubmitting.current = false
       if (!controller.signal.aborted) {
@@ -420,39 +406,42 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
     setUserChange({ user, patch: { role } })
   }, [config, updatingUserId])
 
-  const handleCreateRole = async () => {
+  const handleCreateRole = async (values: { name: string; description?: string }) => {
+    const signal = roleWriteLifetime.current?.signal
+    const name = values.name.trim()
+    if (!signal || signal.aborted || !name) return
+    setCreatingRole(true)
+    setCreateRoleError(null)
     try {
-      const values = await roleForm.validateFields()
-      const name = String(values.name || "").trim()
-      const description = values.description ? String(values.description).trim() : undefined
-      if (!name) return
-      setCreatingRole(true)
-      await tldwClient.createAdminRole(name, description)
+      await tldwClient.createAdminRole(name, values.description?.trim() || undefined, {
+        configSnapshot: config, abortSignal: signal
+      })
+      if (signal.aborted) return
       roleForm.resetFields()
       await loadRoles()
-    } catch (e) {
-      // validation or request error; log-only
-      // eslint-disable-next-line no-console
-      if (e) console.error("Failed to create role", e)
+    } catch (err) {
+      if (!signal.aborted) setCreateRoleError(sanitizeAdminErrorMessage(err, ""))
     } finally {
-      setCreatingRole(false)
+      if (!signal.aborted) setCreatingRole(false)
     }
   }
 
   const handleDeleteRole = React.useCallback(
     async (roleId: number) => {
+      const signal = roleWriteLifetime.current?.signal
+      if (!signal || signal.aborted) return
+      setDeletingRoleId(roleId)
+      setDeleteRoleError(null)
       try {
-        setDeletingRoleId(roleId)
-        await tldwClient.deleteAdminRole(roleId)
-        await loadRoles()
-      } catch (e) {
-        // eslint-disable-next-line no-console
-        console.error("Failed to delete role", e)
+        await tldwClient.deleteAdminRole(roleId, { configSnapshot: config, abortSignal: signal })
+        if (!signal.aborted) await loadRoles()
+      } catch (err) {
+        if (!signal.aborted) setDeleteRoleError({ id: roleId, message: sanitizeAdminErrorMessage(err, "") })
       } finally {
-        setDeletingRoleId(null)
+        if (!signal.aborted) setDeletingRoleId(null)
       }
     },
-    [loadRoles]
+    [config, loadRoles]
   )
 
   const userRoleOptions = React.useMemo(() => [
@@ -468,7 +457,21 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
     {
       title: t("settings:admin.users.username", "Username"),
       dataIndex: "username",
-      key: "username"
+      key: "username",
+      render: (username: string, record: AdminUserSummary) => (
+        <>
+          {username}
+          {record.security_locked_at ? (
+            <>
+              {" "}
+              <Badge variant="danger">{t("settings:admin.users.lockedLabel", "Locked")}</Badge>
+              <span className="sr-only">
+                {t("settings:admin.users.lockedSince", "since {{time}}", { time: record.security_locked_at })}
+              </span>
+            </>
+          ) : null}
+        </>
+      )
     },
     {
       title: t("settings:admin.users.email", "Email"),
@@ -534,6 +537,17 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
       title: t("settings:admin.users.actions", "Actions"),
       key: "actions",
       render: (_: any, record: AdminUserSummary) => (
+        <Space size="small">
+        {record.security_locked_at ? (
+          <Button
+            size="small"
+            aria-label={t("settings:admin.users.unlockUser", "Unlock {{username}}", { username: record.username })}
+            disabled={!config || updatingUserId !== null}
+            onClick={() => handleUnlockUser(record)}
+          >
+            {t("settings:admin.users.unlock", "Unlock")}
+          </Button>
+        ) : null}
         <Popconfirm
           title={t(
             "settings:admin.users.resetPasswordConfirm",
@@ -547,10 +561,11 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
             {t("settings:admin.users.resetPassword", "Reset password")}
           </Button>
         </Popconfirm>
+        </Space>
       )
     }
     ],
-    [t, updatingUserId, userRoleOptions, config, handleChangeUserRole, handleToggleUserActive, handleResetUserPassword]
+    [t, updatingUserId, userRoleOptions, config, handleChangeUserRole, handleToggleUserActive, handleUnlockUser, handleResetUserPassword]
   )
 
   const rolesColumns = React.useMemo(
@@ -594,29 +609,40 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
         key: "actions",
         render: (_: any, record: AdminRole) =>
           record.is_system ? null : (
-            <Popconfirm
-              title={t(
-                "settings:admin.roles.deleteConfirmTitle",
-                "Delete role?"
+            <>
+              <Popconfirm
+                title={t(
+                  "settings:admin.roles.deleteConfirmTitle",
+                  "Delete role?"
+                )}
+                description={t(
+                  "settings:admin.roles.deleteConfirmDescription",
+                  "This will remove the role from the server. Existing users will lose this role."
+                )}
+                okText={t("common:confirm", "Confirm")}
+                okButtonProps={{ "aria-label": t("common:confirm", "Confirm") }}
+                cancelText={t("common:cancel", "Cancel")}
+                onConfirm={() => handleDeleteRole(record.id)}>
+                <Button
+                  danger
+                  size="small"
+                  aria-label={t("common:delete", "Delete")}
+                  aria-busy={deletingRoleId === record.id}
+                  disabled={deletingRoleId !== null && deletingRoleId !== record.id}
+                  loading={deletingRoleId === record.id}>
+                  {t("common:delete", "Delete")}
+                </Button>
+              </Popconfirm>
+              {deleteRoleError?.id === record.id && (
+                <Alert variant="error" title={t("settings:adminRbac.roleDeleteFailed", "Failed to delete role")}>
+                  {deleteRoleError.message}
+                </Alert>
               )}
-              description={t(
-                "settings:admin.roles.deleteConfirmDescription",
-                "This will remove the role from the server. Existing users will lose this role."
-              )}
-              okText={t("common:confirm", "Confirm")}
-              cancelText={t("common:cancel", "Cancel")}
-              onConfirm={() => handleDeleteRole(record.id)}>
-              <Button
-                danger
-                size="small"
-                loading={deletingRoleId === record.id}>
-                {t("common:delete", "Delete")}
-              </Button>
-            </Popconfirm>
+            </>
           )
       }
     ],
-    [t, handleDeleteRole, deletingRoleId]
+    [t, handleDeleteRole, deletingRoleId, deleteRoleError]
   )
 
   const mediaBudgetUserOptions = React.useMemo(
@@ -836,13 +862,11 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
                   )}
                   <Button
                     size="small"
-                    onClick={() =>
-                      loadUsers(usersPage, usersPageSize, userRoleFilter, userActiveFilter)
-                    }
+                    onClick={() => void usersQuery.refetch()}
                     disabled={usersLoading}>
                     {t("common:refresh", "Refresh")}
                   </Button>
-                  <Button size="small" onClick={loadRoles} disabled={rolesLoading}>
+                  <Button size="small" onClick={() => void loadRoles()} disabled={rolesLoading}>
                     {t("settings:admin.roles.refresh", "Refresh roles")}
                   </Button>
                 </Space>
@@ -855,13 +879,7 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
                     message={usersError}
                     primaryAction={{
                       label: t("common:retry", "Retry"),
-                      onClick: () =>
-                        loadUsers(
-                          usersPage,
-                          usersPageSize,
-                          userRoleFilter,
-                          userActiveFilter
-                        )
+                      onClick: () => void usersQuery.refetch()
                     }}
                   />
                 )}
@@ -939,13 +957,7 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
                       }
                       primaryAction={{
                         label: t("common:refresh", "Refresh"),
-                        onClick: () =>
-                          loadUsers(
-                            usersPage,
-                            usersPageSize,
-                            userRoleFilter,
-                            userActiveFilter
-                          )
+                        onClick: () => void usersQuery.refetch()
                       }}
                     />
                   )}
@@ -1011,11 +1023,18 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
                         type="primary"
                         size="small"
                         htmlType="submit"
+                        aria-label={t("settings:admin.roles.create", "Create role")}
+                        aria-busy={creatingRole}
                         loading={creatingRole}>
                         {t("settings:admin.roles.create", "Create role")}
                       </Button>
                     </Form.Item>
                   </Form>
+                  {createRoleError !== null && (
+                    <Alert variant="error" title={t("settings:adminRbac.roleCreateFailed", "Failed to create role")}>
+                      {createRoleError}
+                    </Alert>
+                  )}
                 </Space>
               </Space>
             </Card>
@@ -1153,12 +1172,17 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
           onOk={() => userChangeForm.submit()}
         >
           <p>
-            {"is_active" in userChange.patch
+            {"security_unlock" in userChange.patch
+              ? t("settings:admin.users.unlock", "Unlock")
+              : "is_active" in userChange.patch
               ? (userChange.patch.is_active ? t("settings:admin.users.activate", "Activate") : t("settings:admin.users.deactivate", "Deactivate"))
               : t("settings:admin.users.changeRole", "Change role")}
             {": "}{userChange.user.username}
             {"role" in userChange.patch ? " → " + userChange.patch.role : ""}
           </p>
+          {"security_unlock" in userChange.patch && (
+            <p>{t("settings:admin.users.unlockBody", "Unlocking lets the account sign in again. Sessions and tokens from before the lock stay dead, and API keys created in the 7 days before the lock stay suspended until the user restores them.")}</p>
+          )}
           <Form form={userChangeForm} name="admin-user-change" layout="vertical" onFinish={confirmUserChange} disabled={updatingUserId !== null}>
             {userChangeError && <Alert variant="error" title={userChangeError} />}
             <Form.Item name="reason" label={t("settings:admin.users.auditReason", "Audit reason")} rules={[{
@@ -1246,7 +1270,7 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
               })
               setCreateUserOpen(false)
               createUserForm.resetFields()
-              await loadUsers(usersPage, usersPageSize, userRoleFilter, userActiveFilter)
+              await refreshUsersAfterWrite()
               message.success(t("settings:admin.users.created", "User created"))
             } catch (err) {
               setCreateUserError(sanitizeAdminErrorMessage(err, t("settings:admin.users.createFailed", "Unable to create user")))

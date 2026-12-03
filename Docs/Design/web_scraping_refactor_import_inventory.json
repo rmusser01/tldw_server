@@ -13,7 +13,7 @@
       {
         "import_kind": "from",
         "imported_name": "is_content_page",
-        "line": 42,
+        "line": 48,
         "module": "tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib",
         "path": "tldw_Server_API/app/services/enhanced_web_scraping_service.py",
         "target_name": "Article_Extractor_Lib"
@@ -535,7 +535,7 @@
       {
         "import_kind": "from",
         "imported_name": "perform_websearch",
-        "line": 202,
+        "line": 210,
         "module": "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs",
         "path": "tldw_Server_API/app/core/RAG/rag_service/media_search.py",
         "target_name": "WebSearch_APIs"
@@ -543,7 +543,7 @@
       {
         "import_kind": "from",
         "imported_name": "perform_websearch",
-        "line": 292,
+        "line": 300,
         "module": "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs",
         "path": "tldw_Server_API/app/core/RAG/rag_service/media_search.py",
         "target_name": "WebSearch_APIs"
@@ -575,7 +575,7 @@
       {
         "import_kind": "from",
         "imported_name": "perform_websearch",
-        "line": 378,
+        "line": 380,
         "module": "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs",
         "path": "tldw_Server_API/app/core/RAG/rag_service/research_agent.py",
         "target_name": "WebSearch_APIs"
@@ -583,7 +583,7 @@
       {
         "import_kind": "from",
         "imported_name": "process_web_search_results",
-        "line": 378,
+        "line": 380,
         "module": "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs",
         "path": "tldw_Server_API/app/core/RAG/rag_service/research_agent.py",
         "target_name": "WebSearch_APIs"
@@ -591,7 +591,7 @@
       {
         "import_kind": "from",
         "imported_name": "perform_websearch",
-        "line": 447,
+        "line": 449,
         "module": "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs",
         "path": "tldw_Server_API/app/core/RAG/rag_service/research_agent.py",
         "target_name": "WebSearch_APIs"
@@ -599,7 +599,7 @@
       {
         "import_kind": "from",
         "imported_name": "process_web_search_results",
-        "line": 447,
+        "line": 449,
         "module": "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs",
         "path": "tldw_Server_API/app/core/RAG/rag_service/research_agent.py",
         "target_name": "WebSearch_APIs"
@@ -607,7 +607,7 @@
       {
         "import_kind": "from",
         "imported_name": "search_discussions",
-        "line": 517,
+        "line": 519,
         "module": "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs",
         "path": "tldw_Server_API/app/core/RAG/rag_service/research_agent.py",
         "target_name": "WebSearch_APIs"
@@ -634,6 +634,14 @@
         "line": 376,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/app/core/Workflows/adapters/rag/search.py",
+        "target_name": "WebSearch_APIs"
+      },
+      {
+        "import_kind": "from",
+        "imported_name": "WebSearch_APIs",
+        "line": 171,
+        "module": "tldw_Server_API.app.core.Web_Scraping",
+        "path": "tldw_Server_API/tests/Moderation/surfaces/test_direct_adapter_migrations.py",
         "target_name": "WebSearch_APIs"
       },
       {
@@ -1121,7 +1129,7 @@
       {
         "import_kind": "from",
         "imported_name": "EnhancedWebScraper",
-        "line": 48,
+        "line": 54,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/app/services/enhanced_web_scraping_service.py",
         "target_name": "enhanced_web_scraping"
@@ -1129,7 +1137,7 @@
       {
         "import_kind": "from",
         "imported_name": "JobPriority",
-        "line": 48,
+        "line": 54,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/app/services/enhanced_web_scraping_service.py",
         "target_name": "enhanced_web_scraping"
@@ -1137,7 +1145,7 @@
       {
         "import_kind": "from",
         "imported_name": "JobStatus",
-        "line": 48,
+        "line": 54,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/app/services/enhanced_web_scraping_service.py",
         "target_name": "enhanced_web_scraping"
@@ -1145,7 +1153,7 @@
       {
         "import_kind": "from",
         "imported_name": "ScrapingJob",
-        "line": 48,
+        "line": 54,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/app/services/enhanced_web_scraping_service.py",
         "target_name": "enhanced_web_scraping"
@@ -1153,7 +1161,7 @@
       {
         "import_kind": "from",
         "imported_name": "create_enhanced_scraper",
-        "line": 48,
+        "line": 54,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/app/services/enhanced_web_scraping_service.py",
         "target_name": "enhanced_web_scraping"
@@ -2403,7 +2411,7 @@
       {
         "import_kind": "from",
         "imported_name": "build_browser_headers",
-        "line": 37,
+        "line": 35,
         "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
         "path": "tldw_Server_API/app/core/WebSearch/Web_Search.py",
         "target_name": "ua_profiles"
@@ -2411,7 +2419,7 @@
       {
         "import_kind": "from",
         "imported_name": "pick_ua_profile",
-        "line": 37,
+        "line": 35,
         "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
         "path": "tldw_Server_API/app/core/WebSearch/Web_Search.py",
         "target_name": "ua_profiles"
@@ -2419,7 +2427,7 @@
       {
         "import_kind": "from",
         "imported_name": "build_browser_headers",
-        "line": 46,
+        "line": 44,
         "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
         "path": "tldw_Server_API/app/core/Web_Scraping/WebSearch_APIs.py",
         "target_name": "ua_profiles"
@@ -2427,7 +2435,7 @@
       {
         "import_kind": "from",
         "imported_name": "pick_ua_profile",
-        "line": 46,
+        "line": 44,
         "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
         "path": "tldw_Server_API/app/core/Web_Scraping/WebSearch_APIs.py",
         "target_name": "ua_profiles"

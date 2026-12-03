@@ -1,5 +1,5 @@
 import { browser } from "wxt/browser"
-import { noteSessionReplaced } from "@/services/tldw/session-identity"
+import { isAccountLockedError, noteAccountLocked, noteSessionReplaced } from "@/services/tldw/session-identity"
 import { captureDocumentGetSignal } from "./document-get-scope"
 import { createSafeStorage } from "@/utils/safe-storage"
 import { formatErrorMessage } from "@/utils/format-error-message"
@@ -25,6 +25,7 @@ import {
   type DirectRuntimeStorage
 } from "@/services/tldw/direct-browser-config"
 import {
+  hasInvalidatedRefreshSession,
   hasNewerCurrentAccessToken,
   invalidateRefreshSessionIfCurrent,
   storeRefreshRotationIfCurrent,
@@ -702,6 +703,11 @@ const refreshAuthDirect = async (
               throw createServicePromptScopeChangedError()
             }
             noteSessionReplaced(error)
+          } else if (isAccountLockedError(error)) {
+            if (!await invalidateRefreshSessionIfCurrent(storage, cfg, assertCurrent)) {
+              throw createServicePromptScopeChangedError()
+            }
+            noteAccountLocked()
           }
           throw error
         } finally {
@@ -769,6 +775,12 @@ export const createDirectRuntime = (
         signal,
         assertCurrent
       )
+    },
+    // Signs this browser out: the marker drops the tokens at config resolution
+    // and its config-updated event sends the shell to /login.
+    onAccountLocked: async () => {
+      if (!originalConfig || await hasInvalidatedRefreshSession(storage, originalConfig)) return
+      if (await invalidateRefreshSessionIfCurrent(storage, originalConfig, assertCurrent)) noteAccountLocked()
     }
   }
 }

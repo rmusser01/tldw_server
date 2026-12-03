@@ -28,45 +28,47 @@ const SplashCanvas: React.FC<SplashCanvasProps> = ({ effectName, effectConfig, a
     []
   );
 
-  // Load the effect module
   useEffect(() => {
     let cancelled = false;
+    let stopObserving: (() => void) | undefined;
     loadEffect(effectName).then((effect) => {
-      if (cancelled || !effect) return;
-      effectRef.current = effect;
       const canvas = canvasRef.current;
-      if (canvas) {
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          // Size canvas to fill parent
-          const rect = canvas.parentElement?.getBoundingClientRect();
-          canvas.width = rect?.width ?? window.innerWidth;
-          canvas.height = rect?.height ?? window.innerHeight;
-          effect.init(ctx, canvas.width, canvas.height, effectConfig);
-          setReady(true);
-        }
+      const parent = canvas?.parentElement;
+      const ctx = canvas?.getContext("2d");
+      if (cancelled || !effect || !canvas || !parent || !ctx) return;
+
+      let initialized = false;
+      const resize = () => {
+        const rect = parent.getBoundingClientRect();
+        const width = Math.round(rect.width);
+        const height = Math.round(rect.height);
+        if (initialized && canvas.width === width && canvas.height === height) return;
+        if (initialized) effect.dispose();
+        canvas.width = width;
+        canvas.height = height;
+        effect.init(ctx, width, height, effectConfig);
+        initialized = true;
+      };
+      effectRef.current = effect;
+      resize();
+      if (typeof ResizeObserver === "function") {
+        const observer = new ResizeObserver(resize);
+        observer.observe(parent);
+        stopObserving = () => observer.disconnect();
+      } else {
+        window.addEventListener("resize", resize);
+        stopObserving = () => window.removeEventListener("resize", resize);
       }
+      setReady(true);
     });
     return () => {
       cancelled = true;
+      stopObserving?.();
       effectRef.current?.dispose();
       effectRef.current = null;
       setReady(false);
     };
   }, [effectName, effectConfig]);
-
-  // Resize handler
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const onResize = () => {
-      const rect = canvas.parentElement?.getBoundingClientRect();
-      canvas.width = rect?.width ?? window.innerWidth;
-      canvas.height = rect?.height ?? window.innerHeight;
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
 
   // Animation loop
   useAnimationFrame((elapsed, dt) => {

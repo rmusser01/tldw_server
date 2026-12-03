@@ -17,6 +17,7 @@ from typing import Callable
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.Claims_Extraction.claims_service import (
     evaluate_claims_alerts_for_scheduler,
     send_claims_alert_email_digest_for_scheduler,
@@ -79,6 +80,9 @@ async def run_claims_alerts_once(
     window_val = int(window_sec or settings.get("CLAIMS_ALERTS_WINDOW_SEC", 3600))
     baseline_val = int(baseline_sec or settings.get("CLAIMS_ALERTS_BASELINE_SEC", 86400))
     processed = 0
+    # Locked and deactivated owners (TASK-15852): no evaluation, which creates alert events, and no email. One read
+    # per run; it fails open, so a read that cannot be made pauses nobody.
+    blocked = await asyncio.to_thread(blocked_owners.blocked_owner_ids)
     if content_db_settings.backend_type == BackendType.POSTGRESQL:
         try:
             with managed_media_database(
@@ -88,6 +92,9 @@ async def run_claims_alerts_once(
             ) as db:
                 user_ids = db.list_claims_monitoring_user_ids()
                 for user_id in user_ids:
+                    if blocked_owners.is_blocked(blocked, user_id):
+                        logger.debug("claims_alerts: skipped user {}: {}", user_id, blocked_owners.OWNER_BLOCKED_REASON)
+                        continue
                     try:
                         await asyncio.to_thread(
                             eval_fn,
@@ -113,6 +120,9 @@ async def run_claims_alerts_once(
     else:
         user_ids = _enumerate_sqlite_user_ids()
         for user_id in user_ids:
+            if blocked_owners.is_blocked(blocked, user_id):
+                logger.debug("claims_alerts: skipped user {}: {}", user_id, blocked_owners.OWNER_BLOCKED_REASON)
+                continue
             try:
                 with managed_media_database(
                     client_id=str(settings.get("SERVER_CLIENT_ID", "SERVER_API_V1")),

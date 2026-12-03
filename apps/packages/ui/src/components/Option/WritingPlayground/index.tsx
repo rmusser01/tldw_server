@@ -46,7 +46,7 @@ import {
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useServerOnline } from "@/hooks/useServerOnline"
 import { READY_STATE_LABEL } from "@/design-system"
-import { RouteLeavePrompt } from "@/entries/shared/route-leave-prompt"
+import { RouteLeaveGuard } from "@/entries/shared/route-leave-guard"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { MarkdownPreview } from "@/components/Common/MarkdownPreview"
 import { Alert as DesignSystemAlert } from "@/components/ui/primitives"
@@ -472,7 +472,7 @@ export const WritingPlayground = () => {
     chatMode,
     createSessionMutation, renameSessionMutation, deleteSessionMutation,
     cloneSessionMutation, saveSessionMutation,
-    savingSessionIdRef,
+    savingSessionIdRef, sessionSaveError, retrySessionSave, hasPendingSessionSaves, flushNextSave,
     handleSelectSession, openRenameModal,
     applyPromptValue, updateSetting,
     handleTemplateChange, handleThemeChange, handleChatModeChange,
@@ -2505,7 +2505,22 @@ export const WritingPlayground = () => {
     ]
   )
 
-  const hasUnsavedWritingChanges = isDirty || isSceneDirty || saveSessionMutation.isPending
+  const hasUnsavedWritingChanges =
+    isDirty || isSceneDirty || hasPendingSessionSaves || saveSessionMutation.isPending
+  const finishWritingBeforeLeave = async () => {
+    if (isSceneDirty || (isWritingRequestBusy && isDirty)) {
+      const discard = window.confirm(t(
+        "option:writingPlayground.leaveUnsavedWriting", "Leave and discard unsaved writing changes?"
+      ))
+      if (!discard) return false
+    }
+    if (await flushNextSave()) return true
+    if (!sessionSaveError) return false
+    return window.confirm(t(
+      "option:writingPlayground.leaveWithFailedSessionDraft",
+      "Your session edits are still unsaved. Leave this page and keep them in this tab until you return?"
+    ))
+  }
   React.useEffect(() => {
     if (!hasUnsavedWritingChanges) return
     const protectDraft = (event: BeforeUnloadEvent) => {
@@ -3321,12 +3336,7 @@ export const WritingPlayground = () => {
 
   return (
     <div className={cn("writing-playground flex flex-col h-full", activeThemeClassName)}>
-      {hasUnsavedWritingChanges && (
-        <RouteLeavePrompt
-          when
-          message={t("option:writingPlayground.leaveUnsavedWriting", "Leave and discard unsaved writing changes?")}
-        />
-      )}
+      <RouteLeaveGuard when={hasUnsavedWritingChanges} onLeave={finishWritingBeforeLeave} />
       {activeThemeCss ? <style>{activeThemeCss}</style> : null}
       {showOffline && (
         <div className="p-4">
@@ -3699,7 +3709,18 @@ export const WritingPlayground = () => {
                   {sceneSaveStatusLabel}
                 </span>
               ) : null}
-              {saveStatusLabel && (<span>{saveStatusLabel}</span>)}
+              {sessionSaveError ? (
+                <>
+                  <span role="status">
+                    {sessionSaveError.conflict
+                      ? t("option:writingPlayground.sessionSaveConflict", "{{name}} changed on the server. Retry to apply your edits to the latest version.", { name: sessionSaveError.sessionName })
+                      : t("option:writingPlayground.sessionSaveError", "Could not save {{name}}. Your edits are still available.", { name: sessionSaveError.sessionName })}
+                  </span>
+                  <Button size="small" onClick={() => void retrySessionSave()}>
+                    {t("common:retry", "Retry")}
+                  </Button>
+                </>
+              ) : saveStatusLabel && (<span>{saveStatusLabel}</span>)}
               <span className="text-text-muted/60">{t("option:writingPlayground.shortcutsHint", "Ctrl+Enter to generate")}</span>
             </div>
           </div>

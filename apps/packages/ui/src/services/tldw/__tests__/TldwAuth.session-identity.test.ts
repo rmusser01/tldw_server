@@ -79,6 +79,18 @@ describe("TldwAuthService session identity", () => {
     expect(localStorage.getItem("tldw:install-id")).toBeTruthy()
   })
 
+  it("sends the code with the link only when one is given", async () => {
+    const auth = await makeAuth()
+    await auth.verifyMagicLink("t", undefined, "123456")
+    await auth.verifyMagicLink("t")
+    await auth.verifyMagicLink("t", undefined, "")
+    expect(mocks.bgRequest.mock.calls.map((call) => call[0].body)).toEqual([
+      { token: "t", mfa_token: "123456" },
+      { token: "t" },
+      { token: "t" }
+    ])
+  })
+
   it("clears the replaced-session notice after a successful login", async () => {
     localStorage.setItem("tldw:session-replaced", "1")
     const auth = await makeAuth()
@@ -87,6 +99,16 @@ describe("TldwAuthService session identity", () => {
       "@/services/tldw/session-identity"
     )
     expect(hasSessionReplacedNotice()).toBe(false)
+  })
+
+  it("a successful magic-link sign-in clears the account-locked notice", async () => {
+    const { accountLockedNotice, noteAccountLocked } = await import(
+      "@/services/tldw/session-identity"
+    )
+    noteAccountLocked("mail-failed")
+    const auth = await makeAuth()
+    await auth.verifyMagicLink("synthetic-token")
+    expect(accountLockedNotice()).toBeNull()
   })
 
   it("records session_replaced when refresh is refused with it", async () => {

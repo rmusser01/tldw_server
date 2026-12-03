@@ -1,122 +1,50 @@
 name: backend-required
 
+# A lane of required-checks.yml (TASK-15788), which runs it when backend paths changed. The
+# license wait, change detection, the backlog task-id check and the quickstart dry check live in
+# the orchestrator's detect job, the CI/backlog contract tests in the pre-commit lane, and the
+# queue-tick in the orchestrator. `verdict` is the backend-required job's result: that job still
+# judges the four main-only test jobs, as the required check did.
 on:
-  pull_request:
-    branches:
-      - main
-      - dev
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      base_sha:
-        description: Exact base commit for change detection (manual diagnostic dispatches)
-        required: false
+      backend_changed:
+        description: Whether backend paths changed.
         type: string
+        required: true
+      chacha_owner_scope_changed:
+        description: Whether paths that run the ChaCha owner-isolation PostgreSQL job changed.
+        type: string
+        required: true
+      rag_pipeline_changed:
+        description: Whether paths that run the RAG pipeline job changed.
+        type: string
+        required: true
+      chat_executors_changed:
+        description: Whether paths that run the chat executors job changed.
+        type: string
+        required: true
+    outputs:
+      verdict:
+        description: The backend-required job's result, which the orchestrator's aggregate requires to be success.
+        value: ${{ jobs.backend-required.result }}
 
 permissions:
   contents: read
 
-concurrency:
-  group: backend-required-${{ github.event_name }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number || github.ref || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  # The pull_request path reports to the PR, so it is the one branch protection
-  # sees -- but it used to start every gate immediately, in parallel with the
-  # license audit it is supposed to follow. This makes it wait for the verdict.
-  await_license:
-    if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/license-first-await.yml
-    permissions:
-      contents: read
-      statuses: read
-
-  changes:
-    name: Detect Gate Changes
-    needs: [await_license]
-    if: >-
-      always() && !cancelled() &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'pull_request' && needs.await_license.outputs.license_passed == 'true')
-      )
-    runs-on: ubuntu-latest
-    outputs:
-      backend_changed: ${{ steps.detect.outputs.backend_changed }}
-      frontend_changed: ${{ steps.detect.outputs.frontend_changed }}
-      e2e_changed: ${{ steps.detect.outputs.e2e_changed }}
-      security_relevant_changed: ${{ steps.detect.outputs.security_relevant_changed }}
-      coverage_required: ${{ steps.detect.outputs.coverage_required }}
-      chacha_owner_scope_changed: ${{ steps.detect.outputs.chacha_owner_scope_changed }}
-      rag_pipeline_changed: ${{ steps.detect.outputs.rag_pipeline_changed }}
-      chat_executors_changed: ${{ steps.detect.outputs.chat_executors_changed }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          fetch-depth: 0
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - id: detect
-        name: Classify changed files
-        uses: ./.github/actions/detect-required-gate-changes
-      # Every PR runs this job, backlog-only ones included, while backend-required's own
-      # steps skip when no backend path changed; so the task id check lives here (TASK-13960).
-      - name: Check backlog task ids are unique
-        run: python3 Helper_Scripts/ci/check_backlog_task_ids.py .
-
-      - name: Check dev quickstart target
-        if: github.base_ref == 'dev'
-        run: make -n quickstart-install
-
-      - name: Check dev workflow and backlog contracts
-        if: github.base_ref == 'dev'
-        shell: bash
-        env:
-          BACKLOG_TASK_FORMAT_BASE: ${{ github.event.pull_request.base.sha }}
-          PYTHONPATH: tools/backlog-py/src
-          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
-        run: |
-          tests=()
-          ci_changes=$(git diff --name-only --no-renames HEAD^1 HEAD -- .github/ Helper_Scripts/ci/ tldw_Server_API/tests/CI/)
-          if [[ -n "$ci_changes" ]]; then
-            tests+=(
-              tldw_Server_API/tests/CI/test_license_first_workflow_contracts.py
-              tldw_Server_API/tests/CI/test_merge_queue_gate_workflows.py
-            )
-          fi
-          task_changes=$(git diff --name-only --no-renames HEAD^1 HEAD -- ':(glob)backlog/tasks/*.md' tools/backlog-py/)
-          if [[ -n "$task_changes" ]]; then
-            tests+=(tldw_Server_API/tests/CI/test_backlog_task_format_ratchet.py)
-          fi
-          if (( ${#tests[@]} == 0 )); then
-            exit 0
-          fi
-          contract_venv="$RUNNER_TEMP/dev-ci-contracts"
-          python3 -m venv "$contract_venv"
-          "$contract_venv/bin/python" -m pip install 'pytest>=9.0.3,<9.1' 'PyYAML>=6.0.0' 'defusedxml>=0.7.0'
-          PATH="$contract_venv/bin:$PATH" python -m pytest -q --confcutdir=tldw_Server_API/tests/CI "${tests[@]}"
-
   # The complete timezone axis has its own budget; backend-required still rejects
   # any missing or unsuccessful result before its other gates (TASK-13260.278.18.83.45).
   non-utc-tests:
     name: Backend timestamps (non-UTC)
     runs-on: ubuntu-latest
-    needs: [changes, await_license]
     if: >-
-      always() && !cancelled() &&
       github.base_ref != 'dev' &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'pull_request' && needs.await_license.outputs.license_passed == 'true')
-      ) &&
-      (
-        needs.changes.result == 'success' &&
-        needs.changes.outputs.backend_changed == 'true'
-      )
+      inputs.backend_changed == 'true'
     timeout-minutes: 30
     steps:
       - name: Checkout
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
@@ -124,14 +52,14 @@ jobs:
           persist-credentials: false
 
       - name: Install FFmpeg and PortAudio (Linux)
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         uses: ./.github/actions/setup-ffmpeg
         with:
           install-ffmpeg: 'false'
           install-portaudio: 'true'
 
       - name: Setup Python and dependencies
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         uses: ./.github/actions/setup-python-deps
         with:
           python-version: "3.12"
@@ -153,7 +81,7 @@ jobs:
       # decorative. `backend-required` is enforced gate 1 of 6 per
       # Docs/Development/CI_REQUIRED_GATES.md.
       - name: Confirm the runner is not on UTC
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         env:
           TZ: America/Los_Angeles
         shell: bash
@@ -181,7 +109,7 @@ jobs:
       # Grow this list as timestamp coverage grows; shrink the exclusions as those five
       # get fixed.
       - name: Timestamp-sensitive tests under a non-UTC timezone
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         env:
           TZ: America/Los_Angeles
           PYTHONPATH: .
@@ -243,23 +171,14 @@ jobs:
   chacha-owner-isolation:
     name: ChaCha owner isolation (PostgreSQL)
     runs-on: ubuntu-latest
-    needs: [changes, await_license]
     if: >-
-      always() && !cancelled() &&
       github.base_ref != 'dev' &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'pull_request' && needs.await_license.outputs.license_passed == 'true')
-      ) &&
-      (
-        needs.changes.result == 'success' &&
-        needs.changes.outputs.backend_changed == 'true' &&
-        needs.changes.outputs.chacha_owner_scope_changed == 'true'
-      )
+      inputs.backend_changed == 'true' &&
+      inputs.chacha_owner_scope_changed == 'true'
     timeout-minutes: 40
     services:
       postgres:
-        image: ${{ needs.changes.result == 'success' && needs.changes.outputs.backend_changed == 'true' && needs.changes.outputs.chacha_owner_scope_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
+        image: ${{ inputs.backend_changed == 'true' && inputs.chacha_owner_scope_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
         env:
           POSTGRES_USER: tldw_user
           POSTGRES_PASSWORD: TestPassword123!
@@ -366,23 +285,14 @@ jobs:
   rag-pipeline:
     name: RAG pipeline (golden + pipeline tests)
     runs-on: ubuntu-latest
-    needs: [changes, await_license]
     if: >-
-      always() && !cancelled() &&
       github.base_ref != 'dev' &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'pull_request' && needs.await_license.outputs.license_passed == 'true')
-      ) &&
-      (
-        needs.changes.result == 'success' &&
-        needs.changes.outputs.backend_changed == 'true' &&
-        needs.changes.outputs.rag_pipeline_changed == 'true'
-      )
+      inputs.backend_changed == 'true' &&
+      inputs.rag_pipeline_changed == 'true'
     timeout-minutes: 20
     services:
       postgres:
-        image: ${{ needs.changes.result == 'success' && needs.changes.outputs.backend_changed == 'true' && needs.changes.outputs.rag_pipeline_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
+        image: ${{ inputs.backend_changed == 'true' && inputs.rag_pipeline_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
         env:
           POSTGRES_USER: tldw_user
           POSTGRES_PASSWORD: TestPassword123!
@@ -590,23 +500,14 @@ jobs:
   chat-executors:
     name: Chat executors (golden + chat service tests)
     runs-on: ubuntu-latest
-    needs: [changes, await_license]
     if: >-
-      always() && !cancelled() &&
       github.base_ref != 'dev' &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'pull_request' && needs.await_license.outputs.license_passed == 'true')
-      ) &&
-      (
-        needs.changes.result == 'success' &&
-        needs.changes.outputs.backend_changed == 'true' &&
-        needs.changes.outputs.chat_executors_changed == 'true'
-      )
+      inputs.backend_changed == 'true' &&
+      inputs.chat_executors_changed == 'true'
     timeout-minutes: 40
     services:
       postgres:
-        image: ${{ needs.changes.result == 'success' && needs.changes.outputs.backend_changed == 'true' && needs.changes.outputs.chat_executors_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
+        image: ${{ inputs.backend_changed == 'true' && inputs.chat_executors_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
         env:
           POSTGRES_USER: tldw_user
           POSTGRES_PASSWORD: TestPassword123!
@@ -761,16 +662,14 @@ jobs:
   backend-required:
     name: backend-required
     runs-on: ubuntu-latest
-    needs: [changes, await_license, non-utc-tests, chacha-owner-isolation, rag-pipeline, chat-executors]
-    # Report failures for licensing or change detection instead of skipping the required check.
-    if: >-
-      always() && !cancelled() &&
-      (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+    needs: [non-utc-tests, chacha-owner-isolation, rag-pipeline, chat-executors]
+    # always(): it judges its four main-only test jobs below, so it must run when one failed.
+    if: always() && !cancelled()
     # A passing run took 28 minutes on 2026-11-03, and #3412 hit 30 twice at the non-UTC step.
     timeout-minutes: 45
     services:
       postgres:
-        image: ${{ github.base_ref != 'dev' && needs.changes.result == 'success' && needs.changes.outputs.backend_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
+        image: ${{ github.base_ref != 'dev' && inputs.backend_changed == 'true' && 'mirror.gcr.io/library/postgres:18-bookworm' || '' }}
         env:
           POSTGRES_USER: tldw_user
           POSTGRES_PASSWORD: TestPassword123!
@@ -783,28 +682,10 @@ jobs:
           --health-timeout 3s
           --health-retries 8
     steps:
-      - name: Require the license audit to have passed
-        if: >-
-          github.event_name == 'pull_request' &&
-          needs.await_license.outputs.license_passed != 'true'
-        run: |
-          echo "::error::License audit did not pass for this PR head, so the gates were not run. Fix the licence policy failure and re-run."
-          exit 1
-
-      # Stays directly after the license refusal and before every other step:
-      # no later step uses a status function, so none runs once this has failed.
-      - name: Require change detection to have succeeded
-        if: needs.changes.result != 'success'
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-        run: |
-          echo "::error::The 'changes' job ended as '${CHANGES_RESULT}'. Inspect the failed step for the diff, backlog IDs, or dev preflight. If it found a duplicate task ID, renumber the file it names."
-          exit 1
-
       - name: Require non-UTC timestamp tests to have passed
         if: github.base_ref != 'dev'
         env:
-          BACKEND_CHANGED: ${{ needs.changes.outputs.backend_changed }}
+          BACKEND_CHANGED: ${{ inputs.backend_changed }}
           TIMEZONE_RESULT: ${{ needs.non-utc-tests.result }}
         shell: bash
         run: |
@@ -821,8 +702,8 @@ jobs:
       - name: Require ChaCha owner isolation to have passed
         if: github.base_ref != 'dev'
         env:
-          BACKEND_CHANGED: ${{ needs.changes.outputs.backend_changed }}
-          CHACHA_OWNER_SCOPE_CHANGED: ${{ needs.changes.outputs.chacha_owner_scope_changed }}
+          BACKEND_CHANGED: ${{ inputs.backend_changed }}
+          CHACHA_OWNER_SCOPE_CHANGED: ${{ inputs.chacha_owner_scope_changed }}
           OWNER_ISOLATION_RESULT: ${{ needs.chacha-owner-isolation.result }}
         shell: bash
         run: |
@@ -837,8 +718,8 @@ jobs:
       - name: Require the RAG pipeline gate to have passed
         if: github.base_ref != 'dev'
         env:
-          BACKEND_CHANGED: ${{ needs.changes.outputs.backend_changed }}
-          RAG_PIPELINE_CHANGED: ${{ needs.changes.outputs.rag_pipeline_changed }}
+          BACKEND_CHANGED: ${{ inputs.backend_changed }}
+          RAG_PIPELINE_CHANGED: ${{ inputs.rag_pipeline_changed }}
           RAG_PIPELINE_RESULT: ${{ needs.rag-pipeline.result }}
         shell: bash
         run: |
@@ -853,8 +734,8 @@ jobs:
       - name: Require chat-executors gate to have passed
         if: github.base_ref != 'dev'
         env:
-          BACKEND_CHANGED: ${{ needs.changes.outputs.backend_changed }}
-          CHAT_EXECUTORS_CHANGED: ${{ needs.changes.outputs.chat_executors_changed }}
+          BACKEND_CHANGED: ${{ inputs.backend_changed }}
+          CHAT_EXECUTORS_CHANGED: ${{ inputs.chat_executors_changed }}
           CHAT_EXECUTORS_RESULT: ${{ needs.chat-executors.result }}
         shell: bash
         run: |
@@ -867,11 +748,11 @@ jobs:
           esac
 
       - name: No-op pass (backend unchanged)
-        if: needs.changes.outputs.backend_changed != 'true'
+        if: inputs.backend_changed != 'true'
         run: echo "No backend paths changed; backend-required passed by policy."
 
       - name: Checkout
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
@@ -879,14 +760,14 @@ jobs:
           persist-credentials: false
 
       - name: Install FFmpeg and PortAudio (Linux)
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         uses: ./.github/actions/setup-ffmpeg
         with:
           install-ffmpeg: 'false'
           install-portaudio: 'true'
 
       - name: Setup Python and dependencies
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         uses: ./.github/actions/setup-python-deps
         with:
           python-version: "3.12"
@@ -898,7 +779,7 @@ jobs:
           extras: dev
 
       - name: Test Auth PostgreSQL fixture teardown
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         timeout-minutes: 3
         env:
           PYTHONPATH: .
@@ -926,17 +807,17 @@ jobs:
           PY
 
       - name: Set up Python for dev sanity checks
-        if: github.base_ref == 'dev' && needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref == 'dev' && inputs.backend_changed == 'true'
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
       - name: Check HTTP client patching
-        if: github.base_ref == 'dev' && needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref == 'dev' && inputs.backend_changed == 'true'
         run: python Helper_Scripts/checks/guard_http_client_patching.py
 
       - name: Compile backend modules
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         shell: bash
         run: |
           python - <<'PY'
@@ -946,23 +827,16 @@ jobs:
           PY
 
       - name: Type check changed backend modules
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         id: mypy_changed
         continue-on-error: true
         shell: bash
-        env:
-          DISPATCH_BASE_SHA: ${{ inputs.base_sha }}
         run: |
           set -euo pipefail
+          # The orchestrator calls this lane only for pull requests (TASK-15788), so the base is
+          # the PR's; HEAD^ remains the fallback for an event that carries none.
           BASE_SHA="${{ github.event.pull_request.base.sha || github.event.before }}"
           HEAD_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
-          # A dispatch carries no pull_request payload, so without this the base
-          # would be HEAD^ and only the last commit would be type-checked. The
-          # merge queue passes dev's tip. Empty on every other event, and already
-          # checked to be a 40-character SHA by the `changes` job.
-          if [[ -n "${DISPATCH_BASE_SHA:-}" ]]; then
-            BASE_SHA="$DISPATCH_BASE_SHA"
-          fi
           if [[ -z "${BASE_SHA:-}" || "${BASE_SHA:-}" == "0000000000000000000000000000000000000000" ]]; then
             BASE_SHA="$(git rev-parse HEAD^ 2>/dev/null || true)"
           fi
@@ -993,7 +867,7 @@ jobs:
           mypy --follow-imports=silent --ignore-missing-imports "${CHANGED_PY[@]}"
 
       - name: Enforce tenant isolation ratchets
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         env:
           PYTHONPATH: .
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
@@ -1027,11 +901,10 @@ jobs:
       # The delegated-caller ratchet (TASK-13950.22) does the same for its per-file call counts.
       # The ChaCha split tool and structure pins (TASK-13950.22) guard each move PR.
       # The RAG split tool and structure pins (TASK-13950.24) guard each move PR.
-      # inputs.base_sha is set only on a dispatch (the merge queue passes dev's tip).
       - name: Enforce CI contracts and code ratchets
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         env:
-          BACKLOG_TASK_FORMAT_BASE: ${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          BACKLOG_TASK_FORMAT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           PYTHONPATH: .
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
           TEST_MODE: "true"
@@ -1046,6 +919,14 @@ jobs:
             tldw_Server_API/tests/CI/test_merge_queue_gate_workflows.py \
             tldw_Server_API/tests/CI/test_merge_queue_frontend_required.py \
             tldw_Server_API/tests/CI/test_merge_queue_license_dispatch.py \
+            tldw_Server_API/tests/CI/test_merge_queue_single_gate.py \
+            tldw_Server_API/tests/CI/test_required_checks_workflow.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_plan.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_actions.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_guards.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_workflows.py \
+            tldw_Server_API/tests/CI/test_merge_queue_batch_trees.py \
+            tldw_Server_API/tests/CI/test_license_gate_batch.py \
             tldw_Server_API/tests/lint/test_function_size_ratchet.py \
             tldw_Server_API/tests/lint/test_charactersragdb_surface_ratchet.py \
             tldw_Server_API/tests/lint/test_http_usage_guard.py \
@@ -1077,6 +958,8 @@ jobs:
             tldw_Server_API/tests/Helper_Scripts/test_rag_split.py \
             tldw_Server_API/tests/lint/test_rag_pipeline_structure_pins.py \
             tldw_Server_API/tests/lint/test_chat_executor_structure_pins.py \
+            tldw_Server_API/tests/lint/test_embeddings_structure_pins.py \
+            tldw_Server_API/tests/lint/test_live_network_baseline_ratchet.py \
             tldw_Server_API/tests/DB_Management/test_owner_isolation_skip_fails.py \
             tldw_Server_API/tests/CI/test_path_classifier.py \
             tldw_Server_API/tests/lint/test_env_vars_docs_ratchet.py \
@@ -1102,7 +985,7 @@ jobs:
             tldw_Server_API/tests/AuthNZ/test_websocket_route_auth_matrix.py
 
       - name: Backend unit smoke
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         env:
           PYTHONPATH: .
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
@@ -1119,7 +1002,7 @@ jobs:
       # e88c96500f). The script manages its own minimal child env, so no test
       # env is set at the step level.
       - name: Minimal-env startup smoke
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         run: |
           python Helper_Scripts/ci/minimal_env_smoke.py --timeout 150
 
@@ -1130,37 +1013,10 @@ jobs:
       # backend workflow because it is guaranteed to run on drift-causing PRs
       # and has the server deps installed.
       - name: OpenAPI contract drift gate
-        if: github.base_ref != 'dev' && needs.changes.outputs.backend_changed == 'true'
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         env:
           PYTHONPATH: .
         run: |
           python Helper_Scripts/export_openapi_schema.py \
             --check apps/packages/api-types/openapi.fingerprint.json \
             --check-paths apps/packages/api-types/paths.d.ts
-
-  # Wakes the merge queue when the gate above fails (spec 4.6 of
-  # Docs/superpowers/specs/2026-10-11-merge-queue-approve-held-runs-design.md). A red gate causes
-  # none of the events merge-queue.yml listens for, and GitHub only re-runs a completed run, so
-  # this job cannot retry its own run: it dispatches a queue kick on dev that waits for this run
-  # to complete, then runs the queue. Not required and in no job's `needs`, so it cannot turn the
-  # required check red. Skipped while MERGE_QUEUE is unset or off, for forks, and on dispatches.
-  queue-tick:
-    name: Merge queue tick
-    needs: [backend-required]
-    if: >-
-      always() && !cancelled() &&
-      needs.backend-required.result == 'failure' &&
-      (vars.MERGE_QUEUE == 'dry' || vars.MERGE_QUEUE == 'on') &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Wake the merge queue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: gh api -X POST "repos/${REPOSITORY}/actions/workflows/security-required.yml/dispatches" -f ref=dev -f "inputs[queue_kick]=true" -f "inputs[wait_run]=${RUN_ID}"

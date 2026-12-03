@@ -227,6 +227,11 @@ class HighlightRow:
 
 
 @dataclass
+class ReadingListHighlightRow(HighlightRow):
+    item_title: str
+
+
+@dataclass
 class CollectionTagRow:
     id: int
     user_id: str
@@ -5460,6 +5465,42 @@ class CollectionsDatabase:
         if not new_id:
             raise DatabaseError("Failed to create highlight")
         return self.get_highlight(new_id)
+
+    def list_reading_highlights(
+        self, *, page: int = 1, size: int = 20, q: str | None = None, color: str | None = None
+    ) -> tuple[list[ReadingListHighlightRow], int]:
+        """List the owner's highlights on reading items, in article and original highlight order."""
+        source = (
+            "FROM reading_highlights h JOIN content_items ci ON ci.id = h.item_id AND ci.user_id = h.user_id "
+            "WHERE h.user_id = ? AND ci.origin = 'reading'"
+        )
+        params = [self.user_id]
+        if color:
+            source += " AND COALESCE(NULLIF(h.color, ''), 'yellow') = ?"
+            params.append(color)
+        term = (q or "").strip().lower()
+        if term:
+            if self.backend_type == BackendType.SQLITE:
+                source += " AND INSTR(tldw_unicode_lower(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
+            else:
+                source += " AND STRPOS(LOWER(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
+            params.append(term)
+
+        offset = (page - 1) * size
+        with self._read_snapshot() as connection:
+            total = int(self.backend.execute("SELECT COUNT(*) " + source, tuple(params), connection=connection).scalar)
+            if offset >= total:
+                return [], total
+            rows = self.backend.execute(
+                "SELECT h.id, h.user_id, h.item_id, h.quote, h.start_offset, h.end_offset, h.color, h.note, "
+                "h.created_at, h.anchor_strategy, h.content_hash_ref, h.context_before, h.context_after, h.state, "
+                "COALESCE(NULLIF(ci.title, ''), 'Untitled') AS item_title "
+                + source
+                + " ORDER BY ci.updated_at DESC, ci.id DESC, h.created_at ASC, h.id ASC LIMIT ? OFFSET ?",
+                (*params, size, offset),
+                connection=connection,
+            ).rows
+        return [ReadingListHighlightRow(**row) for row in rows], total
 
     def list_highlights_by_item(self, item_id: int) -> list[HighlightRow]:
         q = (
