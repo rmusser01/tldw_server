@@ -659,7 +659,9 @@ def _output_metadata(row: Any) -> dict[str, Any]:
     return _json_object(_get_value(row, "metadata_json")) or _json_object(read_metadata)
 
 
-def _base_output(row: Any, run_id: int) -> bool:
+def _base_output(row: Any, run_id: int, metadata: dict[str, Any]) -> bool:
+    if metadata.get("origin") not in (None, "watchlists"):
+        return False
     return str(_get_value(row, "run_id")) == str(run_id) and str(_get_value(row, "type") or "").lower() not in {
         "tts_audio",
         "audio",
@@ -682,8 +684,9 @@ def find_canonical_watchlist_output(
             row = collections_db.get_output_artifact(output_id, connection=connection)
         except KeyError:
             return None
-        request = _request_id(_output_metadata(row))
-        if _base_output(row, run_id) and request in {None, audio_request_id, previous_request_id}:
+        metadata = _output_metadata(row)
+        request = _request_id(metadata)
+        if _base_output(row, run_id, metadata) and request in {None, audio_request_id, previous_request_id}:
             return row
         return None
 
@@ -694,10 +697,11 @@ def find_canonical_watchlist_output(
             run_id=run_id, limit=50, offset=offset, connection=connection
         )
         for row in rows:
-            if not _base_output(row, run_id):
+            metadata = _output_metadata(row)
+            if not _base_output(row, run_id, metadata):
                 continue
             base_count += 1
-            request = _request_id(_output_metadata(row))
+            request = _request_id(metadata)
             if audio_request_id and request == audio_request_id:
                 return row
             if previous_request_id and request == previous_request_id and predecessor is None:
@@ -771,7 +775,7 @@ def mirror_audio_projection(
                 # A PostgreSQL output edit can land between selection and this row lock.
                 output = collections_db.get_output_artifact(_get_value(row, "id"), connection=conn, for_update=True)
                 metadata = _output_metadata(output)
-                if not _base_output(output, run_id) or _request_id(metadata) != _request_id(_output_metadata(row)):
+                if not _base_output(output, run_id, metadata) or _request_id(metadata) != _request_id(_output_metadata(row)):
                     return False
                 base = metadata
                 if predecessor and _request_id(metadata) == predecessor:

@@ -306,3 +306,24 @@ def test_output_identity_change_before_row_lock_aborts_both_writes(stores, monke
     assert not mirror_audio_projection(db, outputs, run, projection(run.id, "A"), user_id=1)
     assert db.get_run(run.id).stats_json == run.stats_json
     assert lookup(row.id).metadata_json == row.metadata_json
+
+
+def test_unrelated_output_origin_cannot_become_legacy_watchlist_output(stores):
+    db, outputs, run = stores
+    unrelated = output(outputs, run.id, {"origin": "reading_digest"})
+    assert mirror_audio_projection(db, outputs, run, projection(run.id, "A"), user_id=1)
+    assert outputs.get_output_artifact(unrelated.id).metadata_json == unrelated.metadata_json
+
+
+def test_failed_run_update_rolls_back_the_output_and_next_poll_repairs_both(stores, monkeypatch):
+    db, outputs, run = stores
+    row = output(outputs, run.id, {"audio_request_id": "A"})
+    graph = projection(run.id, "A")
+    with monkeypatch.context() as fail:
+        fail.setattr(db, "update_run", Mock(side_effect=RuntimeError("storage unavailable")))
+        assert not mirror_audio_projection(db, outputs, run, graph, user_id=1)
+    assert db.get_run(run.id).stats_json == run.stats_json
+    assert outputs.get_output_artifact(row.id).metadata_json == row.metadata_json
+    assert mirror_audio_projection(db, outputs, run, graph, user_id=1)
+    assert json.loads(db.get_run(run.id).stats_json)["audio"] == graph
+    assert json.loads(outputs.get_output_artifact(row.id).metadata_json)["audio"] == graph
