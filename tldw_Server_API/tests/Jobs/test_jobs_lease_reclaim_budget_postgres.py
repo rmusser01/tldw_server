@@ -1034,6 +1034,7 @@ def test_postgres_concurrent_maintenance_reconciles_missed_dependent_cancellatio
         queue: str | None = None,
         owner_user_id: str | None = None,
         job_type: str | None = None,
+        conn=None,
     ) -> int:
         nonlocal reconciliation_attempts
         reconciliation_attempts += 1
@@ -1044,6 +1045,7 @@ def test_postgres_concurrent_maintenance_reconciles_missed_dependent_cancellatio
             queue=queue,
             owner_user_id=owner_user_id,
             job_type=job_type,
+            conn=conn,
         )
 
     monkeypatch.setattr(

@@ -1,9 +1,11 @@
 """The disposable archive probe cleanup must reject unrelated resource names."""
 
 import json
+import os
 import runpy
 from pathlib import Path
 from secrets import token_urlsafe
+from types import SimpleNamespace
 
 import pytest
 
@@ -58,7 +60,7 @@ def test_provisioner_rejects_invalid_configuration_before_database_access(monkey
 
 @pytest.mark.asyncio
 async def test_setup_and_cleanup_use_matching_configured_port(monkeypatch, tmp_path):
-    """The real provisioner writes the target and removes that validated manifest."""
+    """Request private POSIX mode; Windows chmod is not private-ACL evidence."""
     provisioner = _load_provisioner(monkeypatch, tmp_path, "5435")
     statements = []
 
@@ -79,14 +81,25 @@ async def test_setup_and_cleanup_use_matching_configured_port(monkeypatch, tmp_p
 
     namespace = provisioner["setup"].__globals__
     monkeypatch.setitem(namespace, "admin_connection", admin_connection)
+    opened = []
+
+    def owned_open(path, flags, mode):
+        opened.append((path, flags, mode))
+        return os.open(path, flags, mode)
+
+    local_os = SimpleNamespace(**vars(os))
+    local_os.open = owned_open
+    monkeypatch.setitem(namespace, "os", local_os)
     # Fix only the resource suffix, retaining the real random credential path.
     original_token = namespace["token_hex"]
     monkeypatch.setitem(namespace, "token_hex", lambda size: "012345abcd" if size == 5 else original_token(size))
     await provisioner["setup"]()
     path = tmp_path / "manifest.json"
-    created = json.loads(path.read_text())
+    created = json.loads(path.read_text(encoding="utf-8"))
     assert created["port"] == 5435
-    assert path.stat().st_mode & 0o077 == 0
+    assert opened == [(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)]
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o077 == 0
     await provisioner["cleanup"]()
     assert not path.exists()
     assert statements[-3:] == [

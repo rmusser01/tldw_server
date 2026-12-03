@@ -81,7 +81,7 @@ def test_safe_read_file_fast_path_utf8(tmp_path: Path, monkeypatch: pytest.Monke
     import tldw_Server_API.app.core.Utils.Utils as utils
 
     f = tmp_path / "doc.txt"
-    f.write_text("plain utf-8 text\n" * 100, encoding="utf-8")
+    f.write_bytes(("plain utf-8 text\n" * 100).encode("utf-8"))
     calls = {"detect": 0}
     real_detect = utils.chardet.detect
 
@@ -93,6 +93,17 @@ def test_safe_read_file_fast_path_utf8(tmp_path: Path, monkeypatch: pytest.Monke
     content = utils.safe_read_file(str(f))
     assert content == "plain utf-8 text\n" * 100
     assert calls["detect"] == 0, "utf-8 fast path must skip detection entirely"
+
+
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n", "\r"])
+def test_safe_read_file_preserves_utf8_line_endings(tmp_path: Path, line_ending: str):
+    from tldw_Server_API.app.core.Utils.Utils import safe_read_file
+
+    text = ("café" + line_ending) * 2
+    path = tmp_path / "line_endings.txt"
+    path.write_bytes(text.encode("utf-8"))
+
+    assert safe_read_file(str(path)) == text
 
 
 def test_safe_read_file_detection_capped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -113,7 +124,15 @@ def test_safe_read_file_detection_capped(tmp_path: Path, monkeypatch: pytest.Mon
     assert sizes and max(sizes) <= 65536, sizes
 
 
-def test_mediawiki_no_precache_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize(
+    ("parser_fails", "cleanup_fails"), [(False, False), (True, False), (False, True)]
+)
+def test_mediawiki_no_precache_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    parser_fails: bool,
+    cleanup_fails: bool,
+):
     """Single-pass import: no pre-count, ExitStack-managed ChromaDBManager, indeterminate progress."""
     from datetime import datetime, timezone
 
@@ -140,6 +159,8 @@ def test_mediawiki_no_precache_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
         def close(self):
             self.closed = True
+            if cleanup_fails:
+                raise ValueError("synthetic cleanup interruption")
 
     class _FakeRepo:
         def __init__(self):
@@ -166,7 +187,16 @@ def test_mediawiki_no_precache_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(Media_Wiki, "sanitize_wiki_name", lambda name: name)
     monkeypatch.setattr(Media_Wiki, "validate_file_path", lambda *a, **k: dump_path)
-    monkeypatch.setattr(Media_Wiki, "parse_mediawiki_dump", lambda *a, **k: iter(items))
+    parse_calls = []
+
+    def parse_items(*args, **kwargs):
+        parse_calls.append((args, kwargs))
+        for item in items:
+            yield item
+            if parser_fails:
+                raise ValueError("synthetic parser interruption")
+
+    monkeypatch.setattr(Media_Wiki, "parse_mediawiki_dump", parse_items)
     monkeypatch.setattr(Media_Wiki, "optimized_chunking", lambda c, o: [{"text": c, "metadata": {}}])
     monkeypatch.setattr(Media_Wiki, "load_checkpoint", lambda p: 0)
     monkeypatch.setattr(Media_Wiki, "save_checkpoint", lambda p, pid: None)
@@ -180,25 +210,37 @@ def test_mediawiki_no_precache_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     )
     monkeypatch.setattr(Media_Wiki, "settings", {"USER_DB_BASE_DIR": str(tmp_path), "SINGLE_USER_FIXED_ID": 1})
 
-    events = list(
-        Media_Wiki.import_mediawiki_dump(
+    events = []
+    total_resource_states = []
+    for event in Media_Wiki.import_mediawiki_dump(
             file_path=str(dump_path),
             wiki_name="TestWiki",
             store_to_db=True,
             store_to_vector_db=True,
             allowed_dir=tmp_path,
             media_writer=_FakeRepo(),
-        )
-    )
+        ):
+        if event.get("type") == "progress_total":
+            total_resource_states.append(created_managers[0].closed)
+        events.append(event)
     # Exactly one ChromaDBManager created for the whole import and closed on exit.
     assert len(created_managers) == 1
     mgr = created_managers[0]
     assert mgr.closed is True
-    assert len(mgr.writes) == 2
+    assert len(mgr.writes) == (1 if parser_fails else 2)
+    assert len(parse_calls) == 1
+    assert all(total_resource_states), "final total must follow resource cleanup"
 
-    # Indeterminate progress while streaming; exact total on summary.
+    if parser_fails or cleanup_fails:
+        expected_types = ["item_result"] * (1 if parser_fails else 2) + ["error"]
+        assert [event["type"] for event in events] == expected_types
+        assert all(event["progress_percent"] is None for event in events[:-1])
+        return
+
+    # Indeterminate item progress; exactly one integer total immediately before summary.
     progress_totals = [e for e in events if e.get("type") == "progress_total"]
-    assert progress_totals and progress_totals[0]["total_pages"] is None
+    assert [event["total_pages"] for event in progress_totals] == [2]
+    assert events[-2] is progress_totals[0]
     item_events = [e for e in events if e.get("type") == "item_result"]
     assert len(item_events) == 2
     assert all(e["progress_percent"] is None for e in item_events)
