@@ -4,11 +4,25 @@ import asyncio
 import os
 from typing import Any
 
-from tldw_Server_API.app.core.Ingestion_Sources.service import acknowledge_archive_enqueue
+from loguru import logger
+
+from tldw_Server_API.app.core.Ingestion_Sources.service import (
+    acknowledge_archive_enqueue,
+    archive_uploads_for_reconciliation,
+    get_source_snapshot_by_id,
+    lock_archive_source,
+    update_source_snapshot,
+)
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 
 DOMAIN = "ingestion_sources"
 JOB_TYPE_SYNC = "sync"
+_ARCHIVE_RECONCILE_PAGE_SIZE = 64
+
+
+def _archive_upload_key(source_id: int, snapshot_id: int) -> str:
+    """Use the immutable domain identity for both queue admission and recovery."""
+    return f"archive-upload:{source_id}:{snapshot_id}"
 
 
 def ingestion_sources_queue() -> str:
@@ -47,8 +61,68 @@ async def dispatch_archive_upload(pool, *, user_id: int, source_id: int, snapsho
     job = await asyncio.to_thread(
         enqueue_ingestion_source_job,
         user_id=user_id, source_id=source_id, payload={"snapshot_id": snapshot_id},
-        idempotency_key=f"archive-upload:{source_id}:{snapshot_id}",
+        idempotency_key=_archive_upload_key(source_id, snapshot_id),
     )
     async with pool.transaction() as db:
         await acknowledge_archive_enqueue(db, source_id=source_id, snapshot_id=snapshot_id)
     return job
+
+
+def _terminal_upload_jobs(uploads: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
+    """Resolve exact live or archived Jobs outside the catalog write transaction."""
+    manager = JobManager()
+    terminal = []
+    for upload in uploads:
+        source_id, snapshot_id, owner = upload["source_id"], upload["snapshot_id"], str(upload["user_id"])
+        try:
+            with manager.scoped_rls_context(is_admin=False, domain_allowlist=DOMAIN, owner_user_id=owner):
+                job = manager.get_job_or_archived_by_idempotency_key(
+                    idempotency_key=_archive_upload_key(source_id, snapshot_id),
+                    domain=DOMAIN,
+                    queue=None,
+                    job_type=JOB_TYPE_SYNC,
+                    owner_user_id=owner,
+                )
+        except Exception as exc:  # noqa: BLE001 - ambiguous or unavailable Jobs evidence must protect this input
+            logger.warning("Archive Jobs receipt {} unavailable ({})", snapshot_id, type(exc).__name__)
+            continue
+        if (
+            job
+            and job.get("status") in {"cancelled", "failed"}
+            and job.get("payload")
+            == {
+                "user_id": owner,
+                "source_id": source_id,
+                "snapshot_id": snapshot_id,
+            }
+        ):
+            terminal.append((upload, job["status"]))
+    return terminal
+
+
+async def reconcile_archive_upload_page(pool, before_id: int | None = None) -> int | None:
+    """Record cancelled or failed Jobs while letting a committed publication win."""
+    async with pool.transaction() as db:
+        uploads = await archive_uploads_for_reconciliation(db, before_id=before_id, limit=_ARCHIVE_RECONCILE_PAGE_SIZE)
+    if not uploads:
+        return None
+    try:
+        terminal = await asyncio.to_thread(_terminal_upload_jobs, uploads)
+    except Exception as exc:  # noqa: BLE001 - ordinary artifact retention remains available when Jobs is down
+        logger.warning("Archive queue unavailable during retention ({})", type(exc).__name__)
+        terminal = []
+    for upload, status in terminal:
+        async with pool.transaction() as db:
+            source = await lock_archive_source(db, source_id=upload["source_id"], user_id=upload["user_id"])
+            if not source:
+                continue
+            stage = await get_source_snapshot_by_id(db, snapshot_id=upload["snapshot_id"])
+            if (
+                stage
+                and stage["source_id"] == source["id"]
+                and stage["snapshot_kind"] == "archive_snapshot"
+                and stage["status"] in {"staged", "pending_enqueue"}
+                and stage["summary"].get("upload_job")
+            ):
+                await update_source_snapshot(db, snapshot_id=stage["id"], status=status)
+    return uploads[-1]["snapshot_id"] if len(uploads) == _ARCHIVE_RECONCILE_PAGE_SIZE else None

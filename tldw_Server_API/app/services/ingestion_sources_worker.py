@@ -23,7 +23,12 @@ from tldw_Server_API.app.core.Ingestion_Sources.diffing import diff_snapshots
 from tldw_Server_API.app.core.Ingestion_Sources.git_repository import (
     build_git_repository_snapshot_with_failures,
 )
-from tldw_Server_API.app.core.Ingestion_Sources.jobs import DOMAIN, dispatch_archive_upload, ingestion_sources_queue
+from tldw_Server_API.app.core.Ingestion_Sources.jobs import (
+    DOMAIN,
+    dispatch_archive_upload,
+    ingestion_sources_queue,
+    reconcile_archive_upload_page,
+)
 from tldw_Server_API.app.core.Ingestion_Sources.local_directory import (
     build_local_directory_snapshot_with_failures,
 )
@@ -512,6 +517,8 @@ def _archive_receipt(stage, source) -> dict[str, Any] | None:
                                                  "snapshot_id": stage["id"], "processed": 0})
     if stage["status"] == "failed":
         raise ValueError("Archive snapshot has already failed.")
+    if stage["status"] == "cancelled":
+        return {"status": "cancelled", "source_id": source["id"], "snapshot_id": stage["id"], "processed": 0}
     if stage["status"] == "superseded" or stage["id"] < (source.get("last_successful_snapshot_id") or 0):
         return {"status": "superseded", "source_id": source["id"], "snapshot_id": stage["id"], "processed": 0}
     if stage["status"] not in {"staged", "pending_enqueue"}:
@@ -766,6 +773,7 @@ async def run_ingestion_sources_worker(stop_event: asyncio.Event | None = None) 
     loop = asyncio.get_running_loop()
     next_recovery = loop.time() + 30
     recovery_cursor = 0
+    receipt_cursor = None
     logger.info("Starting ingestion sources worker")
     while True:
         if stop_event and stop_event.is_set():
@@ -775,7 +783,9 @@ async def run_ingestion_sources_worker(stop_event: asyncio.Event | None = None) 
             if loop.time() >= next_recovery and get_db_pool is not None:
                 next_recovery = loop.time() + 30
                 try:
-                    recovery_cursor = await _recover_archive_uploads(await get_db_pool(), recovery_cursor)
+                    pool = await get_db_pool()
+                    recovery_cursor = await _recover_archive_uploads(pool, recovery_cursor)
+                    receipt_cursor = await reconcile_archive_upload_page(pool, receipt_cursor)
                 except Exception as exc:  # noqa: BLE001 - a storage failure must not stop normal job polling
                     logger.warning("Archive handoff recovery unavailable ({})", type(exc).__name__)
             job = jm.acquire_next_job(
