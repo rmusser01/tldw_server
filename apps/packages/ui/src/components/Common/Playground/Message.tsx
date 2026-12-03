@@ -111,7 +111,7 @@ import {
   DEFAULT_TTS_PROVIDER
 } from "@/services/tts"
 import type { DynamicUISurface } from "@/types/dynamic-ui"
-import { useChatReplyAnnouncer } from "./ChatReplyAnnouncer"
+import { useChatReplyAnnouncer, useChatReplyCompletion } from "./ChatReplyAnnouncer"
 import { DEFAULT_CHAT_SETTINGS } from "@/types/chat-settings"
 import { VisualIdentityImage } from "@/components/Common/VisualIdentity/VisualIdentityImage"
 import {
@@ -585,24 +585,6 @@ const PlaygroundMessageImpl = (props: Props) => {
   const responseProcessing = props.isProcessing && !detachedResponse
   const responsePending = Boolean(props.isPending) && !detachedResponse
 
-  // Track streaming completion for aria-live announcement
-  const wasStreamingRef = useRef(false)
-  const [streamingComplete, setStreamingComplete] = useState(false)
-  useEffect(() => {
-    if (!props.isBot || !isLastMessage || detachedResponse) {
-      wasStreamingRef.current = false
-      setStreamingComplete(false)
-      return
-    }
-
-    if (wasStreamingRef.current && !responseStreaming && !responseProcessing) {
-      setStreamingComplete(true)
-      const timer = setTimeout(() => setStreamingComplete(false), 2000)
-      return () => clearTimeout(timer)
-    }
-    wasStreamingRef.current = responseStreaming || responseProcessing
-  }, [props.isBot, isLastMessage, responseStreaming, responseProcessing, detachedResponse])
-
   const errorPayload = decodeChatErrorPayload(props.message)
   const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload) : null
   const savedGeneration = React.useMemo(
@@ -728,20 +710,22 @@ const PlaygroundMessageImpl = (props: Props) => {
   // announcer (/chat, side panel), "Response complete" comes from outside the
   // log; elsewhere the message keeps its own (AX-11).
   const replyAnnouncer = useChatReplyAnnouncer()
-  const responseCompleted =
-    streamingComplete &&
-    !interruptedGeneration &&
-    !showPartialSaveMarker &&
-    !savedPartialCopy &&
-    !errorPayload &&
-    !responseStreaming &&
-    !responseProcessing
-  // Keyed by turn and variant: a regenerated variant is announced again; a
-  // reconciled or re-rendered reply is not.
-  const completedReplyKey = `${props.messageId ?? props.currentMessageIndex}:${props.activeVariantIndex ?? 0}`
+  const observedReplyId = props.isBot && isLastMessage && !detachedResponse
+    ? JSON.stringify([
+        props.conversationInstanceId,
+        props.serverChatId ?? props.historyId,
+        props.messageId ?? props.serverMessageId ?? props.currentMessageIndex
+      ])
+    : null
+  const completionKey = useChatReplyCompletion({
+    replyId: observedReplyId,
+    variant: props.activeVariantIndex ?? 0,
+    generating: responseStreaming || responseProcessing,
+    successful: !interruptedGeneration && !showPartialSaveMarker && !savedPartialCopy && !errorPayload
+  })
   useEffect(() => {
-    if (responseCompleted) replyAnnouncer?.announceComplete(completedReplyKey)
-  }, [completedReplyKey, replyAnnouncer, responseCompleted])
+    if (completionKey) replyAnnouncer?.announceComplete(completionKey)
+  }, [completionKey, replyAnnouncer])
   const hasVisibleAssistantResponseContent = hasVisibleAssistantResponse({
     message: props.message,
     message_type: props.message_type,
@@ -3553,7 +3537,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           initialNotes={detail?.notes ?? ""}
         />
       )}
-      {responseCompleted && !replyAnnouncer && (
+      {completionKey && !replyAnnouncer && (
         <span aria-live="polite" className="sr-only">
           {t("playground:message.responseComplete", {
             defaultValue: "Response complete"
