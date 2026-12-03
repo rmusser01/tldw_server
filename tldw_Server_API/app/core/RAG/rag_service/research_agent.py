@@ -23,6 +23,7 @@ from typing import Any, Callable, Literal
 from loguru import logger
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
+from tldw_Server_API.app.core.Chat.response_processor import extract_text_from_content
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.LLM_Calls.provider_results import is_content_filtered, provider_result_contains_error
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
@@ -1157,6 +1158,35 @@ def _parse_research_action(raw: str) -> dict[str, Any]:
     raise ValueError(f"Could not parse research action JSON: {text[:200]}")
 
 
+def _planner_decision(response: Any) -> tuple[dict[str, Any], str | None]:
+    """Read the first planner reply and return a bounded reason when it is unusable."""
+    if is_content_filtered(response):
+        return {}, "llm_policy_refused"
+    try:
+        if provider_result_contains_error(response, legacy_error_prefix=True):
+            return {}, "provider_unavailable"
+        if isinstance(response, dict):
+            content = response.get("content") or response.get("text")
+            choices = response.get("choices", [])
+            if not isinstance(choices, list):
+                return {}, "invalid_response"
+            if choices:
+                message = choices[0].get("message")
+                if not isinstance(message, dict):
+                    return {}, "invalid_response"
+                content = message.get("content") or content
+        else:
+            content = getattr(response, "content", response)
+        if content is not None and not isinstance(content, (str, list, dict)):
+            return {}, "invalid_response"
+        text = extract_text_from_content(content)
+        if not text.strip():
+            return {}, "empty_response"
+        return _parse_research_action(text), None
+    except (AttributeError, TypeError, ValueError, RecursionError):
+        return {}, "invalid_response"
+
+
 # ---------------------------------------------------------------------------
 # Progress callback types
 # ---------------------------------------------------------------------------
@@ -1413,31 +1443,9 @@ async def research_loop(
             terminal_reason = "provider_unavailable"
             break
 
-        if is_content_filtered(raw_response):
-            terminal_reason = "llm_policy_refused"
-            break
-        if isinstance(raw_response, dict):
-            if provider_result_contains_error(raw_response):
-                terminal_reason = "provider_unavailable"
-                break
-            choices = raw_response.get("choices")
-            message = None
-            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-                message = choices[0].get("message")
-            response_text = message.get("content") if isinstance(message, dict) else None
-            response_text = response_text or raw_response.get("content") or raw_response.get("text")
-        else:
-            response_text = getattr(raw_response, "content", raw_response)
-        if response_text is None or (isinstance(response_text, str) and not response_text.strip()):
-            terminal_reason = "empty_response"
-            break
-        if not isinstance(response_text, str):
-            terminal_reason = "invalid_response"
-            break
-        try:
-            action_dict = _parse_research_action(response_text)
-        except (ValueError, RecursionError):
-            terminal_reason = "invalid_response"
+        action_dict, failure = _planner_decision(raw_response)
+        if failure:
+            terminal_reason = failure
             break
 
         raw_action_name = action_dict.get("action")
@@ -1445,8 +1453,7 @@ async def research_loop(
         raw_action_params = action_dict.get("params")
         if not action_name or (action_name != "done" and registry.get(action_name) is None):
             terminal_reason = "invalid_response"
-            action_name = "done"
-            raw_action_params = {}
+            break
         action_params = dict(raw_action_params) if isinstance(raw_action_params, dict) else {}
         raw_reasoning = action_dict.get("reasoning")
         reasoning = raw_reasoning[:4000] if isinstance(raw_reasoning, str) else ""
@@ -1525,10 +1532,9 @@ async def research_loop(
                 action_params=action_params,
             )
             steps.append(step)
-            if terminal_reason != "invalid_response":
-                terminal_reason = "done"
-                reason = action_params.get("reason")
-                output.final_reasoning = reason[:4000] if isinstance(reason, str) else reasoning
+            terminal_reason = "done"
+            reason = action_params.get("reason")
+            output.final_reasoning = reason[:4000] if isinstance(reason, str) else reasoning
             break
 
         # Balanced/quality enforcement: run reasoning preamble before first tool call.
