@@ -482,7 +482,7 @@ async def test_worker_drive_recursive_traversal(monkeypatch):
         def renew_job_lease(self, *a, **kw):
             self.renewed.append((a, kw))
 
-        def complete_job(self, jid, result=None, worker_id=None, lease_id=None, completion_token=None):
+        def complete_job(self, jid, result=None, worker_id=None, lease_id=None, completion_token=None, enforce=None):
             self.completed = {"jid": jid, "result": result}
 
     # Fake connector that returns a folder structure:
@@ -586,7 +586,7 @@ async def test_worker_drive_non_recursive_paginates(monkeypatch):
         def renew_job_lease(self, *a, **kw):
             pass
 
-        def complete_job(self, jid, result=None, worker_id=None, lease_id=None, completion_token=None):
+        def complete_job(self, jid, result=None, worker_id=None, lease_id=None, completion_token=None, enforce=None):
             self.completed = {"jid": jid, "result": result}
 
     class FakeDriveConn:
@@ -677,7 +677,7 @@ async def test_worker_skips_record_on_ingest_failure(monkeypatch):
         def renew_job_lease(self, *a, **kw):
             pass
 
-        def complete_job(self, jid, result=None, worker_id=None, lease_id=None, completion_token=None):
+        def complete_job(self, jid, result=None, worker_id=None, lease_id=None, completion_token=None, enforce=None):
             self.completed = {"jid": jid, "result": result}
 
     class FakeDriveConn:

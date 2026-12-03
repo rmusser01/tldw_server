@@ -158,6 +158,7 @@ class OneDriveConnector(BaseConnector):
                     "name": item.get("name"),
                     "size": int(item.get("size") or 0),
                     "modifiedTime": item.get("lastModifiedDateTime"),
+                    "remote_revision": item.get("eTag") or item.get("cTag"),
                     "webUrl": item.get("webUrl"),
                     "is_folder": bool(item.get("folder")),
                     "mimeType": ((item.get("file") or {}).get("mimeType")),
