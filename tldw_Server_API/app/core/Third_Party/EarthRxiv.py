@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from tldw_Server_API.app.core.http_client import fetch, fetch_json
+from tldw_Server_API.app.core.Third_Party.OSF import lookup_preprint_record_by_doi
 
 BASE_URL = "https://api.osf.io/v2/preprints/"
 PROVIDER = "eartharxiv"
@@ -32,7 +33,7 @@ def _normalize_item(item: dict[str, Any]) -> dict[str, Any]:
     abstract = attrs.get("description") or None
     pub_date = attrs.get("date_published") or attrs.get("date_created")
     # DOI can appear in different places depending on OSF; may be missing
-    doi = attrs.get("doi") or attrs.get("preprint_doi") or None
+    doi = attrs.get("doi") or attrs.get("preprint_doi") or attrs.get("article_doi") or None
     # Build EarthArXiv URLs
     url = f"https://eartharxiv.org/{osf_id}/" if osf_id else None
     pdf_url = f"https://eartharxiv.org/{osf_id}/download" if osf_id else None
@@ -100,30 +101,10 @@ def get_item_by_id(osf_id: str) -> tuple[dict[str, Any] | None, str | None]:
 
 def get_item_by_doi(doi: str) -> tuple[dict[str, Any] | None, str | None]:
     try:
-        # Attempt direct DOI filter; fallback to search query
-        params: dict[str, Any] = {
-            "filter[provider]": PROVIDER,
-            "filter[doi]": doi,
-            "page[size]": 1,
-        }
-        r = fetch(method="GET", url=BASE_URL, params=params, headers={"Accept": "application/json"}, timeout=20)
-        if r.status_code == 200:
-            data = r.json() or {}
-            items = data.get("data") or []
-            if items:
-                return _normalize_item(items[0]), None
-        # Fallback: query by DOI string
-        data2 = fetch_json(
-            method="GET",
-            url=BASE_URL,
-            params={"filter[provider]": PROVIDER, "q": doi, "page[size]": 1},
-            headers={"Accept": "application/json"},
-            timeout=20,
-        )
-        items2 = data2.get("data") or []
-        if items2:
-            return _normalize_item(items2[0]), None
-        return None, None
+        record, status = lookup_preprint_record_by_doi(doi, fetch, provider=PROVIDER)
+        if status is not None:
+            return None, f"EarthArXiv HTTP error: {status}"
+        return _normalize_item(record) if record else None, None
     except TimeoutError:
         return None, "EarthArXiv request timed out."
     except Exception:

@@ -15,9 +15,12 @@ Notes:
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import closing
 from typing import Any
 
 from tldw_Server_API.app.core.http_client import fetch, fetch_json
+from tldw_Server_API.app.core.Research.discovery.identity import normalize_doi
 
 BASE_URL = "https://api.osf.io/v2/preprints/"
 
@@ -118,31 +121,45 @@ def get_preprint_by_id(osf_id: str) -> tuple[dict[str, Any] | None, str | None]:
             _ = close_error  # best-effort response close
 
 
+def lookup_preprint_record_by_doi(
+    doi: str, request: Callable[..., Any], *, provider: str | None = None,
+) -> tuple[dict[str, Any] | None, int | None]:
+    """Return an OSF record only when a DOI field identifies the requested work."""
+    target = normalize_doi(doi)
+    if not target:
+        return None, None
+
+    fields = ("doi",) if provider else ("doi", "article_doi")
+    queries = [{f"filter[{field}]": target, "page[size]": 1} for field in fields]
+    queries.append({"q": target, "page[size]": 25})
+    for params in queries:
+        if provider:
+            params["filter[provider]"] = provider
+        with closing(request(method="GET", url=BASE_URL, params=params,
+                             headers={"Accept": "application/json"}, timeout=20)) as response:
+            if response.status_code != 200:
+                if "q" in params and response.status_code != 404:
+                    return None, response.status_code
+                continue
+            for record in response.json().get("data") or []:
+                attrs = record.get("attributes") if isinstance(record, dict) else None
+                if isinstance(attrs, dict) and any(
+                    isinstance(value, str) and normalize_doi(value) == target
+                    for value in (attrs.get("doi"), attrs.get("preprint_doi"), attrs.get("article_doi"))
+                ):
+                    return record, None
+    return None, None
+
+
 def get_preprint_by_doi(doi: str) -> tuple[dict[str, Any] | None, str | None]:
-    """Lookup preprint by DOI using direct filter and fallback query."""
+    """Lookup a generic OSF preprint by its canonical DOI or a documented alias."""
     try:
         if not doi or not doi.strip():
             return None, "DOI cannot be empty"
-        # Try exact filter on doi and article_doi
-        for field in ("doi", "article_doi"):
-            params = {"page[size]": 1, f"filter[{field}]": doi}
-            r = fetch(method="GET", url=BASE_URL, params=params, headers={"Accept": "application/json"}, timeout=20)
-            if r.status_code == 200:
-                data = r.json() or {}
-                items = data.get("data") or []
-                if items:
-                    return _normalize_item(items[0]), None
-        # Fallback free-text search
-        r2 = fetch(method="GET", url=BASE_URL, params={"q": doi, "page[size]": 1}, headers={"Accept": "application/json"}, timeout=20)
-        if r2.status_code == 404:
-            return None, None
-        if r2.status_code >= 400:
-            return None, f"OSF HTTP error: {r2.status_code}"
-        data2 = r2.json() or {}
-        items2 = data2.get("data") or []
-        if items2:
-            return _normalize_item(items2[0]), None
-        return None, None
+        record, status = lookup_preprint_record_by_doi(doi, fetch)
+        if status is not None:
+            return None, f"OSF HTTP error: {status}"
+        return _normalize_item(record) if record else None, None
     except TimeoutError:
         return None, "OSF DOI request timed out."
     except Exception:
