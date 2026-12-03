@@ -248,6 +248,10 @@ A completed job reports its `snapshot_id`. If a newer snapshot has already
 published, the older job reports `superseded` and leaves the newer contents
 in place. Manual sync handles staged uploads from earlier server versions.
 
+If Jobs cancels an upload before it publishes, cleanup records the cancellation
+and removes its raw file after the failed-upload retention interval. Unconfirmed
+or active Jobs keep their files. A recorded publication remains available for replay.
+
 The server limits each archive to 10,000 entries, 50 MiB per regular member
 and 250 MiB total expanded member bytes by default. Configure these limits with
 `INGESTION_SOURCES_ARCHIVE_MAX_MEMBERS`, `INGESTION_SOURCES_ARCHIVE_MEMBER_MAX_BYTES`
