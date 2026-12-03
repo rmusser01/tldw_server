@@ -34,6 +34,10 @@ from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.MCP_unified.modules.registry import ModuleRegistry, WorkspaceToolDefinitionRevision
 from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol
 from tldw_Server_API.app.core.Utils.app_services import AppServices
+from tldw_Server_API.tests.AuthNZ.unit.test_user_db_handling_jwt_membership import (
+    ingress_fallback_lookups as ingress_fallback_lookups,
+)
+from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime as migrated_runtime
 
 pytestmark = pytest.mark.integration
 
@@ -187,13 +191,17 @@ def _configured_shared_postgres(
     from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
     from tldw_Server_API.app.core.DB_Management import content_backend
 
-    fixture = request.getfixturevalue("pg_temp_db")
+    if request.param == "shared-postgres-nonowner-2":
+        runtime = request.getfixturevalue("migrated_runtime")
+        dsn = runtime.backend.config.postgres_connection_string()
+    else:
+        dsn = request.getfixturevalue("pg_temp_db")["dsn"]
     size = request.param.rsplit("-", 1)[1]
     config = ConfigParser()
     config.read_dict({"Database": {"pg_pool_size": size, "pg_pool_timeout": "5"}})
     with monkeypatch.context() as patch:
         patch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
-        patch.setenv("TLDW_CONTENT_PG_DSN", fixture["dsn"])
+        patch.setenv("TLDW_CONTENT_PG_DSN", dsn)
         patch.setattr(content_backend, "_cached_backend", None)
         patch.setattr(content_backend, "_cached_backend_signature", None)
         patch.setattr(chacha_module, "load_comprehensive_config", lambda: config)
@@ -234,14 +242,15 @@ def _preview_protocol(registry: ModuleRegistry) -> MCPProtocol:
 def seeded_preview(chat_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     from tldw_Server_API.app.core.Workspaces import tool_policy_preview
 
-    chat_db.workspace_store.upsert_workspace("actual", "Owned")
-    chat_db.workspace_store.upsert_workspace("elsewhere", "Other")
-    persona_id = chat_db.create_persona_profile({"id": "actual-persona", "user_id": OWNER, "name": "Actual"})
-    chat_db.replace_persona_policy_rules(persona_id=persona_id, user_id=OWNER, rules=RULES)
-    chat_db.add_conversation({
-        "id": "saved-chat", "scope_type": "workspace", "workspace_id": "actual",
-        "assistant_kind": "persona", "assistant_id": persona_id,
-    })
+    with scoped_context(user_id=int(OWNER)):
+        chat_db.workspace_store.upsert_workspace("actual", "Owned")
+        chat_db.workspace_store.upsert_workspace("elsewhere", "Other")
+        persona_id = chat_db.create_persona_profile({"id": "actual-persona", "user_id": OWNER, "name": "Actual"})
+        chat_db.replace_persona_policy_rules(persona_id=persona_id, user_id=OWNER, rules=RULES)
+        chat_db.add_conversation({
+            "id": "saved-chat", "scope_type": "workspace", "workspace_id": "actual",
+            "assistant_kind": "persona", "assistant_id": persona_id,
+        })
     chat_db.close_connection()
 
     state = SimpleNamespace(
@@ -570,6 +579,7 @@ async def initialized_workspace_preview(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[SimpleNamespace]:
     import secrets
+    from urllib.parse import urlsplit
     from uuid import uuid4
 
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -584,7 +594,13 @@ async def initialized_workspace_preview(
     is_postgres = chat_db.backend_type == BackendType.POSTGRESQL
     monkeypatch.setenv("TLDW_USER_DB_BACKEND", "postgres" if is_postgres else "sqlite")
     path = tmp_path / "authnz-preview.db"
-    dsn = request.getfixturevalue("pg_temp_db")["dsn"] if is_postgres else f"sqlite:///{path}"
+    if getattr(request, "param", None) == "separate-postgres":
+        auth_db = request.getfixturevalue("pg_secondary_database_config").pg_database
+        primary = urlsplit(request.getfixturevalue("pg_temp_db")["dsn"])
+        assert auth_db and primary.path != f"/{auth_db}"
+        dsn = primary._replace(path=f"/{auth_db}").geturl()
+    else:
+        dsn = request.getfixturevalue("pg_temp_db")["dsn"] if is_postgres else f"sqlite:///{path}"
     pool = DatabasePool(Settings(
         _env_file=None, AUTH_MODE="single_user", DATABASE_URL=dsn, JWT_SECRET_KEY=secrets.token_urlsafe(32),
         DATABASE_POOL_MIN_SIZE=1, DATABASE_POOL_MAX_SIZE=5,
@@ -1360,6 +1376,202 @@ async def test_unmounted_ingress_prepares_an_idle_pin_without_leaking_capacity(
                 assert len(checkouts) == before and raw.info.transaction_status.name == "INTRANS"
             assert (await workspace_tool_preview.serve_workspace_tool_preview_ingress(make_request())).status_code == 200
             assert checkouts[before:] and all(pid != raw.info.backend_pid for _, pid in checkouts[before:])
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+@pytest.mark.parametrize("chat_db", ["shared-postgres-nonowner-2"], indirect=True)
+@pytest.mark.parametrize("initialized_workspace_preview", ["separate-postgres"], indirect=True)
+async def test_signed_preview_prepares_pin_through_assembled_middleware(
+    chat_db, migrated_runtime, initialized_preview_app_services, initialized_workspace_preview,
+    preview_maintenance, ingress_fallback_lookups, monkeypatch,
+) -> None:
+    """Join the real ingress gates and the non-owner checkout without registering a route."""
+    from secrets import token_urlsafe
+
+    from httpx import ASGITransport, AsyncClient
+
+    from tldw_Server_API.app.core.AuthNZ import User_DB_Handling as user_handling
+    from tldw_Server_API.app.core.AuthNZ import jwt_service
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.repos import users_repo
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+    from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+    from tldw_Server_API.app.core.AuthNZ.settings import Settings
+    from tldw_Server_API.app.core.DB_Management.chacha import preview_pin
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
+        current_connection_state,
+        current_operation_holds_connection,
+        current_operation_is_open,
+    )
+    from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor
+    from tldw_Server_API.app.services.app_lifecycle import get_or_create_lifecycle_state
+    from tldw_Server_API.tests.helpers.app_main_state import app_main_isolated, reload_app_main
+
+    owner = int(OWNER)
+    auth_pool = initialized_workspace_preview.pool
+    jwt = jwt_service.JWTService(Settings(
+        _env_file=None, AUTH_MODE="multi_user", DATABASE_URL="sqlite:///:memory:", JWT_ALGORITHM="HS256",
+        JWT_SECRET_KEY=token_urlsafe(48),
+    ))
+    token = jwt.create_access_token(owner, "preview-owner", "user")
+    auth_reads = []
+
+    async def local_pool():
+        return auth_pool
+
+    async def fetch_user(query, *params):
+        assert query == "SELECT * FROM users WHERE id = ?" and params == (owner,)
+        auth_reads.append("user")
+        return await DatabasePool.fetchone(auth_pool, query, *params)
+
+    async def not_revoked(bearer, _jti):
+        assert bearer == token
+        auth_reads.append("revocation")
+        return False
+
+    async def local_session_manager():
+        return SimpleNamespace(is_token_blacklisted=not_revoked)
+
+    monkeypatch.setattr(auth_pool, "fetchone", fetch_user)
+    monkeypatch.setattr(users_repo, "get_db_pool", local_pool)
+    monkeypatch.setattr(user_handling, "list_memberships_for_user", AuthnzOrgsTeamsRepo(auth_pool).list_memberships_for_user)
+    monkeypatch.setattr(user_handling, "get_session_manager", local_session_manager)
+    monkeypatch.setattr(user_handling, "_enrich_user_with_rbac", lambda *_args, **_kwargs: (["user"], [], False))
+    monkeypatch.setattr(jwt_service, "get_jwt_service", lambda: jwt)
+    monkeypatch.setattr(user_handling, "get_jwt_service", lambda: jwt)
+    settings = user_handling.get_settings()
+    monkeypatch.setattr(settings, "AUTH_MODE", "multi_user")
+    monkeypatch.setattr(settings, "USAGE_LOG_ENABLED", False)
+    monkeypatch.setattr(settings, "ORG_RBAC_PROPAGATION_ENABLED", False)
+    monkeypatch.delenv("RG_POLICY_PATH", raising=False)
+    monkeypatch.setenv("RG_ENABLED", "1")
+    monkeypatch.setenv("ROUTES_ENABLE", "workspaces")
+    monkeypatch.setenv("ULTRA_MINIMAL_APP", "0")
+
+    backend = chat_db.backend
+    pool = backend.initialized_pool
+    assert pool is not None and pool.config.pool_size == 2
+    borrow, execute = pool.get_connection, backend.execute
+    borrows, reader_roles, pins = [], [], []
+    checkout_started, cleanup_finished = Event(), Event()
+    checkin = preview_pin._PinLease._checkin
+    hub_ready = McpHubRepo.workspace_preview_storage_ready
+
+    def observe_borrow(*, timeout=None):
+        checkout_started.set()
+        conn = borrow(timeout=timeout)
+        borrows.append((timeout, conn.info.backend_pid, conn.info.user))
+        return conn
+
+    def observe_checkin(lease, conn, *, discard=False):
+        try:
+            checkin(lease, conn, discard=discard)
+        finally:
+            cleanup_finished.set()
+
+    async def observe_hub(repo, *, require_candidate):
+        state = current_connection_state(chat_db)
+        pin = state.conn
+        assert state.prepared_checkout and pin.info.transaction_status.name == "IDLE"
+        pins.append(pin)
+        return await hub_ready(repo, require_candidate=require_candidate)
+
+    def observe_reader(query, *args, **kwargs):
+        # The committed query supplies its bound parameters; transaction setup does not.
+        if args and kwargs.get("connection") is not None:
+            reader_roles.append(execute(
+                "SELECT session_user::text AS login, current_user::text AS role, "
+                "current_setting('transaction_read_only') AS read_only, "
+                "current_setting('app.current_user_id') AS owner, "
+                "(SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout') AS timeout_ms",
+                connection=kwargs["connection"],
+            ).first)
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(pool, "get_connection", observe_borrow)
+    monkeypatch.setattr(preview_pin._PinLease, "_checkin", observe_checkin)
+    monkeypatch.setattr(McpHubRepo, "workspace_preview_storage_ready", observe_hub)
+    monkeypatch.setattr(backend, "execute", observe_reader)
+
+    path = "/api/v1/__verification__"
+    loader = SimpleNamespace(
+        get_snapshot=lambda: SimpleNamespace(route_map={"by_path": {path: "probe"}}, tenant={}, policies={}),
+        get_policy=lambda _: {"requests": {"rpm": 60, "burst": 60}, "scopes": ["user", "ip"]},
+    )
+    arrivals = []
+
+    async def terminal(scope, receive, send):
+        request = Request(scope, receive)
+        assert current_operation_is_open() and not current_operation_holds_connection(chat_db)
+        assert request.state.rg_policy_id == "probe"
+        arrivals.append(request.state.rg_ingress_entity)
+        response = await workspace_tool_preview.serve_workspace_tool_preview_ingress(request)
+        await response(scope, receive, send)
+
+    with app_main_isolated():
+        assembled = reload_app_main().app
+        assert not getattr(assembled.state, "_tldw_bearer_only_ingress_path", None)
+        probe = Starlette(middleware=assembled.user_middleware)
+        probe.router.default = terminal
+        probe.state.services = initialized_preview_app_services
+        probe.state._tldw_bearer_only_ingress_path = path
+        probe.state.rg_policy_loader = loader
+        probe.state.rg_governor = MemoryResourceGovernor(policy_loader=loader)
+        lifecycle = get_or_create_lifecycle_state(probe)
+        headers = {"authorization": f"Bearer {token}"}
+        body = {"conversation_id": "saved-chat", "candidate_profile_id": initialized_workspace_preview.profile}
+        async with AsyncClient(transport=ASGITransport(app=probe), base_url="http://127.0.0.1") as client:
+            async def post(request_headers):
+                checkout_started.clear()
+                cleanup_finished.clear()
+                try:
+                    return await client.post(path, headers=request_headers, json=body)
+                finally:
+                    if checkout_started.is_set():
+                        assert await anyio.to_thread.run_sync(cleanup_finished.wait, 4)
+
+            lifecycle.draining = True
+            response = await post(headers)
+            assert response.status_code == 503 and response.json()["reason"] == "shutdown_in_progress"
+            lifecycle.draining = False
+            probe.state.rg_policy_loader = None
+            assert (await post(headers)).status_code == 503
+            assert not arrivals and not auth_reads and not borrows
+            probe.state.rg_policy_loader = loader
+
+            cookie = f"{settings.SINGLE_USER_SESSION_COOKIE_NAME}=ignored"
+            key_response = await post({"x-api-key": "ignored", "cookie": cookie})
+            assert key_response.status_code == 401
+            assert not auth_reads and not borrows
+            preview_maintenance["enabled"] = True
+            assert (await post(headers)).status_code == 503
+            assert auth_reads == ["revocation", "user"] and not borrows
+            preview_maintenance["enabled"] = False
+
+            role = migrated_runtime.role
+            for attempt in range(2):
+                borrows.clear()
+                reader_roles.clear()
+                response = await post(headers)
+                assert response.status_code == 200, response.text
+                assert response.headers["cache-control"] == "no-store"
+                assert response.json() == {"tools": [{
+                    "name": "media.search", "disposition": "conditional", "max_calls_per_turn": 2,
+                    "requires_confirmation": True,
+                }]}
+                assert len(pins) == attempt + 1
+                (pin_checkout, *readers) = borrows
+                pid = pins[-1].info.backend_pid
+                assert pin_checkout == (1.0, pid, role)
+                assert readers and all(t == 1.0 and reader_pid != pid and login == role for t, reader_pid, login in readers)
+                assert reader_roles == [
+                    {"login": role, "role": role, "read_only": "on", "owner": OWNER, "timeout_ms": 1000},
+                ] * len(readers)
+        assert not probe.routes and not ingress_fallback_lookups
+
+    assert arrivals == ["ip:127.0.0.1"] + [f"user:{owner}"] * 3
+    assert auth_reads == ["revocation", "user"] * 3
 
 
 @pytest.mark.asyncio
