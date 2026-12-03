@@ -617,7 +617,9 @@ def test_trashed_parent_rejects_all_version_mutations_without_side_effects(versi
     cursor = db.get_sync_log_entries()[-1]["change_id"]
     for method, path, body in (
         ("POST", "/versions", ORDINARY),
-        ("PATCH", "/metadata", {}),
+        ("POST", "/versions", {**ORDINARY, "content": None, "source_sha256": "0" * 64}),
+        ("PATCH", "/metadata", {"new_version": False}),
+        ("PATCH", "/metadata", {"new_version": True}),
         ("PUT", "/versions/1/metadata", {}),
         ("POST", "/versions/advanced", {"new_version": False}),
         ("POST", "/versions/advanced", {"new_version": True}),
