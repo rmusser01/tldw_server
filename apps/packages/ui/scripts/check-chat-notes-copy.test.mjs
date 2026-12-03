@@ -140,6 +140,27 @@ test("compares a merged PR checkout with the exact base checked into the merge",
   assert.doesNotMatch(result.stderr, /playground\.json:header\.search/)
 })
 
+test("checks changed request recovery copy shared by Chat and Notes", (t) => {
+  const { writeCatalog, lint } = setup(t, {
+    common: { requestError: { scopeChanged: "The server or account changed.", existing: "HTTP 500" } }
+  })
+  writeCatalog("common", {
+    requestError: {
+      scopeChanged: "request_config_scope_changed",
+      existing: "HTTP 500",
+      attachmentCheckFailed: "Could not check this attachment.",
+      requestDetails: { code: "HTTP 412" }
+    },
+    "requestError.rateLimited": "HTTP 429. Wait a moment and try again."
+  })
+
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /common\.json:requestError\.scopeChanged .*Details/)
+  assert.match(result.stderr, /common\.json:requestError\.rateLimited .*Details/)
+  assert.doesNotMatch(result.stderr, /existing|attachmentCheckFailed|requestDetails/)
+})
+
 test("fails when the supplied base is unavailable", (t) => {
   const result = setup(t).lint("unknown-base")
   assert.equal(result.status, 1)
