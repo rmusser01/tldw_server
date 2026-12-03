@@ -15,12 +15,10 @@ from tldw_Server_API.app.main import app
 @pytest.fixture
 def client():
     original_testing = os.environ.get("TESTING")
-    original_orchestrator = os.environ.get("EMBEDDINGS_ORCHESTRATOR_ENABLED")
     original_overrides = dict(app.dependency_overrides)
 
     try:
         os.environ["TESTING"] = "true"
-        os.environ.pop("EMBEDDINGS_ORCHESTRATOR_ENABLED", None)
 
         async def override_user():
             return User(
@@ -44,10 +42,6 @@ def client():
             os.environ.pop("TESTING", None)
         else:
             os.environ["TESTING"] = original_testing
-        if original_orchestrator is None:
-            os.environ.pop("EMBEDDINGS_ORCHESTRATOR_ENABLED", None)
-        else:
-            os.environ["EMBEDDINGS_ORCHESTRATOR_ENABLED"] = original_orchestrator
 
         app.dependency_overrides.clear()
         app.dependency_overrides.update(original_overrides)
@@ -292,3 +286,306 @@ def test_endpoint_vector_count_mismatch_maps_to_502(client, monkeypatch):
     cache_set.assert_not_awaited()
     assert "returned 1 embeddings" in response.json()["detail"]  # nosec B101
     assert "expected 2" in response.json()["detail"]  # nosec B101
+
+
+# --- legacy-only counters on the orchestrator path (TASK-13950.223) ---------------------------------
+
+
+@pytest.fixture
+def admin_client(monkeypatch, admin_user):
+    """An admin client, so one test can read /embeddings/metrics around its own POST."""
+    monkeypatch.setenv("TESTING", "true")
+    with TestClient(app) as test_client:
+        csrf_token = f"test-csrf-{uuid.uuid4().hex}"
+        test_client.cookies.set("csrf_token", csrf_token)
+        test_client.headers["X-CSRF-Token"] = csrf_token
+        test_client.headers["Authorization"] = "Bearer test-api-key"
+        yield test_client
+
+
+def _counter_value(client, detail: str, **labels: str) -> float:
+    """Sum one /embeddings/metrics detail's samples that carry every given label."""
+    response = client.get("/api/v1/embeddings/metrics")
+    assert response.status_code == 200  # nosec B101
+    return sum(
+        sample["value"]
+        for sample in response.json()["details"][detail]
+        if sample["name"].endswith("_total") and all(sample.get(k) == v for k, v in labels.items())
+    )
+
+
+def _stub_tokenizer(monkeypatch):
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+
+    def tokens_to_texts(tokens, _model):
+        rows = [tokens] if tokens and isinstance(tokens[0], int) else tokens
+        return [" ".join(map(str, row)) for row in rows], sum(map(len, rows)), [len(row) for row in rows]
+
+    monkeypatch.setattr(emb_policy, "tokens_to_texts", tokens_to_texts)
+    monkeypatch.setattr(emb_policy, "count_tokens", lambda text, _model: len(str(text).split()))
+
+
+def _openai_then_huggingface(monkeypatch, primary_error, fallback_error=None):
+    """Primary openai raises ``primary_error``; the huggingface fallback raises ``fallback_error`` or answers.
+
+    Returns the providers called.
+    """
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
+    import tldw_Server_API.app.core.Embeddings.request_policy as emb_policy
+
+    calls: list[str] = []
+
+    async def provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+        _ = (model_id, config, metadata, dimensions)
+        calls.append(provider)
+        if provider == "openai":
+            raise primary_error
+        if fallback_error is not None:
+            raise fallback_error
+        return [[0.25, 0.75] for _ in texts]
+
+    def policy_setting(name, default):
+        return {"openai": ["openai", "huggingface"]} if name == "EMBEDDINGS_FALLBACK_CHAIN" else default
+
+    _stub_tokenizer(monkeypatch)
+    monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
+    monkeypatch.setattr(emb_policy, "_embedding_policy_setting", policy_setting)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", AsyncMock(return_value=None))
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", AsyncMock())
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", provider, raising=True)
+    return calls
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("token_input", "mode"),
+    [([101, 102, 103], "single"), ([[101, 102], [103]], "batch")],
+    ids=("single", "batch"),
+)
+def test_orchestrator_counts_token_array_inputs(admin_client, monkeypatch, token_input, mode):
+    _stub_tokenizer(monkeypatch)
+    before = _counter_value(admin_client, "token_inputs", mode=mode)
+
+    response = admin_client.post(
+        "/api/v1/embeddings",
+        json={"model": "text-embedding-3-small", "input": token_input},
+    )
+
+    assert response.status_code == 200  # nosec B101
+    assert _counter_value(admin_client, "token_inputs", mode=mode) == before + 1  # nosec B101
+
+
+@pytest.mark.unit
+def test_orchestrator_counts_a_token_array_input_the_token_cap_refuses(admin_client, monkeypatch):
+    """The input is counted before the RG token reservation, so a 429 still counts it."""
+    from fastapi import HTTPException
+
+    import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
+
+    async def refuse_tokens(**_kwargs):
+        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+
+    _stub_tokenizer(monkeypatch)
+    monkeypatch.setattr(emb_requests, "_reserve_embedding_rg_tokens", refuse_tokens, raising=True)
+    before = _counter_value(admin_client, "token_inputs", mode="single")
+
+    response = admin_client.post(
+        "/api/v1/embeddings",
+        json={"model": "text-embedding-3-small", "input": [101, 102]},
+    )
+
+    assert response.status_code == 429  # nosec B101
+    assert _counter_value(admin_client, "token_inputs", mode="single") == before + 1  # nosec B101
+
+
+@pytest.mark.unit
+def test_orchestrator_counts_a_fallback_and_its_primary_failure(admin_client, monkeypatch):
+    from fastapi import HTTPException
+
+    calls = _openai_then_huggingface(monkeypatch, HTTPException(status_code=503, detail="openai down"))
+    failure = {"provider": "openai", "model": "text-embedding-3-small", "reason": "http_503"}
+    fallback = {"from_provider": "openai", "to_provider": "huggingface"}
+    failures_before = _counter_value(admin_client, "provider_failures", **failure)
+    fallbacks_before = _counter_value(admin_client, "fallbacks", **fallback)
+
+    response = admin_client.post(
+        "/api/v1/embeddings",
+        json={"model": "text-embedding-3-small", "input": "fall back"},
+    )
+
+    assert response.status_code == 200  # nosec B101
+    assert response.headers["X-Embeddings-Fallback-From"] == "openai"  # nosec B101
+    assert calls == ["openai", "huggingface"]  # nosec B101
+    assert _counter_value(admin_client, "provider_failures", **failure) == failures_before + 1  # nosec B101
+    assert _counter_value(admin_client, "fallbacks", **fallback) == fallbacks_before + 1  # nosec B101
+
+
+@pytest.mark.unit
+def test_orchestrator_counts_a_failed_fallback(admin_client, monkeypatch):
+    from fastapi import HTTPException
+
+    calls = _openai_then_huggingface(
+        monkeypatch,
+        HTTPException(status_code=503, detail="openai down"),
+        HTTPException(status_code=503, detail="huggingface down"),
+    )
+    failure = {"provider": "huggingface", "model": "sentence-transformers/all-MiniLM-L6-v2", "reason": "http_503"}
+    failures_before = _counter_value(admin_client, "provider_failures", **failure)
+
+    response = admin_client.post(
+        "/api/v1/embeddings",
+        json={"model": "text-embedding-3-small", "input": "both down"},
+    )
+
+    assert response.status_code == 503  # nosec B101
+    assert calls == ["openai", "huggingface"]  # nosec B101
+    assert _counter_value(admin_client, "provider_failures", **failure) == failures_before + 1  # nosec B101
+
+
+@pytest.mark.unit
+def test_orchestrator_counts_a_primary_failure_that_is_not_fallback_eligible(admin_client, monkeypatch):
+    from tldw_Server_API.app.core.Embeddings.request_types import EmbeddingInputError
+
+    calls = _openai_then_huggingface(
+        monkeypatch,
+        EmbeddingInputError("invalid_input_type", "Embedding provider rejected the input", provider="openai"),
+    )
+    failure = {"provider": "openai", "model": "text-embedding-3-small", "reason": "http_400"}
+    failures_before = _counter_value(admin_client, "provider_failures", **failure)
+    fallbacks_before = _counter_value(admin_client, "fallbacks")
+
+    response = admin_client.post(
+        "/api/v1/embeddings",
+        json={"model": "text-embedding-3-small", "input": "no fall back"},
+    )
+
+    assert response.status_code == 400  # nosec B101
+    assert calls == ["openai"]  # nosec B101
+    assert _counter_value(admin_client, "provider_failures", **failure) == failures_before + 1  # nosec B101
+    assert _counter_value(admin_client, "fallbacks") == fallbacks_before  # nosec B101
+
+
+def _missing_credentials_error():
+    from fastapi import HTTPException
+
+    return HTTPException(
+        status_code=503,
+        detail={"error_code": "missing_provider_credentials", "message": "Embeddings provider requires an API key."},
+    )
+
+
+@pytest.mark.unit
+def test_orchestrator_does_not_count_a_primary_credential_refusal(admin_client, monkeypatch):
+    calls = _openai_then_huggingface(monkeypatch, _missing_credentials_error())
+    before = _counter_value(admin_client, "provider_failures", provider="openai")
+
+    response = admin_client.post(
+        "/api/v1/embeddings",
+        json={"model": "text-embedding-3-small", "input": "no key"},
+    )
+
+    assert response.status_code == 503  # nosec B101
+    assert calls == ["openai"]  # nosec B101
+    assert _counter_value(admin_client, "provider_failures", provider="openai") == before  # nosec B101
+
+
+@pytest.mark.unit
+def test_orchestrator_counts_a_fallback_skipped_for_credentials_but_not_its_failure(admin_client, monkeypatch):
+    from fastapi import HTTPException
+
+    calls = _openai_then_huggingface(
+        monkeypatch,
+        HTTPException(status_code=503, detail="openai down"),
+        _missing_credentials_error(),
+    )
+    fallback = {"from_provider": "openai", "to_provider": "huggingface"}
+    fallbacks_before = _counter_value(admin_client, "fallbacks", **fallback)
+    failures_before = _counter_value(admin_client, "provider_failures", provider="huggingface")
+
+    response = admin_client.post(
+        "/api/v1/embeddings",
+        json={"model": "text-embedding-3-small", "input": "fallback has no key"},
+    )
+
+    assert response.status_code >= 500  # nosec B101
+    assert calls == ["openai", "huggingface"]  # nosec B101
+    assert _counter_value(admin_client, "fallbacks", **fallback) == fallbacks_before + 1  # nosec B101
+    assert _counter_value(admin_client, "provider_failures", provider="huggingface") == failures_before  # nosec B101
+
+
+@pytest.mark.unit
+def test_orchestrator_logs_one_embeddings_usage_row(admin_client, monkeypatch):
+    import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
+
+    usage_calls: list[dict] = []
+
+    async def log_usage(**kwargs):
+        usage_calls.append(kwargs)
+
+    _openai_then_huggingface(monkeypatch, RuntimeError("unused"))
+    monkeypatch.setattr(emb_requests, "log_llm_usage", log_usage)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_with_circuit_breaker",
+        _answer_with_vectors,
+        raising=True,
+    )
+
+    response = admin_client.post(
+        "/api/v1/embeddings",
+        json={"model": "text-embedding-3-small", "input": "count me"},
+    )
+
+    assert response.status_code == 200  # nosec B101
+    assert len(usage_calls) == 1  # nosec B101
+    usage = response.json()["usage"]
+    assert {k: usage_calls[0][k] for k in ("operation", "provider", "model", "status")} == {  # nosec B101
+        "operation": "embeddings",
+        "provider": "openai",
+        "model": "text-embedding-3-small",
+        "status": 200,
+    }
+    assert usage_calls[0]["prompt_tokens"] == usage["prompt_tokens"]  # nosec B101
+    assert usage_calls[0]["total_tokens"] == usage["total_tokens"]  # nosec B101
+
+
+async def _answer_with_vectors(texts, provider, model_id, config, metadata=None, dimensions=None):
+    _ = (provider, model_id, config, metadata, dimensions)
+    return [[0.25, 0.75] for _ in texts]
+
+
+@pytest.mark.unit
+def test_post_embeddings_fails_closed_when_the_override_store_is_unhealthy(admin_client, monkeypatch):
+    """A store outage answers 503 credential_store_unavailable and no provider is called."""
+    from tldw_Server_API.app.core.AuthNZ import llm_provider_overrides as overrides_module
+    from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import LLMProviderOverride
+
+    calls: list[str] = []
+
+    async def provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+        calls.append(provider)
+        return [[0.25, 0.75] for _ in texts]
+
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
+
+    original = overrides_module.get_llm_provider_overrides_snapshot()
+    monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", provider, raising=True)
+    overrides_module.set_llm_provider_overrides_cache_for_tests(
+        {"openai": LLMProviderOverride(provider="openai", api_key="last-good-key")},
+        healthy=False,
+    )
+    try:
+        response = admin_client.post(
+            "/api/v1/embeddings",
+            headers={"x-provider": "openai"},
+            json={"model": "text-embedding-3-small", "input": "store down"},
+        )
+    finally:
+        overrides_module.set_llm_provider_overrides_cache_for_tests(original)
+
+    assert response.status_code == 503  # nosec B101
+    assert response.json()["detail"] == {  # nosec B101
+        "error_code": "credential_store_unavailable",
+        "message": "Provider credential storage is temporarily unavailable.",
+    }
+    assert calls == []  # nosec B101

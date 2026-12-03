@@ -586,7 +586,6 @@ def test_adapters_flag_declines_cohere_without_credentials_or_a_slot(monkeypatch
     from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import BoundedDaemonPool
 
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
-    monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
     pool = BoundedDaemonPool(1)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.bounded_daemon.SYNC_ADAPTER_CALL_POOL", pool)
     resolutions: list[str] = []

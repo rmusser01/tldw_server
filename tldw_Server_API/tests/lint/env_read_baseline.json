@@ -145,7 +145,7 @@
     "reason": null
   },
   "api/v1/endpoints/embeddings_v5_production_enhanced.py": {
-    "reads": 8,
+    "reads": 7,
     "import_time": 0,
     "reason": null
   },
@@ -360,7 +360,7 @@
     "reason": null
   },
   "api/v1/utils/embeddings_requests.py": {
-    "reads": 13,
+    "reads": 11,
     "import_time": 5,
     "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR E)"
   },
