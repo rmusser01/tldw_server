@@ -173,7 +173,9 @@ async def test_polling_survives_store_errors_and_releases_failed_task(scheduled,
     manager = Mock()
     manager.acquire_next_job.side_effect = [DatabaseError("store busy"), failed, succeeding]
     manager.complete_job.side_effect = lambda *a, **kw: stop.set()
-    monkeypatch.setattr(reminder_jobs_worker, "JobManager", lambda: manager)
+    monkeypatch.setattr(
+        reminder_jobs_worker, "JobManager", Mock(side_effect=[DatabaseError("store starting"), manager])
+    )
     monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0")
     original = CollectionsDatabase.create_user_notification
 

@@ -33,7 +33,7 @@ def reminder_jobs_queue() -> str:
 
 
 async def run_reminder_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
-    jm = JobManager()
+    jm: JobManager | None = None
     worker_id = "reminder-jobs-worker"
     queue = reminder_jobs_queue()
     poll_sleep = float(os.getenv("JOBS_POLL_INTERVAL_SECONDS", "1.0") or "1.0")
@@ -43,6 +43,8 @@ async def run_reminder_jobs_worker(stop_event: asyncio.Event | None = None) -> N
             logger.info("Stopping Reminder Jobs worker on shutdown signal")
             return
         try:
+            if jm is None:
+                jm = JobManager()
             lease_seconds = int(os.getenv("JOBS_LEASE_SECONDS", "120") or "120")
             job = await asyncio.to_thread(jm.acquire_next_job,
                 domain=REMINDERS_DOMAIN,
