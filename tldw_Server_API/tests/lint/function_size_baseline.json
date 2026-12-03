@@ -314,10 +314,10 @@
     "params": 6,
     "reason": null
   },
-  "tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._ensure_schema": {
-    "lines": 347,
+  "tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._upgrade_schema": {
+    "lines": 336,
     "params": 1,
-    "reason": null
+    "reason": "moved from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._ensure_schema (TASK-15721.1268)"
   },
   "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema": {
     "lines": 1531,
