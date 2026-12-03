@@ -165,3 +165,56 @@ def test_vixra_distinguishes_pdf_provider_outage_from_a_missing_pdf(monkeypatch)
 
     monkeypatch.setattr(Vixra, "stream_response", unavailable)
     assert Vixra.get_vixra_by_id(VID) == (None, "viXra HTTP error: 503")
+
+
+@pytest.mark.parametrize("has_stale_meta", [False, True])
+def test_vixra_does_not_ingest_a_cited_paper_before_the_requested_download(has_stale_meta, monkeypatch):
+    other = "https://vixra.org/pdf/1812.0001.pdf"
+    own = f"https://vixra.org/pdf/{VID}v3.pdf"
+    stale = "https://vixra.org/pdf/outdated.pdf"
+    meta = f'<meta name="citation_pdf_url" content="{stale}">' if has_stale_meta else ""
+    page = f'{meta}<h1>Requested paper</h1><a href="{other}">Related paper</a><a href="{own}">PDF</a>'
+    monkeypatch.setattr(Vixra, "fetch", lambda **kw: httpx.Response(200, text=page))
+    observed = []
+
+    @contextmanager
+    def stream(**kwargs):
+        url = kwargs["url"]
+        observed.append(url)
+        response = httpx.Response(200, stream=ProbeBody(b"%PDF-")) if url in (own, other) else httpx.Response(404)
+        try:
+            yield response
+        finally:
+            response.close()
+
+    monkeypatch.setattr(Vixra, "stream_response", stream)
+    item, err = Vixra.get_vixra_by_id(VID)
+    assert err is None and item["pdf_url"] == own
+    assert observed == ([stale, own] if has_stale_meta else [own])
+
+
+def test_vixra_probe_does_not_request_another_transport_chunk_after_the_signature(monkeypatch):
+    class LargeChunks(httpx.SyncByteStream):
+        def __init__(self):
+            self.closed = False
+
+        def __iter__(self):
+            yield b"%PDF-" + b"x" * (65536 - 5)
+            pytest.fail("the probe requested the rest of the ignored-range response")
+
+        def close(self):
+            self.closed = True
+
+    body = LargeChunks()
+
+    @contextmanager
+    def stream(**kwargs):
+        response = httpx.Response(200, stream=body)
+        try:
+            yield response
+        finally:
+            response.close()
+
+    monkeypatch.setattr(Vixra, "stream_response", stream)
+    assert Vixra._try_pdf(DECLARED) == DECLARED
+    assert body.closed

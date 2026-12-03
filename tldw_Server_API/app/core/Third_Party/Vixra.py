@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import re
-from itertools import chain
 from typing import Any
 from urllib.parse import quote as urlquote
 from urllib.parse import urljoin, urlsplit
@@ -48,24 +47,44 @@ def _try_pdf(url: str) -> str | None:
                 return None
             if response.status_code not in (200, 206):
                 raise ThirdPartyHTTPStatusError(response.status_code)
-            prefix = next(response.iter_raw(chunk_size=len(_PDF_SIGNATURE)), b"")
-            return url if prefix == _PDF_SIGNATURE else None
+            prefix = bytearray()
+            for chunk in response.iter_raw():
+                prefix.extend(memoryview(chunk)[:len(_PDF_SIGNATURE) - len(prefix)])
+                if len(prefix) == len(_PDF_SIGNATURE):
+                    return url if prefix == _PDF_SIGNATURE else None
+            return None
     raise NetworkError("viXra PDF redirect limit exceeded")
 
 
-def _declared_pdf(soup: BeautifulSoup, abs_url: str) -> str | None:
-    """Prefer the declared citation PDF, followed by viXra download links."""
-    meta = soup.find("meta", attrs={"name": re.compile("^citation_pdf_url$", re.I)})
-    links = (a.get("href") for a in soup.find_all("a", href=True))
-    for href in chain((meta.get("content") if meta else None,), links):
+def _declared_pdfs(page: BeautifulSoup, abs_url: str, vid: str) -> list[str]:
+    """Select the citation metadata, the requested paper's link, and its download button."""
+    meta = page.find("meta", attrs={"name": re.compile("^citation_pdf_url$", re.I)})
+    own_id, _, version = vid.lower().partition("v")
+    selected: dict[str, str] = {}
+    for tag in page.find_all(["meta", "a"]):
+        if tag.name == "meta" and tag is not meta:
+            continue
+        href = tag.get("content" if tag is meta else "href")
         if not isinstance(href, str) or not href.strip():
             continue
         url = urljoin(abs_url, href.strip())
         parsed = urlsplit(url)
-        if (parsed.scheme in ("http", "https") and parsed.netloc.lower() in {"vixra.org", "www.vixra.org"}
-                and parsed.path.lower().startswith("/pdf/") and parsed.path.lower().endswith(".pdf")):
-            return url
-    return None
+        path = parsed.path.lower()
+        if (parsed.scheme not in ("http", "https") or parsed.netloc.lower() not in {"vixra.org", "www.vixra.org"}
+                or not path.startswith("/pdf/") or not path.endswith(".pdf")):
+            continue
+        paper = re.fullmatch(r"(\d{4}\.\d{4,5})(?:v(\d+))?\.pdf", path.rsplit("/", 1)[-1])
+        if paper and (paper[1] != own_id or (version and version != paper[2])):
+            continue
+        if tag is meta:
+            selected["meta"] = url
+        elif paper:
+            selected.setdefault("own", url)
+        elif tag.has_attr("download") or re.fullmatch(
+            r"download(?:\s+(?:pdf|paper|article|full\s+text))?", tag.get_text(" ", strip=True), re.I
+        ):
+            selected.setdefault("download", url)
+    return [selected[kind] for kind in ("meta", "own", "download") if kind in selected]
 
 
 def get_vixra_by_id(vid: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -85,15 +104,14 @@ def get_vixra_by_id(vid: str) -> tuple[dict[str, Any] | None, str | None]:
 
         page = BeautifulSoup(html, "html.parser")
         title, authors, pub_date = _parse_abs_details(page)
-        declared = _declared_pdf(page, abs_url)
-        candidates = [declared, PDF_BASE.format(suffix=f"{vid}.pdf")]
+        declared = _declared_pdfs(page, abs_url, vid)
+        candidates = [*declared, PDF_BASE.format(suffix=f"{vid}.pdf")]
         candidates.extend(PDF_BASE.format(suffix=f"{vid}v{n}.pdf") for n in range(1, 6))
         pdf_url = None
         for candidate in dict.fromkeys(candidates):
-            if candidate:
-                pdf_url = _try_pdf(candidate)
-                if pdf_url:
-                    break
+            pdf_url = _try_pdf(candidate)
+            if pdf_url:
+                break
         if not any((title, authors, pub_date, declared, pdf_url)):
             return None, None
         return {
