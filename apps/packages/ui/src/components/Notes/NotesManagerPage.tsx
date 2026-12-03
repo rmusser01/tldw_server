@@ -58,6 +58,8 @@ import type { NoteListItem } from "@/components/Notes/notes-manager-types"
 import { parseWikilinkHref } from "@/components/Notes/wikilinks"
 import { clearSetting, getSetting } from "@/services/settings/registry"
 import { useFlashcardsGenerateTransfer, useStudyPackTransfer } from "@/hooks/useFlashcardsGenerateTransfer"
+import { FlashcardsHandoffError } from "@/services/tldw/flashcards-generate-handoff"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { buildSourcesNewPath } from "@/routes/route-paths"
 import { deriveNoteStudio, getNoteStudioState, regenerateNoteStudio } from "@/services/notes-studio"
 import { useMobile } from "@/hooks/useMediaQuery"
@@ -243,6 +245,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     const summary = t(key, { defaultValue })
     message.error(formatServerRequestErrorToast(error, summary, t))
   }, [message, t])
+  const reportNotesTransferError = React.useCallback((error: unknown, key: string, summary: string) => {
+    if (error instanceof Error && error.name === "AbortError") return
+    if (error instanceof FlashcardsHandoffError) {
+      message.error(error.message)
+    } else {
+      reportNotesRequestError(error, key, summary)
+    }
+  }, [message, reportNotesRequestError])
   const modal = useAntdModal()
   const { showUndoNotification } = useUndoNotification()
   const bulkRun = useNotesBulkRun(notesGraphAuthorityScope)
@@ -1080,9 +1090,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       await transferStudyPack(async snapshot => {
         const user = await tldwAuth.getCurrentUser()
         snapshot.scopeSignal.throwIfAborted()
-        if (!user?.is_active || user.id == null || !evidence || selectedAuthorityEvidenceRef.current !== evidence ||
+        if (selectedAuthorityEvidenceRef.current !== evidence) throw new DOMException("Source note changed", "AbortError")
+        if (!user?.is_active || user.id == null || !evidence ||
             evidence.authorityScope !== createNotesGraphAuthorityScope(snapshot.requestScope.config.serverUrl, user.id)) {
-          throw new Error("The source account changed. Reopen this note before transferring.")
+          throw createServicePromptScopeChangedError()
         }
         return {
           title: noteTitle,
@@ -1090,9 +1101,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         }
       }, { navigate })
     } catch (error) {
-      if (!(error instanceof Error && error.name === "AbortError")) message.error(error instanceof Error ? error.message : "The study pack transfer could not be opened. Your source is unchanged.")
+      reportNotesTransferError(error, "option:notesSearch.requestErrors.openStudyPack", "Could not open the study pack.")
     }
-  }, [authoritySelectedId, ed.isDirty, ed.title, message, navigate, t, transferStudyPack])
+  }, [authoritySelectedId, ed.isDirty, ed.title, message, navigate, reportNotesTransferError, t, transferStudyPack])
 
   const duplicateSelectedNote = React.useCallback(async () => {
     if (editorDisabled) return
@@ -2482,11 +2493,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         messageId: ed.backlinkMessageId || undefined
       }), { navigate })
     } catch (error) {
-      if (!(error instanceof Error && error.name === "AbortError")) {
-        message.error(error instanceof Error ? error.message : "The transfer could not be opened. Your note is unchanged.")
-      }
+      reportNotesTransferError(error, "option:notesSearch.requestErrors.openFlashcards", "Could not open Flashcards.")
     }
-  }, [ed, message, navigate, t, transferFlashcards])
+  }, [ed, message, navigate, reportNotesTransferError, t, transferFlashcards])
 
   // The source note and current authority own the entire handoff, including confirmation.
   const linkedChatSourceKey = JSON.stringify([notesGraphAuthorityScope, ed.selectedId, ed.backlinkConversationId, ed.title, ed.content])

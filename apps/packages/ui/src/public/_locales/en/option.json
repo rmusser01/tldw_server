@@ -1271,6 +1271,12 @@
   "notesSearch_requestErrors_suggestTitle": {
     "message": "Could not suggest a title."
   },
+  "notesSearch_requestErrors_openFlashcards": {
+    "message": "Could not open Flashcards."
+  },
+  "notesSearch_requestErrors_openStudyPack": {
+    "message": "Could not open the study pack."
+  },
   "notesSearch_assistFailed": {
     "message": "Could not finish the note suggestion. Try again."
   },

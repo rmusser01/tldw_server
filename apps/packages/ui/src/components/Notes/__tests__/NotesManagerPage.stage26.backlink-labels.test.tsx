@@ -10,6 +10,8 @@ import { Playground } from "@/components/Option/Playground/Playground"
 import { selectedAssistantStorage } from "@/utils/selected-assistant-storage"
 import { resolveEffectiveAssistantState } from "@/hooks/chat/effective-assistant-state"
 import { useChatSettingsRecord } from "@/hooks/chat/useChatSettingsRecord"
+import { createFlashcardsGenerateHandoff } from "@/services/tldw/flashcards-generate-handoff"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 const {
   mockBgRequest,
@@ -29,7 +31,9 @@ const {
   mockListChatMessages,
   mockGetCharacter,
   mockGetConfig,
-  mockGetCurrentUser
+  mockGetCurrentUser,
+  mockTransferFlashcards,
+  mockTransferStudyPack
 } = vi.hoisted(() => ({
   mockBgRequest: vi.fn(),
   mockMessageSuccess: vi.fn(),
@@ -48,7 +52,14 @@ const {
   mockListChatMessages: vi.fn(),
   mockGetCharacter: vi.fn(),
   mockGetConfig: vi.fn(),
-  mockGetCurrentUser: vi.fn()
+  mockGetCurrentUser: vi.fn(),
+  mockTransferFlashcards: vi.fn(),
+  mockTransferStudyPack: vi.fn()
+}))
+
+vi.mock("@/hooks/useFlashcardsGenerateTransfer", () => ({
+  useFlashcardsGenerateTransfer: () => mockTransferFlashcards,
+  useStudyPackTransfer: () => mockTransferStudyPack
 }))
 
 vi.mock("react-i18next", () => ({
@@ -454,6 +465,61 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
       "Could not open the linked chat. Your account does not have permission for this action."
     ))
     expect(mockNavigate).not.toHaveBeenCalled()
+  })
+
+  it("explains a refused Flashcards transfer and keeps the source note open", async () => {
+    configureCommonRequests("conv-transfer")
+    mockTransferFlashcards.mockRejectedValueOnce(Object.assign(new Error("access_denied at https://notes.example/internal"), {
+      status: 403, code: "flashcards_handoff_unavailable"
+    }))
+
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
+    fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
+    fireEvent.click(await screen.findByText(/^generate flashcards$/i))
+
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith(
+      "Could not open Flashcards. Your account does not have permission for this action."
+    ))
+    expect(screen.getByDisplayValue("note content")).toBeInTheDocument()
+    expect(mockNavigate).not.toHaveBeenCalled()
+  })
+
+  it("reports a scope change while opening a study pack", async () => {
+    configureCommonRequests("conv-transfer")
+    mockTransferStudyPack.mockRejectedValueOnce(createServicePromptScopeChangedError("request_config_scope_changed"))
+
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
+    const studyPack = await screen.findByTestId("notes-create-study-pack-button")
+    await waitFor(() => expect(studyPack).toBeEnabled())
+    fireEvent.click(studyPack)
+
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith(
+      "Could not open the study pack. The active server or account changed. Reopen the page and try again."
+    ))
+    expect(mockNavigate).not.toHaveBeenCalled()
+  })
+
+  it("keeps the browser-specific guidance for a local handoff failure", async () => {
+    const locks = Object.getOwnPropertyDescriptor(navigator, "locks")
+    Object.defineProperty(navigator, "locks", { value: undefined, configurable: true })
+    configureCommonRequests("conv-transfer")
+    mockTransferFlashcards.mockImplementationOnce(() => createFlashcardsGenerateHandoff({ text: "note content" }, "fixture-authority"))
+
+    try {
+      renderPage()
+      fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
+      fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
+      fireEvent.click(await screen.findByText(/^generate flashcards$/i))
+
+      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith(
+        "This browser cannot securely transfer source text. Keep the source open and use a browser with Web Locks support."
+      ))
+    } finally {
+      if (locks) Object.defineProperty(navigator, "locks", locks)
+      else Reflect.deleteProperty(navigator, "locks")
+    }
   })
 
   it("opens linked conversations in the same tab by default", async () => {

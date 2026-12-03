@@ -39,15 +39,19 @@ export const formatServerRequestErrorToast = (
   })}`
 }
 
+export const describeChatRequestError = (error: unknown, translate: RequestErrorTranslator): string =>
+  formatServerRequestErrorToast(error, translate("common:requestError.chatRequestFailed", {
+    defaultValue: "Could not complete the chat request."
+  }), translate)
+
 export const describeChatRequestScopeChange = (
   error: unknown,
   translate: RequestErrorTranslator,
   beforeAdmission = false
 ): string | null => {
   if (!isRequestConfigScopeChangedError(error)) return null
-  const summary = beforeAdmission
-    ? translate("common:requestError.chatMessageNotAdded", { defaultValue: "Your message wasn't added to the chat." })
-    : translate("common:requestError.chatRequestFailed", { defaultValue: "Could not complete the chat request." })
+  if (!beforeAdmission) return describeChatRequestError(error, translate)
+  const summary = translate("common:requestError.chatMessageNotAdded", { defaultValue: "Your message wasn't added to the chat." })
   return formatServerRequestErrorToast(error, summary, translate)
 }
 

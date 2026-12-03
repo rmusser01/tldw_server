@@ -1569,7 +1569,9 @@
       "moveNotesToTrash": "Could not finish moving the notes to Trash.",
       "addTagsToNotes": "Could not finish adding tags to the selected notes.",
       "updateTask": "Could not update the task.",
-      "suggestTitle": "Could not suggest a title."
+      "suggestTitle": "Could not suggest a title.",
+      "openFlashcards": "Could not open Flashcards.",
+      "openStudyPack": "Could not open the study pack."
     },
     "toolbarHeading1": "Heading 1",
     "toolbarHeading2": "Heading 2",
