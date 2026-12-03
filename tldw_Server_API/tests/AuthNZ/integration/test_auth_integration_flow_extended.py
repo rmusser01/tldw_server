@@ -163,7 +163,7 @@ async def test_mfa_setup_verify_disable_integration(isolated_test_environment, t
 
     # Patch email service used by verify
     class _StubEmail:
-        async def send_mfa_enabled_email(self, to_email: str, username: str, backup_codes, ip_address: str):
+        async def send_mfa_enabled_email(self, to_email: str, username: str, ip_address: str):
             return True
 
     import tldw_Server_API.app.api.v1.endpoints.auth as auth

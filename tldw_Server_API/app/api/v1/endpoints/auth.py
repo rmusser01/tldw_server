@@ -3679,7 +3679,8 @@ async def verify_mfa_setup(
 
         await session_manager.delete_ephemeral_value(_mfa_setup_cache_key(user_id))
 
-        # Send email with backup codes (best effort; MFA enablement already committed).
+        # Send the notice (best effort; MFA enablement already committed). The backup codes are in this route's
+        # response only, never in the mail.
         email = _current_user_value(current_user, "email")
         if email:
             email_service = _get_email_service()
@@ -3688,7 +3689,6 @@ async def verify_mfa_setup(
                 await email_service.send_mfa_enabled_email(
                     to_email=str(email),
                     username=username,
-                    backup_codes=backup_codes,
                     ip_address=client_ip,
                 )
             except _AUTH_NONCRITICAL_EXCEPTIONS as email_exc:
