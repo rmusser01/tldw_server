@@ -328,7 +328,7 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
     expect(screen.getByPlaceholderText("Title")).toHaveValue("Manual Title")
   })
 
-  it("shows backend errors for suggestion request failures", async () => {
+  it("explains a rate-limited title suggestion and keeps the current title", async () => {
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       const path = String(request.path || "")
       const method = String(request.method || "GET").toUpperCase()
@@ -336,20 +336,25 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
         return { items: [], pagination: { total_items: 0, total_pages: 1 } }
       }
       if (path === "/api/v1/notes/title/suggest" && method === "POST") {
-        throw new Error("title service unavailable")
+        throw Object.assign(new Error("title_service_limit from https://notes.example.test/internal"), { status: 429 })
       }
       return {}
     })
 
     renderPage()
+    fireEvent.change(screen.getByPlaceholderText("Title"), {
+      target: { value: "Manual Title" }
+    })
     fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
       target: { value: "Generate title please." }
     })
     fireEvent.click(screen.getByTestId("notes-generate-title-button"))
 
     await waitFor(() => {
-      expect(mockMessageError).toHaveBeenCalledWith("title service unavailable")
+      expect(mockMessageError).toHaveBeenCalledWith("Could not suggest a title. Wait a moment and try again.")
     })
+    expect(screen.getByPlaceholderText("Title")).toHaveValue("Manual Title")
+    expect(mockConfirmDanger).not.toHaveBeenCalled()
   })
 
   it("shows strategy selector and uses persisted strategy when server allows switching", async () => {

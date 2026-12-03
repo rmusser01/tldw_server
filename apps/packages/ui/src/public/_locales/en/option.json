@@ -1265,6 +1265,15 @@
   "notesSearch_requestErrors_addTagsToNotes": {
     "message": "Could not finish adding tags to the selected notes."
   },
+  "notesSearch_requestErrors_updateTask": {
+    "message": "Could not update the task."
+  },
+  "notesSearch_requestErrors_suggestTitle": {
+    "message": "Could not suggest a title."
+  },
+  "notesSearch_assistFailed": {
+    "message": "Could not finish the note suggestion. Try again."
+  },
   "notesSearch_editingManual": {
     "message": "Editing: Manual"
   },

@@ -15,6 +15,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
 import { bgRequest, type BgRequestInit } from '@/services/background-proxy'
 import { useCallerCapabilities } from '@/hooks/useCallerCapabilities'
+import { formatServerRequestErrorToast } from '@/utils/server-error-message'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import type { ServicePromptTargetConfig, TldwConfig } from '@/services/tldw/TldwApiClient'
 import { connectionAuthoritiesMatch, deriveSingleUserApiKeyCredentialScope } from '@/services/chat-surface-scope'
@@ -1566,17 +1567,19 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         if (!isCurrent()) return
         setTaskConflictNotice(null)
         await loadDetail(selectedId, ownedRequest, operation.editRevision)
-      } catch (error: any) {
+      } catch (error) {
         if (!isCurrent()) return
-        setTaskConflictNotice(
-          t('option:notesSearch_taskConflictNotice', {
-            defaultValue: 'Task changed on the server. Reload the note and try again.'
-          })
-        )
         if (isVersionConflictError(error)) {
+          setTaskConflictNotice(
+            t('option:notesSearch_taskConflictNotice', {
+              defaultValue: 'Task changed on the server. Reload the note and try again.'
+            })
+          )
           handleVersionConflict(selectedId)
         } else {
-          message.error(String(error?.message || '') || 'Task update failed')
+          message.error(formatServerRequestErrorToast(error, t('option:notesSearch.requestErrors.updateTask', {
+            defaultValue: 'Could not update the task.'
+          }), t))
         }
       } finally {
         controller.abort()
@@ -2587,8 +2590,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       setTitle(suggested)
       setIsDirty(true)
       setMonitoringNotice(null)
-    } catch (error: any) {
-      message.error(String(error?.message || 'Could not generate title'))
+    } catch (error) {
+      message.error(formatServerRequestErrorToast(error, t('option:notesSearch.requestErrors.suggestTitle', {
+        defaultValue: 'Could not suggest a title.'
+      }), t))
     } finally {
       setTitleSuggestionLoading(false)
     }
@@ -2687,8 +2692,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
                 defaultValue: 'Applied expanded outline.'
               })
         )
-      } catch (error: any) {
-        message.error(String(error?.message || 'Assist action failed'))
+      } catch {
+        message.error(t('option:notesSearch.assistFailed', {
+          defaultValue: 'Could not finish the note suggestion. Try again.'
+        }))
       } finally {
         setAssistLoadingAction(null)
       }

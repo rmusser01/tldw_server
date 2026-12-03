@@ -1567,13 +1567,16 @@
       "restoreNote": "Could not restore the note.",
       "restoreNotes": "Could not finish restoring the notes.",
       "moveNotesToTrash": "Could not finish moving the notes to Trash.",
-      "addTagsToNotes": "Could not finish adding tags to the selected notes."
+      "addTagsToNotes": "Could not finish adding tags to the selected notes.",
+      "updateTask": "Could not update the task.",
+      "suggestTitle": "Could not suggest a title."
     },
     "toolbarHeading1": "Heading 1",
     "toolbarHeading2": "Heading 2",
     "toolbarHeading3": "Heading 3",
     "toolbarNumberedTooltip": "Numbered list",
     "toolbarChecklistTooltip": "Checklist",
+    "assistFailed": "Could not finish the note suggestion. Try again.",
     "editingManual": "Editing: Manual",
     "latestAssistPrefix": "Latest AI assist",
     "placeholder": "Search titles and contents",

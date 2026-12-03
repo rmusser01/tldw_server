@@ -22,6 +22,7 @@ Report a first-page Notes export request failure as an error in Markdown, CSV, a
 - [x] #4 Keep the result of an accepted import distinct from a later list refresh failure.
 - [x] #5 Map the structured request-scope-change error to plain recovery text.
 - [x] #6 Keep unsent composer text after a structured scope refusal before admission, subject to the original draft and account guard.
+- [x] #7 Give Notes task updates, title suggestions, and local editor assist readable failure feedback. Display the task conflict notice for version rejections.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -36,12 +37,14 @@ The shared scope-change recovery also covers the native Chat submit and per-mode
 The extension passed 192 focused tests across Notes management, export, Chat submit and document requests, and the shared formatter. Verified all 30 English request-feedback keys in the extension mirror and ran the pending Chat and Notes copy lint. Scoped ESLint and shared UI typecheck introduced no findings. Bandit found no Python in the touched scope.
 Q14 and §10.4: mark the verified prompt and Compare title preflight cases as restorable. Reuse the submission result and check the live source before changing composer state.
 The Chat composer restores its own draft after a typed scope refusal during prompt loading or Compare title generation. The submitted result includes the originating account and view check, and both composers check it again before restoring text. All 250 focused tests passed. The 30 updated English strings match the extension mirror. Scoped ESLint found no new warnings or errors, and shared UI typecheck reported the same 12 dev diagnostics. The diff copy lint passed; Bandit found no Python in the touched scope.
+Q14 follow-up for the remaining direct error messages in the shared Notes editor. Reuse the request recovery formatter for task and title requests and use localized retry copy for local assist.
+Notes title suggestion and checkbox write failures now use shared request guidance. A version rejection keeps the existing conflict action. Local assist uses localized retry copy. All 420 focused tests passed, and all 33 changed English strings match the extension mirror. Scoped ESLint introduced no findings, shared UI typecheck matched the 12 dev diagnostics, the diff copy lint passed, and Bandit found no Python in scope.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Notes bulk exports distinguish failures from empty results. Notes imports, tags, manual links, and Trash use shared request recovery feedback. An accepted import remains accepted if the list refresh fails. Chat document toasts and scope-change notifications use the same localized formatter. The WebUI and side panel restore still-owned unsent drafts after the known pre-admission prompt and Compare title refusals. Saved reply recovery stays action-specific.
+Notes bulk exports distinguish failures from empty results. Notes imports, tags, manual links, Trash, task updates, and title suggestions use shared request recovery feedback. Local editor assist uses localized retry copy. Accepted imports remain accepted if list refresh fails. Chat document and scope-change errors use the same request formatter, and WebUI and side-panel composers restore still-owned unsent drafts after prompt and Compare title scope refusals.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
