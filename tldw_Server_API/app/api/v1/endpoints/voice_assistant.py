@@ -975,12 +975,6 @@ async def cancel_workflow(
 
 # WebSocket Endpoint
 
-def _save_session_and_load_commands(db: CharactersRAGDB, session: Any, registry: Any, user_id: int) -> list[Any]:
-    """Session start's ChaCha work; it runs off the event loop, and the loop applies the commands."""
-    save_voice_session(db, session)
-    return registry.load_user_commands(db, user_id, include_disabled=True)
-
-
 @ws_router.websocket("/assistant")
 async def websocket_voice_assistant(websocket: WebSocket):
     """
@@ -1024,29 +1018,33 @@ async def websocket_voice_assistant(websocket: WebSocket):
         )
         session_id = session.session_id
 
-        # Initialize DB + load user commands for persistence
+        session_persisted = None
         try:
             db = await _ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id(user_id, client_id="voice_assistant")
-            registry = _VoiceAssistant.get_voice_command_registry()
-            registry.load_defaults()
-            # A WebSocket runs outside the HTTP operation middleware: this step owns its
-            # checkout, off the event loop, so a full pool cannot stall the server.
-            commands = await asyncio.to_thread(
-                chacha_operation(independent=True)(_save_session_and_load_commands),
-                db,
-                session.model_copy(deep=True),
-                registry,
-                user_id,
+            # Sockets own their ChaCha checkouts outside the HTTP middleware.
+            await asyncio.to_thread(
+                chacha_operation(independent=True)(save_voice_session), db, session.model_copy(deep=True)
             )
-            registry.apply_user_commands(user_id, commands)
-        except Exception:  # noqa: BLE001 - a full pool (PoolTimeout) or a DB error degrades the session, not the socket
+        except Exception:  # noqa: BLE001 - a full pool or a DB error degrades the session, not the socket
             logger.warning("Voice assistant DB init failed")
+            session_persisted = False
+        else:
+            try:
+                registry = _VoiceAssistant.get_voice_command_registry()
+                registry.load_defaults()
+                commands = await asyncio.to_thread(
+                    chacha_operation(independent=True)(registry.load_user_commands), db, user_id, include_disabled=True
+                )
+                registry.apply_user_commands(user_id, commands)
+            except Exception:  # noqa: BLE001 - optional command refresh may fail after a durable session save
+                logger.warning("Failed to refresh voice commands from DB")
 
         await websocket.send_json(
             WSAuthOKMessage(
                 user_id=user_id,
                 session_id=session_id,
-            ).model_dump()
+                session_persisted=session_persisted,
+            ).model_dump(exclude_none=True)
         )
 
         logger.info(f"Voice assistant WebSocket authenticated: user={user_id}, session={session_id}")

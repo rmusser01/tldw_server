@@ -82,6 +82,7 @@ class LlamafileHandler(BaseLLMHandler):
         # Corrected type hint for asyncio.subprocess.Process
         self._active_servers: dict[int, asyncio.subprocess.Process] = {}
         self._stream_tasks: dict[int, list[asyncio.Task]] = {}
+        self._starting_ports: set[int] = set()
         self._lifecycle_lock = asyncio.Lock()
 
         # Apply environment overrides
@@ -141,10 +142,9 @@ class LlamafileHandler(BaseLLMHandler):
                 except _LLAMAFILE_NONCRITICAL_EXCEPTIONS:
                     if hasattr(process, "kill"):
                         process.kill()
-            with contextlib.suppress(_LLAMAFILE_NONCRITICAL_EXCEPTIONS):
-                await process.wait()
+            await process.wait()
 
-    async def _drain_stream(self, stream, label: str) -> None:
+    async def _drain_stream(self, stream, label: str, tail: bytearray | None = None) -> None:
         if stream is None:
             return
         try:
@@ -152,26 +152,30 @@ class LlamafileHandler(BaseLLMHandler):
                 chunk = await stream.read(1024)
                 if not chunk:
                     break
+                if tail is not None:
+                    tail.extend(chunk)
+                    del tail[:-4096]
         except asyncio.CancelledError:
             return
         except _LLAMAFILE_NONCRITICAL_EXCEPTIONS:
             # Best-effort drain; ignore errors
             return
 
-    def _start_stream_drainers(self, port: int, process: asyncio.subprocess.Process) -> None:
+    def _start_stream_drainers(self, port: int, process: asyncio.subprocess.Process, stderr_tail: bytearray) -> None:
         tasks: list[asyncio.Task] = []
         if getattr(process, "stdout", None) is not None:
             tasks.append(asyncio.create_task(self._drain_stream(process.stdout, "stdout")))
         if getattr(process, "stderr", None) is not None:
-            tasks.append(asyncio.create_task(self._drain_stream(process.stderr, "stderr")))
+            tasks.append(asyncio.create_task(self._drain_stream(process.stderr, "stderr", stderr_tail)))
         if tasks:
             self._stream_tasks[port] = tasks
 
-    def _stop_stream_drainers(self, port: int) -> None:
+    def _stop_stream_drainers(self, port: int) -> list[asyncio.Task]:
         tasks = self._stream_tasks.pop(port, [])
         for task in tasks:
             if not task.done():
                 task.cancel()
+        return tasks
 
     def _extract_llamafile_from_zip(self, zip_path: Path, output_path: Path) -> None:
         def _is_safe_member(member_name: str) -> bool:
@@ -490,11 +494,16 @@ class LlamafileHandler(BaseLLMHandler):
 
         # Corrected check using .returncode for asyncio.subprocess.Process
         if port in self._active_servers and self._active_servers[port].returncode is None:
+            if port in self._starting_ports:
+                raise ServerError(f"A previous llamafile start on port {port} still requires cleanup.")
             active_pid = self._active_servers[port].pid
             self.logger.warning(
                 f"Llamafile server already managed on port {port} with PID {active_pid}.")
             return {"status": "already_managed", "pid": active_pid, "port": port, "host": host,
                     "model": model_filename}
+
+        if port in self._active_servers:
+            await self._stop_server_unlocked(port=port)
 
         # Allowlist of supported args
         allowed_formatters: dict[str, Any] = {
@@ -579,6 +588,13 @@ class LlamafileHandler(BaseLLMHandler):
         redacted_cmd = redact_cmd_args(command)
         self.logger.info(f"Starting llamafile server for {model_filename} with command: {' '.join(redacted_cmd)}")
 
+        stderr_tail = bytearray()
+
+        def adopt(child: asyncio.subprocess.Process) -> None:
+            self._active_servers[port] = child
+            self._starting_ports.add(port)
+            self._start_stream_drainers(port, child, stderr_tail)
+
         try:
             # Using create_subprocess_exec for better security with list of args
             cpe_kwargs = {"stdout": asyncio.subprocess.PIPE, "stderr": asyncio.subprocess.PIPE}
@@ -587,7 +603,8 @@ class LlamafileHandler(BaseLLMHandler):
             else:
                 cpe_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             t0 = time.perf_counter()
-            process = await asyncio.create_subprocess_exec(*command, **cpe_kwargs)
+            process = await handler_utils.spawn_owned(command, cpe_kwargs, adopt)
+            adopt(process)
             # Poll HTTP readiness instead of fixed sleep
             base_url = handler_utils.build_base_url(client_host, port)
             readiness_timeout = getattr(self.config, "readiness_timeout", 30.0) or 30.0
@@ -599,44 +616,27 @@ class LlamafileHandler(BaseLLMHandler):
             )
 
             if process.returncode is not None or not is_ready:
-                stderr_output = ""
-                if process.stderr:
-                    try:
-                        # Use timeout to prevent blocking indefinitely if server is still writing
-                        stderr_timeout = getattr(self.config, "stderr_read_timeout", 5.0) or 5.0
-                        err_bytes = await asyncio.wait_for(process.stderr.read(), timeout=stderr_timeout)
-                        stderr_output = err_bytes.decode(errors='ignore').strip()
-                    except asyncio.TimeoutError:
-                        stderr_output = "(stderr read timed out after 5s)"
-                        self.logger.warning("stderr read timed out during startup failure diagnosis")
-                self.logger.error(
-                    f"Llamafile server failed to start or become ready for {model_filename}. Exit code: {process.returncode}. Stderr: {stderr_output}")
-                stdout_output = ""
-                if process.stdout:
-                    try:
-                        stderr_timeout = getattr(self.config, "stderr_read_timeout", 5.0) or 5.0
-                        out_bytes = await asyncio.wait_for(process.stdout.read(), timeout=stderr_timeout)
-                        stdout_output = out_bytes.decode(errors='ignore').strip()
-                    except asyncio.TimeoutError:
-                        stdout_output = "(stdout read timed out after 5s)"
-                if stdout_output:
-                    self.logger.error(f"Llamafile server stdout: {stdout_output}")
-                await self._terminate_process(process)
-                self.metrics["start_errors"] += 1
-                raise ServerError(f"Llamafile server failed to start. Stderr: {stderr_output}")
+                detail = stderr_tail.decode(errors="replace").strip()
+                raise ServerError(f"Llamafile server failed to start. Stderr: {detail}")
 
-            self._active_servers[port] = process
             t1 = time.perf_counter()
             self.metrics["starts"] += 1
             self.metrics["readiness_time_sum"] += max(0.0, t1 - t0)
             self.metrics["readiness_count"] += 1
-            self._start_stream_drainers(port, process)
             self.logger.info(f"Llamafile server started for {model_filename} on port {port} with PID {process.pid}.")
+            self._starting_ports.discard(port)
             return {"status": "started", "pid": process.pid, "port": port, "host": host, "model": model_filename,
                     "command": ' '.join(redacted_cmd)}  # Return redacted command
-        except Exception as e:
-            self.logger.error(f"Exception starting llamafile server for {model_filename}: {e}", exc_info=True)
-            raise ServerError(f"Exception starting llamafile: {e}") from e
+        except BaseException as exc:
+            self.metrics["start_errors"] += 1
+            if port in self._starting_ports:
+                try:
+                    await handler_utils.await_owned_worker(self._stop_server_unlocked(port=port))
+                except (Exception, asyncio.CancelledError):
+                    self.logger.exception("Could not finish cleanup of the interrupted llamafile launch")
+            if not isinstance(exc, Exception) or isinstance(exc, ServerError):
+                raise
+            raise ServerError(f"Exception starting llamafile: {exc}") from exc
 
     async def stop_server(self, port: Optional[int] = None, pid: Optional[int] = None) -> str:
         async with self._lifecycle_lock:
@@ -679,14 +679,13 @@ class LlamafileHandler(BaseLLMHandler):
                     f"Llamafile server PID {current_pid} was already stopped (return code: {process_to_stop.returncode}).")
 
             if port_to_clear and port_to_clear in self._active_servers:
-                self._stop_stream_drainers(port_to_clear)
+                await asyncio.gather(*self._stop_stream_drainers(port_to_clear), return_exceptions=True)
                 del self._active_servers[port_to_clear]
+                self._starting_ports.discard(port_to_clear)
             return f"Llamafile server PID {current_pid} stopped."
         except Exception as e:
             self.logger.error(f"Error stopping llamafile server PID {current_pid}: {e}", exc_info=True)
-            if port_to_clear and port_to_clear in self._active_servers:
-                self._stop_stream_drainers(port_to_clear)
-                del self._active_servers[port_to_clear]
+            # Keep the port and child owned until a later stop confirms exit.
             raise ServerError(f"Error stopping llamafile server: {e}") from e
 
     async def inference(self,
@@ -708,6 +707,8 @@ class LlamafileHandler(BaseLLMHandler):
         client_host = handler_utils.resolve_client_host(target_host)
         api_url = f"{handler_utils.build_base_url(client_host, port)}/v1/chat/completions"
 
+        if port in self._starting_ports:
+            raise ServerError(f"Llamafile server on port {port} is not ready.")
         if port not in self._active_servers or self._active_servers[port].returncode is not None:
             self.logger.debug(
                 f"Port {port} not in _active_servers or process terminated. Checking for external server responsiveness.")

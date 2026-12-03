@@ -523,6 +523,7 @@ class WorkflowsDatabase:
         db_path: str | None = None,
         *,
         backend: DatabaseBackend | None = None,
+        schema_connection: Any | None = None,
     ) -> None:
         self.backend: DatabaseBackend | None = None
         self.backend_type: BackendType = BackendType.SQLITE
@@ -533,7 +534,7 @@ class WorkflowsDatabase:
             self.backend_type = backend.backend_type
             self.db_path = str(db_path or DEFAULT_DB_PATH)
             self._conn = WorkflowsBackendConnection(self)
-            self._initialize_schema_backend()
+            self._initialize_schema_backend(schema_connection)
             logger.debug("Workflows DB initialized using {} backend", self.backend_type.value)
             return
 
@@ -1307,7 +1308,8 @@ class WorkflowsDatabase:
             connection=conn,
         )
 
-    def _initialize_schema_backend(self) -> None:
+    def _initialize_schema_backend(self, connection: Any | None = None) -> None:
+        """Initialize the schema inside the caller's transaction when one is supplied."""
         if not self.backend:
             return
 
@@ -1315,7 +1317,8 @@ class WorkflowsDatabase:
         target_version = self._CURRENT_SCHEMA_VERSION
 
         try:
-            with backend.transaction() as conn:
+            transaction = backend.transaction() if connection is None else contextlib.nullcontext(connection)
+            with transaction as conn:
                 can_migrate = backend.execute(
                     "SELECT CASE WHEN to_regclass('public.workflows') IS NULL "
                     "THEN has_schema_privilege(current_user,'public','CREATE') "

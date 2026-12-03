@@ -1583,6 +1583,21 @@ def _is_client_like_error(exc: Exception) -> bool:
     ))
 
 
+def _select_chat_fallback_provider(
+    cst: _call_state.NonStreamCall | _call_state.StreamCall, error: Exception
+) -> str | None:
+    """Pick an available alternative only for a replay-certified provider error."""
+    if (
+        cst.provider_manager
+        and cst.enable_provider_fallback
+        and isinstance(error, (ChatProviderError, ChatAPIError))
+        and not _is_client_like_error(error)
+        and provider_stream_error_allows_replay(error)
+    ):
+        return cst.provider_manager.get_available_provider(exclude=[cst.selected_provider])
+    return None
+
+
 def merge_api_keys_for_provider(
     provider: str,
     module_keys: dict[str, str | None] | None,
@@ -3707,6 +3722,70 @@ def _check_fallback_prompt_cost(
         selected_provider=provider,
         model=model,
         streaming=streaming,
+    )
+
+
+def _prepare_chat_request(
+    cst: _call_state.NonStreamCall | _call_state.StreamCall, *, streaming: bool
+) -> PromptCostGuardrailDecision | None:
+    """Apply structured output, tool eligibility, and prompt cost checks before dispatch."""
+    try:
+        if cst.structured_request_context is None:
+            cst.structured_request_context = prepare_structured_response_request(
+                provider=cst.selected_provider,
+                response_format=cst.cleaned_args.get("response_format"),
+                requested_response_format=cst.cleaned_args.get("_structured_requested_response_format"),
+            )
+        apply_structured_response_request(
+            cleaned_args=cst.cleaned_args,
+            structured_request_context=cst.structured_request_context,
+        )
+        ensure_tool_autoexec_supports_request(
+            cleaned_args=cst.cleaned_args,
+            should_run_tool_autoexec=should_run_legacy_tool_autoexec,
+        )
+        return _evaluate_chat_prompt_cost_guardrails(
+            cleaned_args=cst.cleaned_args,
+            templated_llm_payload=cst.templated_llm_payload,
+            selected_provider=cst.selected_provider,
+            model=cst.model,
+            streaming=streaming,
+            continuation_metadata=cst.normalized_continuation_metadata,
+        )
+    except (
+        StructuredGenerationCapabilityError,
+        StructuredGenerationParseError,
+        StructuredGenerationSchemaError,
+    ) as structured_exc:
+        raise_detached_error(build_structured_http_exception(structured_exc))
+
+
+def _prepare_chat_fallback_request(
+    cst: _call_state.NonStreamCall | _call_state.StreamCall, provider: str, args: Any
+) -> None:
+    """Validate refreshed arguments and negotiate the original schema for the fallback provider."""
+    if not isinstance(args, dict) or "messages_payload" not in args:
+        raise ValueError(f"Invalid refreshed params for {provider}: missing required fields")
+
+    try:
+        cst.structured_request_context = prepare_structured_response_request(
+            provider=provider,
+            response_format=args.get("response_format"),
+            requested_response_format=(
+                cst.structured_request_context.requested_response_format
+                if cst.structured_request_context is not None
+                else args.get("_structured_requested_response_format")
+            ),
+        )
+    except (
+        StructuredGenerationCapabilityError,
+        StructuredGenerationParseError,
+        StructuredGenerationSchemaError,
+    ) as structured_exc:
+        raise_detached_error(build_structured_http_exception(structured_exc))
+    apply_structured_response_request(
+        cleaned_args=args,
+        structured_request_context=cst.structured_request_context,
     )
 
 

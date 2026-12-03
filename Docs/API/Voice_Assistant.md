@@ -95,7 +95,8 @@ Purpose: low-latency voice turns with streamed STT input and streamed TTS output
 High-level protocol:
 
 1. Client sends `auth`
-2. Server sends `auth_ok` (or closes)
+2. Server sends `auth_ok` (or closes). If initial session storage is unavailable,
+   the socket remains usable and `auth_ok` includes `"session_persisted": false`.
 3. Client sends `config`
 4. Client streams `audio` and/or sends `text`
 5. Client sends `commit` to finalize an utterance
