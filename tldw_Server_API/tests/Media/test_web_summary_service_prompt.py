@@ -1,5 +1,6 @@
 """Owner web-summary instructions through real HTTP, storage and model assembly."""
 
+import asyncio
 import json
 import threading
 from collections.abc import Iterator
@@ -54,6 +55,7 @@ def context(
     client, _ = client_with_single_user
     state = SimpleNamespace(
         client=client,
+        article=article,
         owner=1,
         calls=[],
         reads=[],
@@ -75,19 +77,19 @@ def context(
         """Complete the external fetch job with an extracted page."""
         state.fetches.append(job.url)
         state.metadata.append(json.loads(json.dumps(job.metadata)))
-        return article(job.url)
+        return state.article(job.url)
 
     async def pages(*args: Any, **kwargs: Any) -> CrawlReport:
         """Replace remote discovery and extraction for crawl methods."""
         state.fetches.append(args[0] if args else kwargs["base_url"])
         return CrawlReport(
-            (article(), article("https://example.com/b")), CrawlOutcome("completed", "frontier_exhausted", False)
+            (state.article(), state.article("https://example.com/b")), CrawlOutcome("completed", "frontier_exhausted", False)
         )
 
     async def page(url: str, **kwargs: Any) -> dict[str, Any]:
         """Replace the legacy external article fetch."""
         state.fetches.append(url)
-        return article(url)
+        return state.article(url)
 
     async def progress(*args: Any, **kwargs: Any) -> None:
         """Avoid creating a crawl progress artifact for fake network work."""
@@ -604,3 +606,186 @@ def test_scraping_without_summaries_is_not_refused(
     response = context.client.post(path, json={**body, summarize_flag: False})
     assert response.status_code == 200, response.text
     assert context.fetches == ["https://example.com/a"]
+
+
+@pytest.mark.parametrize("method", INGEST_METHODS)
+@pytest.mark.parametrize("option", ["perform_translation", "perform_confabulation_check_of_analysis"])
+def test_unsupported_stage_fails_before_scraping(context: SimpleNamespace, method: str, option: str) -> None:
+    response = context.client.post(
+        "/api/v1/media/ingest-web-content",
+        json={"urls": ["https://example.com/a"], "scrape_method": method, "api_name": "openai", option: True},
+    )
+    assert response.status_code == 422, response.text
+    assert option in response.text
+    assert context.reads == context.fetches == context.calls == []
+
+
+def long_article(url: str = "https://example.com/a") -> dict[str, Any]:
+    """Produce enough real sentences for multiple rolling summary chunks."""
+    return {**article(url), "content": " ".join(f"Observed event number {i}." for i in range(601))}
+
+
+@pytest.mark.parametrize("method", INGEST_METHODS)
+def test_rolling_summary_feeds_previous_result_to_next_chunk(context: SimpleNamespace, method: str) -> None:
+    context.article = long_article
+    result = ingest(context, method, perform_rolling_summarization=True)
+    assert [item["analysis"] for item in result["results"]] == ["Summary result."] * 2
+    assert sum(call["messages"][0]["content"].startswith("Summary result.\n\n---\n\n") for call in context.calls) >= 2
+
+
+@pytest.mark.parametrize("mode", ["individual", "sitemap", "url_level", "recursive_scraping"])
+def test_rolling_summary_requires_analysis(context: SimpleNamespace, mode: str) -> None:
+    response = context.client.post(
+        "/api/v1/media/ingest-web-content",
+        json={
+            "urls": ["https://example.com"],
+            "scrape_method": mode,
+            "perform_analysis": False,
+            "perform_rolling_summarization": True,
+        },
+    )
+    assert response.status_code == 422
+    assert "perform_analysis" in response.text
+    assert context.fetches == context.calls == []
+
+
+@pytest.mark.parametrize("mode", ["individual", "sitemap"])
+def test_rolling_summary_requires_a_direct_analysis_provider(context: SimpleNamespace, mode: str) -> None:
+    response = context.client.post(
+        "/api/v1/media/ingest-web-content",
+        json={"urls": ["https://example.com"], "scrape_method": mode, "perform_rolling_summarization": True},
+    )
+    assert response.status_code == 422
+    assert "api_name" in response.text
+    assert context.fetches == context.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["ingest", "enhanced", "queue", "legacy"])
+async def test_summary_capacity_and_cancellation_across_batches(
+    context: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """While a provider is busy, a second batch completes and cancellation owns the original call."""
+    from tldw_Server_API.app.core.LLM_Calls import bounded_daemon
+
+    urls = ["https://example.com/a", "https://example.com/b"]
+    pool = bounded_daemon.BoundedDaemonPool(1)
+    monkeypatch.setattr(bounded_daemon, "SYNC_ADAPTER_CALL_POOL", pool)
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    calls = []
+
+    def model(self: OpenAIAdapter, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
+        calls.append(request)
+        if len(calls) == 1:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(10), "the event loop could not run alongside the model"
+        return {"choices": [{"message": {"role": "assistant", "content": "Summary result."}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(OpenAIAdapter, "chat", model)
+
+    async def run(enabled: bool = True) -> tuple[list[dict[str, Any]], str]:
+        if path == "ingest":
+            request = IngestWebContentRequest(
+                urls=urls, titles=["A", "B"], api_name="openai", perform_chunking=False, perform_analysis=enabled
+            )
+            return await service.ingest_web_content_orchestrate(
+                request, db=SimpleNamespace(client_id="test"), usage_log=SimpleNamespace()
+            ), "analysis"
+        if path == "enhanced":
+            result = await context.service.process_web_scraping_task(
+                scrape_method="Sitemap",
+                url_input=urls[0],
+                summarize_checkbox=enabled,
+                api_name="openai",
+                mode="ephemeral",
+                perform_chunking=False,
+            )
+            return ephemeral_storage.get_data(result["ephemeral_id"])["result"]["articles"], "summary"
+        if path == "queue":
+            return await context.scraper.scrape_multiple(urls, summarize=enabled, api_name="openai"), "summary"
+        return await legacy.scrape_and_summarize_multiple(
+            "\n".join(urls), "", "openai", None, "", "A\nB", summarize_checkbox=enabled
+        ), "summary"
+
+    task = asyncio.create_task(run())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        await asyncio.sleep(0)
+        crowded, field = await asyncio.wait_for(run(), timeout=5)
+        assert len(calls) == 1
+        disabled, disabled_field = await run(False)
+        assert all(row.get(disabled_field) is None and "analysis_error" not in row for row in disabled)
+        assert not task.done()
+        assert [item["url"] for item in crowded] == urls
+        assert all(item[field] is None and "capacity" in item["analysis_error"].lower() for item in crowded)
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    results, field = await run()
+    assert [(row["url"], row["title"], row[field]) for row in results] == [
+        (url, title, "Summary result.")
+        for url, title in zip(urls, ["A", "B"] if path in {"ingest", "legacy"} else ["A report"] * 2, strict=True)
+    ]
+    assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_cancelled_rolling_article_stops_before_next_provider_call(
+    context: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    released = threading.Event()
+    calls = []
+
+    original_chat = OpenAIAdapter.chat
+
+    def model(self: OpenAIAdapter, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
+        calls.append(request)
+        loop.call_soon_threadsafe(started.set)
+        assert released.wait(10)
+        return original_chat(self, request, timeout=timeout)
+
+    context.article = long_article
+    monkeypatch.setattr(OpenAIAdapter, "chat", model)
+    task = asyncio.create_task(
+        service.ingest_web_content_orchestrate(
+            IngestWebContentRequest(
+                urls=["https://example.com/a"], api_name="openai", perform_rolling_summarization=True
+            ),
+            db=SimpleNamespace(client_id="test"),
+            usage_log=SimpleNamespace(),
+        )
+    )
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        await asyncio.sleep(0)
+    finally:
+        released.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_cancel_requested_by_fetch_does_not_launch_a_legacy_summary(
+    context: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def page(url: str, **options: Any) -> dict[str, Any]:
+        asyncio.current_task().cancel()
+        return article(url)
+
+    monkeypatch.setattr(legacy, "scrape_article", page)
+    task = asyncio.create_task(
+        legacy.scrape_and_summarize_multiple(
+            "https://example.com/a", "", "openai", None, "", None, summarize_checkbox=True
+        )
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert context.calls == []
