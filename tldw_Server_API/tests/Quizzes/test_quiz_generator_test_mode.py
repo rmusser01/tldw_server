@@ -4,7 +4,8 @@ from unittest.mock import Mock
 import pytest
 
 from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import ArtifactVerificationResult
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.services import quiz_generator
 from tldw_Server_API.app.services.quiz_generator import (
@@ -1506,3 +1507,67 @@ async def test_generation_budget_allows_structured_questions_within_existing_bou
 
     assert len(budgets) == 1  # nosec B101 -- Exactly one provider request; no hidden retry.
     assert minimum <= budgets[0] <= maximum  # nosec B101 -- Output headroom retains the floor and ceiling.
+
+
+def _persist_numbered_questions(db: CharactersRAGDB, count: int, *, fail_second: bool = False) -> dict:
+    questions = [
+        {"question_type": "fill_blank", "question_text": f"Item {n}: ___", "correct_answer": str(n)}
+        for n in range(count)
+    ]
+    if fail_second:
+        questions[1]["question_text"] = None  # exercise the storage constraint on both backends
+    return quiz_generator._persist_generated_quiz(
+        db=db,
+        normalized_sources=[{"source_type": "note", "source_id": "biology"}],
+        questions=questions,
+        quiz_title="Numbered questions",
+        quiz_description="Ordered quiz",
+        primary_media_id=None,
+        workspace_id=None,
+        workspace_tag=None,
+    )
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def generated_quiz_store(request, tmp_path):
+    if request.param == "sqlite":
+        yield request.getfixturevalue("quizzes_db")
+        return
+    backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = CharactersRAGDB(tmp_path / "quiz-atomic.db", client_id="73015", backend=backend)
+    try:
+        yield db
+    finally:
+        db.close_all_connections()
+        backend.get_pool().close_all()
+
+
+def test_generated_quiz_rolls_back_failed_second_question_and_can_retry(generated_quiz_store):
+    db = generated_quiz_store
+    with pytest.raises(CharactersRAGDBError, match="question_text"):
+        _persist_numbered_questions(db, 3, fail_second=True)
+    assert db.list_quizzes()["count"] == 0
+    with db.transaction() as conn:
+        assert conn.execute("SELECT count(*) AS total FROM quiz_questions").fetchone()["total"] == 0
+
+    result = _persist_numbered_questions(db, 3)
+    assert db.list_quizzes()["count"] == 1
+    assert [q["correct_answer"] for q in result["questions"]] == ["0", "1", "2"]
+
+
+def test_generated_quiz_commits_one_ordered_set_with_bounded_aggregate_work(quizzes_db):
+    statements = []
+    conn = quizzes_db.get_connection()
+    conn.set_trace_callback(statements.append)
+    try:
+        result = _persist_numbered_questions(quizzes_db, 100)
+    finally:
+        conn.set_trace_callback(None)
+
+    assert statements.count("COMMIT") == 1
+    assert sum("SELECT COUNT(*) AS count FROM quiz_questions" in sql for sql in statements) <= 2
+    assert result["quiz"]["total_questions"] == 100
+    assert result["quiz"]["version"] == 101
+    assert result["quiz"]["source_bundle_json"] == [{"source_type": "note", "source_id": "biology"}]
+    assert [q["order_index"] for q in result["questions"]] == list(range(100))
+    assert all(q["version"] == 1 for q in result["questions"])

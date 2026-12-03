@@ -72,6 +72,13 @@ Question-profile requests accept `sources`, `generation_profile`,
 `standard_recall` and `mixed_assessment`. OSCE requests use `num_stations` and
 reject question-count and question-shape controls.
 
+`question_types` limits generation to the selected types supported by the
+profile. A selection with no supported types returns HTTP 400 before the
+provider call. Standard and mixed profiles accept `matching` and
+`multi_select` alongside the default types. Use `question_plan` to require
+exact counts for each type. The server saves the generated quiz and all its
+questions in one transaction.
+
 Every generated question is normalized to the same base shape. Optional fields
 are `null` or omitted when they do not apply:
 
