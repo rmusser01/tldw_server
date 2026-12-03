@@ -1,18 +1,20 @@
 // @vitest-environment jsdom
 import React from "react"
 import type { MenuProps } from "antd"
+import { Storage as PickerStorage } from "@plasmohq/storage"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 // Real zustand store so the derived-boolean selector semantics (re-render only
 // when the boolean flips) are exercised end to end.
 import { useStoreMessageOption } from "@/store/option"
 
-const dropdownRenders = vi.hoisted(() => ({ count: 0 }))
+const dropdownRenders = vi.hoisted(() => ({ count: 0, showPopup: false }))
 const useQueryMock = vi.hoisted(() => vi.fn())
 const importCharacterFile = vi.hoisted(() => vi.fn())
 const notifyError = vi.hoisted(() => vi.fn())
 const notifyWarning = vi.hoisted(() => vi.fn())
+const notifySuccess = vi.hoisted(() => vi.fn())
 const confirmImageOnly = vi.hoisted(() => vi.fn(async () => true))
 const characters = vi.hoisted(() => ({
   selected: null as { id: string; name: string; version: number; extensions: unknown } | null,
@@ -42,13 +44,13 @@ vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => characters.queryClient
 }))
 
-vi.mock("@plasmohq/storage/hook", async () => {
-  const ReactModule = await vi.importActual<typeof import("react")>("react")
-  return {
-    useStorage: (_key: string, initialValue: unknown) =>
-      ReactModule.useState(initialValue)
-  }
-})
+// Exercise the real WebUI adapter, which updates its hook state before the backend write.
+vi.mock("@plasmohq/storage", () =>
+  import("../../../../../../../tldw-frontend/extension/shims/plasmo-storage")
+)
+vi.mock("@plasmohq/storage/hook", () =>
+  import("../../../../../../../tldw-frontend/extension/shims/plasmo-storage-hook")
+)
 
 vi.mock("wxt/browser", () => ({
   browser: {
@@ -64,14 +66,19 @@ vi.mock("antd", async () => {
   // Render counter: the antd Dropdown mock re-renders exactly once per
   // CharacterSelect render (its children element is recreated each render),
   // so its invocation count observes CharacterSelect re-renders.
-  const Dropdown = ({ children, menu }: { children?: React.ReactNode; menu?: MenuProps }) => {
+  const Dropdown = ({ children, menu, popupRender }: {
+    children?: React.ReactNode
+    menu?: MenuProps
+    popupRender?: (menu: React.ReactNode) => React.ReactNode
+  }) => {
     dropdownRenders.count += 1
-    return <>{children}{menu?.items?.map(item => {
+    const content = <div>{menu?.items?.map(item => {
       if (!item || !("label" in item) || item.type === "group" || item.type === "submenu") return null
       return <div key={item.key} onClick={() => {
         if ("onClick" in item && item.onClick) item.onClick({ key: String(item.key) } as Parameters<NonNullable<MenuProps["onClick"]>>[0])
       }}>{item.label}</div>
-    })}</>
+    })}</div>
+    return <>{children}{dropdownRenders.showPopup && popupRender ? popupRender(content) : content}</>
   }
   const Tooltip = ({ children }: { children?: React.ReactNode }) => (
     <>{children ?? null}</>
@@ -124,13 +131,9 @@ vi.mock("@/utils/message-steering", () => ({
   normalizeMessageSteeringPrompts: vi.fn((value) => value)
 }))
 
-vi.mock("@/components/Common/MyChatIdentityMenu", () => ({
-  MyChatIdentityMenu: () => null
-}))
-
 vi.mock("@/hooks/useAntdNotification", () => ({
   useAntdNotification: () => ({
-    success: vi.fn(),
+    success: notifySuccess,
     error: notifyError,
     warning: notifyWarning,
     info: vi.fn()
@@ -215,11 +218,32 @@ const replaceHappyPortrait = (container: HTMLElement) => {
   fireEvent.change(input, { target: { files: [new File(["image"], "happy.png", { type: "image/png" })] } })
 }
 
+const personaImageKey = "chatUserPersonaImage"
+const portraitVisibilityKey = "chatShowCharacterPortraits"
+const existingPersonaImage = "data:image/png;base64,b2xk"
+const newPersonaImage = "data:image/png;base64,aW1hZ2U="
+
+const selectPersonaImage = (container: HTMLElement) => {
+  const input = container.querySelector<HTMLInputElement>('input[accept^="image/"]')
+  if (!input) throw new Error("Persona image input is missing")
+  fireEvent.change(input, { target: { files: [new File(["image"], "persona.png", { type: "image/png" })] } })
+}
+
+const rejectStorageWrite = (key: string) => {
+  const write = window.Storage.prototype.setItem
+  vi.spyOn(window.Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+    if (name === key) throw new DOMException("Private storage failure", "QuotaExceededError")
+    write.call(this, name, value)
+  })
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
+  window.localStorage.clear()
   importCharacterFile.mockReset()
   resetStore()
   dropdownRenders.count = 0
+  dropdownRenders.showPopup = false
   characters.selected = null
   characters.get.mockReset().mockResolvedValue(characterWithPortrait)
   characters.update.mockReset().mockResolvedValue(characterWithPortrait)
@@ -231,6 +255,8 @@ beforeEach(() => {
     refetch: characters.refetch
   }))
 })
+
+afterEach(() => vi.restoreAllMocks())
 
 describe.each([
   {
@@ -344,6 +370,91 @@ describe.each([
     }))
     expect(characters.update).toHaveBeenCalledOnce()
     expect(notifyError).not.toHaveBeenCalled()
+  })
+
+  it("suggests another file when a persona image cannot be read", async () => {
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementationOnce(() => {
+      throw new Error("Private browser file failure")
+    })
+    const { container } = mount()
+    selectPersonaImage(container)
+
+    await waitFor(() => expect(notifyError).toHaveBeenCalledExactlyOnceWith({
+      message: "Error",
+      description: "Could not read this image. Choose another image and try again."
+    }))
+    expect(window.localStorage.getItem(personaImageKey)).toBeNull()
+  })
+
+  it("keeps the upload action when the browser rejects the persona image write", async () => {
+    dropdownRenders.showPopup = true
+    rejectStorageWrite(personaImageKey)
+    const { container } = mount()
+    selectPersonaImage(container)
+
+    await waitFor(() => expect(notifyError).toHaveBeenCalledExactlyOnceWith({
+      message: "Error",
+      description: "Could not save your image. Choose a smaller image or check your browser storage settings."
+    }))
+    expect(screen.getByRole("button", { name: "Upload your image" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Remove your image" })).not.toBeInTheDocument()
+    expect(notifySuccess).not.toHaveBeenCalled()
+  })
+
+  it("acknowledges the saved persona image when only the visibility setting fails", async () => {
+    dropdownRenders.showPopup = true
+    window.localStorage.setItem(portraitVisibilityKey, JSON.stringify(false))
+    rejectStorageWrite(portraitVisibilityKey)
+    const { container } = mount()
+    selectPersonaImage(container)
+
+    await waitFor(() => expect(notifyWarning).toHaveBeenCalledExactlyOnceWith({
+      message: "Your image was saved. Check the large portraits setting to display it."
+    }))
+    expect(window.localStorage.getItem(personaImageKey)).toBe(JSON.stringify(newPersonaImage))
+    expect(window.localStorage.getItem(portraitVisibilityKey)).toBe("false")
+    expect(screen.getByRole("button", { name: "Remove your image" })).toBeInTheDocument()
+    expect(notifyError).not.toHaveBeenCalled()
+  })
+
+  it("keeps the stored persona image visible if removal fails", async () => {
+    dropdownRenders.showPopup = true
+    window.localStorage.setItem(personaImageKey, JSON.stringify(existingPersonaImage))
+    rejectStorageWrite(personaImageKey)
+    mount()
+    fireEvent.click(await screen.findByRole("button", { name: "Remove your image" }))
+
+    await waitFor(() => expect(notifyError).toHaveBeenCalledExactlyOnceWith({
+      message: "Error",
+      description: "Could not remove your image. Check your browser storage settings and try again."
+    }))
+    expect(window.localStorage.getItem(personaImageKey)).toBe(JSON.stringify(existingPersonaImage))
+    expect(screen.getByRole("button", { name: "Remove your image" })).toBeInTheDocument()
+    expect(notifySuccess).not.toHaveBeenCalled()
+  })
+
+  it("confirms persona image removal only after the browser accepts the write", async () => {
+    dropdownRenders.showPopup = true
+    window.localStorage.setItem(personaImageKey, JSON.stringify(existingPersonaImage))
+    const write = PickerStorage.prototype.set
+    let finishWrite!: () => void
+    const pending = new Promise<void>((resolve) => { finishWrite = resolve })
+    vi.spyOn(PickerStorage.prototype, "set").mockImplementation(async function (this: PickerStorage, key, value) {
+      if (key === personaImageKey) await pending
+      return write.call(this, key, value)
+    })
+    mount()
+    fireEvent.click(await screen.findByRole("button", { name: "Remove your image" }))
+    try {
+      expect(notifySuccess).not.toHaveBeenCalled()
+      expect(screen.getByRole("button", { name: "Remove your image" })).toBeInTheDocument()
+    } finally {
+      finishWrite()
+    }
+
+    await waitFor(() => expect(notifySuccess).toHaveBeenCalledExactlyOnceWith({ message: "Persona image removed" }))
+    expect(window.localStorage.getItem(personaImageKey)).toBe(JSON.stringify(""))
+    expect(screen.getByRole("button", { name: "Upload your image" })).toBeInTheDocument()
   })
 
   it("does not re-render on last-message text changes and re-renders only when hasActiveChat flips", async () => {

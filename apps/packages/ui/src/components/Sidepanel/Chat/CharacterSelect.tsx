@@ -32,6 +32,7 @@ import { useConfirmModal } from "@/hooks/useConfirmModal"
 import { useSelectedCharacter } from "@/hooks/useSelectedCharacter"
 import { useSelectedAssistant } from "@/hooks/useSelectedAssistant"
 import { useClearChat } from "@/hooks/chat/useClearChat"
+import { usePersonaImageActions } from "@/hooks/chat/usePersonaImageActions"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import { captureChatDraftSource, hasTemporaryChatContent } from "@/hooks/chat/chat-draft-transition"
 import { useStoreMessageOption } from "@/store/option"
@@ -87,7 +88,6 @@ type ImageOnlyErrorDetail = {
 }
 
 const GREETING_RETRY_DELAY_MS = 800
-const MAX_PERSONA_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_MOOD_IMAGE_BYTES = 5 * 1024 * 1024
 
 const resolveAssistantAvatar = (
@@ -164,9 +164,10 @@ export const CharacterSelect: React.FC<Props> = ({
     "chatUserDisplayName",
     ""
   )
-  const [userPersonaImage, setUserPersonaImage] = useStorage(
-    "chatUserPersonaImage",
-    ""
+  const { userPersonaImage, handlePersonaImageFile, removePersonaImage } = usePersonaImageActions(
+    t,
+    notification,
+    "sidepanel:characterSelect"
   )
   const [showCharacterPortraits, setShowCharacterPortraits] = useStorage(
     "chatShowCharacterPortraits",
@@ -704,89 +705,10 @@ export const CharacterSelect: React.FC<Props> = ({
     personaImageInputRef.current.click()
   }, [setDropdownOpen])
 
-  const handlePersonaImageFile = React.useCallback(
-    async (event: React.ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0]
-      if (!file) return
-
-      try {
-        if (!file.type.startsWith("image/")) {
-          notification.error({
-            message: t("settings:manageCharacters.notification.error", {
-              defaultValue: "Error"
-            }),
-            description: t("common:upload.imageRequired", {
-              defaultValue: "Please select an image file."
-            })
-          })
-          return
-        }
-
-        if (file.size > MAX_PERSONA_IMAGE_BYTES) {
-          notification.error({
-            message: t("settings:manageCharacters.notification.error", {
-              defaultValue: "Error"
-            }),
-            description: t("common:upload.imageTooLarge", {
-              defaultValue:
-                "Please choose a smaller image (around 5 MB or less)."
-            })
-          })
-          return
-        }
-
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onload = () => {
-            const result = reader.result
-            if (typeof result === "string" && result.startsWith("data:image/")) {
-              resolve(result)
-              return
-            }
-            reject(new Error("Invalid image payload"))
-          }
-          reader.onerror = () => {
-            reject(reader.error || new Error("Failed to read image"))
-          }
-          reader.readAsDataURL(file)
-        })
-
-        await setUserPersonaImage(dataUrl)
-        await setShowCharacterPortraits(true)
-        notification.success({
-          message: t("sidepanel:characterSelect.personaImageSaved", {
-            defaultValue: "Persona image updated"
-          })
-        })
-      } catch (error) {
-        const messageText =
-          error instanceof Error ? error.message : String(error)
-        notification.error({
-          message: t("settings:manageCharacters.notification.error", {
-            defaultValue: "Error"
-          }),
-          description:
-            messageText ||
-            t("settings:manageCharacters.notification.someError", {
-              defaultValue: "Something went wrong. Please try again later"
-            })
-        })
-      } finally {
-        event.target.value = ""
-      }
-    },
-    [notification, setShowCharacterPortraits, setUserPersonaImage, t]
-  )
-
   const clearPersonaImage = React.useCallback(() => {
-    void setUserPersonaImage("")
-    notification.success({
-      message: t("sidepanel:characterSelect.personaImageRemoved", {
-        defaultValue: "Persona image removed"
-      })
-    })
     setDropdownOpen(false)
-  }, [notification, setDropdownOpen, setUserPersonaImage, t])
+    void removePersonaImage()
+  }, [removePersonaImage, setDropdownOpen])
 
   const openDisplayNameFromIdentityMenu = React.useCallback(() => {
     setDropdownOpen(false)

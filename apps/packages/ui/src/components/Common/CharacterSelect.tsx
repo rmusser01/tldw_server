@@ -35,6 +35,7 @@ import {
   normalizeMessageSteeringPrompts
 } from "@/utils/message-steering"
 import { useClearChat } from "@/hooks/chat/useClearChat"
+import { usePersonaImageActions } from "@/hooks/chat/usePersonaImageActions"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import { captureChatDraftSource, hasTemporaryChatContent } from "@/hooks/chat/chat-draft-transition"
 import { useStoreMessageOption } from "@/store/option"
@@ -112,7 +113,6 @@ type CharacterSelection = {
 
 type CharacterSortMode = "favorites" | "az"
 
-const MAX_PERSONA_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_MOOD_IMAGE_BYTES = 5 * 1024 * 1024
 
 const normalizeCharacter = (
@@ -189,9 +189,10 @@ export const CharacterSelect: React.FC<Props> = ({
     "chatUserDisplayName",
     ""
   )
-  const [userPersonaImage, setUserPersonaImage] = useStorage(
-    "chatUserPersonaImage",
-    ""
+  const { userPersonaImage, handlePersonaImageFile, removePersonaImage } = usePersonaImageActions(
+    t,
+    notification,
+    "option:characters"
   )
   const [showCharacterPortraits, setShowCharacterPortraits] = useStorage(
     "chatShowCharacterPortraits",
@@ -464,89 +465,6 @@ export const CharacterSelect: React.FC<Props> = ({
     personaImageInputRef.current.click()
   }, [])
 
-  const handlePersonaImageFile = React.useCallback(
-    async (event: React.ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0]
-      if (!file) return
-
-      try {
-        if (!file.type.startsWith("image/")) {
-          notification.error({
-            message: t("settings:manageCharacters.notification.error", {
-              defaultValue: "Error"
-            }),
-            description: t("common:upload.imageRequired", {
-              defaultValue: "Please select an image file."
-            })
-          })
-          return
-        }
-
-        if (file.size > MAX_PERSONA_IMAGE_BYTES) {
-          notification.error({
-            message: t("settings:manageCharacters.notification.error", {
-              defaultValue: "Error"
-            }),
-            description: t("common:upload.imageTooLarge", {
-              defaultValue:
-                "Please choose a smaller image (around 5 MB or less)."
-            })
-          })
-          return
-        }
-
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onload = () => {
-            const result = reader.result
-            if (typeof result === "string" && result.startsWith("data:image/")) {
-              resolve(result)
-              return
-            }
-            reject(new Error("Invalid image payload"))
-          }
-          reader.onerror = () => {
-            reject(reader.error || new Error("Failed to read image"))
-          }
-          reader.readAsDataURL(file)
-        })
-
-        await setUserPersonaImage(dataUrl)
-        await setShowCharacterPortraits(true)
-        notification.success({
-          message: t("option:characters.personaImageSaved", {
-            defaultValue: "Persona image updated"
-          })
-        })
-      } catch (error) {
-        const messageText =
-          error instanceof Error ? error.message : String(error)
-        notification.error({
-          message: t("settings:manageCharacters.notification.error", {
-            defaultValue: "Error"
-          }),
-          description:
-            messageText ||
-            t("settings:manageCharacters.notification.someError", {
-              defaultValue: "Something went wrong. Please try again later"
-            })
-        })
-      } finally {
-        event.target.value = ""
-      }
-    },
-    [notification, setShowCharacterPortraits, setUserPersonaImage, t]
-  )
-
-  const clearPersonaImage = React.useCallback(() => {
-    void setUserPersonaImage("")
-    notification.success({
-      message: t("option:characters.personaImageRemoved", {
-        defaultValue: "Persona image removed"
-      })
-    })
-  }, [notification, setUserPersonaImage, t])
-
   const openDisplayNameFromIdentityMenu = React.useCallback(() => {
     setDropdownOpen(false)
     openDisplayNameModal()
@@ -564,8 +482,8 @@ export const CharacterSelect: React.FC<Props> = ({
 
   const clearImageFromIdentityMenu = React.useCallback(() => {
     setDropdownOpen(false)
-    clearPersonaImage()
-  }, [clearPersonaImage, setDropdownOpen])
+    void removePersonaImage()
+  }, [removePersonaImage, setDropdownOpen])
 
   const handleMoodImageUploadClick = React.useCallback(
     (mood: CharacterMoodLabel) => {

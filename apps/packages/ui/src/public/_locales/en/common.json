@@ -731,6 +731,15 @@
   "requestError_portraitImageReadFailed": {
     "message": "Could not read this image. Choose another image and try again."
   },
+  "requestError_personaImageSaveFailed": {
+    "message": "Could not save your image. Choose a smaller image or check your browser storage settings."
+  },
+  "requestError_personaImageRemoveFailed": {
+    "message": "Could not remove your image. Check your browser storage settings and try again."
+  },
+  "requestError_personaImageVisibilityFailed": {
+    "message": "Your image was saved. Check the large portraits setting to display it."
+  },
   "requestError_chatMessageNotAdded": {
     "message": "Your message wasn't added to the chat."
   },
