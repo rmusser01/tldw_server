@@ -226,4 +226,29 @@ describe("DocumentProcessingChoices", () => {
       expect(button).toBeDisabled()
     })
   })
+
+  it("shows a shared check failure once before per-file settings are opened", async () => {
+    const user = userEvent.setup()
+    const reason = "Could not check this attachment. Remove the file and attach it again."
+    const blocked = { processingStatus: "blocked", processingBlockedReason: reason } as const
+
+    render(
+      <DocumentProcessingChoices
+        files={[
+          makeFile("notes.pdf", "add_to_chat", { ...blocked, processingCapabilities: undefined }),
+          makeFile("archive.pdf", "add_to_chat", { ...blocked, processingCapabilities: undefined }),
+          makeFile("ready.pdf")
+        ]}
+        onChangeFiles={vi.fn()}
+      />
+    )
+
+    expect(screen.getByText(reason)).toBeVisible()
+    expect(screen.queryByText("Checking availability")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /Add to chat/i })).toBeDisabled()
+
+    await user.click(screen.getByRole("button", { name: /Adjust per file/i }))
+    expect(within(screen.getByText("notes.pdf").parentElement!).getByText(reason)).toBeVisible()
+    expect(within(screen.getByText("ready.pdf").parentElement!).getByRole("button", { name: /Add to chat/i })).toBeEnabled()
+  })
 })

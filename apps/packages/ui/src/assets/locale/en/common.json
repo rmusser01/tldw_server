@@ -421,7 +421,9 @@
     "chatRequestFailed": "Could not complete the chat request.",
     "chatMessageNotAdded": "Your message wasn't added to the chat.",
     "connection": "Check the server connection and try again.",
-    "retry": "Try again."
+    "retry": "Try again.",
+    "reattach": "Remove the file and attach it again.",
+    "attachmentCheckFailed": "Could not check this attachment."
   },
   "error": {
     "label": "Error",

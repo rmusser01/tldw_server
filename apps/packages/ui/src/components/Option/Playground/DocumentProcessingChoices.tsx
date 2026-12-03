@@ -38,7 +38,7 @@ const unavailableReason = (
   mode: DocumentProcessingMode,
   t: Translate
 ): string | null => {
-  if (files.some((file) => !file.processingCapabilities)) {
+  if (files.some((file) => !file.processingCapabilities && file.processingStatus !== "blocked")) {
     return String(
       t(
         "playground:documentProcessing.checkingAvailability",
@@ -193,6 +193,12 @@ export const DocumentProcessingChoices: React.FC<Props> = ({
     files.every((file) => file.processingMode === files[0]?.processingMode)
       ? files[0]?.processingMode
       : null
+  const uncheckedFiles = files.filter((file) => !file.processingCapabilities)
+  const checkFailures = new Set(uncheckedFiles.flatMap((file) =>
+    file.processingStatus === "blocked" && file.processingBlockedReason
+      ? [file.processingBlockedReason]
+      : []
+  ))
 
   return (
     <div className="border-b border-border/70 px-3 py-2">
@@ -222,7 +228,7 @@ export const DocumentProcessingChoices: React.FC<Props> = ({
       <div className="mt-2 grid gap-2 md:grid-cols-3">
         {modeOptions.map((option) => {
           const reason = unavailableReason(files, option.mode, t)
-          const disabled = Boolean(reason)
+          const disabled = uncheckedFiles.length > 0 || Boolean(reason)
           const Icon = option.icon
           const selected = activeMode === option.mode
           return (
@@ -259,6 +265,10 @@ export const DocumentProcessingChoices: React.FC<Props> = ({
           )
         })}
       </div>
+
+      {!showPerFile && Array.from(checkFailures, (reason) => (
+        <p key={reason} className="mt-2 text-caption text-warn">{reason}</p>
+      ))}
 
       {showPerFile ? (
         <div className="mt-2 space-y-2 border-t border-border/60 pt-2">

@@ -713,6 +713,12 @@
   "requestError_retry": {
     "message": "Try again."
   },
+  "requestError_reattach": {
+    "message": "Remove the file and attach it again."
+  },
+  "requestError_attachmentCheckFailed": {
+    "message": "Could not check this attachment."
+  },
   "error_label": {
     "message": "Error"
   },
