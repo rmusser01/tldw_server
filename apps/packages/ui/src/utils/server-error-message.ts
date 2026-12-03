@@ -3,6 +3,7 @@ import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt
 import { formatErrorMessage } from "@/utils/format-error-message"
 
 const MAX_ERROR_LENGTH = 220
+type RequestErrorTranslator = (key: string, options: { defaultValue: string }) => string
 
 const requestRecoveryCopy = {
   signInAgain: "Sign in again or check your API key in Settings.",
@@ -25,7 +26,7 @@ const requestRecoveryByStatus: Partial<Record<number, keyof typeof requestRecove
 export const formatServerRequestErrorToast = (
   error: unknown,
   summary: string,
-  translate: (key: string, options: { defaultValue: string }) => string
+  translate: RequestErrorTranslator
 ): string => {
   const failure = classifyBackendUnreachableError(error)
   const connectionIssue = failure.kind === "backend_unreachable" &&
@@ -36,6 +37,18 @@ export const formatServerRequestErrorToast = (
   return `${summary} ${translate(`common:requestError.${recovery}`, {
     defaultValue: requestRecoveryCopy[recovery]
   })}`
+}
+
+export const describeChatRequestScopeChange = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  beforeAdmission = false
+): string | null => {
+  if (!isRequestConfigScopeChangedError(error)) return null
+  const summary = beforeAdmission
+    ? translate("common:requestError.chatMessageNotAdded", { defaultValue: "Your message wasn't added to the chat." })
+    : translate("common:requestError.chatRequestFailed", { defaultValue: "Could not complete the chat request." })
+  return formatServerRequestErrorToast(error, summary, translate)
 }
 
 const normalizeWhitespace = (value: string): string =>

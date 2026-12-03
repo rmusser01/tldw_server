@@ -1646,7 +1646,7 @@
     "linkedMessageIdLabel": "Message ID",
     "openConversation": "Open conversation",
     "openConversationTooltip": "Open linked conversation",
-    "openConversationError": "Failed to open linked conversation.",
+    "openConversationError": "Could not open the linked chat.",
     "noLinkedConversation": "No linked conversation to open.",
     "exportMenuTrigger": "Export",
     "resultsLabel": "Results",

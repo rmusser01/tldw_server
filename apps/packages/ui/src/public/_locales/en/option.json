@@ -1452,7 +1452,7 @@
     "message": "Open linked conversation"
   },
   "notesSearch_openConversationError": {
-    "message": "Failed to open linked conversation."
+    "message": "Could not open the linked chat."
   },
   "notesSearch_noLinkedConversation": {
     "message": "No linked conversation to open."

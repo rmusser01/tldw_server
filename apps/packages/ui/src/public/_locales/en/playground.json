@@ -290,6 +290,9 @@
   "characterChatFailure_providerUnconfigured_summary": {
     "message": "Character chat model setup needs attention."
   },
+  "characterChatFailure_reviewModelSettings": {
+    "message": "Review the selected model and its provider in Model settings."
+  },
   "characterChatFailure_providerUnconfigured_message": {
     "message": "Open model settings and configure the selected model provider. Your character chat state and draft are kept so you can return and try again."
   },
@@ -4312,6 +4315,9 @@
   },
   "sidepanelHandoff_dismissReceipt": {
     "message": "Dismiss notice"
+  },
+  "imageGeneration_refineSettingsUnavailable": {
+    "message": "Could not load prompt refinement settings. Try again."
   },
   "imageGeneration_settingsLoadFailedTitle": {
     "message": "Image settings unavailable"

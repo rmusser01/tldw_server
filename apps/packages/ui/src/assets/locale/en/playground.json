@@ -143,6 +143,7 @@
     "noEmbeddingModel": "Please set an embedding model on the Settings > Knowledge page"
   },
   "characterChatFailure": {
+    "reviewModelSettings": "Review the selected model and its provider in Model settings.",
     "providerUnconfigured": {
       "summary": "Character chat model setup needs attention.",
       "message": "Open model settings and configure the selected model provider. Your character chat state and draft are kept so you can return and try again."
@@ -1795,6 +1796,7 @@
     "pageReferencesImported": "Page references imported."
   },
   "imageGeneration": {
+    "refineSettingsUnavailable": "Could not load prompt refinement settings. Try again.",
     "settingsLoadFailedTitle": "Image settings unavailable",
     "settingsLoadFailedBody": "Could not load saved image settings. Your current settings were kept.",
     "referenceImagesFailed": "Could not load reference images. Retry, or clear the selection to continue without one.",

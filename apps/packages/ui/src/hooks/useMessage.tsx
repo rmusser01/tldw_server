@@ -12,7 +12,8 @@ import {
   chatSubmitSkipped,
   chatSubmitSubmitted,
   createSelectedForkAction,
-  withDetachedHistoryResponse
+  withDetachedHistoryResponse,
+  type ChatSubmitResult,
 } from "@/hooks/chat/chat-action-utils";
 import { NativeHistoryBranchRefusal, NativeHistoryContextRefusal, NativeHistorySettingsReadError, NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage, nativeRegenerationFeedback } from "./chat/native-character-preflight";
 import { sendNativeHistoryCharacter } from "./chat/native-history-character-send";
@@ -41,7 +42,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { usePageAssist } from "@/context";
 import { buildAssistantErrorContent } from "@/utils/chat-error-message";
-import { buildCharacterChatAssistantErrorContent, classifyCharacterChatFailureRecovery } from "@/hooks/chat/useCharacterChatMode";
+import { buildCharacterChatAssistantErrorContent, classifyCharacterChatFailureRecovery, formatCharacterChatFailureToast } from "@/hooks/chat/useCharacterChatMode";
 import { createCharacterEmoteStream } from "@/hooks/chat/character-emote-stream";
 import { detectCharacterMood } from "@/utils/character-mood";
 import { useStorage } from "@plasmohq/storage/hook";
@@ -155,7 +156,8 @@ import {
   renderServicePromptPart,
   type ServicePromptSnapshot,
 } from "@/services/service-prompts";
-import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error";
+import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error";
+import { describeChatRequestScopeChange } from "@/utils/server-error-message";
 import { requestSettingsNavigation } from "@/utils/settings-return";
 
 const extractToolCalls = (generationInfo: unknown): ToolCall[] | undefined => {
@@ -2306,16 +2308,7 @@ export const useMessage = () => {
       });
 
       if (!errorSave) {
-        const isInactivityTimeout =
-          e instanceof Error && (e as any).name === "StreamInactivityTimeout";
-        notification.error({
-          message: isInactivityTimeout
-            ? t("playground:streamTimeout", {
-                defaultValue: "Stream timed out",
-              })
-            : t("error"),
-          description: e?.message || t("somethingWentWrong"),
-        });
+        notification.error(formatCharacterChatFailureToast(e, t));
       }
       setIsProcessing(false);
       setStreaming(false);
@@ -3051,7 +3044,7 @@ export const useMessage = () => {
         );
         if (chatDraftOwnerKey(servicePromptSnapshot.requestScope) !== chatDraftOwnerKey(actorSceneSend.requestScope)) {
           servicePromptSnapshot.release();
-          throw new Error("request_config_scope_changed");
+          throw createServicePromptScopeChangedError();
         }
       } catch (error) {
         releaseActiveController();
@@ -3062,6 +3055,19 @@ export const useMessage = () => {
             : undefined;
         if (signal.aborted || errorName === "AbortError") {
           return chatSubmitSkipped("Submission preparation cancelled");
+        }
+        const hasUnsentDraft = !isRegenerate && !isContinue && !greetingSeed && !historyServerExistingInput &&
+          !historyRetryAdmission && !historyRecoveryRetry && !historyEditResend && !historyRegenerate &&
+          !historyEditBoundary && !historyRegenerateBoundary;
+        const scopeFeedback = describeChatRequestScopeChange(error, t, hasUnsentDraft);
+        if (scopeFeedback) {
+          notification.error({ message: t("error"), description: scopeFeedback });
+          if (!hasUnsentDraft) return chatSubmitFailed(scopeFeedback);
+          return {
+            status: "failed", errorMessage: scopeFeedback, restoreDraft: true,
+            restoreDraftIsCurrent: () => commandViewSource.isCurrent() &&
+              (historyOriginIsCurrent?.() ?? true) && actorSceneSend.scene.target.account?.isCurrent() === true,
+          } satisfies ChatSubmitResult;
         }
         if (
           typeof error === "object" &&
