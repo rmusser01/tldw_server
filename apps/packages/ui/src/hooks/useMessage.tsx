@@ -86,6 +86,7 @@ type CompactModeOptions = {
   sourceIsCurrent: () => boolean;
   publishIdentity?: CommandIdentityPublication;
   scopeInvalidatedSignal?: AbortSignal;
+  restoreDraftIsCurrent?: () => boolean;
   historyParams?: Pick<Parameters<typeof normalChatMode>[6],
     "surface" | "historyPreparation" | "historySelection" | "selectionSource" |
     "ownsAbortController" | "releaseAbortControllerIfOwned" | "onServerChatMutated">;
@@ -157,7 +158,7 @@ import {
   type ServicePromptSnapshot,
 } from "@/services/service-prompts";
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error";
-import { describeChatRequestScopeChange } from "@/utils/server-error-message";
+import { describeChatRequestError, describeChatRequestScopeChange } from "@/utils/server-error-message";
 import { requestSettingsNavigation } from "@/utils/settings-return";
 
 const extractToolCalls = (generationInfo: unknown): ToolCall[] | undefined => {
@@ -566,6 +567,9 @@ export const useMessage = () => {
     }
   }
 
+  const notifyChatRequestFailure = (error: unknown) =>
+    notification.error({ message: t("error"), description: describeChatRequestError(error, t) });
+
   const chatWithWebsiteMode = async (
     message: string,
     image: string,
@@ -857,6 +861,7 @@ export const useMessage = () => {
     }
     let fullText = "";
     let contentToSave = "";
+    let replyDispatched = false;
     setMessages(newMessage);
     // Declared before the try so the catch can drop any pending trailing
     // flush when the turn is restored after an error.
@@ -870,6 +875,13 @@ export const useMessage = () => {
           !scopeInvalidatedSignal.aborted,
       }
     )
+    const restorePreviousTurn = () => {
+      setMessages(messages);
+      setHistory(history);
+      setIsProcessing(false);
+      setStreaming(false);
+      setIsEmbedding(false);
+    };
     try {
       const { chatHistory: applicationChatHistory, humanMessage, sources: source } = await prepareWebsitePrompt({
         message, messages, history, selectedModel: model, useOCR: options.useOCR,
@@ -883,7 +895,11 @@ export const useMessage = () => {
 
       let generationInfo: any | undefined = undefined;
 
-      if (!preparationIsCurrent()) return chatSubmitSkipped("Conversation changed");
+      if (!preparationIsCurrent()) {
+        restorePreviousTurn();
+        return chatSubmitSkipped(signal.aborted ? "Request cancelled" : "Conversation changed");
+      }
+      replyDispatched = true;
       const chunks = await ollama.stream(
         [...applicationChatHistory, humanMessage],
         {
@@ -1008,14 +1024,22 @@ export const useMessage = () => {
       // restored or error state written below.
       streamingScheduler.cancel();
       if (!options.sourceIsCurrent()) return chatSubmitSkipped("Conversation changed");
-      const scopeAborted = shouldAbortForScopeChange();
-      if (scopeAborted || isRequestConfigScopeChangedError(e)) {
-        setMessages(messages);
-        setHistory(history);
-        setIsProcessing(false);
-        setStreaming(false);
-        setIsEmbedding(false);
+      if (shouldAbortForScopeChange()) {
+        restorePreviousTurn();
         return;
+      }
+      if (!replyDispatched && !preparationIsCurrent()) {
+        restorePreviousTurn();
+        return chatSubmitSkipped(signal.aborted ? "Request cancelled" : "Conversation changed");
+      }
+      const restoreDraftIsCurrent = replyDispatched ? undefined : options.restoreDraftIsCurrent;
+      const scopeFeedback = describeChatRequestScopeChange(e, t, restoreDraftIsCurrent !== undefined);
+      if (scopeFeedback) {
+        restorePreviousTurn();
+        if (options.sourceIsCurrent() && !signal.aborted) notification.error({ message: t("error"), description: scopeFeedback });
+        return restoreDraftIsCurrent
+          ? { status: "failed", errorMessage: scopeFeedback, restoreDraft: true, restoreDraftIsCurrent } satisfies ChatSubmitResult
+          : chatSubmitFailed(scopeFeedback);
       }
       if (
         discardAbortedTurnIfRequested({
@@ -1070,31 +1094,18 @@ export const useMessage = () => {
           shouldAbortForScopeChange() ||
           isRequestConfigScopeChangedError(persistenceError)
         ) {
-          setMessages(messages);
-          setHistory(history);
-          setIsProcessing(false);
-          setStreaming(false);
-          setIsEmbedding(false);
+          restorePreviousTurn();
           return;
         }
         throw persistenceError;
       }
 
       if (shouldAbortForScopeChange()) {
-        setMessages(messages);
-        setHistory(history);
-        setIsProcessing(false);
-        setStreaming(false);
-        setIsEmbedding(false);
+        restorePreviousTurn();
         return;
       }
 
-      if (!errorSave) {
-        notification.error({
-          message: t("error"),
-          description: e?.message || t("somethingWentWrong"),
-        });
-      }
+      if (!errorSave && options.sourceIsCurrent()) notifyChatRequestFailure(e);
       setIsProcessing(false);
       setStreaming(false);
       setIsEmbedding(false);
@@ -1451,12 +1462,7 @@ export const useMessage = () => {
         scopeInvalidatedSignal: options.scopeInvalidatedSignal,
       });
 
-      if (!errorSave) {
-        notification.error({
-          message: t("error"),
-          description: e?.message || t("somethingWentWrong"),
-        });
-      }
+      if (!errorSave && options.sourceIsCurrent()) notifyChatRequestFailure(e);
       setIsProcessing(false);
       setStreaming(false);
       setIsEmbedding(false);
@@ -2658,12 +2664,7 @@ export const useMessage = () => {
         scopeInvalidatedSignal: options.scopeInvalidatedSignal,
       });
 
-      if (!errorSave) {
-        notification.error({
-          message: t("error"),
-          description: e?.message || t("somethingWentWrong"),
-        });
-      }
+      if (!errorSave && options.sourceIsCurrent()) notifyChatRequestFailure(e);
       setIsProcessing(false);
       setStreaming(false);
     } finally {
@@ -3031,6 +3032,12 @@ export const useMessage = () => {
         notification.error({ message: t("error"), description: nativeCharacterPreflightMessage(error, t) ?? t("playground:composer.sceneLoadError", "Scene settings could not be loaded. Existing chat setup was left unchanged.") });
       return chatSubmitFailed(error instanceof Error ? error.message : "actor_settings_unavailable");
     }
+    const restoreDraftIsCurrent = !isRegenerate && !isContinue && !greetingSeed && !historyServerExistingInput &&
+      !historyRetryAdmission && !historyRecoveryRetry && !historyEditResend && !historyRegenerate &&
+      !historyEditBoundary && !historyRegenerateBoundary
+      ? () => commandViewSource.isCurrent() && (historyOriginIsCurrent?.() ?? true) &&
+        actorSceneSend.scene.target.account?.isCurrent() === true
+      : undefined;
     const usesLegacyScopeLease = usesLegacySidepanelRag ||
       (!hasExplicitImageBackend && !imageBackendCandidates.length &&
         !uploadedFiles?.length && !docs?.length && (Boolean(messageType) || resolvedChatMode === "vision"));
@@ -3056,18 +3063,12 @@ export const useMessage = () => {
         if (signal.aborted || errorName === "AbortError") {
           return chatSubmitSkipped("Submission preparation cancelled");
         }
-        const hasUnsentDraft = !isRegenerate && !isContinue && !greetingSeed && !historyServerExistingInput &&
-          !historyRetryAdmission && !historyRecoveryRetry && !historyEditResend && !historyRegenerate &&
-          !historyEditBoundary && !historyRegenerateBoundary;
-        const scopeFeedback = describeChatRequestScopeChange(error, t, hasUnsentDraft);
+        const scopeFeedback = describeChatRequestScopeChange(error, t, restoreDraftIsCurrent !== undefined);
         if (scopeFeedback) {
           notification.error({ message: t("error"), description: scopeFeedback });
-          if (!hasUnsentDraft) return chatSubmitFailed(scopeFeedback);
-          return {
-            status: "failed", errorMessage: scopeFeedback, restoreDraft: true,
-            restoreDraftIsCurrent: () => commandViewSource.isCurrent() &&
-              (historyOriginIsCurrent?.() ?? true) && actorSceneSend.scene.target.account?.isCurrent() === true,
-          } satisfies ChatSubmitResult;
+          return restoreDraftIsCurrent
+            ? { status: "failed", errorMessage: scopeFeedback, restoreDraft: true, restoreDraftIsCurrent } satisfies ChatSubmitResult
+            : chatSubmitFailed(scopeFeedback);
         }
         if (
           typeof error === "object" &&
@@ -3213,6 +3214,7 @@ export const useMessage = () => {
       selectedSystemPrompt: resolvedSelectedSystemPrompt, actorSceneSend, sourceIsCurrent,
       publishIdentity: identityPublication,
       scopeInvalidatedSignal: servicePromptSnapshot?.scopeInvalidatedSignal,
+      restoreDraftIsCurrent,
     };
 
     const plainSavedQuestion = contextSendMode === "plain" && isPlainSavedQuestion(historyServerExistingInput); // 8B

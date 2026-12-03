@@ -26,6 +26,8 @@ Report a first-page Notes export request failure as an error in Markdown, CSV, a
 - [x] #8 Show plain recovery guidance when Chat image refinement, generation, or settings reads fail. Preserve the current prompt and settings.
 - [x] #9 Explain failed character streaming and opening a linked Chat from Notes using shared recovery guidance, with existing ownership, timeout and model setup cues.
 - [x] #10 Restore still-owned side-panel drafts after an explicit scope refusal while preparing RAG or vision, with the same plain explanation as full Chat.
+- [x] #11 Keep unsent compact website drafts after Stop or an explicit scope refusal during context preparation. Use shared recovery copy for compact website, vision, and preset request failure toasts.
+- [x] #12 Explain failed Notes study-pack and flashcard transfers in plain language while preserving browser storage guidance and silent cancellation.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -45,12 +47,14 @@ Notes title suggestion and checkbox write failures now use shared request guidan
 Q14 follow-up: apply request recovery copy to image generation, character reply fallbacks in full Chat and side panel, and opening a linked Chat from Notes. Use local recovery copy for reading saved image settings and empty image prompt results.
 The compact RAG/vision sender has its own pre-admission scope lease in useMessage. Classify its typed scope refusal through the same formatter and return the original composer fence.
 The latest pass adds shared recovery copy for image requests, character reply fallbacks, and opening linked Chat from Notes. Compact RAG and vision return the original draft guard on a typed scope rejection before admission. The targeted suites passed 606 tests in 20 files. All 36 updated English strings match the extension mirror. The patch copy lint passed. Scoped ESLint and shared UI typecheck matched the baseline; Bandit found no Python.
+Q14 continuation. Legacy compact website retrieval can roll back an unadmitted question and return a value interpreted as success. Return the original draft guard for verified pre-answer scope refusals, preserve the stop action, and use shared recovery copy for the remaining compact stream fallbacks. Preserve authored local transfer guidance while routing Notes transfer request errors through the shared formatter.
+The compact website composer rolls back its optimistic turn on Stop or a typed scope refusal before dispatch and returns the original draft guard for restoration. Compact website, vision, and preset failure toasts use the shared request formatter. Notes transfers preserve the messages authored for browser handoff failures and give shared recovery copy for request failures. The focused suite passed 439 tests in 14 files. All 38 changed English keys match the extension mirror. The patch copy lint passed, scoped ESLint added no findings, and Bandit found no Python.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Notes actions and Chat document, image, linked Chat and character-stream failures show localized recovery guidance. Accepted imports remain accepted if the later list refresh fails, and local settings, editor drafts and image prompts remain available through their existing ownership checks. Chat restores still-owned drafts after known prompt, Compare title, and side-panel RAG or vision scope refusals that occur before admission.
+Notes actions and Chat document, image, linked Chat, character, and compact reply failures show localized recovery guidance. Notes transfers give context for request refusals and browser handoff problems. Chat restores a still-owned draft after verified prompt, Compare title, compact RAG, vision, and website context scope refusals before admission. Stop during website retrieval returns the unsent question to its composer.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
