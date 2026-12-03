@@ -2696,6 +2696,7 @@ async def process_context_with_world_info(
                 skipped_entries_due_to_budget=int(
                     result.get("skipped_entries_due_to_budget", 0)
                 ),
+                skipped_entry_ids=list(result.get("skipped_entry_ids") or []),
                 diagnostics=list(result.get("diagnostics") or []),
             )
 
