@@ -80,7 +80,9 @@ class AcademicCitationFormatter:
     def format_citation(
         self,
         metadata: dict[str, Any],
-        style: CitationStyle
+        style: CitationStyle,
+        *,
+        number: int = 1,
     ) -> str:
         """
         Format a citation according to the specified style.
@@ -88,6 +90,7 @@ class AcademicCitationFormatter:
         Args:
             metadata: Document metadata containing author, title, date, etc.
             style: Citation style to use
+            number: One-based position of an IEEE reference in the bibliography.
 
         Returns:
             Formatted citation string
@@ -101,7 +104,7 @@ class AcademicCitationFormatter:
         elif style == CitationStyle.HARVARD:
             return self._format_harvard(metadata)
         elif style == CitationStyle.IEEE:
-            return self._format_ieee(metadata)
+            return self._format_ieee(metadata, number)
         else:
             return self._format_generic(metadata)
 
@@ -539,7 +542,7 @@ class CitationGenerator:
 
             # Generate academic citation
             if source_meta:
-                academic_cite = self.formatter.format_citation(source_meta, style)
+                academic_cite = self.formatter.format_citation(source_meta, style, number=len(academic_citations) + 1)
                 academic_citations.append(academic_cite)
 
                 # Map source to chunks
