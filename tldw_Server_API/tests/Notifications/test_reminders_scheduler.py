@@ -9,12 +9,11 @@ from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.services.reminders_scheduler import (
-    REMINDERS_DOMAIN,
     REMINDER_JOB_TYPE,
-    _RemindersScheduler,
+    REMINDERS_DOMAIN,
     _normalize_slot_to_utc_iso,
+    _RemindersScheduler,
 )
-
 
 pytestmark = pytest.mark.unit
 
@@ -173,3 +172,23 @@ async def test_reconcile_task_removes_disabled_task_when_scheduler_started(remin
     await scheduler.reconcile_task(task_id=task_id, user_id=user_id)
 
     assert fake_aps.removed == [task_id]
+
+
+@pytest.mark.asyncio
+async def test_failed_enqueue_preserves_a_later_claim(reminders_scheduler_env, monkeypatch):
+    user_id = 885
+    task_id = _create_recurring_task(user_id)
+    db = CollectionsDatabase.for_user(user_id)
+    due = datetime.now(timezone.utc).replace(second=0, microsecond=0).isoformat()
+    db.update_reminder_task(task_id, {"next_run_at": due})
+    scheduler = _RemindersScheduler()
+    newer = "2099-01-01T00:00:00+00:00"
+
+    def failed_publish(**kwargs):
+        db.update_reminder_task(task_id, {"last_run_at": newer, "last_status": "queued", "next_run_at": newer})
+        raise RuntimeError("enqueue failed after another claim")
+
+    monkeypatch.setattr(scheduler._jobs, "create_job", failed_publish)
+    await scheduler._run_task_schedule(task_id, user_id)
+    task = db.get_reminder_task(task_id)
+    assert (task.next_run_at, task.last_run_at, task.last_status) == (newer, newer, "queued")

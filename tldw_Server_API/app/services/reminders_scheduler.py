@@ -325,7 +325,13 @@ class _RemindersScheduler:
                 next_run_at=next_iso,
                 last_run_at=now_utc.isoformat(),
                 last_status="queued",
-                disallow_statuses=("queued", "running"),
+                # A recurring claim advances next_run_at. Once that next slot is due,
+                # an abandoned or delayed older job must not block it indefinitely.
+                disallow_statuses=(
+                    ("queued", "running")
+                    if task.schedule_kind == "one_time" or scheduled_utc is None or scheduled_utc > now_utc
+                    else None
+                ),
             )
         except _NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Reminders scheduler claim failed for {}: {}", task_id, exc)
@@ -338,6 +344,7 @@ class _RemindersScheduler:
             "task_id": task.id,
             "user_id": int(task.user_id),
             "scheduled_for": run_slot_utc,
+            "claimed_at": now_utc.isoformat(),
         }
         idempotency_key = f"task:{task.id}:{run_slot_utc}"
         try:
@@ -353,12 +360,9 @@ class _RemindersScheduler:
         except _NONCRITICAL_EXCEPTIONS as exc:
             logger.warning("Reminder task enqueue failed for {}: {}", task_id, exc)
             with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-                db.update_reminder_task(
-                    task_id,
-                    {
-                        "next_run_at": expected_next_raw,
-                        "last_status": "error",
-                    },
+                db.try_claim_reminder_task_slot(
+                    task_id, expected_next_run_at=next_iso, next_run_at=expected_next_raw,
+                    last_run_at=now_utc.isoformat(), last_status="error", queued_claim_at=now_utc.isoformat(),
                 )
 
 
