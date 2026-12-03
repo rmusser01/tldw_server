@@ -24,6 +24,23 @@ Guidance
 
 ## SQLite migration transactions
 
+The `python -m tldw_Server_API.app.core.DB_Management.migrate_db` CLI defaults
+to the per-user SQLite Media DB. Set `TLDW_DB_PATH` or supply `--db-path PATH`
+before the command to select a file. Run `migrate` on a fresh database to create
+the current native Media schema. For existing Media files, the packaged catalog
+starts with the version 22 to 23 upgrade. `status` and `verify` open the file
+read-only and check the same schema family and supported version range. A
+newer native schema version blocks migration even when the ledger lists an
+older upgrade. Prompt Studio applies its own ordered schema files through its runtime.
+The per-user path and SQLite content ownership follow [ADR-020](ADR/020-db-management-per-user-paths-and-content-backend.md).
+
+For a database with a custom SQL/JSON catalog, supply `--migrations-dir PATH`
+before `status`, `migrate`, `rollback` or `verify`. Keep the catalog under the
+database directory. Its numbered upgrades must form a continuous sequence
+from the starting version, with one executable file per version. Register new
+packaged Media SQL filenames in `DatabaseMigrator._MEDIA_CATALOG`. Downgrades
+require a JSON migration defining `down_sql` for each version being removed.
+
 `DatabaseMigrator` runs each migration body, its successful `schema_migrations`
 entry, and its `schema_version` update in one `BEGIN IMMEDIATE` transaction.
 A failure rolls back that migration's schema and data changes before recording
@@ -45,6 +62,19 @@ transaction. Other setting spellings in the body fail instead of being silently
 ignored. These scripts are intended to run through `DatabaseMigrator`.
 
 ## SQLite permissions and failed-upgrade recovery
+
+Migration snapshots live in `backups/` beside the source SQLite file. Each
+snapshot has an exclusively reserved filename and an adjacent `.db.json`
+sidecar that records its source path and version. Keep the pair together.
+`DatabaseMigrator.rollback_to_backup(path)` verifies the recorded absolute
+source path against the target before taking a safety snapshot and restoring.
+This also supports older timestamp-named snapshots with a matching sidecar.
+
+If the sidecar is missing, unreadable, or identifies a different source,
+automatic restore fails. For an unverified historical file or a relocated
+database, inspect a disposable copy offline and confirm its contents against
+known records before using the deployment's recovery procedure. Historical
+same-name collisions may already have overwritten an earlier snapshot.
 
 Run upgrade preflight as the account that will perform migrations, after stopping
 all server and worker writers. That account needs write access to each database,

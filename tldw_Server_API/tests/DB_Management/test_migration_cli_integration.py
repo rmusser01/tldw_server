@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import os
-import sqlite3
+import json
 import socket
+import sqlite3
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,11 +10,11 @@ from types import SimpleNamespace
 import pytest
 
 from tldw_Server_API.app.core.DB_Management import migrate_db as migrate_db_cli
-from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
-from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.DB_Management import migration_tools
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 
 try:
     import psycopg as _psycopg_v3
@@ -64,7 +64,7 @@ def test_migrate_threads_create_backup_flag(monkeypatch):
     placeholder_db_path = "task2_cli_placeholder.db"
 
     class _FakeMigrator:
-        def __init__(self, db_path: str):
+        def __init__(self, db_path: str, migrations_dir=None):
             calls["db_path"] = db_path
 
         def get_current_version(self):
@@ -73,7 +73,7 @@ def test_migrate_threads_create_backup_flag(monkeypatch):
         def load_migrations(self):
             return [SimpleNamespace(version=5)]
 
-        def migrate_to_version(self, target_version, create_backup=True):
+        def migrate_to_version(self, target_version, create_backup=True, *, complete_media_schema=False):
             calls["target_version"] = target_version
             calls["create_backup"] = create_backup
             return {
@@ -126,6 +126,168 @@ def _base_postgres_config() -> DatabaseConfig:
         pg_user=_pg.user,
         pg_password=_pg.password,
     )
+
+
+def test_default_cli_bootstraps_only_media(tmp_path, monkeypatch, capsys):
+    db_path = tmp_path / "fresh.db"
+    monkeypatch.setenv("TLDW_DB_PATH", str(db_path))
+    monkeypatch.setenv("CONTENT_DB_MODE", "postgresql")
+    monkeypatch.setattr(migrate_db_cli.sys, "argv", ["migrate_db", "migrate"])
+    migrate_db_cli.main()
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT version FROM schema_version").fetchone() == (
+            MediaDatabase._CURRENT_SCHEMA_VERSION,
+        )
+        assert conn.execute("SELECT count(*) FROM Media").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM Transcripts").fetchone() == (0,)
+        assert not conn.execute(
+            "SELECT name FROM sqlite_master WHERE name LIKE 'prompt_studio_%'"
+        ).fetchall()
+    for command in ("status", "verify", "migrate"):
+        monkeypatch.setattr(migrate_db_cli.sys, "argv", ["migrate_db", command])
+        migrate_db_cli.main()
+    output = capsys.readouterr().out
+    assert "All migrations verified" in output
+    assert "No pending migrations" in output
+    assert "already at version" in output
+
+
+def test_cli_upgrades_historical_media_without_catalog_gaps(tmp_path, monkeypatch, capsys):
+    from tldw_Server_API.tests.DB_Management.test_media_db_schema_bootstrap import (
+        _create_media_v23_claims_exports_database,
+    )
+
+    db_path = tmp_path / "upgraded.db"
+    _create_media_v23_claims_exports_database(db_path)
+    # This index was introduced after v23 by the native Media schema owner.
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP INDEX idx_claims_monitoring_events_user_created_id")
+    for command in ("status", "migrate", "verify"):
+        monkeypatch.setattr(migrate_db_cli.sys, "argv", ["migrate_db", "--db-path", str(db_path), command])
+        migrate_db_cli.main()
+    output = capsys.readouterr().out
+    assert "integrity issues" not in output
+    assert "All migrations verified" in output
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT export_id, job_id FROM claims_analytics_exports").fetchall() == [
+            ("export-existing", None)
+        ]
+        assert conn.execute("SELECT version FROM schema_version").fetchone() == (MediaDatabase._CURRENT_SCHEMA_VERSION,)
+        assert [row[2] for row in conn.execute("PRAGMA index_info(idx_claims_monitoring_events_user_created_id)")] == [
+            "user_id", "created_at", "id",
+        ]
+        assert not conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'prompt_studio_%'").fetchall()
+
+
+@pytest.mark.parametrize("version", [0, 21, 26])
+def test_cli_rejects_unrecognized_database_before_applying_media_sql(tmp_path, monkeypatch, capsys, version):
+    db_path = tmp_path / "other.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE prompt_studio_projects (name TEXT)")
+        conn.execute("INSERT INTO prompt_studio_projects VALUES ('keep')")
+        conn.execute("CREATE TABLE schema_version (version INTEGER)")
+        conn.execute("INSERT INTO schema_version VALUES (?)", (version,))
+    monkeypatch.setattr(migrate_db_cli.sys, "argv", ["migrate_db", "--db-path", str(db_path), "migrate"])
+    with pytest.raises(SystemExit) as error:
+        migrate_db_cli.main()
+    assert error.value.code == 1
+    assert "Media" in capsys.readouterr().out
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT name FROM prompt_studio_projects").fetchall() == [("keep",)]
+        assert conn.execute("SELECT version FROM schema_version").fetchone() == (version,)
+        assert conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall() == [
+            ("prompt_studio_projects",), ("schema_version",),
+        ]
+
+
+def test_cli_rejects_unsupported_media_version(tmp_path, monkeypatch, capsys):
+    db_path = tmp_path / "old.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript("CREATE TABLE Media (id INTEGER); CREATE TABLE schema_version (version INTEGER);"
+                           "INSERT INTO schema_version VALUES (21);")
+    monkeypatch.setattr(migrate_db_cli.sys, "argv", ["migrate_db", "--db-path", str(db_path), "migrate"])
+    with pytest.raises(SystemExit):
+        migrate_db_cli.main()
+    assert "Docs/Database_Migrations.md" in capsys.readouterr().out
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT version FROM schema_version").fetchone() == (21,)
+
+
+def test_cli_explicit_custom_catalog_upgrades_and_rolls_back(tmp_path, monkeypatch, capsys):
+    catalog = tmp_path / "custom"
+    catalog.mkdir()
+    (catalog / "001_owned.json").write_text(json.dumps({
+        "version": 1, "name": "owned",
+        "up_sql": "CREATE TABLE customer_items (id INTEGER)",
+        "down_sql": "DROP TABLE customer_items",
+    }))
+    db_path = tmp_path / "custom.db"
+    args = ["migrate_db", "--db-path", str(db_path), "--migrations-dir", str(catalog)]
+    monkeypatch.setattr(migrate_db_cli.sys, "argv", [*args, "migrate", "--no-backup"])
+    migrate_db_cli.main()
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall() == [
+            ("customer_items",), ("schema_migrations",),
+        ]
+    for command in ("status", "verify"):
+        monkeypatch.setattr(migrate_db_cli.sys, "argv", [*args, command])
+        migrate_db_cli.main()
+    assert "All migrations verified" in capsys.readouterr().out
+    monkeypatch.setattr(migrate_db_cli.sys, "argv", [*args, "rollback", "0"])
+    migrate_db_cli.main()
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT version FROM schema_migrations").fetchall() == []
+        assert not conn.execute("SELECT name FROM sqlite_master WHERE name='customer_items'").fetchall()
+
+
+@pytest.mark.parametrize("command", ["status", "verify"])
+@pytest.mark.parametrize("family", ["Media", "prompt_studio_projects"])
+def test_cli_diagnostics_check_family_without_writing(tmp_path, monkeypatch, capsys, command, family):
+    db_path = tmp_path / "diagnostics.db"
+    with sqlite3.connect(db_path) as conn:
+        if family == "Media":
+            conn.execute("CREATE TABLE Media (id INTEGER)")
+        else:
+            conn.execute("CREATE TABLE prompt_studio_projects (id INTEGER)")
+        conn.executescript("CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (26);")
+    before = db_path.read_bytes()
+    monkeypatch.setenv("TLDW_DB_PATH", str(db_path))
+    monkeypatch.setattr(migrate_db_cli.sys, "argv", ["migrate_db", command])
+    if family == "Media":
+        migrate_db_cli.main()
+    else:
+        with pytest.raises(SystemExit) as error:
+            migrate_db_cli.main()
+        assert error.value.code == 1
+        output = capsys.readouterr()
+        assert "Media" in output.err
+        assert "Pending migrations" not in output.out
+        assert "All migrations verified" not in output.out
+    assert db_path.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [db_path]
+
+
+@pytest.mark.parametrize("older_ledger", [False, True])
+def test_cli_refuses_future_media_without_attempting_an_implicit_downgrade(tmp_path, monkeypatch, capsys, older_ledger):
+    db_path = tmp_path / "future.db"
+    if older_ledger:
+        migrate_db_cli.DatabaseMigrator(str(db_path)).initialize_migration_table()
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript("CREATE TABLE Media (id INTEGER); CREATE TABLE schema_version (version INTEGER);")
+        conn.execute("INSERT INTO schema_version VALUES (?)", (MediaDatabase._CURRENT_SCHEMA_VERSION + 1,))
+        if older_ledger:
+            conn.execute("INSERT INTO schema_migrations (version, name, checksum, applied_at, execution_time, success) "
+                         "VALUES (26, 'earlier', 'checksum', CURRENT_TIMESTAMP, 0, 1)")
+    before = db_path.read_bytes()
+    monkeypatch.setenv("TLDW_DB_PATH", str(db_path))
+    monkeypatch.setattr(migrate_db_cli.sys, "argv", ["migrate_db", "migrate"])
+    with pytest.raises(SystemExit) as error:
+        migrate_db_cli.main()
+    assert error.value.code == 1
+    assert "newer" in capsys.readouterr().out
+    assert db_path.read_bytes() == before
+    assert not list(tmp_path.rglob("*.db.json"))
 
 
 def _create_temp_postgres_database(config: DatabaseConfig) -> DatabaseConfig:
