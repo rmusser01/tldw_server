@@ -2097,3 +2097,85 @@ def test_snapshot_actions_force_regenerate_replaces_active_direct_link(
         (snapshot_id, fingerprint),
     ).fetchone()
     assert int(active_links["count"]) == 1  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("labels", "saved_label", "saved_key", "expect_ancestor"),
+    [
+        (["Café"], "Cafe\u0301", None, True),
+        (["Café"], "Cafe\u0301", "general:cafe", True),
+        (["心脏", "肾脏"], "心脏", "general:general", False),
+    ],
+)
+def test_refreshed_unicode_topic_selections_reopen_only_their_own_persisted_targets(
+    client, db, monkeypatch, labels, saved_label, saved_key, expect_ancestor,
+):
+    endpoints, _, _, snapshots, _, actions = _load_modules()
+    quiz_id = db.create_quiz(name="Source quiz", source_bundle_json=[])
+    db.create_question(
+        quiz_id=quiz_id, question_type="multiple_choice", question_text="Choose",
+        options=["A", "B"], correct_answer=0, tags=labels,
+    )
+    anchor_id = db.start_attempt(quiz_id)["id"]
+    saved_topic = {"display_label": saved_label}
+    if saved_key is not None:
+        saved_topic.update(id="original-topic", canonical_label=saved_label, topic_key=saved_key, normalization_version="norm-v2")
+    saved_id = saved_topic.get("id", "topic-1")
+    ancestor_id = db.flashcard_store.create_suggestion_snapshot(
+        service="quiz", activity_type="quiz_attempt", anchor_type="quiz_attempt", anchor_id=anchor_id,
+        suggestion_type="study_suggestions",
+        payload_json={"topics": [saved_topic]},
+        user_selection_json={
+            "selected_topic_ids": [saved_id],
+            "selected_topic_edits": [{"id": saved_id, "label": "My choice"}],
+            "manual_topic_labels": ["Custom"],
+        },
+    )
+    old_target = db.create_quiz(name="Saved follow-up", source_bundle_json=[])
+    contract = {"target_service": "quiz", "target_type": "quiz", "action_kind": "follow_up_quiz"}
+    db.flashcard_store.create_suggestion_generation_link(
+        snapshot_id=ancestor_id, target_service="quiz", target_type="quiz", target_id=str(old_target),
+        selection_fingerprint=actions.build_selection_fingerprint(
+            snapshot_id=ancestor_id, selected_topics=[saved_key or saved_label],
+            normalization_version="norm-v2" if saved_key else "legacy", **contract,
+        ),
+    )
+    original = client.post(
+        f"/api/v1/study-suggestions/snapshots/{ancestor_id}/actions",
+        json={**contract, "selected_topic_ids": [saved_id]},
+    )
+    assert original.status_code == 200, original.text  # nosec B101
+    assert original.json()["disposition"] == "opened_existing"  # nosec B101
+    assert original.json()["target_id"] == str(old_target)  # nosec B101
+    snapshot_id = snapshots.refresh_snapshot_for_anchor(
+        note_db=db, anchor_type="quiz_attempt", anchor_id=anchor_id, refreshed_from_snapshot_id=ancestor_id,
+        principal=AuthPrincipal(kind="user", user_id=1, roles=["admin"], permissions=["*"], is_admin=True),
+    )
+
+    async def generate_quiz(*, note_db, snapshot_row, request_body, media_db=None):
+        target_id = note_db.create_quiz(name=request_body["selected_topics"][0], source_bundle_json=[])
+        return {"target_type": "quiz", "target_service": "quiz", "target_id": str(target_id)}
+
+    monkeypatch.setattr(endpoints, "_dispatch_follow_up_action", generate_quiz)
+    child = db.flashcard_store.get_suggestion_snapshot(snapshot_id)
+    topics = child["payload_json"]["topics"]
+    assert child["user_selection_json"] == {  # nosec B101
+        "selected_topic_ids": [topics[0]["id"]] if expect_ancestor else [],
+        "selected_topic_edits": [{"id": topics[0]["id"], "label": "My choice"}] if expect_ancestor else [],
+        "manual_topic_labels": ["Custom"],
+    }
+    assert {t["display_label"] for t in topics} == set(labels)  # nosec B101
+    target_ids = set()
+    for topic in topics:
+        path = f"/api/v1/study-suggestions/snapshots/{snapshot_id}/actions"
+        selection = {**contract, "selected_topic_ids": [topic["id"]]}
+        first = client.post(path, json=selection)
+        assert first.status_code == 200, first.text  # nosec B101
+        result = first.json()
+        assert result["disposition"] == ("opened_existing" if expect_ancestor else "generated")  # nosec B101
+        assert (result["target_id"] == str(old_target)) is expect_ancestor  # nosec B101
+        target_ids.add(result["target_id"])
+        reopened = client.post(path, json=selection).json()
+        assert reopened["disposition"] == "opened_existing"  # nosec B101
+        assert reopened["target_id"] == result["target_id"]  # nosec B101
+    assert len(target_ids) == len(labels)  # nosec B101
