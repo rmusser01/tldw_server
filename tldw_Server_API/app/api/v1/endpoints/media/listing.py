@@ -230,29 +230,16 @@ async def list_media_keywords(
     db: Any = Depends(get_media_db_for_user),
 ) -> dict[str, list[str]]:
     normalized_query = str(query or "").strip()
-    if normalized_query:
-        # Bounded SQL autocomplete (TASK-13516): prefix matches first, then
-        # infix matches, always LIMITed — never a full-table Python filter.
-        try:
-            keywords = _api.search_keywords(db, query=normalized_query, limit=limit)
-        except (DatabaseError, InputError) as exc:
-            logger.error("Failed to search media keywords")
-            raise map_db_error_to_http(
-                exc,
-                default_detail="Failed to load media keywords",
-            ) from exc
-        return {"keywords": keywords}
-
     try:
-        keywords = db.fetch_all_keywords()
+        keywords = _api.search_keywords(db, query=normalized_query, limit=limit)
     except (DatabaseError, InputError) as exc:
-        logger.error("Failed to list media keywords")
+        logger.error("Failed to search media keywords" if normalized_query else "Failed to list media keywords")
         raise map_db_error_to_http(
             exc,
             default_detail="Failed to load media keywords",
         ) from exc
 
-    return {"keywords": keywords[:limit]}
+    return {"keywords": keywords}
 
 
 def _should_delegate_media_search_to_email(
