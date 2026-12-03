@@ -111,3 +111,72 @@ def test_rejected_osf_filters_and_unrelated_fallback_are_a_miss(monkeypatch):
     monkeypatch.setattr(OSF, "fetch", fetch)
     assert OSF.get_preprint_by_doi("10.1234/needle") == (None, None)
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize("provider", ["osf", "earthrxiv"])
+@pytest.mark.parametrize(
+    "attributes,links,target,primary",
+    [
+        (
+            {"doi": None},
+            {"preprint_doi": "https://doi.org/10.31235/OSF.IO/ABC_V1", "doi": None},
+            "10.31235/osf.io/abc_v1",
+            "10.31235/osf.io/abc_v1",
+        ),
+        ({"doi": None}, {"doi": "https://doi.org/10.1234/ARTICLE"}, "10.1234/article", "10.1234/article"),
+        (
+            {"doi": None},
+            {"preprint_doi": "https://doi.org/10.31235/OSF.IO/ABC_V1", "doi": "https://doi.org/10.1234/ARTICLE"},
+            "10.1234/article",
+            "10.31235/osf.io/abc_v1",
+        ),
+        (
+            {"doi": "10.1234/Original"},
+            {"preprint_doi": "https://doi.org/10.31235/OSF.IO/ABC_V1"},
+            "10.31235/osf.io/abc_v1",
+            "10.1234/Original",
+        ),
+    ],
+    ids=["minted-preprint", "article", "primary-preprint", "existing-attribute"],
+)
+@pytest.mark.asyncio
+async def test_osf_family_matches_named_doi_links(
+    provider, attributes, links, target, primary, monkeypatch, paper_search_app
+):
+    adapter = OSF if provider == "osf" else EarthRxiv
+    incidental = {"id": "wrong", "attributes": {"title": "Reference"}, "links": {"html": f"https://doi.org/{target}"}}
+    matching = {"id": "right", "attributes": {"title": "Preprint", **attributes}, "links": links}
+
+    def fetch(**kwargs):
+        records = [incidental, matching] if "q" in kwargs["params"] else [incidental]
+        return httpx.Response(200, json={"data": records})
+
+    monkeypatch.setattr(adapter, "fetch", fetch)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=paper_search_app), base_url="http://test") as client:
+        reply = await client.get(f"/api/v1/paper-search/{provider}/by-doi", params={"doi": target})
+
+    assert reply.status_code == 200
+    assert (reply.json()["id"], reply.json()["doi"]) == ("right", primary)
+
+
+@pytest.mark.parametrize("provider", ["osf", "earthrxiv"])
+def test_osf_family_search_preserves_primary_doi_and_records_without_dois(provider, monkeypatch):
+    adapter = OSF if provider == "osf" else EarthRxiv
+    search = OSF.search_preprints if provider == "osf" else EarthRxiv.search_items
+    records = [
+        {
+            "id": "legacy",
+            "attributes": {"doi": "10.1234/Original"},
+            "links": {"preprint_doi": "https://doi.org/10.1234/alias"},
+        },
+        {"id": "linked", "links": {"preprint_doi": "https://doi.org/10.1234/Linked"}},
+        {"id": "other", "attributes": {}, "links": {"html": "https://doi.org/10.1234/cited", "doi": None}},
+    ]
+    monkeypatch.setattr(adapter, "fetch_json", lambda **kwargs: {"data": records})
+    items, total, error = search("paper", page=1, results_per_page=10)
+    assert (total, error) == (3, None)
+    assert [(item["id"], item["doi"]) for item in items] == [
+        ("legacy", "10.1234/Original"),
+        ("linked", "10.1234/linked"),
+        ("other", None),
+    ]

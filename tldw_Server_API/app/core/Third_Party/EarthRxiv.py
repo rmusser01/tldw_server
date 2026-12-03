@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from tldw_Server_API.app.core.http_client import fetch, fetch_json
-from tldw_Server_API.app.core.Third_Party.OSF import lookup_preprint_record_by_doi
+from tldw_Server_API.app.core.Third_Party.OSF import iter_preprint_dois, lookup_preprint_record_by_doi
 
 BASE_URL = "https://api.osf.io/v2/preprints/"
 PROVIDER = "eartharxiv"
@@ -32,8 +32,7 @@ def _normalize_item(item: dict[str, Any]) -> dict[str, Any]:
     title = attrs.get("title") or ""
     abstract = attrs.get("description") or None
     pub_date = attrs.get("date_published") or attrs.get("date_created")
-    # DOI can appear in different places depending on OSF; may be missing
-    doi = attrs.get("doi") or attrs.get("preprint_doi") or attrs.get("article_doi") or None
+    doi = next(iter_preprint_dois(item), None)
     # Build EarthArXiv URLs
     url = f"https://eartharxiv.org/{osf_id}/" if osf_id else None
     pdf_url = f"https://eartharxiv.org/{osf_id}/download" if osf_id else None

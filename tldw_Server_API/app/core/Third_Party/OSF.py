@@ -15,7 +15,7 @@ Notes:
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from typing import Any
 
@@ -25,6 +25,23 @@ from tldw_Server_API.app.core.Research.discovery.identity import normalize_doi
 BASE_URL = "https://api.osf.io/v2/preprints/"
 
 
+def iter_preprint_dois(record: dict[str, Any]) -> Iterator[str]:
+    """Yield existing DOI attributes, then identifiers from OSF's named DOI links."""
+    attrs = record.get("attributes") or {}
+    if not isinstance(attrs, dict):
+        return
+    for field in ("doi", "preprint_doi", "article_doi"):
+        value = attrs.get(field)
+        if isinstance(value, str) and value.strip():
+            yield value
+    links = record.get("links")
+    if isinstance(links, dict):
+        for field in ("preprint_doi", "doi"):
+            value = links.get(field)
+            if isinstance(value, str) and (doi := normalize_doi(value)):
+                yield doi
+
+
 def _normalize_item(item: dict[str, Any]) -> dict[str, Any]:
     osf_id = item.get("id") or ""
     attrs = item.get("attributes") or {}
@@ -32,12 +49,7 @@ def _normalize_item(item: dict[str, Any]) -> dict[str, Any]:
     title = attrs.get("title") or ""
     abstract = attrs.get("description") or None
     pub_date = attrs.get("date_published") or attrs.get("date_created")
-    doi = (
-        attrs.get("doi")
-        or attrs.get("preprint_doi")
-        or attrs.get("article_doi")
-        or None
-    )
+    doi = next(iter_preprint_dois(item), None)
     url = links.get("html") or (f"https://osf.io/preprints/{osf_id}")
     return {
         "id": osf_id,
@@ -142,10 +154,8 @@ def lookup_preprint_record_by_doi(
                     return None, response.status_code
                 continue
             for record in response.json().get("data") or []:
-                attrs = record.get("attributes") if isinstance(record, dict) else None
-                if isinstance(attrs, dict) and any(
-                    isinstance(value, str) and normalize_doi(value) == target
-                    for value in (attrs.get("doi"), attrs.get("preprint_doi"), attrs.get("article_doi"))
+                if isinstance(record, dict) and any(
+                    normalize_doi(value) == target for value in iter_preprint_dois(record)
                 ):
                     return record, None
     return None, None
