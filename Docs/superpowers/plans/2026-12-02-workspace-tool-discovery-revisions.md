@@ -198,6 +198,13 @@
 - [x] All 18 focused disposable PostgreSQL cases passed. With the assembled middleware and non-owner login, a disconnect prevents a pending lease from attaching, the operation returns its pin without returning or discarding the active reader's checkout, and the reader finishes and returns that checkout from its own worker. An overlapping request makes no extra checkout attempt; a fresh request succeeds after cleanup.
 - [x] All 123 SQLite, AuthNZ, and middleware cases and 17 Docs and Backlog guards passed. Compilation, Ruff, and the raw Bandit comparison found no new production issue. A separate neutral loopback probe used the adapter's watcher with a real TCP close over HTTP/1.1. It recovered the pin while the reader was still active and recovered both slots after the reader finished. This does not qualify a deployed proxy or a serving worker's pool capacity.
 
+### Superpowers Review Follow-up
+
+- [x] Normalize known post-body receive failures through the assembled middleware, including wrapped disconnect and malformed frames. Preserve mixed groups with unexpected exceptions and keep caller cancellation independent.
+- [x] Signal stopped ingress to queued revision workers before admission. Do not interrupt a read that has already entered its transaction or return its checkout from the request task.
+- [x] Exercise real prepared PostgreSQL leases after observed disconnect and caller cancellation. Check that no attachment is attempted, that the original pool gets the pin back, and that the active reader's guarded query actually succeeds before its own checkin.
+- [x] Verify 127 SQLite, AuthNZ, and middleware cases and 20 focused live PostgreSQL cases. The two prepared-lease cases passed their repeat with the final handoff-decision assertion and are not counted twice. The neutral TCP-close probe still recovered the pin before the active reader returned its own checkout. Compilation, Ruff, and raw Bandit found no new production issue. The review does not change the exposure prerequisites below.
+
 ## Before Exposing Preview
 
 - Plan the operator rollout for the actual AuthNZ database. Do not treat a historical database restore or a period without revision triggers as covered by a successful comparison.

@@ -1233,6 +1233,48 @@ async def test_buffered_disconnect_stops_before_preview_resources(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("chat_db", ["sqlite"], indirect=True)
+async def test_disconnect_stops_a_queued_preview_reader_before_it_borrows(
+    unmounted_preview_ingress, preview_maintenance, monkeypatch,
+) -> None:
+    import asyncio
+
+    from tldw_Server_API.app.core.Workspaces import tool_policy_preview
+
+    make_request, invoke = unmounted_preview_ingress
+    disconnect, frame_delivered = asyncio.Event(), asyncio.Event()
+    request = make_request(disconnect=disconnect)
+    run_worker = tool_policy_preview.run_revision_in_worker
+    enter_worker = tool_policy_preview.committed_revision_worker
+    worker_results, admitted = [], []
+
+    async def receive():
+        message = await request.receive()
+        if message["type"] == "http.disconnect":
+            frame_delivered.set()
+        return message
+
+    async def resume_worker_after_disconnect(read, **kwargs):
+        # Exercise the worker admission check before the awaiter's abandonment finally runs.
+        with anyio.fail_after(3, shield=True):
+            disconnect.set()
+            await frame_delivered.wait()
+            result = await run_worker(read, **kwargs)
+        worker_results.append(result)
+        return result
+
+    def observe_admission(*args, **kwargs):
+        admitted.append(get_ident())
+        return enter_worker(*args, **kwargs)
+
+    monkeypatch.setattr(tool_policy_preview, "run_revision_in_worker", resume_worker_after_disconnect)
+    monkeypatch.setattr(tool_policy_preview, "committed_revision_worker", observe_admission)
+    with pytest.raises(ClientDisconnect):
+        await invoke(Request(request.scope, receive))
+    assert worker_results == [None] and not admitted
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("receive_fails", [False, True], ids=["extra-frame", "receive-failure"])
 async def test_preview_stops_if_post_body_receive_is_unavailable(receive_fails: bool) -> None:
     async def receive():
@@ -1240,7 +1282,7 @@ async def test_preview_stops_if_post_body_receive_is_unavailable(receive_fails: 
             raise RuntimeError("Private transport details")
         return {"type": "http.request", "body": b""}
 
-    async def read(_still_connected=None):
+    async def read(*_admission):
         pytest.fail("Preview must not start when the post-body receive is unavailable")
 
     response = await workspace_tool_preview._run_preview_while_connected(Request({"type": "http"}, receive), read)
@@ -1266,7 +1308,7 @@ async def test_preview_disconnect_does_not_mask_outer_cancellation(interrupt: st
             deadline.reschedule(loop.time())
         return {"type": "http.disconnect"}
 
-    async def read(_still_connected=None):
+    async def read(*_admission):
         reading.set()
         await anyio.sleep_forever()
 
@@ -1326,6 +1368,96 @@ async def test_interruption_blocks_ready_pin_handoff(
         with pytest.raises(ClientDisconnect):
             await owner
     assert attach_decisions == [True, False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+@pytest.mark.parametrize("chat_db", ["shared-postgres-2"], indirect=True)
+@pytest.mark.parametrize("interrupt", ["disconnect", "caller"])
+async def test_interruption_returns_a_prepared_postgres_pin_without_attachment(
+    unmounted_preview_ingress, chat_db, preview_maintenance, monkeypatch, interrupt,
+) -> None:
+    import asyncio
+
+    from tldw_Server_API.app.core.DB_Management.chacha import preview_pin
+
+    pool = chat_db.backend.initialized_pool
+    assert pool is not None
+    published, resume, returned = Event(), Event(), Event()
+    disconnect, frame_delivered = asyncio.Event(), asyncio.Event()
+    acquire = preview_pin._PinLease.acquire
+    checkin = pool.return_connection
+    prepared = None
+    ready_decisions = []
+    attach_attempts = []
+
+    def hold_published_lease(lease, backend, owner_id):
+        nonlocal prepared
+        acquire(lease, backend, owner_id)
+        prepared = lease.connection
+        assert prepared is not None and prepared.info.transaction_status.name == "IDLE"
+        published.set()
+        assert resume.wait(5)
+
+    async def resume_ready_handoff(db, *, owner_id, can_attach):
+        def observe_ready_decision():
+            allowed = can_attach()
+            if published.is_set():
+                ready_decisions.append(allowed)
+            return allowed
+
+        # Let the real helper reach handoff despite pending child cancellation.
+        with anyio.CancelScope(shield=True):
+            return await preview_pin.prepare_workspace_preview_pin(
+                db, owner_id=owner_id, can_attach=observe_ready_decision,
+            )
+
+    def observe_attachment(*_args, **_kwargs):
+        attach_attempts.append(True)
+        return False
+
+    def observe_return(conn):
+        checkin(conn)
+        if conn is prepared:
+            returned.set()
+
+    make_request, invoke = unmounted_preview_ingress
+    request = make_request(disconnect=disconnect)
+
+    async def receive():
+        message = await request.receive()
+        if message["type"] == "http.disconnect":
+            frame_delivered.set()
+        return message
+
+    monkeypatch.setattr(preview_pin._PinLease, "acquire", hold_published_lease)
+    monkeypatch.setattr(preview_pin, "attach_prepared_checkout", observe_attachment)
+    monkeypatch.setattr(pool, "return_connection", observe_return)
+    monkeypatch.setattr(workspace_tool_preview, "prepare_workspace_preview_pin", resume_ready_handoff)
+
+    task = asyncio.create_task(invoke(Request(request.scope, receive)))
+    try:
+        assert await anyio.to_thread.run_sync(published.wait, 2)
+        if interrupt == "disconnect":
+            disconnect.set()
+            await asyncio.wait_for(frame_delivered.wait(), 1)
+            error = ClientDisconnect
+        else:
+            task.cancel()
+            error = asyncio.CancelledError
+        resume.set()
+        with pytest.raises(error):
+            await asyncio.wait_for(task, 3)
+    finally:
+        resume.set()
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        if published.is_set():
+            assert await anyio.to_thread.run_sync(returned.wait, 3)
+    assert ready_decisions == [False]
+    assert returned.is_set() and not attach_attempts
 
 
 @pytest.mark.asyncio
@@ -1596,6 +1728,7 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
     lease_events = {}
     lease_lock = Lock()
     revision_workers = []
+    first_revision_results = []
     held_reader = None
     reader_thread = None
     checkout_attempts = 0
@@ -1648,12 +1781,16 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
 
     async def observe_revision(read, **kwargs):
         entered, finished = Event(), Event()
+        first = not revision_workers
         revision_workers.append((entered, finished))
 
         def track_worker():
             entered.set()
             try:
-                return read()
+                result = read()
+                if first:
+                    first_revision_results.append(result)
+                return result
             finally:
                 finished.set()
 
@@ -1830,7 +1967,7 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
                         ]
                         assert pins_clean and all(readers_clean)
                         assert held_reader is None or (
-                            reader_roles and reader_returned.is_set() and not reader_discarded.is_set()
+                            first_revision_results == [True] and reader_returned.is_set() and not reader_discarded.is_set()
                         )
                 assert len(pins) == (0 if cancel_at == "checkout" else 1)
 
