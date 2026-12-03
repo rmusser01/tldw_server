@@ -33,6 +33,7 @@ Independent review follow-up. Verify concurrent edits during OPML import and pre
 Independent review follow-up. OPML attachment now checks the exact source URL and type during the membership write. Preview retains the HTTP decoder for HTML feed discovery. Partial wizard retries reconcile newly created sources without treating reused records as owned. The feed validation test now matches the Watchlists CI shard. Verified 84 backend and 63 frontend tests, the live RSS/Atom/homepage import, the HTTP patch guard, Ruff and Bandit.
 Setup retry follow-up. Track new source records separately from memberships added for reused sources. A dropped reused source should lose only the membership this setup created. Reuse the existing watchlist_sources relation, so no schema migration or new ADR is required.
 Setup retry detachment verified. The single and bulk responses report whether each membership was just inserted. Partial and complete retries detach only a reused source membership created by setup, and the API preserves the source and its other memberships. Independent review verified the auth scope and repeatable writes. The OpenAPI fingerprint and generated path union were refreshed. Local verification passed 54 Watchlists tests and 73 UI tests.
+Integrated dev commit 705b920627 to pick up workflow changes before merge queue admission. Reran the focused tests and typecheck on the combined head. OpenAPI paths were unchanged by the base update and the fingerprint was refreshed for the combined tree.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
