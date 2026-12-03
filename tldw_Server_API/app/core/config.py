@@ -4535,6 +4535,20 @@ def _build_and_log_configs(
             except _CONFIG_NONCRITICAL_EXCEPTIONS:
                 return None
 
+        # The batch/streaming Qwen backends coerce their own setting types.
+        qwen3_asr_settings = {
+            key: value
+            for key in (
+                "qwen3_asr_enabled", "qwen3_asr_model_path", "qwen3_asr_model_revision",
+                "qwen3_asr_device", "qwen3_asr_dtype", "qwen3_asr_max_batch_size",
+                "qwen3_asr_max_new_tokens", "qwen3_asr_allow_download", "qwen3_asr_sample_rate",
+                "qwen3_asr_aligner_enabled", "qwen3_asr_aligner_path", "qwen3_asr_aligner_revision",
+                "qwen3_asr_backend", "qwen3_asr_vllm_gpu_memory_utilization",
+                "qwen3_asr_vllm_base_url", "qwen3_asr_vllm_model_id",
+            )
+            if (value := _get_str("STT-Settings", key, None)) is not None
+        }
+
         # Parakeet MLX settings
         mlx_model_id = _get_str('STT-Settings', 'mlx_model_id', 'mlx-community/parakeet-tdt-0.6b-v3')
         mlx_cache_dir = _get_str('STT-Settings', 'mlx_cache_dir', '') or ''
@@ -5419,6 +5433,7 @@ def _build_and_log_configs(
             'RAG_DEFAULT_LLM_MODEL': rag_default_llm_model,
             'local_api_timeout': local_api_timeout,
             'STT_Settings': {
+                **qwen3_asr_settings,
                 'default_stt_provider': default_stt_provider,
                 'default_transcriber': default_transcriber,
                 'default_batch_transcription_model': default_batch_transcription_model,
@@ -5478,6 +5493,7 @@ def _build_and_log_configs(
             },
             # Also provide with hyphen for backward compatibility
             'STT-Settings': {
+                **qwen3_asr_settings,
                 'default_stt_provider': default_stt_provider,
                 'default_transcriber': default_transcriber,
                 'default_batch_transcription_model': default_batch_transcription_model,

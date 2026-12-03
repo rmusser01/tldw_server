@@ -1,7 +1,28 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 ALLOWED_PARAKEET_VARIANTS = {"standard", "onnx", "mlx"}
 CANONICAL_PARAKEET_ONNX_ALIASES = {"parakeet-tdt-0.6b-v3-onnx"}
+
+
+def qwen_vllm_batch_configured(settings: Mapping[str, object]) -> bool:
+    """The ordinary Qwen batch route uses HTTP only with a configured base URL."""
+    return (
+        str(settings.get("qwen3_asr_backend") or "").strip().lower() == "vllm"
+        and bool(str(settings.get("qwen3_asr_vllm_base_url") or "").strip())
+    )
+
+
+def resolve_qwen_vllm_model(override: str | None, configured: str | None) -> str:
+    """A bare provider selector uses the served model configured for batch requests."""
+    requested = (override or "").strip()
+    selector, separator, served = requested.partition(":")
+    if separator and selector.lower() in {"qwen3-asr", "qwen3_asr"}:
+        return served.strip() or (configured or "").strip() or "qwen3-asr"
+    if requested.lower() in {"", "qwen3-asr", "qwen3_asr"}:
+        return (configured or "").strip() or "qwen3-asr"
+    return requested
 
 
 def normalize_model_and_variant(
