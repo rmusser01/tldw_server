@@ -117,7 +117,6 @@ def test_ensure_postgres_post_core_structures_runs_followup_ensures(
     from tldw_Server_API.app.core.DB_Management.media_db.schema.backends import (
         postgres_helpers as postgres_helpers_module,
     )
-
     from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_claims_cluster_rebuild_publication import (
         POSTGRES_PUBLICATION_DDL,
     )
@@ -186,6 +185,7 @@ def test_ensure_postgres_post_core_structures_runs_followup_ensures(
             call.source_hash(conn),
             call.claims_extensions(conn),
             *(call.safe_transcript_extractor(statement, connection=conn) for statement in POSTGRES_PUBLICATION_DDL),
+            call.safe_transcript_extractor(postgres_helpers_module.SINK_RECEIPT_DDL, connection=conn),
             call.email_schema(conn),
             call.policies(conn),
             call.keyword_identity(db, conn),

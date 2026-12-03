@@ -1,60 +1,15 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 import io
 import json
+import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import aiosqlite
 import pytest
-import zipfile
 
-
-class _FakeJobManager:
-    def __init__(self) -> None:
-        self.completed: dict[str, object] | None = None
-        self.failed: dict[str, object] | None = None
-
-    def renew_job_lease(self, *args, **kwargs) -> None:
-        return None
-
-    def complete_job(
-        self,
-        jid: int,
-        *,
-        result: dict[str, object] | None = None,
-        worker_id: str | None = None,
-        lease_id: str | None = None,
-        completion_token: str | None = None,
-    ) -> None:
-        self.completed = {
-            "jid": jid,
-            "result": result or {},
-            "worker_id": worker_id,
-            "lease_id": lease_id,
-            "completion_token": completion_token,
-        }
-
-    def fail_job(
-        self,
-        jid: int,
-        *,
-        error: str,
-        retryable: bool,
-        worker_id: str | None = None,
-        lease_id: str | None = None,
-        completion_token: str | None = None,
-        backoff_seconds: int | None = None,
-    ) -> None:
-        self.failed = {
-            "jid": jid,
-            "error": error,
-            "retryable": retryable,
-            "worker_id": worker_id,
-            "lease_id": lease_id,
-            "completion_token": completion_token,
-            "backoff_seconds": backoff_seconds,
-        }
+from tldw_Server_API.tests.Ingestion_Sources.test_ingestion_sources_worker import _FakeJobManager
 
 
 class _SQLitePool:
@@ -64,25 +19,6 @@ class _SQLitePool:
     @asynccontextmanager
     async def transaction(self):
         yield self._db
-
-
-class _FakeMediaDB:
-    def __init__(self) -> None:
-        self.created: list[dict[str, object]] = []
-        self.updated: list[dict[str, object]] = []
-        self.trashed: list[int] = []
-
-    def add_media_with_keywords(self, **kwargs):
-        self.created.append(kwargs)
-        return (500 + len(self.created), None, "created")
-
-    def apply_synced_document_content_update(self, **kwargs):
-        self.updated.append(kwargs)
-        return {"document_version_number": len(self.updated) + 1}
-
-    def mark_as_trash(self, media_id: int) -> bool:
-        self.trashed.append(int(media_id))
-        return True
 
 
 @pytest.mark.asyncio
@@ -318,13 +254,6 @@ async def test_archive_media_sync_marks_failed_member_degraded_without_false_del
         async def _fake_get_db_pool():
             return _SQLitePool(db)
 
-        fake_media_db = _FakeMediaDB()
-
-        def _fake_create_sink_db(*, sink_type: str, user_id: int):
-            assert sink_type == "media"
-            assert user_id == 1
-            return fake_media_db
-
         def _fake_process_pdf(file_input, *, filename, **kwargs):
             del file_input, kwargs
             if filename == "broken.pdf":
@@ -336,7 +265,6 @@ async def test_archive_media_sync_marks_failed_member_degraded_without_false_del
             raise AssertionError("Unexpected PDF extraction request")
 
         monkeypatch.setattr(worker, "get_db_pool", _fake_get_db_pool, raising=False)
-        monkeypatch.setattr(worker, "_create_sink_db", _fake_create_sink_db)
         monkeypatch.setattr(archive_snapshot, "process_pdf", _fake_process_pdf)
 
         jm = _FakeJobManager()
@@ -355,8 +283,6 @@ async def test_archive_media_sync_marks_failed_member_degraded_without_false_del
         assert jm.completed["result"]["created"] == 1
         assert jm.completed["result"]["deleted"] == 0
         assert jm.completed["result"]["degraded_items"] == 1
-        assert len(fake_media_db.created) == 1
-        assert fake_media_db.trashed == []
 
         broken_cur = await db.execute(
             "SELECT sync_status, binding_json, present_in_source "
@@ -375,7 +301,10 @@ async def test_archive_media_sync_marks_failed_member_degraded_without_false_del
         )
         good_row = await good_cur.fetchone()
         assert good_row["sync_status"] == "active"
-        assert json.loads(good_row["binding_json"])["media_id"] == 501
+        from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
+
+        product = worker._create_sink_db(sink_type="media", user_id=1)
+        assert get_media_by_id(product, json.loads(good_row["binding_json"])["media_id"])["title"] == "good.md"
         assert good_row["present_in_source"] == 1
 
 
@@ -1280,3 +1209,47 @@ async def test_cancellation_while_closing_upload_removes_uncommitted_tempfile(tm
     with pytest.raises(asyncio.CancelledError):
         await task
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_loss_at_catalog_commit_preserves_previous_raw_file_and_replays_product(archive_source, monkeypatch):
+    from pathlib import Path
+
+    from tldw_Server_API.app.core.Ingestion_Sources import service
+    from tldw_Server_API.app.services import ingestion_sources_worker as worker
+
+    pool, jm, sid = archive_source
+    monkeypatch.setenv("INGESTION_SOURCES_SUCCESSFUL_SNAPSHOT_RETENTION_COUNT", "1")
+
+    def claim():
+        return jm.acquire_next_job(domain=worker.DOMAIN, queue=worker.ingestion_sources_queue(),
+                                   worker_id="worker", lease_seconds=120)
+
+    async def process(job):
+        await worker._process_sync_job(jm, job["id"], job["lease_id"], "worker", sid, 1, job["payload"]["snapshot_id"])
+
+    await _upload_note(sid, "First")
+    first = claim()
+    await process(first)
+    async with pool.transaction() as db:
+        (old_artifact,) = await service.list_source_artifacts(db, source_id=sid)
+    original_path = Path(old_artifact["storage_path"])
+    await _upload_note(sid, "Second")
+    second = claim()
+    publish = worker.record_source_result
+
+    async def lose_before_commit(*args):
+        await publish(*args)
+        assert jm.release_job(second["id"], worker_id="worker", lease_id=second["lease_id"], enforce=True)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "record_source_result", lose_before_commit)
+        await process(second)
+    assert original_path.is_file()
+    async with pool.transaction() as db:
+        assert (await service.get_source_by_id(db, source_id=sid))["last_successful_snapshot_id"] == first["payload"]["snapshot_id"]
+        assert (await service.get_source_snapshot_by_id(db, snapshot_id=second["payload"]["snapshot_id"]))["status"] == "staged"
+    await process(claim())
+    assert not original_path.exists()
+    (note,) = worker._create_sink_db(sink_type="notes", user_id=1).list_notes(limit=10)
+    assert (note["content"], note["version"]) == ("Second", 2)
