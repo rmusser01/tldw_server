@@ -1,0 +1,324 @@
+{
+  "macos-audio-batch": {
+    "platform": "Darwin",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.19"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/Media_Ingestion_Modification/test_media_processing.py",
+      "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_audio_files_preflight.py",
+      "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_audio_batch_counts.py",
+      "tldw_Server_API/tests/Media/test_audio_summary_service_prompt.py"
+    ]
+  },
+  "macos-mcp-reaping": {
+    "platform": "Darwin",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.28"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/app/core/MCP_unified/tests/test_gateway_protocol_validation.py"
+    ]
+  },
+  "macos-scraping": {
+    "platform": "Darwin",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.22",
+      "TASK-13260.278.18.83.24",
+      "TASK-13260.278.18.83.29",
+      "TASK-13260.278.18.83.30",
+      "TASK-13260.278.18.83.34",
+      "TASK-13260.278.18.83.46",
+      "TASK-13260.278.18.83.52"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_fixture_generator.py",
+      "tldw_Server_API/tests/Web_Scraping/test_router_yaml_predecessor_parity.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_selectors.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_content.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_fixture_contracts.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_predecessor_fixtures.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase3_preflight_browser.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase3_preflight_browser_analyzers.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase3_preflight_nonbrowser_analyzers.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase3_preflight_contracts.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_safe_regex.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase3_preflight_external_tools.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_extraction_executor.py"
+    ]
+  },
+  "windows-scraping": {
+    "platform": "Windows",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.22",
+      "TASK-13260.278.18.83.23",
+      "TASK-13260.278.18.83.24",
+      "TASK-13260.278.18.83.29",
+      "TASK-13260.278.18.83.30",
+      "TASK-13260.278.18.83.34",
+      "TASK-13260.278.18.83.46",
+      "TASK-13260.278.18.83.52"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_fixture_generator.py",
+      "tldw_Server_API/tests/Web_Scraping/test_router_yaml_predecessor_parity.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_selectors.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_content.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_fixture_contracts.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_predecessor_fixtures.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase3_preflight_browser.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase3_preflight_browser_analyzers.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase3_preflight_nonbrowser_analyzers.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase3_preflight_contracts.py",
+      "tldw_Server_API/tests/WebScraping/test_refactor_import_inventory.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_safe_regex.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase4_extraction_executor.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase3_preflight_external_tools.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase3_preflight_http.py",
+      "tldw_Server_API/tests/Web_Scraping/test_phase3_preflight_compatibility.py"
+    ]
+  },
+  "windows-sandbox": {
+    "platform": "Windows",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.20"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/sandbox/test_artifacts_perf_large_tree.py",
+      "tldw_Server_API/tests/sandbox/test_artifacts_api.py",
+      "tldw_Server_API/tests/sandbox/test_admin_details_resource_usage.py",
+      "tldw_Server_API/tests/sandbox/test_ws_heartbeat_seq.py",
+      "tldw_Server_API/tests/sandbox/test_ws_stdin_idle_timeout.py",
+      "tldw_Server_API/tests/sandbox/test_ws_stream_fake.py"
+    ]
+  },
+  "windows-claims": {
+    "platform": "Windows",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.21"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/Claims/test_claims_analytics_exports.py",
+      "tldw_Server_API/tests/Claims/test_claims_analytics_exports_api.py",
+      "tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py",
+      "tldw_Server_API/tests/Claims/test_claims_analytics_exports_worker_e2e.py",
+      "tldw_Server_API/tests/Claims/property/test_claims_analytics_export_state_properties.py"
+    ]
+  },
+  "windows-filesystem": {
+    "platform": "Windows",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.26",
+      "TASK-13260.278.18.83.27",
+      "TASK-13260.278.18.83.33",
+      "TASK-13260.278.18.83.40"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/Notes/test_legacy_attachment_source.py",
+      "tldw_Server_API/tests/Personalization/test_personal_context_contract.py",
+      "tldw_Server_API/tests/Chat_NEW/integration/test_moderation.py",
+      "tldw_Server_API/tests/Services/test_media_files_cleanup_service.py"
+    ]
+  },
+  "windows-chat": {
+    "platform": "Windows",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.37"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/Chat/integration/test_chat_endpoint_simplified.py",
+      "tldw_Server_API/tests/Chat/unit/test_streaming_utils.py",
+      "tldw_Server_API/tests/Chat/unit/test_chat_service_fallback.py",
+      "tldw_Server_API/tests/Chat/unit/test_async_stream_task_capacity.py"
+    ]
+  },
+  "windows-audio": {
+    "platform": "Windows",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.38"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/Audio/test_ws_audio_chat_stream.py"
+    ]
+  },
+  "windows-evaluations": {
+    "platform": "Windows",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.39"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/Evaluations/property/test_evaluation_invariants.py",
+      "tldw_Server_API/tests/Evaluations/unit/test_evaluation_manager.py"
+    ]
+  },
+  "linux-streaming-313": {
+    "platform": "Linux",
+    "python": [
+      3,
+      13
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.25"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/Chat/unit/test_streaming_utils.py",
+      "tldw_Server_API/tests/Chat/unit/test_chat_service_fallback.py",
+      "tldw_Server_API/tests/Chat/unit/test_async_stream_task_capacity.py"
+    ]
+  },
+  "linux-routes-312": {
+    "platform": "Linux",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.31",
+      "TASK-13260.278.18.83.48"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/Ingestion_Sources/integration/test_ingestion_sources_access_policy.py",
+      "tldw_Server_API/tests/Ingestion_Sources/test_ingestion_sources_api.py",
+      "tldw_Server_API/tests/Ingestion_Sources/integration/test_notes_detached_integration.py",
+      "tldw_Server_API/tests/Utils/test_fastapi_routes.py",
+      "tldw_Server_API/tests/CI/test_required_workflow_contracts.py"
+    ]
+  },
+  "linux-routes-313": {
+    "platform": "Linux",
+    "python": [
+      3,
+      13
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.26",
+      "TASK-13260.278.18.83.31",
+      "TASK-13260.278.18.83.48"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/Ingestion_Sources/integration/test_ingestion_sources_access_policy.py",
+      "tldw_Server_API/tests/Ingestion_Sources/test_ingestion_sources_api.py",
+      "tldw_Server_API/tests/Ingestion_Sources/integration/test_notes_detached_integration.py",
+      "tldw_Server_API/tests/Utils/test_fastapi_routes.py",
+      "tldw_Server_API/tests/CI/test_required_workflow_contracts.py",
+      "tldw_Server_API/tests/Notes/test_legacy_attachment_source.py"
+    ]
+  },
+  "linux-chat-ownership": {
+    "platform": "Linux",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.49"
+    ],
+    "postgres": false,
+    "modules": [
+      "tldw_Server_API/tests/Chat_NEW/integration/test_chat_completions_api.py",
+      "tldw_Server_API/tests/Chat_NEW/unit/test_rate_limiter.py",
+      "tldw_Server_API/tests/Persona/test_buddy_workspace_model_handoff.py"
+    ]
+  },
+  "linux-postgres-grants": {
+    "platform": "Linux",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.36"
+    ],
+    "postgres": true,
+    "modules": [
+      "tldw_Server_API/tests/AuthNZ/integration/test_notes_graph_suggestion_permissions_postgres.py",
+      "tldw_Server_API/tests/AuthNZ/integration/test_single_user_bootstrap_postgres.py",
+      "tldw_Server_API/tests/AuthNZ/unit/test_rbac_seed_helper.py"
+    ]
+  },
+  "linux-postgres-jobs": {
+    "platform": "Linux",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.43"
+    ],
+    "postgres": true,
+    "modules": [
+      "tldw_Server_API/tests/Jobs/test_jobs_ttl_prune_transaction_boundaries.py",
+      "tldw_Server_API/tests/Jobs/test_jobs_dependency_prune_semantics.py"
+    ]
+  },
+  "linux-postgres-locks": {
+    "platform": "Linux",
+    "python": [
+      3,
+      12
+    ],
+    "tasks": [
+      "TASK-13260.278.18.83.21",
+      "TASK-13260.278.18.83.50"
+    ],
+    "postgres": true,
+    "modules": [
+      "tldw_Server_API/tests/DB_Management/test_chacha_postgres_schema_lock.py",
+      "tldw_Server_API/tests/DB_Management/test_chacha_postgres_notes_bootstrap_lifecycle.py",
+      "tldw_Server_API/tests/DB_Management/test_media_db_claims_analytics_export_ops.py"
+    ]
+  }
+}
