@@ -300,6 +300,7 @@ def test_archive_upload_endpoint_stages_snapshot_and_enqueues_job(tmp_path, inge
                         "idempotency_key": idempotency_key,
                     }
                 )
+                queued_jobs[-1]["payload"] = payload
                 return {"id": "job-29", "status": "queued"}
 
             monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_get_db_pool)
@@ -355,6 +356,9 @@ def test_archive_upload_endpoint_stages_snapshot_and_enqueues_job(tmp_path, inge
             with open(artifact_path, "rb") as stored_handle:
                 assert stored_handle.read() == archive_bytes
             assert queued_jobs[0]["source_id"] == int(source["id"])
+            assert queued_jobs[0]["payload"] == {"snapshot_id": int(snapshot_row["id"])}
+            assert queued_jobs[0]["idempotency_key"] == f"archive-upload:{source['id']}:{snapshot_row['id']}"
+
 
     import asyncio
 
