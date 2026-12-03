@@ -42,7 +42,8 @@ offline or self-hosted model deployments.
 
 - The `/llamacpp` endpoint exposes management, profile, inventory, acquisition,
   and inference routes. While a managed profile is starting, instance status exposes
-  its PID and `health.ready=false`. Selecting it for chat or requesting inference
+  `health.ready=false` and includes the PID once the child is available. Selecting
+  it for chat or requesting inference
   through the managed default returns HTTP 409 until the readiness probe succeeds.
 - The llama.cpp and llamafile launchers drain child output during readiness. An
   interrupted launch waits for child termination and releases readers and open

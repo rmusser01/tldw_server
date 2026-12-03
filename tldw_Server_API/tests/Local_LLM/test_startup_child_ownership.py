@@ -175,6 +175,40 @@ async def test_failed_start_remains_stoppable_if_termination_fails(launcher, mon
     child.wait.assert_awaited_once()
 
 
+@pytest.mark.parametrize("launcher", ["managed"], indirect=True)
+async def test_pause_retries_failed_start_before_hiding_runtime(launcher, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_profile_store import JsonLlamaCppProfileStore
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_supervisor_service import LlamaCppSupervisor
+
+    owner = launcher.owner
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Local_LLM.llamacpp_inventory_service._read_saved_config",
+        lambda: {"models_dir": str(owner.models_dir), "allowed_paths": [str(owner.models_dir)]},
+    )
+    store = JsonLlamaCppProfileStore(tmp_path / "profiles.json")
+    store.upsert(profile("one").model_copy(update={"model_id": None, "model_path": str(owner.models_dir / "model.gguf")}))
+    supervisor = LlamaCppSupervisor(config=owner.config, store=store, runner_factory=lambda *args: owner)
+    monkeypatch.setattr(http_utils, "wait_for_http_ready", AsyncMock(side_effect=RuntimeError("probe failed")))
+    original_stop = owner._terminate_process
+    monkeypatch.setattr(owner, "_terminate_process", AsyncMock(side_effect=OSError("cannot signal")))
+    try:
+        with pytest.raises(ServerError, match="probe failed"):
+            await supervisor.start_profile("one")
+        child, = launcher.children
+        with pytest.raises(OSError, match="cannot signal"):
+            await supervisor.pause_profile("one")
+        assert supervisor.get_runtime("one").pid == child.pid
+        assert store.get("one").enabled
+        monkeypatch.setattr(owner, "_terminate_process", original_stop)
+        assert (await supervisor.pause_profile("one")).state.value == "paused"
+        assert not store.get("one").enabled
+        assert child.returncode is not None
+        child.wait.assert_awaited_once()
+    finally:
+        monkeypatch.setattr(owner, "_terminate_process", original_stop)
+        await launcher.stop()
+
+
 async def test_explicit_stop_finishes_both_pipe_readers(launcher, monkeypatch):
     entered = set()
     finished = set()

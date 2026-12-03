@@ -171,6 +171,7 @@ class LlamaCppProcessRunner:
         self._last_error: str | None = None
         self._warnings: list[str] = []
         self._health: dict[str, object] = {}
+        self._launch_pending = False
         self._failed = False
         self._message: str | None = None
         self._stream_drain_tasks: list[asyncio.Task[None]] = []
@@ -219,6 +220,8 @@ class LlamaCppProcessRunner:
         self.snapshot_options = command[7:]
         redacted_command = http_utils.redact_cmd_args(command)
         log_handle = None
+        self._launch_pending = True
+        self._health = {"ready": False}
         try:
             if profile.snapshots_enabled:
                 if self.snapshot_store is None:
@@ -268,6 +271,10 @@ class LlamaCppProcessRunner:
                     # result. The known generation still identifies the unowned files.
                     await disk_call(self.snapshot_store.cleanup_launch, self.profile_id, self.snapshot_generation)
                     self.snapshot_working = None
+            except Exception as cleanup_error:
+                if isinstance(exc, asyncio.CancelledError):
+                    raise exc from cleanup_error
+                raise
             finally:
                 if self._process is None:
                     self._close_log_handle()
@@ -282,6 +289,8 @@ class LlamaCppProcessRunner:
             if isinstance(exc, ServerError):
                 raise
             raise ServerError(message) from exc
+        finally:
+            self._launch_pending = False
 
         self._started_at = _utc_now()
         self._stopped_at = None
@@ -326,6 +335,10 @@ class LlamaCppProcessRunner:
             else:
                 state = LlamaCppRuntimeState.RUNNING if self._health.get("ready") is True else LlamaCppRuntimeState.STARTING
             pid = process.pid
+            exit_code = None
+        elif self._launch_pending and process is None:
+            state = LlamaCppRuntimeState.STARTING
+            pid = None
             exit_code = None
         elif self._failed:
             state = LlamaCppRuntimeState.FAILED
@@ -392,6 +405,7 @@ class LlamaCppProcessRunner:
         self._stop_stream_drainers()
         self._close_log_handle()
         self._process = None
+        self._health = {"ready": False}
         self._stopped_at = self._stopped_at or _utc_now()
 
     def _runtime(

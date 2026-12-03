@@ -264,7 +264,8 @@ class _FreshSupervisorStub(_SupervisorStub):
 
 
 @pytest.mark.asyncio
-async def test_blocked_readiness_controls_public_status_chat_and_inference(tmp_path, monkeypatch):
+@pytest.mark.parametrize("phase", ["spawn", "probe"])
+async def test_blocked_readiness_controls_public_status_chat_and_inference(tmp_path, monkeypatch, phase):
     import asyncio
     from contextlib import nullcontext
     from unittest.mock import AsyncMock, Mock
@@ -280,17 +281,24 @@ async def test_blocked_readiness_controls_public_status_chat_and_inference(tmp_p
     config = make_config(tmp_path)
     runner = runner_module.LlamaCppProcessRunner(config, DEFAULT_PROFILE_ID)
     child = FakeProcess(4321)
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=child))
     monkeypatch.setattr(runner, "_is_port_free", lambda *args: True)
     monkeypatch.setattr(runner, "_signal_managed_process_group", lambda proc, sig: proc.terminate())
     entered = asyncio.Event()
     release = asyncio.Event()
 
+    async def spawn(*args, **kwargs):
+        if phase == "spawn":
+            entered.set()
+            await release.wait()
+        return child
+
     async def ready(*args, **kwargs):
-        entered.set()
-        await release.wait()
+        if phase == "probe":
+            entered.set()
+            await release.wait()
         return True
 
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     monkeypatch.setattr(runner_module, "wait_for_http_ready", ready)
     supervisor = _SupervisorStub()
     monkeypatch.setattr(supervisor, "get_runtime", lambda profile_id: runner.status())
@@ -311,6 +319,7 @@ async def test_blocked_readiness_controls_public_status_chat_and_inference(tmp_p
             status = await client.get(f"{base}/instances/{DEFAULT_PROFILE_ID}")
             assert status.status_code == 200, status.text
             assert status.json()["state"] == "starting" and status.json()["health"]["ready"] is False
+            assert status.json()["pid"] == (None if phase == "spawn" else child.pid)
             assert (await client.post(f"{base}/use-in-chat")).status_code == 409
             assert (await client.post(f"{base}/inference", json=req)).status_code == 409
             assert legacy.inference_calls == []
