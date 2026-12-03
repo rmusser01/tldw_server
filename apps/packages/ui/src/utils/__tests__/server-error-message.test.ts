@@ -2,8 +2,38 @@ import { describe, expect, it } from "vitest"
 import {
   buildServerLogHint,
   extractServerCorrelationId,
+  formatServerRequestErrorToast,
   sanitizeServerErrorMessage
 } from "../server-error-message"
+
+describe("formatServerRequestErrorToast", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it.each([
+    [401, "Sign in again or check your API key in Settings."],
+    [403, "Your account does not have permission for this action."],
+    [413, "Try again with less content."],
+    [429, "Wait a moment and try again."],
+    [503, "Try again."]
+  ])("provides plain recovery for HTTP %s without including the response message", (status, hint) => {
+    const error = Object.assign(new Error("Request failed (GET /api/v1/notes)"), { status })
+    expect(formatServerRequestErrorToast(error, "Could not load notes.", translate)).toBe(
+      `Could not load notes. ${hint}`
+    )
+  })
+
+  it("suggests checking the connection when the server cannot be reached", () => {
+    expect(formatServerRequestErrorToast(new TypeError("Failed to fetch"), "Could not load notes.", translate)).toBe(
+      "Could not load notes. Check the server connection and try again."
+    )
+  })
+
+  it("uses safe recovery text for unknown failures", () => {
+    expect(formatServerRequestErrorToast({ detail: "internal_failure" }, "Could not load notes.", translate)).toBe(
+      "Could not load notes. Try again."
+    )
+  })
+})
 
 describe("sanitizeServerErrorMessage", () => {
   it("redacts API endpoints and filesystem paths", () => {

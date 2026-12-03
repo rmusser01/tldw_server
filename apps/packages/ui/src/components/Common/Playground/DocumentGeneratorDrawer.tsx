@@ -20,6 +20,7 @@ import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { Alert } from "@/components/ui/primitives"
 import { ModalFooter } from "@/components/ui/layout"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { RefreshCw, Trash2 } from "lucide-react"
 
 const Markdown = React.lazy(() => import("../Markdown"))
@@ -107,13 +108,6 @@ const extractDocumentList = (res: unknown): GeneratedDocument[] => {
   const data = res as Record<string, unknown>
   const list = data.documents || data.items || data.results
   return Array.isArray(list) ? (list as GeneratedDocument[]) : []
-}
-
-const getErrorMessage = (err: unknown, fallback: string) => {
-  if (err instanceof Error) return err.message
-  if (!err || typeof err !== "object" || !("message" in err)) return fallback
-  const messageValue = (err as { message?: unknown }).message
-  return typeof messageValue === "string" && messageValue ? messageValue : fallback
 }
 
 const hasValidationErrorFields = (err: unknown) =>
@@ -291,8 +285,10 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
       })
       const list = extractDocumentList(res)
       setDocuments(list)
-    } catch (err: unknown) {
-      message.error(getErrorMessage(err, t("common:somethingWentWrong")))
+    } catch (error) {
+      message.error(formatServerRequestErrorToast(
+        error, t("playground:documentGenerator.errors.load", "Could not load documents."), t
+      ))
     } finally {
       setDocsLoading(false)
     }
@@ -314,8 +310,10 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
         temperature: res?.temperature ?? 0.7,
         max_tokens: res?.max_tokens ?? 2000
       })
-    } catch (err: unknown) {
-      message.error(getErrorMessage(err, t("common:somethingWentWrong")))
+    } catch (error) {
+      message.error(formatServerRequestErrorToast(
+        error, t("playground:documentGenerator.errors.loadPrompt", "Could not load the prompt preset."), t
+      ))
     } finally {
       setPromptLoading(false)
     }
@@ -430,8 +428,10 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
         )
         void refreshDocuments()
       }
-    } catch (err: unknown) {
-      message.error(getErrorMessage(err, t("common:somethingWentWrong")))
+    } catch (error) {
+      message.error(formatServerRequestErrorToast(
+        error, t("playground:documentGenerator.errors.generate", "Could not generate the document."), t
+      ))
     } finally {
       setIsGenerating(false)
     }
@@ -453,8 +453,10 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
           await tldwClient.deleteChatDocument(documentId)
           setDocuments((prev) => prev.filter((doc) => doc.id !== documentId))
           message.success(t("common:deleted", "Deleted"))
-        } catch (err: unknown) {
-          message.error(getErrorMessage(err, t("common:somethingWentWrong")))
+        } catch (error) {
+          message.error(formatServerRequestErrorToast(
+            error, t("playground:documentGenerator.errors.delete", "Could not delete the document."), t
+          ))
         }
       }
     })
@@ -475,8 +477,10 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
           "Job cancelled."
         )
       )
-    } catch (err: unknown) {
-      message.error(getErrorMessage(err, t("common:somethingWentWrong")))
+    } catch (error) {
+      message.error(formatServerRequestErrorToast(
+        error, t("playground:documentGenerator.errors.cancel", "Could not cancel document generation."), t
+      ))
     }
   }
 
@@ -497,9 +501,11 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
           "Prompt preset saved."
         )
       )
-    } catch (err: unknown) {
-      if (hasValidationErrorFields(err)) return
-      message.error(getErrorMessage(err, t("common:somethingWentWrong")))
+    } catch (error) {
+      if (hasValidationErrorFields(error)) return
+      message.error(formatServerRequestErrorToast(
+        error, t("playground:documentGenerator.errors.savePrompt", "Could not save the prompt preset."), t
+      ))
     }
   }
 

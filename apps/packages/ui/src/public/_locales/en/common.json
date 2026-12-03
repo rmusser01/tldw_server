@@ -686,6 +686,24 @@
   "privateModeSaveErrorTitle": {
     "message": "tldw can't save data"
   },
+  "requestError_signInAgain": {
+    "message": "Sign in again or check your API key in Settings."
+  },
+  "requestError_forbidden": {
+    "message": "Your account does not have permission for this action."
+  },
+  "requestError_tooLarge": {
+    "message": "Try again with less content."
+  },
+  "requestError_rateLimited": {
+    "message": "Wait a moment and try again."
+  },
+  "requestError_connection": {
+    "message": "Check the server connection and try again."
+  },
+  "requestError_retry": {
+    "message": "Try again."
+  },
   "error_label": {
     "message": "Error"
   },

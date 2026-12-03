@@ -1,6 +1,39 @@
+import { classifyBackendUnreachableError } from "@/services/backend-unreachable"
 import { formatErrorMessage } from "@/utils/format-error-message"
 
 const MAX_ERROR_LENGTH = 220
+
+const requestRecoveryCopy = {
+  signInAgain: "Sign in again or check your API key in Settings.",
+  forbidden: "Your account does not have permission for this action.",
+  tooLarge: "Try again with less content.",
+  rateLimited: "Wait a moment and try again.",
+  connection: "Check the server connection and try again.",
+  retry: "Try again."
+}
+
+const requestRecoveryByStatus: Partial<Record<number, keyof typeof requestRecoveryCopy>> = {
+  401: "signInAgain",
+  403: "forbidden",
+  413: "tooLarge",
+  429: "rateLimited"
+}
+
+/** Combine an action summary with a recovery hint from the shared request classification. */
+export const formatServerRequestErrorToast = (
+  error: unknown,
+  summary: string,
+  translate: (key: string, options: { defaultValue: string }) => string
+): string => {
+  const failure = classifyBackendUnreachableError(error)
+  const connectionIssue = failure.kind === "backend_unreachable" &&
+    failure.subtype !== "timeout" && failure.subtype !== "server_error"
+  const recovery = requestRecoveryByStatus[failure.status ?? 0] ??
+    (connectionIssue ? "connection" : "retry")
+  return `${summary} ${translate(`common:requestError.${recovery}`, {
+    defaultValue: requestRecoveryCopy[recovery]
+  })}`
+}
 
 const normalizeWhitespace = (value: string): string =>
   value.replace(/\s+/g, " ").trim()

@@ -412,6 +412,14 @@
     "confirm": "Are you sure you want to cancel the download? This will stop the download process. If supported by the provider, you can resume later."
   },
   "privateModeSaveErrorTitle": "tldw can't save data",
+  "requestError": {
+    "signInAgain": "Sign in again or check your API key in Settings.",
+    "forbidden": "Your account does not have permission for this action.",
+    "tooLarge": "Try again with less content.",
+    "rateLimited": "Wait a moment and try again.",
+    "connection": "Check the server connection and try again.",
+    "retry": "Try again."
+  },
   "error": {
     "label": "Error",
     "friendlyApiKeySummary": "We couldn't reach your tldw server.",
