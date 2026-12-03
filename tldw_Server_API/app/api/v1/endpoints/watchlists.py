@@ -5177,20 +5177,6 @@ async def _list_run_watchlist_outputs(collections_db: Any, run_id: int, *, limit
     return list(rows or [])
 
 
-def _output_row_id(row: Any) -> Any:
-    """Return a stable output artifact identifier across dict and row-like shapes."""
-    if isinstance(row, dict):
-        return row.get("id")
-    return getattr(row, "id", None)
-
-
-def _output_row_metadata(row: Any) -> dict[str, Any]:
-    """Parse output metadata without dropping row-provided compatibility fields."""
-    if isinstance(row, dict):
-        return _parse_json_object(row.get("metadata_json") or row.get("metadata"))
-    return _parse_output_metadata(row)
-
-
 def _retry_audio_projection(run_id: int, audio_result: Any, status: str) -> dict[str, Any]:
     """Build the active empty audio graph used immediately after a queued retry."""
     return {
@@ -5207,44 +5193,6 @@ def _retry_audio_projection(run_id: int, audio_result: Any, status: str) -> dict
         "mime_type": None,
         "stale": False,
     }
-
-
-def _mirror_audio_retry_state_to_output(
-    collections_db: Any,
-    *,
-    run_id: int,
-    active_projection: dict[str, Any],
-    superseded_by: str | None,
-) -> bool:
-    """Mirror retry stale/active audio state into the canonical Watchlists output artifact."""
-    from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
-        find_canonical_watchlist_output,
-        mark_audio_projection_stale,
-        merge_audio_projection_metadata,
-    )
-
-    try:
-        output = find_canonical_watchlist_output(collections_db, run_id)
-        if output is None:
-            return False
-        output_id = _output_row_id(output)
-        if output_id is None:
-            return False
-        output_metadata = _output_row_metadata(output)
-        output_metadata = mark_audio_projection_stale(output_metadata, superseded_by=superseded_by)
-        output_metadata = merge_audio_projection_metadata(output_metadata, active_projection)
-        collections_db.update_output_artifact_metadata(
-            output_id,
-            metadata_json=json.dumps(output_metadata, sort_keys=True),
-        )
-        return True
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(
-            "watchlists.retry_audio output metadata mirror failed for run={} (error_type={})",
-            run_id,
-            type(exc).__name__,
-        )
-        return False
 
 
 async def _build_briefing_projection(
@@ -5575,13 +5523,12 @@ async def retry_run_audio(
     output_prefs[BRIEFING_PIPELINE_KEY]["audio"]["enabled"] = True
 
     from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import (
-        apply_audio_briefing_result_metadata,
         persisted_audio_briefing_status,
         trigger_audio_briefing,
     )
     from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
-        mark_audio_projection_stale,
-        merge_audio_projection_metadata,
+        mirror_audio_projection,
+        persist_audio_retry,
     )
 
     if str(getattr(run, "status", "")).lower() in {"running", "queued"}:
@@ -5597,27 +5544,22 @@ async def retry_run_audio(
     if not audio_result.submitted:
         raise HTTPException(status_code=409, detail="audio_retry_not_queued")
 
-    run_stats = _parse_json_object(getattr(run, "stats_json", None))
-    run_stats = mark_audio_projection_stale(run_stats, superseded_by=audio_result.audio_request_id)
     active_audio_projection = _retry_audio_projection(
         run_id,
         audio_result,
         persisted_audio_briefing_status(audio_result),
     )
-    run_stats = merge_audio_projection_metadata(run_stats, active_audio_projection)
-    apply_audio_briefing_result_metadata(run_stats, audio_result, retry=True)
     try:
-        await run_in_threadpool(target_db.update_run, run_id, stats_json=json.dumps(run_stats))
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
+        current = await run_in_threadpool(persist_audio_retry, target_db, run, active_audio_projection, audio_result)
+    except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _DatabaseError) as exc:
         logger.error("watchlists.retry_audio failed to persist retry state for run={}: {}", run_id, exc)
         raise HTTPException(status_code=500, detail="audio_retry_state_update_failed") from exc
+    if current is None:
+        raise HTTPException(status_code=409, detail="audio_retry_superseded")
     if target_collections_db is not None:
         await run_in_threadpool(
-            _mirror_audio_retry_state_to_output,
-            target_collections_db,
-            run_id=run_id,
-            active_projection=active_audio_projection,
-            superseded_by=audio_result.audio_request_id,
+            mirror_audio_projection, target_db, target_collections_db, current,
+            active_audio_projection, user_id=int(resolved_user_id),
         )
 
     return RunStageRetryResponse(
@@ -6199,16 +6141,29 @@ async def get_run_audio(
             target_user_id=resolved_user_id,
         )
 
-    try:
-        from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
-            apply_scheduler_status_to_audio_projection,
-            build_audio_projection,
-            find_matching_workflow_run,
-            get_mirrored_audio_projection,
-            mirror_audio_projection,
-        )
+    from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
+        apply_scheduler_status_to_audio_projection,
+        build_audio_projection,
+        find_matching_workflow_run,
+        get_mirrored_audio_projection,
+        mirror_audio_projection,
+    )
 
-        mirrored_projection = get_mirrored_audio_projection(run)
+    mirrored_projection = get_mirrored_audio_projection(run)
+
+    async def respond(projection: dict[str, Any], queue_name: str | None = None) -> dict[str, Any]:
+        if target_collections_db is not None:
+            mirrored = await run_in_threadpool(
+                mirror_audio_projection, target_db, target_collections_db, run, projection,
+                user_id=int(resolved_user_id),
+            )
+            if not mirrored:
+                latest = get_mirrored_audio_projection(await run_in_threadpool(target_db.get_run, run_id))
+                if latest is not None and latest != mirrored_projection:
+                    return _audio_projection_response(latest, run_id=run_id, task_id=latest.get("task_id"))
+        return _audio_projection_response(projection, run_id=run_id, task_id=task_id, queue_name=queue_name)
+
+    try:
         wf_db = await run_in_threadpool(_get_watchlists_workflow_db)
         tenant_id = await _resolve_watchlist_workflow_tenant_id(
             current_user=current_user,
@@ -6223,23 +6178,10 @@ async def get_run_audio(
             run_id=run_id,
             audio_request_id=str(audio_request_id) if audio_request_id else None,
         )
-        if not matching_run:
-            if mirrored_projection:
-                return _audio_projection_response(
-                    mirrored_projection,
-                    run_id=run_id,
-                    task_id=task_id,
-                )
-            return await _audio_scheduler_status_or_pending(run_id, task_id)
-
-        matching_run_id = _workflow_run_identifier(matching_run)
+        matching_run_id = _workflow_run_identifier(matching_run) if matching_run else None
         if not matching_run_id:
             if mirrored_projection:
-                return _audio_projection_response(
-                    mirrored_projection,
-                    run_id=run_id,
-                    task_id=task_id,
-                )
+                return await respond(mirrored_projection)
             return await _audio_scheduler_status_or_pending(run_id, task_id)
 
         artifacts = await run_in_threadpool(_list_workflow_audio_artifacts, wf_db, matching_run_id)
@@ -6251,48 +6193,21 @@ async def get_run_audio(
             artifacts=artifacts,
         )
 
-        response_status = projection.get("status") or "unknown"
         queue_name = None
         if not projection.get("final_artifact"):
             scheduler_status = await _get_audio_scheduler_task_status(str(task_id))
             if scheduler_status:
                 queue_name = scheduler_status.get("queue_name")
                 projection = apply_scheduler_status_to_audio_projection(projection, scheduler_status)
-                response_status = projection.get("status") or response_status
-
-        if target_collections_db is not None:
-            mirror_ok = await run_in_threadpool(
-                mirror_audio_projection,
-                target_db,
-                target_collections_db,
-                run,
-                projection,
-                user_id=int(resolved_user_id),
-            )
-            if not mirror_ok:
-                logger.warning("Watchlists audio projection mirror failed for run={}", run_id)
-
-        return _audio_projection_response(
-            projection,
-            run_id=run_id,
-            task_id=task_id,
-            queue_name=queue_name,
-        )
+        return await respond(projection, queue_name)
 
     except HTTPException:
         raise
     except asyncio.CancelledError:
         raise
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-        from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import get_mirrored_audio_projection
-
-        mirrored_projection = get_mirrored_audio_projection(run)
         if mirrored_projection:
-            return _audio_projection_response(
-                mirrored_projection,
-                run_id=run_id,
-                task_id=task_id,
-            )
+            return await respond(mirrored_projection)
         logger.opt(exception=exc).warning(f"Failed to look up audio artifact for run {run_id}")
         return {
             "run_id": run_id,

@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.Workflows.adapters._common import public_program_artifact_metadata
 
 _PROJECTION_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
@@ -24,7 +25,7 @@ _PROJECTION_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     json.JSONDecodeError,
 )
 
-_CORRELATION_KEYS = ("source", "watchlist_job_id", "watchlist_run_id", "audio_request_id")
+_CORRELATION_KEYS = ("source", "watchlist_job_id", "watchlist_run_id", "audio_request_id", "watchlist_output_id")
 _PROGRAM_METADATA_KEYS = {
     "program_format",
     "outcome_noun",
@@ -53,7 +54,6 @@ _PUBLIC_ARTIFACT_METADATA_KEYS = {
     *_CORRELATION_KEYS,
     "briefing_occurrence_id",
     "briefing_attempt_id",
-    "watchlist_output_id",
     "title",
     "label",
     "name",
@@ -469,6 +469,9 @@ def build_audio_projection(
         "final_artifact": final_artifact,
         "fallback_reason": fallback_reason,
     }
+    output_id = workflow_metadata.get("watchlist_output_id")
+    if isinstance(output_id, int) and not isinstance(output_id, bool) and output_id > 0:
+        projection["watchlist_output_id"] = output_id
     if final_artifact:
         projection.update(
             {
@@ -630,65 +633,160 @@ def _watchlist_audio_idempotency_key(
     return f"watchlist-audio-briefing:{user_id_text}:{job_id_text}:{run_id_text}:{request_id}"
 
 
+def _request_id(metadata: dict[str, Any]) -> str | None:
+    return _first_non_empty_string(
+        metadata.get("audio_request_id"), _json_object(metadata.get("audio")).get("audio_request_id")
+    )
+
+
+def _audio_identity(stats: dict[str, Any]) -> tuple[str | None, str | None]:
+    task = _first_non_empty_string(
+        stats.get("audio_briefing_task_id"), stats.get("audio_task_id"), _json_object(stats.get("audio")).get("task_id")
+    )
+    return _request_id(stats), task
+
+
+def _output_metadata(row: Any) -> dict[str, Any]:
+    """Read the persisted object, including metadata supplied by legacy row adapters."""
+    read_metadata = _get_value(row, "metadata")
+    if callable(read_metadata):
+        try:
+            metadata = _json_object(read_metadata())
+        except _PROJECTION_NONCRITICAL_EXCEPTIONS:
+            metadata = {}
+        if metadata:
+            return metadata
+    return _json_object(_get_value(row, "metadata_json")) or _json_object(read_metadata)
+
+
+def _base_output(row: Any, run_id: int) -> bool:
+    return str(_get_value(row, "run_id")) == str(run_id) and str(_get_value(row, "type") or "").lower() not in {
+        "tts_audio",
+        "audio",
+        "audio_briefing",
+    }
+
+
 def find_canonical_watchlist_output(
     collections_db: Any,
     run_id: int,
     audio_request_id: str | None = None,
+    *,
+    previous_request_id: str | None = None,
+    output_id: int | None = None,
+    connection: Any = None,
 ) -> Any | None:
-    """Find the base Watchlists output whose metadata should mirror audio state."""
-    try:
-        rows, _ = collections_db.list_output_artifacts(run_id=run_id, limit=50, offset=0)
-    except _PROJECTION_NONCRITICAL_EXCEPTIONS:
-        return None
-    fallback_row = None
-    for row in rows or []:
-        metadata = _json_object(_get_value(row, "metadata_json"))
-        row_type = str(_get_value(row, "type") or "").lower()
-        if row_type in {"tts_audio", "audio", "audio_briefing"}:
-            continue
-        candidate_request_id = _first_non_empty_string(
-            metadata.get("audio_request_id"),
-            metadata.get("audio", {}).get("audio_request_id") if isinstance(metadata.get("audio"), dict) else None,
-        )
-        if audio_request_id and candidate_request_id == audio_request_id:
+    """Prefer the current request, then its retry predecessor, then a sole untagged legacy base."""
+    if output_id is not None:
+        try:
+            row = collections_db.get_output_artifact(output_id, connection=connection)
+        except KeyError:
+            return None
+        request = _request_id(_output_metadata(row))
+        if _base_output(row, run_id) and request in {None, audio_request_id, previous_request_id}:
             return row
-        if audio_request_id and candidate_request_id and candidate_request_id != audio_request_id:
-            continue
-        if fallback_row is None:
-            fallback_row = row
-    return fallback_row
+        return None
+
+    predecessor = legacy = None
+    base_count = offset = 0
+    while True:
+        rows, total = collections_db.list_output_artifacts(
+            run_id=run_id, limit=50, offset=offset, connection=connection
+        )
+        for row in rows:
+            if not _base_output(row, run_id):
+                continue
+            base_count += 1
+            request = _request_id(_output_metadata(row))
+            if audio_request_id and request == audio_request_id:
+                return row
+            if previous_request_id and request == previous_request_id and predecessor is None:
+                predecessor = row
+            if request is None:
+                legacy = row
+        offset += len(rows)
+        if not rows or offset >= total:
+            return predecessor or (legacy if base_count == 1 else None)
+
+
+def persist_audio_retry(run_db: Any, run: Any, projection: dict[str, Any], result: Any) -> Any | None:
+    """Install the accepted retry only if the run still references its predecessor."""
+    from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import apply_audio_briefing_result_metadata
+
+    with run_db.transaction() as conn:
+        current = run_db.get_run(run.id, connection=conn, for_update=True)
+        stats = _run_stats(current)
+        current_identity = _audio_identity(stats)
+        if current_identity != _audio_identity(_run_stats(run)):
+            return None
+        merged = mark_audio_projection_stale(stats, superseded_by=result.audio_request_id)
+        # Remember the request still on disk if several retries precede output repair.
+        old_request, _ = current_identity
+        if old_request:
+            merged["audio_mirror_from_request_id"] = stats.get("audio_mirror_from_request_id") or old_request
+        merged = merge_audio_projection_metadata(merged, projection)
+        apply_audio_briefing_result_metadata(merged, result, retry=True)
+        return run_db.update_run(run.id, stats_json=_json_dumps(merged), connection=conn)
 
 
 def mirror_audio_projection(
-    run_db: Any,
-    collections_db: Any,
-    run: Any,
-    projection: dict[str, Any],
-    *,
-    user_id: int,  # noqa: ARG001
+    run_db: Any, collections_db: Any, run: Any, projection: dict[str, Any], *, user_id: int
 ) -> bool:
-    """Mirror a canonical Workflow audio projection into Watchlists run/output metadata."""
+    """Merge a still-current projection into the two owner-scoped rows in one Media transaction."""
+    run_id = _get_value(run, "id")
+    if str(run_db.user_id) != str(user_id) or str(collections_db.user_id) != str(user_id):
+        return False
+    if str(projection.get("run_id", run_id)) != str(run_id):
+        return False
     try:
-        run_id = _get_value(run, "id")
-        run_stats = _run_stats(run)
-        merged_run_stats = merge_audio_projection_metadata(run_stats, projection)
-        if not _same_json_object(run_stats, merged_run_stats):
-            run_db.update_run(run_id, stats_json=_json_dumps(merged_run_stats))
+        with run_db.transaction() as conn:
+            current = run_db.get_run(run_id, connection=conn, for_update=True)
+            stats = _run_stats(current)
+            captured = _run_stats(run)
+            current_identity = _audio_identity(stats)
+            current_request, _ = current_identity
+            projected_request = _first_non_empty_string(projection.get("audio_request_id"))
+            if current_identity != _audio_identity(captured) or (
+                current_request and current_request != projected_request
+            ):
+                return False
+            if stats.get("audio") != captured.get("audio") and stats.get("audio") != projection:
+                return False
 
-        output = find_canonical_watchlist_output(
-            collections_db,
-            int(projection.get("run_id") or run_id),
-            audio_request_id=_first_non_empty_string(projection.get("audio_request_id")),
-        )
-        if output is not None:
-            output_metadata = _json_object(_get_value(output, "metadata_json"))
-            merged_output_metadata = merge_audio_projection_metadata(output_metadata, projection)
-            if not _same_json_object(output_metadata, merged_output_metadata):
-                collections_db.update_output_artifact_metadata(
-                    _get_value(output, "id"),
-                    metadata_json=_json_dumps(merged_output_metadata),
-                )
+            previous = _json_object(stats.get("previous_audio"))
+            predecessor = stats.get("audio_mirror_from_request_id") or (
+                _request_id(previous)
+                if projected_request and previous.get("superseded_by") == projected_request
+                else None
+            )
+            row = find_canonical_watchlist_output(
+                collections_db,
+                run_id,
+                projected_request,
+                previous_request_id=predecessor,
+                output_id=projection.get("watchlist_output_id") or stats.get("auto_output_id"),
+                connection=conn,
+            )
+            if row is not None:
+                # A PostgreSQL output edit can land between selection and this row lock.
+                output = collections_db.get_output_artifact(_get_value(row, "id"), connection=conn, for_update=True)
+                metadata = _output_metadata(output)
+                if not _base_output(output, run_id) or _request_id(metadata) != _request_id(_output_metadata(row)):
+                    return False
+                base = metadata
+                if predecessor and _request_id(metadata) == predecessor:
+                    base = mark_audio_projection_stale(metadata, superseded_by=projected_request)
+                updated = merge_audio_projection_metadata(base, projection)
+                if not _same_json_object(metadata, updated):
+                    collections_db.update_output_artifact_metadata(
+                        _get_value(output, "id"), metadata_json=_json_dumps(updated), connection=conn
+                    )
+            merged = merge_audio_projection_metadata(stats, projection)
+            if row is not None:
+                merged.pop("audio_mirror_from_request_id", None)
+            if not _same_json_object(stats, merged):
+                run_db.update_run(run_id, stats_json=_json_dumps(merged), connection=conn)
         return True
-    except _PROJECTION_NONCRITICAL_EXCEPTIONS as exc:
+    except (*_PROJECTION_NONCRITICAL_EXCEPTIONS, DatabaseError) as exc:
         logger.warning("Watchlists audio projection mirror failed (error_type={})", type(exc).__name__)
         return False
