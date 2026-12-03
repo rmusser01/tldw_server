@@ -830,6 +830,36 @@ entry, and lowers both totals. The StrictMode-only entries stay.
 related files (6685 passed, 1 skipped), web `auth*` tests (26), and the
 request-budget spec on the branch (2 passed).
 
+**Queue eviction and rebase (2026-12-03):** the queue removed #3953 on
+12-01 because pre-commit's end-of-file check failed twice: the media
+navigation test ended with an extra blank line. Dev had also moved 606
+commits, and three files conflicted.
+- **TASK-15856 (8c54d1ff9b)** has the composer read the profile again
+  when its surface becomes active. The composer now asks the shared
+  owner-scoped read for a fresh read on activation, so it can't be handed a
+  read that started earlier (`readScopedProfilePreferences(scope,
+  { fresh: true })`); readers that start after it share it.
+- **TASK-15791 (2e3ba1f620)** added an explicit browser-principal check for
+  ACP. That check is always verified afresh and never reuses a recent
+  verification.
+- The enabled hook no longer reads while its own write is pending, so its
+  during-write test now starts that read from the variant hook.
+
+Gates after the rebase:
+- pre-commit over the branch range;
+- web `tsc --noEmit`;
+- shared lint (0 failures);
+- Vitest on the 14 touched directories: 850 files, 12102 passed, and 1
+  failure that fails the same way on dev (`ViewMediaPage.permalink`, "shows
+  failed permalink recovery before any record is selected");
+- web authStorage tests (17).
+
+Request budget after the rebase (one run on each side): /notes 21 on dev
+and 20 on Wave 9, /chat 22 and 21. Both pages, on dev and on the branch, now
+repeat `GET /api/v1/notifications/unread-count`. The baseline doesn't list
+it, so the ratchet fails on dev too. It comes from dev, not Wave 9 (see the
+follow-ups).
+
 ### Follow-ups from Wave 9
 - **Single-user request coalescing:** `bgRequest`'s single-user coalescing
   scope doesn't separate API keys, so two in-flight reads with different keys
@@ -845,6 +875,15 @@ request-budget spec on the branch (2 passed).
   composer mount adds one auth/me. The side-panel form also mounts the
   default Character, so its total is unchanged; `ComposerStyleSettings` on
   its own is +1.
+- **Repeated unread-count on /notes and /chat (dev, found 2026-12-03):**
+  `GET /api/v1/notifications/unread-count` now runs twice in the first
+  load, 0.2 s apart. The first call finishes before the second starts, so
+  `bgRequest` doesn't merge them. The request-budget ratchet fails on dev
+  because of it. Fix it rather than add it to the baseline. Suspects: the
+  notification subscription changes in 1c50e2b79e and f1651dbe37.
+- **`ViewMediaPage.permalink` fails on dev** (locally, Node 20): "shows
+  failed permalink recovery before any record is selected" never finds
+  `media-detail-fetch-error`.
 
 ## Status
 
@@ -854,5 +893,5 @@ request-budget spec on the branch (2 passed).
 | 6 | Landed (#3526, 2026-11-22) |
 | 7 | Landed (#3559, 2026-11-22) |
 | 8 | Landed (#3611, 2026-11-30); the rest moved to Waves 9–12 |
-| 9 | XP-16 and AX-19 integrated, PR pending |
+| 9 | PR #3953; rebased 2026-12-03 after a queue eviction |
 | 10–12 | Planned (see "Waves 9–12") |
