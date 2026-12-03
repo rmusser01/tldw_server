@@ -246,11 +246,24 @@ class _StartupRecorder:
     ("stage", "expected"),
     [
         ("embedding", ["store-enter", "run:embedding", "store-exit"]),
+        ("content", ["store-enter", "run:content", "store-exit"]),
+        (
+            "all",
+            [
+                "store-enter",
+                "run:chunking",
+                "run:embedding",
+                "run:storage",
+                "run:content",
+                "store-exit",
+            ],
+        ),
         ("chunking", ["run:chunking"]),
     ],
-    ids=["embedding", "chunking"],
+    ids=["embedding", "content", "all", "chunking"],
 )
-async def test_main_loads_the_override_store_before_starting_stages(monkeypatch, stage, expected):
+async def test_main_loads_the_override_store_before_starting_stages(authnz_users_db, monkeypatch, stage, expected):
+    authnz_users_db.touch()
     import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as overrides
 
     recorder = _StartupRecorder()
@@ -262,3 +275,44 @@ async def test_main_loads_the_override_store_before_starting_stages(monkeypatch,
     await redis_worker.main()
 
     assert recorder.events == expected
+
+
+@pytest.mark.asyncio
+async def test_main_stops_before_any_stage_when_the_api_users_db_is_missing(authnz_users_db, monkeypatch):
+    import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as overrides
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
+
+    recorder = _StartupRecorder()
+    monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", recorder.store)
+    monkeypatch.setattr(redis_worker, "_worker_loop", recorder.worker_loop)
+    monkeypatch.setattr(sys, "argv", ["redis_worker", "--stage", "all"])
+
+    with pytest.raises(LLMProviderOverridesRefreshError):
+        await redis_worker.main()
+
+    assert recorder.events == []
+    assert not authnz_users_db.exists()
+
+
+@pytest.mark.asyncio
+async def test_main_fails_closed_when_the_store_raises(authnz_users_db, monkeypatch):
+    import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as overrides
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
+
+    class _Unreadable:
+        async def __aenter__(self):
+            raise LLMProviderOverridesRefreshError()
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    recorder = _StartupRecorder()
+    authnz_users_db.touch()
+    monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", _Unreadable)
+    monkeypatch.setattr(redis_worker, "_worker_loop", recorder.worker_loop)
+    monkeypatch.setattr(sys, "argv", ["redis_worker", "--stage", "embedding"])
+
+    with pytest.raises(LLMProviderOverridesRefreshError):
+        await redis_worker.main()
+
+    assert recorder.events == []

@@ -62,6 +62,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_REFUSAL_STATUS
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -105,18 +106,35 @@ def _policy_job_error(exc: HTTPException) -> EmbeddingsJobError:
 
 _OVERRIDE_STORE_SETTINGS = (
     "Embeddings worker cannot read the admin provider-override store and stops. Give it the API's AUTH_MODE and "
-    "DATABASE_URL, and its SINGLE_USER_API_KEY (single-user) or JWT_SECRET_KEY (multi-user)."
+    "DATABASE_URL, and its SINGLE_USER_API_KEY (single-user) or JWT_SECRET_KEY (multi-user). With SQLite it must also "
+    "mount the API's Databases directory: the API's users.db was not found at {path}."
 )
+
+
+def _require_authnz_sqlite_file() -> None:
+    """Stop before the store is entered when AuthNZ would open a SQLite file that is not there (it would create an empty one)."""
+    from tldw_Server_API.app.core.AuthNZ.settings import _database_url_is_postgres, get_settings
+    from tldw_Server_API.app.core.AuthNZ.startup_integrity import _resolve_authnz_sqlite_path
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
+
+    cfg = get_settings()
+    if _database_url_is_postgres(cfg.DATABASE_URL):
+        return
+    path = _resolve_authnz_sqlite_path(database_url=cfg.DATABASE_URL, auth_mode=cfg.AUTH_MODE)
+    if path is not None and not path.exists():
+        logger.error(_OVERRIDE_STORE_SETTINGS.format(path=path))
+        raise LLMProviderOverridesRefreshError()
 
 
 async def _enter_override_store(stack: contextlib.AsyncExitStack, store: Any) -> None:
     """Enter the override store on ``stack``; when it cannot be read, log which settings the worker needs and re-raise."""
     from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
 
+    _require_authnz_sqlite_file()
     try:
         await stack.enter_async_context(store)
     except LLMProviderOverridesRefreshError:
-        logger.error(_OVERRIDE_STORE_SETTINGS)
+        logger.error(_OVERRIDE_STORE_SETTINGS.format(path="the configured DATABASE_URL"))
         raise
 
 
@@ -953,6 +971,10 @@ async def _handle_content_job(
     if result.get("status") != "success" and not allow_zero:
         error = result.get("error") or result.get("message") or "Embedding generation failed"
         retryable = _coerce_bool(result.get("retryable"))
+        if error in ADMIN_REFUSAL_STATUS:
+            # An admin denial in the HF fallback: its code and message, as the other paths fail it (ADR-086).
+            # ponytail: a store outage there (race-only, the head check ran first) is not retried; TASK-13950.221 note.
+            error = f"{error}: {result.get('message')}"
         backoff_seconds = result.get("backoff_seconds")
         if backoff_seconds is not None:
             backoff_seconds = _coerce_int(backoff_seconds, 0)
