@@ -209,15 +209,17 @@ class QueryRewrite:
 class QueryAnalyzer:
     """Analyzes queries to understand intent and structure."""
 
-    def __init__(self):
-        """Initialize query analyzer."""
+    def __init__(self, *, local_only: bool = False):
+        """Initialize analysis, optionally restricting NLP resources to installed files."""
+        self.local_only = local_only
         # Stopwords may be unavailable if download failed; fall back gracefully.
         # _has_stopwords() runs the download path (when enabled) on first use --
         # it used to run at import, which is what made the module expensive.
         try:
-            _has_stopwords()
+            if not local_only:
+                _has_stopwords()
             self.stop_words = set(_lazy_nltk("stopwords").words('english'))
-        except LookupError:
+        except (ImportError, LookupError):
             logger.warning("NLTK stopwords not available; using minimal fallback set")
             self.stop_words = {
                 'the', 'is', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'with',
@@ -226,14 +228,14 @@ class QueryAnalyzer:
         self.intent_patterns = self._compile_intent_patterns()
         self.domain_keywords = self._load_domain_keywords()
 
-    @staticmethod
-    def _safe_word_tokenize(text: str) -> list[str]:
+    def _safe_word_tokenize(self, text: str) -> list[str]:
         """Tokenize text, falling back if punkt is unavailable."""
         try:
             # Resolves (and downloads, when enabled) punkt on first tokenization.
-            _has_punkt()
+            if not self.local_only:
+                _has_punkt()
             return cast(list[str], _lazy_nltk("word_tokenize")(text))
-        except LookupError:
+        except (ImportError, LookupError):
             import re
             # Simple fallback: split into words and punctuation
             return re.findall(r"\w+|[^\w\s]", text, re.UNICODE)
@@ -474,9 +476,9 @@ class QueryAnalyzer:
 class QueryRewriter:
     """Rewrites queries for better retrieval."""
 
-    def __init__(self):
-        """Initialize query rewriter."""
-        self.analyzer = QueryAnalyzer()
+    def __init__(self, *, local_only: bool = False):
+        """Initialize the rewriter with the same resource policy as its analyzer."""
+        self.analyzer = QueryAnalyzer(local_only=local_only)
 
     def rewrite_query(
         self,
@@ -661,13 +663,13 @@ class QueryRewriter:
 
     def _get_synonyms(self, word: str) -> list[str]:
         """Get synonyms for a word using WordNet."""
-        if not _has_wordnet():
+        if not self.analyzer.local_only and not _has_wordnet():
             return []
         synonyms: dict[str, None] = {}
 
         try:
             synsets = _lazy_nltk("wordnet").synsets(word)
-        except LookupError as exc:
+        except (ImportError, LookupError) as exc:
             logger.debug(
                 "NLTK WordNet unavailable; skipping synonym expansion for '{}': {}",
                 word,

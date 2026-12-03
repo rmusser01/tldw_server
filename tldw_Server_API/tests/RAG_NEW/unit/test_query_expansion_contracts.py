@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from unittest.mock import AsyncMock, Mock, patch
 from zipfile import ZipFile
 
@@ -185,6 +186,46 @@ async def test_semantic_uses_first_broader_wordnet_concept(strategies, rewrite_c
     monkeypatch.setitem(vars(query_features), "wordnet", wordnet)
     query = "terrier traits"
     assert await _retrieve(query, strategies) == [query, f"{query} {query} (hunting dog)"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategies", [["semantic"], ConfigManager().get_config()["query"]["expansion_strategies"]])
+async def test_semantic_is_local_off_loop_and_ignores_stale_concepts(strategies, rewrite_cache_path, monkeypatch):
+    import nltk
+
+    from tldw_Server_API.app.core.RAG.rag_service.rewrite_cache import RewriteCache
+
+    query = "terrier traits"
+    intent = query_features.QueryAnalyzer().analyze_query(query).intent.value
+    cache = RewriteCache(path=str(rewrite_cache_path))
+    stale = f"{query} {query} (stale concept)"
+    cache.put(query, [stale], strategies=strategies, intent=intent)
+    assert cache.get(query, strategies=strategies, intent=intent) == [stale]
+
+    monkeypatch.setattr(nltk.data, "path", [])
+    monkeypatch.setattr(query_features, "_ALLOW_NLTK_DOWNLOADS", True)
+    download = Mock(side_effect=AssertionError("search requested an NLTK download"))
+    monkeypatch.setattr(query_features, "_download_with_timeout", download)
+    for cached in (query_features._has_stopwords, query_features._has_punkt):
+        cached.cache_clear()
+    wordnet = Mock()
+    event_loop_thread = threading.get_ident()
+    synset = _synset("terrier")
+    synset.hypernyms.return_value = [_synset("hunting_dog")]
+    lookups = []
+
+    def local_synsets(term):
+        lookups.append(threading.get_ident())
+        return [synset] if term == "terrier" else []
+
+    wordnet.synsets.side_effect = local_synsets
+    monkeypatch.setitem(vars(query_features), "wordnet", wordnet)
+    assert await _retrieve(query, strategies) == [query, f"{query} {query} (hunting dog)"]
+    assert lookups and event_loop_thread not in lookups
+    wordnet.synsets.side_effect = LookupError("missing corpus")
+    assert await _retrieve(query, strategies) == [query]
+    download.assert_not_called()
 
 
 @pytest.mark.unit

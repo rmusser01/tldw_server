@@ -308,7 +308,7 @@ async def run_query_classification(rcfg: RagRunConfig, state: "PipelineState") -
             up.logger.warning(f"Query reformulation failed: {_ref_exc!r}")
 
 
-def apply_guardrail_defaults(rcfg: RagRunConfig, state: "PipelineState") -> None:
+async def apply_guardrail_defaults(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Env-based production defaults and generation guardrails."""
     try:
         import os as _os
@@ -356,8 +356,14 @@ def apply_guardrail_defaults(rcfg: RagRunConfig, state: "PipelineState") -> None
     state.analysis_domain = None
     if up.QueryAnalyzer and state.retrieval_query:
         try:
-            qa = up.QueryAnalyzer()
-            state.analysis = qa.analyze_query(state.retrieval_query)
+            if state.expand_query and "semantic" in (rcfg.query_prep.expansion_strategies or []):
+                # Cold local NLP reads also belong off the event loop.
+                def analyze_local():
+                    return up.QueryAnalyzer(local_only=True).analyze_query(state.retrieval_query)
+
+                state.analysis = await asyncio.to_thread(analyze_local)
+            else:
+                state.analysis = up.QueryAnalyzer().analyze_query(state.retrieval_query)
             analysis_intent = getattr(state.analysis, "intent", None)
             analysis_complexity = getattr(state.analysis, "complexity", None)
             state.analysis_intent_val = (
@@ -401,9 +407,9 @@ async def run_query_expansion(rcfg: RagRunConfig, state: "PipelineState") -> Non
                     expanded_variants.extend([q for q in expanded if isinstance(q, str)])
                 elif isinstance(expanded, str) and expanded.strip():
                     expanded_variants.append(expanded)
-            # Dictionary strategies have historically included generic rewrites. An
-            # entity/semantic-only request uses just the selected provider's output.
-            use_general_rewrites = not set(strategies).issubset({"entity", "semantic"})
+            # Semantic lookups reflect current local corpus availability. A cached
+            # concept or an unrelated clarification must not replace a missing one.
+            use_general_rewrites = "semantic" not in strategies and any(s != "entity" for s in strategies)
             cache = None
             cached_rewrites: list[str] = []
             if use_general_rewrites and up.RewriteCache and rcfg.scope.user_id:
