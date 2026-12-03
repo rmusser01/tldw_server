@@ -1,5 +1,6 @@
 """Tests for Research Workspace migration protocol endpoints."""
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -12,6 +13,8 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_WRITE_RATE_LIMIT,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, InputError
 
 _MANIFEST_HASH = "a" * 64
@@ -174,6 +177,34 @@ def test_workspace_migration_list_matches_details_and_orders_receipts(workspace_
     assert sessions["first"]["missing_chunk_ids"] == ["missing"]
     assert sessions["second"]["chunks"][0]["metadata"] == {"session": "second"}
     assert sessions["empty"]["chunks"] == []
+
+
+@pytest.mark.integration
+def test_migration_shared_store_projects_owned_history_and_sqlite_uses_file_scope(db):
+    """Exercise the shared SQL predicates against real rows independently of PostgreSQL availability."""
+    peer = CharactersRAGDB(db.db_path_str, client_id="peer")
+    try:
+        for handle, name in [(db, "home"), (peer, "away")]:
+            handle.workspace_store.upsert_workspace_migration_session(
+                _session_payload(id=name, idempotency_key=name, target_workspace_id=name)
+            )
+            handle.workspace_store.add_workspace_migration_chunk(name, "chunk-1", {"sha256": _CHUNK_HASH, "byte_count": 64})
+        with db.transaction() as conn:
+            conn.execute("UPDATE workspaces SET deleted = ? WHERE id = ?", (1, "home"))
+        assert {row["id"] for row in db.workspace_store.list_workspace_migration_sessions()} == {"home", "away"}
+
+        shared = WorkspaceStore(SimpleNamespace(
+            backend_type=BackendType.POSTGRESQL, client_id=db.client_id, execute_query=db.execute_query,
+        ))
+        assert [row["id"] for row in shared.list_workspace_migration_sessions(limit=1)] == ["home"]
+        home = shared.get_workspace_migration_session("home")
+        assert [row["id"] for row in home["_chunks"]] == ["chunk-1"]
+        assert shared.get_workspace_migration_session("away") is None
+        assert shared._get_workspace_migration_session_by_idempotency_key("away") is None
+        assert shared._get_workspace_migration_chunk("away", "chunk-1") is None
+        assert shared._list_workspace_migration_chunks("away") == []
+    finally:
+        peer.close_all_connections()
 
 
 @pytest.mark.integration
