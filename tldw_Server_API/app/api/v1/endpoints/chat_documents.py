@@ -741,13 +741,7 @@ async def generate_document(
                 "message": "The chat service provider is temporarily busy.",
             },
         ) from None
-    except InputError as e:
-        logger.warning(
-            "Input error generating document error_type={}",
-            type(e).__name__,
-        )
-        raise map_db_error_to_http(e) from e
-    except CharactersRAGDBError as e:
+    except (InputError, CharactersRAGDBError) as e:
         raise map_db_error_to_http(e, default_detail="Failed to generate document") from e
     except ChatAPIError as e:
         logger.error(
