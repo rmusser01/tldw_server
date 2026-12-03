@@ -834,10 +834,10 @@
     "message": "This answer doesn't use web results. Check Manage web search in Settings › Preferences."
   },
   "composer_openuiMode": {
-    "message": "Interactive response"
+    "message": "Interactive answer"
   },
   "composer_openuiModeTooltip": {
-    "message": "Answer the next message with an interactive interface (OpenUI)."
+    "message": "Reply with buttons and forms where useful"
   },
   "composer_scrollToLatest": {
     "message": "Scroll to latest messages"
@@ -2598,7 +2598,7 @@
     "message": "Presence Penalty"
   },
   "ttsClips_title": {
-    "message": "TTS clips"
+    "message": "Audio clips"
   },
   "ttsClips_empty": {
     "message": "Generate chat audio to save it here."
@@ -2607,7 +2607,7 @@
     "message": "Clear all"
   },
   "ttsClips_clearConfirm": {
-    "message": "Clear all saved TTS clips?"
+    "message": "Clear all saved chat audio clips?"
   },
   "ttsClips_deleteConfirm": {
     "message": "Delete this clip?"
@@ -5503,10 +5503,10 @@
     "message": "{{name}} · scene on"
   },
   "composer_tools_interactive": {
-    "message": "Interactive response"
+    "message": "Interactive answer"
   },
   "composer_tools_interactiveHint": {
-    "message": "Answer with an interactive view"
+    "message": "Reply with buttons and forms where useful"
   },
   "composer_tools_newChatDefaults": {
     "message": "Defaults for new chats"
@@ -5539,10 +5539,10 @@
     "message": "Turn model tools off"
   },
   "composer_context_interactive": {
-    "message": "Interactive"
+    "message": "Interactive answer"
   },
   "composer_context_interactiveOff": {
-    "message": "Turn interactive response off"
+    "message": "Turn interactive answer off"
   },
   "composer_context_nextMessage": {
     "message": "Next message"
