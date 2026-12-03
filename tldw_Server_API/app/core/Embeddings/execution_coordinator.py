@@ -244,7 +244,7 @@ class EmbeddingExecutionCoordinator:
             )
 
         error = primary.error
-        if self._record_provider_failure is not None:
+        if self._record_provider_failure is not None and error.code != "missing_provider_credentials":
             self._record_provider_failure(plan.provider, plan.model, error)
         if not prepared.policy_decision.fallback_allowed or not _is_fallback_eligible(error):
             raise error
