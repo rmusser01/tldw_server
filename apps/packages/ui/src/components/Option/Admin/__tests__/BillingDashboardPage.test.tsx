@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { render, screen, act } from "@testing-library/react"
+import { render, screen, act, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { createInstance } from "i18next"
+import { I18nextProvider } from "react-i18next"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
@@ -10,7 +12,10 @@ const mocks = vi.hoisted(() => ({
   getBillingOverview: vi.fn(),
   getStorageQuotaSummary: vi.fn(),
   listAllSubscriptions: vi.fn(),
-  listBillingEvents: vi.fn()
+  listBillingEvents: vi.fn(),
+  getOpenAPISpec: vi.fn(),
+  overrideUserPlan: vi.fn(),
+  grantCredits: vi.fn()
 }))
 
 vi.mock("@/hooks/useCanonicalConnectionConfig", () => ({
@@ -25,7 +30,10 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
       mocks.getStorageQuotaSummary(...args),
     listAllSubscriptions: (...args: unknown[]) =>
       mocks.listAllSubscriptions(...args),
-    listBillingEvents: (...args: unknown[]) => mocks.listBillingEvents(...args)
+    listBillingEvents: (...args: unknown[]) => mocks.listBillingEvents(...args),
+    getOpenAPISpec: (...args: unknown[]) => mocks.getOpenAPISpec(...args),
+    overrideUserPlan: (...args: unknown[]) => mocks.overrideUserPlan(...args),
+    grantCredits: (...args: unknown[]) => mocks.grantCredits(...args)
   }
 }))
 
@@ -34,6 +42,27 @@ import BillingDashboardPage, { aggregateStorageSummary } from "../BillingDashboa
 
 const fetchMock = vi.fn()
 vi.stubGlobal("fetch", fetchMock)
+
+const overridePath = "/api/v1/admin/billing/subscriptions/{user_id}/override"
+const creditsPath = "/api/v1/admin/billing/subscriptions/{user_id}/credits"
+
+async function openSubscriptions(
+  items: Record<string, unknown>[],
+  paths: Record<string, unknown> = {}
+) {
+  const spec = { paths: { "/api/v1/admin/billing/overview": { get: {} }, ...paths } }
+  fetchMock.mockResolvedValue({ ok: true, json: async () => spec })
+  mocks.getOpenAPISpec.mockResolvedValue(spec)
+  mocks.getBillingOverview.mockResolvedValue({ mrr: 33.25, active_subscriptions: 1 })
+  mocks.getStorageQuotaSummary.mockResolvedValue({ total_quotas: 0, items: [] })
+  mocks.listAllSubscriptions.mockResolvedValue({ items, total: items.length })
+  const i18n = createInstance()
+  await i18n.init({ lng: "en", resources: {} })
+  render(<I18nextProvider i18n={i18n}><BillingDashboardPage /></I18nextProvider>)
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("tab", { name: "Subscriptions" }))
+  return user
+}
 
 const expectDesignSystemAlertForTitle = async (titleText: string) => {
   const title = await screen.findByText(titleText)
@@ -51,6 +80,7 @@ describe("BillingDashboardPage", () => {
     // The capability probe caches the openapi spec per server URL at module
     // scope; reset it so each test's fetch mock owns its own spec answer.
     clearCapabilityProbeCacheForTests()
+    mocks.getOpenAPISpec.mockResolvedValue(null)
 
     mocks.useCanonicalConnectionConfig.mockReturnValue({
       config: {
@@ -214,6 +244,69 @@ describe("BillingDashboardPage", () => {
 
     await user.click(screen.getByRole("tab", { name: "Billing Events" }))
     expect(await screen.findByText("subscription.created")).toBeInTheDocument()
+  })
+
+  it("shows hosted organization IDs, names and read-only status even when user mutations exist", async () => {
+    await openSubscriptions([
+      { id: 19, org_id: 70123, org_name: "Billing Browser Fixture", plan_id: 92, status: "active" },
+      { id: 20, org_id: 88, org_name: null, plan_id: 92, status: "trialing" }
+    ], { [overridePath]: { post: {} }, [creditsPath]: { post: {} } })
+
+    const org = await screen.findByRole("row", { name: /Billing Browser Fixture/ })
+    expect(within(org).getByRole("cell", { name: "Organization 70123" })).toBeVisible()
+    expect(within(org).getByRole("cell", { name: "92" })).toBeVisible()
+    expect(within(org).getByRole("cell", { name: "active" })).toBeVisible()
+    expect(within(org).getByRole("cell", { name: "Read only" })).toBeVisible()
+    expect(await screen.findByRole("cell", { name: "Organization 88" })).toBeVisible()
+    expect(screen.queryByRole("button", { name: /Override Plan|Grant Credits/ })).toBeNull()
+    expect(mocks.getOpenAPISpec).not.toHaveBeenCalled()
+  })
+
+  it("submits each supported user action for its row's explicit user ID", async () => {
+    const user = await openSubscriptions([
+      { id: 44, org_id: 7, org_name: "Research", user_id: 19, plan_id: 92, status: "active" },
+      { id: 19, user_id: "7", username: "ada", plan_id: "pro", status: "active" },
+      { id: 32, username: "missing-target", plan_id: "free" },
+      { id: 33, user_id: 0, username: "invalid-target", plan_id: "free" }
+    ], { [overridePath]: { post: {} }, [creditsPath]: { post: {} } })
+
+    const ada = await screen.findByRole("row", { name: /ada/ })
+    expect(within(ada).getByRole("cell", { name: "User 7" })).toBeVisible()
+    for (const name of ["Research", "missing-target", "invalid-target"]) {
+      const row = screen.getByRole("row", { name: new RegExp(name) })
+      expect(within(row).getByRole("cell", { name: "Read only" })).toBeVisible()
+      expect(within(row).queryByRole("button")).toBeNull()
+    }
+
+    await user.click(await within(ada).findByRole("button", { name: "Override Plan" }))
+    const override = within((await screen.findByText("Override Plan - User 7")).closest<HTMLElement>('[role="dialog"]')!)
+    await user.clear(override.getByRole("textbox", { name: "Plan ID" }))
+    await user.type(override.getByRole("textbox", { name: "Plan ID" }), "enterprise")
+    await user.click(override.getByRole("button", { name: "OK" }))
+    await waitFor(() => expect(mocks.overrideUserPlan).toHaveBeenCalledWith(7, { plan_id: "enterprise", reason: undefined }))
+
+    await user.click(within(ada).getByRole("button", { name: "Grant Credits" }))
+    const credits = within((await screen.findByText("Grant Credits - User 7")).closest<HTMLElement>('[role="dialog"]')!)
+    await user.type(credits.getByRole("spinbutton", { name: "Amount" }), "25")
+    await user.click(credits.getByRole("button", { name: "OK" }))
+    await waitFor(() => expect(mocks.grantCredits).toHaveBeenCalledWith(7, { amount: 25, reason: undefined }))
+  })
+
+  it("offers only the user mutation the connected server advertises as a POST", async () => {
+    await openSubscriptions([{ user_id: 8, username: "Grace" }], {
+      [overridePath]: { get: {} }, [creditsPath]: { post: {} }
+    })
+    const row = within(await screen.findByRole("row", { name: /Grace/ }))
+    expect(await row.findByRole("button", { name: "Grant Credits" })).toBeVisible()
+    expect(row.queryByRole("button", { name: "Override Plan" })).toBeNull()
+  })
+
+  it("keeps a user subscription read-only when the server exposes only billing reads", async () => {
+    await openSubscriptions([{ user_id: 8, username: "Grace" }])
+    const row = within(await screen.findByRole("row", { name: /Grace/ }))
+    await waitFor(() => expect(mocks.getOpenAPISpec).toHaveBeenCalledTimes(1))
+    expect(row.getByRole("cell", { name: "Read only" })).toBeVisible()
+    expect(row.queryByRole("button")).toBeNull()
   })
 
   it("aggregates the storage summary from the real {total_quotas, items} envelope", async () => {

@@ -1,6 +1,5 @@
-import { notifyManager, QueryClient } from "@tanstack/react-query"
+import { QueryClient } from "@tanstack/react-query"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
-import { getWatchlistsAccountGeneration, watchWatchlistsAccountChanges } from "@/services/watchlists-account-boundary"
 
 const RATE_LIMIT_PATTERN = /(429|rate limit|too many requests)/i
 const MAX_QUERY_RETRIES = 1
@@ -27,32 +26,31 @@ const buildQueryClient = (): QueryClient =>
   })
 
 let singleton: QueryClient | null = null
+let accountGeneration = 0
+const accountListeners = new Set<() => void>()
 
-const stopWatchingWatchlistsAccount = watchWatchlistsAccountChanges(() => {
-  singleton?.removeQueries({
-    queryKey: ["watchlists"],
-    predicate: ({ queryKey }) => queryKey[1] !== getWatchlistsAccountGeneration()
-  })
-})
+export const getQueryAccountGeneration = () => accountGeneration
+export const subscribeQueryAccount = (listener: () => void) => {
+  accountListeners.add(listener)
+  return () => { accountListeners.delete(listener) }
+}
 
-const stopWatchingReadinessAccount = watchChatAccountChanges(invalidated => {
-  if (!invalidated || !singleton) return
-  const client = singleton
-  const queries = client.getQueryCache().findAll({
-    predicate: ({ queryKey }) => queryKey.length === 1 && (
-      queryKey[0] === "playground:providersStatus" ||
-      queryKey[0] === "playground:chatModels"
-    )
-  })
-  // Reset now; start model reads after all account listeners finish.
-  notifyManager.batch(() => { for (const query of queries) query.reset() })
-  queueMicrotask(() => {
-    void client.refetchQueries({ type: "active", predicate: query => queries.includes(query) })
-  })
+const stopWatchingAccount = watchChatAccountChanges((invalidated, _config, source) => {
+  if (!invalidated) return
+  if (source instanceof CustomEvent && source.type === "tldw:config-updated" && source.detail?.firstConnection === true) {
+    // The verified first connection has no previous account. Its composer owns
+    // the unsent draft until the configuration write is acknowledged.
+    void singleton?.resetQueries()
+    return
+  }
+  const previous = singleton
+  singleton = null
+  accountGeneration += 1
+  previous?.clear()
+  for (const listener of accountListeners) listener()
 })
 const queryClientHot = (import.meta as { hot?: { dispose: (callback: () => void) => void } }).hot
-queryClientHot?.dispose(stopWatchingReadinessAccount)
-queryClientHot?.dispose(stopWatchingWatchlistsAccount)
+queryClientHot?.dispose(stopWatchingAccount)
 
 export const getQueryClient = (): QueryClient => {
   if (!singleton) {

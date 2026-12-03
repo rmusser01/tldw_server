@@ -2196,6 +2196,7 @@ class CharactersRAGDB:
         handle draws from it, and content-backend shutdown owns it. Other threads'
         checkouts are left to those threads, which close them on their own exit.
         """
+        self._last_healthy_at = None
         if self.backend_type == BackendType.POSTGRESQL:
             if self._uses_shared_content_backend:
                 self.close_connection()
@@ -3290,8 +3291,17 @@ class CharactersRAGDB:
     # ----------------------
     # Message metadata (tool calls)
     # ----------------------
-    def ensure_message_metadata_table(self, *, connection: Any | None = None) -> None:
-        """Ensure the message_metadata table exists for the active backend."""
+    def ensure_message_metadata_table(self, *, connection: Any | None = None, force: bool = False) -> None:
+        """Ensure the message_metadata table exists for the active backend.
+
+        Skipped once the instance has verified the table, unless ``force`` is set:
+        the store re-verifies that way after healing a table dropped mid-run.
+        """
+        # Once-per-instance guard: this DDL used to run (and commit) on every
+        # metadata read/write call, costing a statement per message on the
+        # chat-history hot path.
+        if not force and getattr(self, "_message_metadata_table_ready", False):
+            return
         if self.backend_type == BackendType.SQLITE:
             self.execute_query(
                 """
@@ -3305,6 +3315,7 @@ class CharactersRAGDB:
                 script=False,
                 commit=True,
             )
+            self._message_metadata_table_ready = True
             return
 
         if self.backend_type == BackendType.POSTGRESQL:
@@ -3319,6 +3330,7 @@ class CharactersRAGDB:
                 """,
                 connection=connection,
             )
+            self._message_metadata_table_ready = True
             return
 
         raise NotImplementedError(
@@ -3346,12 +3358,22 @@ class CharactersRAGDB:
             messages = self.get_messages_for_conversation(conversation_id, limit=1000)
             citations_by_id: dict[str, dict[str, Any]] = {}
 
+            # One batched metadata query instead of a round-trip per message.
+            message_ids = [msg.get('id') for msg in messages if msg.get('id')]
+            metadata_map = self.get_message_metadata_map(message_ids) if message_ids else {}
+
             for msg in messages:
                 msg_id = msg.get('id')
                 if not msg_id:
                     continue
 
-                rag_context = self.get_message_rag_context(msg_id)
+                metadata = metadata_map.get(msg_id)
+                if not metadata:
+                    continue
+                extra = metadata.get('extra')
+                if not isinstance(extra, dict):
+                    continue
+                rag_context = extra.get('rag_context')
                 if not rag_context:
                     continue
 
@@ -5992,9 +6014,21 @@ class CharactersRAGDB:
         params.append(owner_user_id)
 
         if query_text:
-            like_value = f"%{query_text.lower()}%"
-            where_clauses.append(f"(LOWER({note_alias}.title) LIKE ? OR LOWER({note_alias}.content) LIKE ?)")
-            params.extend([like_value, like_value])
+            # FTS match instead of a LOWER(...) LIKE scan over every note row.
+            # Backend split mirrors count_notes_matching: PostgreSQL has no
+            # notes_fts table/rowid — it matches the notes_fts_tsv column.
+            if self.backend_type == BackendType.POSTGRESQL:
+                tsquery = FTSQueryTranslator.normalize_query(query_text, 'postgresql')
+                if not tsquery:
+                    where_clauses.append("1 = 0")
+                else:
+                    where_clauses.append(f"{note_alias}.notes_fts_tsv @@ to_tsquery('english', ?)")
+                    params.append(tsquery)
+            else:
+                safe_literal = query_text.replace('"', '""')
+                joins.append(f"JOIN notes_fts ON notes_fts.rowid = {note_alias}.rowid")
+                where_clauses.append("notes_fts MATCH ?")
+                params.append(f'"{safe_literal}"')
 
         if sources:
             joins.append(f"JOIN conversations c ON c.id = {note_alias}.conversation_id")
@@ -10210,6 +10244,33 @@ class CharactersRAGDB:
         except CharactersRAGDBError:  # noqa: TRY203
             raise
 
+    def get_writing_sessions_by_ids(self, session_ids: list[str]) -> list[dict[str, Any]]:
+        """Fetch many writing sessions in batched queries (absent ids omitted).
+
+        Mirrors ``get_writing_session`` row handling (payload_json deserialized).
+        """
+        unique_ids = list(dict.fromkeys(session_ids))
+        if not unique_ids:
+            return []
+        try:
+            items: list[dict[str, Any]] = []
+            for chunk_start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[chunk_start:chunk_start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                query = (
+                    "SELECT * FROM writing_sessions WHERE id IN (" + placeholders + ") AND deleted = 0"  # nosec B608 - placeholders only; values bound
+                )
+                cursor = self.execute_query(query, tuple(chunk))
+                for row in cursor.fetchall():
+                    item = self._deserialize_row_fields(row, ["payload_json"])
+                    if item:
+                        item["payload"] = item.pop("payload_json", None)
+                        items.append(item)
+            return items
+        except CharactersRAGDBError as exc:
+            logger.error(f"Database error batch-fetching writing sessions: {exc}")
+            raise
+
     def list_writing_sessions(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         """
         List non-deleted writing sessions with pagination.
@@ -11844,6 +11905,7 @@ for _conversation_store_method in (
     "_ensure_conversation_settings_table",
     "upsert_conversation_settings",
     "get_conversation_settings",
+    "get_conversation_settings_for_ids",
     "_normalize_conversation_state",
     "_normalize_conversation_character_scope",
     "_conversation_character_scope_clause",
@@ -11861,6 +11923,7 @@ for _conversation_store_method in (
     "get_conversations_for_character",
     "count_conversations_for_user",
     "count_conversations_for_user_by_character",
+    "count_conversations_grouped",
     "get_conversations_for_user",
     "get_conversations_for_user_and_character",
     "get_conversation_cluster",
@@ -11976,6 +12039,7 @@ for _message_store_method in (
 for _note_store_method in (
     "add_note",
     "get_note_by_id",
+    "get_notes_by_ids",
     "create_note_studio_document",
     "ensure_note_studio_document",
     "upsert_note_studio_document",
@@ -12084,6 +12148,8 @@ for _keyword_store_method in (
     "get_keywords_for_conversations",
     "count_conversation_keyword_links",
     "list_conversation_keyword_links",
+    "list_conversation_keyword_links_for_ids",
+    "count_conversation_keyword_links_for_ids",
     "get_conversations_for_keyword",
     "link_collection_to_keyword",
     "unlink_collection_from_keyword",

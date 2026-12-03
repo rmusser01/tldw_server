@@ -1341,6 +1341,10 @@ async def run_llamacpp_inference_endpoint(
                 runtime = supervisor.get_runtime(DEFAULT_PROFILE_ID)
             except LlamaCppProfileNotFoundError:
                 runtime = None
+            if runtime is not None and runtime.state == LlamaCppRuntimeState.STARTING:
+                raise HTTPException(status_code=409, detail="Managed llama.cpp server is starting.")
+            if runtime is not None and runtime.state == LlamaCppRuntimeState.FAILED and runtime.pid is not None:
+                raise HTTPException(status_code=409, detail="Failed managed llama.cpp server still requires cleanup.")
             if runtime is not None and runtime.state == LlamaCppRuntimeState.RUNNING:
                 result = await _post_supervisor_runtime_inference(runtime, payload)
                 result.setdefault("model", runtime.model_path or runtime.model_id or "unknown_active_model")

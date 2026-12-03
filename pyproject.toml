@@ -526,6 +526,7 @@ tldw_Server_API = [
   "app/core/Evaluations/data/*.json",
   "app/core/Evaluations/data/**/*.json",
   "app/core/DB_Management/migrations/*.sql",
+  "app/core/DB_Management/codegraph/schema.sql",
   "app/core/Persona/assets/**/*.png",
   "app/core/Persona/assets/**/*.json",
   "app/core/Persona/assets/**/PROVENANCE.md",

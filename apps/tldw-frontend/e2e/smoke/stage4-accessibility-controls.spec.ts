@@ -67,6 +67,7 @@ test.describe("Stage 4 accessibility controls", () => {
   test("settings beta badge dismissal persists across reloads", async ({
     page
   }) => {
+    await page.clock.setFixedTime(new Date("2026-09-15T12:00:00Z"))
     await seedAuth(page)
     await page.addInitScript(() => {
       try {
@@ -104,5 +105,17 @@ test.describe("Stage 4 accessibility controls", () => {
     await toggle.click()
     await expect(toggle).toHaveText(/hide beta badges/i)
     await expect(badges.first()).toBeVisible({ timeout: LOAD_TIMEOUT })
+  })
+
+  test("expired settings announcements have no badge or dismissal control", async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-10-02T12:00:00Z"))
+    await seedAuth(page)
+    await page.goto("/settings", { waitUntil: "domcontentloaded", timeout: LOAD_TIMEOUT })
+    await waitForAppShell(page, LOAD_TIMEOUT)
+
+    const navigation = page.getByTestId("settings-navigation")
+    await expect(navigation.getByTestId("settings-nav-link--settings-prompt-studio")).toBeVisible()
+    await expect(navigation.locator(".ant-tag")).toHaveCount(0)
+    await expect(page.getByTestId("settings-beta-badges-toggle")).toHaveCount(0)
   })
 })

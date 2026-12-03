@@ -135,6 +135,20 @@ const login = () => {
   return loginButton
 }
 
+it("Settings displays the second-factor prompt and authenticates only after verification", async () => {
+  const verify = vi.fn().mockResolvedValue(undefined)
+  mocks.login.mockResolvedValueOnce({ mfa_required: true, verify })
+  mount()
+  await fillCredentials()
+  fireEvent.click(login())
+  const code = await screen.findByLabelText("Authenticator or backup code")
+  expect(screen.queryByText("Login successful!")).toBeNull()
+  fireEvent.change(code, { target: { value: "fixture-authenticator" } })
+  fireEvent.click(screen.getByRole("button", { name: "Verify code" }))
+  await waitFor(() => expect(verify).toHaveBeenCalledOnce())
+  expect(await screen.findByText("Login successful!")).toBeVisible()
+})
+
 it("blocks all three auth actions against an unsaved full base URL", async () => {
   mount()
   await fillCredentials()

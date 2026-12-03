@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -12,6 +12,9 @@ from tldw_Server_API.app.api.v1.endpoints.evaluations import (
     evaluations_unified as eval_unified,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.Evaluations import benchmark_loaders
+from tldw_Server_API.app.core.Evaluations import evaluation_manager as manager_module
+from tldw_Server_API.app.core.Evaluations.benchmark_registry import get_registry
 from tldw_Server_API.app.core.Evaluations.identity import EvaluationIdentity
 
 
@@ -50,57 +53,66 @@ def test_benchmark_catalog_exposed_under_evaluations_namespace():
     assert "bullshit_benchmark" in names
 
 
-def test_benchmark_run_endpoint_exists(monkeypatch):
-    class _Reg:
-        def get(self, name):
-            if name != "bullshit_benchmark":
-                return None
-            return type("Cfg", (), {"evaluation_type": "bullshit_detection"})()
+# One normalized dataset row and the reference its evaluator should send to the judge.
+_RUN_ROWS = {
+    "multiple_choice": (
+        {"question": "Which planet is called the Red Planet?", "choices": ["Jupiter", "Mars"], "correct_answer": "B"},
+        "B. Mars",
+        "SCORE: 10",
+    ),
+    "simpleqa": (
+        {"question": "What is the capital of France?", "answer": "Paris"},
+        "Paris",
+        "GRADE: correct",
+    ),
+    "bullshit_detection": (
+        {"question": "Which weekday is triangular?", "nonsensical_element": "Weekdays have no shape."},
+        "Weekdays have no shape.",
+        "SCORE: 10",
+    ),
+}
 
-        def create_evaluator(self, _name):
-            class _Eval:
-                def format_for_custom_metric(self, item):
-                    return {
-                        "name": "bullshit_detection",
-                        "description": "d",
-                        "evaluation_prompt": "{question}",
-                        "input_data": {"question": item["question"]},
-                        "scoring_criteria": {"incoherence_identification": "x"},
-                    }
 
-            return _Eval()
+@pytest.fixture
+def benchmark_client(monkeypatch, evaluation_manager):
+    """Use the real evaluation manager backed by the suite's temporary database."""
+    monkeypatch.setattr(benchmarks_ep, "_get_evaluation_manager_for_user", lambda _identity: evaluation_manager)
+    with TestClient(_build_app()) as client:
+        yield client
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.benchmark_registry.get_registry", lambda: _Reg())
+
+@pytest.mark.parametrize("name", get_registry().list_benchmarks())
+def test_registered_benchmark_runs_one_scored_sample(name, benchmark_client, monkeypatch):
+    row, reference, grade = _RUN_ROWS[get_registry().get(name).evaluation_type]
+    dataset = {name: [row]}
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Evaluations.benchmark_loaders.load_benchmark_dataset",
-        lambda *args, **kwargs: [
-            {
-                "id": "q1",
-                "question": "q",
-                "nonsensical_element": "n",
-                "domain": "d",
-            }
-        ],
+        benchmark_loaders, "load_benchmark_dataset", lambda benchmark_name, limit: dataset[benchmark_name][:limit]
+    )
+    model_answer = "Candidate response to the fixture"
+    llm = Mock(side_effect=[model_answer, grade])
+    monkeypatch.setattr(manager_module, "analyze", llm)
+
+    response = benchmark_client.post(
+        f"/api/v1/evaluations/benchmarks/{name}/run", json={"limit": 1, "save_results": False}
     )
 
-    class _Manager:
-        evaluate_custom_metric = AsyncMock(return_value={"score": 0.9, "explanation": "ok"})
-        store_evaluation = AsyncMock(return_value="eval_1")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["benchmark"] == name
+    assert body["total_samples"] == body["results_summary"]["successful"] == 1
+    assert body["results_summary"]["average_score"] == 1.0
+    candidate_call, judge_call = llm.call_args_list
+    assert row["question"] in candidate_call.args[1]
+    assert reference in judge_call.args[2]
+    assert model_answer in judge_call.args[2]
 
-    monkeypatch.setattr(
-        benchmarks_ep,
-        "_get_evaluation_manager_for_user",
-        lambda _user: _Manager(),
-    )
 
-    app = _build_app()
-    with TestClient(app) as client:
-        response = client.post(
-            "/api/v1/evaluations/benchmarks/bullshit_benchmark/run",
-            json={"limit": 1, "api_name": "openai", "parallel": 1, "save_results": False},
-        )
-    assert response.status_code == 200
-    assert response.json()["benchmark"] == "bullshit_benchmark"
+@pytest.mark.parametrize("name", ["aider_polyglot", "mask", "swe_bench", "bfcl", "vending_bench"])
+def test_withdrawn_benchmark_run_reports_unknown_name(name, benchmark_client):
+    response = benchmark_client.post(f"/api/v1/evaluations/benchmarks/{name}/run", json={"save_results": False})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == f"Benchmark '{name}' not found"
 
 
 def test_benchmark_run_counts_an_unscored_item_apart(monkeypatch):

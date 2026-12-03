@@ -377,6 +377,7 @@ const WorkspaceHeader: React.FC<{
   onShowShortcuts: () => void
   onGenerate: () => void
   onOpenPicker: (tab: "library" | "upload") => void
+  openButtonRef: React.RefObject<HTMLButtonElement | null>
   onRetrySync?: () => void
   hideToggles?: boolean
 }> = ({
@@ -386,6 +387,7 @@ const WorkspaceHeader: React.FC<{
   onToggleRightPane,
   onShowShortcuts,
   onOpenPicker,
+  openButtonRef,
   onGenerate,
   onRetrySync,
   hideToggles
@@ -438,6 +440,7 @@ const WorkspaceHeader: React.FC<{
 
         <Tooltip title={t("option:documentWorkspace.openDocument", "Open document")}>
           <button
+            ref={openButtonRef}
             onClick={() => onOpenPicker("library")}
             className="rounded p-1.5 hover:bg-hover text-text-subtle hover:text-text"
             aria-label={t("option:documentWorkspace.openDocument", "Open document")}
@@ -562,6 +565,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
   const activeDocumentId = useDocumentWorkspaceStore((s) => s.activeDocumentId)
   const openDocuments = useDocumentWorkspaceStore((s) => s.openDocuments)
   const openDocument = useDocumentWorkspaceStore((s) => s.openDocument)
+  const openButtonRef = useRef<HTMLButtonElement>(null)
   const [searchParams, setSearchParams] = useSearchParams()
   const annotationsHealth = useDocumentWorkspaceStore((s) => s.annotationsHealth)
   const progressHealth = useDocumentWorkspaceStore((s) => s.progressHealth)
@@ -658,7 +662,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
   const doClose = useCallback((id: number) => {
     const doc = openDocuments.find((d) => d.id === id)
     closeDocument(id)
-    if (id === activeDocumentId && openDocuments.length === 1) {
+    if (id === activeDocumentId && openDocuments.length === 1 && searchParams.has("open")) {
       const next = new URLSearchParams(searchParams)
       next.delete("open")
       setSearchParams(next, {replace: true})
@@ -1110,6 +1114,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
           data-testid="document-workspace-root"
         >
           <WorkspaceHeader
+            openButtonRef={openButtonRef}
             leftPaneOpen={false}
             rightPaneOpen={false}
             onToggleLeftPane={handleToggleLeftPane}
@@ -1177,6 +1182,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
         data-testid="document-workspace-root"
       >
         <WorkspaceHeader
+          openButtonRef={openButtonRef}
           leftPaneOpen={!!leftPaneOpen}
           rightPaneOpen={!!rightPaneOpen}
           onToggleLeftPane={handleToggleLeftPane}
@@ -1207,7 +1213,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
 
         {/* Document tabs - shown when multiple documents are open */}
         <div className="relative">
-          <DocumentTabBar onOpenPicker={() => handleOpenPicker("library")} onCloseDocument={handleCloseDocument} />
+          <DocumentTabBar openButtonRef={openButtonRef} onOpenPicker={() => handleOpenPicker("library")} onCloseDocument={handleCloseDocument} />
           <MultiDocTip />
         </div>
 
