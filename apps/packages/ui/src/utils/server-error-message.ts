@@ -35,7 +35,9 @@ const requestRecoveryCopy = {
   checkDictationAvailability: "Check that your server supports dictation.",
   retryDictationSpeech: "Speak into the microphone and try again.",
   allowClipPlayback: "Allow audio playback in your browser, then try again.",
-  downloadClipForPlayback: "Download it and open it in another audio player."
+  downloadClipForPlayback: "Download it and open it in another audio player.",
+  chooseSpeechFormat: "Try another speech provider or choose MP3 or WAV in Settings.",
+  checkReadAloudSetup: "Check the speech provider, its credentials, and the voice in Settings."
 }
 
 type RequestRecovery = keyof typeof requestRecoveryCopy
@@ -251,18 +253,46 @@ export const describeServerDictationError = (
   return formatServerRequestErrorToast(error, summary, translate, recovery)
 }
 
-export const describeClipPlaybackError = (error: unknown, translate: RequestErrorTranslator): string => {
+const getAudioPlaybackRecovery = (
+  error: unknown,
+  unsupportedFormatRecovery: "downloadClipForPlayback" | "chooseSpeechFormat"
+): RequestRecovery | undefined => {
   const name = getBrowserErrorName(error)
-  const unsupportedSource = name === "NotSupportedError" || (
+  if (name === "NotAllowedError") return "allowClipPlayback"
+  if (name === "NotSupportedError" || (
     typeof MediaError !== "undefined" && error instanceof MediaError &&
     error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
-  )
-  const recovery = name === "NotAllowedError" ? "allowClipPlayback"
-    : unsupportedSource ? "downloadClipForPlayback" : "retry"
+  )) return unsupportedFormatRecovery
+}
+
+export const describeClipPlaybackError = (error: unknown, translate: RequestErrorTranslator): string => {
+  const recovery = getAudioPlaybackRecovery(error, "downloadClipForPlayback")
   return formatServerRequestErrorToast(undefined, translate("common:requestError.clipPlayFailed", {
     defaultValue: "Could not play this clip."
   }), translate, recovery)
 }
+
+const getReadAloudRecovery = (error: unknown): RequestRecovery => {
+  const playbackRecovery = getAudioPlaybackRecovery(error, "chooseSpeechFormat")
+  if (playbackRecovery) return playbackRecovery
+
+  const message = normalizeRawError(error)
+  if (message === "not-allowed") return "allowClipPlayback"
+  if (message === "ElevenLabs request failed with status 429") return "rateLimited"
+  if (
+    message === "Missing ElevenLabs configuration" ||
+    /^ElevenLabs request failed with status 40[13]$/.test(message) ||
+    message.startsWith("Unsupported TTS provider: ") ||
+    message === "voice-unavailable" || message === "language-unavailable"
+  ) return "checkReadAloudSetup"
+
+  return "retry"
+}
+
+export const describeReadAloudError = (error: unknown, translate: RequestErrorTranslator): string =>
+  formatServerRequestErrorToast(error, translate("common:requestError.readAloudFailed", {
+    defaultValue: "Could not read this text aloud."
+  }), translate, getReadAloudRecovery(error))
 
 export const describeCharacterImportError = (error: unknown, translate: RequestErrorTranslator): string => {
   const { status } = classifyBackendUnreachableError(error)

@@ -13,7 +13,8 @@ const testState = vi.hoisted(() => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback || _key
+    t: (key: string, fallback?: string | { defaultValue: string }) =>
+      (typeof fallback === "string" ? fallback : fallback?.defaultValue) ?? key
   })
 }))
 
@@ -213,7 +214,7 @@ describe("useTTS gateway metadata", () => {
     ])
     expect(testState.notifyError).toHaveBeenCalledWith({
       message: "Error",
-      description: "prefetch failed"
+      description: "Could not read this text aloud. Try again."
     })
     expect(testState.savedClip).toBeNull()
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1)
