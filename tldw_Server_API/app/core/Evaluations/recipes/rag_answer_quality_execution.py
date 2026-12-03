@@ -408,7 +408,7 @@ def _resolve_live_contexts(
     request_payload = dict(retrieval_request)
     request_payload["query"] = query
     response = asyncio.run(
-        _run_live_retrieval_request(
+        run_live_retrieval_request(
             request_payload=request_payload,
             user_id=user_id,
         )
@@ -419,16 +419,22 @@ def _resolve_live_contexts(
     return contexts, str(retrieval_preset_hash or "")
 
 
-async def _run_live_retrieval_request(
+async def run_live_retrieval_request(
     *,
     request_payload: dict[str, Any],
     user_id: str | None,
 ) -> dict[str, Any]:
-    response = await run_rag_pipeline(RagRunConfig.from_kwargs(
-        media_db_path=get_user_media_db_path(user_id) if user_id else None,
-        notes_db_path=get_user_chacha_db_path(user_id) if user_id else None,
-        **request_payload,
-    ))
+    """Run a frozen recipe against the same owner for SQL, vectors and cache."""
+    owner = str(user_id or "").strip()
+    if not owner:
+        raise ValueError("Live recipe retrieval requires an owner")
+    options = dict(request_payload)
+    options.update(
+        user_id=owner,
+        media_db_path=get_user_media_db_path(owner),
+        notes_db_path=get_user_chacha_db_path(owner),
+    )
+    response = await run_rag_pipeline(RagRunConfig.from_kwargs(**options))
     if hasattr(response, "model_dump"):
         return dict(response.model_dump(mode="json"))
     return dict(response)
