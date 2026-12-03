@@ -6,6 +6,9 @@ labels:
 - frontend
 - chat
 - accessibility
+references:
+- https://github.com/rmusser01/tldw_server/issues/3132
+- https://github.com/rmusser01/tldw_server/pull/4214
 ---
 
 ## Description
@@ -24,14 +27,13 @@ Apply the #3132 Q14 glossary terms to the Chat Audio clips action and the intera
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-ADR required: no. This applies approved copy to existing Chat controls using the existing i18n keys. Plan: update focused accessibility expectations, change the English copy and fallback, then verify locale parity and current behavior.
-Verification: 73 focused Chat tests passed. All four English locale messages match the extension mirror. Scoped ESLint reproduced the 84 existing dev warnings and shared typecheck reproduced the 12 existing dev diagnostics. Bandit found no Python in the touched scope. The Chromium smoke attempt timed out navigating to /chat before the assertion; the visible toggle, audio drawer name and clear confirmation are covered by component tests.
+No new ADR. This applies established terminology through the existing locale keys. All 161 focused Chat tests passed and the five extension messages match the shared English locale. Scoped ESLint reproduced the existing warnings and shared typecheck reproduced the 12 existing dev diagnostics. Bandit found no Python in the touched scope. The Chromium smoke run timed out loading /chat before reaching the label assertion.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Applied the #3132 glossary terms Audio clips and Interactive answer to the existing Chat controls, including their accessible copy and English locales.
+Applied Audio clips and Interactive answer to the Chat controls, active indicator, audio confirmation, and English locale messages.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

@@ -40,12 +40,15 @@ test("chat explains the interactive answer control", async ({ page }) => {
   await bypassChatGates(page)
   await page.goto("/chat", { waitUntil: "domcontentloaded" })
 
-  const interactiveAnswer = page.getByRole("button", {
+  const tools = page.getByRole("button", { name: "Tools", exact: true })
+  await expect(tools).toBeEnabled({ timeout: 30_000 })
+  await tools.click()
+  const panel = page.getByRole("region", { name: "Composer tools" })
+  const interactiveAnswer = panel.getByRole("switch", {
     name: "Interactive answer",
   })
   await expect(interactiveAnswer).toBeVisible({ timeout: 30_000 })
-  await interactiveAnswer.hover()
-  await expect(page.getByRole("tooltip")).toHaveText(
+  await expect(interactiveAnswer).toHaveAccessibleDescription(
     "Reply with buttons and forms where useful",
   )
 })
