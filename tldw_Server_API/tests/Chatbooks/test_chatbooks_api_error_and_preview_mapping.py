@@ -506,6 +506,30 @@ def test_remove_finished_job_history_offloads_server_side_bulk_operation(monkeyp
     to_thread.assert_awaited_once_with(service.delete_finished_jobs)
 
 
+def _evaluation_page(evaluation_id, cursor):
+    return {"evaluation_id": evaluation_id, "continuation_token": cursor}
+
+
+@pytest.mark.parametrize("continuations", [
+    [{"evaluation_id": "eval"}],
+    [_evaluation_page(" ", "cursor")],
+    [_evaluation_page("eval", 123)],
+    [_evaluation_page("eval", "  ")],
+    [_evaluation_page("eval", "first"), _evaluation_page("eval", "second")],
+])
+def test_continue_export_rejects_invalid_pages_before_dispatch(continuations):
+    service = AsyncMock()
+    service.continue_chatbook_export.return_value = (False, "unexpected dispatch", None)
+    with TestClient(_make_app(service)) as client:
+        response = client.post(
+            "/api/v1/chatbooks/export/continue",
+            json={"export_id": "export-1", "continuations": continuations},
+        )
+
+    assert response.status_code == 422
+    service.continue_chatbook_export.assert_not_awaited()
+
+
 def test_continue_export_sanitizes_service_failure_message():
     app = _make_app(_ContinuationFailedService())
 
@@ -514,7 +538,7 @@ def test_continue_export_sanitizes_service_failure_message():
             "/api/v1/chatbooks/export/continue",
             json={
                 "export_id": "export-1",
-                "continuations": [{"kind": "evaluations", "offset": 100}],
+                "continuations": [_evaluation_page("eval", "cursor")],
             },
         )
 
