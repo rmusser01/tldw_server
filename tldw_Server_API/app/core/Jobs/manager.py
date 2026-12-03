@@ -6061,8 +6061,9 @@ class JobManager:
         owner_user_id: str | None = None,
         job_type: str | None = None,
         batch_group: str | None = None,
-        created_after: datetime | None = None,
-        created_before: datetime | None = None,
+        created_after: datetime | str | None = None,
+        created_before: datetime | str | None = None,
+        after_id: int | None = None,
         before_id: int | None = None,
         limit: int = 100,
         sort_by: str = "created_at",
@@ -6077,10 +6078,16 @@ class JobManager:
             owner_user_id: Filter by owner id.
             batch_group: Optional indexed batch grouping key.
             limit: Max rows to return (default 100).
-            before_id: Optional cursor id for stable pagination with created_before.
+            after_id: Exclusive (created_after, id) cursor when listing oldest first.
+            before_id: Exclusive (created_before, id) cursor when listing newest first.
+            Dates without a cursor id are inclusive.
         """
         sort_col = sort_by if sort_by in {"created_at", "priority", "status"} else "created_at"
         sort_ord = "DESC" if str(sort_order).lower() == "desc" else "ASC"
+        if after_id is not None and (
+            created_after is None or sort_col != "created_at" or sort_ord != "ASC"
+        ):
+            raise BadRequestError("after_id requires created_after with created_at ASC ordering")  # noqa: TRY003
         if before_id is not None and (
             created_before is None or sort_col != "created_at" or sort_ord != "DESC"
         ):
@@ -6108,11 +6115,14 @@ class JobManager:
                 if batch_group:
                     query += " AND batch_group = %s"
                     params.append(batch_group)
-                if created_after:
+                if after_id is not None:
+                    query += " AND (created_at, id) > (%s, %s)"
+                    params.extend([created_after, int(after_id)])
+                elif created_after:
                     query += " AND created_at >= %s"
                     params.append(created_after)
                 if created_before:
-                    if before_id is not None and sort_col == "created_at" and sort_ord == "DESC":
+                    if before_id is not None:
                         query += " AND (created_at < %s OR (created_at = %s AND id < %s))"
                         params.extend([created_before, created_before, int(before_id)])
                     else:
@@ -6157,17 +6167,24 @@ class JobManager:
                     query += " AND batch_group = ?"
                     params.append(batch_group)
 
-                def _sqlite_dt(dt_val: datetime) -> str:
+                def _sqlite_dt(dt_val: datetime | str, *, cursor: bool = False) -> str:
+                    # A keyset cursor is the persisted SQLite sort key. Keep
+                    # its exact text, including any historical fractional seconds.
+                    if isinstance(dt_val, str):
+                        return dt_val
                     if dt_val.tzinfo is not None:
                         dt_val = dt_val.astimezone(_tz.utc).replace(tzinfo=None)
-                    return dt_val.strftime("%Y-%m-%d %H:%M:%S")
+                    return dt_val.isoformat(sep=" ", timespec="auto" if cursor else "seconds")
 
-                if created_after:
+                if after_id is not None and created_after is not None:
+                    query += " AND (created_at, id) > (?, ?)"
+                    params.extend([_sqlite_dt(created_after, cursor=True), int(after_id)])
+                elif created_after:
                     query += " AND created_at >= ?"
                     params.append(_sqlite_dt(created_after))
                 if created_before:
-                    if before_id is not None and sort_col == "created_at" and sort_ord == "DESC":
-                        created_before_str = _sqlite_dt(created_before)
+                    if before_id is not None:
+                        created_before_str = _sqlite_dt(created_before, cursor=True)
                         query += " AND (created_at < ? OR (created_at = ? AND id < ?))"
                         params.extend([created_before_str, created_before_str, int(before_id)])
                     else:
