@@ -360,3 +360,15 @@ def test_topic_slug_is_stable_across_canonical_unicode_spellings(label):
     assert canonical_slug(unicodedata.normalize("NFD", label)) == canonical_slug(  # nosec B101
         unicodedata.normalize("NFC", label)
     )
+
+
+def test_long_unicode_topic_identity_uses_the_entire_normalized_label():
+    prefix = "肺" * 300
+    candidates = resolve_topic_candidates(
+        source_labels=[prefix + "é", prefix + "e\u0301", prefix + "甲"],
+        tag_labels=[], derived_labels=[],
+    )
+    keys = {candidate.topic_key for candidate in candidates}
+    assert len(keys) == 2  # nosec B101
+    assert all(key.startswith("general:") and len(key) <= 256 for key in keys)  # nosec B101
+    assert all(candidate.normalization_version == "norm-v3" for candidate in candidates)  # nosec B101

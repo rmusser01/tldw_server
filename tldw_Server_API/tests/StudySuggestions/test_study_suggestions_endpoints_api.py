@@ -2105,6 +2105,14 @@ def test_snapshot_actions_force_regenerate_replaces_active_direct_link(
         (["Café"], "Cafe\u0301", None, True),
         (["Café"], "Cafe\u0301", "general:cafe", True),
         (["心脏", "肾脏"], "心脏", "general:general", False),
+        pytest.param(
+            ["肺" * 249 + "甲", "肺" * 249 + "乙"], "肺" * 249 + "甲", "general:general", False,
+            id="two-in-range-labels-with-overlong-keys",
+        ),
+        pytest.param(
+            ["肺" * 250], "肺" * 250, "general:general", True,
+            id="unambiguous-legacy-overlong-key",
+        ),
     ],
 )
 def test_refreshed_unicode_topic_selections_reopen_only_their_own_persisted_targets(
@@ -2165,6 +2173,10 @@ def test_refreshed_unicode_topic_selections_reopen_only_their_own_persisted_targ
         "manual_topic_labels": ["Custom"],
     }
     assert {t["display_label"] for t in topics} == set(labels)  # nosec B101
+    persisted_keys = {topic.get("topic_key") for topic in topics}
+    assert all(isinstance(key, str) and len(key) <= 256 for key in persisted_keys)  # nosec B101
+    assert len(persisted_keys) == len(labels)  # nosec B101
+    assert all(topic["normalization_version"] == "norm-v3" for topic in topics)  # nosec B101
     target_ids = set()
     for topic in topics:
         path = f"/api/v1/study-suggestions/snapshots/{snapshot_id}/actions"
