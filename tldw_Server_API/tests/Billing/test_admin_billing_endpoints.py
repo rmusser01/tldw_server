@@ -15,11 +15,12 @@ from typing import Any
 os.environ.setdefault("ALLOWED_ORIGINS", "http://localhost:3000")
 
 import pytest
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from starlette.requests import Request
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.billing_repo import AuthnzBillingRepo
@@ -150,7 +151,12 @@ async def _admin_principal_override(request: Request) -> AuthPrincipal:
 
 
 @pytest.fixture
-async def billing_api(tmp_path, monkeypatch, request):
+def billing_pool_calls() -> list[None]:
+    return []
+
+
+@pytest.fixture
+async def billing_api(tmp_path, monkeypatch, request, billing_pool_calls):
     """Async HTTP client against the real app with the billing DB pool swapped in."""
     import sqlite3
 
@@ -165,9 +171,11 @@ async def billing_api(tmp_path, monkeypatch, request):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'users_admin_billing.db'}")
 
     async def _fake_get_db_pool() -> DatabasePool:
+        billing_pool_calls.append(None)
         return pool
 
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_get_db_pool)
+    app.dependency_overrides[get_db_pool] = _fake_get_db_pool
     app.dependency_overrides[get_auth_principal] = _admin_principal_override
     reset_lifecycle_state(app)
     try:
@@ -193,13 +201,37 @@ async def test_unprovisioned_billing_returns_not_available(billing_api) -> None:
 
 
 @pytest.mark.parametrize("billing_api", [False], indirect=True, ids=["public-schema"])
-async def test_unprovisioned_billing_checks_the_admin_role_first(billing_api) -> None:
+@pytest.mark.parametrize("authenticated", [False, True], ids=["unauthenticated", "non-admin"])
+async def test_unprovisioned_billing_checks_the_admin_role_first(
+    billing_api, billing_pool_calls, authenticated
+) -> None:
     client, _conn = billing_api
-    app.dependency_overrides[get_auth_principal] = lambda: AuthPrincipal(
-        kind="user", user_id=2, roles=["user"]
-    )
+    if authenticated:
+        app.dependency_overrides[get_auth_principal] = lambda: AuthPrincipal(kind="user", user_id=2, roles=["user"])
+    else:
+
+        def reject_auth():
+            raise HTTPException(status_code=401, detail="Authentication required")
+
+        app.dependency_overrides[get_auth_principal] = reject_auth
+    for route in ("overview", "subscriptions", "events"):
+        response = await client.get(f"/api/v1/admin/billing/{route}")
+        assert response.status_code == (403 if authenticated else 401)
+    assert billing_pool_calls == []
+
+
+@pytest.mark.parametrize("billing_api", [False], indirect=True, ids=["public-schema"])
+async def test_schema_guard_uses_the_injected_pool(billing_api, monkeypatch, billing_pool_calls) -> None:
+    """A dependency override must reach the optional-schema guard without a global lookup."""
+    client, _conn = billing_api
+
+    async def unexpected_global_pool_lookup():
+        raise AssertionError("schema guard bypassed the injected pool")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", unexpected_global_pool_lookup)
     response = await client.get("/api/v1/admin/billing/overview")
-    assert response.status_code == 403
+    assert response.status_code == 404
+    assert billing_pool_calls == [None]
 
 
 async def test_partial_billing_schema_keeps_operational_errors_visible(billing_api) -> None:

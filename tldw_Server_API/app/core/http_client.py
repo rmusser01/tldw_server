@@ -2710,6 +2710,10 @@ def _check_cert_pinning(
         sensitive_observability
     )
 
+    if deadline is not None:
+        # Stay inside the absolute float boundary when subtracting a nonzero clock.
+        deadline = math.nextafter(deadline, -math.inf)
+
     def pin_timeout() -> float:
         """Share the caller's absolute deadline across pinning I/O."""
         remaining = DEFAULT_CONNECT_TIMEOUT if deadline is None else min(
@@ -2763,11 +2767,22 @@ def _check_cert_pinning(
         # shares one connect budget (pin_timeout(): DEFAULT_CONNECT_TIMEOUT, capped by the
         # caller's absolute deadline), so the fallback never blocks longer than the single
         # connect did. A separate name: ``deadline`` is the caller's.
-        connect_deadline = time.monotonic() + pin_timeout()
+        connect_budget = pin_timeout()
+        connect_deadline = time.monotonic() + connect_budget
+
+        def connect_timeout() -> float:
+            remaining = min(connect_budget, connect_deadline - time.monotonic())
+            if deadline is None:
+                return max(remaining, 0.001)
+            remaining = min(remaining, pin_timeout())
+            if remaining <= 0:
+                raise NetworkError("TimeoutError")
+            return remaining
+
         sock = _first_connected(
             [(address,) for address in accepted_resolved_ips[:_PINNED_ADDRESS_ATTEMPTS] or (host,)],
             lambda address, *, final: socket.create_connection(
-                (address, port), timeout=max(connect_deadline - time.monotonic(), 0.001)
+                (address, port), timeout=connect_timeout()
             ),
             failures=(OSError,),
         )
@@ -4737,13 +4752,15 @@ def _fetch_httpx_response(
         response_limit_kwargs.update(deadline=deadline, proxies=proxies)
 
     def _retry_sleep(delay: float) -> None:
+        deadline_limited = False
         if deadline is not None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise NetworkError("TimeoutError")
+            deadline_limited = delay >= remaining
             delay = min(delay, remaining)
         time.sleep(delay)
-        if deadline is not None and time.monotonic() >= deadline:
+        if deadline_limited or (deadline is not None and time.monotonic() >= deadline):
             raise NetworkError("TimeoutError")
 
     def _do_once(sc: httpx.Client, target_url: str) -> tuple[httpx.Response | None, str]:

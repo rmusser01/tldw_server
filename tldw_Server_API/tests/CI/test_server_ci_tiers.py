@@ -52,11 +52,36 @@ def test_performance_regressions_have_exactly_one_native_owner(
     """TASK-13260.278.18.83.63: prevent missing or duplicate native collection."""
     shards = native_shard_jobs[job_name]["strategy"]["matrix"]["shard"]
     owners = [
-        shard["name"]
-        for shard in shards
-        if is_covered(f"tldw_Server_API/tests/{test_file}", shard["paths"].split())
+        shard["name"] for shard in shards if is_covered(f"tldw_Server_API/tests/{test_file}", shard["paths"].split())
     ]
     assert owners == [expected_owner], (job_name, test_file, owners)  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("job_name", "runner_os", "admitted"),
+    (
+        ("full-suite-macos-312-shards", "macOS", True),
+        ("full-suite-os-313-release-shards", "macOS", True),
+        ("full-suite-windows-313-release-shards", "Windows", False),
+    ),
+)
+def test_native_monitoring_render_owner_has_its_compose_cli_prerequisite(
+    native_shard_jobs: dict, job_name: str, runner_os: str, admitted: bool
+) -> None:
+    """The real macOS render contract needs its CLI before testing; other owners do not."""
+    name = "Install Docker Compose CLI for monitoring render contract"
+    steps = native_shard_jobs[job_name]["steps"]
+    setup = [step for step in steps if step.get("name") == name]
+    assert len(setup) == 1, (job_name, "missing Compose CLI prerequisite")
+    context = {"runner.os": runner_os, "matrix.shard.name": "core-utils-tooling"}
+    assert _evaluate(setup[0]["if"], context) is admitted
+    assert not _evaluate(setup[0]["if"], {**context, "matrix.shard.name": "core-server-smoke"})
+    canonical = next(
+        step for step in native_shard_jobs["full-suite-macos-312-shards"]["steps"] if step.get("name") == name
+    )
+    assert setup[0]["run"] == canonical["run"]
+    tests = next(step for step in steps if step.get("name") in {"Run OS shard tests", "Run release OS shard tests"})
+    assert steps.index(setup[0]) < steps.index(tests)
 
 
 def test_main_pr_has_an_unfiltered_distinct_release_check():
@@ -69,7 +94,9 @@ def test_main_pr_has_an_unfiltered_distinct_release_check():
         cancelled=True,
     )
     assert workflow["jobs"]["server-ci-verdict"]["if"] == "always()"  # nosec B101
-    assert "github.event.pull_request.base.ref == 'main' && 'Main PR release qualification'" in verdict["name"]  # nosec B101
+    assert (
+        "github.event.pull_request.base.ref == 'main' && 'Main PR release qualification'" in verdict["name"]
+    )  # nosec B101
 
 
 @pytest.mark.parametrize("name", ("publish-pypi", "publish-docker"))

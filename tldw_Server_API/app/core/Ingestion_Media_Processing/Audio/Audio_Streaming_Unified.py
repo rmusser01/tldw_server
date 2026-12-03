@@ -2703,6 +2703,24 @@ def _audio_protocol_frame_for_config(
     return protocol_frame
 
 
+def _create_unified_websocket_stream(websocket: Any) -> WebSocketStream:
+    """Construct the audio stream with existing options, without starting it."""
+    try:
+        _raw_idle = os.getenv("AUDIO_WS_IDLE_TIMEOUT_S") or os.getenv("STREAM_IDLE_TIMEOUT_S")
+        _idle_timeout = float(_raw_idle) if _raw_idle else None
+    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+        _idle_timeout = None
+
+    return WebSocketStream(
+        websocket,
+        heartbeat_interval_s=None,  # use env default
+        compat_error_type=is_truthy(os.getenv("AUDIO_WS_COMPAT_ERROR_TYPE", "1")),
+        close_on_done=True,
+        idle_timeout_s=_idle_timeout,
+        labels={"component": "audio", "endpoint": "audio_unified_ws"},
+    )
+
+
 async def handle_unified_websocket(
     websocket,
     config: Optional[UnifiedStreamingConfig] = None,
@@ -2730,20 +2748,7 @@ async def handle_unified_websocket(
 
     # Wrap the WebSocket with standardized lifecycle (ping/error/done) and metrics.
     # Optional idle timeout for WS via env (tests/ops); default None leaves it off here
-    try:
-        _raw_idle = os.getenv("AUDIO_WS_IDLE_TIMEOUT_S") or os.getenv("STREAM_IDLE_TIMEOUT_S")
-        _idle_timeout = float(_raw_idle) if _raw_idle else None
-    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
-        _idle_timeout = None
-
-    stream = WebSocketStream(
-        websocket,
-        heartbeat_interval_s=None,  # use env default
-        compat_error_type=is_truthy(os.getenv("AUDIO_WS_COMPAT_ERROR_TYPE", "1")),
-        close_on_done=True,
-        idle_timeout_s=_idle_timeout,
-        labels={"component": "audio", "endpoint": "audio_unified_ws"},
-    )
+    stream = _create_unified_websocket_stream(websocket)
     await stream.start()
     # Ensure downstream helpers using the raw websocket route sends through the stream where possible
     # Do not monkeypatch websocket.send_json; endpoints may rely on specific semantics

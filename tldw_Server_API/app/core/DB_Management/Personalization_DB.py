@@ -35,6 +35,36 @@ from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 
 _SCHEMA_REVISION = 1
 
+# Final table and indexes use the same schema transaction as the preceding tables.
+_PERSONAL_CONTEXT_SCHEMA_FINALIZATION_SQL = """                    CREATE TABLE IF NOT EXISTS personal_context_ingress_receipts (
+                        dataset_id TEXT NOT NULL,
+                        device_id TEXT NOT NULL,
+                        client_envelope_id TEXT NOT NULL,
+                        canonical_payload_digest TEXT NOT NULL,
+                        purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
+                        wire_entity_version TEXT NOT NULL,
+                        resulting_object_id TEXT NOT NULL,
+                        resulting_version_id TEXT NOT NULL,
+                        resulting_manifest_revision INTEGER NOT NULL CHECK (resulting_manifest_revision >= 0),
+                        resulting_manifest_version_id TEXT NOT NULL,
+                        publication_batch_id TEXT NOT NULL,
+                        profile_publication_sequence INTEGER NOT NULL CHECK (profile_publication_sequence >= 1),
+                        receipt_id TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        PRIMARY KEY (dataset_id, device_id, client_envelope_id),
+                        UNIQUE (receipt_id)
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_personal_context_heads_type
+                        ON personal_context_object_heads(profile_id, object_type, object_id);
+                    CREATE INDEX IF NOT EXISTS idx_personal_context_publication_rows_state
+                        ON personal_context_publication_rows(profile_id, row_state, profile_publication_sequence, batch_ordinal);
+                    CREATE INDEX IF NOT EXISTS idx_personal_context_publication_batches_status
+                        ON personal_context_publication_batches(profile_id, status, profile_publication_sequence);
+                    CREATE INDEX IF NOT EXISTS idx_personal_context_purge_cleanup_state
+                        ON personal_context_purge_cleanup_intents(state, created_at, intent_id);
+                    """
+
 
 def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -415,34 +445,7 @@ class PersonalizationDB:
                             REFERENCES personal_context_publication_batches(profile_id, profile_publication_sequence)
                     );
 
-                    CREATE TABLE IF NOT EXISTS personal_context_ingress_receipts (
-                        dataset_id TEXT NOT NULL,
-                        device_id TEXT NOT NULL,
-                        client_envelope_id TEXT NOT NULL,
-                        canonical_payload_digest TEXT NOT NULL,
-                        purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
-                        wire_entity_version TEXT NOT NULL,
-                        resulting_object_id TEXT NOT NULL,
-                        resulting_version_id TEXT NOT NULL,
-                        resulting_manifest_revision INTEGER NOT NULL CHECK (resulting_manifest_revision >= 0),
-                        resulting_manifest_version_id TEXT NOT NULL,
-                        publication_batch_id TEXT NOT NULL,
-                        profile_publication_sequence INTEGER NOT NULL CHECK (profile_publication_sequence >= 1),
-                        receipt_id TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        PRIMARY KEY (dataset_id, device_id, client_envelope_id),
-                        UNIQUE (receipt_id)
-                    );
-
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_heads_type
-                        ON personal_context_object_heads(profile_id, object_type, object_id);
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_publication_rows_state
-                        ON personal_context_publication_rows(profile_id, row_state, profile_publication_sequence, batch_ordinal);
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_publication_batches_status
-                        ON personal_context_publication_batches(profile_id, status, profile_publication_sequence);
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_purge_cleanup_state
-                        ON personal_context_purge_cleanup_intents(state, created_at, intent_id);
-                    """
+""" + _PERSONAL_CONTEXT_SCHEMA_FINALIZATION_SQL
                 ):
                     conn.execute(statement)
                 self._migrate_schema(conn)
