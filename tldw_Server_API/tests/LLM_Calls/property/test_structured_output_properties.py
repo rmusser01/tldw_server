@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.exceptions import StructuredOutputSchemaError
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputNoPayloadError,
     extract_items,
+    parse_first_json_container,
     parse_structured_output,
 )
 
@@ -55,6 +56,17 @@ _json_containers = st.one_of(
     st.lists(_json_values, max_size=5),
     st.dictionaries(_safe_text(min_size=1, max_size=8), _json_values, max_size=5),
 )
+
+
+@_COMMON
+@given(inner=_json_containers)
+def test_first_container_requires_the_complete_outer_judgment(inner: list[Any] | dict[str, Any]) -> None:
+    wrapper = {"claims": inner}
+    encoded = json.dumps(wrapper)
+    assert parse_first_json_container(wrapper) is wrapper
+    assert parse_first_json_container("Model response: " + encoded + " (end)") == wrapper
+    with pytest.raises(StructuredOutputNoPayloadError):
+        parse_first_json_container("Model response: " + encoded[:-1])
 
 
 class TestParseStructuredOutput:

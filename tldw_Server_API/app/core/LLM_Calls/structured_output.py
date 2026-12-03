@@ -14,6 +14,7 @@ imported from ``app.core.exceptions``.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -259,6 +260,28 @@ def parse_structured_output(
     raise StructuredOutputNoPayloadError(f"Unable to parse JSON payload: {last_error}")
 
 
+def parse_first_json_container(payload: Any) -> dict[str, Any] | list[Any]:
+    """Read an object or array, tolerating surrounding prose and fences but never salvaging an inner verdict."""
+    if isinstance(payload, (dict, list)):
+        return payload
+    if not isinstance(payload, str):
+        raise StructuredOutputNoPayloadError("Expected a JSON payload.")
+    try:
+        value = json.loads(payload)
+    except json.JSONDecodeError:
+        visible = _strip_think_tags(payload)
+        opening = re.search(r"[\[{]", visible)
+        if opening is None:
+            raise StructuredOutputNoPayloadError("Expected a JSON object or array.") from None
+        try:
+            value, _ = json.JSONDecoder().raw_decode(visible, opening.start())
+        except json.JSONDecodeError as exc:
+            raise StructuredOutputNoPayloadError("The first JSON container was incomplete or invalid.") from exc
+    if not isinstance(value, (dict, list)):
+        raise StructuredOutputSchemaError("Expected a JSON object or array.")
+    return value
+
+
 def extract_items(
     payload: Any,
     *,
@@ -351,5 +374,6 @@ __all__ = [
     "StructuredOutputParseError",
     "StructuredOutputSchemaError",
     "extract_items",
+    "parse_first_json_container",
     "parse_structured_output",
 ]

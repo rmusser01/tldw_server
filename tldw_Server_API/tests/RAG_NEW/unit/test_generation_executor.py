@@ -1093,6 +1093,12 @@ async def test_unified_legacy_sgl_error_result_preserves_fallback(
         "faithfulness": "faithfulness",
     }[stage]
     metadata = result.metadata.get(metadata_key, {})
+    if stage == "faithfulness":
+        # The legacy provider returns its error as text, which supplies no claim judgment.
+        assert metadata["failure_code"] == "invalid_model_output"
+        assert metadata["verification_available"] is False
+        assert metadata["faithfulness_score"] is None
+        return
     assert "failure_code" not in metadata  # nosec B101
     assert "verification_available" not in metadata  # nosec B101
 
@@ -4009,6 +4015,42 @@ async def test_runtime_bound_reranker_late_failure_does_not_mark_used(
     assert reranked[0].rerank_score == document.score  # nosec B101
     assert client.used is False  # nosec B101
     assert pool.active_count == 0  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outputs", "score"),
+    [
+        (["malformed extraction"], None),
+        (['["Claim"]', "{}"], None),
+        (['["Claim"]', '{"supported":"false"}'], 0.0),
+        (['{"claims":[]}'], 1.0),
+    ],
+)
+async def test_unified_faithfulness_publishes_only_valid_scores(
+    monkeypatch: pytest.MonkeyPatch, outputs: list[str], score: float | None,
+) -> None:
+    import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
+    from tldw_Server_API.app.core.Metrics import metrics_manager
+
+    responses = iter(outputs)
+    observations = []
+
+    def record_gauge(name: str, value: float, labels: dict[str, str]) -> None:
+        if name == "rag_eval_faithfulness_score":
+            observations.append((value, labels))
+
+    monkeypatch.setattr(sgl, "analyze", lambda **kwargs: next(responses))
+    monkeypatch.setattr(metrics_manager, "set_gauge", record_gauge)
+    result = await _run_unified_bound_sgl_stage(monkeypatch, "faithfulness", _RecordingCredentialRuntime())
+    recorded = result.metadata["faithfulness"]
+    assert recorded["faithfulness_score"] == score
+    if score is None:
+        assert recorded["verification_available"] is False
+        assert recorded["failure_code"] == "invalid_model_output"
+        assert observations == []
+    else:
+        assert observations == [(score, {"dataset": "online"})]
 
 
 @pytest.mark.asyncio
