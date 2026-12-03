@@ -100,7 +100,8 @@ def test_apply_authnz_migrations_allows_redis_file_fallback_in_test_mode(
         recorded_lock_kwargs.update(kwargs)
         yield object()
 
-    def fake_apply_locked(db_path: Path, target_version: int | None = None) -> None:
+    def fake_apply_locked(db_path: Path, target_version: int | None = None, check_ownership=None) -> None:
+        assert check_ownership is None  # nosec B101 - this test supplies a local lock stand-in
         recorded_apply_args["db_path"] = db_path
         recorded_apply_args["target_version"] = target_version
 

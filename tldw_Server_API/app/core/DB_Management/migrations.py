@@ -6,6 +6,9 @@ without losing data or causing runtime detection issues.
 """
 
 import sqlite3
+from bisect import bisect_right
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
@@ -16,7 +19,9 @@ from loguru import logger
 class Migration:
     """Represents a single database migration."""
 
-    def __init__(self, version: int, name: str, up: Callable, down: Optional[Callable] = None):
+    def __init__(
+        self, version: int, name: str, up: Callable, down: Optional[Callable] = None, *, foreign_keys_off: bool = False
+    ):
         """
         Initialize a migration.
 
@@ -25,11 +30,13 @@ class Migration:
             name: Descriptive name for the migration
             up: Function to apply the migration
             down: Optional function to rollback the migration
+            foreign_keys_off: Disable enforcement before starting a forward table rebuild
         """
         self.version = version
         self.name = name
         self.up = up
         self.down = down
+        self.foreign_keys_off = foreign_keys_off
 
     def apply(self, conn: sqlite3.Connection) -> None:
         """Apply this migration."""
@@ -42,7 +49,51 @@ class Migration:
             logger.info(f"Rolling back migration {self.version}: {self.name}")
             self.down(conn)
         else:
-            logger.warning(f"No rollback defined for migration {self.version}: {self.name}")
+            raise ValueError(f"No rollback defined for migration {self.version}: {self.name}")
+
+
+def _keep_step_transaction(
+    action: int, argument: str | None, _other: str | None, _schema: str | None, _source: str | None
+) -> int:
+    """Keep legacy callback commits inside the manager's transaction, including executescript's implicit commit."""
+    if action == sqlite3.SQLITE_TRANSACTION:
+        return sqlite3.SQLITE_IGNORE if argument == "COMMIT" else sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
+def _run_callback(conn: sqlite3.Connection, callback: Callable[[sqlite3.Connection], None]) -> None:
+    """The manager owns this connection and its transaction. Standalone callbacks retain normal SQLite behavior."""
+    conn.set_authorizer(_keep_step_transaction)
+    try:
+        callback(conn)
+        if not conn.in_transaction:
+            raise RuntimeError("Migration callback ended its owning transaction")
+    finally:
+        conn.set_authorizer(None)
+
+
+@contextmanager
+def migration_foreign_keys(conn: sqlite3.Connection, *, disable: bool) -> Iterator[None]:
+    """Suspend FK enforcement for a rebuild and restore the original mode after the transaction."""
+    enabled = disable and conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    if enabled:
+        if conn.in_transaction:
+            raise RuntimeError("SQLite table rebuild requires foreign keys disabled before the transaction")
+        conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        yield
+    finally:
+        if enabled:
+            conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _recorded_version(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0]
+
+
+def _verify_ownership(check: Optional[Callable[[], None]]) -> None:
+    if check is not None:
+        check()
 
 
 class MigrationManager:
@@ -61,7 +112,7 @@ class MigrationManager:
 
     def _init_migration_table(self) -> None:
         """Create migration tracking table if it doesn't exist."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS schema_migrations (
                     version INTEGER PRIMARY KEY,
@@ -79,25 +130,23 @@ class MigrationManager:
 
     def get_current_version(self) -> int:
         """Get the current schema version."""
-        with sqlite3.connect(self.db_path) as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT MAX(version) FROM schema_migrations
-            """)
-            result = cursor.fetchone()
-            return result[0] if result and result[0] else 0
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            return _recorded_version(conn)
 
     def get_pending_migrations(self) -> list[Migration]:
         """Get list of migrations that haven't been applied yet."""
         current_version = self.get_current_version()
         return [m for m in self.migrations if m.version > current_version]
 
-    def migrate(self, target_version: Optional[int] = None) -> None:
+    def migrate(
+        self, target_version: Optional[int] = None, *, check_ownership: Optional[Callable[[], None]] = None
+    ) -> None:
         """
         Apply migrations up to target version.
 
         Args:
             target_version: Version to migrate to (None = latest)
+            check_ownership: Verify the caller's lease before running or committing a step
         """
         current_version = self.get_current_version()
 
@@ -117,29 +166,45 @@ class MigrationManager:
             logger.info(f"Database already at version {current_version}, no migrations needed")
             return
 
-        with sqlite3.connect(self.db_path) as conn:
-            # Apply migrations in order
-            for migration in self.migrations:
-                if current_version < migration.version <= target_version:
+        steps = [migration for migration in self.migrations if migration.version <= target_version]
+        versions = [migration.version for migration in steps]
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            while (index := bisect_right(versions, current_version)) < len(steps):
+                migration = steps[index]
+                with migration_foreign_keys(conn, disable=migration.foreign_keys_off):
                     try:
                         # Begin transaction for each migration
                         logger.info(f"MigrationManager.migrate: BEGIN v={migration.version} name='{migration.name}'")
-                        conn.execute("BEGIN")
+                        conn.execute("BEGIN IMMEDIATE")
+                        _verify_ownership(check_ownership)
+                        # A competing manager may have moved the ledger in either direction.
+                        observed = _recorded_version(conn)
+                        if observed != current_version:
+                            conn.rollback()
+                            current_version = observed
+                            continue
 
                         # Apply migration
-                        migration.apply(conn)
+                        _run_callback(conn, migration.apply)
 
                         # Record migration
                         conn.execute("""
                             INSERT INTO schema_migrations (version, name, applied_at)
                             VALUES (?, ?, ?)
                         """, (migration.version, migration.name, datetime.utcnow()))
+                        if not conn.execute(
+                            "SELECT 1 FROM schema_migrations WHERE version = ? AND name = ?",
+                            (migration.version, migration.name),
+                        ).fetchone():
+                            raise RuntimeError(f"Failed to record migration {migration.version}")
 
                         # Commit transaction
+                        _verify_ownership(check_ownership)
                         conn.commit()
+                        current_version = migration.version
                         logger.info(f"MigrationManager.migrate: COMMIT v={migration.version} ok")
 
-                    except Exception as e:
+                    except BaseException as e:
                         # Rollback on error
                         conn.rollback()
                         logger.error(
@@ -149,44 +214,35 @@ class MigrationManager:
 
         logger.info(f"MigrationManager.migrate: done target={target_version}")
 
-    def rollback(self, target_version: int = 0) -> None:
+    def rollback(self, target_version: int = 0, *, check_ownership: Optional[Callable[[], None]] = None) -> None:
         """
         Rollback migrations to target version.
 
         Args:
             target_version: Version to rollback to (0 = initial state)
+            check_ownership: Verify the caller's lease before running or committing the rollback
         """
-        current_version = self.get_current_version()
-
-        if current_version <= target_version:
-            logger.info(f"Database already at version {current_version}, no rollback needed")
+        if target_version < 0:
+            raise ValueError("Rollback target must be zero or greater")
+        if self.get_current_version() <= target_version:
             return
-
-        with sqlite3.connect(self.db_path) as conn:
-            # Rollback migrations in reverse order
-            for migration in reversed(self.migrations):
-                if target_version < migration.version <= current_version:
-                    try:
-                        # Begin transaction for each rollback
-                        conn.execute("BEGIN")
-
-                        # Rollback migration
-                        migration.rollback(conn)
-
-                        # Remove migration record
-                        conn.execute("""
-                            DELETE FROM schema_migrations WHERE version = ?
-                        """, (migration.version,))
-
-                        # Commit transaction
-                        conn.commit()
-                        logger.info(f"Successfully rolled back migration {migration.version}")
-
-                    except Exception as e:
-                        # Rollback on error
-                        conn.rollback()
-                        logger.error(f"Failed to rollback migration {migration.version}: {e}")
-                        raise
+        by_version = {migration.version: migration for migration in self.migrations}
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            _verify_ownership(check_ownership)
+            applied = conn.execute(
+                "SELECT version, name FROM schema_migrations WHERE version > ? ORDER BY version DESC", (target_version,)
+            ).fetchall()
+            # Preflight the persisted history and hold its write lock through the final commit.
+            for version, name in applied:
+                if version not in by_version or by_version[version].down is None:
+                    raise ValueError(f"No rollback defined for migration {version}: {name}")
+            for version, _ in applied:
+                _run_callback(conn, by_version[version].rollback)
+                conn.execute("DELETE FROM schema_migrations WHERE version = ?", (version,))
+                if conn.execute("SELECT 1 FROM schema_migrations WHERE version = ?", (version,)).fetchone():
+                    raise RuntimeError(f"Failed to remove migration marker {version}")
+            _verify_ownership(check_ownership)
 
         logger.info(f"Database rolled back to version {target_version}")
 
