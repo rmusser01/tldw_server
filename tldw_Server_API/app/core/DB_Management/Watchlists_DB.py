@@ -1895,21 +1895,12 @@ class WatchlistsDatabase:
             FROM sources s
             JOIN watchlist_sources ws ON ws.source_id = s.id
             WHERE s.user_id = ? AND ws.watchlist_id = ?
-            ORDER BY s.created_at DESC
+            ORDER BY s.created_at DESC, s.id DESC
             LIMIT ? OFFSET ?
             """,
             (self.user_id, watchlist_id, limit, offset),
         ).rows
-        out: list[SourceRow] = []
-        for row in rows:
-            sid = int(row.get("id"))
-            tag_rows = self.backend.execute(
-                "SELECT t.name FROM source_tags st JOIN tags t ON st.tag_id = t.id WHERE st.source_id = ?",
-                (sid,),
-            ).rows
-            tags = [tag.get("name") for tag in tag_rows if tag.get("name")]
-            out.append(SourceRow(tags=tags, **row))  # type: ignore[arg-type]
-        return out, total
+        return self._source_rows_with_tags(rows), total
 
     def get_watchlist_summaries(self, watchlist_ids: list[int]) -> dict[int, dict[str, Any]]:
         """Unread items, feed and monitor health and next run for each Watchlist."""
@@ -2233,15 +2224,49 @@ class WatchlistsDatabase:
         tags = [r.get("name") for r in tags_rows if r.get("name")]
         return SourceRow(tags=tags, **row)  # type: ignore[arg-type]
 
-    def list_sources(
-        self,
-        q: str | None,
-        tag_names: list[str] | None,
-        limit: int,
-        offset: int,
-        group_ids: list[int] | None = None,
-        watchlist_id: int | None = None,
-    ) -> tuple[list[SourceRow], int]:
+    def _source_rows_with_tags(self, rows: list[dict[str, Any]]) -> list[SourceRow]:
+        """Hydrate a selected page in bounded ID batches, retaining rows without tags."""
+        by_source: dict[int, list[str]] = {}
+        for start in range(0, len(rows), 500):
+            ids = [row["id"] for row in rows[start:start + 500]]
+            placeholders = ",".join("?" for _ in ids)
+            tags = self.backend.execute(
+                f"SELECT st.source_id, t.name FROM source_tags st JOIN tags t ON t.id = st.tag_id "
+                f"WHERE t.user_id = ? AND st.source_id IN ({placeholders}) ORDER BY st.source_id, t.id",  # nosec B608
+                (self.user_id, *ids),
+            ).rows
+            for tag in tags:
+                if tag["name"]:
+                    by_source.setdefault(tag["source_id"], []).append(tag["name"])
+        return [SourceRow(**row, tags=by_source.get(row["id"], [])) for row in rows]
+
+    def iter_opml_sources(
+        self, tag_names: list[str] | None, group_ids: list[int] | None,
+    ) -> Generator[dict[str, str], None, None]:
+        """Read only the feed projection from one ordered statement, in bounded blocks."""
+        with self._operation_backend_pin() as backend, backend.get_pool().connection() as conn:
+            where, params = self._source_selection(None, tag_names, group_ids, connection=conn)
+            if group_ids:
+                where += " AND active = 1"
+            sql, bindings = prepare_backend_statement(
+                backend.backend_type,
+                f"SELECT name, url FROM sources WHERE {where} AND LOWER(source_type) = 'rss' "
+                "ORDER BY created_at DESC, id DESC",  # nosec B608
+                tuple(params),
+            )
+            # A regular psycopg cursor buffers the full result in the client.
+            cursor = conn.cursor(name="watchlists_opml") if backend.backend_type == BackendType.POSTGRESQL else conn.cursor()
+            try:
+                cursor.execute(sql, bindings)
+                while rows := cursor.fetchmany(256):
+                    yield from (dict(row) for row in rows)
+            finally:
+                cursor.close()
+
+    def _source_selection(
+        self, q: str | None, tag_names: list[str] | None, group_ids: list[int] | None,
+        watchlist_id: int | None = None, *, connection: Any | None = None,
+    ) -> tuple[str, list[Any]]:
         where = ["user_id = ?"]
         params: list[Any] = [self.user_id]
         if q:
@@ -2263,29 +2288,31 @@ class WatchlistsDatabase:
         # Tag filter: require all tags
         wanted_tags = dedupe_keywords(tag_names or [])
         if wanted_tags:
-            tag_map = match_tag_ids(self.backend, WATCHLIST_TAGS, self.user_id, wanted_tags, all_matches=True)
+            tag_map = match_tag_ids(self.backend, WATCHLIST_TAGS, self.user_id, wanted_tags, all_matches=True, connection=connection)
             if len(tag_map) < len(wanted_tags):
-                return [], 0
+                return "1 = 0", []
             for ids in tag_map.values():
                 marks = ", ".join("?" for _ in ids)
                 where.append(f"EXISTS (SELECT 1 FROM source_tags st WHERE st.source_id = sources.id AND st.tag_id IN ({marks}))")  # nosec B608
                 params.extend(ids)
-        where_sql = " AND ".join(where)
+        return " AND ".join(where), params
+
+    def list_sources(
+        self,
+        q: str | None,
+        tag_names: list[str] | None,
+        limit: int,
+        offset: int,
+        group_ids: list[int] | None = None,
+        watchlist_id: int | None = None,
+    ) -> tuple[list[SourceRow], int]:
+        where_sql, params = self._source_selection(q, tag_names, group_ids, watchlist_id)
         total = int(self.backend.execute(f"SELECT COUNT(*) AS cnt FROM sources WHERE {where_sql}", tuple(params)).scalar or 0)  # nosec B608
         rows = self.backend.execute(
-            f"SELECT id, user_id, name, url, source_type, active, settings_json, last_scraped_at, etag, last_modified, defer_until, status, consec_not_modified, consec_errors, last_success_at, created_at, updated_at FROM sources WHERE {where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?",  # nosec B608
+            f"SELECT id, user_id, name, url, source_type, active, settings_json, last_scraped_at, etag, last_modified, defer_until, status, consec_not_modified, consec_errors, last_success_at, created_at, updated_at FROM sources WHERE {where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",  # nosec B608
             tuple(params + [limit, offset]),
         ).rows
-        out: list[SourceRow] = []
-        for r in rows:
-            sid = int(r.get("id"))
-            trows = self.backend.execute(
-                "SELECT t.name FROM source_tags st JOIN tags t ON st.tag_id = t.id WHERE st.source_id = ?",
-                (sid,),
-            ).rows
-            tags = [tr.get("name") for tr in trows if tr.get("name")]
-            out.append(SourceRow(tags=tags, **r))  # type: ignore[arg-type]
-        return out, total
+        return self._source_rows_with_tags(rows), total
 
     def update_source(self, source_id: int, patch: dict[str, Any]) -> SourceRow:
         if not patch:
@@ -2730,20 +2757,11 @@ class WatchlistsDatabase:
                 SELECT 1 FROM source_groups sg
                 WHERE sg.source_id = s.id AND sg.group_id IN ({placeholders})
               )
-            ORDER BY s.created_at DESC
+            ORDER BY s.created_at DESC, s.id DESC
             """.format_map(locals()),  # nosec B608
             tuple([self.user_id] + group_ids),
         ).rows
-        out: list[SourceRow] = []
-        for r in rows:
-            sid = int(r.get("id"))
-            trows = self.backend.execute(
-                "SELECT t.name FROM source_tags st JOIN tags t ON st.tag_id = t.id WHERE st.source_id = ?",
-                (sid,),
-            ).rows
-            tags = [tr.get("name") for tr in trows if tr.get("name")]
-            out.append(SourceRow(tags=tags, **r))  # type: ignore[arg-type]
-        return out
+        return self._source_rows_with_tags(rows)
 
     # ------------------------
     # Groups

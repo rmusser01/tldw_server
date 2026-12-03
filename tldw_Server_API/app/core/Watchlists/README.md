@@ -26,7 +26,12 @@ Security egress policy.
 - Run scheduled or on-demand jobs and persist run/output metadata.
 - Render Markdown/HTML templates and evidence-backed reports.
 - Deliver outputs through Notifications and optional audio briefing paths.
-- Import/export OPML and support WebSub push item parsing.
+- Import/export OPML and support WebSub push item parsing. OPML export includes all
+  matching RSS subscriptions for the selected owner. Tags match together, groups
+  match any selected group, and grouped exports include active sources. The
+  exporter reads names and URLs from one ordered query and releases its database
+  checkout before serving the XML download. Large downloads spill to a temporary
+  file that the response closes on completion or disconnect.
 
 ## Module Map
 
