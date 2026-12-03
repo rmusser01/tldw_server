@@ -12,7 +12,7 @@ dependencies:
 - TASK-13950.224
 references:
 - TASK-13950.224
-- .superpowers/sdd/2026-11-30-task-13950-28-followups/task-D-review.md
+- https://github.com/rmusser01/tldw_server/pull/3947
 ---
 
 ## Description
