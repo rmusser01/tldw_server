@@ -773,13 +773,13 @@ class JobManager:
             pass
 
     # Connection helper
-    def _connect(self):
+    def _connect(self, *, check_same_thread: bool = True):
         if self.backend == "postgres":
             import psycopg
 
             conn = psycopg.connect(self.db_url)
             return conn
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, check_same_thread=check_same_thread)
         # Apply pragmatic SQLite settings for concurrent read/write under tests and dev
         with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
             configure_sqlite_connection(conn)
@@ -7313,6 +7313,53 @@ class JobManager:
             "status = 'processing' AND cancel_requested_at IS NULL "
             f"AND lease_id = {placeholder} AND {deadline}"
         )
+
+    def renew_live_lease(self, job_id: int, lease_id: str, *, seconds: int) -> bool:
+        """Extend only an unexpired, uncancelled delivery, atomically on database time."""
+        seconds = max(1, min(int(seconds), int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")))
+        postgres = self.backend == "postgres"
+        p = "%s" if postgres else "?"
+        deadline = ("GREATEST(leased_until, clock_timestamp() + %s * INTERVAL '1 second')" if postgres
+                    else "MAX(leased_until, STRFTIME('%Y-%m-%d %H:%M:%f', 'now', '+' || ? || ' seconds'))")
+        query = f"UPDATE jobs SET leased_until = {deadline} WHERE id = {p} AND {self._live_lease_condition(p)}"  # nosec B608
+        conn = self._connect()
+        try:
+            if postgres:
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
+                    cur.execute(query, (seconds, int(job_id), lease_id))
+                    return cur.rowcount == 1
+            with conn:
+                return conn.execute(query, (seconds, int(job_id), lease_id)).rowcount == 1
+        finally:
+            conn.close()
+
+    @contextlib.contextmanager
+    def lock_live_lease(self, job_id: int, lease_id: str) -> Iterator[bool]:
+        """Order a bounded external commit against cancellation, release, and redelivery.
+
+        No Jobs mutation may run on another connection from inside this scope.
+        The database clock decides admission after acquiring the writer lock.
+        The context may be entered in a helper thread and closed after an async catalog commit.
+        """
+        conn = self._connect(check_same_thread=False)
+        try:
+            if self.backend == "postgres":
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
+                    cur.execute("SELECT id FROM jobs WHERE id = %s FOR UPDATE", (int(job_id),))
+                    cur.execute(
+                        f"SELECT 1 FROM jobs WHERE id = %s AND {self._live_lease_condition('%s')}",  # nosec B608
+                        (int(job_id), lease_id),
+                    )
+                    yield cur.fetchone() is not None
+            else:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    f"SELECT 1 FROM jobs WHERE id = ? AND {self._live_lease_condition('?')}",  # nosec B608
+                    (int(job_id), lease_id),
+                ).fetchone()
+                yield row is not None
+        finally:
+            conn.close()
 
     def owns_live_lease(self, job_id: int, lease_id: str) -> bool:
         """Read whether this exact lease can still admit work."""

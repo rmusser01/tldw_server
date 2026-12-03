@@ -160,7 +160,9 @@ def ensure_sqlite_post_core_structures(
     db._ensure_sqlite_claims_extensions(conn)
     db._ensure_sqlite_data_tables(conn)
     ensure_sqlite_fts_structures(db, conn)
-    conn.executescript(_SQLITE_COLLECTIONS_AND_CONTENT_ITEMS_SQL)
+    from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL
+
+    conn.executescript(_SQLITE_COLLECTIONS_AND_CONTENT_ITEMS_SQL + "\n" + SINK_RECEIPT_DDL + ";")
     conn.executescript(db._AUDIO_PRESETS_TABLE_SQL)
     ensure_sqlite_document_workspace_schema(conn)
     db._ensure_sqlite_visibility_columns(conn)

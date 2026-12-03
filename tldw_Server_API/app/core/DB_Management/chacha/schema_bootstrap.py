@@ -959,6 +959,27 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
         raise CharactersRAGDBError(f"Unexpected error applying schema for '{ctx.schema_name}': {e}") from e  # noqa: TRY003
 
 
+def _verify_ingestion_receipt_owner_policy(ctx, conn: Any) -> None:
+    """Require the sole forced owner policy for receipts shared with Media."""
+    rows = ctx.backend.execute(
+        "SELECT c.relrowsecurity, c.relforcerowsecurity, p.policyname, p.permissive, "
+        "p.roles::text, p.cmd, p.qual, p.with_check FROM pg_class c "
+        "JOIN pg_namespace n ON n.oid=c.relnamespace "
+        "LEFT JOIN pg_policies p ON p.schemaname=n.nspname AND p.tablename=c.relname "
+        "WHERE n.nspname=current_schema() AND c.relname='ingestion_sink_receipts'",
+        connection=conn,
+    ).rows
+    expected = ctx.normalize_postgres_catalog_expression("owner_user_id = NULLIF(current_setting('app.current_user_id', true), '')")
+    if len(rows) == 1:
+        row = rows[0]
+        if (row["relrowsecurity"] and row["relforcerowsecurity"] and
+                row["policyname"] == "ingestion_sink_receipts_owner" and row["permissive"] == "PERMISSIVE" and
+                row["roles"] == "{public}" and row["cmd"] == "ALL" and
+                all(ctx.normalize_postgres_catalog_expression(row[key]) == expected for key in ("qual", "with_check"))):
+            return
+    raise SchemaError("Ingestion sink receipt owner policy drifted.")
+
+
 def _postgres_schema_is_current(ctx, conn: Any, *, repair_flashcard_sessions: bool = False) -> bool:
     """Verify the current completed schema without replaying migration writes.
 
@@ -976,6 +997,9 @@ def _postgres_schema_is_current(ctx, conn: Any, *, repair_flashcard_sessions: bo
         )
     if current_version < 71 or current_version != ctx.postgres_schema_version:
         return False
+    if not ctx.backend.table_exists("ingestion_sink_receipts", connection=conn):
+        return False
+    _verify_ingestion_receipt_owner_policy(ctx, conn)
     postgres_schema._verify_note_attachment_schema_postgres(ctx, conn, runtime=True)
     postgres_schema._verify_note_task_schema_postgres(ctx, conn, runtime=True)
     has_owner_authority = postgres_schema._verify_notes_moodboard_studio_schema_postgres(ctx, conn)
@@ -1047,6 +1071,11 @@ def _initialize_schema_postgres(ctx):
             return
 
     with postgres_schema_migration(backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
+        from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL, SINK_RECEIPT_RLS
+
+        if not backend.table_exists("ingestion_sink_receipts", connection=conn):
+            for statement in (SINK_RECEIPT_DDL, *SINK_RECEIPT_RLS):
+                backend.execute(statement, connection=conn)
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
         if _postgres_schema_is_current(ctx, conn, repair_flashcard_sessions=True):
             if target_version >= 74:

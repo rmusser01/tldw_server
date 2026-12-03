@@ -138,6 +138,7 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-116](116-watchlists-feed-auto-pause.md) | Proposed | A Watchlists feed that cannot be reached 10 times in a row is paused with a `paused` status; only such checks count, and resuming starts it clean. |
 | [ADR-120](120-backend-aware-evaluations-persistence.md) | Accepted | Keep Evaluations persistence backend-aware with SQLite TEXT, PostgreSQL JSONB, and DB-owned JSON conversion for primary CRUD. |
 | [ADR-129](129-archive-upload-snapshot-publication.md) | Proposed | Bind each upload to its own staged snapshot, retry its Jobs handoff and preserve source publication order. |
+| [ADR-130](130-ingestion-source-attempt-and-sink-recovery.md) | Proposed | Fence source publications with the live Jobs lease and recover independent sink commits by their stored bindings. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

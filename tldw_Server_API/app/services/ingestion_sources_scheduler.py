@@ -10,8 +10,14 @@ from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.Ingestion_Sources.attempt import jobs_scope, terminal_job
 from tldw_Server_API.app.core.Ingestion_Sources.jobs import enqueue_ingestion_source_job
-from tldw_Server_API.app.core.Ingestion_Sources.service import list_sources_for_scheduler
+from tldw_Server_API.app.core.Ingestion_Sources.service import (
+    finish_source_sync_job,
+    list_sources_for_scheduler,
+    lock_source_state,
+)
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _NONCRITICAL_EXCEPTIONS = (
@@ -72,19 +78,30 @@ class _IngestionSourcesScheduler:
         async with pool.transaction() as db:
             rows = await list_sources_for_scheduler(db)
 
+        jm = None
         for source in rows:
-            if str(source.get("active_job_id") or "").strip():
-                continue
             source_id = int(source["id"])
             user_id = int(source["user_id"])
             try:
-                await asyncio.to_thread(
-                    enqueue_ingestion_source_job,
-                    user_id=user_id,
-                    source_id=source_id,
-                    job_type="scheduled_sync",
-                    idempotency_key=f"ingestion_source_schedule:{source_id}",
-                )
+                with jobs_scope(user_id):
+                    previous = source.get("active_job_id")
+                    if previous:
+                        jm = jm or JobManager()
+                        if not await asyncio.to_thread(terminal_job, jm, previous):
+                            continue
+                        async with pool.transaction() as db:
+                            state = await lock_source_state(db, source_id)
+                            if (state.get("active_job_id") != previous or
+                                    not await asyncio.to_thread(terminal_job, jm, previous)):
+                                continue
+                            await finish_source_sync_job(db, source_id=source_id, job_id=previous, outcome="interrupted")
+                    await asyncio.to_thread(
+                        enqueue_ingestion_source_job,
+                        user_id=user_id,
+                        source_id=source_id,
+                        job_type="scheduled_sync",
+                        idempotency_key=f"ingestion_source_schedule:{source_id}",
+                    )
             except _NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning(
                     "Ingestion sources scheduler enqueue failed for source_id={}: {}",

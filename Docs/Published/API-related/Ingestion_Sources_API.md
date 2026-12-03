@@ -252,6 +252,12 @@ If Jobs cancels an upload before it publishes, cleanup records the cancellation
 and removes its raw file after the failed-upload retention interval. Unconfirmed
 or active Jobs keep their files. A recorded publication remains available for replay.
 
+Long-running syncs renew their Jobs lease. If a worker stops after changing a
+note or media item, the next delivery repairs its source binding before applying
+the current diff. A retry after a committed snapshot returns the recorded job
+result. Cancellation stops new item writes. An item whose write had already
+started can become visible before the catalog records its binding.
+
 The server limits each archive to 10,000 entries, 50 MiB per regular member
 and 250 MiB total expanded member bytes by default. Configure these limits with
 `INGESTION_SOURCES_ARCHIVE_MAX_MEMBERS`, `INGESTION_SOURCES_ARCHIVE_MEMBER_MAX_BYTES`
