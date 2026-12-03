@@ -108,7 +108,7 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 _research_docs.append(
                     _Doc(
                         id=str(r_item.get("id", r_item.get("url", ""))),
-                        content=str(r_item.get("content", "")),
+                        content=r_item["content"] if isinstance(r_item.get("content"), str) else "",
                         metadata={
                             "title": r_item.get("title", ""),
                             "url": r_item.get("url", ""),
@@ -222,7 +222,10 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 isinstance(_research_provider_stage, dict)
                 and _research_provider_stage.get("verification_available") is False
             )
-            if _research_available or _research_docs:
+            if not _research_available:
+                # Media-only results are already in metadata and cannot ground an answer.
+                state.result.documents = [doc for doc in _research_docs if doc.content.strip()]
+            if _research_available or state.result.documents:
                 state._skip_retrieval_stack = True
                 state._skip_retrieval_reason = "research_loop"
                 state.result.metadata["research_retrieval_bypassed"] = True
