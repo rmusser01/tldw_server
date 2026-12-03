@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from asyncio import timeout
 from collections.abc import Callable
 from functools import partial
 from hashlib import sha256
@@ -27,7 +28,10 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPri
 from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import verify_jwt_and_fetch_user
+from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLConnectionPool
+from tldw_Server_API.app.core.DB_Management.chacha.preview_pin import prepare_workspace_preview_pin
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.content_backend import is_published_content_backend
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.exceptions import InactiveUserError
 from tldw_Server_API.app.core.Utils.app_services import AppServices
@@ -45,6 +49,7 @@ if TYPE_CHECKING:
 
 _PERSONAL_ACCESS_KIND = "access"
 _MAX_PREVIEW_BODY_BYTES = 4096
+_PREPARED_PREVIEW_SECONDS = 10.0
 
 
 def _request_principal(request: Request) -> AuthPrincipal | None:
@@ -172,7 +177,8 @@ async def _parse_preview_body(request: Request) -> WorkspaceToolPreviewRequest |
 
 async def serve_workspace_tool_preview_ingress(request: Request) -> JSONResponse:
     """Run canonical bearer authentication after the normal ingress middleware, unmounted."""
-    if bearer_only_ingress_path(request) is None:
+    ingress_path = bearer_only_ingress_path(request)
+    if ingress_path is None:
         return _error(503, "preview_service_unavailable")
     if request.method != "POST":
         return _error(405, "preview_method_not_allowed")
@@ -197,11 +203,19 @@ async def serve_workspace_tool_preview_ingress(request: Request) -> JSONResponse
             return _error(400, "preview_forbidden")
         except (ConfigurationError, OSError, RuntimeError, ValueError):
             return _error(503, "preview_service_unavailable")
-        return await serve_workspace_tool_preview(request)
+        try:
+            async with timeout(_PREPARED_PREVIEW_SECONDS):
+                return await _serve_verified_preview(request, ingress_path=ingress_path)
+        except TimeoutError:
+            return _error(503, "preview_service_unavailable")
 
 
 async def serve_workspace_tool_preview(request: Request) -> JSONResponse:
     """Adapt an already verified bearer request, without mounting a route or warming stores."""
+    return await _serve_verified_preview(request)
+
+
+async def _serve_verified_preview(request: Request, *, ingress_path: str | None = None) -> JSONResponse:
     if request.method != "POST":
         return _error(405, "preview_method_not_allowed")
     bearer = select_bearer_jwt(request)
@@ -219,7 +233,10 @@ async def serve_workspace_tool_preview(request: Request) -> JSONResponse:
     authority = principal.model_copy(deep=True)
 
     def still_authorized() -> bool:
-        return same_bearer() and _request_principal(request) is principal and principal == authority
+        return (
+            same_bearer() and _request_principal(request) is principal and principal == authority
+            and (ingress_path is None or bearer_only_ingress_path(request) == ingress_path)
+        )
 
     try:
         await run_in_threadpool(enforce_maintenance_for_principal, authority, fail_closed=True)
@@ -238,16 +255,38 @@ async def serve_workspace_tool_preview(request: Request) -> JSONResponse:
         resources = _published_resources(request, owner_id)
         if resources is None:
             return _error(503, "preview_service_unavailable")
-        backend = resources.db.ctx.idle_revision_backend(for_worker=True)
-        if backend is None:
-            return _error(503, "preview_service_unavailable")
 
         def still_published() -> bool:
             return _published_resources(request, owner_id) == resources
 
-        def still_ready() -> bool:
-            return still_published() and resources.db.ctx.idle_revision_backend(for_worker=True) is backend
+        prepared_pool = None
+        backend = resources.db.ctx.idle_revision_backend(for_worker=True)
+        if backend is None and ingress_path is not None:
+            prepared_pool = await prepare_workspace_preview_pin(
+                resources.db, owner_id=owner_id, can_attach=lambda: still_authorized() and still_published(),
+            )
+            if not still_authorized():
+                return _error(403, "preview_forbidden")
+            if prepared_pool is not None and still_published():
+                backend = resources.db.ctx.idle_revision_backend(for_worker=True)
+        if backend is None:
+            return _error(503, "preview_service_unavailable")
+        pool = backend.initialized_pool
+        if pool is None or (prepared_pool is not None and pool is not prepared_pool):
+            return _error(503, "preview_service_unavailable")
 
+        def still_published_pool() -> bool:
+            return (
+                still_published() and backend.initialized_pool is pool
+                and not (isinstance(pool, PostgreSQLConnectionPool) and pool.closed)
+                and (prepared_pool is None or is_published_content_backend(backend))
+            )
+
+        def still_ready() -> bool:
+            return still_published_pool() and resources.db.ctx.idle_revision_backend(for_worker=True) is backend
+
+        if not still_ready():
+            return _error(503, "preview_service_unavailable")
         hub = McpHubRepo(resources.pool)
         if not await hub.workspace_preview_storage_ready(require_candidate=selection.candidate_profile_id is not None):
             return _error(503, "preview_service_unavailable")
@@ -257,7 +296,7 @@ async def serve_workspace_tool_preview(request: Request) -> JSONResponse:
             return _error(503, "preview_service_unavailable")
         if not await read_workspace_preview_revision(
             resources.db, partial(resources.db.workspace_store.preview_storage_ready, owner_id=owner_id),
-            can_read=still_published,
+            can_read=still_published_pool,
         ) or not still_ready():
             return _error(503, "preview_service_unavailable")
         if not still_authorized():
@@ -265,7 +304,7 @@ async def serve_workspace_tool_preview(request: Request) -> JSONResponse:
         entries = await preview_workspace_tools(
             request, db=resources.db, hub_repo=hub, protocol=resources.protocol,
             conversation_id=selection.conversation_id, candidate_profile_id=selection.candidate_profile_id,
-            can_read=still_published,
+            can_read=still_published_pool,
         )
         if not still_authorized():
             return _error(403, "preview_forbidden")

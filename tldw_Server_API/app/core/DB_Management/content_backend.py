@@ -277,6 +277,14 @@ def clear_cached_backend() -> None:
     _retire_backend_pool(old_backend)
 
 
+def is_published_content_backend(backend: DatabaseBackend) -> bool:
+    """Compare to the published backend without loading config or initializing a pool."""
+    if _cache_lock is not None:
+        with _cache_lock:
+            return _cached_backend is backend
+    return _cached_backend is backend
+
+
 def get_content_backend(config: ConfigParser):
     """Return a DatabaseBackend instance for content storage if supported.
 

@@ -213,6 +213,11 @@ class PostgreSQLConnectionPool(ConnectionPool):
             pool_class.__qualname__,
         )
 
+    @property
+    def closed(self) -> bool:
+        """Whether the existing pool has stopped accepting checkouts."""
+        return self._closed or self._pool.closed
+
     def get_connection(self, *, timeout: float | None = None) -> Any:
         if self._closed:
             raise DatabaseError("Connection pool is closed")

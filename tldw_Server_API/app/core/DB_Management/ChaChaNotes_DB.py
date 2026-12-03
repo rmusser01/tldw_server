@@ -2072,6 +2072,8 @@ class CharactersRAGDB:
         if conn is not None and getattr(conn, "closed", False):
             if getattr(state, "borrowed", False):
                 raise CharactersRAGDBError("The borrowed database connection is closed")
+            if isinstance(state, ConnectionState) and state.prepared_checkout:
+                raise CharactersRAGDBError("The prepared database connection is closed")
             self._release_connection(conn, backend=backend)
             _disarm_legacy_checkout(state)
             conn = None
