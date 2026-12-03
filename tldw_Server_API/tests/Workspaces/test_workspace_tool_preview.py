@@ -17,7 +17,7 @@ import anyio
 import asyncpg
 import pytest
 from starlette.applications import Starlette
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 
 from tldw_Server_API.app.api.v1.API_Deps import workspace_tool_preview
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
@@ -49,13 +49,21 @@ _NON_ACCESS_CLASSES = {"key": "api_key", "local-session": "single_user_session"}
 _TEST_BEARER = "YQ.Yg.Yw"
 
 
-def _http_request(body=None, *, headers=None, verified=True, services=None) -> Request:
+def _http_request(body=None, *, headers=None, verified=True, services=None, disconnect=None) -> Request:
     app = Starlette()
     app.state.services = services
+    delivered = False
 
     async def receive():
+        nonlocal delivered
+        if delivered:
+            if disconnect is None:
+                await anyio.sleep_forever()
+            await disconnect.wait()
+            return {"type": "http.disconnect"}
         if body is None:
             pytest.fail("The preview read the body before admitting the caller")
+        delivered = True
         return {"type": "http.request", "body": body}
 
     request = Request({
@@ -1191,8 +1199,8 @@ def unmounted_preview_ingress(initialized_preview_app_services, monkeypatch):
     monkeypatch.setattr(workspace_tool_preview, "get_settings", lambda: SimpleNamespace(AUTH_MODE="multi_user"))
     monkeypatch.setattr(workspace_tool_preview, "verify_jwt_and_fetch_user", verified)
 
-    def make_request(body=b'{"conversation_id":"saved-chat"}'):
-        request = _http_request(body, services=initialized_preview_app_services)
+    def make_request(body=b'{"conversation_id":"saved-chat"}', *, disconnect=None):
+        request = _http_request(body, services=initialized_preview_app_services, disconnect=disconnect)
         request.scope["path"] = "/__test-preview__"
         request.app.state._tldw_bearer_only_ingress_path = request.scope["path"]
         classify_bearer_only_ingress(request)
@@ -1203,6 +1211,121 @@ def unmounted_preview_ingress(initialized_preview_app_services, monkeypatch):
             return await workspace_tool_preview.serve_workspace_tool_preview_ingress(request)
 
     return make_request, invoke
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_db", ["sqlite"], indirect=True)
+async def test_buffered_disconnect_stops_before_preview_resources(
+    unmounted_preview_ingress, preview_maintenance, monkeypatch,
+) -> None:
+    import asyncio
+
+    make_request, invoke = unmounted_preview_ingress
+    disconnect = asyncio.Event()
+    disconnect.set()
+    monkeypatch.setattr(
+        workspace_tool_preview, "_published_resources",
+        lambda *_args: pytest.fail("A disconnected request must not look up preview resources"),
+    )
+
+    with pytest.raises(ClientDisconnect):
+        await invoke(make_request(disconnect=disconnect))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("receive_fails", [False, True], ids=["extra-frame", "receive-failure"])
+async def test_preview_stops_if_post_body_receive_is_unavailable(receive_fails: bool) -> None:
+    async def receive():
+        if receive_fails:
+            raise RuntimeError("Private transport details")
+        return {"type": "http.request", "body": b""}
+
+    async def read(_still_connected=None):
+        pytest.fail("Preview must not start when the post-body receive is unavailable")
+
+    response = await workspace_tool_preview._run_preview_while_connected(Request({"type": "http"}, receive), read)
+    assert response.status_code == 503
+    assert json.loads(response.body) == {"error": "preview_service_unavailable"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", ["caller", "deadline"])
+async def test_preview_disconnect_does_not_mask_outer_cancellation(interrupt: str) -> None:
+    import asyncio
+
+    reading = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    deadline = asyncio.timeout(None)
+
+    async def receive():
+        await reading.wait()
+        # Queue independent cancellation before the awaiter can react to disconnect.
+        if interrupt == "caller":
+            loop.call_soon(owner.cancel, "request cancelled by caller")
+        else:
+            deadline.reschedule(loop.time())
+        return {"type": "http.disconnect"}
+
+    async def read(_still_connected=None):
+        reading.set()
+        await anyio.sleep_forever()
+
+    async def invoke():
+        async with deadline:
+            return await workspace_tool_preview._run_preview_while_connected(Request({"type": "http"}, receive), read)
+
+    owner = asyncio.create_task(invoke())
+    if interrupt == "caller":
+        with pytest.raises(asyncio.CancelledError, match="request cancelled by caller"):
+            await asyncio.wait_for(owner, 2)
+    else:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(owner, 2)
+        assert deadline.expired() and not owner.cancelled()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_db", ["sqlite"], indirect=True)
+@pytest.mark.parametrize("interrupt", ["disconnect", "caller"])
+async def test_interruption_blocks_ready_pin_handoff(
+    unmounted_preview_ingress, chat_db, preview_maintenance, monkeypatch, interrupt,
+) -> None:
+    import asyncio
+
+    make_request, invoke = unmounted_preview_ingress
+    disconnect, frame_delivered = asyncio.Event(), asyncio.Event()
+    request = make_request(disconnect=disconnect)
+    attach_decisions = []
+
+    async def receive():
+        message = await request.receive()
+        if message["type"] == "http.disconnect":
+            frame_delivered.set()
+        return message
+
+    async def prepare(_db, *, owner_id, can_attach):
+        assert owner_id == OWNER
+        attach_decisions.append(can_attach())
+        # A ready checkout can reach the predicate before it observes task cancellation.
+        if interrupt == "caller":
+            owner.cancel("request cancelled before handoff")
+        else:
+            with anyio.fail_after(2, shield=True):
+                disconnect.set()
+                await frame_delivered.wait()
+        attach_decisions.append(can_attach())
+        return None
+
+    monkeypatch.setattr(chat_db.ctx, "idle_revision_backend", lambda **_kwargs: None)
+    monkeypatch.setattr(workspace_tool_preview, "prepare_workspace_preview_pin", prepare)
+    owner = asyncio.create_task(invoke(Request(request.scope, receive)))
+    if interrupt == "caller":
+        with pytest.raises(asyncio.CancelledError, match="request cancelled before handoff"):
+            await owner
+    else:
+        with pytest.raises(ClientDisconnect):
+            await owner
+    assert attach_decisions == [True, False]
 
 
 @pytest.mark.asyncio
@@ -1382,10 +1505,16 @@ async def test_unmounted_ingress_prepares_an_idle_pin_without_leaking_capacity(
 @pytest.mark.postgres
 @pytest.mark.parametrize("chat_db", ["shared-postgres-nonowner-2"], indirect=True)
 @pytest.mark.parametrize("initialized_workspace_preview", ["separate-postgres"], indirect=True)
-@pytest.mark.parametrize("cancel_at", [None, "checkout", "reader"], ids=["admission", "cancel-checkout", "cancel-reader"])
+@pytest.mark.parametrize(("cancel_at", "trigger"), [
+    pytest.param(None, None, id="admission"),
+    pytest.param("checkout", "task", id="cancel-checkout"),
+    pytest.param("reader", "task", id="cancel-reader"),
+    pytest.param("checkout", "disconnect", id="disconnect-checkout"),
+    pytest.param("reader", "disconnect", id="disconnect-reader"),
+])
 async def test_signed_preview_prepares_pin_through_assembled_middleware(
     chat_db, migrated_runtime, initialized_preview_app_services, initialized_workspace_preview,
-    preview_maintenance, ingress_fallback_lookups, monkeypatch, cancel_at,
+    preview_maintenance, ingress_fallback_lookups, monkeypatch, cancel_at, trigger,
 ) -> None:
     """Join the real ingress gates and the non-owner checkout without registering a route."""
     import asyncio
@@ -1394,6 +1523,7 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
 
     from httpx import ASGITransport, AsyncClient
 
+    from tldw_Server_API.app.api.v1.utils.exception_handlers import client_disconnect_handler
     from tldw_Server_API.app.core.AuthNZ import User_DB_Handling as user_handling
     from tldw_Server_API.app.core.AuthNZ import jwt_service
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -1456,14 +1586,18 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
     backend = chat_db.backend
     pool = backend.initialized_pool
     assert pool is not None and pool.config.pool_size == 2
-    borrow, return_connection, execute = pool.get_connection, pool.return_connection, backend.execute
+    borrow, return_connection, discard_connection = pool.get_connection, pool.return_connection, pool.discard_connection
+    execute = backend.execute
     borrows, reader_roles, pins = [], [], []
     paused, resume, reader_returned = Event(), Event(), Event()
+    reader_discarded = Event()
     adapter_cancelled = Event()
+    disconnect = asyncio.Event()
     lease_events = {}
     lease_lock = Lock()
     revision_workers = []
     held_reader = None
+    reader_thread = None
     checkout_attempts = 0
     acquire, checkin = preview_pin._PinLease.acquire, preview_pin._PinLease._checkin
     hub_ready = McpHubRepo.workspace_preview_storage_ready
@@ -1493,9 +1627,17 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
         return conn
 
     def observe_return(conn):
+        is_held_reader = conn is held_reader and not reader_returned.is_set()
+        if is_held_reader:
+            assert get_ident() == reader_thread, "Only the reader may return its checkout"
         return_connection(conn)
-        if conn is held_reader:
+        if is_held_reader:
             reader_returned.set()
+
+    def observe_discard(conn):
+        if conn is held_reader:
+            reader_discarded.set()
+        discard_connection(conn)
 
     def observe_checkin(lease, conn, *, discard=False):
         try:
@@ -1525,11 +1667,12 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
         return await hub_ready(repo, require_candidate=require_candidate)
 
     def observe_reader(query, *args, **kwargs):
-        nonlocal held_reader
+        nonlocal held_reader, reader_thread
         # The committed query supplies its bound parameters; transaction setup does not.
         if args and kwargs.get("connection") is not None:
             if cancel_at == "reader" and not paused.is_set():
                 held_reader = kwargs["connection"]
+                reader_thread = get_ident()
                 paused.set()
                 resume.wait(10)
             reader_roles.append(execute(
@@ -1543,6 +1686,7 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
 
     monkeypatch.setattr(pool, "get_connection", observe_borrow)
     monkeypatch.setattr(pool, "return_connection", observe_return)
+    monkeypatch.setattr(pool, "discard_connection", observe_discard)
     monkeypatch.setattr(preview_pin._PinLease, "acquire", observe_preparation)
     monkeypatch.setattr(preview_pin._PinLease, "_checkin", observe_checkin)
     monkeypatch.setattr(McpHubRepo, "workspace_preview_storage_ready", observe_hub)
@@ -1569,6 +1713,9 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
             if is_cancellation_target:
                 adapter_cancelled.set()
             raise
+        except ClientDisconnect as exc:
+            assert trigger == "disconnect" and is_cancellation_target
+            response = await client_disconnect_handler(request, exc)
         await response(scope, receive, send)
 
     with app_main_isolated():
@@ -1595,6 +1742,24 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
                 async with asyncio.timeout(2):  # Shorter than the first request's preparation/read wait.
                     return await client.post(path, headers=headers, json=body)
 
+            async def post_with_disconnect():
+                async def disconnectable_probe(scope, receive, send):
+                    body_done = False
+
+                    async def receive_or_disconnect():
+                        nonlocal body_done
+                        if body_done:
+                            await disconnect.wait()
+                            return {"type": "http.disconnect"}
+                        message = await receive()
+                        body_done = message["type"] == "http.request" and not message.get("more_body", False)
+                        return message
+
+                    await probe(scope, receive_or_disconnect, send)
+
+                async with AsyncClient(transport=ASGITransport(app=disconnectable_probe), base_url="http://127.0.0.1") as wire:
+                    return await wire.post(path, headers=headers, json=body)
+
             if cancel_at is None:
                 lifecycle.draining = True
                 response = await post(headers)
@@ -1614,7 +1779,9 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
                 assert auth_reads == ["revocation", "user"] and not borrows
                 preview_maintenance["enabled"] = False
             else:
-                pending = asyncio.create_task(client.post(path, headers=headers, json=body))
+                pending = asyncio.create_task(
+                    post_with_disconnect() if trigger == "disconnect" else client.post(path, headers=headers, json=body),
+                )
                 try:
                     assert await anyio.to_thread.run_sync(paused.wait, 4)
                     (original_cleanup,) = lease_snapshot()
@@ -1624,10 +1791,18 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
                         assert (await overlap()).status_code == 503
                         assert checkout_attempts == expected_borrows and not reader_returned.is_set()
                     assert not pending.done()
-                    pending.cancel()
-                    with pytest.raises(asyncio.CancelledError):
-                        await pending
-                    assert adapter_cancelled.is_set()
+                    if trigger == "disconnect":
+                        disconnect.set()
+                        finished, _ = await asyncio.wait({pending}, timeout=2)
+                        assert finished, "Adapter did not stop on http.disconnect"
+                        response = await pending
+                        assert response.status_code == 499
+                        assert response.json()["error"]["code"] == "client_disconnected"
+                    else:
+                        pending.cancel()
+                        with pytest.raises(asyncio.CancelledError):
+                            await pending
+                        assert adapter_cancelled.is_set()
                     if cancel_at == "checkout":
                         assert not pins and not original_cleanup.is_set()
                         # Cancellation cannot make the still-borrowed slot available.
@@ -1636,7 +1811,9 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
                     else:
                         # The abandoned read must keep its own checkout, not the request's pin.
                         assert await anyio.to_thread.run_sync(original_cleanup.wait, 4)
-                        assert not reader_returned.is_set()
+                        assert not reader_returned.is_set() and not reader_discarded.is_set()
+                        assert held_reader is not None and held_reader is not pins[0] and not held_reader.closed
+                        assert held_reader.info.transaction_status.name == "INTRANS"
                 finally:
                     resume.set()
                     if not pending.done():
@@ -1652,7 +1829,9 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
                             for entered, finished in revision_workers if entered.is_set()
                         ]
                         assert pins_clean and all(readers_clean)
-                        assert held_reader is None or reader_returned.is_set()
+                        assert held_reader is None or (
+                            reader_roles and reader_returned.is_set() and not reader_discarded.is_set()
+                        )
                 assert len(pins) == (0 if cancel_at == "checkout" else 1)
 
             role = migrated_runtime.role

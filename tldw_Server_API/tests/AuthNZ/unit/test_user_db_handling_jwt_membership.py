@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from anyio import sleep_forever
 from fastapi import HTTPException
 from starlette.requests import Request
 
@@ -407,6 +408,8 @@ async def test_preview_ingress_preserves_canonical_membership_and_revocation(
 
     async def receive():
         nonlocal body_read
+        if body_read:
+            await sleep_forever()
         body_read = True
         return {"type": "http.request", "body": b'{"conversation_id":"saved-chat"}'}
 
@@ -414,6 +417,11 @@ async def test_preview_ingress_preserves_canonical_membership_and_revocation(
         assert strict is True
         events.append("maintenance")
         return {"enabled": admission == "maintenance"}
+
+    def missing_resources(_request, owner_id):
+        assert owner_id == "1"
+        events.append("resources")
+        return None
 
     serve_verified = preview_http._serve_verified_preview
 
@@ -431,6 +439,7 @@ async def test_preview_ingress_preserves_canonical_membership_and_revocation(
     monkeypatch.setattr(jwt_service, "get_jwt_service", lambda: jwt)
     monkeypatch.setattr(admin_system_ops_service, "get_maintenance_state", maintenance_state)
     monkeypatch.setattr(preview_http, "_serve_verified_preview", observe_adapter)
+    monkeypatch.setattr(preview_http, "_published_resources", missing_resources)
 
     async def terminal(scope, receive, send):
         request = Request(scope, receive)
@@ -451,7 +460,7 @@ async def test_preview_ingress_preserves_canonical_membership_and_revocation(
         [401] if denied else [503]
     )
     assert events == ({"revoked": ["revocation"], "single-user": [], "stale-verifier": []}.get(
-        admission, ["revocation", "user", "maintenance"],
+        admission, ["revocation", "user", "maintenance"] + (["resources"] if admission == "unready" else []),
     ))
     assert body_read == (admission == "unready")
     assert ingress_fallback_lookups == []

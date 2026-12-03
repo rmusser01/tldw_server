@@ -187,6 +187,17 @@
 - In a disposable lab, a neutral loopback handler used the assembled middleware and internal checkout helpers with Uvicorn 0.35.0 over HTTP/1.1. A real TCP close produced `http.disconnect`, but did not cancel the handler before the controlled database work was released. The handler did not mount or call the preview adapter or expose preview data.
 - During that interval, the pin and its distinct read-only reader used both slots of the two-slot PostgreSQL pool under the configured non-owner role. A third checkout timed out in 1.005 seconds in this run. Both slots recovered when the work finished. This measured local occupancy and recovery, not staging pool capacity, proxy behavior, or a deployed timeout guarantee. No preview route, binding writes, or live dispatch were enabled.
 
+## Stage 17: Post-Body Disconnect Handling
+
+**Status:** Implemented and verified locally. The preview route, binding writes, and live dispatch remain off.
+
+**ADR check:** No new ADR. This keeps [ADR-080](../../ADR/080-chacha-postgres-checkouts-owned-by-entry-points.md) checkout ownership and [Proposed ADR-121](../../ADR/121-workspace-tool-profile-admission.md) unchanged.
+
+- [x] Add regressions for a buffered disconnect and for ASGI `http.disconnect` during lease acquisition and an active reader. Cover a ready checkout racing disconnect and a simultaneous independent cancellation or deadline. Use the existing unmounted probes and disposable databases.
+- [x] Start one scoped receive watcher after the verified ingress has consumed and validated the body. Stop only the preview work on disconnect and use the existing `ClientDisconnect` handling. Reject attachment once the watcher reports a stop or the caller cancels, even if the checkout completed. The direct verified helper, caller cancellation, and deadlines keep their existing behavior.
+- [x] All 18 focused disposable PostgreSQL cases passed. With the assembled middleware and non-owner login, a disconnect prevents a pending lease from attaching, the operation returns its pin without returning or discarding the active reader's checkout, and the reader finishes and returns that checkout from its own worker. An overlapping request makes no extra checkout attempt; a fresh request succeeds after cleanup.
+- [x] All 123 SQLite, AuthNZ, and middleware cases and 17 Docs and Backlog guards passed. Compilation, Ruff, and the raw Bandit comparison found no new production issue. A separate neutral loopback probe used the adapter's watcher with a real TCP close over HTTP/1.1. It recovered the pin while the reader was still active and recovered both slots after the reader finished. This does not qualify a deployed proxy or a serving worker's pool capacity.
+
 ## Before Exposing Preview
 
 - Plan the operator rollout for the actual AuthNZ database. Do not treat a historical database restore or a period without revision triggers as covered by a successful comparison.
