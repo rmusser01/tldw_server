@@ -35,6 +35,7 @@ import { useChatSidebar } from "@/hooks/useFeatureFlags"
 import { useServerOnline } from "@/hooks/useServerOnline"
 import { ChatSidebar } from "@/components/Common/ChatSidebar"
 import { isMainChatRoute } from "./header-action-policy"
+import { useSidebarDrawerKind } from "./useSidebarDrawerKind"
 import { PageAssistLoader } from "@/components/Common/PageAssistLoader"
 import { useMobile } from "@/hooks/useMediaQuery"
 import { setSettingsReturnTo } from "@/utils/settings-return"
@@ -140,7 +141,6 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const isMobile = useMobile()
   useServerOnline()
   const location = useLocation()
-  const mobileSidebarPathRef = React.useRef(location.pathname)
   const sidebarRouteKey = JSON.stringify([
     location.key,
     location.pathname,
@@ -153,6 +153,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const pendingSidebarOpenRef = React.useRef<string | null>(null)
   const [chatBackgroundImage] = useSetting(CHAT_BACKGROUND_IMAGE_SETTING)
   const isChatScreen = location.pathname === "/chat"
+  const drawerKind = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobile, setSidebarOpen)
   const shouldRenderChatSidebar =
     showChatSidebar &&
     shellSidebarEnabled &&
@@ -218,17 +219,6 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
       setSidebarOpen(false)
     }
   }, [isMobile, showChatSidebar, sidebarOpen])
-
-  React.useEffect(() => {
-    if (!isMobile || !showChatSidebar) {
-      mobileSidebarPathRef.current = location.pathname
-      return
-    }
-    if (location.pathname !== mobileSidebarPathRef.current && sidebarOpen) {
-      setSidebarOpen(false)
-    }
-    mobileSidebarPathRef.current = location.pathname
-  }, [isMobile, showChatSidebar, sidebarOpen, location.pathname])
 
   React.useEffect(() => {
     if (typeof window === "undefined") return
@@ -441,8 +431,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
               {shortcutLoading && renderShortcutOverlay()}
             </div>
           </div>
-          {/* Mobile Drawer for ChatSidebar when the persistent sidebar is enabled */}
-          {shellSidebarEnabled && showChatSidebar && isMobile && (
+          {shellSidebarEnabled && drawerKind === "navigation" && (
             <Drawer
               title={mobileSidebarTitle}
               styles={{ header: { display: "none" }, body: { padding: 0, overflow: "hidden" } }}
@@ -462,8 +451,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
             </Drawer>
           )}
 
-          {/* Legacy Drawer sidebar - only shown when new ChatSidebar feature is disabled */}
-          {shellSidebarEnabled && !showChatSidebar && (
+          {shellSidebarEnabled && drawerKind === "legacy-chat" && (
             <Drawer
               title={
                 <div className="flex items-center justify-between">
@@ -575,7 +563,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
           )}
 
           {/* Quick Chat Helper floating button (legacy layout only) */}
-          {shellSidebarEnabled && !showChatSidebar && (
+          {shellSidebarEnabled && drawerKind === "legacy-chat" && (
             <QuickChatHelperButton
               ariaLabel={t(
                 "option:quickChatHelper.tooltipFloating",
