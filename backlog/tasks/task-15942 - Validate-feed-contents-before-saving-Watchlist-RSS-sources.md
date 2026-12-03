@@ -27,6 +27,8 @@ ADR required: no. ADR-026 already governs the tenant checks. Current dev sanitiz
 Live OPML import against an isolated SQLite watchlist saved https://xkcd.com/rss.xml and https://blog.rust-lang.org/feed.xml. It rejected https://rust-lang.org/ with Website guidance and no source record. A separate GET confirmed exactly two persisted sources in the watchlist.
 Verification on the dev-based candidate: 62 backend tests passed. Frontend verification passed 63 focused, 122 accessibility, and 57 scale tests. Scoped Bandit reported no new findings. Ruff lint and formatting passed for the new Python files.
 Draft PR against dev: https://github.com/rmusser01/tldw_server/pull/4171
+PR CI follow-up. Required Checks run 47047393601 flagged the OPML response type and the feed test fixture’s interaction with the HTTP mocking guard.
+Aligned the frontend OPML response type with the API counts and used the shared HTTP client factory with an in-memory transport in the regression fixture. The CI HTTP patch guard, WebUI typecheck, 26 backend tests, 12 frontend tests, Ruff, and scoped Bandit passed locally.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
