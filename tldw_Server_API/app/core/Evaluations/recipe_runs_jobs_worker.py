@@ -11,6 +11,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
     ABTestArm,
@@ -24,7 +25,6 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import get_content_backen
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
-    get_user_chacha_db_path,
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
@@ -35,6 +35,7 @@ from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution
 )
 from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality_execution import (
     execute_rag_answer_quality_recipe_run,
+    run_live_retrieval_request,
 )
 from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import (
     RECIPE_RUN_JOB_DOMAIN,
@@ -54,7 +55,6 @@ from tldw_Server_API.app.core.Persona.robustness_eval import (
     PersonaRobustnessCase,
     PersonaRobustnessEval,
 )
-from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _LOCAL_SUMMARIZATION_PROVIDERS = {
@@ -397,10 +397,7 @@ async def _run_unified_rag_request(
     user_id: str | None,
 ) -> dict[str, Any]:
     payload = request.model_dump(exclude_none=True) if hasattr(request, "model_dump") else dict(request)
-    response = await run_rag_pipeline(RagRunConfig.from_kwargs(
-        **payload,
-        media_db_path=get_user_media_db_path(user_id) if user_id else None,
-        notes_db_path=get_user_chacha_db_path(user_id) if user_id else None,
+    payload.update(
         enable_generation=False,
         enable_streaming=False,
         enable_intent_routing=False,
@@ -411,10 +408,8 @@ async def _run_unified_rag_request(
         enable_post_verification=False,
         adaptive_hybrid_weights=False,
         track_cost=False,
-    ))
-    if hasattr(response, "model_dump"):
-        return dict(response.model_dump(mode="json"))
-    return dict(response)
+    )
+    return await run_live_retrieval_request(request_payload=payload, user_id=user_id)
 
 
 def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1127,7 +1122,17 @@ def handle_recipe_run_job(
 ) -> dict[str, Any]:
     """Execute one queued recipe run and persist a normalized report shell."""
     payload = parse_recipe_run_job_payload(job.get("payload") or {})
-    resolved_user_id = user_id or payload.get("owner_user_id")
+    row_owner = str(job.get("owner_user_id") or "").strip()
+    injected_owner = str(user_id or "").strip()
+    resolved_user_id = row_owner or injected_owner
+    if not resolved_user_id:
+        # Legacy unowned Jobs may only use the configured single-user account.
+        settings = get_settings()
+        if settings.AUTH_MODE != "single_user":
+            raise RecipeRunJobError("recipe_job_owner_required", retryable=False)
+        resolved_user_id = str(settings.SINGLE_USER_FIXED_ID)
+    if any(owner and owner != resolved_user_id for owner in (injected_owner, payload["owner_user_id"])):
+        raise RecipeRunJobError("recipe_job_owner_mismatch", retryable=False)
     db = db or _get_db(user_id=resolved_user_id)
     service = service or _get_service(user_id=resolved_user_id, db=db)
     run_id = payload["run_id"]

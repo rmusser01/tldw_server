@@ -8,6 +8,10 @@ const i18nMocks = vi.hoisted(() => ({
   translations: {} as Record<string, string>
 }))
 
+vi.mock("../../shared/AudioProviderNotice", () => ({
+  AudioProviderNotice: () => <div data-testid="audio-provider-notice" />
+}))
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (_key: string, fallback?: string, options?: Record<string, unknown>) =>
@@ -164,6 +168,13 @@ describe("PipelineWizard", () => {
     expect(receipt).toHaveTextContent(
       "Sunday, July 12 at 6:00 PM PDT (America/Los_Angeles), collect updates from 8 sources, generate text show notes and audio as a two-host sportscast, targeting 20 minutes, then save and deliver them to Reports."
     )
+  })
+
+  it.each([false, true])("checks speech next to the audio option (audio on: %s)", (audioEnabled) => {
+    renderWizard({ initialStep: "briefing", initialDraft: { ...sportscastDraft, audioEnabled } })
+
+    expect(inDialog().getByRole("switch", { name: "Audio" })).toBeInTheDocument()
+    expect(inDialog().getByTestId("audio-provider-notice")).toBeInTheDocument()
   })
 
   it("requires a successful current-draft audio test before activation", async () => {

@@ -94,28 +94,29 @@ async def _close_response(response: Any) -> None:
         close()
 
 
-# A command's ChaCha work runs in these groups, each off the event loop in its own
-# operation (or an HTTP request's), so no checkout waits on the loop or spans the action.
-def _load_commands_and_save_new_session(
-    registry: VoiceCommandRegistry,
-    db: Any,
-    user_id: int,
-    persona_id: str | None,
-    new_session: VoiceSessionContext | None,
-) -> list[Any]:
-    commands = registry.load_user_commands(db, user_id, include_disabled=True, persona_id=persona_id)
-    if new_session is not None:
-        from .db_helpers import save_voice_session
-
-        save_voice_session(db, new_session)
-    return commands
-
-
-def _record_command_and_save_session(db: Any, session: VoiceSessionContext, **event: Any) -> None:
+async def _persist_session(
+    db: Any, session: VoiceSessionContext, event: dict[str, Any] | None = None
+) -> bool:
+    """Save the session before attempting its optional analytics event."""
     from .db_helpers import record_voice_command_event, save_voice_session
 
-    record_voice_command_event(db, **event)
-    save_voice_session(db, session)
+    @chacha_operation()
+    def write() -> None:
+        save_voice_session(db, snapshot)
+        if event is not None:
+            try:
+                record_voice_command_event(db, **event)
+            except Exception as exc:
+                logger.warning("Failed to record voice analytics ({})", type(exc).__name__)
+
+    try:
+        snapshot = session.model_copy(deep=True)
+        # Once queued, let the session write finish even if the request is cancelled.
+        await run_quiescent_operation(asyncio.to_thread(write))
+    except Exception as exc:
+        logger.error("Failed to save voice session ({})", type(exc).__name__)
+        return False
+    return True
 
 
 class VoiceCommandRouter:
@@ -212,17 +213,24 @@ class VoiceCommandRouter:
             session_id, user_id, metadata
         )
 
+        if db and created and not await _persist_session(db, session):
+            await self.session_manager.end_session(session.session_id)
+            return ActionResult(
+                success=False, action_type=ActionType.CUSTOM,
+                response_text="I couldn't save this voice session. The command was not run.",
+                error_message="Voice session could not be saved.",
+            ), session.session_id
+
         # Refresh registry from DB when available
         if db:
             try:
                 self.registry.load_defaults()
                 commands = await asyncio.to_thread(
-                    chacha_operation()(_load_commands_and_save_new_session),
-                    self.registry,
+                    chacha_operation()(self.registry.load_user_commands),
                     db,
                     user_id,
-                    persona_id,
-                    session.model_copy(deep=True) if created else None,
+                    include_disabled=True,
+                    persona_id=persona_id,
                 )
                 self.registry.apply_user_commands(user_id, commands, persona_id=persona_id)
             except Exception as e:
@@ -305,6 +313,7 @@ class VoiceCommandRouter:
 
             # Persist session + analytics when DB is available
             if db and parsed:
+                event = None
                 try:
                     command_name = None
                     if parsed.intent.command_id:
@@ -317,27 +326,25 @@ class VoiceCommandRouter:
                     if not command_name:
                         command_name = parsed.intent.action_config.get("action") or parsed.intent.action_type.value
 
-                    # Shielded once queued: a cancel lets the write finish, then propagates.
-                    await run_quiescent_operation(asyncio.to_thread(
-                        chacha_operation()(_record_command_and_save_session),
-                        db,
-                        session.model_copy(deep=True),
-                        command_id=parsed.intent.command_id,
-                        command_name=command_name,
-                        user_id=user_id,
-                        persona_id=persona_id,
-                        action_type=result.action_type,
-                        success=result.success,
-                        response_time_ms=result.execution_time_ms,
-                        session_id=session.session_id,
-                        resolution_type=(
-                            "direct_command"
-                            if parsed.intent.command_id
-                            else "planner_fallback"
-                        ),
-                    ))
-                except Exception as e:
-                    logger.warning(f"Failed to record voice analytics: {e}")
+                    event = {
+                        "command_id": parsed.intent.command_id,
+                        "command_name": command_name,
+                        "user_id": user_id,
+                        "persona_id": persona_id,
+                        "action_type": result.action_type,
+                        "success": result.success,
+                        "response_time_ms": result.execution_time_ms,
+                        "session_id": session.session_id,
+                        "resolution_type": "direct_command" if parsed.intent.command_id else "planner_fallback",
+                    }
+                except Exception as exc:
+                    logger.warning("Failed to prepare voice analytics ({})", type(exc).__name__)
+                if not await _persist_session(db, session, event):
+                    result = result.model_copy(update={
+                        "success": False,
+                        "response_text": f"{result.response_text} I couldn't save this voice session.",
+                        "error_message": "Voice session could not be saved.",
+                    })
 
             return result, session.session_id
 

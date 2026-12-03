@@ -1,4 +1,7 @@
 {
+  "dictionaries_stats_initialActivityFailed": {
+    "message": "Could not load activity."
+  },
   "quickIngest_metadata_source": {
     "message": "Source {{number}}"
   },

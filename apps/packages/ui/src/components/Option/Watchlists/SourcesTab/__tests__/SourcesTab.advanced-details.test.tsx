@@ -695,4 +695,18 @@ describe("SourcesTab advanced details disclosure", () => {
       })
     })
   })
+
+  it("says a feed is paused and resumes it without one request per feed", async () => {
+    const paused = { ...buildSource(101), active: false, status: "paused:404", consec_errors: 10 }
+    mocks.storeStateRef.current = baseState({ sources: [paused] })
+    mocks.fetchWatchlistSourcesMock.mockResolvedValue({ items: [paused], total: 1 })
+    mocks.updateWatchlistSourceMock.mockResolvedValue({ ...paused, active: true })
+    render(<SourcesTab />)
+
+    expect(await screen.findByText("Paused: Not found (404)")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Resume feed: Feed 101" }))
+
+    await waitFor(() => expect(mocks.updateWatchlistSourceMock).toHaveBeenCalledWith(101, { active: true }))
+    expect(mocks.getSourceSeenStatsMock).not.toHaveBeenCalled()
+  })
 })

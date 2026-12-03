@@ -1,12 +1,13 @@
 import React from "react";
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useQuery } from "@tanstack/react-query";
 import { ChatbooksPlaygroundPage } from "../ChatbooksPlaygroundPage";
 
@@ -170,6 +171,8 @@ const sanitizedExportError =
   "POST [server-endpoint] failed at [redacted-path] authorization=[redacted-secret]";
 
 describe("ChatbooksPlaygroundPage Jobs", () => {
+  afterEach(() => vi.useRealTimers());
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.capabilities.hasChatbooks = true;
@@ -194,6 +197,178 @@ describe("ChatbooksPlaygroundPage Jobs", () => {
       error: null,
       refetch: vi.fn(),
     } as any);
+  });
+
+  it.each([5, 50])(
+    "polls %i active jobs of each kind using two bounded lists, then stops",
+    async (count) => {
+      vi.useFakeTimers();
+      const jobs = Array.from({ length: count }, (_, index) => ({
+        ...exportJob,
+        job_id: `job-${index}`,
+        status: "in_progress",
+        progress_percentage: 25,
+      }));
+      const finished = jobs.map((job) => ({
+        ...job,
+        status: "completed",
+        progress_percentage: 100,
+      }));
+      for (const list of [
+        mocks.tldwClient.listChatbookExportJobs,
+        mocks.tldwClient.listChatbookImportJobs,
+      ]) {
+        list
+          .mockResolvedValueOnce({ jobs })
+          .mockResolvedValue({ jobs: finished });
+      }
+      mocks.tldwClient.getChatbookExportJob.mockImplementation(async (id) =>
+        finished.find((job) => job.job_id === id),
+      );
+      mocks.tldwClient.getChatbookImportJob.mockImplementation(async (id) =>
+        finished.find((job) => job.job_id === id),
+      );
+      await act(async () => {
+        render(<ChatbooksPlaygroundPage />);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_001);
+      });
+
+      expect(mocks.tldwClient.listChatbookExportJobs.mock.calls).toEqual([
+        [{ limit: 50, offset: 0 }],
+        [{ limit: 50, offset: 0 }],
+      ]);
+      expect(mocks.tldwClient.listChatbookImportJobs.mock.calls).toEqual(
+        mocks.tldwClient.listChatbookExportJobs.mock.calls,
+      );
+      expect(mocks.tldwClient.getChatbookExportJob).not.toHaveBeenCalled();
+      expect(mocks.tldwClient.getChatbookImportJob).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(35_000);
+      });
+      expect(mocks.tldwClient.listChatbookExportJobs).toHaveBeenCalledTimes(2);
+      expect(mocks.tldwClient.listChatbookImportJobs).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("retains export rows when their list fails, shows the new import, and retries", async () => {
+    vi.useFakeTimers();
+    const active = { ...exportJob, status: "in_progress" };
+    mocks.tldwClient.listChatbookExportJobs
+      .mockResolvedValueOnce({ jobs: [active] })
+      .mockRejectedValueOnce(new Error("Export status unavailable"))
+      .mockResolvedValue({
+        jobs: [{ ...exportJob, chatbook_name: "Recovered export" }],
+      });
+    mocks.tldwClient.listChatbookImportJobs
+      .mockResolvedValueOnce({ jobs: [] })
+      .mockResolvedValue({
+        jobs: [{ ...importJob, source_filename: "Updated independent import" }],
+      });
+    await act(async () => {
+      render(<ChatbooksPlaygroundPage />);
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Jobs" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_001);
+    });
+    expect(screen.getByText("Nightly account backup")).toBeVisible();
+    expect(screen.getByText("Updated independent import")).toBeVisible();
+    expect(screen.getByText("Export status unavailable")).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_001);
+    });
+    expect(screen.getByText("Recovered export")).toBeVisible();
+    expect(screen.queryByText("Export status unavailable")).toBeNull();
+  });
+
+  it("ignores an older deferred poll after an explicit refresh", async () => {
+    vi.useFakeTimers();
+    const active = { ...exportJob, status: "in_progress" };
+    let finishOld!: (value: { jobs: (typeof exportJob)[] }) => void;
+    const old = new Promise<{ jobs: (typeof exportJob)[] }>((resolve) => {
+      finishOld = resolve;
+    });
+    mocks.tldwClient.listChatbookExportJobs
+      .mockResolvedValueOnce({ jobs: [active] })
+      .mockReturnValueOnce(old)
+      .mockResolvedValue({
+        jobs: [{ ...exportJob, chatbook_name: "Newest export" }],
+      });
+    await act(async () => {
+      render(<ChatbooksPlaygroundPage />);
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Jobs" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_001);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    });
+    expect(screen.getByText("Newest export")).toBeVisible();
+    await act(async () => {
+      finishOld({ jobs: [{ ...exportJob, chatbook_name: "Stale export" }] });
+    });
+    expect(screen.queryByText("Stale export")).toBeNull();
+    expect(screen.getByText("Newest export")).toBeVisible();
+  });
+
+  it("does not refresh an old OpenWebUI scope after leaving during a poll", async () => {
+    vi.useFakeTimers();
+    const active = { ...importJob, status: "in_progress" };
+    let finish!: (value: { jobs: (typeof importJob)[] }) => void;
+    mocks.tldwClient.listChatbookImportJobs
+      .mockResolvedValueOnce({ jobs: [active] })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+    const view = render(<ChatbooksPlaygroundPage />);
+    await act(async () => {});
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_001);
+    });
+    expect(mocks.tldwClient.listChatbookImportJobs).toHaveBeenCalledTimes(2);
+    const scopeReads =
+      mocks.tldwClient.listOpenWebUIImportScopes.mock.calls.length;
+    view.unmount();
+    await act(async () => {
+      finish({ jobs: [{ ...importJob, status: "completed" }] });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35_000);
+    });
+    expect(mocks.tldwClient.listOpenWebUIImportScopes).toHaveBeenCalledTimes(
+      scopeReads,
+    );
+    expect(mocks.tldwClient.listChatbookImportJobs).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels the selected job and opens the list-provided import error detail", async () => {
+    mocks.tldwClient.listChatbookExportJobs
+      .mockResolvedValueOnce({
+        jobs: [{ ...exportJob, status: "in_progress" }],
+      })
+      .mockResolvedValue({ jobs: [{ ...exportJob, status: "cancelled" }] });
+    render(<ChatbooksPlaygroundPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Jobs" }));
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    fireEvent.click(cancel);
+    await waitFor(() =>
+      expect(mocks.tldwClient.cancelChatbookExportJob).toHaveBeenCalledWith(
+        exportJob.job_id,
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull(),
+    );
+    const details = screen.getByText("Technical details");
+    fireEvent.click(details);
+    expect(details.closest("details")).toHaveAttribute("open");
+    expect(mocks.tldwClient.getChatbookImportJob).not.toHaveBeenCalled();
   });
 
   it("uses the full width and exposes trustworthy export status at a glance", async () => {

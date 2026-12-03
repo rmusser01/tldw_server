@@ -31,31 +31,31 @@ from .backends.base import (
     BackendType,
     DatabaseBackend,
     QueryResult,
+    UniqueConstraintError,
 )
 from .backends.base import (
     DatabaseError as BackendDatabaseError,
 )
-from .backends.base import UniqueConstraintError
 from .backends.query_utils import (
     prepare_backend_many_statement,
     prepare_backend_statement,
     replace_collate_nocase,
     replace_insert_or_ignore,
 )
+from .prompt_studio_db.prompt_fields import _prepare_prompt_record_fields  # noqa: F401 - re-exported for endpoints
+from .prompt_studio_db.repositories.evaluations import EvaluationsRepository
+from .prompt_studio_db.repositories.jobs import JobsRepository
+from .prompt_studio_db.repositories.optimizations import OptimizationsRepository
+from .prompt_studio_db.repositories.projects import ProjectsRepository
+from .prompt_studio_db.repositories.prompt_versions import PromptVersionsRepository
+from .prompt_studio_db.repositories.prompts import PromptsRepository
+from .prompt_studio_db.repositories.signatures import SignaturesRepository
+from .prompt_studio_db.repositories.test_cases import TestCasesRepository
+from .prompt_studio_db.repositories.test_runs import TestRunsRepository
+from .prompt_studio_db.session import PromptStudioSessionOps
 
 # Local imports
 from .Prompts_DB import ConflictError, DatabaseError, InputError, PromptsDatabase, SchemaError
-from .prompt_studio_db.prompt_fields import _prepare_prompt_record_fields  # noqa: F401 - re-exported for endpoints
-from .prompt_studio_db.repositories.evaluations import EvaluationsRepository
-from .prompt_studio_db.session import PromptStudioSessionOps
-from .prompt_studio_db.repositories.jobs import JobsRepository
-from .prompt_studio_db.repositories.optimizations import OptimizationsRepository
-from .prompt_studio_db.repositories.test_cases import TestCasesRepository
-from .prompt_studio_db.repositories.prompts import PromptsRepository
-from .prompt_studio_db.repositories.projects import ProjectsRepository
-from .prompt_studio_db.repositories.signatures import SignaturesRepository
-from .prompt_studio_db.repositories.prompt_versions import PromptVersionsRepository
-from .prompt_studio_db.repositories.test_runs import TestRunsRepository
 
 _PROMPT_STUDIO_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -82,6 +82,19 @@ _PROMPT_STUDIO_NONCRITICAL_EXCEPTIONS = (
     SchemaError,
 )
 
+_MIGRATIONS_DIR = Path(__file__).with_name("migrations")
+
+
+def _read_prompt_studio_migrations(filenames: Iterable[str]) -> dict[str, str]:
+    """Read each required input before any Prompt Studio tables can be created."""
+    scripts = {}
+    for filename in filenames:
+        path = _MIGRATIONS_DIR / filename
+        try:
+            scripts[filename] = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise SchemaError(f"Cannot read required Prompt Studio migration {path}: {exc}") from exc  # noqa: TRY003
+    return scripts
 
 
 def _should_enable_prompt_studio_sqlite_wal() -> bool:
@@ -620,8 +633,6 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
         "completed_at",
     }
 
-    _MIGRATIONS_DIR = Path(__file__).parent / "migrations"
-
     def __init__(
         self,
         db_path: Union[str, Path],
@@ -659,10 +670,11 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
 
     # --- Schema management ---
     def _initialize_schema_postgres(self) -> None:
+        scripts = _read_prompt_studio_migrations(self._MIGRATION_FILES_SQL)
         with self.backend.transaction() as conn:
             self._ensure_extensions(conn)
             if not self.backend.table_exists('prompt_studio_projects', connection=conn):
-                self._apply_postgres_migrations(conn)
+                self._apply_postgres_migrations(conn, scripts)
             # Ensure auxiliary tables exist even on existing DBs (idempotency mapping)
             try:
                 self.backend.execute(
@@ -776,13 +788,8 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
         except BackendDatabaseError as exc:
             raise SchemaError(f"Failed enabling pgcrypto extension: {exc}") from exc  # noqa: TRY003
 
-    def _apply_postgres_migrations(self, conn) -> None:
-        for filename in self._MIGRATION_FILES_SQL:
-            migration_path = self._MIGRATIONS_DIR / filename
-            if not migration_path.exists():
-                logger.warning("Prompt Studio migration file missing: {}", migration_path)
-                continue
-            sql = migration_path.read_text()
+    def _apply_postgres_migrations(self, conn, scripts: dict[str, str]) -> None:
+        for filename, sql in scripts.items():
             statements = self._convert_sqlite_schema_to_postgres_statements(sql)
             for statement in statements:
                 try:
@@ -1003,6 +1010,14 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
     """
 
     _PROMPT_STUDIO_SCHEMA_VERSION = 1
+    _MIGRATION_FILES_SQL = (
+        "001_prompt_studio_schema.sql",
+        "003_prompt_studio_iterations.sql",  # The indexes reference this table.
+        "002_prompt_studio_indexes.sql",
+        "003_prompt_studio_triggers.sql",
+        "004_prompt_studio_fts.sql",
+        "006_prompt_studio_structured_prompts.sql",
+    )
 
     def _sqlite_journal_mode(self) -> str | None:
         if self.is_memory_db:
@@ -1032,6 +1047,10 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
 
     def _init_prompt_studio_schema(self):
         """Initialize Prompt Studio specific schema."""
+        skip_fts = os.getenv("SKIP_PROMPT_STUDIO_FTS", "").lower() == "true"
+        scripts = _read_prompt_studio_migrations(
+            name for name in self._MIGRATION_FILES_SQL if not (skip_fts and name == "004_prompt_studio_fts.sql")
+        )
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
@@ -1044,7 +1063,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
 
             if not cursor.fetchone():
                 logger.info("Initializing Prompt Studio schema...")
-                self._apply_prompt_studio_migrations(conn)
+                self._apply_prompt_studio_migrations(conn, scripts)
             # Ensure auxiliary tables exist even on existing DBs
             try:
                 cursor.execute(
@@ -1162,44 +1181,15 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         cursor.executemany(query, params_list)
         return cursor
 
-    def _apply_prompt_studio_migrations(self, conn: sqlite3.Connection):
-        """Apply Prompt Studio migration scripts."""
-        migrations_dir = Path(__file__).parent / "migrations"
-
-        # List of migration files in order (ensure iterations table exists before indexes)
-        migration_files = [
-            "001_prompt_studio_schema.sql",
-            "003_prompt_studio_iterations.sql",
-            "002_prompt_studio_indexes.sql",
-            "003_prompt_studio_triggers.sql",
-            "004_prompt_studio_fts.sql",
-            "006_prompt_studio_structured_prompts.sql",
-        ]
-        # Allow explicitly skipping FTS migrations when requested, but default to running them
-        try:
-            import os as _os
-            if _os.getenv("SKIP_PROMPT_STUDIO_FTS", "").lower() == "true":
-                migration_files = [mf for mf in migration_files if not mf.startswith("004_")]
-        except _PROMPT_STUDIO_NONCRITICAL_EXCEPTIONS:
-            pass
-
-        for migration_file in migration_files:
-            migration_path = migrations_dir / migration_file
-            if migration_path.exists():
-                logger.info(f"Applying migration: {migration_file}")
-                with open(migration_path) as f:
-                    migration_sql = f.read()
-
-                # Execute migration statements
-                try:
-                    conn.executescript(migration_sql)
-                    conn.commit()
-                    logger.info(f"Successfully applied {migration_file}")
-                except _PROMPT_STUDIO_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error(f"Failed to apply {migration_file}: {e}")
-                    raise SchemaError(f"Migration {migration_file} failed: {e}")  # noqa: B904, TRY003
-            else:
-                logger.warning(f"Migration file not found: {migration_path}")
+    def _apply_prompt_studio_migrations(self, conn: sqlite3.Connection, scripts: dict[str, str]) -> None:
+        """Apply the validated SQLite scripts in dependency order."""
+        for filename, sql in scripts.items():
+            logger.info("Applying migration: {}", filename)
+            try:
+                conn.executescript(sql)
+                conn.commit()
+            except sqlite3.Error as exc:
+                raise SchemaError(f"Migration {filename} failed: {exc}") from exc  # noqa: TRY003
 
     # --- Idempotency helpers (SQLite) ---
     ####################################################################################################################

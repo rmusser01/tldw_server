@@ -1042,10 +1042,9 @@ export const OutputsTab: React.FC = () => {
           data-testid="watchlists-outputs-delivery-issues-banner"
           title={t(
             "watchlists:outputs.deliveryIssuesBannerTitle",
-            "Delivery issues detected in {{count}} report{{plural}}.",
+            "Delivery issues detected in {{count}} reports.",
             {
-              count: outputsWithDeliveryIssues.length,
-              plural: outputsWithDeliveryIssues.length === 1 ? "" : "s"
+              count: outputsWithDeliveryIssues.length
             }
           )}
         >

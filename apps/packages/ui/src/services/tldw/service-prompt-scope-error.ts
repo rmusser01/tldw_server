@@ -104,6 +104,9 @@ export const isServicePromptRequestPath = (
   const pathname = readCanonicalPathname(path)
   if (!pathname) return false
   const requestMethod = String(method || "GET").toUpperCase()
+  if (pathname === "/api/v1/reading/items" || pathname === "/api/v1/reading/highlights" ||
+    /^\/api\/v1\/reading\/items\/[1-9][0-9]*\/highlights$/.test(pathname)) return requestMethod === "GET"
+  if (/^\/api\/v1\/reading\/highlights\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "DELETE"
   if (requestMethod === "GET" && /^\/api\/v1\/storage\/files\/[1-9][0-9]*\/download$/.test(pathname)) return true
   if (requestMethod === "GET" && (
     pathname === "/api/v1/agent-orchestration/projects" ||
@@ -111,9 +114,11 @@ export const isServicePromptRequestPath = (
     /^\/api\/v1\/agent-orchestration\/tasks\/[1-9][0-9]*$/.test(pathname) ||
     pathname === "/api/v1/acp/sessions"
   )) return true
+  if (/^\/api\/v1\/chat\/completions\/media\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "POST"
   if (requestMethod === "POST" && [
     "/api/v1/research-workspace/artifacts/generate", "/api/v1/quizzes/generate",
     "/api/v1/slides/generate/from-media", "/api/v1/audio/speech", "/api/v1/translate",
+    "/api/v1/buddies/import-preview", "/api/v1/buddies/import",
   ].includes(pathname)) return true
   if (/^\/api\/v1\/workspaces\/[^/]+\/outputs$/.test(pathname)) return requestMethod === "POST"
   if (/^\/api\/v1\/workspaces\/[^/]+\/outputs\/[A-Za-z0-9_-]+$/.test(pathname)) return requestMethod === "GET"
@@ -126,6 +131,8 @@ export const isServicePromptRequestPath = (
   const documentChatsPath = /^\/api\/v1\/media\/[1-9][0-9]*\/chat-conversations(\/[^/]+)?$/.exec(pathname)
   if (documentChatsPath) return requestMethod === (documentChatsPath[1] ? "PUT" : "GET")
   if (pathname === "/api/v1/chats/import" && requestMethod === "POST") return true
+  if (pathname === "/api/v1/reading/import") return requestMethod === "POST"
+  if (/^\/api\/v1\/reading\/import\/jobs\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "GET"
   const annotationsPath = /^\/api\/v1\/media\/[1-9][0-9]*\/annotations(?:\/(sync|[A-Za-z0-9_-]+))?$/.exec(pathname)
   if (annotationsPath) {
     if (!annotationsPath[1]) return ["GET", "POST"].includes(requestMethod)
@@ -281,7 +288,7 @@ export const isServicePromptRequestPath = (
       pathname === "/api/v1/notifications" ||
       pathname === "/api/v1/chats/" || pathname === "/api/v1/chats/conversations" ||
       /^\/api\/v1\/chats\/[^/]+\/messages$/.test(pathname) ||
-      /^\/api\/v1\/writing\/manuscripts\/(?:scenes\/[^/]+|projects\/[^/]+\/(?:characters|world-info))$/.test(pathname)
+      /^\/api\/v1\/writing\/manuscripts\/(?:scenes\/[^/]+|projects\/[^/]+\/(?:characters(?:\/relationships)?|world-info))$/.test(pathname)
     )
   }
   if (requestMethod !== "POST") return false

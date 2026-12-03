@@ -30,6 +30,7 @@ import {
   useWatchlistsViewport,
   WatchlistsHelpTooltip
 } from "../shared"
+import { AudioProviderNotice } from "../shared/AudioProviderNotice"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import {
   getFocusableActiveElement,
@@ -1188,10 +1189,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         confirmationItems.push(
           t(
             "watchlists:jobs.form.confirmationEmail",
-            "Email delivery will send each run to {{count}} recipient{{plural}}.",
+            "Email delivery will send each run to {{count}} recipients.",
             {
-              count: deliveryEmailRecipients.length,
-              plural: deliveryEmailRecipients.length === 1 ? "" : "s"
+              count: deliveryEmailRecipients.length
             }
           )
         )
@@ -1458,10 +1458,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     deliverySummaryParts.push(
       t(
         "watchlists:jobs.form.liveSummary.deliveryEmail",
-        "Deliver by email ({{count}} recipient{{plural}})",
+        "Deliver by email ({{count}} recipients)",
         {
-          count: deliveryEmailRecipients.length,
-          plural: deliveryEmailRecipients.length === 1 ? "" : "s"
+          count: deliveryEmailRecipients.length
         }
       )
     )
@@ -2099,6 +2098,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                 data-testid="job-form-audio-enabled-switch"
               />
             </div>
+            <div className="mb-3 empty:hidden"><AudioProviderNotice /></div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div>
                 <div className="mb-1 text-xs text-text-muted">

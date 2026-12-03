@@ -531,6 +531,26 @@ def sample_rag_request():
     }
 
 
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def wizard_edit_db(request, use_temp_evaluations_db, temp_db_path, monkeypatch):
+    """Run the authenticated wizard update through the configured database backend."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+    from tldw_Server_API.app.core.Evaluations.unified_evaluation_service import get_unified_evaluation_service_for_user
+
+    service = get_unified_evaluation_service_for_user(DatabasePaths.get_single_user_id())
+    if request.param == "sqlite":
+        yield service.db
+        return
+    backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    try:
+        monkeypatch.setattr(service, "db", EvaluationsDatabase(str(temp_db_path), backend=backend))
+        yield service.db
+    finally:
+        backend.get_pool().close_all()
+
+
 class TestUnifiedEvaluationCRUD:
     """Test CRUD operations for unified evaluations API"""
 
@@ -592,6 +612,40 @@ class TestUnifiedEvaluationCRUD:
         data = response.json()
         assert data["description"] == "Updated description"
         assert data["metadata"]["custom"]["updated"] is True
+
+    def test_patch_dataset_reference_checks_owner_and_preserves_omitted_fields(
+        self, client, auth_headers, sample_evaluation_request, sample_dataset_request, wizard_edit_db
+    ):
+        """A resource link edited in the wizard must round-trip through PATCH and GET."""
+        path = "/api/v1/evaluations"
+        dataset = client.post(f"{path}/datasets", headers=auth_headers, json=sample_dataset_request)
+        assert dataset.status_code == 201
+        dataset_id = dataset.json()["id"]
+        created = client.post(path, headers=auth_headers, json=sample_evaluation_request)
+        assert created.status_code == 201
+        target = f"{path}/{created.json()['id']}"
+        assert created.json()["dataset_id"] != dataset_id
+
+        def patch(changes):
+            return client.patch(target, headers=auth_headers, json=changes)
+
+        linked = patch({"dataset_id": dataset_id, "description": "Saved from wizard"})
+        assert linked.status_code == 200
+        assert linked.json()["dataset_id"] == dataset_id
+        assert client.get(target, headers=auth_headers).json()["dataset_id"] == dataset_id
+        assert patch({"description": "Revised"}).json()["dataset_id"] == dataset_id
+
+        foreign = wizard_edit_db.create_dataset(name="Foreign dataset", samples=[], created_by="different-owner")
+        for unavailable in (foreign, "missing-dataset"):
+            assert patch({"dataset_id": unavailable, "description": "Unapplied"}).status_code == 404
+            current = client.get(target, headers=auth_headers).json()
+            assert current["dataset_id"] == dataset_id
+            assert current["description"] == "Revised"
+
+        cleared = patch({"dataset_id": None})
+        assert cleared.status_code == 200
+        assert cleared.json()["dataset_id"] is None
+        assert client.get(target, headers=auth_headers).json()["dataset_id"] is None
 
     def test_delete_evaluation(self, client, auth_headers, sample_evaluation_request):
 

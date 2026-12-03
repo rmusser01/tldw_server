@@ -1,4 +1,3 @@
-import sys
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -27,7 +26,6 @@ from tldw_Server_API.app.core.DB_Management.media_db.legacy_wrappers import (
     ingest_article_to_db_new,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
-from tldw_Server_API.app.core.DB_Management.media_db.repositories import media_lookup_repository
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunks_repository import (
     ChunksRepository,
 )
@@ -543,6 +541,16 @@ def test_media_source_projection_is_explicit_bounded_and_uses_current_precedence
         assert "limit 1" in sql
         assert "dv.deleted = 0" in sql
         assert "t.deleted = 0" in sql
+
+        edited_text = "  Edited book text.\n"
+        db.apply_media_item_update(media_id=media_id, fields={"content": edited_text})
+        edited = lookup_repo.source_projection_by_id(media_id, max_chars=24, current_content_only=True)
+        assert edited["source_text"] == edited_text
+        assert edited["media_type"] == "text"
+
+        db.apply_media_item_update(media_id=media_id, fields={"content": ""})
+        empty = lookup_repo.source_projection_by_id(media_id, max_chars=24, current_content_only=True)
+        assert empty["source_text"] == ""
     finally:
         db.close_connection()
 
@@ -633,6 +641,37 @@ def test_postgres_media_source_projection_extracts_normalized_text_before_bound(
     assert "substr( coalesce(" in sql
     assert captured["params"] == (21, 9, "owner-1")
     assert captured["kwargs"] == {"log_errors": False}
+
+
+@pytest.mark.unit
+def test_postgres_saved_media_can_lock_the_active_owned_content() -> None:
+    captured = []
+
+    class _Cursor:
+        @staticmethod
+        def fetchone():
+            return {"id": 9, "media_type": "text", "source_text": "edited", "source_invalid": False}
+
+    class _PostgresSession:
+        backend_type = SimpleNamespace(name="POSTGRESQL")
+
+        @staticmethod
+        def execute_query(query, params, **kwargs):
+            captured.append((" ".join(str(query).split()).lower(), params, kwargs))
+            return _Cursor()
+
+    row = MediaLookupRepository(_PostgresSession()).source_projection_by_id(
+        9, max_chars=20, owner_user_id="owner-1", current_content_only=True, for_update=True,
+    )
+
+    assert row["source_text"] == "edited"
+    [(sql, params, kwargs)] = captured
+    assert "substr( m.content," in sql
+    assert "coalesce(cast(m.owner_user_id as text), m.client_id) = ?" in sql
+    assert "for no key update of m" in sql
+    assert "join" not in sql
+    assert params == (21, 9, "owner-1")
+    assert kwargs == {"log_errors": False}
 
 
 @pytest.mark.unit
@@ -788,11 +827,12 @@ def test_media_source_projection_repository_failure_is_fixed_and_redacted() -> N
 
 
 @pytest.mark.integration
-def test_media_listing_keeps_rows_with_unreadable_metadata(monkeypatch) -> None:
+def test_media_listing_keeps_rows_with_unreadable_metadata() -> None:
     """Malformed or undecodable metadata keeps its file alongside readable files."""
     db = MediaDatabase(db_path=":memory:", client_id="media-listing")
     try:
-        depth = sys.getrecursionlimit() + 1
+        # Exceed the native JSON decoder limit on each supported CPython version.
+        depth = 1_000_000
         nested = '{"nested":' + "[" * depth + "]" * depth + "}"
         expected = {}
         for title, raw, decoded in (
@@ -807,20 +847,9 @@ def test_media_listing_keeps_rows_with_unreadable_metadata(monkeypatch) -> None:
             assert stored.fetchone()["safe_metadata"] == raw  # nosec B101
             expected[media_id] = decoded
 
-        # The native JSON decoder's nesting limit differs across supported Python versions.
-        loads = media_lookup_repository.json.loads
-        recursion_errors = []
 
-        def decode(raw):
-            if raw == nested:
-                recursion_errors.append(raw)
-                raise RecursionError("Stored metadata exceeds the decoder's nesting limit")
-            return loads(raw)
-
-        monkeypatch.setattr(media_lookup_repository, "json", SimpleNamespace(loads=decode))
         files, _, _, _ = MediaLookupRepository(db).paginated_files()
         assert {row["id"]: row["safe_metadata"] for row in files} == expected  # nosec B101
-        assert recursion_errors == [nested]  # nosec B101
     finally:
         db.close_connection()
 

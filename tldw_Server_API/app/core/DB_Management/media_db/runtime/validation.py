@@ -122,6 +122,8 @@ class MediaDbReadLike(MediaDbLike, Protocol):
         self,
         include_deleted: bool = False,
         include_trash: bool = False,
+        *,
+        limit: int | None = None,
     ) -> list[str]:
         """Return distinct media type values."""
 
@@ -136,6 +138,8 @@ class MediaDbReadLike(MediaDbLike, Protocol):
         self,
         page: int = 1,
         results_per_page: int = 50,
+        *,
+        search: str | None = None,
     ) -> tuple[list[dict[str, Any]], int, int, int]:
         """Return paginated trashed media rows."""
 

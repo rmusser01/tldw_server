@@ -123,129 +123,101 @@ def migrate_sqlite_to_postgres(
     logger.info("Completed SQLite to PostgreSQL migration")
 
 
+# Insertion order follows the foreign keys. Nullable/defaulted child columns may
+# be absent in older databases and are copied when the source provides them.
+_WORKFLOW_REQUIRED_COLUMNS = {
+    "workflows": (
+        "id", "tenant_id", "name", "version", "owner_id", "visibility", "description",
+        "tags", "definition_json", "created_at", "updated_at", "is_active",
+    ),
+    "workflow_runs": ("run_id", "tenant_id", "status", "user_id", "inputs_json", "created_at"),
+    "workflow_step_runs": ("step_run_id", "tenant_id", "run_id", "step_id"),
+    "workflow_events": ("event_id", "tenant_id", "run_id", "event_seq", "event_type", "created_at"),
+    "workflow_artifacts": ("artifact_id", "tenant_id", "run_id", "created_at"),
+}
+
+
+def _workflow_source_tables(source: sqlite3.Connection) -> list[TableMeta]:
+    """Validate the five imported tables while the source snapshot is held."""
+    existing = {
+        row[0].lower() for row in source.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    tables = []
+    for name, required in _WORKFLOW_REQUIRED_COLUMNS.items():
+        if name not in existing:
+            raise ValueError(f"Workflows SQLite source is missing table {name}")
+        columns = [row["name"] for row in source.execute("SELECT name FROM pragma_table_info(?)", (name,))]
+        source_name = name
+        available = {column.lower() for column in columns}
+        if name == "workflow_step_runs" and "tenant_id" not in available:
+            # Read the v5 tenant backfill from the parent run without upgrading the source file.
+            source.execute(
+                "CREATE TEMP VIEW workflow_import_legacy_steps AS "
+                "SELECT s.*, r.tenant_id AS tenant_id FROM main.workflow_step_runs AS s "
+                "LEFT JOIN main.workflow_runs AS r ON r.run_id = s.run_id"
+            )
+            source_name = "workflow_import_legacy_steps"
+            columns.append("tenant_id")
+            available.add("tenant_id")
+        missing = set(required).difference(available)
+        if missing:
+            raise ValueError(f"Workflows SQLite table {name} is missing columns: {', '.join(sorted(missing))}")
+        # Definition imports have always used this explicit projection.
+        if name == "workflows":
+            columns = list(required)
+        tables.append(TableMeta(
+            name=name, source_name=source_name, columns=columns, pg_columns=columns.copy(),
+            pk_columns=[required[0]], sequence_columns=[],
+        ))
+    return tables
+
+
 def migrate_workflows_sqlite_to_postgres(
     sqlite_path: Path | str,
     postgres_config: DatabaseConfig,
     *,
     batch_size: int = 500,
 ) -> None:
-    """Copy workflows SQLite database contents into PostgreSQL."""
-
+    """Replace workflows for all owners from one SQLite snapshot in one PostgreSQL transaction."""
+    if postgres_config.backend_type != BackendType.POSTGRESQL:
+        raise ValueError("Workflow migration requires a PostgreSQL destination")
     sqlite_path = Path(sqlite_path)
     if not sqlite_path.exists():
-        raise FileNotFoundError(f'Workflows SQLite database not found: {sqlite_path}')
+        raise FileNotFoundError(f"Workflows SQLite database not found: {sqlite_path}")
+    if batch_size < 1:
+        raise ValueError("Workflow migration batch size must be positive")
 
-    logger.info('Starting migration of workflows database')
-    sqlite_conn = sqlite3.connect(str(sqlite_path))
-    sqlite_conn.row_factory = sqlite3.Row
-
-    backend = DatabaseBackendFactory.create_backend(postgres_config)
-    try:
-        # Initialise the PostgreSQL schema using the workflows adapter.
-        # Do NOT close the backend pool here; we still need it for copying rows.
-        _ = WorkflowsDatabase(db_path=':memory:', backend=backend)
-
-        with backend.transaction() as pg_conn:
-            for table in ('workflow_artifacts', 'workflow_events', 'workflow_step_runs', 'workflow_runs', 'workflows'):
-                backend.execute(f'DELETE FROM {table}', connection=pg_conn)  # nosec B608
-
-        cursor = sqlite_conn.execute("SELECT * FROM workflows")
-        with backend.transaction() as pg_conn:
-            insert_order = [
-                'tenant_id', 'name', 'version', 'owner_id', 'visibility', 'description', 'tags',
-                'definition_json', 'created_at', 'updated_at', 'is_active', 'id'
-            ]
-            while rows := cursor.fetchmany(batch_size):
-                params = []
-                for row in rows:
-                    values = []
-                    for col in insert_order:
-                        val = row[col]
-                        if col == 'is_active' and val is not None:
-                            val = bool(val)
-                        values.append(val)
-                    params.append(tuple(values))
-                backend.execute_many(
-                    (
-                        'INSERT INTO workflows ('
-                        'tenant_id, name, version, owner_id, visibility, description, tags, definition_json, '
-                        'created_at, updated_at, is_active, id'
-                        ') VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) '
-                        'ON CONFLICT (id) DO NOTHING'
-                    ),
-                    params,
+    logger.info("Starting migration of workflows database")
+    source_uri = f"{sqlite_path.resolve().as_uri()}?mode=ro"
+    with contextlib.closing(sqlite3.connect(source_uri, uri=True)) as source:
+        source.row_factory = sqlite3.Row
+        source.execute("BEGIN")
+        tables = _workflow_source_tables(source)
+        backend = DatabaseBackendFactory.create_backend(postgres_config)
+        try:
+            with backend.transaction() as pg_conn:
+                WorkflowsDatabase(backend=backend, schema_connection=pg_conn)
+                # Exclude concurrent replacements and ordinary writers while copying.
+                backend.execute(
+                    "LOCK TABLE workflows, workflow_runs, workflow_step_runs, workflow_events, workflow_artifacts "
+                    "IN SHARE ROW EXCLUSIVE MODE",
                     connection=pg_conn,
                 )
+                for table in reversed(tables):
+                    identifier = _escape_backend_identifier(backend, table.name)
+                    backend.execute(f"DELETE FROM {identifier}", connection=pg_conn)  # nosec B608
+                for table in tables:
+                    _copy_table(source, backend, pg_conn, table, batch_size, ignore_conflicts=False)
+                definitions = backend.execute('SELECT COUNT(*) FROM workflows', connection=pg_conn).scalar
+                runs = backend.execute('SELECT COUNT(*) FROM workflow_runs', connection=pg_conn).scalar
+        finally:
+            with contextlib.suppress(_MIGRATION_NONCRITICAL_EXCEPTIONS):
+                backend.get_pool().close_all()
 
-        for table in (
-            ('workflow_runs', 'run_id'),
-            ('workflow_step_runs', 'step_run_id'),
-            ('workflow_events', 'event_id'),
-            ('workflow_artifacts', 'artifact_id'),
-        ):
-            name, pk = table
-            columns = [col['name'] for col in sqlite_conn.execute(f'PRAGMA table_info("{name}")')]
-            select_sql = f'SELECT {", ".join(columns)} FROM "{name}"'  # nosec B608
-            cursor = sqlite_conn.execute(select_sql)
-            with backend.transaction() as pg_conn:
-                # Discover boolean columns for coercion
-                try:
-                    pg_cols_info = backend.get_table_info(name, connection=pg_conn)
-                    bool_cols = {
-                        (row.get('name') or '').lower()
-                        for row in pg_cols_info
-                        if isinstance(row.get('type'), str) and 'bool' in row['type'].lower()
-                    }
-                except _MIGRATION_NONCRITICAL_EXCEPTIONS:
-                    bool_cols = set()
-                while rows := cursor.fetchmany(batch_size):
-                    params = []
-                    for row in rows:
-                        vals = []
-                        for col in columns:
-                            v = row[col]
-                            if col.lower() in bool_cols and v is not None:
-                                if isinstance(v, bool):
-                                    vals.append(v)
-                                elif isinstance(v, (int,)):
-                                    vals.append(bool(v))
-                                elif isinstance(v, str) and v.strip().lower() in {'0','1','t','f','true','false'}:
-                                    vals.append(v.strip().lower() in {'1','t','true'})
-                                else:
-                                    vals.append(bool(v))
-                            else:
-                                vals.append(v)
-                        params.append(tuple(vals))
-                    placeholders = ', '.join(['%s'] * len(columns))
-                    backend.execute_many(
-                        (
-                            f'INSERT INTO {name} ({", ".join(columns)}) '  # nosec B608
-                            f'VALUES ({placeholders}) ON CONFLICT ({pk}) DO NOTHING'
-                        ),
-                        params,
-                        connection=pg_conn,
-                    )
-
-        with backend.transaction() as pg_conn:
-            result_runs = backend.execute(
-                'SELECT COUNT(*) AS cnt FROM workflow_runs',
-                connection=pg_conn,
-            )
-            result_defs = backend.execute(
-                'SELECT COUNT(*) AS cnt FROM workflows',
-                connection=pg_conn,
-            )
-        run_count = int(result_runs.scalar or 0)
-        def_count = int(result_defs.scalar or 0)
-        logger.info(
-            'Completed migration of workflows database ({} definitions, {} runs)',
-            def_count,
-            run_count,
-        )
-    finally:
-        with contextlib.suppress(_MIGRATION_NONCRITICAL_EXCEPTIONS):
-            backend.get_pool().close_all()
-        sqlite_conn.close()
+    logger.info(
+        "Completed migration of workflows database ({} definitions, {} runs)",
+        definitions, runs,
+    )
 
 
 def _introspect_sqlite_schema(
@@ -364,6 +336,8 @@ def _copy_table(
     meta: TableMeta,
     batch_size: int,
     user_id: str | None = None,
+    *,
+    ignore_conflicts: bool = True,
 ) -> None:
     sqlite_column_list = ', '.join(_sqlite_quote_identifier(col) for col in meta.columns)
     sqlite_table_name = _sqlite_quote_identifier(meta.source_name)
@@ -378,8 +352,10 @@ def _copy_table(
     placeholders = ', '.join(['%s'] * len(meta.pg_columns))
     insert_sql = (
         f'INSERT INTO {insert_table} ({insert_columns}) '  # nosec B608
-        f'VALUES ({placeholders}) ON CONFLICT DO NOTHING'
+        f'VALUES ({placeholders})'
     )
+    if ignore_conflicts:
+        insert_sql += ' ON CONFLICT DO NOTHING'
 
     # Discover boolean columns on the target table for type coercion
     try:
@@ -409,7 +385,7 @@ def _copy_table(
                             coerced = val
                         elif isinstance(val, (int,)):
                             coerced = bool(val)
-                        elif isinstance(val, str) and val.strip() in {'0', '1', 't', 'f', 'true', 'false'}:
+                        elif isinstance(val, str) and val.strip().lower() in {'0', '1', 't', 'f', 'true', 'false'}:
                             low = val.strip().lower()
                             coerced = low in {'1', 't', 'true'}
                         else:
@@ -480,7 +456,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--chacha-sqlite', help='Path to ChaChaNotes.db to migrate (optional)')
     parser.add_argument('--analytics-sqlite', help='Path to Analytics.db to migrate (optional)')
     parser.add_argument('--evaluations-sqlite', help='Path to evaluations.db to migrate (optional)')
-    parser.add_argument('--workflows-sqlite', help='Path to workflows.db to migrate (optional)')
+    parser.add_argument('--workflows-sqlite', help='Path to the shared workflows.db for a full workflow import')
     parser.add_argument('--pg-host', default='localhost')
     parser.add_argument('--pg-port', default=5432, type=int)
     parser.add_argument('--pg-database', default='tldw_content')
@@ -499,6 +475,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--log-level', default='INFO')
 
     args = parser.parse_args(argv)
+    if args.workflows_sqlite is not None and args.user_id is not None:
+        parser.error('--workflows-sqlite replaces workflows for all owners. Run it separately from --user-id.')
     log_level = args.log_level.upper()
     try:
         logger.level(log_level)

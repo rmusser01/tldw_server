@@ -444,9 +444,12 @@ async def resolve_chat_completion_target(state: ChatCompletionCall, deps: Any) -
 
 
 async def admit_chat_completion_request(state: ChatCompletionCall, deps: Any) -> None:
-    """Admission A3: apply slash commands, revalidate the injected request, then take the rate-limit slot."""
-    await _apply_chat_slash_command(state, deps)
+    """Validate client text and account for the full prompt in the rate limiter."""
+    if state.media_analysis_id is None:
+        await _apply_chat_slash_command(state, deps)
     await _revalidate_injected_request(state, deps)
+    if state.media_analysis_id is not None:
+        await deps._prepare_saved_media_analysis(state)
     await _admit_chat_rate_limits(state, deps)
 
 
@@ -724,6 +727,15 @@ async def _revalidate_injected_request(state: ChatCompletionCall, deps: Any) -> 
     state.request_json = json.dumps(state.validation_request_data.model_dump())
     request_json_bytes = state.request_json.encode()
     state.metrics.metrics.request_size_bytes.record(len(request_json_bytes))
+    # Admission (resource governor and legacy limiter), billing, the usage quota
+    # and queue admission all size this same body, which is serialised here and
+    # not again: estimate it once and let each of them read it.
+    try:
+        state._estimated_request_tokens = (
+            estimate_tokens_from_json(state.request_json) if state.request_json else 1000
+        )
+    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+        state._estimated_request_tokens = 1000
 
     try:
         # Validate overall request size (post-injection JSON)
@@ -806,7 +818,7 @@ async def _admit_chat_rate_limits(state: ChatCompletionCall, deps: Any) -> None:
 
     if rg_ready:
         # Estimate tokens for rate limiting (heuristic).
-        estimated_tokens = estimate_tokens_from_json(state.request_json)
+        estimated_tokens = state._estimated_request_tokens
         try:
             # Derive policy_id from middleware route_map when present.
             policy_id = str(
@@ -921,7 +933,7 @@ async def _admit_chat_rate_limits(state: ChatCompletionCall, deps: Any) -> None:
         active_count = await _increment_active_request(state.user_id)
         try:
             # Estimate tokens for rate limiting (heuristic).
-            estimated_tokens = estimate_tokens_from_json(state.request_json)
+            estimated_tokens = state._estimated_request_tokens
 
             # In TEST_MODE, avoid cross-test flakiness by scoping limiter to this request
             # when no explicit conversation_id is provided. This prevents cumulative
@@ -1161,6 +1173,10 @@ async def _moderate_chat_input(state: ChatCompletionCall, deps: Any) -> None:
             self_monitoring_service=state._self_mon_service,
             dependent_user_id=state._dep_user_id,
             chat_type=state.input_moderation_chat_type,
+            # With the conversation's database, turns the client resent from
+            # saved history are not moderated a second time.
+            chat_db=state.chat_db,
+            loop=state.current_loop,
         )
         if state.request_data.tldw_history_server_existing_input_v1 is not None and (
             len(state.validation_request_data.messages) != len(state.request_data.messages) + 1

@@ -272,18 +272,16 @@ class _WFRecurringScheduler:
             logger.info(f"Workflows scheduler: registered {loaded} schedule(s)")
 
     def _schedule_scan_user_ids(self) -> list[int]:
+        from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_cached
+
         fallback_user_id = DatabasePaths.get_single_user_id()
         if self._db.backend.config.backend_type == BackendType.POSTGRESQL:
             return [fallback_user_id]
         user_ids = {fallback_user_id}
         try:
+            # The directory listing rarely changes between rescans; read it through the shared TTL cache.
             base = DatabasePaths.get_user_db_base_dir()
-            for p in base.iterdir():
-                if p.is_dir():
-                    try:
-                        user_ids.add(int(p.name))
-                    except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
-                        continue
+            user_ids.update(enumerate_user_ids_cached(base))
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"Workflows scheduler: failed to enumerate user dirs: {exc}")
         return sorted(user_ids)

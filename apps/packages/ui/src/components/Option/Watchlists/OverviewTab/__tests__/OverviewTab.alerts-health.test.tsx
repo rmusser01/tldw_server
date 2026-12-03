@@ -236,6 +236,19 @@ describe("OverviewTab alert and health summary", () => {
     expect(screen.queryByText("Setup complete")).not.toBeInTheDocument()
   })
 
+  it("does not call an overdue run a clean bill of health", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      jobs: { nextRunAt: "2020-01-01T00:00:00Z" }
+    }))
+
+    render(<OverviewTab />)
+
+    const attention = await screen.findByTestId("watchlists-overview-attention")
+    expect(screen.queryByTestId("watchlists-overview-all-clear")).not.toBeInTheDocument()
+    fireEvent.click(within(attention).getByRole("button", { name: /^Overdue, was due/ }))
+    expect(mocks.setActiveTabMock).toHaveBeenCalledWith("jobs")
+  })
+
   it("leads a new Watchlist to setup instead of reporting on nothing", async () => {
     mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
       sources: { total: 0, healthy: 0 },

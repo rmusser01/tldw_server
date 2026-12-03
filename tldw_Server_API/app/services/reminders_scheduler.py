@@ -145,13 +145,12 @@ class _RemindersScheduler:
         return self._db_cache[user_id]
 
     def _enumerate_user_ids(self) -> set[int]:
+        from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_cached
+
         user_ids: set[int] = set()
         try:
             base = DatabasePaths.get_user_db_base_dir()
-            for entry in base.iterdir():
-                if entry.is_dir():
-                    with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-                        user_ids.add(int(entry.name))
+            user_ids.update(enumerate_user_ids_cached(base))
         except _NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Reminders scheduler: failed to enumerate user dirs: {}", exc)
         with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):

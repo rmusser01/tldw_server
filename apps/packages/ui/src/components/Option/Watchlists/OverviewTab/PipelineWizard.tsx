@@ -27,6 +27,7 @@ import {
   type ScheduleIntervalUnit,
   type WeekdayToken
 } from "../JobsTab/schedule-utils"
+import { AudioProviderNotice } from "../shared/AudioProviderNotice"
 import { buildBriefingReceiptModel } from "../shared/briefing-receipt"
 import { toPipelineJobCreatePayload } from "./pipeline-contract"
 import {
@@ -1300,6 +1301,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
               </div>
               <Switch className={TOUCH_TARGET_CLASS} aria-label={t("watchlists:overview.pipelineSetup.fields.includeAudio", "Audio")} checked={draft.audioEnabled} onChange={(checked) => updateDraft({ audioEnabled: checked, audioSpeakers: checked ? createSpeakers(currentSpeakerCount, draft.audioSpeakers, getSpeakerLabel, getSpeakerRole) : [] })} />
             </div>
+            <AudioProviderNotice />
             {draft.audioEnabled && (
               <div className="space-y-4">
                 <div className="grid gap-3 sm:grid-cols-2">

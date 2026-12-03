@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import type { PendingMfaLogin } from "@/services/tldw/TldwAuth"
 
 const routerMock = vi.hoisted(() => ({ push: vi.fn(), query: {} as Record<string, unknown> }))
 vi.mock("next/router", () => ({ useRouter: () => routerMock }))
@@ -32,6 +33,16 @@ vi.mock("@web/components/navigation/RouteRedirect", () => ({
 }))
 
 import LoginPage from "../../pages/login"
+
+async function openChallenge(verify: PendingMfaLogin["verify"]) {
+  authMock.login.mockResolvedValueOnce({ mfa_required: true, verify })
+  const view = render(<LoginPage key="first" />)
+  fireEvent.change(await screen.findByLabelText("Username"), { target: { value: "enrolled" } })
+  fireEvent.change(screen.getByLabelText("Password"), { target: { value: "fixture-password" } })
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+  const code = await screen.findByLabelText("Authenticator or backup code")
+  return { code, view }
+}
 
 describe("LoginPage (#2919)", () => {
   beforeEach(() => {
@@ -99,6 +110,76 @@ describe("LoginPage (#2919)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Login failed. Check your credentials."
     )
+    expect(routerMock.push).not.toHaveBeenCalled()
+  })
+
+  it("waits for the second factor, accepts a retry and navigates home once", async () => {
+    const verify = vi.fn().mockRejectedValueOnce(Object.assign(new Error("Invalid MFA token"), { status: 401 })).mockResolvedValueOnce(undefined)
+    const { code } = await openChallenge(verify)
+    expect(routerMock.push).not.toHaveBeenCalled()
+    fireEvent.change(code, { target: { value: "incorrect" } })
+    fireEvent.click(screen.getByRole("button", { name: "Verify code" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("Incorrect code")
+    expect(routerMock.push).not.toHaveBeenCalled()
+    fireEvent.change(code, { target: { value: "fixture-backup" } })
+    fireEvent.keyDown(code, { key: "Enter", code: "Enter" })
+    await waitFor(() => expect(routerMock.push).toHaveBeenCalledWith("/"))
+    expect(routerMock.push).toHaveBeenCalledTimes(1)
+    expect(authMock.login).toHaveBeenCalledTimes(1)
+  })
+
+  it("returns to password sign-in when a pending second factor is cancelled", async () => {
+    const verify = vi.fn()
+    await openChallenge(verify)
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByLabelText("Authenticator or backup code")).toBeNull())
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeEnabled()
+    expect(verify).not.toHaveBeenCalled()
+    expect(routerMock.push).not.toHaveBeenCalled()
+  })
+
+  it("dismisses an outstanding prompt when the account changes", async () => {
+    const verify = vi.fn()
+    await openChallenge(verify)
+    fireEvent(window, new CustomEvent("tldw:auth-principal-changed"))
+    await waitFor(() => expect(screen.queryByLabelText("Authenticator or backup code")).toBeNull())
+    expect(verify).not.toHaveBeenCalled()
+    expect(routerMock.push).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])("keeps the verified navigation through a form remount only after its session was saved (%s)", async saved => {
+    let release!: () => void
+    let signal: AbortSignal | undefined
+    const held = new Promise<void>(resolve => { release = resolve })
+    const verify = vi.fn(async (_code: string, lifetime: AbortSignal, onSessionSaved?: () => void) => {
+      signal = lifetime
+      if (saved) onSessionSaved?.()
+      await held
+      if (lifetime.aborted) throw new Error("Cancelled")
+    })
+    const { code, view } = await openChallenge(verify)
+    fireEvent.change(code, { target: { value: "fixture-code" } })
+    fireEvent.click(screen.getByRole("button", { name: "Verify code" }))
+    await waitFor(() => expect(verify).toHaveBeenCalledOnce())
+    view.rerender(<LoginPage key="replacement" />)
+    expect(signal?.aborted).toBe(!saved)
+    await act(async () => { release(); await held })
+    if (saved) await waitFor(() => expect(routerMock.push).toHaveBeenCalledWith("/"))
+    else expect(routerMock.push).not.toHaveBeenCalled()
+  })
+
+  it("cancels while verification is pending and stays on sign-in when its reply arrives", async () => {
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    const verify = vi.fn((_code: string, _signal: AbortSignal) => held)
+    const { code } = await openChallenge(verify)
+    fireEvent.change(code, { target: { value: "fixture-code" } })
+    fireEvent.click(screen.getByRole("button", { name: "Verify code" }))
+    await waitFor(() => expect(verify).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByLabelText("Authenticator or backup code")).toBeNull())
+    expect(verify.mock.calls[0][1].aborted).toBe(true)
+    await act(async () => { release(); await held })
     expect(routerMock.push).not.toHaveBeenCalled()
   })
 

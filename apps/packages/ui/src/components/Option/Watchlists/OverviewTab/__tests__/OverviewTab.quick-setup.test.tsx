@@ -32,6 +32,8 @@ const mocks = vi.hoisted(() => ({
   selectedWatchlistId: 42 as number | null
 }))
 
+vi.mock("../../shared/AudioProviderNotice", () => ({ AudioProviderNotice: () => null }))
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { resolvedLanguage: "en-US", language: "en-US", dir: () => "ltr" },

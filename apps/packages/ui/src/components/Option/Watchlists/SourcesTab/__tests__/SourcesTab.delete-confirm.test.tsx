@@ -33,19 +33,13 @@ const mocks = vi.hoisted(() => ({
   updateWatchlistSourceMock: vi.fn(),
   showUndoNotificationMock: vi.fn(),
   modalConfirmMock: vi.fn(),
-  storeStateRef: { current: {} as Record<string, any> },
-  tMock: (key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-    if (typeof defaultValue !== "string") return key
-    if (!options) return defaultValue
-    return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options[token] ?? ""))
-  }
+  storeStateRef: { current: {} as Record<string, any> }
 }))
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: mocks.tMock
-  })
-}))
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return { useTranslation: () => ({ t: watchlistsT }) }
+})
 
 vi.mock("antd", () => {
   const Button = ({ children, onClick, loading, disabled, danger: _danger, ...rest }: any) => (

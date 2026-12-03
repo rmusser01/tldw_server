@@ -97,6 +97,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_ops 
     delete_claim_cluster_link,
     get_claim_cluster,
     get_claim_cluster_link,
+    list_claim_cluster_ids_for_media,
     list_claim_cluster_links,
     list_claim_cluster_members,
     list_claim_clusters,
@@ -1501,7 +1502,8 @@ class MediaDatabase:
         merge_parent_uuid TEXT,
         FOREIGN KEY (table_id) REFERENCES data_tables(id) ON DELETE CASCADE
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_columns_table_column ON data_table_columns(table_id, column_id);
+    CREATE INDEX IF NOT EXISTS idx_data_table_columns_table_column ON data_table_columns(table_id, column_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_columns_table_column_live ON data_table_columns(table_id, column_id) WHERE deleted = 0;
     CREATE INDEX IF NOT EXISTS idx_data_table_columns_table_position ON data_table_columns(table_id, position);
     CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_columns_table_position_live ON data_table_columns(table_id, position) WHERE deleted = 0;
 
@@ -1521,7 +1523,8 @@ class MediaDatabase:
         merge_parent_uuid TEXT,
         FOREIGN KEY (table_id) REFERENCES data_tables(id) ON DELETE CASCADE
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_rows_table_row ON data_table_rows(table_id, row_id);
+    CREATE INDEX IF NOT EXISTS idx_data_table_rows_table_row ON data_table_rows(table_id, row_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_rows_table_row_live ON data_table_rows(table_id, row_id) WHERE deleted = 0;
     CREATE INDEX IF NOT EXISTS idx_data_table_rows_table_index ON data_table_rows(table_id, row_index);
     CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_rows_table_index_live ON data_table_rows(table_id, row_index) WHERE deleted = 0;
 
@@ -2201,6 +2204,7 @@ class MediaDatabase:
     create_claim_cluster_link = create_claim_cluster_link
     delete_claim_cluster_link = delete_claim_cluster_link
     list_claim_cluster_members = list_claim_cluster_members
+    list_claim_cluster_ids_for_media = list_claim_cluster_ids_for_media
     create_claim_cluster = create_claim_cluster
     add_claim_to_cluster = add_claim_to_cluster
     rebuild_claim_clusters_exact = rebuild_claim_clusters_exact

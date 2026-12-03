@@ -149,7 +149,7 @@ export const TutorialPrompt: React.FC<{ excludedRoutes?: readonly string[] }> = 
 
       api.info({
         key: NOTIFICATION_KEY,
-        message: (
+        title: (
           <span className="font-medium">
             {t("tutorials:prompt.title", "New to this page?")}
           </span>
@@ -164,7 +164,7 @@ export const TutorialPrompt: React.FC<{ excludedRoutes?: readonly string[] }> = 
             <GraduationCap className="size-4 text-primary" />
           </div>
         ),
-        btn: (
+        actions: (
           <Space>
             <Button size="small" onClick={handleDismiss}>
               {t("tutorials:prompt.dismiss", "Not now")}

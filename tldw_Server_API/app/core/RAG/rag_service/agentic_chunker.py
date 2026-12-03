@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import re
 import time
 from collections.abc import Iterator
@@ -172,6 +173,7 @@ def _resolve_agentic_request_contract(
     top_k: int,
     min_score: float,
     index_namespace: str | None,
+    user_id: str | None,
     resolved_request: ResolvedRAGRequest | None,
     retrieval_plan: RetrievalPlan | None,
 ) -> tuple[ResolvedRAGRequest, RetrievalPlan]:
@@ -189,8 +191,8 @@ def _resolve_agentic_request_contract(
             },
             index_namespace=index_namespace,
             rag_profile=None,
-            user_id=None,
-            feedback_user_id=None,
+            user_id=user_id,
+            feedback_user_id=user_id,
         )
     if retrieval_plan is None:
         retrieval_plan = build_retrieval_plan(resolved_request)
@@ -240,6 +242,7 @@ async def agentic_rag_pipeline(
     top_k: int = 10,
     min_score: float = 0.0,
     index_namespace: str | None = None,
+    user_id: str | None = None,
     # agentic config
     agentic: AgenticConfig | None = None,
     # generation config passthrough
@@ -284,6 +287,7 @@ async def agentic_rag_pipeline(
         top_k=top_k,
         min_score=min_score,
         index_namespace=index_namespace,
+        user_id=user_id,
         resolved_request=resolved_request,
         retrieval_plan=retrieval_plan,
     )
@@ -496,7 +500,12 @@ async def agentic_rag_pipeline(
         length = str(len(d.content or ""))
         return f"{d.id}|{created}|{length}"
 
-    key_raw = "|".join([effective_query.strip().lower()] + sorted(_hashable_doc(d) for d in docs[: cfg.top_k_docs]))
+    key_raw = json.dumps([
+        resolved_request.user_id,
+        effective_index_namespace,
+        effective_query.strip().lower(),
+        sorted(_hashable_doc(d) for d in docs[: cfg.top_k_docs]),
+    ])
     cache_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
     agentic_embedding_metadata: dict[str, Any] = {}
     use_ephemeral_cache = not (
