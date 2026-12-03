@@ -291,7 +291,7 @@
     "message": "Character chat model setup needs attention."
   },
   "characterChatFailure_reviewModelSettings": {
-    "message": "Review the selected model and its provider in Model settings."
+    "message": "Open model settings to review the selected model and provider."
   },
   "characterChatFailure_providerUnconfigured_message": {
     "message": "Open model settings and configure the selected model provider. Your character chat state and draft are kept so you can return and try again."

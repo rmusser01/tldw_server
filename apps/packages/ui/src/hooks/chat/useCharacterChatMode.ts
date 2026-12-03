@@ -46,6 +46,7 @@ import {
 } from "@/hooks/chat/abort-turn-cleanup";
 import { resolveSavedDegradedCharacterPersist } from "@/hooks/chat/characterPersistOutcome";
 import { createCharacterEmoteStream } from "@/hooks/chat/character-emote-stream";
+import { NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage } from "./native-character-preflight";
 import type { Character } from "@/types/character";
 import type { CharacterEmoteEvent } from "@/utils/character-emotes";
 import type { ChatScope } from "@/types/chat-scope";
@@ -294,10 +295,17 @@ export const formatCharacterChatFailureToast = (error: unknown, t: TFunction) =>
     ? {
         message: recovery.summary,
         description: t("playground:characterChatFailure.reviewModelSettings", {
-          defaultValue: "Review the selected model and its provider in Model settings.",
+          defaultValue: "Open model settings to review the selected model and provider.",
         }),
       }
     : { message, description: formatServerRequestErrorToast(error, recovery.summary, t) };
+};
+
+export const formatNativeCharacterFailureToast = (error: unknown, t: TFunction, beforeAdmission = false) => {
+  const description = describeChatRequestScopeChange(error, t, beforeAdmission) ?? nativeCharacterPreflightMessage(error, t);
+  return description
+    ? { message: t("error"), description }
+    : formatCharacterChatFailureToast(error instanceof NativeHistoryRoleplaySendError ? error.cause : error, t);
 };
 
 export const buildCharacterChatAssistantErrorContent = (

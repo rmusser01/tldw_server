@@ -28,6 +28,8 @@ Report a first-page Notes export request failure as an error in Markdown, CSV, a
 - [x] #10 Restore still-owned side-panel drafts after an explicit scope refusal while preparing RAG or vision, with the same plain explanation as full Chat.
 - [x] #11 Keep unsent compact website drafts after Stop or an explicit scope refusal during context preparation. Use shared recovery copy for compact website, vision, and preset request failure toasts.
 - [x] #12 Explain failed Notes study-pack and flashcard transfers in plain language while preserving browser storage guidance and silent cancellation.
+- [x] #13 Restore the original composer draft after a confirmed failed saved-chat settings read before admission on full Chat and compact Chat.
+- [x] #14 Use shared recovery guidance for saved character, Compare, and other Chat failure notifications and queued-send feedback. Preserve the existing saved action hints, admission recovery, and internal statuses.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -49,12 +51,14 @@ The compact RAG/vision sender has its own pre-admission scope lease in useMessag
 The latest pass adds shared recovery copy for image requests, character reply fallbacks, and opening linked Chat from Notes. Compact RAG and vision return the original draft guard on a typed scope rejection before admission. The targeted suites passed 606 tests in 20 files. All 36 updated English strings match the extension mirror. The patch copy lint passed. Scoped ESLint and shared UI typecheck matched the baseline; Bandit found no Python.
 Q14 continuation. Legacy compact website retrieval can roll back an unadmitted question and return a value interpreted as success. Return the original draft guard for verified pre-answer scope refusals, preserve the stop action, and use shared recovery copy for the remaining compact stream fallbacks. Preserve authored local transfer guidance while routing Notes transfer request errors through the shared formatter.
 The compact website composer rolls back its optimistic turn on Stop or a typed scope refusal before dispatch and returns the original draft guard for restoration. Compact website, vision, and preset failure toasts use the shared request formatter. Notes transfers preserve the messages authored for browser handoff failures and give shared recovery copy for request failures. The focused suite passed 439 tests in 14 files. All 38 changed English keys match the extension mirror. The patch copy lint passed, scoped ESLint added no findings, and Bandit found no Python.
+Q14 follow-up for saved character and Compare. Restore only a true pre-dispatch NativeHistorySettingsReadError for a still-owned composer. Keep existing specific saved action and roleplay guidance and supply plain recovery text to the queued request instead of displaying raw transport details. Admitted or uncertain replies keep their existing recovery records.
+A failed saved-chat settings read returns the original composer fence when the failure is known to predate admission. Stop during the read stays quiet and returns a normal cancellation. Saved character and Compare request failures use shared recovery feedback in notifications and queued sends while retaining the original machine outcome for callers. The final suites passed 1,004 tests across 12 files. All 38 updated English keys match the extension mirror. Scoped ESLint, copy lint and the base typecheck comparison passed. Bandit found no Python.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Notes actions and Chat document, image, linked Chat, character, and compact reply failures show localized recovery guidance. Notes transfers give context for request refusals and browser handoff problems. Chat restores a still-owned draft after verified prompt, Compare title, compact RAG, vision, and website context scope refusals before admission. Stop during website retrieval returns the unsent question to its composer.
+Notes actions and Chat document, image, linked Chat, character, comparison, and compact reply failures show localized recovery guidance. Notes transfers explain request refusals and browser handoff problems. Chat restores a still-owned draft after verified prompt, Compare title, compact RAG, vision, website context, and saved-chat settings refusals before admission. Stop during website or saved-chat settings preparation returns the unsent question to its composer. Queued Chat failures use the same recovery guidance as request notifications.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

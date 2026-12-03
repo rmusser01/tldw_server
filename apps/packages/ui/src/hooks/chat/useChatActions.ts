@@ -1,12 +1,12 @@
 import { updateImageEventSyncMetadataForPayload } from "./useImageEventSync"
 import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate, HistoryEditAndSendBoundary, HistoryRegenerateBoundary } from "@/types/chat-modes"
-import { NativeHistoryBranchRefusal, NativeHistoryContextRefusal, NativeHistorySettingsReadError, NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage, nativeRegenerationFeedback } from "./native-character-preflight"
+import { isStoppedNativeSettingsRead, NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage, nativeHistoryFailureSourceGuard, nativeSettingsDraftRestoreGuard } from "./native-character-preflight"
 import { createContinueSavedReply, savedReplyActionFeedback } from "./native-history-continue"
 import { captureChatDraftSource } from "./chat-draft-transition"
 import { bindActorSceneAfterLoad, captureActorSceneSend, type ActorSceneSend } from "./actor-scene-source"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
-import { describeChatRequestScopeChange } from "@/utils/server-error-message"
+import { describeChatRequestError, describeChatRequestScopeChange } from "@/utils/server-error-message"
 import type { GreetingSeed } from "@/utils/character-greetings"
 import {
   captureLocalMutationOwner,
@@ -79,7 +79,7 @@ import { type UploadedFile } from "@/db/dexie/types"
 import type { HistoryTurnRecoveryEntry } from "@/services/history-turn-keep"
 import { buildAssistantErrorContent, decodeChatErrorPayload } from "@/utils/chat-error-message"
 import { dispatchChatRouteReplacement } from "@/utils/character-chat-mode-intent"
-import { buildCharacterChatAssistantErrorContent, classifyCharacterChatFailureRecovery, formatCharacterChatFailureToast } from "./useCharacterChatMode"
+import { buildCharacterChatAssistantErrorContent, formatCharacterChatFailureToast, formatNativeCharacterFailureToast } from "./useCharacterChatMode"
 import { detectCharacterMood } from "@/utils/character-mood"
 import { WEBUI_CHARACTER_CHAT_SOURCE } from "@/utils/character-chat-session"
 import {
@@ -4900,11 +4900,9 @@ export const useChatActions = ({
                 e instanceof Error
                   ? e.message
                   : t("somethingWentWrong")
-              notification.error({
-                message: t("error"),
-                description: nativeCharacterPreflightMessage(e, t) ?? errorMessage
-              })
-              return chatSubmitFailed(errorMessage)
+              const recoveryMessage = nativeCharacterPreflightMessage(e, t) ?? describeChatRequestError(e, t)
+              notification.error({ message: t("error"), description: recoveryMessage })
+              return chatSubmitFailed(errorMessage, { recoveryMessage })
             }
           })
 
@@ -5003,26 +5001,26 @@ export const useChatActions = ({
       const restoreDraftIsCurrent = !isRegenerate && !isContinue && !greetingSeed &&
         !historyServerExistingInput && !historyRetryAdmission && !historyRecoveryRetry && !historyEditResend &&
         !historyRegenerate && !historyEditBoundary && !historyRegenerateBoundary
-        ? preAdmissionScopeRefusal
+        ? preAdmissionScopeRefusal ?? nativeSettingsDraftRestoreGuard(e, preparationSourceIsCurrent)
         : undefined
       const scopeFeedback = describeChatRequestScopeChange(e, t, restoreDraftIsCurrent !== undefined)
       const errorMessage = scopeFeedback ?? (
         e instanceof Error ? e.message : t("somethingWentWrong")
       )
-      const requestCancelled =
-        signal.aborted &&
-        isAbortLikeError(e) &&
-        scopeFeedback === null
-      if ((!preparingOriginalScene || preparationSourceIsCurrent() ||
-        ((e instanceof NativeHistoryBranchRefusal || e instanceof NativeHistoryContextRefusal || e instanceof NativeHistorySettingsReadError || e instanceof NativeHistoryRoleplaySendError) && e.isCurrent())) && (!historyRegenerate || historyRegenerate.isOriginCurrent()) && (!continuationSource || continuationSource.isCurrent()) && !((e instanceof NativeHistoryBranchRefusal || e instanceof NativeHistoryContextRefusal || e instanceof NativeHistorySettingsReadError || e instanceof NativeHistoryRoleplaySendError) && !e.isCurrent()) && !greetingSeed && !requestCancelled && !isChatPromotionIncompleteError(e)) {
-        const preflightMessage = scopeFeedback ?? nativeCharacterPreflightMessage(e, t)
-        const roleplayRecovery = !historyRegenerate && !preflightMessage && (e instanceof NativeHistoryRoleplaySendError || isSavedRoleplayConversation(historySelection))
-          ? classifyCharacterChatFailureRecovery(e, t)
-          : null
-        notification.error({
-          message: roleplayRecovery?.summary ?? t("error"),
-          description: savedReplyActionFeedback(e, t, historyRegenerate, isContinue) ?? preflightMessage ?? roleplayRecovery?.message ?? errorMessage
-        })
+      const requestCancelled = scopeFeedback === null &&
+        ((signal.aborted && isAbortLikeError(e)) || isStoppedNativeSettingsRead(e, signal))
+      const specificFeedback = savedReplyActionFeedback(e, t, historyRegenerate, isContinue) ?? scopeFeedback ??
+        nativeCharacterPreflightMessage(e, t) ?? (identityPreflightRefused ? errorMessage : null)
+      const notice = specificFeedback
+        ? { message: t("error"), description: specificFeedback }
+        : e instanceof NativeHistoryRoleplaySendError || isSavedRoleplayConversation(historySelection)
+          ? formatNativeCharacterFailureToast(e, t)
+          : { message: t("error"), description: describeChatRequestError(e, t) }
+      const nativeSourceIsCurrent = nativeHistoryFailureSourceGuard(e)?.()
+      if ((!preparingOriginalScene || preparationSourceIsCurrent() || nativeSourceIsCurrent === true) &&
+        nativeSourceIsCurrent !== false && (!historyRegenerate || historyRegenerate.isOriginCurrent()) &&
+        (!continuationSource || continuationSource.isCurrent()) && !greetingSeed && !requestCancelled && !isChatPromotionIncompleteError(e)) {
+        notification.error(notice)
       }
       // If this turn still owns the shared controller (e.g. a pre-stream failure
       // before any chat mode ran), release it so the UI is not left streaming.
@@ -5032,10 +5030,8 @@ export const useChatActions = ({
         setStreaming(false)
       }
       if (requestCancelled) return chatSubmitSkipped("Request cancelled")
-      if (restoreDraftIsCurrent) return { status: "failed", errorMessage, restoreDraft: true, restoreDraftIsCurrent }
-      return identityPreflightRefused
-        ? { status: "failed", errorMessage, restoreDraft: true }
-        : chatSubmitFailed(errorMessage)
+      const failure = chatSubmitFailed(errorMessage, { recoveryMessage: notice.description, restoreDraftIsCurrent })
+      return identityPreflightRefused ? { ...failure, restoreDraft: true } : failure
     } finally {
       if (discardCurrentTurnOnAbortSignalRef.current === signal) {
         discardCurrentTurnOnAbortSignalRef.current = null
@@ -5256,11 +5252,9 @@ export const useChatActions = ({
       ) {
         return
       }
-      const errorMessage =
-        e instanceof Error ? e.message : t("somethingWentWrong")
       notification.error({
         message: t("error"),
-        description: scopeFeedback ?? nativeCharacterPreflightMessage(e, t) ?? errorMessage
+        description: scopeFeedback ?? nativeCharacterPreflightMessage(e, t) ?? describeChatRequestError(e, t)
       })
     } finally {
       replyServicePromptSnapshot?.release()

@@ -1045,7 +1045,7 @@ describe("createCharacterChatMode contract", () => {
     } else {
       expect(notification.error).toHaveBeenCalledWith({
         message: "Character chat model setup needs attention.",
-        description: "Review the selected model and its provider in Model settings."
+        description: "Open model settings to review the selected model and provider."
       })
     }
     expect(saveMessageOnError).toHaveBeenCalledWith(
