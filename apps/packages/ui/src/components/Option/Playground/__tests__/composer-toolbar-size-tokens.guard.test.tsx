@@ -7,6 +7,7 @@ import { ConfigProvider } from "antd"
 import { describe, expect, it, vi } from "vitest"
 
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
+import { fontSize } from "@/styles/tokens/typography"
 import { ChatModelSelectorDropdown } from "../ChatModelSelectorDropdown"
 import { PlaygroundModeLauncher } from "../PlaygroundModeLauncher"
 import { PlaygroundAttachmentButton } from "../PlaygroundSendControl"
@@ -40,6 +41,7 @@ const expectTokens = (element: HTMLElement, token: string) => {
 
 describe("composer toolbar size tokens", () => {
   it("uses the shared label and corner styles (N25, #3132)", () => {
+    expect(fontSize).toHaveProperty("control", "text-control")
     expect(COMPOSER_TOOLBAR_TOKENS.label.split(" ")).toContain("text-control")
     expect(COMPOSER_TOOLBAR_TOKENS.textControl.split(" ")).toContain("text-control")
     expect(COMPOSER_TOOLBAR_TOKENS.radius).toBe("rounded-lg")

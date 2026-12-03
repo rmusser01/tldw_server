@@ -1,5 +1,7 @@
+import { fontSize, fontWeight } from "@/styles/tokens/typography"
+
 const radius = "rounded-lg"
-const label = "text-control font-medium"
+const label = `${fontSize.control} ${fontWeight.medium}`
 
 /**
  * Size grammar for composer toolbar controls (CC-07, #3101).
@@ -12,9 +14,9 @@ const label = "text-control font-medium"
  * touch. Below the `sm` breakpoint and on a coarse pointer (a touch screen at
  * any width) a control keeps its 44px target; otherwise it is 32px.
  *
- * Keep each class name literal so Tailwind's content scan finds it. Tailwind
- * emits the `[@media(pointer:coarse)]` variant after `sm:`, so
- * touch wins over the desktop size.
+ * Keep class names literal here and in the typography tokens so Tailwind's
+ * content scan finds them. Tailwind emits `[@media(pointer:coarse)]` after
+ * `sm:` so touch wins over the desktop size.
  */
 export const COMPOSER_TOOLBAR_TOKENS = {
   /** 32px square for an icon-only toolbar action on wider screens. */
