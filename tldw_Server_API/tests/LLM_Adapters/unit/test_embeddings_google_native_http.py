@@ -1066,3 +1066,36 @@ def test_google_sync_embed_posts_through_fetch(monkeypatch, case):
         assert set(call) == {"method", "url", "headers", "json", "timeout", "allow_redirects"}
     if url is not None:
         assert [call["url"] for call in calls] == [url]
+
+
+@pytest.mark.unit
+def test_google_query_key_retry_keeps_the_fetch_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 401 retry carries the key in ``params`` and the same timeout, no-redirect and one-attempt options."""
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import GoogleEmbeddingsAdapter
+
+    monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", "1")
+    monkeypatch.setenv("GOOGLE_EMBEDDINGS_QUERY_KEY_FALLBACK", "1")
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://google-compatible.example/v1")
+    calls: list[dict] = []
+
+    def fake_fetch(**kwargs):
+        calls.append(kwargs)
+        status = 401 if len(calls) == 1 else 200
+        return httpx.Response(
+            status,
+            json={"embedding": {"values": [0.1]}},
+            request=httpx.Request("POST", kwargs["url"]),
+        )
+
+    monkeypatch.setattr(http_client, "fetch", fake_fetch)
+
+    GoogleEmbeddingsAdapter().embed({"input": "hello", "model": "embedding-model", "api_key": "trusted-key"})
+
+    assert len(calls) == 2
+    assert "params" not in calls[0]
+    assert calls[1]["params"] == {"key": "trusted-key"}
+    for call in calls:
+        assert call["timeout"] == 60.0
+        assert call["allow_redirects"] is False
+        assert call["retry"].attempts == 1

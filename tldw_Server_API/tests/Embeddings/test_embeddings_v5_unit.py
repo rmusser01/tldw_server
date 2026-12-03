@@ -1216,7 +1216,6 @@ async def test_disabled_embedding_native_adapter_falls_back_to_legacy(
             monkeypatch.setenv(flag, native_flag)
     native_client = MagicMock(side_effect=AssertionError("Unexpected native HTTP dispatch"))
     monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(native_client))
-    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(native_client))
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
     credentials = emb_execution.ResolvedByokCredentials(
         provider=provider,

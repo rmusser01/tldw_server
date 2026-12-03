@@ -18,7 +18,7 @@ def fetch_through(client_factory: Callable[..., Any], calls: list[dict[str, Any]
         if calls is not None:
             calls.append(kwargs)
         assert kwargs["method"] == "POST"
-        client = client_factory(timeout=kwargs.get("timeout"), follow_redirects=kwargs.get("allow_redirects"))
+        client = client_factory(timeout=kwargs.get("timeout"), follow_redirects=kwargs.get("allow_redirects", True))
         post_kwargs = {"headers": kwargs.get("headers"), "json": kwargs.get("json")}
         if kwargs.get("params") is not None:  # the old client calls passed params only for the query-key retry
             post_kwargs["params"] = kwargs["params"]
