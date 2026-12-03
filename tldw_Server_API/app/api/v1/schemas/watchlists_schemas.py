@@ -379,6 +379,7 @@ class SourcesBulkCreateItem(BaseModel):
     status: Literal["created", "error"]
     error: str | None = None
     source_type: SourceType | None = None
+    was_created: bool | None = None
 
 
 class SourcesBulkCreateResponse(BaseModel):

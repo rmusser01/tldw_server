@@ -1842,10 +1842,29 @@ class WatchlistsDatabase:
         )
         return self.get_watchlist(watchlist_id)
 
-    def add_source_to_watchlist(self, watchlist_id: int, source_id: int) -> None:
+    def add_source_to_watchlist(
+        self, watchlist_id: int, source_id: int, *, expected_source: SourceRow | None = None
+    ) -> None:
+        """Attach a source, optionally requiring the URL and type verified during import."""
         self.get_watchlist(watchlist_id)
-        self.get_source(source_id)
         now = _utcnow_iso()
+        if expected_source is not None:
+            result = self.backend.execute(
+                """
+                INSERT INTO watchlist_sources (watchlist_id, source_id, created_at)
+                SELECT ?, id, ? FROM sources
+                WHERE id = ? AND user_id = ? AND url = ? AND source_type = ?
+                ON CONFLICT(watchlist_id, source_id) DO NOTHING
+                """,
+                (watchlist_id, now, source_id, self.user_id, expected_source.url, expected_source.source_type),
+            )
+            if result.rowcount == 0:
+                current = self.get_source_by_url(expected_source.url)
+                if current is None or current.id != source_id or current.source_type != expected_source.source_type:
+                    raise WatchlistSourceConflictError("The source URL or type changed. Reload the source and try again.")
+            return
+
+        self.get_source(source_id)
         try:
             self.backend.execute(
                 """

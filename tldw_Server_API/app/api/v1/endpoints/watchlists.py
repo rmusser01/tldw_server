@@ -2212,7 +2212,7 @@ async def import_sources_opml(
         except HTTPException:
             continue  # Report an unsupported YouTube URL in its original position below.
     existing_by_url = {}
-    urls_to_check = []
+    urls_to_check: dict[str, None] = {}
     feed_errors = {}
     for url in dict.fromkeys(normalized_urls.values()):
         try:
@@ -2226,7 +2226,7 @@ async def import_sources_opml(
         elif existing is None or (
             watchlist_id is not None and watchlist_id not in _get_source_watchlist_ids(db, existing.id)
         ):
-            urls_to_check.append(url)
+            urls_to_check[url] = None
     feed_errors.update(
         await feed_validation_errors(urls_to_check, getattr(current_user, "tenant_id", None) or "default")
     )
@@ -2242,8 +2242,8 @@ async def import_sources_opml(
         try:
             existing = existing_by_url[url_str]
             if existing is not None:
-                if watchlist_id is not None:
-                    db.add_source_to_watchlist(int(watchlist_id), int(existing.id))
+                if watchlist_id is not None and url_str in urls_to_check:
+                    db.add_source_to_watchlist(watchlist_id, existing.id, expected_source=existing)
                 items.append(
                     SourcesImportItem(
                         url=url_str, name=existing.name, id=existing.id, status="skipped", error="duplicate_source"
@@ -3073,6 +3073,7 @@ async def bulk_create_sources(
                     url=row.url,
                     status="created",
                     source_type=row.source_type,  # type: ignore[assignment]
+                    was_created=row.was_created,
                 )
             )
             created_count += 1

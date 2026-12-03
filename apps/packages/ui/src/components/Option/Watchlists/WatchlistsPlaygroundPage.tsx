@@ -61,6 +61,7 @@ import type {
   WatchlistStatus,
   WatchlistTab
 } from "@/types/watchlists"
+import type { RecordCreatedSource } from "./OverviewTab/pipeline-wizard-sources"
 import {
   WatchlistSetupWizard,
   type WatchlistSetupCompleteResult
@@ -611,7 +612,8 @@ const WatchlistsPage: React.FC = () => {
 
   const createSetupSources = useCallback(async (
     watchlistId: number,
-    sources: WatchlistSourceCreate[]
+    sources: WatchlistSourceCreate[],
+    recordCreated: RecordCreatedSource
   ): Promise<number[]> => {
     const scopedSources = sources.map((source) => ({
       ...source,
@@ -630,6 +632,9 @@ const WatchlistsPage: React.FC = () => {
       .map((item) => item.id as number)
 
     if (createdIds.length !== scopedSources.length) {
+      response.items.forEach((item, index) => {
+        if (item.was_created && typeof item.id === "number") recordCreated(index, item.id)
+      })
       const rejected = response.items.find((item) => item.status === "error")
       throw new Error(
         rejected?.error

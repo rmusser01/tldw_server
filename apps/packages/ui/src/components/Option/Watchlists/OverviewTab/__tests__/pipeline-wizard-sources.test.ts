@@ -112,6 +112,34 @@ describe("syncPipelineWizardSources", () => {
     expect(create).toHaveBeenCalledTimes(1)
   })
 
+  it("reuses sources saved before a rejection and removes those dropped on retry", async () => {
+    const savePartial = vi.fn()
+    create.mockImplementationOnce(async (
+      _payloads: unknown[],
+      recordCreated: (index: number, id: number) => void
+    ) => {
+      recordCreated(1, 101)
+      recordCreated(2, 102)
+      throw new Error("A webpage cannot be saved as RSS")
+    })
+    await expect(syncPipelineWizardSources({
+      draft: newDraft("bad.example\nb.example\nc.example"),
+      watchlistId: 9,
+      sessionKey: "s",
+      binding: null,
+      create,
+      update,
+      savePartial
+    })).rejects.toThrow("A webpage cannot be saved as RSS")
+    const partial = savePartial.mock.calls[0]?.[0]
+    expect(partial?.ids).toEqual([101, 102])
+
+    const binding = await sync(newDraft("c.example\nfixed.example"), partial)
+    expect(create.mock.calls[1][0]).toMatchObject([{ url: "https://fixed.example" }])
+    expect(binding.ids).toEqual([102, 100])
+    expect(api.deleteWatchlistSource.mock.calls).toEqual([[101]])
+  })
+
   it("updates, adds and removes the sources it created as the list changes", async () => {
     const binding = await sync(newDraft("a.example\nb.example"), null)
 

@@ -723,7 +723,7 @@ async def fetch_rss_feed(
         try:
             root = parse_feed_document(document, resp_headers.get("content-type", ""))
         except WatchlistFeedValidationError:
-            text = document.decode("utf-8", errors="replace") if isinstance(document, bytes) else document
+            text = resp.text or ""
             is_page = _looks_like_web_page(text)
             return {
                 "status": 502,

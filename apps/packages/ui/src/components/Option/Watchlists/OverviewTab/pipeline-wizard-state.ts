@@ -92,6 +92,7 @@ export interface PipelineWizardSourceBinding {
   ids: number[]
   createdByWizard: boolean
   sessionKey: string | number
+  partialIdsByUrl?: ReadonlyMap<string, number>
 }
 
 export interface PipelineWizardBriefingPollOptions {
