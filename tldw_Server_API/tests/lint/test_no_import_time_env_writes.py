@@ -4,6 +4,10 @@ The root autouse fixture restores those keys after each test, but it cannot undo
 import, in a class body or in ``pytest_configure``/``pytest_sessionstart``: it lands before any
 test's baseline is taken and leaks into every later test. Move such a write into a fixture that
 uses ``monkeypatch``. The allowlist is keyed by (file, key), never by line.
+
+Scope: writes through ``os.environ`` with a constant key (assignment, ``+=``, ``del``, ``pop``,
+``setdefault``, ``update({...})``). It does not see ``update(KEY=...)`` keyword arguments,
+``from os import environ``, ``os.putenv`` or computed keys.
 """
 
 from __future__ import annotations
@@ -104,8 +108,12 @@ def test_no_test_module_writes_testing_or_api_keys_at_import():
         'import os\nos.environ["GROQ_API_KEY"] = "x"\n',
         'import os\nclass C:\n    os.environ.setdefault("TESTING", "1")\n',
         'import os\ndef pytest_configure(config):\n    os.environ.update({"X_API_KEY": "1"})\n',
+        'import os\ndef pytest_sessionstart(session):\n    os.environ["X_API_KEY"] = "1"\n',
+        'import os\ndel os.environ["TESTING"]\n',
+        'import os\nos.environ.pop("OPENAI_API_KEY", None)\n',
+        'import os\nos.environ["TESTING"] += "1"\n',
     ],
-    ids=["module", "class_body", "pytest_configure"],
+    ids=["module", "class_body", "pytest_configure", "pytest_sessionstart", "del", "pop", "augassign"],
 )
 def test_lint_flags_a_seeded_module(tmp_path, source):
     (tmp_path / "test_seed.py").write_text(source, encoding="utf-8")

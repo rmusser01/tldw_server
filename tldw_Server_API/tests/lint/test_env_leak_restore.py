@@ -14,10 +14,15 @@ ROOT_CONFTEST = Path(__file__).resolve().parents[1] / "conftest.py"
 
 
 def _fixture_calls_restore(source: str) -> bool:
+    """The fixture calls ``restore_leak_prone_env`` after its ``yield`` (at teardown, not before the test)."""
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.FunctionDef) and node.name == "_restore_risky_env_and_logging":
-            return any(
-                isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "restore_leak_prone_env"
+            yields = [n.lineno for n in ast.walk(node) if isinstance(n, ast.Yield)]
+            return bool(yields) and any(
+                isinstance(c, ast.Call)
+                and isinstance(c.func, ast.Name)
+                and c.func.id == "restore_leak_prone_env"
+                and c.lineno > min(yields)
                 for c in ast.walk(node)
             )
     return False
@@ -49,4 +54,15 @@ def test_the_root_fixture_calls_the_restore():
 @pytest.mark.unit
 def test_the_fixture_check_fails_when_the_call_is_missing():
     seeded = ROOT_CONFTEST.read_text(encoding="utf-8").replace("restore_leak_prone_env(leak_baseline)", "pass")
+    assert not _fixture_calls_restore(seeded)
+
+
+@pytest.mark.unit
+def test_the_fixture_check_fails_when_the_call_runs_before_the_test():
+    seeded = (
+        "def _restore_risky_env_and_logging():\n"
+        "    leak_baseline = leak_prone_env()\n"
+        "    restore_leak_prone_env(leak_baseline)\n"
+        "    yield\n"
+    )
     assert not _fixture_calls_restore(seeded)
