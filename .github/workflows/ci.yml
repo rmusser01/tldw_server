@@ -780,6 +780,8 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
+              tldw_Server_API/tests/perf/test_benchmarks_smoke.py
+              tldw_Server_API/tests/perf/test_query_counting.py
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -1151,6 +1153,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_chromadb_*.py
           - name: ai-embeddings-core
             paths: >-
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_chunk_metadata_backfill.py
               tldw_Server_API/tests/Embeddings/test_circuit_breaker_*.py
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
@@ -1448,6 +1451,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW
           - name: chat-character-legacy-core
             paths: >-
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
               tldw_Server_API/tests/Character_Chat/property/test_ccv3_parser_properties.py
               tldw_Server_API/tests/Character_Chat/property/test_png_chara_embed_properties.py
@@ -1471,6 +1475,7 @@ jobs:
               tldw_Server_API/tests/RateLimiting/test_character_rate_limiter_429.py
           - name: chat-character-legacy-worldbook
             paths: >-
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
               tldw_Server_API/tests/Character_Chat/test_world_book_and_limits.py
               tldw_Server_API/tests/Character_Chat/test_world_book_manager_legacy.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives.py
@@ -1807,6 +1812,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_step_capabilities.py
           - name: product-workflows-engine
             paths: >-
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
@@ -2546,6 +2552,8 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
+              tldw_Server_API/tests/perf/test_benchmarks_smoke.py
+              tldw_Server_API/tests/perf/test_query_counting.py
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -2918,6 +2926,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_chromadb_*.py
           - name: ai-embeddings-core
             paths: >-
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_chunk_metadata_backfill.py
               tldw_Server_API/tests/Embeddings/test_circuit_breaker_*.py
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
@@ -3215,6 +3224,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW
           - name: chat-character-legacy-core
             paths: >-
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
               tldw_Server_API/tests/Character_Chat/property/test_ccv3_parser_properties.py
               tldw_Server_API/tests/Character_Chat/property/test_png_chara_embed_properties.py
@@ -3239,6 +3249,7 @@ jobs:
               tldw_Server_API/tests/RateLimiting/test_character_rate_limiter_429.py
           - name: chat-character-legacy-worldbook
             paths: >-
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
               tldw_Server_API/tests/Character_Chat/test_world_book_and_limits.py
               tldw_Server_API/tests/Character_Chat/test_world_book_manager_legacy.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives.py
@@ -3574,6 +3585,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_step_capabilities.py
           - name: product-workflows-engine
             paths: >-
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
@@ -4121,6 +4133,8 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
+              tldw_Server_API/tests/perf/test_benchmarks_smoke.py
+              tldw_Server_API/tests/perf/test_query_counting.py
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -4493,6 +4507,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_chromadb_*.py
           - name: ai-embeddings-core
             paths: >-
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_chunk_metadata_backfill.py
               tldw_Server_API/tests/Embeddings/test_circuit_breaker_*.py
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
@@ -4790,6 +4805,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW
           - name: chat-character-legacy-core
             paths: >-
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
               tldw_Server_API/tests/Character_Chat/property/test_ccv3_parser_properties.py
               tldw_Server_API/tests/Character_Chat/property/test_png_chara_embed_properties.py
@@ -4814,6 +4830,7 @@ jobs:
               tldw_Server_API/tests/RateLimiting/test_character_rate_limiter_429.py
           - name: chat-character-legacy-worldbook
             paths: >-
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
               tldw_Server_API/tests/Character_Chat/test_world_book_and_limits.py
               tldw_Server_API/tests/Character_Chat/test_world_book_manager_legacy.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives.py
@@ -5143,6 +5160,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_step_capabilities.py
           - name: product-workflows-engine
             paths: >-
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
@@ -5600,6 +5618,8 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
+              tldw_Server_API/tests/perf/test_benchmarks_smoke.py
+              tldw_Server_API/tests/perf/test_query_counting.py
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -5972,6 +5992,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_chromadb_*.py
           - name: ai-embeddings-core
             paths: >-
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_chunk_metadata_backfill.py
               tldw_Server_API/tests/Embeddings/test_circuit_breaker_*.py
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
@@ -6269,6 +6290,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW
           - name: chat-character-legacy-core
             paths: >-
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
               tldw_Server_API/tests/Character_Chat/property/test_ccv3_parser_properties.py
               tldw_Server_API/tests/Character_Chat/property/test_png_chara_embed_properties.py
@@ -6293,6 +6315,7 @@ jobs:
               tldw_Server_API/tests/RateLimiting/test_character_rate_limiter_429.py
           - name: chat-character-legacy-worldbook
             paths: >-
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
               tldw_Server_API/tests/Character_Chat/test_world_book_and_limits.py
               tldw_Server_API/tests/Character_Chat/test_world_book_manager_legacy.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives.py
@@ -6622,6 +6645,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_step_capabilities.py
           - name: product-workflows-engine
             paths: >-
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
@@ -7070,6 +7094,8 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
+              tldw_Server_API/tests/perf/test_benchmarks_smoke.py
+              tldw_Server_API/tests/perf/test_query_counting.py
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -7442,6 +7468,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_chromadb_*.py
           - name: ai-embeddings-core
             paths: >-
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_chunk_metadata_backfill.py
               tldw_Server_API/tests/Embeddings/test_circuit_breaker_*.py
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
@@ -7739,6 +7766,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW
           - name: chat-character-legacy-core
             paths: >-
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
               tldw_Server_API/tests/Character_Chat/property/test_ccv3_parser_properties.py
               tldw_Server_API/tests/Character_Chat/property/test_png_chara_embed_properties.py
@@ -7763,6 +7791,7 @@ jobs:
               tldw_Server_API/tests/RateLimiting/test_character_rate_limiter_429.py
           - name: chat-character-legacy-worldbook
             paths: >-
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
               tldw_Server_API/tests/Character_Chat/test_world_book_and_limits.py
               tldw_Server_API/tests/Character_Chat/test_world_book_manager_legacy.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives.py
@@ -8092,6 +8121,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_step_capabilities.py
           - name: product-workflows-engine
             paths: >-
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
