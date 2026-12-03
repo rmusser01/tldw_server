@@ -1842,9 +1842,10 @@ class StreamingResponseHandler:
                                     if not self._append_response_content(text_piece):
                                         return [response_size_error()], True
                                     delta["content"] = text_piece
+                            # A transform can stop above without forwarding the choice.
+                            self.valid_finish_received = self.finish_reason is not None
                             self._attach_stream_metadata(data)
                             outputs.append(sse_data(data))
-                            self.valid_finish_received = self.finish_reason is not None
                             self.update_activity()
                             return outputs, False
                     if isinstance(data, dict):
@@ -2239,13 +2240,14 @@ class StreamingResponseHandler:
                         if partial_message_id:
                             self.saved_message_id = partial_message_id
 
-                # Publish post-save IDs on a data chunk. Only synthesize a stop if the provider omitted it.
+                # Send completion marker(s) after save so metadata includes IDs.
                 if not self.is_cancelled and not self.error_occurred:
                     done_payload = {
                         "id": f"chatcmpl-{datetime.now(timezone.utc).timestamp()}",
                         "object": "chat.completion.chunk",
                         "created": int(datetime.now(timezone.utc).timestamp()),
                         "model": self.model_name,
+                        # Preserve the saved message ID without sending a second finish reason.
                         "choices": [{
                             "delta": {},
                             "finish_reason": None if self.valid_finish_received else "stop",
