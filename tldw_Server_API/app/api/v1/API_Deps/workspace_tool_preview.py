@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
-from asyncio import timeout
-from collections.abc import Callable
+from asyncio import current_task, timeout
+from collections.abc import Awaitable, Callable
 from functools import partial
 from hashlib import sha256
 from hmac import compare_digest
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
+from anyio import CancelScope, create_task_group
+from anyio.abc import TaskStatus
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import enforce_maintenance_for_principal
@@ -215,6 +217,55 @@ async def serve_workspace_tool_preview(request: Request) -> JSONResponse:
     return await _serve_verified_preview(request)
 
 
+async def _run_preview_while_connected(
+    request: Request, read: Callable[[Callable[[], bool]], Awaitable[JSONResponse]],
+) -> JSONResponse:
+    """Watch the exhausted request stream without taking ownership of any database worker."""
+    stopped: Literal["disconnect", "unavailable"] | None = None
+    response: JSONResponse | None = None
+    owner = current_task()
+    initial_cancellations = owner.cancelling() if owner is not None else 0
+    # The watcher must not cancel the task that owns the outer request deadline.
+    read_scope, watch_scope = CancelScope(), CancelScope()
+
+    def can_continue() -> bool:
+        # A ready checkout can resume before cancellation reaches the child.
+        return stopped is None and (owner is None or owner.cancelling() == initial_cancellations)
+
+    async def watch_disconnect(*, task_status: TaskStatus[None]) -> None:
+        nonlocal stopped
+        with watch_scope:
+            task_status.started()
+            try:
+                message = await request.receive()
+            except ClientDisconnect:
+                stopped = "disconnect"
+            except (OSError, RuntimeError):
+                stopped = "unavailable"
+            else:
+                stopped = "disconnect" if message.get("type") == "http.disconnect" else "unavailable"
+            read_scope.cancel()
+
+    async def run_read() -> None:
+        nonlocal response
+        try:
+            with read_scope:
+                if can_continue():
+                    response = await read(can_continue)
+        finally:
+            watch_scope.cancel()
+
+    async with create_task_group() as group:
+        await group.start(watch_disconnect)
+        if can_continue():
+            group.start_soon(run_read)
+    if stopped == "disconnect":
+        raise ClientDisconnect()
+    if stopped is not None or response is None:
+        return _error(503, "preview_service_unavailable")
+    return response
+
+
 async def _serve_verified_preview(request: Request, *, ingress_path: str | None = None) -> JSONResponse:
     if request.method != "POST":
         return _error(405, "preview_method_not_allowed")
@@ -247,10 +298,17 @@ async def _serve_verified_preview(request: Request, *, ingress_path: str | None 
     selection = await _parse_preview_body(request)
     if isinstance(selection, JSONResponse):
         return selection
+    read = partial(_read_verified_preview, request, selection, str(authority.user_id), still_authorized)
+    return await read() if ingress_path is None else await _run_preview_while_connected(request, read)
+
+
+async def _read_verified_preview(
+    request: Request, selection: WorkspaceToolPreviewRequest, owner_id: str,
+    still_authorized: Callable[[], bool], can_continue: Callable[[], bool] | None = None,
+) -> JSONResponse:
     if not still_authorized():
         return _error(403, "preview_forbidden")
 
-    owner_id = str(authority.user_id)
     try:
         resources = _published_resources(request, owner_id)
         if resources is None:
@@ -261,9 +319,10 @@ async def _serve_verified_preview(request: Request, *, ingress_path: str | None 
 
         prepared_pool = None
         backend = resources.db.ctx.idle_revision_backend(for_worker=True)
-        if backend is None and ingress_path is not None:
+        if backend is None and can_continue is not None:
             prepared_pool = await prepare_workspace_preview_pin(
-                resources.db, owner_id=owner_id, can_attach=lambda: still_authorized() and still_published(),
+                resources.db, owner_id=owner_id,
+                can_attach=lambda: can_continue() and still_authorized() and still_published(),
             )
             if not still_authorized():
                 return _error(403, "preview_forbidden")
@@ -283,7 +342,10 @@ async def _serve_verified_preview(request: Request, *, ingress_path: str | None 
             )
 
         def still_ready() -> bool:
-            return still_published_pool() and resources.db.ctx.idle_revision_backend(for_worker=True) is backend
+            return (
+                (can_continue is None or can_continue()) and still_published_pool()
+                and resources.db.ctx.idle_revision_backend(for_worker=True) is backend
+            )
 
         if not still_ready():
             return _error(503, "preview_service_unavailable")
