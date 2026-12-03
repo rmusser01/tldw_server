@@ -775,12 +775,17 @@ export const SkillDrawer: React.FC<SkillDrawerProps> = ({
             </span>
           )}
         >
+          {/* Keep an AntD Button instead of Alert's action prop (Common/Button sets disabled while loading, which drops keyboard focus). */}
           <Button
             size="small"
             className="min-h-7"
             aria-busy={reloadVersionMutation.isPending}
             loading={reloadVersionMutation.isPending}
-            onClick={() => reloadVersionMutation.mutate()}
+            onClick={() => {
+              if (!reloadVersionMutation.isPending) {
+                reloadVersionMutation.mutate()
+              }
+            }}
           >
             {t("option:skills.reviewLatest", { defaultValue: "Review latest" })}
           </Button>

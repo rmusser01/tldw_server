@@ -501,6 +501,62 @@ describe("SkillDrawer authoring", () => {
     })
   })
 
+  it("keeps keyboard focus on Review latest across loading, failure, and retry", async () => {
+    tldwClientMock.updateSkill.mockRejectedValueOnce(
+      Object.assign(new Error("HTTP 409"), { status: 409 })
+    )
+    const latest = makeSkill({
+      version: 5,
+      raw_content: "---\nname: test-skill\nremote-retry: true\n---\n\nRetried body"
+    })
+    let rejectFirstLoad: (reason?: unknown) => void = () => {}
+    tldwClientMock.getSkill
+      .mockImplementationOnce(
+        () =>
+          new Promise<SkillResponse>((_resolve, reject) => {
+            rejectFirstLoad = reject
+          })
+      )
+      .mockResolvedValueOnce(latest)
+
+    renderDrawer({ skill: makeSkill({ raw_content: null }) })
+
+    fireEvent.change(screen.getByLabelText("Description"), {
+      target: { value: "My local changes" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await screen.findByRole("alert")
+
+    const review = screen.getByRole("button", { name: "Review latest" })
+    review.focus()
+    expect(review).toHaveFocus()
+
+    fireEvent.click(review)
+    await waitFor(() => expect(review).toHaveAttribute("aria-busy", "true"))
+    expect(review).not.toBeDisabled()
+    expect(review).toHaveFocus()
+    fireEvent.click(review)
+    expect(tldwClientMock.getSkill).toHaveBeenCalledTimes(1)
+
+    act(() => rejectFirstLoad(new Error("HTTP 500")))
+    await waitFor(() => expect(notificationMock.error).toHaveBeenCalled())
+    await waitFor(() => expect(review).toHaveAttribute("aria-busy", "false"))
+    expect(review).toHaveFocus()
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+
+    fireEvent.click(review)
+    await waitFor(() => {
+      expect(confirmSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Overwrite the latest server version?",
+          okText: "Keep draft and overwrite"
+        })
+      )
+    })
+    expect(tldwClientMock.getSkill).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+  })
+
   it("confirms before replacing manually edited source with guided fields", () => {
     renderDrawer()
     fireEvent.click(screen.getByText("Advanced source"))
