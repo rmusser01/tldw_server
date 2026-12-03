@@ -8,7 +8,7 @@ injection. It does not change provider dispatch behavior.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -49,20 +49,40 @@ def build_recent_world_book_scan_text(
     window_chars: int = 2000,
 ) -> str:
     """Build the recent text scanned for world-book triggers."""
-    parts: list[str] = []
-    for message in messages:
-        if not isinstance(message, Mapping):
-            continue
-        role = str(message.get("role", "")).strip().lower()
-        if role not in {"user", "assistant"}:
-            continue
-        content = _content_to_scan_text(message.get("content"))
-        if content:
-            parts.append(content)
-    recent = " ".join(parts)
     if window_chars <= 0:
-        return recent
-    return recent[-window_chars:]
+        return " ".join(_scan_text_parts(messages, newest_first=False))
+
+    remaining = window_chars
+    suffix: list[str] = []
+    for part in _scan_text_parts(messages, newest_first=True):
+        if suffix:
+            suffix.append(" ")
+            remaining -= 1
+            if remaining == 0:
+                break
+        tail = part[-remaining:]
+        suffix.append(tail)
+        remaining -= len(tail)
+        if remaining == 0:
+            break
+    return "".join(reversed(suffix))
+
+
+def _scan_text_parts(messages: Sequence[Mapping[str, Any]], *, newest_first: bool) -> Iterator[str]:
+    """Yield nonempty text parts in history or reverse-history order."""
+    for message in reversed(messages) if newest_first else messages:
+        if not isinstance(message, Mapping) or str(message.get("role", "")).strip().lower() not in {"user", "assistant"}:
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            for part in reversed(content) if newest_first else content:
+                text = part.get("text") if isinstance(part, Mapping) else part
+                if isinstance(text, str) and text:
+                    yield text
+        elif content is not None:
+            text = content if isinstance(content, str) else str(content)
+            if text:
+                yield text
 
 
 def build_world_book_prompt_context(
@@ -92,8 +112,15 @@ def build_world_book_prompt_context(
         text=recent_text,
         character_id=character_id,
         include_diagnostics=True,
+        format_for_request=world_book_system_text,
     )
     return world_book_prompt_context_from_result(result)
+
+
+def world_book_system_text(content: str) -> str:
+    """Render the exact text of the optional world-info system message."""
+    content = content.strip()
+    return f"World info:\n{content}" if content else ""
 
 
 def world_book_prompt_context_from_result(result: Any) -> WorldBookPromptContext:
@@ -101,11 +128,10 @@ def world_book_prompt_context_from_result(result: Any) -> WorldBookPromptContext
     if not isinstance(result, Mapping):
         return _empty_context()
 
-    processed_context = str(result.get("processed_context") or "").strip()
-    if not processed_context:
+    text = world_book_system_text(str(result.get("processed_context") or ""))
+    if not text:
         return _empty_context(result=result)
 
-    text = f"World info:\n{processed_context}"
     legacy_diagnostics = tuple(
         _sanitize_legacy_diagnostics(result.get("diagnostics") or [])
     )
@@ -232,7 +258,8 @@ def build_frozen_world_book_prompt_context(
     from tldw_Server_API.app.core.Utils.tokenizer import count_tokens
 
     result, _matched = process_loaded_world_book_context(
-        recent_text, books, entries_by_book, count_tokens=count_tokens, include_diagnostics=True
+        recent_text, books, entries_by_book, count_tokens=count_tokens, include_diagnostics=True,
+        format_for_request=world_book_system_text,
     )
     return world_book_prompt_context_from_result(result)
 
@@ -402,24 +429,6 @@ def _safe_int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
-
-
-def _content_to_scan_text(content: Any) -> str:
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for part in content:
-            if isinstance(part, str):
-                parts.append(part)
-            elif isinstance(part, Mapping):
-                text = part.get("text")
-                if isinstance(text, str):
-                    parts.append(text)
-        return " ".join(part for part in parts if part)
-    return str(content)
 
 
 __all__ = [

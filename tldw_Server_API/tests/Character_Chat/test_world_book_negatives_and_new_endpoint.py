@@ -181,7 +181,7 @@ async def test_world_book_process_endpoint_returns_diagnostics_payload():
                 "name": f"WB {_uuid.uuid4()}",
                 "description": "Lore diagnostics book",
                 "scan_depth": 3,
-                "token_budget": 500,
+                "token_budget": 50,  # nosec B105 - numeric token limit
                 "recursive_scanning": True,
                 "enabled": True,
             }
@@ -193,7 +193,9 @@ async def test_world_book_process_endpoint_returns_diagnostics_payload():
                 {"keywords": ["seed"], "content": "dragon marker", "priority": 120, "enabled": True},
                 {"keywords": [r"se.d"], "content": "regex marker", "priority": 110, "enabled": True, "regex_match": True},
                 {"keywords": ["dragon"], "content": "depth marker", "priority": 90, "enabled": True},
+                {"keywords": ["seed"], "content": "long " * 70, "priority": 130, "enabled": True},
             ]
+            created_ids = []
             for entry in entries:
                 create_entry = await client.post(
                     f"/api/v1/characters/world-books/{wb_id}/entries",
@@ -201,6 +203,7 @@ async def test_world_book_process_endpoint_returns_diagnostics_payload():
                     json=entry,
                 )
                 assert create_entry.status_code == 201
+                created_ids.append(create_entry.json()["id"])
 
             process_request = {
                 "text": "seed",
@@ -214,7 +217,8 @@ async def test_world_book_process_endpoint_returns_diagnostics_payload():
 
             assert body.get("token_budget") == 200
             assert isinstance(body.get("budget_exhausted"), bool)
-            assert isinstance(body.get("skipped_entries_due_to_budget"), int)
+            assert body["skipped_entries_due_to_budget"] == 1
+            assert body["skipped_entry_ids"] == [created_ids[3]]
 
             diagnostics = body.get("diagnostics")
             assert isinstance(diagnostics, list)
