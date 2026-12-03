@@ -1110,7 +1110,7 @@ async def test_batch_failure_logs_type_not_text(monkeypatch, path):
     lines: list[str] = []
     sink = loguru_logger.add(
         lambda message: lines.append(str(message)),
-        level="ERROR",
+        level=0,
         filter="tldw_Server_API.app.core.Embeddings.request_batching",
     )
     try:
@@ -1152,3 +1152,61 @@ async def test_batch_failure_logs_type_not_text(monkeypatch, path):
     text = "".join(lines)
     assert "RuntimeError" in text
     assert "sk-LEAKED" not in text and "input text" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["dead_queue_task", "provider_fallback", "fingerprint"])
+async def test_debug_logs_type_not_text(monkeypatch, path):
+    from loguru import logger as loguru_logger
+
+    secret = "sk-LEAKED-key"
+    batcher = _failing_batcher()
+    lines: list[str] = []
+    sink = loguru_logger.add(
+        lambda message: lines.append(str(message)),
+        level=0,
+        filter="tldw_Server_API.app.core.Embeddings.request_batching",
+    )
+    try:
+        if path == "dead_queue_task":
+            key = batcher._queue_key("openai", "text-embedding-3-small", None)
+            dead = asyncio.get_running_loop().create_future()
+            dead.set_exception(KeyError(secret))
+            dead.exception()  # retrieve it so asyncio does not log the text itself
+            batcher.processing_tasks[key] = dead
+            monkeypatch.setattr(batcher, "_start_processing_task", lambda queue_key: None)
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(batcher.submit_request("t", "text-embedding-3-small", "openai"), 0.05)
+            batcher.queues[key].clear()  # shutdown would otherwise process the queued request
+        elif path == "provider_fallback":
+
+            class Service:
+                async def create_embedding(self, **kwargs):
+                    raise ValueError(secret)
+
+            monkeypatch.setattr(
+                "tldw_Server_API.app.core.Embeddings.async_embeddings.get_async_embedding_service",
+                lambda: Service(),
+                raising=True,
+            )
+            monkeypatch.setattr(batcher, "_build_user_app_config", lambda provider, model: {}, raising=True)
+            monkeypatch.setattr(
+                "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embedding",
+                lambda text, config, model_id_override=None: [0.0],
+                raising=True,
+            )
+            await batcher._process_single("t", "text-embedding-3-small", "openai")
+        else:
+
+            class Bad:
+                def __str__(self):
+                    raise RuntimeError(secret)
+
+            batcher._fingerprint_config({"k": Bad()})
+    finally:
+        loguru_logger.remove(sink)
+        with suppress(Exception):
+            await batcher.shutdown()
+    text = "".join(lines)
+    assert "sk-LEAKED" not in text
+    assert any(name in text for name in ("KeyError", "ValueError", "RuntimeError"))
