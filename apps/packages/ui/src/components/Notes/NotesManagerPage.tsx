@@ -2584,6 +2584,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   const handleCreateNotesStudio = React.useCallback(async () => {
     if (ed.selectedId == null || !notesStudioExcerptText.trim()) return
     setNotesStudioCreateLoading(true)
+    let created = false
+    const reportOpenFailure = () => message.warning(t('option:notesSearch.notesStudioCreatedOpenFailed', {
+      defaultValue: 'The Notes Studio note was created. Open it from the notes list or reload Notes.'
+    }))
     try {
       const studioState = await deriveNoteStudio({
         source_note_id: String(ed.selectedId),
@@ -2591,18 +2595,19 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         template_type: notesStudioTemplateType,
         handwriting_mode: notesStudioHandwritingMode,
       })
+      created = true
       closeNotesStudioCreateModal()
       await list.refetch()
       const opened = await ed.handleSelectNote(studioState.note.id)
-      if (!opened) return
+      if (!opened) {
+        reportOpenFailure()
+        return
+      }
       setSelectedStudioState(studioState)
       ed.setEditorMode('preview')
-    } catch (error: any) {
-      message.error(
-        error?.message || t('option:notesSearch.notesStudioCreateError', {
-          defaultValue: 'Failed to create Notes Studio note.'
-        })
-      )
+    } catch (error) {
+      if (created) reportOpenFailure()
+      else reportNotesRequestError(error, 'option:notesSearch.notesStudioCreateError', 'Failed to create Notes Studio note.')
     } finally {
       setNotesStudioCreateLoading(false)
     }
@@ -2614,6 +2619,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     notesStudioExcerptText,
     notesStudioHandwritingMode,
     notesStudioTemplateType,
+    reportNotesRequestError,
     t,
   ])
 
@@ -2634,16 +2640,12 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       }
       setSelectedStudioState(refreshed)
       ed.setEditorMode('preview')
-    } catch (error: any) {
-      message.error(
-        error?.message || t('option:notesSearch.notesStudioRegenerateError', {
-          defaultValue: 'Failed to regenerate Notes Studio view.'
-        })
-      )
+    } catch (error) {
+      reportNotesRequestError(error, 'option:notesSearch.notesStudioRegenerateError', 'Failed to regenerate Notes Studio view.')
     } finally {
       setNotesStudioRegenerating(false)
     }
-  }, [ed, message, t])
+  }, [ed, reportNotesRequestError])
 
   const handleGenerateStudioDiagram = React.useCallback(
     async (diagramType: NotesStudioDiagramType, sourceSectionIds: string[]) => {

@@ -1571,6 +1571,9 @@
   "notesSearch_notesStudioCreateError": {
     "message": "Failed to create Notes Studio note."
   },
+  "notesSearch_notesStudioCreatedOpenFailed": {
+    "message": "The Notes Studio note was created. Open it from the notes list or reload Notes."
+  },
   "notesSearch_notesStudioLoadError": {
     "message": "Failed to load Notes Studio state."
   },
