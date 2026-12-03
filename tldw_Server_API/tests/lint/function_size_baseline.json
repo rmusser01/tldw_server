@@ -631,13 +631,8 @@
   },
   "tldw_Server_API.app.core.Jobs.pg_migrations:ensure_jobs_rls_policies_pg": {
     "lines": 421,
-    "params": 1,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Jobs.pg_migrations:ensure_jobs_tables_pg": {
-    "lines": 316,
-    "params": 1,
-    "reason": null
+    "params": 2,
+    "reason": "TASK-15880 threads the caller-owned bootstrap connection through ensure_jobs_rls_policies_pg so full startup and standalone calls share one advisory-lock session"
   },
   "tldw_Server_API.app.core.LLM_Calls.providers.cohere_adapter:_cohere_request": {
     "lines": 376,
