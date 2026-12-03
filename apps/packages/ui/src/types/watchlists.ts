@@ -1240,6 +1240,7 @@ export interface SourcesBulkCreateItem {
   id?: number | null
   status: "created" | "error"
   error?: string | null
+  was_created?: boolean | null
 }
 
 export interface SourcesBulkCreateResponse {

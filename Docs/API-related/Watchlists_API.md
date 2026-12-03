@@ -386,6 +386,8 @@ curl -X POST "$BASE/api/v1/watchlists/sources/import" \
 
 OPML imports check each new `xmlUrl`. Bulk creation and OPML import return HTTP 200 with a result for each entry. A rejected entry has `status: "error"` and an explanation in `error`. The other valid entries are saved.
 
+Successful bulk entries include `was_created` to distinguish a new source record from a reused source with the same URL.
+
 Export all sources as OPML:
 ```bash
 curl "$BASE/api/v1/watchlists/sources/export" \

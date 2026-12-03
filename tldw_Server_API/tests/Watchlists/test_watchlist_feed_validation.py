@@ -220,6 +220,14 @@ def test_batch_checks_a_repeated_url_once_and_allows_the_same_url_as_a_website(c
 
 
 @pytest.mark.integration
+def test_bulk_distinguishes_a_new_feed_from_a_reused_feed(client):
+    response = client.post(f"{SOURCES}/bulk", json={"sources": [source("/news"), source("/news")]})
+    items = response.json()["items"]
+    assert [item["was_created"] for item in items] == [True, False]
+    assert items[0]["id"] == items[1]["id"]
+
+
+@pytest.mark.integration
 def test_opml_rechecks_a_legacy_feed_before_adding_it_to_another_watchlist(client, offline_feed_documents):
     db = watchlists.WatchlistsDatabase.for_user(user_id=7)
     db.ensure_schema()
@@ -232,6 +240,25 @@ def test_opml_rechecks_a_legacy_feed_before_adding_it_to_another_watchlist(clien
     added = client.post(f"{SOURCES}/import", data={"watchlist_id": target}, files={"file": opml}).json()
     assert added["items"][0]["status"] == "error"
     assert target not in client.get(f"{SOURCES}/{legacy.id}").json()["watchlist_ids"]
+
+
+@pytest.mark.integration
+def test_opml_does_not_attach_a_source_edited_during_validation(client, monkeypatch):
+    saved = client.post(SOURCES, json=source("/news")).json()
+    target = client.post("/watchlists", json={"name": "Other watchlist"}).json()["id"]
+    validate = watchlists.feed_validation_errors
+
+    async def validate_while_another_edit_finishes(urls, tenant_id):
+        reasons = await validate(urls, tenant_id)
+        db = watchlists.WatchlistsDatabase.for_user(user_id=7)
+        db.update_source(saved["id"], {"url": BASE + "/website.xml", "source_type": "site"})
+        return reasons
+
+    monkeypatch.setattr(watchlists, "feed_validation_errors", validate_while_another_edit_finishes)
+    opml = ("feeds.opml", f'<opml><body><outline xmlUrl="{saved["url"]}"/></body></opml>', "application/xml")
+    result = client.post(f"{SOURCES}/import", data={"watchlist_id": target}, files={"file": opml}).json()
+    assert result["items"][0]["status"] == "error"
+    assert target not in client.get(f"{SOURCES}/{saved['id']}").json()["watchlist_ids"]
 
 
 @pytest.mark.integration

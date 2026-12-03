@@ -29,6 +29,8 @@ Verification on the dev-based candidate: 62 backend tests passed. Frontend verif
 Draft PR against dev: https://github.com/rmusser01/tldw_server/pull/4171
 PR CI follow-up. Required Checks run 47047393601 flagged the OPML response type and the feed test fixture’s interaction with the HTTP mocking guard.
 Aligned the frontend OPML response type with the API counts and used the shared HTTP client factory with an in-memory transport in the regression fixture. The CI HTTP patch guard, WebUI typecheck, 26 backend tests, 12 frontend tests, Ruff, and scoped Bandit passed locally.
+Independent review follow-up. Verify concurrent edits during OPML import and preserve alternate-feed discovery for HTML whose HTTP charset differs from UTF-8.
+Independent review follow-up. OPML attachment now checks the exact source URL and type during the membership write. Preview retains the HTTP decoder for HTML feed discovery. Partial wizard retries reconcile newly created sources without treating reused records as owned. The feed validation test now matches the Watchlists CI shard. Verified 84 backend and 63 frontend tests, the live RSS/Atom/homepage import, the HTTP patch guard, Ruff and Bandit.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
