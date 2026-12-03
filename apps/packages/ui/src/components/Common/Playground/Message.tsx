@@ -1,7 +1,7 @@
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
 import { replaceUserDisplayNamePlaceholders } from "@/utils/chat-display-name"
-import { describeChatReplySaveError } from "@/utils/server-error-message"
+import { describeChatReplySaveError, formatChatInterruptionReason } from "@/utils/server-error-message"
 import { ChatAttachmentImage } from "./ChatAttachmentImage"
 import { canSaveAnswerAsNote, saveAnswerAsNote } from "./chat-answer-note"
 import { savedAnswerNoteToast } from "./saved-answer-note-toast"
@@ -705,7 +705,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           )
         : null
     }
-    return raw.trim()
+    return formatChatInterruptionReason(raw.trim(), t)
   }, [props.generationInfo, missingFinalAnswer, t])
 
   const streamTransportInterrupted = Boolean(

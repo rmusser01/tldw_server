@@ -179,7 +179,11 @@ import {
   normalizeChatModelId
 } from "@/utils/chat-model-availability"
 import { createSafeStorage } from "@/utils/safe-storage"
-import { describeAttachmentCheckError } from "@/utils/server-error-message"
+import {
+  describeAttachmentCheckError,
+  describeVoiceConversationError,
+  describeVoiceConversationWarning
+} from "@/utils/server-error-message"
 import {
   isFreshChatState,
   resolveCharacterSelectionId,
@@ -772,19 +776,19 @@ export const SidepanelForm = ({
     onAssistantMessage: (text) => {
       void voiceChatMessages.finalizeAssistant(text)
     },
-    onError: (msg) => {
+    onError: (msg, cause) => {
       const runtimeError = normalizeVoiceConversationRuntimeError(msg)
       notification.error({
         message: t("playground:voiceChat.errorTitle", "Voice chat error"),
-        description: runtimeError.message
+        description: describeVoiceConversationError(runtimeError, cause, t)
       })
       void voiceChatMessages.failTurn(runtimeError.reason)
       setVoiceChatEnabled(false)
     },
-    onWarning: (msg) => {
+    onWarning: (warningType) => {
       notification.warning({
         message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
-        description: msg
+        description: describeVoiceConversationWarning(warningType, t)
       })
     }
   })

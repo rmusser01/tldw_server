@@ -142,7 +142,7 @@ type VoiceConversationTtsResolution =
       >
     }
 
-type VoiceConversationRuntimeError = {
+export type VoiceConversationRuntimeError = {
   reason: Extract<
     VoiceConversationReason,
     "voice_chat_disconnected" | "voice_chat_tts_error" | "voice_chat_error"

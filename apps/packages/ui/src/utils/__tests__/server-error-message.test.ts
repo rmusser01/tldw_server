@@ -2,10 +2,22 @@ import { describe, expect, it } from "vitest"
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
   buildServerLogHint,
+  describeClipPlaybackError,
   extractServerCorrelationId,
   formatServerRequestErrorToast,
   sanitizeServerErrorMessage
 } from "../server-error-message"
+
+describe("local audio recovery", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it("offers another player when the browser can't open a saved clip", () => {
+    const error = new DOMException("Private file path", "NotSupportedError")
+    expect(describeClipPlaybackError(error, translate)).toBe(
+      "Could not play this clip. Download it and open it in another audio player."
+    )
+  })
+})
 
 describe("formatServerRequestErrorToast", () => {
   const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue

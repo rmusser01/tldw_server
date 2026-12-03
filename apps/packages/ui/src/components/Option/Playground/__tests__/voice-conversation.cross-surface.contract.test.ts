@@ -31,6 +31,10 @@ describe("voice conversation cross-surface contract", () => {
 
     expect(playgroundFormSource).toContain("normalizeVoiceConversationRuntimeError(")
     expect(sidepanelFormSource).toContain("normalizeVoiceConversationRuntimeError(")
+    expect(playgroundFormSource).toContain("description: describeVoiceConversationError(runtimeError, cause, t)")
+    expect(sidepanelFormSource).toContain("description: describeVoiceConversationError(runtimeError, cause, t)")
+    expect(playgroundFormSource).toContain("description: describeVoiceConversationWarning(warningType, t)")
+    expect(sidepanelFormSource).toContain("description: describeVoiceConversationWarning(warningType, t)")
     expect(playgroundFormSource).toContain("voiceChatMessages.failTurn(")
     expect(sidepanelFormSource).toContain("voiceChatMessages.failTurn(")
   })

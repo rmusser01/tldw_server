@@ -143,7 +143,11 @@ import {
   resolveVoiceConversationTtsConfig,
   shouldProbeVoiceConversationAudioHealth,
 } from "@/services/tldw/voice-conversation";
-import { describeFollowUpResearchError } from "@/utils/server-error-message";
+import {
+  describeFollowUpResearchError,
+  describeVoiceConversationError,
+  describeVoiceConversationWarning,
+} from "@/utils/server-error-message";
 import {
   buildWatchlistChatHint,
   normalizeWatchlistChatHandoffPayload,
@@ -1085,19 +1089,19 @@ export const PlaygroundForm = ({
     onAssistantMessage: (text) => {
       void voiceChatMessages.finalizeAssistant(text);
     },
-    onError: (msg) => {
+    onError: (msg, cause) => {
       const runtimeError = normalizeVoiceConversationRuntimeError(msg);
       notificationApi.error({
         message: t("playground:voiceChat.errorTitle", "Voice chat error"),
-        description: runtimeError.message,
+        description: describeVoiceConversationError(runtimeError, cause, t),
       });
       void voiceChatMessages.failTurn(runtimeError.reason);
       setVoiceChatEnabled(false);
     },
-    onWarning: (msg) => {
+    onWarning: (warningType) => {
       notificationApi.warning({
         message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
-        description: msg,
+        description: describeVoiceConversationWarning(warningType, t),
       });
     },
   });
