@@ -119,8 +119,10 @@ With `require_hard_citations`, the service reports the number of supported
 answer sentences and their share of the examined sentences in
 `metadata.hard_citations`. Each citation identifies a returned document and a
 half-open character range. Slicing its content from `start` to `end` gives the
-exact evidence. A verified claim can cite a paraphrase's source passage when
-the verifier identifies that passage. The standard pipeline checks the final
+exact evidence. Numeric citation annotations such as `[1]` and `[1][3]` at a
+sentence boundary are excluded from the source-text match. A standalone
+annotation does not count as a sentence. A verified claim can cite a
+paraphrase's source passage when the verifier identifies that passage. The standard pipeline checks the final
 candidate after any answer repair. A contrary or neutral source cannot
 supply supporting evidence. Quotes require a complete literal match.
 

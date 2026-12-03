@@ -2532,11 +2532,27 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
 
             await _generation.run_generation(rcfg, state)
 
+            # Publish initial citation reports in stage order. Let claims and repairs finish
+            # before a strict gate can replace the answer they are meant to evaluate.
+            defer_gate = state.require_hard_citations and (
+                rcfg.verification.enable_claims
+                or rcfg.verification.enable_post_verification
+                or (state.enable_numeric_fidelity and state.numeric_fidelity_behavior != "continue")
+            )
+            _verification.check_answer_citations(state, enforce=not defer_gate)
+            initial_answer = state.result.generated_answer
+            initial_documents = state.result.documents
             await _verification.check_fast_groundedness(rcfg, state)
             await _claims.run_claims(rcfg, state)
             await _verification.run_numeric_fidelity(rcfg, state)
             await _verification.run_post_verification(rcfg, state)
-            _verification.check_answer_citations(state)
+            if (
+                defer_gate
+                or state.claims_payload is not None
+                or state.result.generated_answer != initial_answer
+                or state.result.documents is not initial_documents
+            ):
+                _verification.check_answer_citations(state)
 
             await _post_processing.finish_answer(rcfg, state)
 

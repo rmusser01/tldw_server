@@ -12,30 +12,22 @@ if TYPE_CHECKING:
     from .run_state import PipelineState
 
 
-def check_answer_citations(state: "PipelineState") -> None:
-    """Map the final candidate answer using verdicts produced by this request’s claims stage."""
-    # ========== QUOTE-LEVEL CITATIONS ==========
-    try:
-        if state.result.generated_answer and up.build_quote_citations:
-            qc = up.build_quote_citations(state.result.generated_answer, state.result.documents or [])
-            if isinstance(qc, dict):
-                state.result.metadata["quote_citations"] = qc
-    except (AttributeError, RuntimeError, TypeError, ValueError) as e:
-        state.result.errors.append(f"Quote citations mapping failed: {str(e)}")
-
+def check_answer_citations(state: "PipelineState", *, enforce: bool = True) -> None:
+    """Map a candidate answer to its sources, optionally enforcing the strict coverage policy."""
+    answer = state.result.generated_answer
     # ========== HARD CITATIONS (per-sentence) ==========
     # Build per-sentence citation map using claims (if available) or heuristic fallback
     try:
-        if state.result.generated_answer:
+        if answer:
             hc = None
             if up.build_hard_citations:
                 hc = up.build_hard_citations(
-                    state.result.generated_answer, state.result.documents or [], claims_payload=state.claims_payload
+                    answer, state.result.documents or [], claims_payload=state.claims_payload
                 )
             if isinstance(hc, dict):
                 state.result.metadata["hard_citations"] = hc
                 # If hard-citation coverage is incomplete and strict mode is requested, apply behavior
-                if bool(state.require_hard_citations):
+                if enforce and state.require_hard_citations:
                     cov = float(hc.get("coverage") or 0.0)
                     if cov < 1.0 or hc.get("truncated"):
                         state.apply_generation_gate("missing_hard_citations", coverage=cov)
@@ -62,6 +54,15 @@ def check_answer_citations(state: "PipelineState") -> None:
                         pass
     except (AttributeError, RuntimeError, TypeError, ValueError) as e:
         state.result.errors.append(f"Hard citations mapping failed: {str(e)}")
+
+    # ========== QUOTE-LEVEL CITATIONS ==========
+    try:
+        if answer and up.build_quote_citations:
+            qc = up.build_quote_citations(answer, state.result.documents or [])
+            if isinstance(qc, dict):
+                state.result.metadata["quote_citations"] = qc
+    except (AttributeError, RuntimeError, TypeError, ValueError) as e:
+        state.result.errors.append(f"Quote citations mapping failed: {str(e)}")
 
 
 async def check_fast_groundedness(rcfg: RagRunConfig, state: "PipelineState") -> None:
@@ -519,12 +520,8 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
             old_cov = None
             new_cov = None
             try:
-                cov_raw = (
-                    (state.result.metadata.get("hard_citations") or {}).get("coverage")
-                    if isinstance(state.result.metadata, dict)
-                    else None
-                )
-                if cov_raw is None and up.build_hard_citations and state.result.generated_answer:
+                cov_raw = None
+                if up.build_hard_citations and state.result.generated_answer:
                     original = up.build_hard_citations(
                         state.result.generated_answer, state.result.documents or [], claims_payload=state.claims_payload
                     )

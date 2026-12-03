@@ -199,6 +199,39 @@ def test_mixed_stances_in_one_document_anchor_only_the_supporting_excerpt():
     ]
 
 
+@pytest.mark.parametrize("markers", ["[1]", "[2] [10]", "[1][2]", "[1, 2].", "[1], [2]"])
+def test_standalone_reference_markers_do_not_count_as_claims(markers):
+    claim = "The lake froze."
+    result = guardrails.build_hard_citations(f"{claim} {markers}", [Document("lake", claim, {})])
+    assert (result["total"], result["supported"], result["coverage"]) == (1, 1, 1.0)
+    assert [sentence["text"] for sentence in result["sentences"]] == [claim]
+
+
+@pytest.mark.parametrize("markers", ["[1]", "[1][3]", "[1, 2]"])
+def test_generated_inline_ordinals_require_an_exact_source_sentence(markers):
+    fact = "The lake froze."
+    cited = f"The lake froze {markers}."
+    doc = Document("lake", "Record: " + fact, {})
+    mismatch = Document("dry", "The lake did not freeze.", {})
+    result = guardrails.build_hard_citations(cited, [mismatch, doc])
+    assert result["sentences"] == [
+        {"text": cited, "citations": [{"doc_id": "lake", "start": 8, "end": 8 + len(fact)}]}
+    ]
+    assert guardrails.build_hard_citations(cited, [mismatch])["supported"] == 0
+
+
+@pytest.mark.parametrize("answer", ["The lake froze [allegedly].", "The lake froze[1].", "The lake [1] froze."])
+def test_bracketed_qualifiers_and_embedded_indices_remain_part_of_the_claim(answer):
+    assert guardrails.build_hard_citations(answer, [Document("lake", "The lake froze.", {})])["supported"] == 0
+
+
+def test_changed_reference_marker_cannot_override_an_explicit_refutation():
+    source = "The lake froze."
+    verdict = {"text": "The lake froze [1].", "status": "refuted"}
+    result = guardrails.build_hard_citations("The lake froze [2].", [Document("lake", source, {})], [verdict])
+    assert result["supported"] == 0
+
+
 def test_short_unrelated_sentence_contributes_to_coverage():
     answer = "The lake froze. Yes."
     summary = guardrails.build_hard_citations(answer, [Document("lake", "The lake froze.", {})])

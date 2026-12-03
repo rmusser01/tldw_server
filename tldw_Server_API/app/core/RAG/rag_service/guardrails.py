@@ -433,6 +433,8 @@ def check_numeric_precision(
 
 # -------------------- Hard citation mapping --------------------
 
+_ORDINAL_MARKER = r"\[\d+(?:\s*[,–-]\s*\d+)*\]"
+_TRAILING_MARKERS_RE = re.compile(rf"(?:^|(?<!\s)\s+){_ORDINAL_MARKER}(?:\s*(?:,\s*)?{_ORDINAL_MARKER})*([.!?]?)$")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[\.!?])\s+")
 
 
@@ -481,9 +483,19 @@ def _allows_support(record: dict[str, Any]) -> bool:
     )
 
 
+def _unmarked_sentence(text: str) -> str:
+    """Remove trailing numeric reference annotations while retaining sentence punctuation."""
+    markers = _TRAILING_MARKERS_RE.search(text)
+    if markers is None:
+        return text
+    if markers.start() == 0:
+        return ""
+    return text[:markers.start()] + markers[1]
+
+
 def _claim_key(text: str) -> str:
     """Align answer text to the verifier while keeping source offsets literal."""
-    return " ".join(text.strip().rstrip(".!?").casefold().split())
+    return " ".join(_unmarked_sentence(text.strip()).rstrip(".!?").casefold().split())
 
 
 def _verified_claim_citation(claim: dict, citation: dict, sources: dict[str, str]) -> dict | None:
@@ -515,7 +527,8 @@ def _verified_claim_citation(claim: dict, citation: dict, sources: dict[str, str
     # Where the verifier separated stances inside one document, a literal
     # occurrence in its contrary excerpt is not the supporting anchor.
     has_stance = any(item.get("stance") is not None for item in evidence)
-    anchors = [] if has_stance else [claim["text"].strip()]
+    claim_text = _unmarked_sentence(claim["text"].strip())
+    anchors = [] if has_stance else [claim_text]
     for item in supporting:
         snippet = item.get("snippet")
         if isinstance(snippet, str) and snippet.strip():
@@ -526,11 +539,10 @@ def _verified_claim_citation(claim: dict, citation: dict, sources: dict[str, str
                 anchors.append(excerpt)
             elif has_stance and excerpt and excerpt in full:
                 # Legacy records can use a literal claim inside the positive excerpt.
-                text = claim["text"].strip()
-                if text and text in excerpt:
-                    relative = excerpt.index(text)
+                if claim_text and claim_text in excerpt:
+                    relative = excerpt.index(claim_text)
                     offset = full.index(excerpt) + relative
-                    return {"doc_id": doc_id, "start": offset, "end": offset + len(text)}
+                    return {"doc_id": doc_id, "start": offset, "end": offset + len(claim_text)}
     if full[start:end] in anchors:
         return {"doc_id": doc_id, "start": start, "end": end}
     # Older ClaimsEngine citations may point at an approximate location. Only
@@ -587,6 +599,9 @@ def build_hard_citations(
 
     sentences = [s.strip() for window in windows for s in _SENTENCE_SPLIT_RE.split(window.strip()) if s.strip()]
     for s in sentences:
+        target = _unmarked_sentence(s)
+        if not target:
+            continue
         entry_sentence: dict[str, Any] = {"text": s, "citations": []}
         out["sentences"].append(entry_sentence)
         key = _claim_key(s)
@@ -594,7 +609,7 @@ def build_hard_citations(
             entry_sentence["citations"] = claims_by_text[key]
             continue
         for doc_id, content in _source_texts((docs or [])[:10]):
-            start, end = _find_offsets(content, s)
+            start, end = _find_offsets(content, target)
             if end > start:
                 entry_sentence["citations"].append({"doc_id": doc_id, "start": start, "end": end})
     out["total"] = len(out["sentences"])
