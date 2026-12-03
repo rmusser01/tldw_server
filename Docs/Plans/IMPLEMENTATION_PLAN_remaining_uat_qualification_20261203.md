@@ -1,6 +1,6 @@
 # Remaining UAT qualification and publication
 
-Parent: TASK-13260.278.18.83. Requester goal: **keep going until all UATs are validated/fixed/PR'd**.
+Root workstream: TASK-13260. Current CI-repair cohort: TASK-13260.278.18.83. Requester goal: **keep going until all UATs are validated/fixed/PR'd**. The 59-child CI cohort is not the whole root workstream.
 
 Initial source pin: `cd42402a6ac4b5824b1b9c1fc9c426b68d0404fe`. Work stays in the existing worktree. Preserve original closeout refs, stashes and backup; do not reconcile unrelated refs or claim aggregate equality.
 
@@ -13,6 +13,27 @@ Initial source pin: `cd42402a6ac4b5824b1b9c1fc9c426b68d0404fe`. Work stays in th
 There are 23 Done records on dev and nine additional reviewed local closeouts. Four are already represented by open PRs: #3982 (.2/UAT513), #3985 (.3/UAT514), and #3992 (.7/UAT518 and .9/UAT520). Do not duplicate those PRs or replay qualification merely because their records are not yet on dev. Five completed records await publication: .10/UAT521, .11/UAT522, .16/UAT529, .17/UAT530 and .18/UAT531.
 
 The 27 remaining children are .19–.31, .33, .34, .36–.40, .43, .46 and .48–.52. Recorded local repairs are historical evidence; platform-specific or final native acceptance remains open unless compatible executed evidence can be independently bound and reused.
+
+### Complete root-workstream inventory
+
+A later complete official source census traversed actual parent links across active, completed and archived task records: **616 descendants plus root = 617 records**. At that census, 517 were Done, 99 In Progress and one To Do. The raw 100 not-Done records comprised 88 distinct finding/repair records, ten parent/orchestration records and two archived duplicates. Fifteen had all AC checked; none had both all AC and all DoD checked. These are working-tree record counts, not proof that every finding is still unqualified: the four validated Done records already published in PRs #3982/#3985/#3992 must be overlaid rather than duplicated or reopened.
+
+The two archived records are explicitly disposed duplicates: TASK-13260.75.2 belongs to accepted Done .75.1, and .282 belongs to accepted Done .59. Preserve that history; their unchecked boxes are not new implementation obligations or passing test evidence.
+
+Outside Task83, the finding/repair records at that census were:
+
+- TASK-13260.203 and .280.
+- TASK-13260.277 children .1/.2/.4/.6/.9/.10/.11/.15/.25.
+- TASK-13260.278 children .3/.4/.5/.5.1/.11/.13/.19.
+- TASK-13260.278.17 children .1/.2/.10/.52/.53/.54/.55/.58/.59.
+- TASK-13260.278.18 children .4/.5/.36/.50/.51/.52/.53/.54/.55/.56/.58/.59/.60/.61/.62/.63/.64/.65/.66/.67/.68/.69/.70/.71/.72/.80.
+- TASK-13260.281 children .1/.2/.3/.4.
+
+Root, .75, .278, .278.9, .278.17, .278.18, .278.18.81, .278.18.82, .278.18.83 and .281 are the ten parent/orchestration records. Do not infer parent completion from a narrower passing child or checked boxes alone. The full hosted matrix can supply many hosted/native obligations, but not the fresh four-cell UAT, native extension/account recovery, actual model-output criteria or every controlled-provider integrated journey.
+
+In particular, **UAT261 / TASK-13260.203 remains open**. Its unchanged native TestBot criterion requires exactly `BEEP BOOP.`; the latest recorded post-merge native answer lacks the period. The requester allowed continuing the matrix while keeping this finding open, not dropping it from eventual all-UAT completion. Prior diagnosis established variation after the captured provider boundary without a causal application defect. No hardcoded response, model tuning, blind retry, old-evidence refetch or current runtime success is justified. Hosted smoke mocks do not establish this real-provider acceptance.
+
+The .278.3/.4 controlled-provider integration follow-ups and .278.18.64–.72 hosted/native follow-ups remain explicit despite their checked ACs. Preserve the original criteria and notes. Do not use the current root inventory to overwrite existing Done records in published PRs.
 
 ## Stage 2: Publish the completed closeouts
 **Goal**: Open a reviewable PR containing the five ready records and the already reviewed English mirror correction.
@@ -42,7 +63,7 @@ The unexecuted seventeen-group proposal at local commit `cbb58596b5c3061b225a8ce
 
 Use the existing, documented **non-publishing full qualification** route from `Docs/Development/CI_REQUIRED_GATES.md`, together with the two existing domain workflows. Freeze the already published [PR #4199](https://github.com/rmusser01/tldw_server/pull/4199) branch at `5ed9317ce0a8b82dd20a65cf2ecff777718ca963`; independently verify remote/REST heads before execution. There is no need to publish a temporary runtime workflow, push more work to that branch, or dispatch protected gates by hand.
 
-Concrete proposed commands, **not executed; requester approval required**:
+The requester explicitly approved the full scope, needed hosted services/browsers/dependency installs and necessary causal fixes on 2026-12-03. The following normal commands were each executed **once**, after exact REST/remote head and deduplication guards:
 
 ```bash
 gh workflow run ci.yml --repo rmusser01/tldw_server \
@@ -76,7 +97,7 @@ Authoritative checks so far: all four existing UAT PRs remain OPEN/unarmed at th
 
 Strict acceptance must come from the genuine PR-event required orchestration and trusted license status on the closeout PR, under existing ADR096/106 admission. A diagnostic dispatch does not substitute for protected PR contexts; a configured skip is not an application pass. Inspect selected-lane verdicts and actual executed scope, plus current-base/ready state when a separately authorized merge is actually due. This goal authorizes validation/fixes/PRs, not merging a new PR or waiving its human summary.
 
-The earlier seventeen-group approval question is superseded by this larger canonical proposal. No workflow has been dispatched, no temporary runtime workflow has been published, and no new hosted/local service, browser, model or dependency installation has started. Request one explicit scoped execution exception only after this concrete proposal's independent review; elapsed time and automatic goal continuation are not approval.
+The earlier seventeen-group proposal is superseded. Explicit execution approval is now received and the former approval blocker is cleared. Exact approved published head: `5ed9317ce0a8b82dd20a65cf2ecff777718ca963`. Started runs: [CI 47175053907](https://github.com/rmusser01/tldw_server/actions/runs/47175053907), [UX 47175073444](https://github.com/rmusser01/tldw_server/actions/runs/47175073444), [Jobs 47175086748](https://github.com/rmusser01/tldw_server/actions/runs/47175086748). Each is independently bound to workflow_dispatch/attempt1/correct path and branch. Initial complete jobs collections: CI11 (9queued/2skipped), UX4 (2queued/2skipped), Jobs3 (1queued/2skipped), one page each; no executable pass or failure was inferred. Keep these real run handles, never redispatch merely because observation is delayed. No temporary runtime workflow has been published, and no local service/browser/model/install or protection/settings/billing change was made. This approval covers the specified hosted work; existing local infrastructure restrictions and no-blind-retry/consumed-evidence rules remain in force.
 
 Use normal repository fixtures, provider boundaries and offline/private caches. Do not start unapproved local services, browsers or models; install/rebuild nothing without an applicable exception. Prepare and review a concrete hosted candidate before requesting any necessary new-run exception. Same-head retries, consumed log/artifact refetches and altered budgets remain prohibited without a specific exception. No manual required-gate dispatch, policy/protection bypass, new worktree/chat/automation or spending/settings change.
 
@@ -84,8 +105,10 @@ Use normal repository fixtures, provider boundaries and offline/private caches. 
 **Goal**: Ensure every UAT is represented by supported evidence and an existing or new PR.
 **Success Criteria**: Close only supported scopes through backlog-py, preserve unknowns/unverified cases, review and commit related work normally, verify PR publication and remove only owned diagnostics after use. Keep this goal active until no requested UAT work remains.
 **Tests**: Exact staged/committed patch, canonical records, normal hooks, independent review, published-head/PR checks, clean owned worktree and protected-ref/stash guards.
-**Status**: Not Started
+**Status**: In Progress
 
 PR publication does not imply permission to merge a new PR or waive its human Change summary. Leave broader or unrelated acceptance open when the tested scope does not support it. Remove only this owned plan when the workstream is actually complete.
+
+Three bounded source-repair records, TASK-13260.281.1/.2/.3, have independent approval for record-only closure. Their two ACs explicitly separate live UAT. PR #3096 is actually merged (2026-10-03), reviewed head `c0199fdeaf32aab307729dedd26150202b11c451`, merge `4c4f197f68481664c58d4553bbfbb45dae157e28`; the merge is an ancestor of published `5ed9317ce0`. All final Qodo/LF/caller-provenance follow-ups are present in that merged source and its records. The official CLI closeouts preserve historical tests, nonzero global typechecks and live-UAT exclusions. They need normal verification/review/commit and PR publication. This closes neither .281.4 nor parent .281 nor any original live-runtime finding.
 
 ADR check: **ADR required: no.** ADR-002/059 govern task tracking/editor use; ADR-025/030 preserve provider and egress boundaries. This work validates existing contracts and publishes reviewed evidence without establishing a new durable architecture or repository gate. Accepted ADR rationale remains unchanged.
