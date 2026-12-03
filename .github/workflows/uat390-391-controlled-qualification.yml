@@ -97,7 +97,8 @@ jobs:
       - name: Production build and standalone assets
         working-directory: apps/tldw-frontend
         run: |
-          bun run build:advanced
+          # The development profile preserves Advanced mode; Next still performs a production build.
+          bun run build:dev
           cp -R public .next/standalone/apps/tldw-frontend/public
           cp -R .next/static .next/standalone/apps/tldw-frontend/.next/static
 

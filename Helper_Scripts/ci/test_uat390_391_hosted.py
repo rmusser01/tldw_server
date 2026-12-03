@@ -6,6 +6,8 @@ import importlib.util
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -384,6 +386,55 @@ def workflow():
     if True in document:
         document["on"] = document.pop(True)
     return document
+
+
+@pytest.fixture(scope="module")
+def frozen_frontend_scripts():
+    """Read the package contract from the application's actual pinned Git object."""
+    steps = workflow()["jobs"]["journeys"]["steps"]
+    checkout = next(step for step in steps if step.get("name") == "Checkout frozen application")
+    source_sha = checkout["with"]["ref"]
+    assert source_sha == driver().SOURCE_SHA
+    git = shutil.which("git")
+    if git is None:
+        raise RuntimeError("Git is required to inspect the frozen package")
+    manifest = subprocess.check_output(
+        [git, "show", f"{source_sha}:apps/tldw-frontend/package.json"],
+        cwd=Path(__file__).resolve().parents[2],
+        text=True,
+        timeout=10,
+    )
+    return json.loads(manifest)["scripts"]
+
+
+def require_advanced_build(command, scripts):
+    """Require a declared Next build with the explicit Advanced deployment profile."""
+    argv = shlex.split(command)
+    if len(argv) != 3 or argv[:2] != ["bun", "run"] or argv[2] not in scripts:
+        raise ValueError("Build command must name a script in the frozen package")
+    compile_command = shlex.split(scripts[argv[2]].split("&&", 1)[0])
+    if compile_command != [
+        "cross-env",
+        "TLDW_BUILD_PROFILE=development",
+        "node",
+        "scripts/build-with-profile.mjs",
+        "--bundler=turbopack",
+    ]:
+        raise ValueError("Build must explicitly retain the frozen Advanced profile")
+
+
+def test_actual_workflow_build_matches_the_frozen_advanced_profile(frozen_frontend_scripts):
+    steps = workflow()["jobs"]["journeys"]["steps"]
+    step = next(step for step in steps if step.get("name") == "Production build and standalone assets")
+    commands = [line.strip() for line in step["run"].splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    assert step["working-directory"] == "apps/tldw-frontend"
+    require_advanced_build(commands[0], frozen_frontend_scripts)
+
+
+@pytest.mark.parametrize("script", ("build:advanced", "build:prod", "build"))
+def test_build_contract_rejects_missing_or_wrong_profile_scripts(frozen_frontend_scripts, script):
+    with pytest.raises(ValueError):
+        require_advanced_build(f"bun run {script}", frozen_frontend_scripts)
 
 
 def trigger_selected(event, branch, changed):
