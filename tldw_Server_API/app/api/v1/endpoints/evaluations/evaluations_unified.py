@@ -692,7 +692,8 @@ async def delete_embeddings_abtest(
 
     try:
         from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import cleanup_abtest_resources
-        cleanup_abtest_resources(
+        await asyncio.to_thread(
+            cleanup_abtest_resources,
             svc.db,
             identity.user_scope,
             test_id,

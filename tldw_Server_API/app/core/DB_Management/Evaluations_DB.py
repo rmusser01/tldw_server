@@ -11,6 +11,7 @@ Provides CRUD operations and query methods for:
 import json
 import importlib.util
 import os
+import collections.abc
 import sqlite3
 import threading
 import uuid
@@ -33,6 +34,7 @@ from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
     DatabaseBackend,
+    DatabaseError,
     QueryResult,
 )
 from tldw_Server_API.app.core.DB_Management.backends.query_utils import (
@@ -1324,34 +1326,284 @@ class EvaluationsDatabase:
                 stats_json=stats_json,
                 metadata_json=metadata_json,
             )
-        arm_id = f"arm_{test_id}_{arm_index}"
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                INSERT INTO embedding_abtest_arms (arm_id, test_id, arm_index, provider, model_id, dimensions,
-                    collection_hash, pipeline_hash, collection_name, status, stats_json, metadata_json)
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(arm_id) DO UPDATE SET
-                    provider=excluded.provider,
-                    model_id=excluded.model_id,
-                    dimensions=excluded.dimensions,
-                    collection_hash=excluded.collection_hash,
-                    pipeline_hash=excluded.pipeline_hash,
-                    collection_name=excluded.collection_name,
-                    status=excluded.status,
-                    stats_json=excluded.stats_json,
-                    metadata_json=excluded.metadata_json
-                """,
-                (
-                    arm_id, test_id, arm_index, provider, model_id, dimensions,
-                    collection_hash, pipeline_hash, collection_name, status,
-                    json.dumps(stats_json) if stats_json else None,
-                    json.dumps(metadata_json) if metadata_json else None,
-                )
+            arm_id = self._write_abtest_arm(
+                conn, test_id, arm_index, provider, model_id, dimensions, collection_hash,
+                pipeline_hash, collection_name, status, stats_json, metadata_json,
             )
             conn.commit()
         return arm_id
+
+    @staticmethod
+    def _write_abtest_arm(
+        conn,
+        test_id: str,
+        arm_index: int,
+        provider: str,
+        model_id: str,
+        dimensions: int | None,
+        collection_hash: str | None,
+        pipeline_hash: str | None,
+        collection_name: str | None,
+        status: str,
+        stats_json: dict[str, Any] | None = None,
+        metadata_json: dict[str, Any] | None = None,
+    ) -> str:
+        """Write one arm on the transaction already selected by its caller."""
+        arm_id = f"arm_{test_id}_{arm_index}"
+        written = conn.execute(
+            """
+            INSERT INTO embedding_abtest_arms (arm_id, test_id, arm_index, provider, model_id, dimensions,
+                collection_hash, pipeline_hash, collection_name, status, stats_json, metadata_json)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(arm_id) DO UPDATE SET
+                provider=excluded.provider,
+                model_id=excluded.model_id,
+                dimensions=excluded.dimensions,
+                collection_hash=excluded.collection_hash,
+                pipeline_hash=excluded.pipeline_hash,
+                collection_name=excluded.collection_name,
+                status=excluded.status,
+                stats_json=excluded.stats_json,
+                metadata_json=excluded.metadata_json
+            """,
+            (
+                arm_id,
+                test_id,
+                arm_index,
+                provider,
+                model_id,
+                dimensions,
+                collection_hash,
+                pipeline_hash,
+                collection_name,
+                status,
+                json.dumps(stats_json) if stats_json is not None else None,
+                json.dumps(metadata_json) if metadata_json is not None else None,
+            ),
+        )
+        if written.rowcount != 1:
+            raise DatabaseError("A/B arm reference was not written")
+        return arm_id
+
+    @contextmanager
+    def _abtest_collection_transaction(self, owner: str | None):
+        """Serialize reference changes for this actor, including final Chroma deletion."""
+        with self.get_connection() as conn:
+            if self.backend_type == BackendType.SQLITE:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    yield conn
+            else:
+                with self.backend.transaction(conn._conn):
+                    # The facade accepts both the numeric and historical user_ form.
+                    scope = (owner or "").removeprefix("user_")
+                    conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtext('embedding_abtest_arms'), hashtext(?))",
+                        (scope,),
+                    )
+                    yield conn
+
+    def claim_reusable_abtest_arm(
+        self,
+        *,
+        test_id: str,
+        arm_index: int,
+        candidate: dict[str, Any],
+        owner: str | None,
+        collection_hash: str,
+        pipeline_hash: str,
+        dimensions: int | None,
+        collection_exists: collections.abc.Callable[[str], bool],
+        remove_collection: collections.abc.Callable[[str], bool],
+    ) -> str | None:
+        """Confirm a donor and its bytes under the same lock that governs their release."""
+        arm_id = f"arm_{test_id}_{arm_index}"
+        with self._abtest_collection_transaction(owner) as conn:
+            donor = conn.execute(
+                """
+                SELECT a.* FROM embedding_abtest_arms a
+                JOIN embedding_abtests src ON src.test_id = a.test_id
+                JOIN embedding_abtests dst ON dst.test_id = ?
+                WHERE a.arm_id = ? AND a.collection_name = ? AND a.collection_hash = ?
+                  AND a.status = 'ready' AND COALESCE(src.created_by, '') = COALESCE(dst.created_by, '')
+                  AND COALESCE(dst.created_by, '') = ?
+                """,
+                (test_id, candidate["arm_id"], candidate["collection_name"], collection_hash, owner or ""),
+            ).fetchone()
+            if not donor or not collection_exists(donor["collection_name"]):
+                return None
+            if donor["arm_id"] == arm_id:
+                conn.execute(
+                    "UPDATE embedding_abtest_arms SET pipeline_hash = ? WHERE arm_id = ?", (pipeline_hash, arm_id)
+                )
+                return arm_id
+
+            previous = self._abtest_arm_attachment(conn, arm_id)
+            original = self._json_maybe(donor["metadata_json"])
+            original = original if isinstance(original, dict) else {}
+            borrower = dict(original, shared_collection=True, shared_origin_test_id=donor["test_id"])
+            prior = original.get("shared_with")
+            shared_with = {value for value in prior if isinstance(value, str)} if isinstance(prior, list) else set()
+            shared_with.add(test_id)
+            original = dict(original, shared_collection=True, shared_with=sorted(shared_with))
+            conn.execute(
+                "UPDATE embedding_abtest_arms SET metadata_json = ? WHERE arm_id = ?",
+                (json.dumps(original), donor["arm_id"]),
+            )
+            self._write_abtest_arm(
+                conn,
+                test_id,
+                arm_index,
+                donor["provider"],
+                donor["model_id"],
+                donor["dimensions"] or dimensions,
+                collection_hash,
+                pipeline_hash,
+                donor["collection_name"],
+                "ready",
+                self._json_maybe(donor["stats_json"]),
+                borrower,
+            )
+            self._release_replaced_abtest_collection(conn, previous, arm_id, donor["collection_name"], owner, remove_collection)
+            return arm_id
+
+    @staticmethod
+    def _abtest_arm_attachment(conn, arm_id: str):
+        return conn.execute(
+            "SELECT status, collection_name FROM embedding_abtest_arms WHERE arm_id = ?", (arm_id,)
+        ).fetchone()
+
+    def _other_abtest_collection_ref(self, conn, name: str, arm_id: str, owner: str | None) -> bool:
+        query = """SELECT 1 FROM embedding_abtest_arms a JOIN embedding_abtests t ON t.test_id = a.test_id
+                   WHERE a.collection_name = ? AND a.arm_id <> ?"""
+        params = [name, arm_id]
+        if owner:
+            query, params = self._append_user_filter(query, params, "t.created_by", owner)
+        else:
+            query += " AND COALESCE(t.created_by, '') = ''"
+        return conn.execute(query, params).fetchone() is not None
+
+    def _release_replaced_abtest_collection(self, conn, previous, arm_id, replacement, owner, remove_collection):
+        """Remove old bytes only after the replacement write has succeeded."""
+        name = previous["collection_name"] if previous else None
+        if name and name != replacement and not self._other_abtest_collection_ref(conn, name, arm_id, owner):
+            remove_collection(name)
+
+    def start_abtest_arm_build(
+        self,
+        *,
+        test_id: str,
+        arm_index: int,
+        owner: str | None,
+        collection_name: str,
+        provider: str,
+        model_id: str,
+        dimensions: int | None,
+        collection_hash: str,
+        pipeline_hash: str,
+        remove_collection: collections.abc.Callable[[str], bool],
+    ) -> tuple[str, str]:
+        """Reserve a build generation before writing vectors, preserving any borrowers."""
+        arm_id = f"arm_{test_id}_{arm_index}"
+        with self._abtest_collection_transaction(owner) as conn:
+            previous = self._abtest_arm_attachment(conn, arm_id)
+            if (previous and previous["status"] != "pending") or self._other_abtest_collection_ref(
+                conn, collection_name, arm_id, owner
+            ):
+                collection_name = f"{collection_name}_{uuid.uuid4().hex}"
+            self._write_abtest_arm(
+                conn,
+                test_id,
+                arm_index,
+                provider,
+                model_id,
+                dimensions,
+                collection_hash,
+                pipeline_hash,
+                collection_name,
+                "building",
+            )
+            self._release_replaced_abtest_collection(conn, previous, arm_id, collection_name, owner, remove_collection)
+        return arm_id, collection_name
+
+    def finish_abtest_arm_build(
+        self,
+        *,
+        arm_id: str,
+        owner: str | None,
+        collection_name: str,
+        status: str,
+        dimensions: int | None,
+        stats: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+        publish: collections.abc.Callable[[], None] | None = None,
+    ) -> bool:
+        """Publish bytes and readiness only while this build still owns its reservation."""
+        with self._abtest_collection_transaction(owner) as conn:
+            updated = conn.execute(
+                """UPDATE embedding_abtest_arms SET status = ?, dimensions = ?, stats_json = ?, metadata_json = ?
+                   WHERE arm_id = ? AND collection_name = ? AND status = 'building'""",
+                (
+                    status,
+                    dimensions,
+                    json.dumps(stats),
+                    json.dumps(metadata) if metadata else None,
+                    arm_id,
+                    collection_name,
+                ),
+            ).rowcount
+            if updated and publish is not None:
+                publish()
+            return bool(updated)
+
+    def _abtest_collection_owner(self, test_id: str, created_by: str | None):
+        with self.get_connection() as conn:
+            query, params = self._append_user_filter(
+                "SELECT created_by FROM embedding_abtests WHERE test_id = ?",
+                [test_id],
+                "created_by",
+                created_by,
+            )
+            return conn.execute(query, params).fetchone()
+
+    def release_abtest_collections(
+        self,
+        test_id: str,
+        *,
+        owner: str | None,
+        delete_history: bool,
+        delete_idempotency: bool,
+        remove_collection: collections.abc.Callable[[str], bool],
+    ) -> dict[str, int]:
+        """Release live references atomically with respect to acquisition and other removals."""
+        counts = {"collections_deleted": 0, "abtests_deleted": 0}
+        test = self._abtest_collection_owner(test_id, owner)
+        if not test:
+            return counts
+        actor = test["created_by"]
+        # Once physical deletion succeeds, commit its release before touching the next
+        # arm. A later store error must not restore a live reference to missing bytes.
+        while True:
+            with self._abtest_collection_transaction(actor) as conn:
+                arm = conn.execute(
+                    "SELECT arm_id, collection_name FROM embedding_abtest_arms "
+                    "WHERE test_id = ? AND collection_name IS NOT NULL ORDER BY arm_index LIMIT 1",
+                    (test_id,),
+                ).fetchone()
+                if arm is None:
+                    if delete_history:
+                        counts["abtests_deleted"] = self._delete_abtest_rows(conn, test_id, delete_idempotency, actor)
+                    return counts
+                name, arm_id = arm["collection_name"], arm["arm_id"]
+                released = conn.execute(
+                    "UPDATE embedding_abtest_arms SET collection_name = NULL WHERE arm_id = ? AND collection_name = ?",
+                    (arm_id, name),
+                )
+                if released.rowcount != 1:
+                    raise DatabaseError("A/B arm reference was not released")
+                if name and not self._other_abtest_collection_ref(conn, name, arm_id, actor):
+                    counts["collections_deleted"] += int(remove_collection(name))
 
     def insert_abtest_queries(self, test_id: str, queries: list[dict[str, Any]]) -> list[str]:
         if self._abtest_store:
@@ -1583,99 +1835,29 @@ class EvaluationsDatabase:
 
     def delete_abtest(self, test_id: str, *, delete_idempotency: bool = True, created_by: Optional[str] = None) -> int:
         """Delete an embeddings A/B test and related rows."""
-        if self._abtest_store:
-            deleted = int(self._abtest_store.delete_abtest(test_id, created_by=created_by) or 0)
-            if delete_idempotency:
-                try:
-                    with self.get_connection() as conn:
-                        cursor = conn.cursor()
-                        cursor.execute(
-                            """
-                            DELETE FROM idempotency_keys
-                            WHERE entity_type LIKE ? AND (entity_id = ? OR entity_id LIKE ?)
-                            """,
-                            ("emb_abtest%", test_id, f"{test_id}:%"),
-                        )
-                        deleted += int(cursor.rowcount or 0)
-                        with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
-                            conn.commit()
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    pass
-            return deleted
-        deleted = 0
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            try:
-                if created_by:
-                    query = (
-                        "DELETE FROM embedding_abtest_results "
-                        "WHERE test_id = ? AND EXISTS (SELECT 1 FROM embedding_abtests t WHERE t.test_id = ?"
-                    )
-                    params: list[Any] = [test_id, test_id]
-                    query, params = self._append_user_filter(query, params, "t.created_by", created_by)
-                    query += ")"
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtest_results WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                if created_by:
-                    query = (
-                        "DELETE FROM embedding_abtest_queries "
-                        "WHERE test_id = ? AND EXISTS (SELECT 1 FROM embedding_abtests t WHERE t.test_id = ?"
-                    )
-                    params: list[Any] = [test_id, test_id]
-                    query, params = self._append_user_filter(query, params, "t.created_by", created_by)
-                    query += ")"
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                if created_by:
-                    query = (
-                        "DELETE FROM embedding_abtest_arms "
-                        "WHERE test_id = ? AND EXISTS (SELECT 1 FROM embedding_abtests t WHERE t.test_id = ?"
-                    )
-                    params: list[Any] = [test_id, test_id]
-                    query, params = self._append_user_filter(query, params, "t.created_by", created_by)
-                    query += ")"
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtest_arms WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                if created_by:
-                    query = "DELETE FROM embedding_abtests WHERE test_id = ?"
-                    params: list[Any] = [test_id]
-                    query, params = self._append_user_filter(query, params, "created_by", created_by)
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtests WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            if delete_idempotency:
-                try:
-                    cursor.execute(
-                        """
-                        DELETE FROM idempotency_keys
-                        WHERE entity_type LIKE ? AND (entity_id = ? OR entity_id LIKE ?)
-                        """,
-                        ("emb_abtest%", test_id, f"{test_id}:%"),
-                    )
-                    deleted += int(cursor.rowcount or 0)
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    pass
-            with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
-                conn.commit()
-        return int(deleted)
+        test = self._abtest_collection_owner(test_id, created_by)
+        if not test:
+            return 0
+        with self._abtest_collection_transaction(test["created_by"]) as conn:
+            return self._delete_abtest_rows(conn, test_id, delete_idempotency, test["created_by"])
+
+    def _delete_abtest_rows(self, conn, test_id: str, delete_idempotency: bool, owner: str | None) -> int:
+        """Delete children first for historic foreign keys without ON DELETE CASCADE."""
+        children = conn.execute("DELETE FROM embedding_abtest_results WHERE test_id = ?", (test_id,)).rowcount
+        children += conn.execute("DELETE FROM embedding_abtest_queries WHERE test_id = ?", (test_id,)).rowcount
+        children += conn.execute("DELETE FROM embedding_abtest_arms WHERE test_id = ?", (test_id,)).rowcount
+        deleted = conn.execute("DELETE FROM embedding_abtests WHERE test_id = ?", (test_id,)).rowcount
+        if delete_idempotency and deleted:
+            query = """DELETE FROM idempotency_keys WHERE entity_type LIKE ?
+                       AND (entity_id = ? OR substr(entity_id, 1, ?) = ?)"""
+            prefix = f"{test_id}:"
+            params = ["emb_abtest%", test_id, len(prefix), prefix]
+            if owner:
+                query, params = self._append_user_filter(query, params, "user_id", owner)
+            else:
+                query += " AND user_id = ''"
+            deleted += conn.execute(query, params).rowcount
+        return deleted if self._abtest_store else deleted + children
 
     # ============= Idempotency Helpers =============
 

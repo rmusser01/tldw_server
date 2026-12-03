@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -15,6 +17,7 @@ from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
 )
 from tldw_Server_API.app.core.Chunking import Chunker, ChunkerConfig
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
@@ -266,17 +269,42 @@ def _get_model_revision(provider: str, model: str) -> dict[str, str | None]:
 
 def _collection_exists(manager: ChromaDBManager, name: str) -> bool:
     try:
-        collections = manager.list_collections()
+        return name in _collection_names(manager)
     except _ABTEST_NONCRITICAL_EXCEPTIONS:
         return False
-    for coll in collections:
-        if isinstance(coll, dict):
-            if coll.get("name") == name:
-                return True
+
+
+def _collection_names(manager: ChromaDBManager):
+    for collection in manager.list_collections():
+        if isinstance(collection, str):
+            yield collection
+        elif isinstance(collection, dict):
+            yield collection.get("name")
         else:
-            if getattr(coll, "name", None) == name:
-                return True
-    return False
+            yield getattr(collection, "name", None)
+
+
+def _delete_collection_if_present(manager: ChromaDBManager, name: str) -> bool:
+    try:
+        manager.delete_collection(name)
+    except _ABTEST_NONCRITICAL_EXCEPTIONS:
+        # A process can exit after deleting bytes and before committing the DB release.
+        # Only a successful inventory can confirm that retry has nothing left to remove.
+        if name in _collection_names(manager):
+            raise
+        return False
+    return True
+
+
+def _abtest_reuse_candidates(db: EvaluationsDatabase, existing, test_id: str, collection_hash: str, owner):
+    """Prefer the current arm, then look for a matching arm from the same actor."""
+    if existing and existing.get("collection_hash") == collection_hash and existing.get("status") == "ready":
+        if existing.get("collection_name"):
+            yield existing
+    if owner:
+        donor = db.find_reusable_abtest_arm(test_id=test_id, collection_hash=collection_hash, created_by=owner)
+        if donor:
+            yield donor
 
 
 def get_collection_manager(
@@ -318,6 +346,9 @@ async def build_collections_vector_only(
         embedding_config=embedding_config,
         manager_factory=manager_factory,
     )
+
+    def remove_collection(name: str) -> bool:
+        return _delete_collection_if_present(manager, name)
 
     results: list[dict[str, str]] = []
     pipeline_hash = _compute_pipeline_hash(config)
@@ -377,103 +408,19 @@ async def build_collections_vector_only(
         )
         arm_start = time.monotonic()
         arm_logger.info("Embeddings A/B collection build starting")
-        existing = existing_arms.get(i)
-        reuse_arm = None
-        reuse_collection_name = collection_name
-        shared_origin_test_id = None
-
-        if (
-            config.reuse_existing
-            and existing
-            and existing.get("collection_hash") == collection_hash
-            and existing.get("collection_name") == collection_name
-            and existing.get("status") == "ready"
-            and _collection_exists(manager, collection_name)
-        ):
-            # Reuse only within the same test lifecycle (collection name is test-scoped).
-            reuse_arm = existing
-        elif config.reuse_existing and created_by:
-            reuse_candidate = db.find_reusable_abtest_arm(
-                test_id=test_id,
-                collection_hash=collection_hash,
-                created_by=created_by,
-            )
-            if (
-                reuse_candidate
-                and reuse_candidate.get("collection_hash") == collection_hash
-                and reuse_candidate.get("status") == "ready"
-            ):
-                candidate_name = reuse_candidate.get("collection_name")
-                if candidate_name and _collection_exists(manager, candidate_name):
-                    reuse_arm = reuse_candidate
-                    reuse_collection_name = candidate_name
-                    shared_origin_test_id = reuse_candidate.get("test_id")
-
-        if reuse_arm:
-            stats_payload = None
-            meta_payload = None
-            try:
-                if reuse_arm.get("stats_json"):
-                    stats_payload = json.loads(reuse_arm.get("stats_json") or "{}")
-            except _ABTEST_NONCRITICAL_EXCEPTIONS:
-                stats_payload = None
-            try:
-                if reuse_arm.get("metadata_json"):
-                    meta_payload = json.loads(reuse_arm.get("metadata_json") or "{}")
-            except _ABTEST_NONCRITICAL_EXCEPTIONS:
-                meta_payload = None
-            if shared_origin_test_id:
-                if meta_payload is None:
-                    meta_payload = {}
-                meta_payload["shared_collection"] = True
-                meta_payload["shared_origin_test_id"] = shared_origin_test_id
-                try:
-                    origin_meta = meta_payload if shared_origin_test_id == test_id else None
-                    if shared_origin_test_id != test_id:
-                        origin_meta = {}
-                        if reuse_arm.get("metadata_json"):
-                            origin_meta = json.loads(reuse_arm.get("metadata_json") or "{}")
-                        shared_with = set(origin_meta.get("shared_with") or [])
-                        shared_with.add(test_id)
-                        origin_meta["shared_collection"] = True
-                        origin_meta["shared_with"] = sorted(shared_with)
-                        origin_stats = None
-                        try:
-                            if reuse_arm.get("stats_json"):
-                                origin_stats = json.loads(reuse_arm.get("stats_json") or "{}")
-                        except _ABTEST_NONCRITICAL_EXCEPTIONS:
-                            origin_stats = None
-                        db.upsert_abtest_arm(
-                            test_id=reuse_arm.get("test_id"),
-                            arm_index=int(reuse_arm.get("arm_index") or 0),
-                            provider=reuse_arm.get("provider") or arm.provider,
-                            model_id=reuse_arm.get("model_id") or arm.model,
-                            dimensions=reuse_arm.get("dimensions"),
-                            collection_hash=reuse_arm.get("collection_hash"),
-                            pipeline_hash=reuse_arm.get("pipeline_hash"),
-                            collection_name=reuse_arm.get("collection_name"),
-                            status=reuse_arm.get("status") or "ready",
-                            stats_json=origin_stats,
-                            metadata_json=origin_meta,
-                        )
-                except _ABTEST_NONCRITICAL_EXCEPTIONS:
-                    pass
-
-            arm_id = db.upsert_abtest_arm(
-                test_id=test_id,
-                arm_index=i,
-                provider=arm.provider,
-                model_id=arm.model,
-                dimensions=reuse_arm.get("dimensions") or arm.dimensions,
-                collection_hash=collection_hash,
-                pipeline_hash=pipeline_hash,
-                collection_name=reuse_collection_name,
-                status='ready',
-                stats_json=stats_payload,
-                metadata_json=meta_payload,
-            )
+        arm_id = None
+        if config.reuse_existing:
+            for candidate in _abtest_reuse_candidates(db, existing_arms.get(i), test_id, collection_hash, created_by):
+                arm_id = await asyncio.to_thread(
+                    db.claim_reusable_abtest_arm, test_id=test_id, arm_index=i, candidate=candidate, owner=created_by,
+                    collection_hash=collection_hash, pipeline_hash=pipeline_hash, dimensions=arm.dimensions,
+                    collection_exists=functools.partial(_collection_exists, manager), remove_collection=remove_collection,
+                )
+                if arm_id:
+                    break
+        if arm_id:
             arm_logger = arm_logger.bind(arm_id=arm_id)
-            results.append({"arm_id": arm_id, "collection_name": reuse_collection_name})
+            results.append({"arm_id": arm_id, "collection_name": candidate["collection_name"]})
             with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
                 record_abtest_arm_build(
                     duration_seconds=time.monotonic() - arm_start,
@@ -484,25 +431,15 @@ async def build_collections_vector_only(
             arm_logger.info("Embeddings A/B collection reused")
             continue
 
-        arm_id = db.upsert_abtest_arm(
-            test_id=test_id,
-            arm_index=i,
-            provider=arm.provider,
-            model_id=arm.model,
-            dimensions=arm.dimensions,
-            collection_hash=collection_hash,
-            pipeline_hash=pipeline_hash,
-            status='building',
+        arm_id, collection_name = await asyncio.to_thread(
+            db.start_abtest_arm_build, test_id=test_id, arm_index=i, owner=created_by,
+            collection_name=collection_name, provider=arm.provider, model_id=arm.model,
+            dimensions=arm.dimensions, collection_hash=collection_hash, pipeline_hash=pipeline_hash,
+            remove_collection=remove_collection,
         )
         arm_logger = arm_logger.bind(arm_id=arm_id)
 
         try:
-            try:
-                if _collection_exists(manager, collection_name):
-                    manager.delete_collection(collection_name)
-            except _ABTEST_NONCRITICAL_EXCEPTIONS:
-                pass
-
             # Chunk entire corpus
             all_texts: list[str] = []
             metadatas: list[dict[str, str]] = []
@@ -533,35 +470,19 @@ async def build_collections_vector_only(
             vectors = await _embed_texts(arm.provider, arm.model, all_texts, metadata=user_metadata) if all_texts else []
             emb_dim = len(vectors[0]) if vectors else (arm.dimensions or 0)
 
-            # store in chroma
+            publish = None
             if vectors:
-                manager.store_in_chroma(
-                    texts=all_texts,
-                    embeddings=vectors,
-                    ids=ids,
-                    metadatas=metadatas,
-                    collection_name=collection_name,
+                publish = functools.partial(
+                    manager.store_in_chroma, texts=all_texts, embeddings=vectors, ids=ids,
+                    metadatas=metadatas, collection_name=collection_name,
                 )
-
-            # Update DB with collection info and metadata
-            db.upsert_abtest_arm(
-                test_id=test_id,
-                arm_index=i,
-                provider=arm.provider,
-                model_id=arm.model,
-                dimensions=emb_dim or arm.dimensions,
-                collection_hash=collection_hash,
-                pipeline_hash=pipeline_hash,
-                collection_name=collection_name,
-                status='ready',
-                stats_json={
-                    "chunk_count": len(all_texts),
-                    "embedding_dim": emb_dim,
-                    "doc_count": len(corpus_texts)
-                },
-                metadata_json={"hf_revision": _get_model_revision(arm.provider, arm.model).get("hf_revision"),
-                               "onnx_sha": _get_model_revision(arm.provider, arm.model).get("onnx_sha")},
-            )
+            if not await asyncio.to_thread(
+                db.finish_abtest_arm_build, arm_id=arm_id, owner=created_by, collection_name=collection_name,
+                status="ready", dimensions=emb_dim or arm.dimensions, publish=publish,
+                stats={"chunk_count": len(all_texts), "embedding_dim": emb_dim, "doc_count": len(corpus_texts)},
+                metadata=_get_model_revision(arm.provider, arm.model),
+            ):
+                raise EmbeddingsABTestRunError("A/B collection build was released before publication", retryable=False)
 
             results.append({"arm_id": arm_id, "collection_name": collection_name})
             with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
@@ -574,17 +495,9 @@ async def build_collections_vector_only(
             arm_logger.info("Embeddings A/B collection build completed")
         except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
             with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
-                db.upsert_abtest_arm(
-                    test_id=test_id,
-                    arm_index=i,
-                    provider=arm.provider,
-                    model_id=arm.model,
-                    dimensions=arm.dimensions,
-                    collection_hash=collection_hash,
-                    pipeline_hash=pipeline_hash,
-                    collection_name=collection_name,
-                    status='failed',
-                    stats_json={"error": str(exc)},
+                db.finish_abtest_arm_build(
+                    arm_id=arm_id, owner=created_by, collection_name=collection_name, status="failed",
+                    dimensions=arm.dimensions, stats={"error": str(exc)},
                 )
             with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
                 record_abtest_arm_build(
@@ -594,6 +507,8 @@ async def build_collections_vector_only(
                     model=arm.model,
                 )
             arm_logger.warning(f"Embeddings A/B collection build failed: {exc}")
+            if isinstance(exc, EmbeddingsABTestRunError):
+                raise
             raise EmbeddingsABTestRunError(
                 f"Failed to build collection for arm {arm.provider}/{arm.model}: {exc}",
                 retryable=True,
@@ -872,6 +787,8 @@ async def run_abtest_full(
 ) -> None:
     """Background job that builds collections and executes evaluation, updating DB progress."""
     run_start = time.monotonic()
+    from sqlite3 import Error as SQLiteError
+
     run_logger = logger.bind(test_id=test_id)
     run_logger.info("Embeddings A/B test run starting")
     try:
@@ -886,17 +803,24 @@ async def run_abtest_full(
             record_abtest_run(duration_seconds=time.monotonic() - run_start, status="completed")
         run_logger.info("Embeddings A/B test run completed")
         cleanup = getattr(config, "cleanup_policy", None)
-        if cleanup and bool(getattr(cleanup, "on_complete", False)):
-            try:
-                cleanup_abtest_resources(db, user_id, test_id, delete_db=True, delete_idempotency=True)
-            except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(f"Failed to cleanup A/B test {test_id} after completion: {exc}")
-        elif cleanup and getattr(cleanup, "ttl_hours", None):
-            try:
+        if cleanup:
+            ttl_hours = cleanup.ttl_hours
+            if cleanup.on_complete:
+                try:
+                    await asyncio.to_thread(
+                        cleanup_abtest_resources, db, user_id, test_id, delete_db=False, delete_idempotency=False,
+                        created_by=user_id,
+                    )
+                except (*_ABTEST_NONCRITICAL_EXCEPTIONS, SQLiteError, DatabaseError) as exc:
+                    # The run succeeded. Retain its results and retry only the vector cleanup.
+                    logger.warning("A/B test {} needs a cleanup retry ({})", test_id, type(exc).__name__)
+                    ttl_hours = 0
+                else:
+                    return
+            if ttl_hours is not None:
                 from datetime import datetime, timedelta, timezone
 
-                ttl_hours = int(cleanup.ttl_hours)
-                if ttl_hours > 0:
+                try:
                     abtest_jobs_manager().create_job(
                         domain=ABTEST_JOBS_DOMAIN,
                         queue=abtest_jobs_queue(),
@@ -908,8 +832,8 @@ async def run_abtest_full(
                         available_at=datetime.now(timezone.utc) + timedelta(hours=ttl_hours),
                         idempotency_key=abtest_jobs_idempotency_key(test_id, "cleanup"),
                     )
-            except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(f"Failed to enqueue cleanup job for A/B test {test_id}: {exc}")
+                except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.warning("Failed to enqueue cleanup for A/B test {} ({})", test_id, type(exc).__name__)
     except EmbeddingsABTestRunError as exc:
         with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
             record_abtest_run(duration_seconds=time.monotonic() - run_start, status="failed")
@@ -934,36 +858,21 @@ def cleanup_abtest_resources(
 ) -> dict[str, int]:
     from tldw_Server_API.app.core.config import settings as app_settings
 
-    deleted = 0
-    embedding_config = _resolve_abtest_embedding_config(app_settings)
-    manager = get_collection_manager(
-        user_id=str(user_id),
-        embedding_config=embedding_config,
-        manager_factory=manager_factory,
+    manager = None
+
+    def remove_collection(name: str) -> bool:
+        nonlocal manager
+        if manager is None:
+            manager = get_collection_manager(
+                user_id=str(user_id), embedding_config=_resolve_abtest_embedding_config(app_settings),
+                manager_factory=manager_factory,
+            )
+        return _delete_collection_if_present(manager, name)
+
+    return db.release_abtest_collections(
+        test_id, owner=created_by, delete_history=delete_db, delete_idempotency=delete_idempotency,
+        remove_collection=remove_collection,
     )
-    arms = db.get_abtest_arms(test_id, created_by=created_by)
-    for arm in arms:
-        cname = arm.get("collection_name")
-        if not cname:
-            continue
-        try:
-            meta = json.loads(arm.get("metadata_json") or "{}") if arm.get("metadata_json") else {}
-        except _ABTEST_NONCRITICAL_EXCEPTIONS:
-            meta = {}
-        if isinstance(meta, dict) and meta.get("shared_collection"):
-            continue
-        try:
-            manager.delete_collection(cname)
-            deleted += 1
-        except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(f"Cleanup failed for collection {cname}: {exc}")
-    db_deleted = 0
-    if delete_db:
-        try:
-            db_deleted = int(db.delete_abtest(test_id, delete_idempotency=delete_idempotency, created_by=created_by))
-        except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(f"Cleanup failed for A/B test rows {test_id}: {exc}")
-    return {"collections_deleted": deleted, "abtests_deleted": db_deleted}
 
 
 def _sign_test_pvalue(wins: int, losses: int) -> float:
