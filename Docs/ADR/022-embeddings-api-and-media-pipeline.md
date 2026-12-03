@@ -21,7 +21,7 @@ TASK-2261 confirmed the current Embeddings behavior that bounds this ADR:
 - The API schemas use OpenAI-style embeddings request and response models, including required `model`, string/list/token-array input support, `encoding_format`, `dimensions`, `user`, forbidden extra fields, list response data, and usage fields.
 - The create endpoint enforces request safeguards before provider execution, including empty-input rejection, list/token-array shape limits, per-model token limits, dimensions validation, create rate limits, and API-call billing limits.
 - Provider resolution accepts explicit `x-provider`, provider-qualified model IDs, and model-name heuristics, then applies provider/model allowlists and rejects recognized but unsupported providers instead of silently falling through.
-- The LLM embeddings adapter registry is an optional routing path gated by `LLM_EMBEDDINGS_ADAPTERS_ENABLED`; legacy provider configuration and direct provider execution remain the current fallback path.
+- The LLM embeddings adapter registry is the only execution path for the create endpoint (ADR-110); `LLM_EMBEDDINGS_ADAPTERS_ENABLED` is retired.
 - Reliability controls include endpoint TTL cache lookup/writeback, uncached request batching, provider-scoped circuit breakers, connection reuse, provider fallback behavior, health breaker visibility, and admin breaker reset/status endpoints.
 - Explicit `x-provider` requests suppress provider fallback by default unless `EMBEDDINGS_ALLOW_FALLBACK_WITH_HEADER` enables it.
 - Media embedding endpoints force backend ownership to core Jobs, create root Jobs records with `job_type="embeddings_pipeline"`, and enqueue Redis Streams stage messages for chunking, embedding, storage, and content work.

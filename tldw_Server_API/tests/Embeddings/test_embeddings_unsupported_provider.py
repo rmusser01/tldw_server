@@ -57,7 +57,7 @@ def _override_user(admin=False):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("provider", ["mistral", "voyage", "mlx"])
+@pytest.mark.parametrize("provider", ["mistral", "voyage"])
 def test_unsupported_provider_returns_400(client, provider):
     # Ensure admin bypass does not affect behavior (use non-admin)
     app.dependency_overrides[get_request_user] = _override_user(admin=False)
@@ -279,3 +279,58 @@ def test_create_collection_refuses_an_admin_denied_model(client, monkeypatch, en
     assert r.status_code == 403
     assert r.json()["detail"] == DENIED
     manager.client.create_collection.assert_not_called()
+
+
+def _fake_mlx_registry(calls):
+    from tldw_Server_API.app.core.LLM_Calls.providers.mlx_provider import MLXEmbeddingsAdapter
+
+    class FakeMLX(MLXEmbeddingsAdapter):
+        def __init__(self):
+            pass
+
+        async def aembed(self, request):
+            calls.append(request)
+            texts = request["input"]
+            return {"data": [{"index": i, "embedding": [0.5, 0.25, 0.125]} for i, _ in enumerate(texts)]}
+
+    class FakeRegistry:
+        def get_adapter(self, name):
+            assert name == "mlx"
+            return FakeMLX()
+
+    return FakeRegistry()
+
+
+@pytest.mark.unit
+def test_mlx_is_served_on_post_embeddings(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry",
+        lambda: _fake_mlx_registry(calls),
+    )
+    app.dependency_overrides[get_request_user] = _override_user(admin=False)
+    r = client.post(
+        "/api/v1/embeddings",
+        headers={"x-provider": "mlx"},
+        json={"input": ["hello", "world"], "model": "mlx-community/test-embed"},
+    )
+    assert r.status_code == 200, r.text
+    assert len(r.json()["data"]) == 2
+    assert len(calls) == 1
+
+
+@pytest.mark.unit
+def test_mlx_is_served_on_the_batch_route(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry",
+        lambda: _fake_mlx_registry(calls),
+    )
+    app.dependency_overrides[get_request_user] = _override_user(admin=False)
+    r = client.post(
+        "/api/v1/embeddings/batch",
+        json={"texts": ["batch one", "batch two"], "provider": "mlx", "model": "mlx-community/test-embed"},
+    )
+    assert r.status_code == 200, r.text
+    assert len(r.json()["embeddings"]) == 2
+    assert len(calls) == 1
