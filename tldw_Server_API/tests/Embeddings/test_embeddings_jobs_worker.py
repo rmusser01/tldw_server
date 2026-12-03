@@ -715,6 +715,36 @@ async def test_worker_does_not_retry_a_denied_fallback_model(monkeypatch, tmp_pa
     assert str(excinfo.value) == DENIED_MESSAGE
 
 
+@pytest.mark.asyncio
+async def test_a_media_content_job_fails_a_denied_fallback_with_its_code_and_message(monkeypatch):
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.core.Embeddings import media_embeddings
+
+    _deny_the_huggingface_model(monkeypatch)
+    real_batch = emb_runtime.create_embeddings_batch_async
+
+    async def _primary_fails(*, texts, provider, model_id, metadata):
+        if provider != "huggingface":
+            raise HTTPException(status_code=500, detail="upstream failed")
+        return await real_batch(texts=texts, provider=provider, model_id=model_id, metadata=metadata)
+
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", _primary_fails)
+    monkeypatch.setattr(
+        media_embeddings, "chunk_media_content", lambda *_a, **_kw: [{"text": "hello", "index": 0, "start": 0, "end": 5}]
+    )
+    monkeypatch.setattr(jobs_worker, "_resolve_model_provider", lambda *_: ("text-embedding-3-small", "openai"))
+    monkeypatch.setattr(jobs_worker, "_update_root_job", lambda *_a, **_kw: None)
+    monkeypatch.setattr(jobs_worker, "_mark_media_embeddings_error_safely", lambda **_kw: None)
+    job = {"job_type": "content_embeddings", "owner_user_id": "user-1", "payload": {"media_id": 5, "content": "text"}}
+
+    with pytest.raises(jobs_worker.EmbeddingsJobError) as excinfo:
+        await jobs_worker._handle_job(job)
+
+    assert excinfo.value.retryable is False
+    assert str(excinfo.value) == DENIED_MESSAGE
+
+
 class _RecordingStore:
     """A store context that yields to the loop before it is entered, as the real forced refresh does."""
 
@@ -730,7 +760,8 @@ class _RecordingStore:
 
 
 @pytest.mark.asyncio
-async def test_main_loads_the_override_store_before_taking_jobs(monkeypatch):
+async def test_main_loads_the_override_store_before_taking_jobs(authnz_users_db, monkeypatch):
+    authnz_users_db.touch()
     import tldw_Server_API.app.core.Moderation.gateway_hooks as gateway_hooks
     import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as overrides
 
@@ -785,3 +816,65 @@ async def test_a_worker_that_cannot_read_the_override_store_names_the_settings_i
     text = "".join(messages)
     for name in ("AUTH_MODE", "DATABASE_URL", "SINGLE_USER_API_KEY", "JWT_SECRET_KEY"):
         assert name in text
+
+
+@pytest.mark.asyncio
+async def test_main_stops_before_the_store_when_the_api_users_db_is_missing(authnz_users_db, monkeypatch):
+    import tldw_Server_API.app.core.Moderation.gateway_hooks as gateway_hooks
+    import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as overrides
+    from loguru import logger as loguru_logger
+
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
+
+    order: list[str] = []
+    monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", lambda: _RecordingStore(order))
+    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", lambda: None)
+    monkeypatch.setattr(jobs_worker, "_jobs_manager", lambda: pytest.fail("a job manager was built"))
+    messages: list[str] = []
+    sink = loguru_logger.add(lambda message: messages.append(str(message)), level="ERROR")
+    try:
+        with pytest.raises(LLMProviderOverridesRefreshError):
+            await jobs_worker.main()
+    finally:
+        loguru_logger.remove(sink)
+
+    text = "".join(messages)
+    assert "users.db was not found" in text
+    assert str(authnz_users_db) in text
+    assert order == []
+    assert not authnz_users_db.exists()
+
+
+@pytest.mark.asyncio
+async def test_an_existing_api_users_db_lets_the_worker_enter_the_store(authnz_users_db):
+    import contextlib
+
+    order: list[str] = []
+    authnz_users_db.touch()
+    async with contextlib.AsyncExitStack() as stack:
+        await jobs_worker._enter_override_store(stack, _RecordingStore(order))
+    assert order == ["store-enter", "store-exit"]
+
+
+@pytest.mark.asyncio
+async def test_main_fails_closed_when_the_store_raises(authnz_users_db, monkeypatch):
+    import tldw_Server_API.app.core.Moderation.gateway_hooks as gateway_hooks
+    import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as overrides
+    from loguru import logger as loguru_logger
+
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
+
+    authnz_users_db.touch()
+    monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", _UnreadableStore)
+    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", lambda: None)
+    monkeypatch.setattr(jobs_worker, "WorkerSDK", lambda *_a, **_k: pytest.fail("the worker SDK was built"))
+    monkeypatch.setattr(jobs_worker, "_jobs_manager", lambda: object())
+    messages: list[str] = []
+    sink = loguru_logger.add(lambda message: messages.append(str(message)), level="ERROR")
+    try:
+        with pytest.raises(LLMProviderOverridesRefreshError):
+            await jobs_worker.main()
+    finally:
+        loguru_logger.remove(sink)
+
+    assert "AUTH_MODE" in "".join(messages)

@@ -182,6 +182,13 @@ to the API's `users.db`), or they enforce another store's provider and model den
 `change-me` placeholder included), and the worker stops with a message naming these settings. The `chunking` and
 `storage` stages make no provider call and need none of them.
 
+These workers also stop at start when SQLite is in use and no `users.db` exists at that path (AuthNZ would create an
+empty one that denies nothing). With the shipped compose files, run `Dockerfiles/docker-compose.embeddings.yml` next to
+`docker-compose.yml` in the same project: its workers mount the API's `app-data` and `chroma-data` volumes. For an API
+run on the host, mount the repo's `Databases` directory instead. With PostgreSQL (multi-user), set the workers'
+`DATABASE_URL` to `postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB>` and put them on the
+API's network.
+
 ```bash
 export EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
 export EMBEDDINGS_REDIS_WORKERS_EMBEDDING=2
