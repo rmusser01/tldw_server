@@ -704,6 +704,9 @@
   "requestError_chatRequestFailed": {
     "message": "Could not complete the chat request."
   },
+  "requestError_chatMessageNotAdded": {
+    "message": "Your message wasn't added to the chat."
+  },
   "requestError_connection": {
     "message": "Check the server connection and try again."
   },

@@ -129,7 +129,7 @@ export const chatSubmitSkipped = (
 /** Whether a send that did not complete should put its text back in the composer. */
 export const shouldRestoreDraftAfterSubmit = (result: ChatSubmitResult) =>
   (result.status === "skipped" && !result.questionKept) ||
-  (result.status === "failed" && result.restoreDraft === true);
+  (result.status === "failed" && result.restoreDraft === true && (result.restoreDraftIsCurrent?.() ?? true));
 
 export const isChatSubmitSuccess = (result: ChatSubmitResult) =>
   result.status === "submitted";
