@@ -23,6 +23,19 @@ flashcards endpoint and DB adapters; this package holds portable card logic.
 - Compute review scheduling metadata for SM-2 and FSRS-style flows.
 - Resolve card asset references without coupling card logic to storage internals.
 
+## Review scheduling
+
+FSRS decks use the FSRS-6 default weights in py-fsrs 6.3.3. A review updates
+stability and difficulty using the rating and time since the previous review.
+The deck's target retention determines the interval, bounded by its maximum.
+Optional fuzz spreads due dates deterministically by card UUID and interval.
+The due queue, cram list, and saved rating use the same calculation.
+
+Existing cards keep their stored stability and difficulty. Cards without memory
+bootstrap from their scheduling snapshot on first review. The saved state includes
+the model version and predicted retrievability on the scheduled due date.
+New, learning, and relearning cards continue to use the deck's shared steps.
+
 ## Module Map
 
 - `apkg_exporter.py` creates Anki collection SQLite files and ZIP packages.
