@@ -1622,23 +1622,12 @@ async def get_character_versions_diff_endpoint(
                 detail="from_version and to_version must be different.",
             )
 
-        history_entries = db.get_character_version_history(character_id, limit=500)
-        from_entry = next(
-            (
-                entry
-                for entry in history_entries
-                if int(entry.get("version") or -1) == from_version
-            ),
-            None,
-        )
-        to_entry = next(
-            (
-                entry
-                for entry in history_entries
-                if int(entry.get("version") or -1) == to_version
-            ),
-            None,
-        )
+        snapshots = {
+            int(entry["version"]): entry
+            for entry in db.get_character_version_history(character_id, versions=(from_version, to_version))
+        }
+        from_entry = snapshots.get(from_version)
+        to_entry = snapshots.get(to_version)
 
         if not from_entry:
             raise HTTPException(
@@ -1735,15 +1724,8 @@ async def revert_character_to_version_endpoint(
             )
 
         target_version = int(revert_request.target_version)
-        history_entries = db.get_character_version_history(character_id, limit=500)
-        target_entry = next(
-            (
-                entry
-                for entry in history_entries
-                if int(entry.get("version") or -1) == target_version
-            ),
-            None,
-        )
+        snapshots = db.get_character_version_history(character_id, versions=(target_version,))
+        target_entry = snapshots[0] if snapshots else None
         if not target_entry:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
