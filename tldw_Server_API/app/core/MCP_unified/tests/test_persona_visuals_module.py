@@ -10,7 +10,7 @@ import yaml
 from tldw_Server_API.app.api.v1.endpoints.persona import (
     _persona_visual_override_payload_from_tool_result,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, InputError
 from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
 from tldw_Server_API.app.core.MCP_unified.modules.implementations.persona_visuals_module import (
     PersonaVisualsModule,
@@ -437,6 +437,49 @@ async def test_draft_tools_mutate_drafts_without_activating(chacha_db) -> None:
     assert updated["pack"]["status"] == "draft"
     assert updated["pack"]["version"] == created["pack"]["version"] + 1
     assert db.get_active_persona_visual_pack(persona_id=persona_id, user_id="1") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version_input", ["omitted", "null", "current", "future"])
+@pytest.mark.parametrize("next_status", ["active", "review"])
+async def test_intervening_pack_transition_invalidates_mcp_draft_edit(
+    chacha_db, monkeypatch, next_status, version_input
+):
+    db, db_path = chacha_db
+    persona_id = _create_persona(db)
+    pack = db.create_persona_visual_pack(persona_id=persona_id, user_id="1", title="Draft")
+    scope = {"pack_id": pack["id"], "persona_id": persona_id, "user_id": "1"}
+    module = PersonaVisualsModule(ModuleConfig(name="persona_visuals"))
+    open_db = module._open_db
+
+    def open_with_concurrent_writer(context):
+        client = open_db(context)
+        read = client.get_persona_visual_pack
+
+        def transition_after_read(**kwargs):
+            current = read(**kwargs)
+            monkeypatch.setattr(client, "get_persona_visual_pack", read)
+            if next_status == "active":
+                _activate_pack(db, persona_id, current)
+            else:
+                db.update_persona_visual_pack_status(**scope, status="review", expected_version=current["version"])
+            return current
+
+        monkeypatch.setattr(client, "get_persona_visual_pack", transition_after_read)
+        return client
+
+    monkeypatch.setattr(module, "_open_db", open_with_concurrent_writer)
+    args = {"pack_id": pack["id"], "manifest": {"states": {"changed": {}}}}
+    if version_input != "omitted":
+        args["expected_version"] = {"current": pack["version"], "future": pack["version"] + 1, "null": None}[version_input]
+    with pytest.raises((ConflictError, InputError)):
+        await module.execute_tool(
+            "persona_visuals.update_manifest", args, context=_context(db_path, persona_id),
+        )
+    stored = db.get_persona_visual_pack(**scope)
+    assert (stored["manifest"], stored["version"], stored["status"]) == (
+        pack["manifest"], pack["version"] + 1, next_status,
+    )
 
 
 @pytest.mark.asyncio

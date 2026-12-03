@@ -84,3 +84,29 @@ def test_postgres_pack_by_user_lookup_allows_review_to_reach_validation(
     finally:
         db.close_connection()
         backend.get_pool().close_all()
+
+
+@pytest.mark.integration
+def test_postgres_candidate_acceptance_rolls_back_a_losing_decision(pg_database_config: DatabaseConfig) -> None:
+    """A handled review conflict must preserve the enclosing transaction's other changes."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(":memory:", "visual-review-postgres", backend=backend)
+    try:
+        user_id = "reviewer"
+        persona_id = db.create_persona_profile({"user_id": user_id, "name": "Review"})
+        pack = db.create_persona_visual_pack(persona_id=persona_id, user_id=user_id, title="Draft")
+        scope = {"persona_id": persona_id, "user_id": user_id, "pack_id": pack["id"]}
+        candidate = db.create_persona_visual_candidate(
+            **scope, job_id="job", prompt="frame", generated_asset_ids=[], proposed_manifest_patch={},
+        )
+        decision = {**scope, "candidate_id": candidate["id"]}
+        with db.transaction():
+            db.update_persona_visual_candidate_status(**decision, status="rejected", expected_statuses={"review"})
+            assert db.accept_persona_visual_candidate(
+                **decision, expected_pack_version=pack["version"], expected_statuses={"review"}, manifest={},
+            ) is None
+        assert db.get_persona_visual_pack(**scope) == pack
+        assert db.get_persona_visual_candidate(**decision)["status"] == "rejected"
+    finally:
+        db.close_connection()
+        backend.get_pool().close_all()

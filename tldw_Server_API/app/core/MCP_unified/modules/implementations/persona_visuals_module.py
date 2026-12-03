@@ -8,7 +8,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Persona.visual_jobs import create_generate_candidate_job
 from tldw_Server_API.app.core.Persona.visual_library_service import (
@@ -395,12 +395,18 @@ class PersonaVisualsModule(BaseModule):
                 raise PermissionError(
                     "Only draft visual packs can be updated by persona_visuals.update_manifest"
                 )
+            draft_version = int(pack["version"])
+            expected = args.get("expected_version")
+            if expected is not None and int(expected) != draft_version:
+                raise ConflictError(
+                    "Persona visual pack version mismatch.", entity="persona_visual_packs", entity_id=pack_id,
+                )
             updated = db.update_persona_visual_pack_manifest(
                 pack_id=pack_id,
                 persona_id=persona_id,
                 user_id=user_id,
                 manifest=args["manifest"],
-                expected_version=args.get("expected_version"),
+                expected_version=draft_version,
             )
             if updated is None:
                 raise ValueError(f"Persona visual pack not found: {pack_id}")
