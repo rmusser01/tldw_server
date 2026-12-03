@@ -16,6 +16,7 @@ The OCR module integrates with media ingestion to extract text from scanned PDFs
 1) GET `/api/v1/ocr/backends`
    - Lists available OCR backends with basic health info.
    - Returns a map keyed by backend name (e.g., `mineru`, `points`, `dots`, `llamacpp`, `chatllm`) including lightweight backend-specific configuration details.
+   - Dots, Hunyuan, Nemotron Parse, POINTS and Dolphin report `use_data_url` for configured HTTP image URLs. A value of `true` embeds the PNG bytes. A value of `false` sends a path on a shared filesystem. Dolphin uses embedded data for non-loopback OpenAI endpoints even when path mode is configured. Its native `/generate` modes send raw base64 and report `use_data_url` as `null`.
    - Field shape varies by backend. Today `llamacpp` exposes `mode`, `configured_mode`, `configured`, `supports_structured_output`, `supports_json`, `model`, `configured_flags`, auto-eligibility flags, `backend_concurrency_cap`, and mode-specific flags such as `url_configured`, `managed_configured`, `managed_running`, `allow_managed_start`, and `cli_configured`; `chatllm` exposes a similar capability set with its own mode-specific details, but not every field is identical.
    - Code: `tldw_Server_API/app/api/v1/endpoints/ocr.py:router.get("/backends")`
 
