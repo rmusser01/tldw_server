@@ -18,7 +18,9 @@ const requestRecoveryCopy = {
   reviewCharacterImport: "Check the character list before importing again.",
   reloadCharacterList: "Reload the character list before trying again.",
   reviewSavedReplyNote: "Check Notes before trying again.",
-  reviewSavedReplyFlashcard: "Check Flashcards and Notes before trying again."
+  reviewSavedReplyFlashcard: "Check Flashcards and Notes before trying again.",
+  reopenChatForSave: "Reopen this chat and try again.",
+  reviewChatSave: "Check your chat history before trying again."
 }
 
 type RequestRecovery = keyof typeof requestRecoveryCopy
@@ -65,6 +67,27 @@ export const describeChatReplySaveError = (
     : translate("common:requestError.saveReplyToFlashcardsFailed", { defaultValue: "Could not confirm the save to Flashcards." })
   const recovery = destination === "notes" ? "reviewSavedReplyNote" : "reviewSavedReplyFlashcard"
   return formatServerRequestErrorToast(error, summary, translate, recovery, { connectionRecovery: recovery })
+}
+
+const chatSaveCopy = {
+  preflight: ["chatSaveStartFailed", "Could not start saving this chat.", "reopenChatForSave"],
+  unconfirmed: ["chatSaveUnconfirmed", "Could not confirm the chat save.", "reviewChatSave"],
+  incomplete: ["chatSaveIncomplete", "Earlier messages still need to be saved.", "retry"]
+} as const
+
+export const describeChatSaveError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  stage: keyof typeof chatSaveCopy
+): string => {
+  const [key, defaultValue, recovery] = chatSaveCopy[stage]
+  return formatServerRequestErrorToast(
+    error,
+    translate(`common:requestError.${key}`, { defaultValue }),
+    translate,
+    recovery,
+    stage === "unconfirmed" ? { connectionRecovery: recovery } : undefined
+  )
 }
 
 export const describeCharacterImportError = (error: unknown, translate: RequestErrorTranslator): string => {

@@ -882,6 +882,7 @@ describe("saved normal Chat pipeline with autosave", () => {
         boundary === "create" ? 0 : 1
       )
       expect(mocks.listChatMessages).not.toHaveBeenCalled()
+      expect(screen.getByText("Reconnect to the server, then retry saving this chat.")).toBeInTheDocument()
       rerender({ ready: true })
       fireEvent.click(screen.getByRole("button", { name: "Retry saving chat" }))
       await waitFor(() =>
@@ -950,6 +951,9 @@ describe("saved normal Chat pipeline with autosave", () => {
       expect(
         screen.getByRole("button", { name: "Retry saving chat" })
       ).toBeInTheDocument()
+      expect(screen.getByText(
+        "The saved chat history changed. Keep this chat and check the history on the server before trying again."
+      )).toBeInTheDocument()
     }
   )
 
@@ -2452,8 +2456,10 @@ describe("saved normal Chat pipeline with autosave", () => {
         "Own draft",
         "Own answer"
       ])
-      expect(mocks.notifyError.mock.calls.at(-1)?.[0].description).toMatch(
-        /not fully saved/
+      expect(mocks.notifyError.mock.calls.at(-1)?.[0].description).toBe(
+        conflict === "read failure"
+          ? "Earlier messages still need to be saved. Try again."
+          : "The saved chat history changed. Keep this chat and check the history on the server before trying again."
       )
     }
   )
