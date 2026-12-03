@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.Slides.slides_assets import (
     resolve_slide_asset,
 )
 from tldw_Server_API.app.core.Slides.slides_db import SlidesDatabase
+from tldw_Server_API.app.core.Slides.visual_style_generation import slide_body_with_visuals, visual_blocks
 
 _SUPPORTED_RENDER_FORMATS = {"mp4", "webm"}
 _RENDER_WIDTH = 1280
@@ -577,7 +578,7 @@ def _render_slide_frame(
                 text_right = image_left - image_gap
 
     title = str(slide.get("title") or "Untitled slide").strip() or "Untitled slide"
-    content = str(slide.get("content") or "").strip()
+    content = slide_body_with_visuals(str(slide.get("content") or ""), visual_blocks(_slide_metadata(slide))).strip()
     notes = str(slide.get("speaker_notes") or "").strip()
 
     title_lines = _wrap_text(draw, title, font=title_font, max_width=max(220, text_right - text_left))
