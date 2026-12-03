@@ -1,0 +1,276 @@
+name: Remaining UAT native qualification (temporary)
+'on':
+  push:
+    branches: [codex/uat-remaining-native-qualification-20261203]
+permissions:
+  contents: read
+jobs:
+  native:
+    name: UAT / ${{ matrix.group }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: macos-audio-batch
+            os: macos-latest
+            python: '3.12'
+          - group: macos-mcp-reaping
+            os: macos-latest
+            python: '3.12'
+          - group: macos-scraping
+            os: macos-latest
+            python: '3.12'
+          - group: windows-scraping
+            os: windows-latest
+            python: '3.12'
+          - group: windows-sandbox
+            os: windows-latest
+            python: '3.12'
+          - group: windows-claims
+            os: windows-latest
+            python: '3.12'
+          - group: windows-filesystem
+            os: windows-latest
+            python: '3.12'
+          - group: windows-chat
+            os: windows-latest
+            python: '3.12'
+          - group: windows-audio
+            os: windows-latest
+            python: '3.12'
+          - group: windows-evaluations
+            os: windows-latest
+            python: '3.12'
+          - group: linux-streaming-313
+            os: ubuntu-latest
+            python: '3.13'
+          - group: linux-routes-312
+            os: ubuntu-latest
+            python: '3.12'
+          - group: linux-routes-313
+            os: ubuntu-latest
+            python: '3.13'
+          - group: linux-chat-ownership
+            os: ubuntu-latest
+            python: '3.12'
+    env:
+      PYTHONPATH: .
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      TEST_MODE: 'true'
+      DISABLE_HEAVY_STARTUP: '1'
+      PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+      TLDW_TEST_NO_DOCKER: '1'
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+      WORKFLOWS_EGRESS_ALLOWLIST: 93.184.216.34,does-not-resolve.invalid,example.com
+      UAT_GROUP: ${{ matrix.group }}
+      UAT_REPORT: uat-${{ matrix.group }}.json
+      RUN_EVALUATIONS: ${{ matrix.group == 'windows-evaluations' && '1' || '0' }}
+    steps:
+      - name: Checkout the exact diagnostic commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Use private offline model cache paths
+        shell: bash
+        run: |
+          {
+            echo "HF_HOME=$RUNNER_TEMP/uat-hf"
+            echo "TORCH_HOME=$RUNNER_TEMP/uat-torch"
+            echo "NEMO_CACHE_DIR=$RUNNER_TEMP/uat-nemo"
+            echo "UAT_SOURCE_LIST=$RUNNER_TEMP/uat-source-list"
+          } >> "$GITHUB_ENV"
+      - name: Install ordinary native FFmpeg and PortAudio dependencies
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'true'
+          install-portaudio: 'true'
+      - name: Setup ordinary native Python dependencies
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: ${{ matrix.python }}
+          use-uv: ${{ runner.os != 'Windows' }}
+          enable-pip-cache: ${{ runner.os != 'Windows' }}
+          extras: dev
+      - name: Guard source pin and record committed source inventory
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code 5ed9317ce0a8b82dd20a65cf2ecff777718ca963 -- . \
+            ':(exclude).github/workflows/uat-remaining-native-qualification.yml' \
+            ':(exclude)Helper_Scripts/ci/uat_remaining_qualification.py' \
+            ':(exclude)Helper_Scripts/ci/test_uat_remaining_qualification.py' \
+            ':(exclude)Helper_Scripts/ci/uat_remaining_scopes.json' \
+            ':(exclude)Docs/Plans/IMPLEMENTATION_PLAN_remaining_uat_qualification_20261203.md' \
+            ':(exclude)backlog/tasks/task-13260.278.18.83 - Close-current-head-PR2979-CI-failures-before-merge.md'
+          git ls-files -z tldw_Server_API Helper_Scripts .github pyproject.toml uv.lock > "$UAT_SOURCE_LIST"
+      - name: Run complete reviewed native scope with original case limits
+        shell: bash
+        run: |
+          export DATABASE_URL=sqlite:///./Databases/users.db
+          unset TEST_DATABASE_URL POSTGRES_TEST_DB
+          if [ "$RUNNER_OS" = Linux ]; then
+            timeout --signal=TERM --kill-after=60s 55m python -m Helper_Scripts.ci.uat_remaining_qualification
+          else
+            python -m Helper_Scripts.ci.uat_remaining_qualification
+          fi
+      - name: Verify the pinned source tree after the test process
+        if: always()
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code 5ed9317ce0a8b82dd20a65cf2ecff777718ca963 -- . \
+            ':(exclude).github/workflows/uat-remaining-native-qualification.yml' \
+            ':(exclude)Helper_Scripts/ci/uat_remaining_qualification.py' \
+            ':(exclude)Helper_Scripts/ci/test_uat_remaining_qualification.py' \
+            ':(exclude)Helper_Scripts/ci/uat_remaining_scopes.json' \
+            ':(exclude)Docs/Plans/IMPLEMENTATION_PLAN_remaining_uat_qualification_20261203.md' \
+            ':(exclude)backlog/tasks/task-13260.278.18.83 - Close-current-head-PR2979-CI-failures-before-merge.md'
+          git ls-files -z tldw_Server_API Helper_Scripts .github pyproject.toml uv.lock > "$UAT_SOURCE_LIST"
+      - name: Upload only content-free case and source evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: uat-${{ matrix.group }}
+          path: ${{ env.UAT_REPORT }}
+          if-no-files-found: error
+          retention-days: 7
+  postgres:
+    name: UAT / ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: linux-postgres-grants
+            os: ubuntu-latest
+            python: '3.12'
+          - group: linux-postgres-jobs
+            os: ubuntu-latest
+            python: '3.12'
+          - group: linux-postgres-locks
+            os: ubuntu-latest
+            python: '3.12'
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18-bookworm
+        env:
+          POSTGRES_USER: tldw_user
+          POSTGRES_PASSWORD: TestPassword123!
+          POSTGRES_DB: tldw_content
+        ports: [5432/tcp]
+        options: >-
+          --health-cmd "pg_isready -U tldw_user -d tldw_content"
+          --health-interval 10s --health-timeout 5s --health-retries 10
+    env:
+      PYTHONPATH: .
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      TEST_MODE: 'true'
+      DISABLE_HEAVY_STARTUP: '1'
+      PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+      TLDW_TEST_NO_DOCKER: '1'
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+      WORKFLOWS_EGRESS_ALLOWLIST: 93.184.216.34,does-not-resolve.invalid,example.com
+      UAT_GROUP: ${{ matrix.group }}
+      UAT_REPORT: uat-${{ matrix.group }}.json
+      RUN_JOBS: '1'
+      TLDW_TEST_POSTGRES_REQUIRED: '1'
+      TLDW_TEST_PGVECTOR_REQUIRED: '0'
+      POSTGRES_TEST_HOST: 127.0.0.1
+      POSTGRES_TEST_DB: tldw_content
+      POSTGRES_TEST_USER: tldw_user
+      POSTGRES_TEST_PASSWORD: TestPassword123!
+      TEST_DB_HOST: 127.0.0.1
+      TEST_DB_USER: tldw_user
+      TEST_DB_PASSWORD: TestPassword123!
+      TEST_DB_NAME: tldw_test
+    steps:
+      - name: Checkout the exact diagnostic commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Use private offline model cache paths
+        shell: bash
+        run: |
+          {
+            echo "HF_HOME=$RUNNER_TEMP/uat-hf"
+            echo "TORCH_HOME=$RUNNER_TEMP/uat-torch"
+            echo "NEMO_CACHE_DIR=$RUNNER_TEMP/uat-nemo"
+            echo "UAT_SOURCE_LIST=$RUNNER_TEMP/uat-source-list"
+          } >> "$GITHUB_ENV"
+      - name: Install ordinary native FFmpeg and PortAudio dependencies
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'true'
+          install-portaudio: 'true'
+      - name: Setup ordinary PostgreSQL Python dependencies
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: '3.12'
+          use-uv: 'true'
+          extras: dev,multiplayer
+      - name: Wait for managed PostgreSQL service
+        uses: ./.github/actions/wait-for-postgres
+        with:
+          host: 127.0.0.1
+          port: ${{ job.services.postgres.ports['5432'] }}
+          user: tldw_user
+      - name: Export official fixture connection variables
+        shell: bash
+        env:
+          PG_SERVICE_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          DB_URL="postgresql://${POSTGRES_TEST_USER}:${POSTGRES_TEST_PASSWORD}@127.0.0.1:${PG_SERVICE_PORT}/${POSTGRES_TEST_DB}"
+          echo "::add-mask::${POSTGRES_TEST_PASSWORD}"
+          echo "::add-mask::${DB_URL}"
+          {
+            echo "POSTGRES_TEST_PORT=${PG_SERVICE_PORT}"
+            echo "TEST_DB_PORT=${PG_SERVICE_PORT}"
+            echo "TEST_DATABASE_URL=${DB_URL}"
+            echo "DATABASE_URL=${DB_URL}"
+          } >> "$GITHUB_ENV"
+      - name: Guard source pin and record committed source inventory
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code 5ed9317ce0a8b82dd20a65cf2ecff777718ca963 -- . \
+            ':(exclude).github/workflows/uat-remaining-native-qualification.yml' \
+            ':(exclude)Helper_Scripts/ci/uat_remaining_qualification.py' \
+            ':(exclude)Helper_Scripts/ci/test_uat_remaining_qualification.py' \
+            ':(exclude)Helper_Scripts/ci/uat_remaining_scopes.json' \
+            ':(exclude)Docs/Plans/IMPLEMENTATION_PLAN_remaining_uat_qualification_20261203.md' \
+            ':(exclude)backlog/tasks/task-13260.278.18.83 - Close-current-head-PR2979-CI-failures-before-merge.md'
+          git ls-files -z tldw_Server_API Helper_Scripts .github pyproject.toml uv.lock > "$UAT_SOURCE_LIST"
+      - name: Run complete reviewed PostgreSQL scope with original case limits
+        shell: bash
+        run: |
+          timeout --signal=TERM --kill-after=60s 55m python -m Helper_Scripts.ci.uat_remaining_qualification
+      - name: Verify the pinned source tree after the test process
+        if: always()
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code 5ed9317ce0a8b82dd20a65cf2ecff777718ca963 -- . \
+            ':(exclude).github/workflows/uat-remaining-native-qualification.yml' \
+            ':(exclude)Helper_Scripts/ci/uat_remaining_qualification.py' \
+            ':(exclude)Helper_Scripts/ci/test_uat_remaining_qualification.py' \
+            ':(exclude)Helper_Scripts/ci/uat_remaining_scopes.json' \
+            ':(exclude)Docs/Plans/IMPLEMENTATION_PLAN_remaining_uat_qualification_20261203.md' \
+            ':(exclude)backlog/tasks/task-13260.278.18.83 - Close-current-head-PR2979-CI-failures-before-merge.md'
+          git ls-files -z tldw_Server_API Helper_Scripts .github pyproject.toml uv.lock > "$UAT_SOURCE_LIST"
+      - name: Upload only content-free case and source evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: uat-${{ matrix.group }}
+          path: ${{ env.UAT_REPORT }}
+          if-no-files-found: error
+          retention-days: 7
