@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.DB_Management.DB_Backups import (
     create_backup,
     create_incremental_backup,
     create_postgres_backup,
+    postgres_backup_conninfo,
     restore_postgres_backup,
     restore_single_db_backup,
     restore_sqlite_database_file,
@@ -427,29 +428,18 @@ def _resolve_dataset_db_path(dataset: str, user_id: int | None) -> tuple[str, in
 def _config_from_postgres_url(url: str) -> DatabaseConfig:
     """Resolve exactly the libpq fields forwarded by the backup/restore tools."""
     try:
-        from psycopg.conninfo import conninfo_to_dict
-
-        info = conninfo_to_dict(url)
-        unsupported = set(info) - {"host", "port", "dbname", "user", "password", "sslmode", "connect_timeout"}
-        database = _explicit_pg_database(url)
+        info = postgres_backup_conninfo(url)
+        database = info.get("dbname")
         host = info.get("host")
         user = info.get("user")
         port = int(info.get("port", "5432"))
         connect_timeout = int(info.get("connect_timeout", "10"))
-        if (
-            unsupported
-            or not database
-            or not host
-            or not user
-            or "," in host
-            or not 0 < port < 65536
-            or connect_timeout <= 0
-        ):
+        if not (database and host and user):
             raise ValueError("unsupported_connection_identity")
     except Exception as exc:
         raise UnsupportedBackupBackendError(
             "unsupported_backup_backend:authnz: backup requires an explicit PostgreSQL host, database and user; "
-            "use only host, port, dbname, user, password, sslmode and a positive connect_timeout"
+            "use only host, port, dbname, user, password, sslmode, sslrootcert and a positive connect_timeout"
         ) from exc
     return DatabaseConfig(
         backend_type=BackendType.POSTGRESQL,
