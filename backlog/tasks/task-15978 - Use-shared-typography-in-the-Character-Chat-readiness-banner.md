@@ -9,6 +9,7 @@ labels:
 references:
 - https://github.com/rmusser01/tldw_server/issues/3132
 - Docs/Design/2026-10-02-notes-chat-ux-review.md
+- https://github.com/rmusser01/tldw_server/pull/4182
 ---
 
 ## Description
@@ -28,6 +29,7 @@ Continue N25 in GitHub #3132 in the Character Chat readiness and route recovery 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The existing notice applies shared typography and warning tokens without changing behavior or shared styles.
 Verification. The updated tests failed on the previous warning and typography classes. Chromium reproduced overflow or crowded actions in 56 of 96 baseline cases. The final banner passed all 96 cases at 200, 240, 320, and 768 px with default and enlarged text, in light and dark themes using both client styles. Banner text met 4.5:1 contrast in the rendered cases. The four focused Vitest files passed 154 tests. Scoped ESLint, WebUI typecheck, and extension compile passed. The shared UI typecheck and product-state guard matched the 12 existing diagnostics and the 27 existing baseline exceptions. Bandit found no Python files in the touched scope. No documentation changes were needed.
+Opened draft PR #4182 against dev. Publication verification repeated 154 focused Vitest tests and 96 Chromium layout cases successfully.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
