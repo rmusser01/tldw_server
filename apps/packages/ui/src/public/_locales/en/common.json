@@ -704,6 +704,9 @@
   "requestError_chatRequestFailed": {
     "message": "Could not complete the chat request."
   },
+  "requestError_continueFailed": {
+    "message": "Could not confirm the continued reply."
+  },
   "requestError_chatMessageNotAdded": {
     "message": "Your message wasn't added to the chat."
   },

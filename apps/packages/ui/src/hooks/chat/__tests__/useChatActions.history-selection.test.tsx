@@ -777,6 +777,30 @@ const ordinaryOptions = () => ({
   ]
 })
 
+it("reports a saved Continue refusal before dispatch without starting an ordinary Continue", async () => {
+  const current = h1.controller.getCurrent()
+  current.capture.snapshot.owner_key = "mismatched-owner"
+  const options = {
+    ...ordinaryOptions(),
+    messages: [
+      { id: "u-old", isBot: false, name: "You", message: "old question", sources: [] },
+      { id: "a1", isBot: true, name: "Assistant", message: "same answer", sources: [] }
+    ]
+  }
+  messageStoreState.editRows = () => options.messages
+  const { result } = renderHook(() => useChatActions(options as Parameters<typeof useChatActions>[0]))
+  const description = "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat."
+  await act(async () => {
+    await expect(result.current.onSubmit({ message: "", image: "", isContinue: true })).resolves.toEqual({
+      status: "failed", errorMessage: "owner_conversation_mismatch", recoveryMessage: description
+    })
+  })
+  expect(options.notification.error).toHaveBeenCalledExactlyOnceWith({ message: "Error", description })
+  const { continueChatMode } = await import("@/hooks/chat-modes/continueChatMode")
+  expect(continueChatMode).not.toHaveBeenCalled()
+  expect(h1.wire).not.toHaveBeenCalled()
+})
+
 it.each(["unchanged", "Prompt edit", "Formatting guide", "Prompt whitespace", "guide change"])("mounted WebUI accepted unanswered recovery binds reviewed Pirate instructions (%s)", async contextCase => {
   const helpers = await import("@/db/dexie/helpers")
   const promptImplementation = vi.mocked(helpers.getPromptById).getMockImplementation()!

@@ -419,6 +419,7 @@
     "rateLimited": "Wait a moment and try again.",
     "scopeChanged": "The active server or account changed. Reopen the page and try again.",
     "chatRequestFailed": "Could not complete the chat request.",
+    "continueFailed": "Could not confirm the continued reply.",
     "chatMessageNotAdded": "Your message wasn't added to the chat.",
     "connection": "Check the server connection and try again.",
     "retry": "Try again.",
