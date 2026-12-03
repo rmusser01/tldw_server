@@ -1028,6 +1028,176 @@ async def test_redelivery_after_completion_ack_failure_replays_committed_result(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("archived", [False, True])
+async def test_cleanup_reconciles_cancelled_archive_jobs_across_pages(archive_source, monkeypatch, archived):
+    from tldw_Server_API.app.core.Ingestion_Sources import jobs, service
+    from tldw_Server_API.app.core.Jobs import admin_operations
+    from tldw_Server_API.app.services import ingestion_sources_cleanup_service as cleanup
+    from tldw_Server_API.app.services import ingestion_sources_worker as worker
+
+    pool, queue, sid = archive_source
+    monkeypatch.setattr(cleanup, "get_db_pool", worker.get_db_pool)
+    monkeypatch.setattr(jobs, "_ARCHIVE_RECONCILE_PAGE_SIZE", 2, raising=False)
+    monkeypatch.setenv("INGESTION_SOURCES_FAILED_SNAPSHOT_RETENTION_SECONDS", "0")
+    monkeypatch.setenv("INGESTION_SOURCES_STAGED_SNAPSHOT_RETENTION_SECONDS", "0")
+    uploads = [queue.get_job((await _upload_note(sid, str(i)))["job_id"]) for i in range(5)]
+    assert queue.cancel_job(uploads[0]["id"], queued_only=True)
+    assert (
+        admin_operations.batch_cancel(
+            queue,
+            domain=jobs.DOMAIN,
+            queue=None,
+            job_type=None,
+            job_id=None,
+            dry_run=False,
+        )
+        == 4
+    )
+    if archived:
+        monkeypatch.setenv("JOBS_ARCHIVE_BEFORE_DELETE", "true")
+        assert queue.prune_jobs(statuses=["cancelled"], older_than_days=0, domain=jobs.DOMAIN) == len(uploads)
+        assert queue.get_job_by_uuid(uploads[0]["uuid"]) is None
+    # Newer queued and processing uploads occupy the first page.
+    protected = [queue.get_job((await _upload_note(sid, str(i)))["job_id"]) for i in range(2)]
+    acquired = queue.acquire_next_job(
+        domain=jobs.DOMAIN, queue=jobs.ingestion_sources_queue(), lease_seconds=120, worker_id="owner"
+    )
+    assert acquired["id"] == protected[0]["id"]
+    async with pool.transaction() as db:
+        files = {
+            a["snapshot_id"]: Path(a["storage_path"]) for a in await service.list_source_artifacts(db, source_id=sid)
+        }
+    await cleanup.run_ingestion_sources_cleanup_once()
+    await cleanup.run_ingestion_sources_cleanup_once()
+    async with pool.transaction() as db:
+        stages = {s["id"]: s["status"] for s in await service.list_source_snapshots(db, source_id=sid)}
+        assert not await service.list_source_items(db, source_id=sid)
+    for job in uploads:
+        snapshot_id = job["payload"]["snapshot_id"]
+        assert stages[snapshot_id] == "cancelled"
+        assert not files[snapshot_id].exists()
+        replay = _FakeJobManager()
+        await worker._process_sync_job(replay, job["id"], "lease", "worker", sid, 1, snapshot_id)
+        assert replay.completed["result"] == {
+            "status": "cancelled",
+            "source_id": sid,
+            "snapshot_id": snapshot_id,
+            "processed": 0,
+        }
+    for job in protected:
+        snapshot_id = job["payload"]["snapshot_id"]
+        assert stages[snapshot_id] == "staged"
+        assert files[snapshot_id].is_file()
+
+
+@pytest.mark.asyncio
+async def test_absent_or_unreadable_archive_job_receipt_does_not_reclaim_input(archive_source, monkeypatch):
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.Ingestion_Sources import service
+    from tldw_Server_API.app.services import ingestion_sources_cleanup_service as cleanup
+    from tldw_Server_API.app.services import ingestion_sources_worker as worker
+
+    pool, queue, sid = archive_source
+    monkeypatch.setattr(cleanup, "get_db_pool", worker.get_db_pool)
+    monkeypatch.setenv("INGESTION_SOURCES_FAILED_SNAPSHOT_RETENTION_SECONDS", "0")
+    monkeypatch.setenv("INGESTION_SOURCES_STAGED_SNAPSHOT_RETENTION_SECONDS", "0")
+    job = queue.get_job((await _upload_note(sid, "Keep"))["job_id"])
+    assert queue.cancel_job(job["id"], queued_only=True)
+    receipt = queue.get_job_or_archived_by_idempotency_key
+
+    protected_results = [
+        RuntimeError("queue unavailable"),
+        None,
+        {**job, "status": "quarantined"},
+        {**job, "status": "completed"},
+        {**job, "status": "cancelled", "payload": {"snapshot_id": 99}},
+    ]
+    monkeypatch.setattr(queue, "get_job_or_archived_by_idempotency_key", Mock(side_effect=protected_results))
+    for _ in protected_results:
+        await cleanup.run_ingestion_sources_cleanup_once()
+        async with pool.transaction() as db:
+            (stage,) = await service.list_source_snapshots(db, source_id=sid)
+            (artifact,) = await service.list_source_artifacts(db, source_id=sid)
+            assert stage["status"] == "staged" and Path(artifact["storage_path"]).is_file()
+    monkeypatch.setattr(queue, "get_job_or_archived_by_idempotency_key", receipt)
+    await cleanup.run_ingestion_sources_cleanup_once()
+    async with pool.transaction() as db:
+        assert not await service.list_source_artifacts(db, source_id=sid)
+
+
+@pytest.mark.asyncio
+async def test_failed_archive_job_retries_file_cleanup_without_losing_its_receipt(archive_source, monkeypatch):
+    from tldw_Server_API.app.core.Ingestion_Sources import jobs, service
+    from tldw_Server_API.app.services import ingestion_sources_cleanup_service as cleanup
+    from tldw_Server_API.app.services import ingestion_sources_worker as worker
+
+    pool, queue, sid = archive_source
+    monkeypatch.setattr(cleanup, "get_db_pool", worker.get_db_pool)
+    monkeypatch.setenv("INGESTION_SOURCES_FAILED_SNAPSHOT_RETENTION_SECONDS", "0")
+    response = await _upload_note(sid, "Before extraction")
+    job = queue.acquire_next_job(
+        domain=jobs.DOMAIN, queue=jobs.ingestion_sources_queue(), lease_seconds=120, worker_id="owner"
+    )
+    assert response["job_id"] == job["id"]
+    queue.fail_job(
+        job["id"],
+        error="Worker unavailable",
+        retryable=False,
+        worker_id="owner",
+        lease_id=job["lease_id"],
+        completion_token=job["lease_id"],
+    )
+    assert queue.get_job(job["id"])["status"] == "failed"
+    async with pool.transaction() as db:
+        (artifact,) = await service.list_source_artifacts(db, source_id=sid)
+        path = Path(artifact["storage_path"])
+    unlink = Path.unlink
+
+    def busy_file(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("file handle still open")
+        return unlink(self, *args, **kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "unlink", busy_file)
+        await cleanup.run_ingestion_sources_cleanup_once()
+    async with pool.transaction() as db:
+        assert len(await service.list_source_artifacts(db, source_id=sid)) == 1
+    assert path.exists()
+    await cleanup.run_ingestion_sources_cleanup_once()
+    async with pool.transaction() as db:
+        assert not await service.list_source_artifacts(db, source_id=sid)
+        stage = await service.get_source_snapshot_by_id(db, snapshot_id=job["payload"]["snapshot_id"])
+        assert stage["status"] == "failed" and not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_terminal_job_cannot_replace_committed_archive_receipt(archive_source, monkeypatch):
+    from tldw_Server_API.app.core.Ingestion_Sources import jobs, service
+    from tldw_Server_API.app.services import ingestion_sources_worker as worker
+
+    pool, queue, sid = archive_source
+    job = queue.get_job((await _upload_note(sid, "Already published"))["job_id"])
+    snapshot_id = job["payload"]["snapshot_id"]
+    existing = jobs.lock_archive_source
+    published = _FakeJobManager()
+
+    async def lock_after_publication(db, **kwargs):
+        await worker._process_sync_job(published, job["id"], "lease", "publisher", sid, 1, snapshot_id)
+        return await existing(db, **kwargs)
+
+    # The initial scan saw the stage; the worker committed before the catalog write lock.
+    assert queue.cancel_job(job["id"], queued_only=True)
+    monkeypatch.setattr(jobs, "lock_archive_source", lock_after_publication)
+    await jobs.reconcile_archive_upload_page(pool)
+    assert published.completed["result"]["status"] == "completed"
+    async with pool.transaction() as db:
+        stage = await service.get_source_snapshot_by_id(db, snapshot_id=snapshot_id)
+        assert stage["status"] == "success" and stage["summary"]["job_result"] == published.completed["result"]
+
+
+@pytest.mark.asyncio
 async def test_worker_only_processes_snapshot_of_its_owned_source(archive_source):
     from tldw_Server_API.app.core.Ingestion_Sources import service
     from tldw_Server_API.app.services import ingestion_sources_worker as worker

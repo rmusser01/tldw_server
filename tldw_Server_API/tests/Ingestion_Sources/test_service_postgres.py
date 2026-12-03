@@ -328,6 +328,9 @@ async def test_archive_queue_handoff_and_source_lock_on_postgres(test_db_pool):
         legacy = await service.create_source_snapshot(db, source_id=sid, snapshot_kind="archive_snapshot",
                                                      status="staged", summary={})
         assert (await service.get_latest_legacy_archive_stage(db, source_id=sid))["id"] == legacy["id"]
+        latest = await service.archive_uploads_for_reconciliation(db, before_id=None, limit=1)
+        assert latest == [{"user_id": 7, "source_id": sid, "snapshot_id": legacy["id"]}]
+        assert await service.archive_uploads_for_reconciliation(db, before_id=legacy["id"], limit=1) == [intent]
         await service.update_source_snapshot(db, snapshot_id=stage["id"], status="success")
         await service.acknowledge_archive_enqueue(db, source_id=sid, snapshot_id=stage["id"])
         assert (await service.get_source_snapshot_by_id(db, snapshot_id=stage["id"]))["status"] == "success"

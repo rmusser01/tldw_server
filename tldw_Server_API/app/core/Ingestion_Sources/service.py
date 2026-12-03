@@ -949,6 +949,22 @@ async def pending_archive_uploads(db, *, after_id: int = 0, limit: int = 100) ->
 
 
 @_with_service_connection
+async def archive_uploads_for_reconciliation(db, *, before_id: int | None, limit: int) -> list[dict[str, Any]]:
+    """Read a descending page so newer arrivals cannot prolong a sweep."""
+    cursor = await db.execute(
+        """
+        SELECT snap.id AS snapshot_id, snap.source_id, src.user_id
+        FROM ingestion_source_snapshots snap JOIN ingestion_sources src ON src.id = snap.source_id
+        WHERE snap.status IN ('staged', 'pending_enqueue') AND snap.snapshot_kind = 'archive_snapshot'
+          AND snap.id <= ?
+        ORDER BY snap.id DESC LIMIT ?
+        """,
+        (2**63 - 1 if before_id is None else before_id - 1, limit),
+    )
+    return [_row_to_dict(row) for row in await cursor.fetchall()]
+
+
+@_with_service_connection
 async def acknowledge_archive_enqueue(db, *, source_id: int, snapshot_id: int) -> None:
     """A fast worker may already have finished before the submitting thread returns."""
     await db.execute(

@@ -30,6 +30,12 @@ and commit the snapshot result and publication head before acknowledging Jobs.
 Keep the terminal upload record with the source so replay can return its
 recorded result after raw artifact retention expires.
 
+For an upload whose source publication is still pending, the worker and cleanup
+service check the owner-scoped Jobs receipt, including archived Jobs. A
+confirmed cancellation or final failure makes the raw file eligible for failed
+upload retention. Recheck the stage under the same source lock before recording
+that result. Keep inputs for queued, running, requeueable or unconfirmed Jobs.
+
 Unbound manual and pre-upgrade jobs use the latest staged legacy snapshot.
 With only bound uploads waiting, they complete with no work. All workers and
 cleanup services should be upgraded together before accepting new uploads.

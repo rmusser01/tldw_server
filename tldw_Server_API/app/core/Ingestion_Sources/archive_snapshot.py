@@ -593,7 +593,7 @@ def _remove_storage_path(storage_path: str | None) -> bool:
         return False
     path = Path(str(storage_path))
     removed = False
-    with contextlib.suppress(FileNotFoundError, OSError):
+    with contextlib.suppress(FileNotFoundError):
         path.unlink()
         removed = True
     current = path.parent
@@ -657,7 +657,7 @@ async def prune_archive_source_retention(
         should_delete = False
         if status == "success":
             should_delete = snapshot_id not in kept_success_ids
-        elif status in {"failed", "superseded"}:
+        elif status in {"cancelled", "failed", "superseded"}:
             should_delete = age_seconds >= max(0, failed_max_age)
         elif status == "staged" and not snapshot["summary"].get("upload_job"):
             should_delete = age_seconds >= max(0, staged_max_age)
