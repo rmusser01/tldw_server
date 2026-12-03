@@ -5,6 +5,7 @@ import { Alert } from "@/components/ui/primitives"
 import { testWatchlistSource, testWatchlistSourceDraft } from "@/services/watchlists"
 import type { JobPreviewResult, SourcePreviewDiagnostics } from "@/types/watchlists"
 import type { SourceType } from "@/types/watchlists"
+import { formatErrorMessage } from "@/utils/format-error-message"
 import { buildWatchlistsModalChrome, useWatchlistsViewport } from "../shared"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import {
@@ -246,8 +247,17 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
       await onSubmit(payload)
       form.resetFields()
     } catch (err) {
-      // Validation error or submit error - handled by parent
-      console.error("Form submit error:", err)
+      if (err && typeof err === "object" && "errorFields" in err) return
+      const error = err as { status?: number; details?: { detail?: unknown } } | null
+      const reason = formatErrorMessage(
+        error?.details?.detail ?? err,
+        t("watchlists:sources.saveError", "Failed to save source")
+      )
+      if (error?.status === 422 && typeof error.details?.detail === "string") {
+        form.setFields([{ name: "url", errors: [reason] }])
+      } else {
+        message.error(reason)
+      }
     } finally {
       setSubmitting(false)
     }

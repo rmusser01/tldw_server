@@ -300,6 +300,10 @@ describe("SourcesBulkImport preflight and commit", () => {
   it("retries only failed import entries and preserves recovery scope", async () => {
     mocks.importOpmlMock
       .mockResolvedValueOnce({
+        total: 2,
+        created: 1,
+        skipped: 0,
+        errors: 1,
         items: [
           { status: "created", url: "https://good.example.com/rss.xml" },
           {
@@ -339,6 +343,7 @@ describe("SourcesBulkImport preflight and commit", () => {
 
     await waitFor(() => {
       expect(mocks.importOpmlMock).toHaveBeenCalledTimes(1)
+      expect(mocks.messageWarningMock).toHaveBeenCalledWith("1 created, 0 skipped, 1 errors")
       expect(screen.getByRole("button", { name: "Retry failed only" })).toBeEnabled()
     })
 

@@ -1,0 +1,45 @@
+---
+id: TASK-15942
+title: Validate feed contents before saving Watchlist RSS sources
+status: Done
+references:
+- Docs/Design/Watchlists_Feed_Validation.md
+- Docs/API-related/Watchlists_API.md
+- Docs/ADR/026-security-outbound-egress-and-ssrf-policy.md
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Port the completed Watchlists feed validation to current dev and verify RSS, Atom, and homepage URLs against a real OPML import. The original local task was TASK-12030, which is already assigned on dev.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Save reachable RSS and Atom feeds and reject a regular homepage through Watchlists import.
+- [x] #2 Preserve per-entry results and reference the live verification in a PR against dev.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR required: no. ADR-026 already governs the tenant checks. Current dev sanitizes HTTP status failures, so the probe uses its response-header callback and bounded stream. Dev source preview retains alternate-feed discovery.
+Live OPML import against an isolated SQLite watchlist saved https://xkcd.com/rss.xml and https://blog.rust-lang.org/feed.xml. It rejected https://rust-lang.org/ with Website guidance and no source record. A separate GET confirmed exactly two persisted sources in the watchlist.
+Verification on the dev-based candidate: 62 backend tests passed. Frontend verification passed 63 focused, 122 accessibility, and 57 scale tests. Scoped Bandit reported no new findings. Ruff lint and formatting passed for the new Python files.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Validate RSS and Atom documents before saving new Watchlists RSS sources, including OPML entries. Save valid feeds in a mixed import and return the reason for rejecting each invalid entry. The live import confirmed both publishers were saved and the homepage was rejected.
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
+<!-- DOD:END -->

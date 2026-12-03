@@ -65,6 +65,7 @@ from tldw_Server_API.app.core.Watchlists.briefing_delivery_state import (
     aggregate_delivery_stage,
     aggregate_delivery_status,
 )
+from tldw_Server_API.app.core.exceptions import WatchlistSourceConflictError
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError as _DatabaseError, UniqueConstraintError
 from .backends.factory import DatabaseBackendFactory
@@ -2155,10 +2156,12 @@ class WatchlistsDatabase:
             # Look up existing source for idempotency
             try:
                 row = self.backend.execute(
-                    "SELECT id FROM sources WHERE user_id = ? AND url = ?",
+                    "SELECT id, source_type FROM sources WHERE user_id = ? AND url = ?",
                     (self.user_id, url),
                 ).first
                 if row and row.get("id") is not None:
+                    if row["source_type"] != source_type:
+                        raise WatchlistSourceConflictError()
                     sid = int(row.get("id"))
                 else:
                     raise
@@ -2287,7 +2290,10 @@ class WatchlistsDatabase:
             out.append(SourceRow(tags=tags, **r))  # type: ignore[arg-type]
         return out, total
 
-    def update_source(self, source_id: int, patch: dict[str, Any]) -> SourceRow:
+    def update_source(
+        self, source_id: int, patch: dict[str, Any], *, expected_source: SourceRow | None = None
+    ) -> SourceRow:
+        """Apply a patch, optionally requiring the URL and type used for feed validation."""
         if not patch:
             return self.get_source(source_id)
         fields = []
@@ -2308,10 +2314,16 @@ class WatchlistsDatabase:
             fields.append("updated_at = ?")
             params.append(_utcnow_iso())
             params.extend([source_id, self.user_id])
-            self.backend.execute(
-                f"UPDATE sources SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
+            where = "id = ? AND user_id = ?"
+            if expected_source is not None:
+                where += " AND url = ? AND source_type = ?"
+                params.extend((expected_source.url, expected_source.source_type))
+            result = self.backend.execute(
+                f"UPDATE sources SET {', '.join(fields)} WHERE {where}",  # nosec B608
                 tuple(params),
             )
+            if expected_source is not None and result.rowcount == 0:
+                raise WatchlistSourceConflictError("The source URL or type changed. Reload the source and try again.")
         # tags/group updates handled via separate helpers
         return self.get_source(source_id)
 

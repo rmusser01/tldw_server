@@ -27,8 +27,10 @@ from loguru import logger
 from lxml import html
 from lxml.html import HtmlElement
 
+from tldw_Server_API.app.core.exceptions import WatchlistFeedValidationError
 from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allowed_for_tenant
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
+from tldw_Server_API.app.core.Watchlists.feed_validation import ATOM, FEED_ACCEPT, RDF, RSS1, parse_feed_document
 from tldw_Server_API.app.core.Web_Scraping.selectors import (
     clear_selector_caches,
     extract_schema_fields,
@@ -661,7 +663,7 @@ async def fetch_rss_feed(
             return {"status": 403, "items": []}
 
         headers = {
-            "Accept": "application/atom+xml, application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+            "Accept": FEED_ACCEPT,
             "Accept-Encoding": "gzip, deflate, br",
             "User-Agent": "tldw-watchlist/0.1 (+https://github.com/your-org/tldw_server2)"
         }
@@ -674,13 +676,13 @@ async def fetch_rss_feed(
         resp = None
         status = 0
         resp_headers: dict[str, Any] = {}
-        text = ""
+        document: bytes | str = b""
         try:
             resp = await afetch(method="GET", url=url, headers=headers, timeout=timeout)
             if resp is not None:
                 status = int(resp.status_code)
                 resp_headers = {key.lower(): value for key, value in (getattr(resp, "headers", {}) or {}).items()}
-                text = resp.text or ""
+                document = getattr(resp, "content", None) or resp.text or ""
         finally:
             await _close_response(resp)
 
@@ -719,8 +721,9 @@ async def fetch_rss_feed(
             return {"status": status, "items": []}
 
         try:
-            root = ET.fromstring(text)
-        except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS:
+            root = parse_feed_document(document, resp_headers.get("content-type", ""))
+        except WatchlistFeedValidationError:
+            text = document.decode("utf-8", errors="replace") if isinstance(document, bytes) else document
             is_page = _looks_like_web_page(text)
             return {
                 "status": 502,
@@ -736,9 +739,13 @@ async def fetch_rss_feed(
                     return x.text.strip()
             return None
 
-        items_nodes = root.findall('.//item')
-        if not items_nodes:
-            items_nodes = root.findall('.//{http://www.w3.org/2005/Atom}entry')
+        rss_ns = RSS1 if root.tag == RDF + "RDF" else ""
+        if root.tag == ATOM + "feed":
+            items_nodes = root.findall(ATOM + "entry")
+        elif rss_ns:
+            items_nodes = root.findall(RSS1 + "item")
+        else:
+            items_nodes = root.findall("channel/item")
         items: list[dict[str, Any]] = []
         atom_link_tag = "{http://www.w3.org/2005/Atom}link"
         atom_title_tag = "{http://www.w3.org/2005/Atom}title"
@@ -748,10 +755,10 @@ async def fetch_rss_feed(
         atom_published_tag = "{http://www.w3.org/2005/Atom}published"
         atom_id_tag = "{http://www.w3.org/2005/Atom}id"
         for it in items_nodes:
-            title = _find_text(it, ["title", atom_title_tag]) or ""
+            title = _find_text(it, [rss_ns + "title", atom_title_tag]) or ""
 
             link = ""
-            link_nodes = list(it.findall("link")) + list(it.findall(atom_link_tag))
+            link_nodes = list(it.findall(rss_ns + "link")) + list(it.findall(atom_link_tag))
             preferred_link = ""
             fallback_link = ""
             for node in link_nodes:
@@ -765,9 +772,11 @@ async def fetch_rss_feed(
                     fallback_link = candidate
             link = preferred_link or fallback_link or _find_text(it, ["link", atom_link_tag]) or ""
 
-            summary = _find_text(it, ["description", atom_summary_tag, atom_content_tag]) or ""
-            published = _find_text(it, ["pubDate", atom_updated_tag, atom_published_tag]) or None
-            guid = _find_text(it, ["guid", atom_id_tag]) or None
+            summary = _find_text(it, [rss_ns + "description", atom_summary_tag, atom_content_tag]) or ""
+            published = _find_text(
+                it, ["pubDate", atom_updated_tag, atom_published_tag, "{http://purl.org/dc/elements/1.1/}date"]
+            )
+            guid = _find_text(it, ["guid", atom_id_tag]) or it.get(RDF + "about")
             rec = {"title": title, "url": link or "", "summary": summary, "published": published}
             if guid:
                 rec["guid"] = guid

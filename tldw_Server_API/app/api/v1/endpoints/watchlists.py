@@ -67,7 +67,12 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, TemplateValidationError
+from tldw_Server_API.app.core.exceptions import (
+    APIValidationError,
+    LLMQuotaExceededError,
+    TemplateValidationError,
+    WatchlistSourceConflictError,
+)
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     build_watchlist_source_bulk_import_activity,
     record_companion_activity_events_bulk,
@@ -93,6 +98,7 @@ from tldw_Server_API.app.core.Watchlists.briefing_delivery import (
     reconcile_successful_delivery_attempt,
 )
 from tldw_Server_API.app.core.Watchlists.briefing_projection import build_briefing_projection
+from tldw_Server_API.app.core.Watchlists.feed_validation import feed_validation_error, feed_validation_errors
 from tldw_Server_API.app.core.Watchlists.fetchers import (
     fetch_rss_feed,
 )
@@ -1863,11 +1869,12 @@ def _normalize_youtube_feed_url(url: str) -> str | None:
     return None
 
 
-def _validate_youtube_feed_or_raise(url: str, source_type: str) -> None:
-    if str(source_type).lower() != "rss":
-        return
-    if _is_youtube_url(url) and not _is_youtube_feed_url(url):
-        # Actionable error with canonical patterns
+def _normalize_source_url(url: str, source_type: str, response: Response | None = None) -> str:
+    """Resolve supported YouTube shortcuts before checking or storing an RSS URL."""
+    if source_type.lower() != "rss" or not _is_youtube_url(url) or _is_youtube_feed_url(url):
+        return url
+    normalized = _normalize_youtube_feed_url(url)
+    if normalized is None:
         raise HTTPException(
             status_code=400,
             detail=(
@@ -1876,6 +1883,10 @@ def _validate_youtube_feed_or_raise(url: str, source_type: str) -> None:
                 "playlist → https://www.youtube.com/feeds/videos.xml?playlist_id=..."
             ),
         )
+    if response is not None:
+        response.headers["X-YouTube-Normalized"] = "1"
+        response.headers["X-YouTube-Canonical-URL"] = normalized
+    return normalized
 
 
 def _forums_enabled() -> bool:
@@ -2023,23 +2034,10 @@ async def create_source(
         if group_ids is not None:
             group_ids = _validate_group_ids(db, group_ids)
         _ensure_watchlist_exists(db, payload.watchlist_id)
-        # Backend normalization/validation for YouTube-as-RSS
-        url_str = str(payload.url)
-        orig_url_for_log = url_str
-        if str(payload.source_type).lower() == "rss" and _is_youtube_url(url_str) and not _is_youtube_feed_url(url_str):
-            normalized = _normalize_youtube_feed_url(url_str)
-            if normalized:
-                url_str = normalized
-                try:
-                    if response is not None:
-                        response.headers["X-YouTube-Normalized"] = "1"
-                        response.headers["X-YouTube-Canonical-URL"] = url_str
-                except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-                    pass
-                with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
-                    logger.debug(f"watchlists.create_source: normalized YouTube URL {orig_url_for_log} -> {url_str}")
-            else:
-                _validate_youtube_feed_or_raise(url_str, str(payload.source_type))
+        url_str = _normalize_source_url(str(payload.url), payload.source_type, response)
+        if payload.source_type == "rss":
+            if reason := await feed_validation_error(url_str, getattr(current_user, "tenant_id", None) or "default"):
+                raise APIValidationError(reason)
         row = db.create_source(
             name=payload.name,
             url=url_str,
@@ -2063,6 +2061,8 @@ async def create_source(
     except HTTPException:
         # Propagate validation/HTTP errors unchanged
         raise
+    except WatchlistSourceConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"create_source failed: {e}")
         raise HTTPException(status_code=400, detail="source_create_failed") from e
@@ -2205,26 +2205,42 @@ async def import_sources_opml(
     companion_events: list[dict[str, Any]] = []
     created = skipped = errors = 0
     default_tags = tags or []
+    normalized_urls: dict[str, str] = {}
+    for entry in entries:
+        try:
+            normalized_urls[entry.url] = _normalize_source_url(entry.url, "rss")
+        except HTTPException:
+            continue  # Report an unsupported YouTube URL in its original position below.
+    existing_by_url = {}
+    urls_to_check = []
+    feed_errors = {}
+    for url in dict.fromkeys(normalized_urls.values()):
+        try:
+            existing = db.get_source_by_url(url)
+        except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _DatabaseError):
+            # The idempotent insert below can still resolve a duplicate.
+            existing = None
+        existing_by_url[url] = existing
+        if existing is not None and existing.source_type != "rss":
+            feed_errors[url] = str(WatchlistSourceConflictError())
+        elif existing is None or (
+            watchlist_id is not None and watchlist_id not in _get_source_watchlist_ids(db, existing.id)
+        ):
+            urls_to_check.append(url)
+    feed_errors.update(
+        await feed_validation_errors(urls_to_check, getattr(current_user, "tenant_id", None) or "default")
+    )
     for e in entries:
-        if not e.url:
-            items.append(SourcesImportItem(url="", name=e.name, status="error", error="missing_url"))
+        url_str = normalized_urls.get(e.url, "")
+        error = feed_errors.get(url_str)
+        if not url_str:
+            error = "invalid_youtube_rss_url" if e.url else "missing_url"
+        if error:
+            items.append(SourcesImportItem(url=e.url, name=e.name, status="error", error=error))
             errors += 1
             continue
-        url_str = e.url
-        if _is_youtube_url(url_str) and not _is_youtube_feed_url(url_str):
-            normalized = _normalize_youtube_feed_url(url_str)
-            if normalized:
-                url_str = normalized
-            else:
-                items.append(SourcesImportItem(url=e.url, name=e.name, status="error", error="invalid_youtube_rss_url"))
-                errors += 1
-                continue
         try:
-            existing = None
-            try:
-                existing = db.get_source_by_url(url_str)
-            except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _DatabaseError):
-                existing = None
+            existing = existing_by_url[url_str]
             if existing is not None:
                 if watchlist_id is not None:
                     db.add_source_to_watchlist(int(watchlist_id), int(existing.id))
@@ -2245,6 +2261,13 @@ async def import_sources_opml(
                 group_ids=([group_id] if group_id else []),
                 watchlist_id=watchlist_id,
             )
+            existing_by_url[url_str] = row
+            if not row.was_created:
+                items.append(
+                    SourcesImportItem(url=url_str, name=row.name, id=row.id, status="skipped", error="duplicate_source")
+                )
+                skipped += 1
+                continue
             companion_events.append(
                 build_watchlist_source_bulk_import_activity(
                     source=row,
@@ -2255,6 +2278,9 @@ async def import_sources_opml(
             )
             items.append(SourcesImportItem(url=url_str, name=e.name or row.name, id=row.id, status="created"))
             created += 1
+        except WatchlistSourceConflictError as exc:
+            items.append(SourcesImportItem(url=url_str, name=e.name, status="error", error=str(exc)))
+            errors += 1
         except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _DatabaseError) as exc:
             items.append(SourcesImportItem(url=url_str, name=e.name, status="skipped", error=str(exc)))
             skipped += 1
@@ -2527,18 +2553,6 @@ async def clear_source_seen_state(
     )
 
 
-def _normalize_source_test_url(source_url: str, source_type: str) -> str:
-    target_url = str(source_url)
-    if source_type.lower() == "rss" and _is_youtube_url(target_url) and not _is_youtube_feed_url(target_url):
-        normalized = _normalize_youtube_feed_url(target_url)
-        if normalized:
-            with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
-                logger.debug(f"watchlists.test_source: normalized YouTube URL {target_url} -> {normalized}")
-            return normalized
-        _validate_youtube_feed_or_raise(target_url, source_type)
-    return target_url
-
-
 def _format_selector_diagnostic(issue: Any) -> str:
     """Format selector validation output into one concise preview diagnostic."""
     if not isinstance(issue, dict):
@@ -2683,7 +2697,7 @@ async def _build_source_preview_response(
     last_modified: str | None = None,
 ) -> PreviewResponse:
     _raise_if_forum_disabled(source_type)
-    normalized_url = _normalize_source_test_url(source_url, source_type)
+    normalized_url = _normalize_source_url(source_url, source_type)
     safe_settings = settings if isinstance(settings, dict) else {}
 
     items: list[dict[str, Any]] = []
@@ -2864,29 +2878,18 @@ async def update_source(
     )
     target_url = str(payload.url) if (getattr(payload, "url", None) is not None) else str(existing.url)
     _raise_if_forum_disabled(target_type)
-    # Normalize/validate when target_type is rss and URL is YouTube
-    if target_type.lower() == "rss" and _is_youtube_url(target_url) and not _is_youtube_feed_url(target_url):
-        orig_url_for_log = target_url
-        normalized = _normalize_youtube_feed_url(target_url)
-        if normalized:
-            target_url = normalized
-            if payload.url is not None:
-                try:
-                    payload.url = type(payload.url)(target_url)  # type: ignore[call-arg]
-                except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-                    pass
-            try:
-                if response is not None:
-                    response.headers["X-YouTube-Normalized"] = "1"
-                    response.headers["X-YouTube-Canonical-URL"] = target_url
-            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-                pass
-            with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
-                logger.debug(f"watchlists.update_source: normalized YouTube URL {orig_url_for_log} -> {target_url}")
-        else:
-            _validate_youtube_feed_or_raise(target_url, target_type)
     activity_patch = payload.model_dump(exclude_unset=True)
     patch = dict(activity_patch)
+    editing_feed_address = payload.url is not None or payload.source_type is not None
+    if target_type == "rss" and editing_feed_address:
+        normalized = _normalize_source_url(target_url, target_type, response)
+        if target_type != existing.source_type or normalized != existing.url:
+            if reason := await feed_validation_error(normalized, getattr(current_user, "tenant_id", None) or "default"):
+                raise APIValidationError(reason)
+        if normalized != target_url:
+            # A type-only edit can also normalize a previously stored YouTube URL.
+            patch["url"] = normalized
+            activity_patch["url"] = normalized
     group_ids = patch.pop("group_ids", None)
     if group_ids is not None:
         group_ids = _validate_group_ids(db, group_ids)
@@ -2896,7 +2899,10 @@ async def update_source(
     if "url" in patch and patch["url"] is not None:
         with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
             patch["url"] = str(patch["url"])
-    row = db.update_source(source_id, patch)
+    try:
+        row = db.update_source(source_id, patch, expected_source=existing if editing_feed_address else None)
+    except WatchlistSourceConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     # tags replacement
     if payload.tags is not None:
         try:
@@ -2990,7 +2996,8 @@ async def restore_source(
     description=(
         "Creates multiple sources and returns per-entry status. "
         "Each item is either created or returns an error with reason.\n\n"
-        'Validation: When `source_type="rss"` and the URL is a YouTube link, only canonical RSS feeds '
+        "RSS sources must serve a supported RSS or Atom document. "
+        'When `source_type="rss"` and the URL is a YouTube link, only canonical RSS feeds '
         "are accepted (e.g., https://www.youtube.com/feeds/videos.xml?channel_id=..., playlist_id=..., user=...). "
         "Non-feed YouTube URLs are rejected per-entry with error `invalid_youtube_rss_url`. "
         "Tags must be non-empty strings; invalid tags are rejected per-entry with `invalid_tag_names`."
@@ -3005,102 +3012,35 @@ async def bulk_create_sources(
     companion_events: list[dict[str, Any]] = []
     created_count = 0
     errors_count = 0
+    prepared: list[tuple[SourceCreateRequest, str, str | None]] = []
     for s in payload.sources:
+        url_str = str(s.url)
         try:
-            _raise_if_forum_disabled(str(s.source_type))
-        except HTTPException as ve:
-            items.append(
-                SourcesBulkCreateItem(
-                    name=s.name,
-                    url=str(s.url),
-                    status="error",
-                    error=str(ve.detail),
-                    source_type=str(s.source_type),
-                )
-            )
-            errors_count += 1
-            continue
-        # Normalize/Validate YouTube-as-RSS for each entry; collect per-entry error instead of silent skip
-        try:
-            url_str = str(s.url)
-            if str(s.source_type).lower() == "rss" and _is_youtube_url(url_str) and not _is_youtube_feed_url(url_str):
-                normalized = _normalize_youtube_feed_url(url_str)
-                if normalized:
-                    url_str = normalized
-                    with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
-                        logger.debug(f"watchlists.bulk_create_sources: normalized YouTube URL {s.url} -> {url_str}")
-                else:
-                    _validate_youtube_feed_or_raise(url_str, str(s.source_type))
-        except HTTPException as ve:
-            items.append(
-                SourcesBulkCreateItem(
-                    name=s.name,
-                    url=str(s.url),
-                    status="error",
-                    error=str(ve.detail),
-                    source_type=str(s.source_type),
-                )
-            )
-            errors_count += 1
-            continue
-
-        # Validate tag name shape (no empty/whitespace-only names)
-        try:
-            if s.tags is not None:
-                invalid_tags = [t for t in s.tags if (not isinstance(t, str) or not t.strip())]
-                if invalid_tags:
-                    items.append(
-                        SourcesBulkCreateItem(
-                            name=s.name,
-                            url=str(s.url),
-                            status="error",
-                            error=f"invalid_tag_names: {invalid_tags}",
-                            source_type=str(s.source_type),
-                        )
-                    )
-                    errors_count += 1
-                    continue
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"bulk_create_sources: tag validation error for {s.name}: {exc}")
-            items.append(
-                SourcesBulkCreateItem(
-                    name=s.name,
-                    url=str(s.url),
-                    status="error",
-                    error="tag_validation_failed",
-                    source_type=str(s.source_type),
-                )
-            )
-            errors_count += 1
-            continue
-
-        # Validate group_ids existence per-entry
-        try:
+            _raise_if_forum_disabled(s.source_type)
+            url_str = _normalize_source_url(url_str, s.source_type)
+            invalid_tags = [tag for tag in s.tags or [] if not tag.strip()]
+            if invalid_tags:
+                raise HTTPException(status_code=400, detail=f"invalid_tag_names: {invalid_tags}")
             if s.group_ids is not None:
                 _validate_group_ids(db, s.group_ids)
             _ensure_watchlist_exists(db, s.watchlist_id)
-        except HTTPException as ve:
-            items.append(
-                SourcesBulkCreateItem(
-                    name=s.name,
-                    url=str(s.url),
-                    status="error",
-                    error=str(ve.detail),
-                    source_type=str(s.source_type),
-                )
-            )
-            errors_count += 1
-            continue
+        except HTTPException as exc:
+            prepared.append((s, url_str, str(exc.detail)))
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"bulk_create_sources: group validation error for {s.name}: {exc}")
+            prepared.append((s, url_str, "group_validation_failed"))
+        else:
+            prepared.append((s, url_str, None))
+
+    feed_errors = await feed_validation_errors(
+        (url for s, url, error in prepared if s.source_type == "rss" and error is None),
+        getattr(current_user, "tenant_id", None) or "default",
+    )
+    for s, url_str, local_error in prepared:
+        error = local_error or (feed_errors.get(url_str) if s.source_type == "rss" else None)
+        if error:
             items.append(
-                SourcesBulkCreateItem(
-                    name=s.name,
-                    url=str(s.url),
-                    status="error",
-                    error="group_validation_failed",
-                    source_type=str(s.source_type),
-                )
+                SourcesBulkCreateItem(name=s.name, url=str(s.url), status="error", error=error, source_type=s.source_type)
             )
             errors_count += 1
             continue
@@ -3136,6 +3076,11 @@ async def bulk_create_sources(
                 )
             )
             created_count += 1
+        except WatchlistSourceConflictError as exc:
+            items.append(
+                SourcesBulkCreateItem(name=s.name, url=str(s.url), status="error", error=str(exc), source_type=s.source_type)
+            )
+            errors_count += 1
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"bulk create error: {e}")
             items.append(

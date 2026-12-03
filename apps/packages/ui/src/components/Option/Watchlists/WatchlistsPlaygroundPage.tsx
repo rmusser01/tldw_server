@@ -630,7 +630,12 @@ const WatchlistsPage: React.FC = () => {
       .map((item) => item.id as number)
 
     if (createdIds.length !== scopedSources.length) {
-      throw new Error(t("watchlists:setupWizard.errors.sources", "Failed to create all Watchlist sources"))
+      const rejected = response.items.find((item) => item.status === "error")
+      throw new Error(
+        rejected?.error
+          ? `${rejected.url} — ${rejected.error}`
+          : t("watchlists:setupWizard.errors.sources", "Failed to create all Watchlist sources")
+      )
     }
 
     return createdIds

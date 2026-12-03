@@ -249,6 +249,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
     setImporting(true)
     try {
       const response = await importOpml(selectedFile, {
+        feedCount: preflight.total,
         active,
         tags: selectedTags,
         group_id: selectedGroupId ?? undefined,
@@ -256,7 +257,17 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
       })
       setResult(response)
       onImported()
-      message.success(t("watchlists:sources.imported", "OPML imported"))
+      if (response.errors > 0) {
+        message.warning(
+          t("watchlists:sources.importSummaryDesc", "{{created}} created, {{skipped}} skipped, {{errors}} errors", {
+            created: response.created,
+            skipped: response.skipped,
+            errors: response.errors
+          })
+        )
+      } else {
+        message.success(t("watchlists:sources.imported", "OPML imported"))
+      }
     } catch (err) {
       console.error("OPML import failed:", err)
       message.error(t("watchlists:sources.importError", "Failed to import OPML"))
@@ -320,6 +331,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
         { type: "text/xml" }
       )
       const retryResult = await importOpml(retryFile, {
+        feedCount: retryableFailedItems.length,
         active,
         tags: selectedTags,
         group_id: selectedGroupId ?? undefined,

@@ -1005,39 +1005,34 @@ export const SourcesTab: React.FC = () => {
       settings?: Record<string, unknown> | null
     }
   ) => {
-    try {
-      if (!isCurrentAccount()) return
-      if (sourceFormEditId) {
-        await updateWatchlistSource(sourceFormEditId, values)
-        message.success(t("watchlists:sources.updated", "Source updated"))
-      } else {
-        await createWatchlistSource({
-          ...values,
-          ...(sourceCloneDraft
-            ? {
-                active: false,
-                group_ids: sourceCloneDraft.group_ids,
-                watchlist_id: sourceCloneDraft.watchlist_id ?? selectedWatchlistId ?? undefined
-              }
-            : {
-                watchlist_id: selectedWatchlistId ?? undefined
-              })
-        })
-        message.success(
-          sourceCloneDraft
-            ? t(
-                "watchlists:sources.cloneSuccess",
-                "Feed cloned as an inactive copy. Review and enable it when ready."
-              )
-            : t("watchlists:sources.created", "Source created")
-        )
-      }
-      handleCloseSourceForm()
-      void refreshSourceCatalog()
-    } catch (err) {
-      console.error("Failed to save source:", err)
-      message.error(t("watchlists:sources.saveError", "Failed to save source"))
+    if (!isCurrentAccount()) return
+    if (sourceFormEditId) {
+      await updateWatchlistSource(sourceFormEditId, values)
+      message.success(t("watchlists:sources.updated", "Source updated"))
+    } else {
+      await createWatchlistSource({
+        ...values,
+        ...(sourceCloneDraft
+          ? {
+              active: false,
+              group_ids: sourceCloneDraft.group_ids,
+              watchlist_id: sourceCloneDraft.watchlist_id ?? selectedWatchlistId ?? undefined
+            }
+          : {
+              watchlist_id: selectedWatchlistId ?? undefined
+            })
+      })
+      message.success(
+        sourceCloneDraft
+          ? t(
+              "watchlists:sources.cloneSuccess",
+              "Feed cloned as an inactive copy. Review and enable it when ready."
+            )
+          : t("watchlists:sources.created", "Source created")
+      )
     }
+    handleCloseSourceForm()
+    void refreshSourceCatalog()
   }
 
   const handleExport = async () => {
