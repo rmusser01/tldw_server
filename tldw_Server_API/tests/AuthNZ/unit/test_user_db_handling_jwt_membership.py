@@ -1,5 +1,6 @@
 """Tests for JWT membership and impersonation claim validation."""
 
+import builtins
 import secrets
 from hashlib import sha256
 from types import SimpleNamespace
@@ -8,7 +9,7 @@ from typing import Any
 import pytest
 from anyio import sleep_forever
 from fastapi import HTTPException
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.core.AuthNZ import User_DB_Handling as user_handling
@@ -464,6 +465,54 @@ async def test_preview_ingress_preserves_canonical_membership_and_revocation(
     ))
     assert body_read == (admission == "unready")
     assert ingress_fallback_lookups == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("post_body", "expected_status"), [("extra", 503), ("disconnect", 499), ("mixed", None)])
+async def test_preview_post_body_receive_through_ingress_middleware(
+    monkeypatch, ingress_fallback_lookups, post_body, expected_status,
+) -> None:
+    from tldw_Server_API.app.api.v1.API_Deps import workspace_tool_preview
+    from tldw_Server_API.app.api.v1.utils.exception_handlers import client_disconnect_handler
+
+    frames = [b'{"conversation_id":', b'"saved-chat"}']
+    reads = 0
+
+    async def receive():
+        nonlocal reads
+        reads += 1
+        if frames:
+            return {"type": "http.request", "body": frames.pop(0), "more_body": bool(frames)}
+        assert reads == 3, "Expected exactly one receive after the final body frame"
+        if post_body == "disconnect":
+            raise ClientDisconnect()
+        if post_body == "mixed":
+            raise builtins.ExceptionGroup("transport", [OSError("connection lost"), ValueError("unexpected error")])
+        return {"type": "http.request", "body": b""}
+
+    async def terminal(scope, receive, send):
+        request = Request(scope, receive)
+        assert await request.body() == b'{"conversation_id":"saved-chat"}'
+
+        async def read(*_admission):
+            await sleep_forever()
+
+        try:
+            response = await workspace_tool_preview._run_preview_while_connected(request, read)
+        except ClientDisconnect as exc:
+            response = await client_disconnect_handler(request, exc)
+        if response.status_code == 503:
+            assert response.headers["cache-control"] == "no-store"
+        await response(scope, receive, send)
+
+    call = _call_preview_ingress(terminal, [], receive, monkeypatch, declare_preview=True)
+    if expected_status is None:
+        with pytest.raises(builtins.ExceptionGroup) as caught:
+            await call
+        assert caught.value.subgroup(ValueError) is not None
+    else:
+        assert await call == [expected_status]
+    assert reads == 3 and not ingress_fallback_lookups
 
 
 _PROBE_PATH = "/api/v1/__verification__"

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 from asyncio import current_task, timeout
 from collections.abc import Awaitable, Callable
 from functools import partial
 from hashlib import sha256
 from hmac import compare_digest
+from threading import Event
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from anyio import CancelScope, create_task_group
@@ -218,10 +220,11 @@ async def serve_workspace_tool_preview(request: Request) -> JSONResponse:
 
 
 async def _run_preview_while_connected(
-    request: Request, read: Callable[[Callable[[], bool]], Awaitable[JSONResponse]],
+    request: Request, read: Callable[[Callable[[], bool], Event], Awaitable[JSONResponse]],
 ) -> JSONResponse:
     """Watch the exhausted request stream without taking ownership of any database worker."""
     stopped: Literal["disconnect", "unavailable"] | None = None
+    stop_requested = Event()
     response: JSONResponse | None = None
     owner = current_task()
     initial_cancellations = owner.cancelling() if owner is not None else 0
@@ -230,7 +233,7 @@ async def _run_preview_while_connected(
 
     def can_continue() -> bool:
         # A ready checkout can resume before cancellation reaches the child.
-        return stopped is None and (owner is None or owner.cancelling() == initial_cancellations)
+        return not stop_requested.is_set() and (owner is None or owner.cancelling() == initial_cancellations)
 
     async def watch_disconnect(*, task_status: TaskStatus[None]) -> None:
         nonlocal stopped
@@ -242,8 +245,15 @@ async def _run_preview_while_connected(
                 stopped = "disconnect"
             except (OSError, RuntimeError):
                 stopped = "unavailable"
+            except builtins.ExceptionGroup as exc:
+                # Starlette can wrap errors from the receive in a task group.
+                _, unexpected = exc.split((ClientDisconnect, OSError, RuntimeError))
+                if unexpected is not None:
+                    raise
+                stopped = "unavailable" if exc.subgroup((OSError, RuntimeError)) else "disconnect"
             else:
                 stopped = "disconnect" if message.get("type") == "http.disconnect" else "unavailable"
+            stop_requested.set()
             read_scope.cancel()
 
     async def run_read() -> None:
@@ -251,7 +261,7 @@ async def _run_preview_while_connected(
         try:
             with read_scope:
                 if can_continue():
-                    response = await read(can_continue)
+                    response = await read(can_continue, stop_requested)
         finally:
             watch_scope.cancel()
 
@@ -305,6 +315,7 @@ async def _serve_verified_preview(request: Request, *, ingress_path: str | None 
 async def _read_verified_preview(
     request: Request, selection: WorkspaceToolPreviewRequest, owner_id: str,
     still_authorized: Callable[[], bool], can_continue: Callable[[], bool] | None = None,
+    stop_requested: Event | None = None,
 ) -> JSONResponse:
     if not still_authorized():
         return _error(403, "preview_forbidden")
@@ -339,6 +350,7 @@ async def _read_verified_preview(
                 still_published() and backend.initialized_pool is pool
                 and not (isinstance(pool, PostgreSQLConnectionPool) and pool.closed)
                 and (prepared_pool is None or is_published_content_backend(backend))
+                and (stop_requested is None or not stop_requested.is_set())
             )
 
         def still_ready() -> bool:
