@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_claims_json_helpers import (
     POSTGRES_CLAIMS_JSON_HELPER_DDL,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import VERIFICATION_COUNTS_DDL
 
 try:
     from loguru import logger
@@ -168,6 +169,7 @@ def ensure_postgres_claims_extensions(
 
     backend = db.backend
     ident = backend.escape_identifier
+    backend.execute(VERIFICATION_COUNTS_DDL, connection=conn)
 
     try:
         backend.execute(

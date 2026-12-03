@@ -23,6 +23,9 @@ POSTGRES_CLAIMS_PUBLICATION_TABLES = (
 )
 
 
+POSTGRES_CLAIMS_OWNER_TABLES = (*POSTGRES_CLAIMS_PUBLICATION_TABLES, "claims_verification_counts")
+
+
 def _postgres_policy_exists(db: Any, conn: Any, table: str, policy: str) -> bool:
     """Check whether a named RLS policy exists for the given table."""
 
@@ -115,7 +118,7 @@ def postgres_policy_sets(backend: Any) -> dict[str, list[tuple[str, str]]]:
         ],
         **{
             table: [(f"{table}_owner", "owner_user_id = NULLIF(current_setting('app.current_user_id', true), '')")]
-            for table in POSTGRES_CLAIMS_PUBLICATION_TABLES
+            for table in POSTGRES_CLAIMS_OWNER_TABLES
         },
     }
 
@@ -127,15 +130,14 @@ def _ensure_postgres_rls(db: Any, conn: Any) -> None:
     ident = backend.escape_identifier
     policy_sets = postgres_policy_sets(backend)
 
-    # These tables hold domain output metadata, not lifecycle. No admin/team
-    # widening: only the actual Media scope owner may read or write a receipt.
-    for table in POSTGRES_CLAIMS_PUBLICATION_TABLES:
+    # Only the current Media scope owner may read or write these Claims records.
+    for table in POSTGRES_CLAIMS_OWNER_TABLES:
         present = backend.execute(
             "SELECT to_regclass(%s) IS NOT NULL AS present",
             (table,),
             connection=conn,
         )
-        # Older migration steps refresh RLS before v27 creates these tables.
+        # Older migration steps may refresh RLS before these tables exist.
         if not present.rows or not present.rows[0].get("present"):
             continue
         quoted = ident(table)

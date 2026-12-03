@@ -386,6 +386,19 @@ def _register_claims_metrics() -> None:
     _CLAIMS_METRICS_REGISTERED = True
 
 
+def record_workspace_postcheck(owner: str, second: int, checked: int, unsupported: int) -> None:
+    """Record a verified batch in the owner's Claims Media DB."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
+    from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+    from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import add_verification_counts
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    with scoped_context(user_id=int(owner), is_admin=False), managed_media_database(
+        client_id=owner, db_path=get_user_media_db_path(int(owner)), initialize=False
+    ) as db:
+        add_verification_counts(db, owner, second, checked, unsupported)
+
+
 def record_postcheck_metrics(total_claims: int, unsupported_claims: int) -> None:
     """Record post-generation verification counters for claims."""
     _register_claims_metrics()

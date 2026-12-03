@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.Utils.claims_owner_identity import is_routable_claims_owner_id_text
 
 if TYPE_CHECKING:
     from .claims import ClaimsEngine as ClaimsEngineType
@@ -534,6 +535,14 @@ class PostGenerationVerifier:
             record_postcheck_metrics(total, unsupported)
         except Exception:  # noqa: BLE001 - metrics best-effort
             logger.debug("Post-generation verifier metrics recording failed")
+
+        if total > 0 and is_routable_claims_owner_id_text(user_id):
+            try:
+                from tldw_Server_API.app.core.Claims_Extraction.monitoring import record_workspace_postcheck
+
+                await asyncio.to_thread(record_workspace_postcheck, user_id, int(time.time()), total, unsupported)
+            except Exception:  # noqa: BLE001 - monitoring failures must not invalidate the verification
+                logger.warning("Could not persist workspace verification counts")
 
         # Decide if we should attempt a repair
         if ratio <= self._threshold or self._max_retries <= 0:
