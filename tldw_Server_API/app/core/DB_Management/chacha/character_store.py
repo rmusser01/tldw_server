@@ -265,7 +265,7 @@ class CharacterStore:
         query += owner_filter
         params += owner_params
         try:
-            cursor = self._db.execute_query(query, params)
+            cursor = self._db.execute_query(query, params, read_only=True)
             row = cursor.fetchone()
             return self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS)
         except CharactersRAGDBError as e:
