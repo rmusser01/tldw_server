@@ -578,3 +578,16 @@ def test_candidate_hints_keep_the_unimplemented_check_without_the_runtime_list(m
 
     assert candidate["status"] == "disallowed_provider"
     assert candidate["status_reason"] == "Provider 'voyage' not implemented for embeddings."
+
+
+@pytest.mark.parametrize(("provider", "status"), [("jina", "ready"), ("cohere", "disallowed_provider")])
+def test_candidate_hints_follow_the_runtime_provider_list(monkeypatch, provider, status) -> None:
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Embeddings.request_policy.IMPLEMENTED_PROVIDERS",
+        {"openai", "jina"},
+        raising=True,
+    )
+
+    candidate = _single_candidate(monkeypatch, provider, "some-model")
+
+    assert candidate["status"] == status
