@@ -63,4 +63,18 @@ describe("English copy follows the glossary (XP-13)", () => {
   it("names the product tldw, not tldw (Browser) Assistant", () => {
     expect(offending(/tldw[\s_]*(browser[\s_]*)?assistant/i)).toEqual([])
   })
+
+  it("ships the same Page Help glossary terms in the English extension locale", () => {
+    const { help } = JSON.parse(readFileSync(path.join(SRC, "assets/locale/en/common.json"), "utf8"))
+    const extension = JSON.parse(readFileSync(path.join(SRC, "public/_locales/en/common.json"), "utf8"))
+
+    expect(help.glossary).toBe("Glossary")
+    expect(extension.help_glossary).toEqual({ message: help.glossary })
+    const terms: Record<string, { label: string; definition: string }> = help.glossaryTerms
+    expect(Object.keys(terms)).toContain("temporaryChat")
+    for (const [id, term] of Object.entries(terms)) {
+      expect(extension[`help_glossaryTerms_${id}_label`]).toEqual({ message: term.label })
+      expect(extension[`help_glossaryTerms_${id}_definition`]).toEqual({ message: term.definition })
+    }
+  })
 })
