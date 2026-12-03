@@ -67,11 +67,6 @@ def ensure_sqlite_claims_extensions(db: Any, conn: sqlite3.Connection) -> None:
     except sqlite3.Error as exc:
         logger.warning(f"Could not ensure Claims extension tables/indexes: {exc}")
 
-    for table in ("claims_notifications", "claims_monitoring_events"):
-        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-        if columns and "delivery_receipts" not in columns:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN delivery_receipts TEXT NOT NULL DEFAULT '{{}}'")
-
     try:
         exports_cursor = conn.execute("PRAGMA table_info(claims_analytics_exports)")
         exports_columns = {row[1] for row in exports_cursor.fetchall()}

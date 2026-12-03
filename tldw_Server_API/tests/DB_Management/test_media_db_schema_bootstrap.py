@@ -1460,6 +1460,8 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         sqlite_helpers as sqlite_helpers_module,
     )
 
+    receipt_checks = []
+    monkeypatch.setattr(sqlite_helpers_module, "ensure_sqlite_claims_delivery_receipts", lambda *args: receipt_checks.append(args))
     calls: list[object] = []
     audio_presets_sql = "CREATE TABLE IF NOT EXISTS audio_presets (id INTEGER PRIMARY KEY);"
 
@@ -1491,6 +1493,7 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
     )
 
     sqlite_helpers_module.ensure_sqlite_post_core_structures(db, conn)
+    assert receipt_checks == [(db, conn)]
 
     assert [entry[0] for entry in calls] == [
         "data_tables",
