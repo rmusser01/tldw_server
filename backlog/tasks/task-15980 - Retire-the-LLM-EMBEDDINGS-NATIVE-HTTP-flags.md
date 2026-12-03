@@ -16,6 +16,7 @@ LLM_EMBEDDINGS_NATIVE_HTTP_OPENAI, _GOOGLE and _HUGGINGFACE only gate the adapte
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
+- [ ] #1 No code, config or doc reads LLM_EMBEDDINGS_NATIVE_HTTP_OPENAI, _GOOGLE or _HUGGINGFACE; the CHANGELOG lists them as removed and the env-var baselines drop them
 <!-- AC:END -->
 
 ## Implementation Notes

@@ -2529,7 +2529,7 @@ def test_public_adapter_boundary_rejects_malformed_vector_shapes(
     inputs,
     vectors,
 ):
-    """Both endpoint engines reject malformed vectors before normalization or caching."""
+    """The endpoint rejects malformed vectors before normalization or caching."""
     import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
 
     credentials = FakeCredentials(api_key="runtime-key", source="user")

@@ -16,6 +16,7 @@ After TASK-13950.228 (PR B) POST /embeddings never passes execution_path=adapter
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
+- [ ] #1 The orchestrator's generic adapter branch (execution_path and the adapter attempt that now always returns None) is deleted, and a test shows POST /embeddings behaves as before for every implemented provider
 <!-- AC:END -->
 
 ## Implementation Notes

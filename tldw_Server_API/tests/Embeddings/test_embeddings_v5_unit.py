@@ -1101,6 +1101,50 @@ async def test_endpoint_touch_credentials_log_omits_callback_error_details():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("provider", "section", "environment", "default_endpoint"),
+    [
+        ("openai", "openai_api", "OPENAI_API_BASE_URL", "https://api.openai.com/v1"),
+        ("google", "google_api", "GOOGLE_GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1"),
+        (
+            "huggingface",
+            "huggingface_api",
+            "HUGGINGFACE_INFERENCE_BASE_URL",
+            "https://api-inference.huggingface.co/models",
+        ),
+    ],
+)
+def test_adapter_endpoint_precedence_is_credential_then_app_config_then_default(
+    monkeypatch,
+    provider,
+    section,
+    environment,
+    default_endpoint,
+):
+    """The resolved credential snapshot picks the endpoint; ambient env never does (was the retired builder's test)."""
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
+
+    monkeypatch.setenv(environment, f"https://{provider}-env.example/v1")
+    config_endpoint = f"https://{provider}-config.example/v1"
+    credential_endpoint = f"https://{provider}-credential.example/v1"
+    credentials = emb_execution.ResolvedByokCredentials(
+        provider=provider,
+        api_key=f"{provider}-key",
+        app_config={section: {"api_base_url": config_endpoint}},
+        credential_fields={"base_url": credential_endpoint},
+        source="user",
+        allowlisted=True,
+    )
+    resolve = emb_execution._resolve_embeddings_adapter_base_url
+
+    assert resolve(provider, credentials) == credential_endpoint
+    credentials.credential_fields = {}
+    assert resolve(provider, credentials) == config_endpoint
+    credentials.app_config = None
+    assert resolve(provider, credentials) == default_endpoint
+
+
+@pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider", "model_id", "status_code", "expected_detail"),
