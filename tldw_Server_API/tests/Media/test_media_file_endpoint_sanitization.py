@@ -75,3 +75,29 @@ async def test_get_media_file_sanitizes_storage_existence_error_log(monkeypatch)
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Error accessing file storage"
     fake_logger.error.assert_called_once_with("Storage error checking file existence")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mime", "disposition"), [("application/pdf", "inline"), ("audio/wav", "attachment")])
+async def test_media_range_download_header_uses_basename(monkeypatch, mime, disposition):
+    from unittest.mock import AsyncMock
+    from urllib.parse import quote
+
+    name = 'dir\\sub/星 a"b"\r.pdf'
+    record = _MediaFileDb().get_media_file(7, "original")
+    record.update(mime_type=mime, original_filename=name)
+    db = MagicMock()
+    db.get_media_file.return_value = record
+
+    async def data(_):
+        yield b"12345"
+
+    storage = SimpleNamespace(exists=AsyncMock(return_value=True), retrieve_stream=data)
+    monkeypatch.setattr(file_mod._Storage, "get_storage_backend", lambda: storage)
+    response = await file_mod.get_media_file(7, "original", "bytes=1-3", None, db, SimpleNamespace(id=1))
+    assert response.status_code == 206
+    assert b"".join([chunk async for chunk in response.body_iterator]) == b"234"
+    encoded = quote('星 a"b".pdf', safe="")
+    assert response.headers["content-disposition"] == (
+        f"""{disposition}; filename=" a\\"b\\".pdf"; filename*=UTF-8''{encoded}"""
+    )

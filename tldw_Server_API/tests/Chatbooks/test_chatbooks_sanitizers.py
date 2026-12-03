@@ -297,3 +297,27 @@ async def test_chatbook_download_failure_log_is_sanitized(monkeypatch):
     assert "123e4567" not in str(logger_stub.errors)
     assert "tester" not in str(logger_stub.errors)
     assert "/private/" not in str(logger_stub.errors)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "fallback"), [('星 "a"\n.zip', "download"), ('a "b"\r.zip', 'a \\"b\\".zip')])
+async def test_download_header_uses_chatbook_basename(tmp_path, monkeypatch, name, fallback):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from urllib.parse import quote
+    from uuid import uuid4
+
+    from tldw_Server_API.app.api.v1.endpoints import chatbooks
+
+    monkeypatch.setenv("CHATBOOKS_SIGNED_URLS", "false")
+    path = tmp_path / name
+    path.write_bytes(b"archive")
+    job = SimpleNamespace(output_path=path, user_id="1", status=chatbooks.ExportStatus.COMPLETED)
+    service = SimpleNamespace(export_dir=tmp_path, get_export_job=lambda _: job)
+    response = await chatbooks.download_chatbook(str(uuid4()), None, service, SimpleNamespace(id=1), AsyncMock())
+    clean_name = name.replace("\r", "").replace("\n", "")
+    assert response.headers["content-disposition"] == (
+        f"""attachment; filename="{fallback}"; filename*=UTF-8''{quote(clean_name, safe="")}"""
+    )
+    assert response.media_type == "application/zip"
+    assert response.path == str(path)

@@ -79,6 +79,15 @@ class AuditReadError(RuntimeError):
     """Raised when audit read/export queries fail and cannot be served safely."""
 
 
+@dataclass(frozen=True)
+class BufferedAuditExport:
+    """Serialized response and pagination metadata from the same read snapshot."""
+
+    content: str
+    row_limit: int
+    total_count: int
+
+
 class MandatoryAuditWriteError(RuntimeError):
     """Raised when a caller requires durable audit persistence before success."""
 
@@ -1978,58 +1987,6 @@ class UnifiedAuditService:
         ev_id_str = str(ev_id) if ev_id is not None else None
         return ts, ev_id_str
 
-    async def _query_events_keyset(
-        self,
-        *,
-        start_time: Optional[datetime] = None,
-        end_time: Optional[datetime] = None,
-        event_types: Optional[list[AuditEventType]] = None,
-        categories: Optional[list[AuditEventCategory]] = None,
-        user_id: Optional[str] = None,
-        request_id: Optional[str] = None,
-        correlation_id: Optional[str] = None,
-        ip_address: Optional[str] = None,
-        session_id: Optional[str] = None,
-        endpoint: Optional[str] = None,
-        method: Optional[str] = None,
-        min_risk_score: Optional[int] = None,
-        allow_cross_tenant: bool = False,
-        limit: int = 100,
-        cursor_ts: Optional[str] = None,
-        cursor_event_id: Optional[str] = None,
-    ) -> list[dict[str, Any]]:
-        """Query audit events using keyset pagination for stable exports."""
-        base_query, params = self._build_events_query(
-            start_time=start_time,
-            end_time=end_time,
-            event_types=event_types,
-            categories=categories,
-            user_id=user_id,
-            request_id=request_id,
-            correlation_id=correlation_id,
-            ip_address=ip_address,
-            session_id=session_id,
-            endpoint=endpoint,
-            method=method,
-            min_risk_score=min_risk_score,
-            allow_cross_tenant=allow_cross_tenant,
-        )
-
-        if cursor_ts and cursor_event_id:
-            base_query += " AND (timestamp < ? OR (timestamp = ? AND event_id < ?))"
-            params.extend([cursor_ts, cursor_ts, cursor_event_id])
-
-        query = "SELECT * " + base_query + " ORDER BY timestamp DESC, event_id DESC LIMIT ?"
-        params.append(limit)
-
-        try:
-            async with self._read_db() as db, db.execute(query, params) as cursor:
-                rows = await cursor.fetchall()
-                return [dict(row) for row in rows]
-        except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to query audit events (keyset): {e}")
-            raise AuditReadError("Failed to query audit events (keyset)") from e
-
     async def _ensure_db_pool(self) -> aiosqlite.Connection:
         """Ensure a persistent aiosqlite connection is available."""
         # With inline_io, prefer ephemeral connections; callers of this method are
@@ -3312,7 +3269,8 @@ class UnifiedAuditService:
         stream: bool = False,
         max_rows: Optional[int] = None,
         allow_cross_tenant: bool = False,
-    ) -> Union[str, int, AsyncGenerator[str, None]]:
+        include_total: bool = False,
+    ) -> Union[str, int, AsyncGenerator[str, None], BufferedAuditExport]:
         """
         Export audit events to JSON or CSV for compliance/reporting.
 
@@ -3330,9 +3288,11 @@ class UnifiedAuditService:
             chunk_size: Batch size when scanning DB
             stream: When True and file_path is None, return an async generator that yields output incrementally
             max_rows: Hard cap on rows returned/written
+            include_total: Return BufferedAuditExport with the exact count for an in-memory export
 
         Returns:
-            If file_path is None: the exported content as a string
+            A buffered export returns text, or BufferedAuditExport when include_total is set.
+            Streaming without a file path returns an async generator.
             If file_path is provided: the number of rows written
         """
         self._touch()
@@ -3346,6 +3306,9 @@ class UnifiedAuditService:
         fmt = (format or "json").lower()
         if fmt not in {"json", "csv", "jsonl"}:
             raise ValueError("format must be 'json', 'csv', or 'jsonl'")
+
+        if include_total and (stream or file_path is not None):
+            raise ValueError("include_total requires an in-memory export")
 
         # When not streaming, enforce a capped row limit to avoid unbounded memory usage.
         if not stream and max_rows is None:
@@ -3375,30 +3338,43 @@ class UnifiedAuditService:
             out["compliance_flags"] = _maybe_load_json(out.get("compliance_flags"))
             return out
 
+        base_query, params = self._build_events_query(
+            start_time=start_time,
+            end_time=end_time,
+            event_types=event_types,
+            categories=categories,
+            user_id=user_id,
+            request_id=request_id,
+            correlation_id=correlation_id,
+            ip_address=ip_address,
+            session_id=session_id,
+            endpoint=endpoint,
+            method=method,
+            min_risk_score=min_risk_score,
+            allow_cross_tenant=allow_cross_tenant,
+        )
+
         async def _fetch_chunk(
             *,
             limit: int,
             cursor_ts: Optional[str],
             cursor_event_id: Optional[str],
         ) -> list[dict[str, Any]]:
-            return await self._query_events_keyset(
-                start_time=start_time,
-                end_time=end_time,
-                event_types=event_types,
-                categories=categories,
-                user_id=user_id,
-                request_id=request_id,
-                correlation_id=correlation_id,
-                ip_address=ip_address,
-                session_id=session_id,
-                endpoint=endpoint,
-                method=method,
-                min_risk_score=min_risk_score,
-                allow_cross_tenant=allow_cross_tenant,
-                limit=limit,
-                cursor_ts=cursor_ts,
-                cursor_event_id=cursor_event_id,
-            )
+            page_query, page_params = base_query, list(params)
+            if cursor_ts and cursor_event_id:
+                page_query += " AND (timestamp < ? OR (timestamp = ? AND event_id < ?))"
+                page_params.extend([cursor_ts, cursor_ts, cursor_event_id])
+
+            query = "SELECT * " + page_query + " ORDER BY timestamp DESC, event_id DESC LIMIT ?"
+            page_params.append(limit)
+
+            try:
+                async with self._read_db() as db, db.execute(query, page_params) as cursor:
+                    rows = await cursor.fetchall()
+                    return [dict(row) for row in rows]
+            except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
+                logger.error(f"Failed to query audit events (keyset): {e}")
+                raise AuditReadError("Failed to query audit events (keyset)") from e
 
         # Streaming CSV export when writing to a file to reduce memory usage
         if fmt == "csv" and file_path is not None:
@@ -3586,77 +3562,42 @@ class UnifiedAuditService:
                         break
             return written
 
-        # Otherwise, gather rows in chunks to return content in-memory
-        all_rows: list[dict[str, Any]] = []
-        cursor_ts = None
-        cursor_event_id = None
-        written = 0
-        while True:
-            rows = await _fetch_chunk(
-                limit=chunk_size,
-                cursor_ts=cursor_ts,
-                cursor_event_id=cursor_event_id,
-            )
-            if not rows:
-                break
-            if max_rows is not None:
-                remaining = max_rows - written
-                if remaining <= 0:
-                    break
-                slice_rows = rows[:remaining]
-                all_rows.extend(slice_rows)
-                written += len(slice_rows)
-            else:
-                all_rows.extend(rows)
-                written += len(rows)
-            cursor_ts, cursor_event_id = self._cursor_from_row(rows[-1])
-            if len(rows) < chunk_size or cursor_ts is None or cursor_event_id is None:
-                break
+        # The remaining path is buffered and always has a cap. Read one extra
+        # row only for callers requesting the total. A deferred read transaction
+        # pins the same SQLite snapshot for the optional count, even under WAL.
+        row_limit = max_rows if max_rows is not None else self.non_stream_max_rows
+        # SQLite LIMIT accepts signed 64-bit integers.
+        sql_limit = min(row_limit + int(include_total), 2**63 - 1)
+        query = "SELECT * " + base_query + " ORDER BY timestamp DESC, event_id DESC LIMIT ?"
+        rows = []
+        try:
+            async with self._read_db() as db:
+                if include_total:
+                    await db.execute("BEGIN")
+                async with db.execute(query, [*params, sql_limit]) as cursor:
+                    while chunk := await cursor.fetchmany(chunk_size):
+                        rows.extend(dict(row) for row in chunk)
+                total = len(rows)
+                if total > row_limit:
+                    rows.pop()
+                    async with db.execute("SELECT COUNT(*) " + base_query, params) as cursor:
+                        total = (await cursor.fetchone())[0]
+        except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
+            raise AuditReadError("Failed to read buffered audit export") from exc
 
         if fmt == "json":
-            # If no file path, return JSON content as a single string
-            if file_path is None:
-                content = json.dumps(
-                    [_deserialize_row(r) for r in all_rows],
-                    ensure_ascii=False,
-                )
-                return content
-            # File-path handled earlier
-            return 0
+            content = json.dumps([_deserialize_row(row) for row in rows], ensure_ascii=False)
         elif fmt == "jsonl":
-            # JSON Lines: one JSON object per line
-            if file_path is None:
-                # Return content as newline-separated JSON objects
-                return "\n".join(
-                    json.dumps(_deserialize_row(r), ensure_ascii=False) for r in all_rows
-                )
-            p = Path(file_path)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            rows_written = 0
-            with p.open("w", encoding="utf-8") as f:
-                # Write pre-fetched rows only (avoid duplicate continuation from same offset)
-                for r in all_rows:
-                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
-                    rows_written += 1
-            return rows_written
-
-        # CSV export with fixed header schema
-        def _rows_to_csv(rows: list[dict[str, Any]]) -> str:
-            from io import StringIO
+            content = "\n".join(json.dumps(_deserialize_row(row), ensure_ascii=False) for row in rows)
+        else:
             buf = StringIO()
             writer = csv.DictWriter(buf, fieldnames=CSV_HEADERS, extrasaction="ignore")
             writer.writeheader()
-            for r in rows:
-                writer.writerow(_neutralize_csv_row(r))
-            return buf.getvalue()
-
-        if file_path is None:
-            return _rows_to_csv(all_rows)
-
-        p = Path(file_path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(_rows_to_csv(all_rows), encoding="utf-8")
-        return len(all_rows)
+            writer.writerows(_neutralize_csv_row(row) for row in rows)
+            content = buf.getvalue()
+        if include_total:
+            return BufferedAuditExport(content=content, row_limit=row_limit, total_count=total)
+        return content
 
     def _determine_category(self, event_type: AuditEventType | str) -> AuditEventCategory:
         """Auto-determine category from event type."""
