@@ -75,6 +75,7 @@ import type {
   WatchlistSchedulePreviewResponse,
   WatchlistSettings,
   WatchlistSource,
+  WatchlistSourceWriteResult,
   WatchlistSourceCreate,
   WatchlistSourceUpdate,
   WatchlistTag,
@@ -394,8 +395,8 @@ const feedValidationTimeoutMs = (feedCount: number): number =>
 
 export const createWatchlistSource = async (
   source: WatchlistSourceCreate
-): Promise<WatchlistSource> => {
-  return bgRequest<WatchlistSource>({
+): Promise<WatchlistSource & WatchlistSourceWriteResult> => {
+  return bgRequest<WatchlistSource & WatchlistSourceWriteResult>({
     path: "/api/v1/watchlists/sources",
     method: "POST",
     ...(source.source_type === "rss" ? { timeoutMs: feedValidationTimeoutMs(1) } : {}),
@@ -420,6 +421,13 @@ export const deleteWatchlistSource = async (
 ): Promise<SourceDeleteResponse> => {
   return bgRequest<SourceDeleteResponse>({
     path: `/api/v1/watchlists/sources/${sourceId}` as any,
+    method: "DELETE"
+  })
+}
+
+export const detachWatchlistSource = async (watchlistId: number, sourceId: number): Promise<void> => {
+  return bgRequest<void>({
+    path: `/api/v1/watchlists/${watchlistId}/sources/${sourceId}`,
     method: "DELETE"
   })
 }

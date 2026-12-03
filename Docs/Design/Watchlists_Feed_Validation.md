@@ -9,3 +9,5 @@ The validator reads a bounded response through the server's outbound network pol
 URL and type edits check that the stored pair still matches what the request validated. If someone edits the address during verification, the API returns HTTP 409 so they can retry with the current source. The setup wizard retains the watchlist ID after a rejected source, allowing the user to correct it in place.
 
 [ADR-026](../ADR/026-security-outbound-egress-and-ssrf-policy.md) governs outbound URL checks. Feed validation uses the existing tenant egress policy and streaming HTTP client for each hop.
+
+The setup wizard tracks newly created sources separately from memberships added for reused sources. When retrying setup with a shorter list, it detaches reused sources that the wizard added and preserves their records and other watchlist memberships. Memberships already present before setup remain in place.

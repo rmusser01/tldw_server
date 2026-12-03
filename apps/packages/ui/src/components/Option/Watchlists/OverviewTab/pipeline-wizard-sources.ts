@@ -1,15 +1,17 @@
-import { deleteWatchlistSource, testWatchlistSourceDraft } from "@/services/watchlists"
+import { deleteWatchlistSource, detachWatchlistSource, testWatchlistSourceDraft } from "@/services/watchlists"
 import type {
   JobPreviewResult,
   WatchlistSource,
   WatchlistSourceCreate,
-  WatchlistSourceUpdate
+  WatchlistSourceUpdate,
+  WatchlistSourceWriteResult
 } from "@/types/watchlists"
 import {
   getPipelineWizardSourceSignature,
   parseSourceUrls,
   type PipelineWizardDraft,
-  type PipelineWizardSourceBinding
+  type PipelineWizardSourceBinding,
+  type PipelineWizardSourceLink
 } from "./pipeline-wizard-state"
 
 export { parseSourceUrls }
@@ -65,7 +67,12 @@ export const testPipelineWizardSources = async (
   return { status: "ready", sourceTests }
 }
 
-export type RecordCreatedSource = (index: number, id: number) => void
+export type RecordCreatedSource = (index: number, id: number, link?: PipelineWizardSourceLink) => void
+
+export const getWizardSourceLink = (source: WatchlistSourceWriteResult): PipelineWizardSourceLink => {
+  if (source.was_created) return "created"
+  return source.was_attached ? "attached" : "existing"
+}
 
 interface SyncPipelineWizardSourcesInput {
   draft: PipelineWizardDraft
@@ -77,7 +84,7 @@ interface SyncPipelineWizardSourcesInput {
   savePartial?: (binding: PipelineWizardSourceBinding) => void
 }
 
-/** Make the saved sources match the draft, touching only sources this wizard session created. */
+/** Reconcile the source records and memberships created by this wizard session. */
 export const syncPipelineWizardSources = async ({
   draft,
   watchlistId,
@@ -88,56 +95,103 @@ export const syncPipelineWizardSources = async ({
   savePartial
 }: SyncPipelineWizardSourcesInput): Promise<PipelineWizardSourceBinding> => {
   const signature = getPipelineWizardSourceSignature(draft)
+  const previousBinding = binding?.sessionKey === sessionKey ? binding : null
+  const owned = previousBinding?.mode === "new" && previousBinding.createdByWizard ? previousBinding : null
+  const sourceIdsByKey = new Map(previousBinding?.sourceIdsByKey)
+  const sourceLinks = new Map(previousBinding?.sourceLinks)
+  const forgetKeys = (id: number) => {
+    for (const [key, boundId] of sourceIdsByKey) {
+      if (boundId === id) sourceIdsByKey.delete(key)
+    }
+  }
+
   if (draft.sourceMode !== "new") {
-    return { mode: "existing", signature, ids: draft.sourceIds, createdByWizard: false, sessionKey }
+    const selected = new Set(draft.sourceIds)
+    try {
+      for (const [id, link] of sourceLinks) {
+        if (link === "attached" && selected.has(id)) continue
+        if (link === "attached" && watchlistId != null) await detachWatchlistSource(watchlistId, id)
+        sourceLinks.delete(id)
+        forgetKeys(id)
+      }
+    } catch (error) {
+      if (previousBinding) savePartial?.({ ...previousBinding, sourceLinks, sourceIdsByKey, incomplete: true })
+      throw error
+    }
+    return {
+      mode: "existing", signature, ids: draft.sourceIds, createdByWizard: false, sessionKey, sourceLinks, sourceIdsByKey
+    }
   }
 
   const payloads = toPipelineWizardSourcePayloads(draft, watchlistId)
   if (payloads.length === 0) throw new Error("Source details are incomplete.")
-  const owned = binding?.mode === "new" && binding.createdByWizard && binding.sessionKey === sessionKey
-    ? binding
-    : null
-  if (owned?.signature === signature && !owned.partialIdsByUrl) return owned
+  if (owned?.signature === signature && !owned.incomplete) return owned
 
-  const idsByPosition = payloads.map(({ url }, index) =>
-    owned?.partialIdsByUrl ? owned.partialIdsByUrl.get(url) : owned?.ids[index]
-  )
+  const keys = payloads.map(({ source_type, url }) => JSON.stringify([source_type, url]))
+  const idsByPosition = keys.map((key) => sourceIdsByKey.get(key))
+  const reserved = new Set(idsByPosition)
   const bindingContext = { mode: "new" as const, signature, createdByWizard: true, sessionKey }
   const missing: number[] = []
-  for (const [index, payload] of payloads.entries()) {
-    const id = idsByPosition[index]
-    if (id === undefined) {
-      missing.push(index)
-      continue
-    }
-    const { watchlist_id: _watchlistId, ...changes } = payload
-    await update(id, changes)
-  }
 
-  if (missing.length > 0) {
-    const recordCreated: RecordCreatedSource = (index, id) => {
-      idsByPosition[missing[index]] = id
-    }
-    try {
-      const added = await create(missing.map((index) => payloads[index]), recordCreated)
-      added.forEach((id, index) => recordCreated(index, id))
-    } catch (error) {
-      const partialIdsByUrl = new Map(owned?.partialIdsByUrl)
-      idsByPosition.forEach((id, index) => {
-        if (id !== undefined) partialIdsByUrl.set(payloads[index].url, id)
-      })
-      if (partialIdsByUrl.size > 0) {
-        const ids = [...new Set([...(owned?.ids ?? []), ...partialIdsByUrl.values()])]
-        savePartial?.({ ...bindingContext, ids, partialIdsByUrl })
+  try {
+    for (const [index, payload] of payloads.entries()) {
+      let id = idsByPosition[index]
+      const previous = owned?.ids[index]
+      if (id === undefined && !owned?.incomplete && previous !== undefined &&
+          sourceLinks.get(previous) === "created" && !reserved.has(previous)) {
+        id = previous
+        reserved.add(id)
       }
-      throw error
+      if (id === undefined) {
+        missing.push(index)
+        continue
+      }
+      if (sourceLinks.get(id) === "created") {
+        const { watchlist_id: _watchlistId, ...changes } = payload
+        await update(id, changes)
+        if (sourceIdsByKey.get(keys[index]) !== id) forgetKeys(id)
+      }
+      idsByPosition[index] = id
+      sourceIdsByKey.set(keys[index], id)
     }
-  }
 
-  const ids = idsByPosition.filter((id): id is number => id !== undefined)
-  const retained = new Set(ids)
-  for (const id of owned?.ids ?? []) {
-    if (!retained.has(id)) await deleteWatchlistSource(id)
+    if (missing.length > 0) {
+      const recordCreated: RecordCreatedSource = (index, id, link = "created") => {
+        const position = missing[index]
+        idsByPosition[position] = id
+        sourceIdsByKey.set(keys[position], id)
+        const previous = sourceLinks.get(id)
+        if (previous === undefined || previous === "existing") sourceLinks.set(id, link)
+      }
+      const added = await create(missing.map((index) => payloads[index]), recordCreated)
+      added.forEach((id, index) => {
+        if (idsByPosition[missing[index]] === undefined) recordCreated(index, id)
+      })
+    }
+
+    const ids = idsByPosition.filter((id): id is number => id !== undefined)
+    const retained = new Set(ids)
+    for (const [id, link] of sourceLinks) {
+      if (retained.has(id)) continue
+      if (link === "created") await deleteWatchlistSource(id)
+      if (link === "attached" && watchlistId != null) await detachWatchlistSource(watchlistId, id)
+      sourceLinks.delete(id)
+      forgetKeys(id)
+    }
+    const currentSourceIds = new Map<string, number>()
+    idsByPosition.forEach((id, index) => {
+      if (id !== undefined) currentSourceIds.set(keys[index], id)
+    })
+    return {
+      ...bindingContext,
+      ids,
+      sourceIdsByKey: currentSourceIds,
+      sourceLinks
+    }
+  } catch (error) {
+    if (previousBinding || sourceLinks.size > 0) {
+      savePartial?.({ ...bindingContext, ids: [...sourceLinks.keys()], sourceIdsByKey, sourceLinks, incomplete: true })
+    }
+    throw error
   }
-  return { ...bindingContext, ids }
 }
