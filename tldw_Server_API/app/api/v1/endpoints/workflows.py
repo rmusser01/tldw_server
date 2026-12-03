@@ -3896,6 +3896,26 @@ async def list_step_types():
             "min_engine_version": "0.1.3"
         },
     }
+    # Import only these catalog models. A full registry lookup also loads unrelated
+    # worker categories and their optional model dependencies on a read-only request.
+    from tldw_Server_API.app.core.Workflows.adapters.media import _config as media
+    from tldw_Server_API.app.core.Workflows.adapters.video import _config as video
+
+    file_steps = {
+        "media_ingest": media.MediaIngestConfig,
+        "pdf_extract": media.PDFExtractConfig,
+        "ocr": media.OCRConfig,
+        "video_trim": video.VideoTrimConfig,
+        "video_concat": video.VideoConcatConfig,
+        "video_convert": video.VideoConvertConfig,
+        "video_thumbnail": video.VideoThumbnailConfig,
+        "video_extract_frames": video.VideoExtractFramesConfig,
+        "subtitle_generate": video.SubtitleGenerateConfig,
+        "subtitle_translate": video.SubtitleTranslateConfig,
+        "subtitle_burn": video.SubtitleBurnConfig,
+    }
+    for name, model in file_steps.items():
+        schemas.setdefault(name, {"min_engine_version": "0.1.0"}).update(model.model_json_schema())
     out = []
     for s in steps:
         sch = schemas.get(s.name, {"type": "object", "additionalProperties": True, "min_engine_version": "0.1.0"})
