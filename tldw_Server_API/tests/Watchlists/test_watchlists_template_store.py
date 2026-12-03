@@ -1,8 +1,13 @@
+import json
+import multiprocessing
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
+
 import pytest
 
-from tldw_Server_API.app.core.Watchlists import template_store
 from tldw_Server_API.app.core.config import settings
-
+from tldw_Server_API.app.core.Watchlists import template_store
 
 pytestmark = pytest.mark.unit
 
@@ -131,3 +136,220 @@ def test_template_store_clears_stale_composer_metadata_when_omitted(tmp_path, mo
     assert loaded.composer_schema_version is None
     assert loaded.composer_sync_hash is None
     assert loaded.composer_sync_status == "needs_repair"
+
+
+@pytest.mark.parametrize("new_format", ["md", "html"])
+def test_interrupted_publication_keeps_committed_revision(tmp_path, monkeypatch, new_format):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    template_store.save_template("digest", "md", "older")
+    committed = template_store.save_template("digest", "md", "before", overwrite=True)
+
+    def fail_publication(*args, **kwargs):
+        raise OSError("injected failure publishing metadata")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(template_store, "_save_metadata", fail_publication)
+        with pytest.raises(OSError, match="publishing metadata"):
+            template_store.save_template("digest", new_format, "after", overwrite=True)
+
+    assert template_store.load_template("digest") == committed
+    assert template_store.load_template("digest", version=1).content == "older"
+    retry = template_store.save_template("digest", new_format, "retry", overwrite=True)
+    assert (retry.version, retry.content) == (3, "retry")
+
+
+def test_concurrent_saves_return_their_own_retrievable_revision(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    template_store.save_template("digest", "md", "initial")
+    writers = 6
+    start = Barrier(writers)
+
+    def write(index):
+        start.wait(timeout=10)
+        return template_store.save_template("digest", "md", str(index), overwrite=True)
+
+    with ThreadPoolExecutor(max_workers=writers) as pool:
+        revisions = list(pool.map(write, range(writers)))
+
+    assert sorted(revision.version for revision in revisions) == list(range(2, writers + 2))
+    for index, revision in enumerate(revisions):
+        assert revision.content == str(index)
+        assert template_store.load_template("digest", version=revision.version).content == str(index)
+
+
+def test_template_lists_do_not_read_revision_bodies(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    monkeypatch.setattr(template_store, "_defaults_seeded", True)
+    large = "é" * 65536
+    template_store.save_template("digest", "md", large)
+    template_store.save_template("digest", "html", large, overwrite=True)
+    reads = []
+    original = Path.open
+
+    def track_read(path, mode="r", *args, **kwargs):
+        if "r" in mode:
+            reads.append(path.stat().st_size)
+        return original(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", track_read)
+    assert [e.version for e in template_store.list_template_versions("digest")] == [1, 2]
+    assert [e.available_versions for e in template_store.list_templates()] == [[1, 2]]
+    assert 0 < sum(reads) < 4096
+
+
+def test_legacy_revisions_survive_format_change_and_delete(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    monkeypatch.setattr(template_store, "_defaults_seeded", True)
+    old = "# révision\r\n"
+    current = "<b>second</b>\r\n"
+    (tmp_path / "digest.html").write_bytes(current.encode())
+    (tmp_path / "digest.meta.json").write_text(
+        json.dumps(
+            {
+                "current_version": 4,
+                "description": "Latest",
+                "composer_sync_status": "in_sync",
+                "history": [
+                    {
+                        "version": 2,
+                        "format": "md",
+                        "content": old,
+                        "description": "Old",
+                        "updated_at": "2025-01-02T03:04:05+00:00",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    before = template_store.list_template_versions("digest")
+    assert template_store.load_template("digest", version=2).content == old
+    assert template_store.load_template("digest").content == current
+    latest = template_store.save_template("digest", "md", "third\r\n", overwrite=True)
+    assert latest.available_versions == [2, 4, 5]
+    assert latest.content == "third\r\n"
+    after = template_store.list_template_versions("digest")
+    assert after[0] == before[0]
+    assert (after[1].description, after[1].updated_at) == ("Latest", before[1].updated_at)
+    assert template_store.load_template("digest", version=4).content == current
+    assert [r.format for r in template_store.list_templates()] == ["md"]
+    template_store.delete_template("digest")
+    assert template_store.list_templates() == []
+    fresh = template_store.save_template("digest", "html", "new timeline")
+    assert fresh.available_versions == [1]
+
+
+def test_warm_listing_upgrades_inline_history_without_an_edit(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    monkeypatch.setattr(template_store, "_defaults_seeded", True)
+    history = {
+        "version": 1,
+        "format": "html",
+        "content": "x" * 65536,
+        "description": "First",
+        "updated_at": "2025-01-01T00:00:00+00:00",
+    }
+    (tmp_path / "digest.md").write_text("latest", encoding="utf-8")
+    (tmp_path / "digest.meta.json").write_text(json.dumps({"current_version": 2, "history": [history]}))
+    assert template_store.list_templates()[0].version == 2
+    assert (tmp_path / "digest.meta.json").stat().st_size < 4096
+    assert [entry.version for entry in template_store.list_template_versions("digest")] == [1, 2]
+    assert template_store.load_template("digest", version=1).content == history["content"]
+
+
+def _save_from_fresh_process(body, start, observed):
+    initial = template_store.load_template("digest", version=1)
+    start.wait(timeout=15)
+    revision = template_store.save_template("digest", "html", body, overwrite=True)
+    observed.put((initial.content, revision.version, revision.content))
+
+
+def test_failed_legacy_upgrade_keeps_inline_history_readable(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    monkeypatch.setattr(template_store, "_defaults_seeded", True)
+    (tmp_path / "digest.md").write_bytes(b"current\r\n")
+    metadata = {
+        "current_version": 2,
+        "history": [{"version": 1, "format": "html", "content": "<b>original</b>", "updated_at": "2025-01-01"}],
+    }
+    index = tmp_path / "digest.meta.json"
+    index.write_text(json.dumps(metadata), encoding="utf-8")
+    original = template_store.os.replace
+
+    def fail_index(source, destination):
+        if destination == index:
+            raise PermissionError("index not writable")
+        original(source, destination)
+
+    monkeypatch.setattr(template_store.os, "replace", fail_index)
+    assert template_store.load_template("digest", version=1).content == "<b>original</b>"
+    with pytest.raises(PermissionError, match="index not writable"):
+        template_store.save_template("digest", "html", "replacement", overwrite=True)
+    assert json.loads(index.read_bytes()) == metadata
+    assert template_store.load_template("digest").content == "current\r\n"
+
+
+def test_fresh_processes_serialize_revisions(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    template_store.save_template("digest", "md", "initial")
+    ctx = multiprocessing.get_context("spawn")
+    start = ctx.Barrier(2)
+    observed = ctx.Queue()
+    workers = [
+        ctx.Process(target=_save_from_fresh_process, args=(body, start, observed))
+        for body in ("first process", "second process")
+    ]
+    for worker in workers:
+        worker.start()
+    try:
+        for worker in workers:
+            worker.join(timeout=30)
+            assert worker.exitcode == 0
+        replies = sorted(observed.get(timeout=5) for _ in workers)
+        assert [version for _, version, _ in replies] == [2, 3]
+        for initial, version, body in replies:
+            assert initial == "initial"
+            assert template_store.load_template("digest", version=version).content == body
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join()
+        observed.close()
+
+
+def test_reader_cannot_mix_deleted_and_recreated_template(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    monkeypatch.setattr(template_store, "_defaults_seeded", True)
+    template_store.save_template("digest", "md", "A", description="original")
+    original = Path.read_bytes
+
+    def read_after_recreation(path):
+        if path.suffix == ".rev":
+            monkeypatch.setattr(Path, "read_bytes", original)
+            template_store.delete_template("digest")
+            template_store.save_template("digest", "md", "B", description="replacement")
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_after_recreation)
+    with pytest.raises(template_store.TemplateNotFoundError):
+        template_store.load_template("digest")
+    latest = template_store.load_template("digest")
+    assert (latest.content, latest.description) == ("B", "replacement")
+
+
+@pytest.mark.parametrize("broken_index", ["{", '{"current": {"version": "one"}, "history": []}'])
+def test_malformed_sidecar_cannot_hide_other_templates(tmp_path, monkeypatch, broken_index):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    monkeypatch.setattr(template_store, "_defaults_seeded", True)
+    template_store.save_template("healthy", "md", "ready")
+    template_store.save_template("damaged", "md", "published")
+    (tmp_path / "legacy.md").write_text("raw", encoding="utf-8")
+    (tmp_path / "legacy.meta.json").write_text("{", encoding="utf-8")
+    (tmp_path / "damaged.meta.json").write_text(broken_index, encoding="utf-8")
+
+    assert [(rec.name, rec.version) for rec in template_store.list_templates()] == [("healthy", 1), ("legacy", 1)]
+    assert template_store.load_template("legacy").content == "raw"
+    with pytest.raises(ValueError):
+        template_store.save_template("damaged", "md", "replacement", overwrite=True)
+    assert (tmp_path / "damaged.meta.json").read_text(encoding="utf-8") == broken_index

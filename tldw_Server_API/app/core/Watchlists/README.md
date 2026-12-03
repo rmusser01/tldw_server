@@ -33,7 +33,7 @@ Security egress policy.
 - `pipeline.py` orchestrates fetch, filter, output, and run status behavior.
 - `fetchers.py` handles RSS/site extraction and selector validation.
 - `filters.py` evaluates matching/filter rules.
-- `template_store.py` validates stored templates.
+- `template_store.py` publishes each template revision through a compact version index. Back up the entire configured directory, including hidden revision files. See [ADR-125](../../../../Docs/ADR/125-watchlist-template-revisions.md) for the legacy upgrade and recovery behavior.
 - `content_alerts.py` and `alert_rules.py` support alerting workflows.
 - `watchlists_telemetry_metrics.py` emits telemetry/metrics for operations.
 - `websub.py` and `opml.py` handle external feed formats.
