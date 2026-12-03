@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { PlaygroundMessage } from "../Message"
 import { mapServerChatMessagesToPlaygroundMessages } from "@/hooks/chat/useServerChatLoader"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 const uiModeState = vi.hoisted(() => ({ mode: "pro" }))
 const knowledgeCapabilities = vi.hoisted(() => ({ enabled: false, actions: vi.fn() }))
@@ -17,6 +18,7 @@ const resolveCharacterMoodImageUrlMock = vi.hoisted(() =>
 )
 const initializeMock = vi.hoisted(() => vi.fn(async () => undefined))
 const saveChatKnowledgeMock = vi.hoisted(() => vi.fn(async () => undefined))
+const createNoteMock = vi.hoisted(() => vi.fn(async () => ({ id: "reply-note" })))
 const staticMessageMock = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -207,6 +209,7 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     initialize: initializeMock,
     saveChatKnowledge: saveChatKnowledgeMock,
+    createNote: createNoteMock,
     createChatCompletion: vi.fn(async () => ({}))
   }
 }))
@@ -338,6 +341,7 @@ describe("PlaygroundMessage routing fallback integration", () => {
     storageOverrides.clear()
     initializeMock.mockClear()
     saveChatKnowledgeMock.mockClear()
+    createNoteMock.mockClear()
     staticMessageMock.success.mockClear()
     staticMessageMock.error.mockClear()
     contextMessageMock.success.mockClear()
@@ -612,6 +616,53 @@ describe("PlaygroundMessage routing fallback integration", () => {
     await waitFor(() => expect(saveChatKnowledgeMock).toHaveBeenCalledWith(expect.objectContaining({
       snippet: "The garden has seven raised beds."
     }), undefined))
+  })
+
+  it.each([
+    [401, "Sign in again or check your API key in Settings."],
+    [503, "Check Notes before trying again."]
+  ])("gives plain Notes recovery for a saved reply when the request returns %i", async (status, hint) => {
+    knowledgeCapabilities.enabled = true
+    saveChatKnowledgeMock.mockRejectedValueOnce(Object.assign(new Error("Private note save details"), { status }))
+    render(<PlaygroundMessage {...baseProps} serverChatId="chat-1" serverMessageId="message-1" />)
+    fireEvent.click(screen.getByRole("button", { name: "Save to Notes" }))
+
+    await waitFor(() => expect(contextMessageMock.error).toHaveBeenCalledExactlyOnceWith(
+      `Could not confirm the save to Notes. ${hint}`
+    ))
+    expect(contextMessageMock.success).not.toHaveBeenCalled()
+    expect(saveChatKnowledgeMock).toHaveBeenCalledOnce()
+  })
+
+  it("gives the scope-change recovery when a temporary Chat reply could not be saved as a note", async () => {
+    knowledgeCapabilities.enabled = true
+    createNoteMock.mockRejectedValueOnce(createServicePromptScopeChangedError("Private temporary note scope"))
+    render(<PlaygroundMessage {...baseProps} temporaryChat />)
+    fireEvent.click(screen.getByRole("button", { name: "Save to Notes" }))
+
+    await waitFor(() => expect(contextMessageMock.error).toHaveBeenCalledExactlyOnceWith(
+      "Could not confirm the save to Notes. The active server or account changed. Reopen the page and try again."
+    ))
+    expect(createNoteMock).toHaveBeenCalledOnce()
+    expect(saveChatKnowledgeMock).not.toHaveBeenCalled()
+  })
+
+  it("keeps reviewed flashcard text and points to both destinations after a connection failure", async () => {
+    knowledgeCapabilities.enabled = true
+    saveChatKnowledgeMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    render(<PlaygroundMessage {...baseProps} serverChatId="chat-1" serverMessageId="message-1"
+      message="The garden has seven raised beds." />)
+    fireEvent.click(screen.getByRole("button", { name: "Save to Flashcards" }))
+    fireEvent.change(screen.getByLabelText("Question"), { target: { value: "How many beds?" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save flashcard" }))
+
+    await waitFor(() => expect(contextMessageMock.error).toHaveBeenCalledExactlyOnceWith(
+      "Could not confirm the save to Flashcards. Check Flashcards and Notes before trying again."
+    ))
+    expect(screen.getByLabelText("Question")).toHaveValue("How many beds?")
+    expect(screen.getByLabelText("Answer")).toHaveValue("The garden has seven raised beds.")
+    expect(contextMessageMock.success).not.toHaveBeenCalled()
+    expect(saveChatKnowledgeMock).toHaveBeenCalledOnce()
   })
 
   it("requires a question and answer before saving a Chat flashcard", async () => {

@@ -740,6 +740,18 @@
   "requestError_personaImageVisibilityFailed": {
     "message": "Your image was saved. Check the large portraits setting to display it."
   },
+  "requestError_saveReplyToNotesFailed": {
+    "message": "Could not confirm the save to Notes."
+  },
+  "requestError_saveReplyToFlashcardsFailed": {
+    "message": "Could not confirm the save to Flashcards."
+  },
+  "requestError_reviewSavedReplyNote": {
+    "message": "Check Notes before trying again."
+  },
+  "requestError_reviewSavedReplyFlashcard": {
+    "message": "Check Flashcards and Notes before trying again."
+  },
   "requestError_chatMessageNotAdded": {
     "message": "Your message wasn't added to the chat."
   },
