@@ -28,7 +28,11 @@ from tldw_Server_API.app.core.DB_Management.DB_Backups import (
     _sqlite_error_is_busy,
     restore_sqlite_database_file,
 )
-from tldw_Server_API.app.core.Infrastructure.distributed_lock import acquire_migration_lock
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import (
+    LockAcquisitionError,
+    acquire_migration_lock,
+    check_migration_lock_ownership,
+)
 from tldw_Server_API.app.core.testing import (
     is_explicit_pytest_runtime as _is_explicit_pytest_runtime,
 )
@@ -570,6 +574,7 @@ class DatabaseMigrator:
         start_time = datetime.now(timezone.utc)
         post_transaction: list[str] = []
 
+        check_migration_lock_ownership()
         with self._get_connection() as conn:
             try:
                 pre_transaction, statements, post_transaction = self._prepare_migration_statements(sql)
@@ -622,6 +627,8 @@ class DatabaseMigrator:
                             # On downgrade, set to previous version
                             conn.execute("UPDATE schema_version SET version = ? WHERE 1=1", (migration.version - 1,))
 
+                    check_migration_lock_ownership()
+
                 for statement in post_transaction:
                     try:
                         conn.execute(statement)
@@ -657,9 +664,13 @@ class DatabaseMigrator:
                         )
 
                 # Record failed migration
+                if isinstance(e, LockAcquisitionError):
+                    # A successor may already be recording the same version.
+                    raise
                 if direction == "up":
                     try:
                         with conn:
+                            check_migration_lock_ownership()
                             conn.execute("""
                                 INSERT OR REPLACE INTO schema_migrations
                                 (version, name, checksum, applied_at, execution_time,
@@ -673,6 +684,7 @@ class DatabaseMigrator:
                                 (datetime.now(timezone.utc) - start_time).total_seconds(),
                                 str(e)
                             ))
+                            check_migration_lock_ownership()
                     except Exception as log_err:
                         logger.debug(f"Failed to log migration failure: migration={migration.name}, error={log_err}")
 
