@@ -101,7 +101,9 @@ curl -N -s \
 
 - Requires `mwxml` (dump parsing) and `mwparserfromhell` (wikitext to plain text).
 - Configuration: `tldw_Server_API/Config_Files/mediawiki_import_config.yaml` (e.g., `chunking.default_size` is used as the fallback for `max_size`).
-- Checkpoint files saved to `./checkpoints/` (atomic writes and safe cleanup).
+- Persistent imports save a revision count under `./checkpoints/`. The key includes the owner and tenant scope, upload bytes, wiki name, selected namespaces, redirect filter and requested vector target. Reuploading the same bytes under a different filename resumes the same import. A changed dump, including a recompressed upload, starts from the beginning.
+- A matching import holds a local cross-process file lock. A simultaneous request for the same work receives a retryable stream error. Separate imports can run together. Native locks release when their process exits. The empty `.lock` file stays available for later owners.
+- Direct callers that inject a custom writer can pass `checkpoint_identity_scope` to identify its destination. Native Media writers expose their owner. An opaque custom writer without an identity reprocesses each submission. Ephemeral processing uses no checkpoint storage.
 - Filename/path validation and sanitization are built into the module (see `validate_file_path`, `sanitize_wiki_name`, `get_safe_checkpoint_path`).
 
 ## Security & Validation
@@ -113,7 +115,8 @@ curl -N -s \
 
 ## Error Handling & Notes
 
-- Skips pages via checkpointing when resuming; removes checkpoint on success.
+- Resumption skips only the consecutive revisions already stored with all requested outputs. If a primary or vector write fails, later revisions can still run. The final `summary` reports `status` as `partial` or `failed` and includes `failed_revisions`. Retrying begins at the first incomplete revision, so subsequent successful writes may be repeated. A successful import removes its revision cursor.
+- Older page-ID checkpoints cannot identify a dump, its filters or the last completed revision. The importer preserves those files and safely replays the dump from the start. Media keeps its existing page-URL and non-overwrite behavior on replay. An unchanged primary record emits no timestamp-only version or sync event.
 - Vector store integration generates embeddings via the configured provider/model and writes chunk vectors to ChromaDB.
 - Streaming responses use `application/x-ndjson` with one JSON object per line.
 - Security hardening is covered by tests: see `tldw_Server_API/tests/test_mediawiki_security.py`.
