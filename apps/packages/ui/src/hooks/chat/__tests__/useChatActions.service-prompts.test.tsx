@@ -5,7 +5,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useChatActions as useRawChatActions } from "../useChatActions";
-import type { ChatSubmitResult } from "../chat-action-utils";
+import { getChatSubmitIssueMessage, type ChatSubmitResult } from "../chat-action-utils";
 import {
   HistorySelectionContext,
   useHistorySelection,
@@ -348,7 +348,8 @@ const createHookOptions = ({
   historyId?: string | null;
   serverChatId?: string | null;
 } = {}) => ({
-  t: (_key: string, fallback?: string) => fallback || _key,
+  t: (_key: string, fallback?: string | { defaultValue?: string }) =>
+    typeof fallback === "string" ? fallback : fallback?.defaultValue ?? _key,
   notification: {
     error: vi.fn(),
     warning: vi.fn(),
@@ -743,6 +744,25 @@ describe("useChatActions Compare service prompt snapshot", () => {
       expect(normalChatModeMock).toHaveBeenCalledOnce();
       expect(outcome).toMatchObject({ status: "failed" });
       expect(outcome).not.toHaveProperty("restoreDraft");
+    });
+    it.each(["normal", "Compare", "per-model"] as const)("uses plain recovery copy for a %s reply refusal", async mode => {
+      const error = Object.assign(new Error("provider_limit at https://model.example/internal"), { status: 429 });
+      normalChatModeMock.mockRejectedValue(error);
+      const view = mount(mode !== "normal", mode !== "normal");
+      const description = "Could not complete the chat request. Wait a moment and try again.";
+
+      await act(async () => {
+        if (mode === "per-model") {
+          await view.result.current.sendPerModelReply({ message: "Follow-up", clusterId: "original-cluster", modelId: "model-b" });
+        } else {
+          const outcome = await view.result.current.onSubmit({ message: "Follow-up", image: "" });
+          expect(getChatSubmitIssueMessage(outcome)).toBe(description);
+          expect(outcome).not.toHaveProperty("restoreDraft");
+        }
+      });
+
+      expect(normalChatModeMock).toHaveBeenCalled();
+      expect(view.options.notification.error).toHaveBeenCalledWith({ message: "error", description });
     });
     it.each(["publication", "error"])("does not expose a retired per-model reply %s in New", async boundary => {
       const held = deferred<void>();
@@ -1480,7 +1500,7 @@ describe("useChatActions Compare service prompt snapshot", () => {
   const scopeChangeDescription = "Your message wasn't added to the chat. The active server or account changed. Reopen the page and try again.";
   it.each([
     { name: "workflow unavailable", compareModeActive: true, restoreDraft: false,
-      error: new Error("Workflow prompts are unavailable"), description: "Workflow prompts are unavailable" },
+      error: new Error("Workflow prompts are unavailable"), description: "Could not complete the chat request. Try again." },
     ...[true, false].map(compareModeActive => ({
       name: "request scope changed", compareModeActive, restoreDraft: true,
       error: createServicePromptScopeChangedError("request_config_scope_changed"), description: scopeChangeDescription
@@ -1504,7 +1524,8 @@ describe("useChatActions Compare service prompt snapshot", () => {
       outcome = await result.current.onSubmit({ message: "Compare this", image: "" });
     });
 
-    expect(outcome).toMatchObject({ status: "failed", errorMessage: description });
+    expect(outcome.status).toBe("failed");
+    expect(getChatSubmitIssueMessage(outcome)).toBe(description);
     if (restoreDraft) {
       expect(outcome).toMatchObject({ restoreDraft: true });
       const sourceIsCurrent = outcome.status === "failed" ? outcome.restoreDraftIsCurrent : undefined;
@@ -1802,7 +1823,7 @@ describe("useChatActions Compare service prompt snapshot", () => {
       expect(modeMock).not.toHaveBeenCalled();
       expect(options.notification.error).toHaveBeenCalledWith({
         message: "error",
-        description: "Workflow prompts are unavailable",
+        description: "Could not complete the chat request. Try again.",
       });
     },
   );

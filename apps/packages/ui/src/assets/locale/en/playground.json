@@ -143,7 +143,7 @@
     "noEmbeddingModel": "Please set an embedding model on the Settings > Knowledge page"
   },
   "characterChatFailure": {
-    "reviewModelSettings": "Review the selected model and its provider in Model settings.",
+    "reviewModelSettings": "Open model settings to review the selected model and provider.",
     "providerUnconfigured": {
       "summary": "Character chat model setup needs attention.",
       "message": "Open model settings and configure the selected model provider. Your character chat state and draft are kept so you can return and try again."
