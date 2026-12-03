@@ -905,6 +905,60 @@ async def list_source_snapshots(
 
 
 @_with_service_connection
+async def get_latest_legacy_archive_stage(db, *, source_id: int) -> dict[str, Any] | None:
+    """Find a stage predating bound Jobs payloads without claiming a modern upload."""
+    before = 2**63 - 1
+    while True:
+        cursor = await db.execute(
+            "SELECT id, summary_json FROM ingestion_source_snapshots WHERE source_id = ? "
+            "AND snapshot_kind = 'archive_snapshot' AND status = 'staged' AND id < ? ORDER BY id DESC LIMIT 32",
+            (source_id, before),
+        )
+        rows = await cursor.fetchall()
+        for row in rows:
+            if not _json_loads(row["summary_json"], {}).get("upload_job"):
+                return await get_source_snapshot_by_id(db, snapshot_id=row["id"])
+        if len(rows) < 32:
+            return None
+        before = rows[-1]["id"]
+
+
+@_with_service_connection
+async def lock_archive_source(db, *, source_id: int, user_id: int) -> dict[str, Any]:
+    """Serialize archive publication/replays through the transaction's source-state row."""
+    await db.execute(
+        "UPDATE ingestion_source_state SET source_id = source_id WHERE source_id = ? "
+        "AND EXISTS (SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?)",
+        (source_id, source_id, user_id),
+    )
+    return await get_source_by_id(db, source_id=source_id, user_id=user_id)
+
+
+@_with_service_connection
+async def pending_archive_uploads(db, *, after_id: int = 0, limit: int = 100) -> list[dict[str, Any]]:
+    """Read a bounded page of upload intents committed before their queue acknowledgement."""
+    cursor = await db.execute(
+        """
+        SELECT snap.id AS snapshot_id, snap.source_id, src.user_id
+        FROM ingestion_source_snapshots snap JOIN ingestion_sources src ON src.id = snap.source_id
+        WHERE snap.status = 'pending_enqueue' AND snap.id > ? AND snap.snapshot_kind = 'archive_snapshot'
+        ORDER BY snap.id LIMIT ?
+        """, (after_id, limit),
+    )
+    return [_row_to_dict(row) for row in await cursor.fetchall()]
+
+
+@_with_service_connection
+async def acknowledge_archive_enqueue(db, *, source_id: int, snapshot_id: int) -> None:
+    """A fast worker may already have finished before the submitting thread returns."""
+    await db.execute(
+        "UPDATE ingestion_source_snapshots SET status = 'staged' "
+        "WHERE id = ? AND source_id = ? AND status = 'pending_enqueue'",
+        (snapshot_id, source_id),
+    )
+
+
+@_with_service_connection
 async def update_source_snapshot(
     db,
     *,

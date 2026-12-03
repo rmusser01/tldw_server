@@ -10,6 +10,8 @@ from pathlib import Path
 import tempfile
 from typing import Any
 
+from loguru import logger
+
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 
 from tldw_Server_API.app.api.v1.schemas.ingestion_sources import (
@@ -80,40 +82,41 @@ async def _stream_archive_upload_to_temp_file(
     temp_handle = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
     temp_path = Path(temp_handle.name)
     try:
-        while True:
-            chunk = await archive.read(_ARCHIVE_UPLOAD_CHUNK_SIZE)
-            if not chunk:
-                break
-            byte_size += len(chunk)
-            if byte_size > max_bytes:
+        try:
+            while True:
+                chunk = await archive.read(_ARCHIVE_UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                byte_size += len(chunk)
+                if byte_size > max_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=(
+                            "Archive upload exceeds the configured maximum size "
+                            f"of {max_bytes} bytes"
+                        ),
+                    )
+                hasher.update(chunk)
+                temp_handle.write(chunk)
+            if byte_size <= 0:
                 raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                    detail=(
-                        "Archive upload exceeds the configured maximum size "
-                        f"of {max_bytes} bytes"
-                    ),
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Archive upload is empty",
                 )
-            hasher.update(chunk)
-            temp_handle.write(chunk)
-        if byte_size <= 0:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Archive upload is empty",
-            )
-        temp_handle.flush()
-        return {
-            "temp_path": temp_path,
-            "byte_size": byte_size,
-            "checksum": hasher.hexdigest(),
-        }
-    except Exception:
-        with contextlib.suppress(FileNotFoundError, OSError):
+            temp_handle.flush()
+            return {
+                "temp_path": temp_path,
+                "byte_size": byte_size,
+                "checksum": hasher.hexdigest(),
+            }
+        finally:
+            temp_handle.close()
+            with contextlib.suppress(Exception):
+                await archive.close()
+    except (Exception, asyncio.CancelledError):
+        with contextlib.suppress(OSError):
             temp_path.unlink()
         raise
-    finally:
-        temp_handle.close()
-        with contextlib.suppress(Exception):
-            await archive.close()
 
 
 def _prepare_create_payload(payload: IngestionSourceCreateRequest) -> dict[str, Any]:
@@ -566,6 +569,48 @@ async def trigger_ingestion_source_sync(source_id: int, current_user: User = Dep
     }
 
 
+async def _commit_archive_upload(db_pool, *, user_id, source_id, staged_upload, inspection, previous_snapshot_id):
+    """Persist the artifact and its queue intent together before contacting Jobs."""
+    artifact_storage_path = None
+    try:
+        async with db_pool.transaction() as db:
+            await _service.ensure_ingestion_sources_schema(db)
+            snapshot = await create_source_snapshot(
+                db,
+                source_id=source_id,
+                snapshot_kind="archive_snapshot",
+                status="pending_enqueue",
+                summary={
+                    "upload_job": True,
+                    "filename": inspection["filename"],
+                    "previous_snapshot_id": previous_snapshot_id,
+                    "item_count": int(inspection["item_count"]),
+                },
+            )
+            artifact = await persist_archive_artifact_from_file(
+                db,
+                user_id=user_id,
+                source_id=source_id,
+                snapshot_id=int(snapshot["id"]),
+                filename=inspection["filename"],
+                staged_file_path=staged_upload["temp_path"],
+                byte_size=int(staged_upload["byte_size"]),
+                checksum=str(staged_upload["checksum"]),
+            )
+            artifact_storage_path = str(artifact.get("storage_path") or "")
+            await update_source_snapshot(
+                db,
+                snapshot_id=int(snapshot["id"]),
+                summary={"artifact_id": int(artifact["id"])},
+            )
+    except (Exception, asyncio.CancelledError):
+        if artifact_storage_path:
+            with contextlib.suppress(OSError):
+                Path(artifact_storage_path).unlink()
+        raise
+    return snapshot["id"]
+
+
 @router.post(
     "/{source_id}/archive",
     response_model=IngestionSourceSyncTriggerResponse,
@@ -583,7 +628,6 @@ async def upload_ingestion_source_archive(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    artifact_storage_path: str | None = None
     staged_upload_path: Path | None = None
     db_pool = await _database.get_db_pool()
     try:
@@ -610,67 +654,35 @@ async def upload_ingestion_source_archive(
         )
         staged_upload_path = Path(staged_upload["temp_path"])
         try:
-            inspection = await asyncio.to_thread(
+            inspection = await _database.await_cancellation_safe_cleanup(asyncio.to_thread(
                 inspect_archive_candidate_file,
                 archive_path=staged_upload_path,
                 filename=filename,
                 sink_type=sink_type,
-            )
+            ))
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-        async with db_pool.transaction() as db:
-            await _service.ensure_ingestion_sources_schema(db)
-            snapshot = await create_source_snapshot(
-                db,
-                source_id=source_id,
-                snapshot_kind="archive_snapshot",
-                status="staged",
-                summary={
-                    "filename": inspection["filename"],
-                    "previous_snapshot_id": previous_snapshot_id,
-                    "item_count": int(inspection["item_count"]),
-                },
-            )
-            artifact = await persist_archive_artifact_from_file(
-                db,
-                user_id=int(current_user.id),
-                source_id=source_id,
-                snapshot_id=int(snapshot["id"]),
-                filename=filename,
-                staged_file_path=staged_upload_path,
-                byte_size=int(staged_upload["byte_size"]),
-                checksum=str(staged_upload["checksum"]),
-            )
-            artifact_storage_path = str(artifact.get("storage_path") or "")
-            staged_upload_path = None
-            await update_source_snapshot(
-                db,
-                snapshot_id=int(snapshot["id"]),
-                summary={"artifact_id": int(artifact["id"])},
-            )
-    except HTTPException:
+        # An interrupted caller must leave a committed intent with its artifact.
+        snapshot_id = await _database.await_cancellation_safe_cleanup(_commit_archive_upload(
+            db_pool, user_id=int(current_user.id), source_id=source_id, staged_upload=staged_upload,
+            inspection=inspection, previous_snapshot_id=previous_snapshot_id,
+        ))
+    finally:
         if staged_upload_path is not None:
-            with contextlib.suppress(FileNotFoundError, OSError):
+            with contextlib.suppress(OSError):
                 staged_upload_path.unlink()
-        if artifact_storage_path:
-            with contextlib.suppress(FileNotFoundError, OSError):
-                Path(artifact_storage_path).unlink()
-        raise
-    except Exception:
-        if staged_upload_path is not None:
-            with contextlib.suppress(FileNotFoundError, OSError):
-                staged_upload_path.unlink()
-        if artifact_storage_path:
-            with contextlib.suppress(FileNotFoundError, OSError):
-                Path(artifact_storage_path).unlink()
-        raise
 
-    job = await asyncio.to_thread(
-        _jobs.enqueue_ingestion_source_job,
-        user_id=int(current_user.id),
-        source_id=source_id,
-    )
+    try:
+        job = await _jobs.dispatch_archive_upload(
+            db_pool, user_id=int(current_user.id), source_id=source_id, snapshot_id=snapshot_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - Jobs and catalog drivers can independently lose acknowledgement
+        # The committed intent is recoverable even if Jobs accepted the request
+        # but the caller never observed its reply.
+        logger.warning("Archive upload {} awaits queue acknowledgement ({})", snapshot_id, type(exc).__name__)
+        return {"status": "pending_enqueue", "source_id": source_id, "job_id": None,
+                "snapshot_status": "pending_enqueue"}
     return {
         "status": "queued",
         "source_id": source_id,
