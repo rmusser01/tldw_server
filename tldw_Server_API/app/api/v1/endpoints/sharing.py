@@ -9,6 +9,7 @@ creating share links (tokens), and admin management.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -1753,24 +1754,65 @@ async def shared_with_me(
             from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner
 
             owner_ids = {item.owner_user_id for item in items}
-            owner_dbs: dict[int, Any] = {}
-            for oid in owner_ids:
+            owner_db_sem = asyncio.Semaphore(8)
+
+            async def _open_owner_db(oid: int) -> tuple[int, Any | None]:
+                async with owner_db_sem:
+                    try:
+                        return oid, await get_chacha_db_for_owner(oid)
+                    except Exception:
+                        logger.debug("Skipping shared workspace name preload")
+                        return oid, None
+
+            owner_dbs: dict[int, Any] = {
+                oid: db
+                for oid, db in await asyncio.gather(*[_open_owner_db(oid) for oid in owner_ids])
+                if db is not None
+            }
+
+            # One batched workspace read per owner. The rows carry what the
+            # per-item read did: the name, and whether a linked share is live.
+            workspaces_by_owner: dict[int, dict[str, dict[str, Any]]] = {}
+            workspace_ids_by_owner: dict[int, set[str]] = {}
+            for item in items:
+                workspace_ids_by_owner.setdefault(item.owner_user_id, set()).add(item.workspace_id)
+            for oid, db in owner_dbs.items():
+                ids = sorted(workspace_ids_by_owner.get(oid, ()))
+                if not ids:
+                    continue
+                store = getattr(db, "workspace_store", None)
+                if store is None:
+                    continue
                 try:
-                    owner_dbs[oid] = await get_chacha_db_for_owner(oid)
+                    batch_reader = getattr(store, "get_workspaces_by_ids", None)
+                    if callable(batch_reader):
+                        rows = await run_in_threadpool(batch_reader, ids)
+                    else:
+                        single_reader = getattr(store, "get_workspace", None)
+                        if not callable(single_reader):
+                            continue
+
+                        def _read_workspaces_single(
+                            reader: Any, workspace_ids: list[str]
+                        ) -> list[dict[str, Any]]:
+                            loaded: list[dict[str, Any]] = []
+                            for ws_id in workspace_ids:
+                                row = reader(ws_id)
+                                if row:
+                                    loaded.append(row)
+                            return loaded
+
+                        rows = await run_in_threadpool(_read_workspaces_single, single_reader, ids)
+                    workspaces_by_owner[oid] = {str(row.get("id")): row for row in rows}
                 except Exception:
-                    logger.debug("Skipping shared workspace name preload")
+                    logger.debug("Failed to resolve shared workspace name")
 
             for item in items:
-                db = owner_dbs.get(item.owner_user_id)
-                if db:
-                    try:
-                        ws = db.workspace_store.get_workspace(item.workspace_id)
-                        if ws:
-                            item.workspace_name = ws.get("name")
-                            if item.share_id in linked_ids and not ws.get("archived") and not ws.get("deleted"):
-                                live_linked_ids.add(item.share_id)
-                    except Exception:
-                        logger.debug("Failed to resolve shared workspace name")
+                ws = workspaces_by_owner.get(item.owner_user_id, {}).get(str(item.workspace_id))
+                if ws:
+                    item.workspace_name = ws.get("name")
+                    if item.share_id in linked_ids and not ws.get("archived") and not ws.get("deleted"):
+                        live_linked_ids.add(item.share_id)
         except Exception:
             logger.debug("Shared workspace name population skipped")
 

@@ -87,6 +87,8 @@ Machine-readable inventory: `Docs/Design/web_scraping_refactor_import_inventory.
 | `tldw_Server_API/tests/Web_Scraping/test_robots_enforcement.py` | 1 | `tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib.is_allowed_by_robots` |
 | `tldw_Server_API/tests/Web_Scraping/test_router_backend_selection.py` | 9 | `tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib` |
 | `tldw_Server_API/tests/Web_Scraping/test_router_backend_selection.py` | 102 | `tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib` |
+| `tldw_Server_API/tests/test_b6_ingestion_builders.py` | 44 | `tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib.convert_to_markdown` |
+| `tldw_Server_API/tests/test_b6_stage57.py` | 19 | `tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib` |
 
 ### WebSearch_APIs
 

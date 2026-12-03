@@ -158,8 +158,44 @@ async def select_reranker(rcfg: RagRunConfig, state: "PipelineState") -> None:
     state.rerank_debug_limit = max(1, int(rcfg.rerank.rerank_top_k or state.top_k or 1))
 
 
+def _rerank_input_cap(
+    rerank_top_k: Any,
+    top_k: Any,
+    candidate_count: int,
+    strategy: Any = None,
+) -> int:
+    """How many leading candidates the reranker may score.
+
+    Bounds rerank input so the reranker never scores far more candidates than
+    it can return, while allowing rank promotion when ``rerank_top_k`` is unset
+    and preserving the full stage-1 shortlist for ``TWO_TIER``. With neither
+    bound set, all ``candidate_count`` candidates are scored.
+    """
+    effective_k = int(rerank_top_k or top_k or 0)
+    if effective_k <= 0:
+        return candidate_count
+    is_two_tier = (
+        strategy == up.RerankingStrategy.TWO_TIER
+        or str(strategy or "").strip().lower() == "two_tier"
+    )
+    if is_two_tier:
+        cap = min(100, max(50, effective_k * 5))
+    else:
+        cap = max(effective_k * 2, int(top_k or 0))
+    return min(cap, candidate_count)
+
+
 async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Run the reranker (two-tier degrades to hybrid on failure) and record snapshots and timings."""
+    documents = state.result.documents or []
+    candidates = documents[
+        :_rerank_input_cap(
+            rcfg.rerank.rerank_top_k,
+            state.top_k,
+            len(documents),
+            strategy=state.selected_strategy,
+        )
+    ]
     try:
         if state.include_rerank_snapshots and isinstance(state.result.metadata, dict):
             state.result.metadata["pre_rerank_documents"] = up._serialize_rerank_debug_documents(
@@ -173,7 +209,7 @@ async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 "reranking",
                 state.reranker.rerank,
                 state.query,
-                state.result.documents,
+                candidates,
             )
         finally:
             if (
@@ -217,7 +253,7 @@ async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
             sentinel_margin=rcfg.rerank.rerank_sentinel_margin,
         )
         state.reranker = up.create_reranker(state.selected_strategy, state.rerank_config, llm_client=state.llm_client)
-        reranked = await state.resilient_call("reranking", state.reranker.rerank, state.query, state.result.documents)
+        reranked = await state.resilient_call("reranking", state.reranker.rerank, state.query, candidates)
     if reranked and hasattr(reranked[0], "document"):
         state.result.documents = [sd.document for sd in reranked[: (rcfg.rerank.rerank_top_k or state.top_k)]]
     else:

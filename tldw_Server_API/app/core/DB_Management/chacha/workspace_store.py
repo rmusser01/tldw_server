@@ -837,6 +837,26 @@ class WorkspaceStore:
         row = cursor.fetchone()
         return self._workspace_row_to_dict(row) if row else None
 
+    def get_workspaces_by_ids(self, workspace_ids: list[str]) -> list[dict[str, Any]]:
+        """Read many visible Workspaces in batched queries; absent ids are omitted.
+
+        Same visibility as ``get_workspace``: a soft-deleted Workspace or one
+        under a system operation is not returned.
+        """
+        unique_ids = list(dict.fromkeys(workspace_ids))
+        if not unique_ids:
+            return []
+        items: list[dict[str, Any]] = []
+        for chunk_start in range(0, len(unique_ids), 500):
+            chunk = unique_ids[chunk_start:chunk_start + 500]
+            query = (
+                "SELECT * FROM workspaces WHERE id IN (" + ",".join("?" * len(chunk)) + ")"  # nosec B608 - placeholders only; values bound
+                " AND system_operation_state IS NULL AND deleted = 0"
+            )
+            cursor = self._ctx.execute_query(query, tuple(chunk), read_only=True)
+            items.extend(self._workspace_row_to_dict(row) for row in cursor.fetchall())
+        return items
+
     def list_workspaces(self) -> list[dict[str, Any]]:
         """Return all non-deleted workspaces ordered by name."""
         query = (
