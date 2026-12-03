@@ -10,6 +10,7 @@ This module provides robust, extensible text chunking for ingestion, RAG, embedd
 - Streaming chunking helpers for large inputs with overlap semantics per method
 - Language autodetection with script hints; explicit language override supported per call
 - Exact span metadata: start/end offsets, indices, relative position; token mapping where available
+- Ebook chapter chunking includes nonblank text before the first chapter as `Front matter` (chapter number 0). It uses the configured word limit and overlap. Detected chapters keep their original numbering starting at 1.
 - Safe regex handling: compile guards and ambiguity warnings for user-provided patterns
 - Metrics hooks and cache with tunable thresholds; graceful no-op when Metrics is unavailable
 
