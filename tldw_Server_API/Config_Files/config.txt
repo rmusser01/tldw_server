@@ -716,6 +716,14 @@ parent_max_tokens = 1200
 # Set both values to use a separate provider/model for RAG generation.
 default_llm_provider =
 default_llm_model =
+# Optional grader overrides. Each stage inherits the RAG provider and its matching model.
+# Environment overrides use RAG_<STAGE>_PROVIDER and RAG_<STAGE>_MODEL.
+grading_provider =
+grading_model =
+groundedness_provider =
+groundedness_model =
+utility_provider =
+utility_model =
 hyde_provider = openai
 
 hyde_model = gpt-6-luna
