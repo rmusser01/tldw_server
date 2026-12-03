@@ -5,6 +5,8 @@ status: In Progress
 labels:
 - backend-audit
 - configuration
+references:
+- https://github.com/rmusser01/tldw_server/pull/4272
 ---
 
 ## Description
@@ -25,6 +27,7 @@ During verification of TASK-15721 on dev 87cd1eb0e5, two threads entered _LazyMa
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Plan: reproduce overlapping lazy reads, refresh/reset and compatibility in deterministic tests, protect publication and use a stable mapping per operation, then verify the native Claims worker and repository config tests. ADR required: no. Process-local cache synchronization preserves the existing configuration interfaces and ownership.
 Seven initial red tests reproduced late overwrite, stale publication after clear/refresh, and indexing a cleared mapping. Follow-up regressions proved a detached mapping loses cold writes and that a loader which refreshes itself must terminate. The final focused proxy plus snapshot tests passed (22). Under the identical controlled real SQLite/Chroma WorkerSDK schedule, dev 87cd1eb0 returned completed/0 assigned/3 skipped/no_embeddings. The fix returned completed/2 assigned/1 skipped/1 cluster and preserved the last duplicate source plus its publication receipt. Production Bandit and test Bandit excluding pytest assertions reported no findings. Ruff on the test passed; the production module has the same 73 established diagnostics as origin/dev. The global statement ceiling remains 7. No new ADR or user-facing documentation is needed for this internal synchronization fix.
+Opened regular PR #4272 against dev. The final full Config directory and snapshot cache suite passed 641 tests, including the route/provider hot-path policies. The backlog format ratchet passed 4 tests. The task remains In Progress pending review and integration.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
