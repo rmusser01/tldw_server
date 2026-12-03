@@ -19,7 +19,7 @@ import json
 import os
 import re
 import threading
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -664,6 +664,7 @@ def _decorate_collections_public_operations(cls: type[CollectionsDatabase]) -> t
 # Spans the whole of ensure_schema(): the first table it creates through the
 # last, so a partially built database fails verification.
 _COLLECTIONS_REQUIRED_TABLES = (
+    "reading_import_receipts",
     "output_templates",
     "outputs",
     "reminder_tasks",
@@ -677,6 +678,7 @@ _COLLECTIONS_REQUIRED_TABLES = (
 
 # Required readable columns and uniqueness after canonical owner backfills.
 _POSTGRES_COLLECTIONS_SCHEMA = {
+    "reading_import_receipts": ("user_id job_uuid result_json", "user_id job_uuid"),
     "output_templates": (
         "id user_id name type format body description is_default created_at updated_at metadata_json",
         "id",
@@ -881,6 +883,16 @@ def _validate_postgres_plan_policies(backend: DatabaseBackend, connection: Any =
     }
     if len(rows) != len(QUICK_INGEST_PLAN_TABLES) or protected != set(QUICK_INGEST_PLAN_TABLES):
         raise DatabaseError("Collections PostgreSQL plan owner policies require owner migration")
+
+
+READING_IMPORT_RECEIPT_DDL = """
+CREATE TABLE IF NOT EXISTS reading_import_receipts (
+    user_id TEXT NOT NULL,
+    job_uuid TEXT NOT NULL,
+    result_json TEXT,
+    PRIMARY KEY (user_id, job_uuid)
+);
+"""
 
 
 QUICK_INGEST_PLAN_DDL = """
@@ -1223,12 +1235,12 @@ SQLITE_CONTENT_DDL = """
 def _create_collection_content_tables(backend: DatabaseBackend) -> None:
     """Give new or existing PostgreSQL ledgers enforced owner policies before committing schema setup."""
     if backend.backend_type == BackendType.POSTGRESQL:
-        schema = POSTGRES_CONTENT_DDL + QUICK_INGEST_PLAN_DDL + "\n".join(build_quick_ingest_plan_rls_sql())
+        schema = POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + "\n".join(build_quick_ingest_plan_rls_sql())
         with backend.transaction() as conn:
             backend.create_tables(schema, connection=conn)
             _validate_postgres_plan_policies(backend, connection=conn)
     else:
-        backend.create_tables(SQLITE_CONTENT_DDL + QUICK_INGEST_PLAN_DDL)
+        backend.create_tables(SQLITE_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL)
 
 
 @_decorate_collections_public_operations
@@ -1431,7 +1443,7 @@ class CollectionsDatabase:
         """
         rows = self._backend.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?, ?, ?)",
+            "(?, ?, ?, ?, ?, ?, ?, ?, ?)",
             _COLLECTIONS_REQUIRED_TABLES,
         )
         # QueryResult yields dict rows, so the column has to be named:
@@ -3288,21 +3300,23 @@ class CollectionsDatabase:
             or "malformed match expression" in msg
         )
 
-    def ensure_collection_tag_ids(self, names: Iterable[str]) -> list[int]:
+    def ensure_collection_tag_ids(self, names: Iterable[str], *, connection: Any | None = None) -> list[int]:
         """Return this owner's tag ids for ``names``, matched by identity; new tags keep their casing."""
-        return ensure_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, names)
+        return ensure_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, names, connection=connection)
 
-    def _replace_item_tags(self, item_id: int, tag_ids: Iterable[int]) -> None:
-        self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,))
+    def _replace_item_tags(self, item_id: int, tag_ids: Iterable[int], *, connection: Any | None = None) -> None:
+        self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,), connection=connection)
         for tag_id in tag_ids or []:
             try:
                 self.backend.execute(
-                    "INSERT INTO content_item_tags (item_id, tag_id) VALUES (?, ?)",
+                    "INSERT INTO content_item_tags (item_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
                     (item_id, tag_id),
+                    connection=connection,
                 )
             except DatabaseError:
-                # Ignore unique violations (already linked)
-                continue
+                if connection is not None:
+                    # An incomplete tag replacement must roll back with its import receipt.
+                    raise
 
     def _fetch_tags_for_item_ids(
         self,
@@ -3348,6 +3362,7 @@ class CollectionsDatabase:
         previous_tags: list[str] | None = None,
         previous_metadata_json: str | None = None,
         has_previous_entry: bool = False,
+        connection: Any | None = None,
     ) -> None:
         if not self._fts_available:
             return
@@ -3371,6 +3386,7 @@ class CollectionsDatabase:
                     self.backend.execute(
                         "DELETE FROM content_items_fts WHERE rowid = ?",
                         (item_id,),
+                        connection=connection,
                     )
                 else:
                     # Contentless FTS5 tables require the special delete command with the old indexed values.
@@ -3380,10 +3396,12 @@ class CollectionsDatabase:
                         VALUES('delete', ?, ?, ?, ?)
                         """,
                         (item_id, previous_title or "", previous_summary or "", previous_metadata_text),
+                        connection=connection,
                     )
             self.backend.execute(
                 "INSERT INTO content_items_fts(rowid, title, summary, metadata) VALUES (?, ?, ?, ?)",
                 (item_id, title or "", summary or "", metadata_text),
+                connection=connection,
             )
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"Collections FTS update failed for item {item_id}: {exc}")
@@ -3462,7 +3480,7 @@ class CollectionsDatabase:
             content_changed=content_changed,
         )
 
-    def get_content_item(self, item_id: int) -> ContentItemRow:
+    def get_content_item(self, item_id: int, *, connection: Any | None = None) -> ContentItemRow:
         row = self.backend.execute(
             """
             SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
@@ -3472,10 +3490,11 @@ class CollectionsDatabase:
             WHERE id = ? AND user_id = ?
             """,
             (item_id, self.user_id),
+            connection=connection,
         ).first
         if not row:
             raise KeyError("content_item_not_found")
-        tags_map = self._fetch_tags_for_item_ids([item_id])
+        tags_map = self._fetch_tags_for_item_ids([item_id], connection=connection)
         return self._row_to_content_item(row, tags_map.get(item_id, []))
 
     def get_content_item_by_media_id(self, media_id: int) -> ContentItemRow:
@@ -4524,6 +4543,30 @@ class CollectionsDatabase:
             warnings=[],
         )
 
+    def apply_reading_import_once(
+        self, job_uuid: str, apply: Callable[[Any], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Commit item changes and their reply together, or replay the original reply."""
+        key = (self.user_id, job_uuid)
+        with self.transaction() as conn:
+            reservation = self.backend.execute(
+                "INSERT INTO reading_import_receipts (user_id, job_uuid) VALUES (?, ?) "
+                "ON CONFLICT (user_id, job_uuid) DO NOTHING",
+                key, connection=conn,
+            )
+            if reservation.rowcount == 0:
+                row = self.backend.execute(
+                    "SELECT result_json FROM reading_import_receipts WHERE user_id=? AND job_uuid=?",
+                    key, connection=conn,
+                ).first
+                return json.loads(row["result_json"])
+            result = apply(conn)
+            self.backend.execute(
+                "UPDATE reading_import_receipts SET result_json=? WHERE user_id=? AND job_uuid=?",
+                (json.dumps(result), *key), connection=conn,
+            )
+            return result
+
     def upsert_content_item(
         self,
         *,
@@ -4550,6 +4593,7 @@ class CollectionsDatabase:
         tags: Iterable[str] | None = None,
         merge_tags: bool = False,
         preserve_existing_on_null: bool = False,
+        connection: Any | None = None,
     ) -> ContentItemRow:
         """Insert or update a content item record and attach tags."""
         now = _utcnow_iso()
@@ -4574,6 +4618,7 @@ class CollectionsDatabase:
                     WHERE user_id = ? AND {column} = ?
                     """,  # nosec B608
                     (self.user_id, value),
+                    connection=connection,
                 ).first
                 if row:
                     return row, int(row.get("id"))
@@ -4638,7 +4683,7 @@ class CollectionsDatabase:
         existing_row, item_id = _lookup_existing()
         existing_tags_for_fts: list[str] | None = None
         if existing_row and item_id is not None:
-            existing_tags_for_fts = self._fetch_tags_for_item_ids([int(item_id)]).get(int(item_id), [])
+            existing_tags_for_fts = self._fetch_tags_for_item_ids([int(item_id)], connection=connection).get(int(item_id), [])
         if existing_row and preserve_existing_on_null:
             preserved = _apply_preserve(existing_row)
             origin_type = preserved["origin_type"]
@@ -4701,6 +4746,7 @@ class CollectionsDatabase:
                         now,
                         now,
                     ),
+                    connection=connection,
                 )
                 item_id = self._extract_lastrowid(res)
                 if not item_id:
@@ -4713,7 +4759,7 @@ class CollectionsDatabase:
                 existing_row, item_id = _lookup_existing()
                 if not existing_row or item_id is None:
                     raise
-                existing_tags_for_fts = self._fetch_tags_for_item_ids([int(item_id)]).get(int(item_id), [])
+                existing_tags_for_fts = self._fetch_tags_for_item_ids([int(item_id)], connection=connection).get(int(item_id), [])
                 if preserve_existing_on_null:
                     preserved = _apply_preserve(existing_row)
                     origin_type = preserved["origin_type"]
@@ -4789,19 +4835,20 @@ class CollectionsDatabase:
             self.backend.execute(
                 f"UPDATE content_items SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
                 params,
+                connection=connection,
             )
             content_changed = not (prev_hash == content_hash or prev_hash is None and content_hash is None)
 
         if tags is not None:
             tag_list = list(tags)
             if merge_tags and not created:
-                existing_tags = self._fetch_tags_for_item_ids([int(item_id or 0)]).get(int(item_id or 0), [])
+                existing_tags = self._fetch_tags_for_item_ids([int(item_id or 0)], connection=connection).get(int(item_id or 0), [])
                 if existing_tags:
                     tag_list = list(dict.fromkeys([*existing_tags, *tag_list]))
-            tag_ids = self.ensure_collection_tag_ids(tag_list)
-            self._replace_item_tags(item_id, tag_ids)
+            tag_ids = self.ensure_collection_tag_ids(tag_list, connection=connection)
+            self._replace_item_tags(item_id, tag_ids, connection=connection)
 
-        row = self.get_content_item(item_id)
+        row = self.get_content_item(item_id, connection=connection)
         with contextlib.suppress(_COLLECTIONS_NONCRITICAL_EXCEPTIONS):
             self._update_content_fts_entry(
                 item_id,
@@ -4816,6 +4863,7 @@ class CollectionsDatabase:
                 previous_tags=existing_tags_for_fts,
                 previous_metadata_json=(existing_row.get("metadata_json") if existing_row else None),
                 has_previous_entry=bool(existing_row),
+                connection=connection,
             )
         row.is_new = created
         row.content_changed = content_changed
