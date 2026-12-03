@@ -24,6 +24,30 @@ def action(name, **params):
         ([TimeoutError("private-provider-detail")], "planner_timeout", False, 0),
         (["   "], "empty_response", False, 0),
         ([None], "empty_response", False, 0),
+        (["Error: private-provider-detail"], "provider_unavailable", False, 0),
+        (
+            [{"choices": [{"message": {"content": [{"type": {}, "text": "private-provider-detail"}]}}]}],
+            "invalid_response",
+            False,
+            0,
+        ),
+        ([{"choices": "malformed"}], "invalid_response", False, 0),
+        (
+            [
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": [{"type": "text", "text": action("done", reason="sufficient evidence")}]
+                            }
+                        }
+                    ]
+                }
+            ],
+            "done",
+            True,
+            1,
+        ),
         ([{"error": {"message": "private-provider-detail"}}], "provider_unavailable", False, 0),
         ([{"choices": [{"message": {"content": ["malformed"]}}]}], "invalid_response", False, 0),
         (["invalid private-provider-detail"], "invalid_response", False, 0),
@@ -188,3 +212,53 @@ async def test_registry_default_provider_ignores_planner_supplied_model(monkeypa
     registry = factory(enable_image_search=True, enable_video_search=True)
     await registry.execute(action_name, {"query": "map", "llm_provider": "other", "llm_model": "other"})
     assert providers == [("openai", None)]
+
+
+@pytest.mark.asyncio
+async def test_media_only_then_planner_failure_preserves_images_and_falls_back(monkeypatch):
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    decisions = iter([action("image_search", query="maps"), "invalid planner decision"])
+    retrieval = []
+
+    async def chat(*, max_tokens, **kwargs):
+        return next(decisions) if max_tokens == 500 else "maps"
+
+    async def classify(**kwargs):
+        return QueryClassification(standalone_query="maps", search_local_db=False, search_academic=True)
+
+    class LocalRetriever:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def retrieve(self, query, *args, **kwargs):
+            retrieval.append(query)
+            return [Document(id="fallback", content="Text about maps", metadata={}, source=DataSource.MEDIA_DB)]
+
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", chat)
+    monkeypatch.setattr(up, "classify_and_reformulate", classify)
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", LocalRetriever)
+    monkeypatch.setattr(
+        web,
+        "perform_websearch",
+        lambda **kwargs: {
+            "results": [{"title": "A map", "url": "https://example.test/map.png", "snippet": "A map thumbnail."}]
+        },
+    )
+    result = await up.unified_rag_pipeline(
+        query="maps",
+        sources=["media_db"],
+        enable_cache=False,
+        enable_query_classification=True,
+        enable_research_loop=True,
+        search_depth_mode="speed",
+        research_max_iterations=25,
+        enable_image_search=True,
+        enable_generation=False,
+        enable_reranking=False,
+        enable_pre_retrieval_clarification=False,
+    )
+    assert result.metadata["research"]["terminal_reason"] == "invalid_response"
+    assert result.metadata["images"][0]["title"] == "A map"
+    assert retrieval == ["maps"]
+    assert [doc["id"] for doc in result.documents] == ["fallback"]
