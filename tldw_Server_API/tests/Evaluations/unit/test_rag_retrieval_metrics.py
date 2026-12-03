@@ -63,7 +63,7 @@ async def test_first_ten_contexts_use_one_configured_batch(monkeypatch, count):
 async def test_reference_coverage_uses_evidence_tokens_and_preserves_boundaries():
     evaluator = metrics.RAGCustomMetrics(CONFIG)
     result = await evaluator.evaluate_retrieval_coverage(
-        "heat STEAM Heat", ["Theatre, steam.", "The river delta."], "river delta"
+        "heat STEAM Heat", ["Theatre, steam.", "The river STRASSE."], "river Straße"
     )
     assert result.details["query_concepts"] == ["heat", "steam"]
     assert result.details["covered_concepts"] == ["steam"]
