@@ -2,7 +2,7 @@ import { updateImageEventSyncMetadataForPayload } from "./useImageEventSync"
 import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate, HistoryEditAndSendBoundary, HistoryRegenerateBoundary } from "@/types/chat-modes"
 import { isStoppedNativeSettingsRead, NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage, nativeHistoryFailureSourceGuard, nativeSettingsDraftRestoreGuard } from "./native-character-preflight"
-import { createContinueSavedReply, savedReplyActionFeedback } from "./native-history-continue"
+import { createContinueSavedReply, reportContinueRequestFailure, savedReplyActionFeedback } from "./native-history-continue"
 import { captureChatDraftSource } from "./chat-draft-transition"
 import { bindActorSceneAfterLoad, captureActorSceneSend, type ActorSceneSend } from "./actor-scene-source"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
@@ -3543,20 +3543,29 @@ export const useChatActions = ({
       (renderedContinuationFence?.() ?? true),
       (current, original) => current === original ||
         (temporaryIdentityPublished && original === null && current === "temp")) : null
-    if (continuationSource && !continuationSource.isCurrent()) return chatSubmitSkipped("Conversation changed")
-    const lastVisibleMessage = messages.at(-1)
-    if (isContinue && lastVisibleMessage && getLocalRagDiagnosticUser(messages, lastVisibleMessage)) {
-      // A local grounding diagnostic has no generated answer to continue.
-      const retryResult = await regenerateLastMessage({
-        controller, assertCurrent, actorSceneSend: requestedActorSceneSend
-      })
-      if (retryResult) return retryResult
-      return chatSubmitSkipped("Retry was not submitted")
-    }
-    if (isContinue && !historyRegenerate && !messageSteeringOverride && continueOutputTarget === "chat") {
-      // CM-01: a saved server chat continues its reply through the server (D7).
-      const savedContinue = await continueSavedReply({ controller, assertCurrent, actorSceneSend: requestedActorSceneSend })
-      if (savedContinue !== null) return toChatSubmitResult(savedContinue)
+    if (continuationSource) {
+      if (!continuationSource.isCurrent()) return chatSubmitSkipped("Conversation changed")
+      const dispatch = { controller, assertCurrent, actorSceneSend: requestedActorSceneSend }
+      try {
+        const lastVisibleMessage = messages.at(-1)
+        if (lastVisibleMessage && getLocalRagDiagnosticUser(messages, lastVisibleMessage)) {
+          // A local grounding diagnostic has no generated answer to continue.
+          const retryResult = await regenerateLastMessage(dispatch)
+          return retryResult || chatSubmitSkipped("Retry was not submitted")
+        }
+        if (!historyRegenerate && !messageSteeringOverride && continueOutputTarget === "chat") {
+          // CM-01: a saved server chat continues its reply through the server (D7).
+          const savedContinue = await continueSavedReply(dispatch)
+          if (savedContinue !== null) return toChatSubmitResult(savedContinue)
+        }
+      } catch (error) {
+        if (!continuationSource.isCurrent() || nativeHistoryFailureSourceGuard(error)?.() === false)
+          return chatSubmitSkipped("Conversation changed")
+        if (controller?.signal.aborted && !isRequestConfigScopeChangedError(error) &&
+            (isAbortLikeError(error) || isStoppedNativeSettingsRead(error, controller.signal)))
+          return chatSubmitSkipped("Request cancelled")
+        return reportContinueRequestFailure(error, t, notification)
+      }
     }
     const hasVisualIdentityTarget = Boolean(
       selectedCharacter?.id != null ||

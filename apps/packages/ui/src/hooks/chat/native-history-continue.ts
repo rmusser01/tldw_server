@@ -8,13 +8,15 @@
  * locally, so the original exchange is kept whatever happens.
  */
 import type { ActorSceneSend } from "@/hooks/chat/actor-scene-source"
-import { chatSubmitSkipped, type ChatSubmitResult } from "@/hooks/chat/chat-action-utils"
+import { chatSubmitFailed, chatSubmitSkipped, type ChatSubmitResult } from "@/hooks/chat/chat-action-utils"
 import { nativeRegenerationFeedback } from "@/hooks/chat/native-character-preflight"
 import { nativeSavedReplyTarget } from "@/hooks/chat/saved-reply-actions"
 import type { HistorySelectionController } from "@/hooks/chat/useHistorySelection"
 import { nativeRegenerateView } from "@/services/chat-history-selection"
 import { useStoreMessageOption, type Message } from "@/store/option"
 import type { NativeHistoryRegenerate } from "@/types/chat-modes"
+import { HistorySelectionError } from "@/utils/history-selection"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 
 type Dispatch = {
   controller?: AbortController
@@ -131,4 +133,22 @@ export const savedReplyActionFeedback = (
   if (!isContinue) return null
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : ""
   return SAVED_HISTORY_REFUSAL.test(message) ? nativeRegenerationFeedback(error, t, "continue") : null
+}
+
+/** Report a rejected Continue action while its caller still owns the chat. */
+export const reportContinueRequestFailure = (
+  error: unknown,
+  t: (key: string, fallback: string) => string,
+  notification: { error: (notice: { message: string; description: string }) => void }
+): ChatSubmitResult => {
+  const savedFeedback = error instanceof HistorySelectionError
+    ? nativeRegenerationFeedback(error, t, "continue")
+    : savedReplyActionFeedback(error, t, undefined, true)
+  const description = savedFeedback ?? formatServerRequestErrorToast(
+    error,
+    t("common:requestError.continueFailed", "Could not confirm the continued reply."),
+    (key, { defaultValue }) => t(key, defaultValue)
+  )
+  notification.error({ message: t("common:error.label", "Error"), description })
+  return chatSubmitFailed(error instanceof Error ? error.message : String(error), { recoveryMessage: description })
 }
