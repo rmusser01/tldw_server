@@ -45,6 +45,7 @@ PARAMS: tuple[str, ...] = (
     "self_monitoring_service",
     "assistant_parent_message_id",
     "continuation_metadata",
+    "estimated_request_tokens",
 )
 
 LOCALS: tuple[str, ...] = (
@@ -141,6 +142,7 @@ STREAM_PARAMS: tuple[str, ...] = (
     "provider_factory_timeout",
     "native_persistence",
     "forward_usage_chunk",
+    "estimated_request_tokens",
 )
 
 STREAM_LOCALS: tuple[str, ...] = (
@@ -231,6 +233,7 @@ CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
     "_billing_enforcer",
     "_billing_enforcer_entered",
     "_dep_user_id",
+    "_estimated_request_tokens",
     "_execute_stream_response",
     "_get_moderation_with_guardian",
     "_is_auth_401_error",

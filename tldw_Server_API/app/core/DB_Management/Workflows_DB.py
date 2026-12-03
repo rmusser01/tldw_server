@@ -11,7 +11,8 @@ import contextlib
 import json
 import os
 import sqlite3
-from collections.abc import Sequence
+import threading
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -526,6 +527,7 @@ class WorkflowsDatabase:
     ) -> None:
         self.backend: DatabaseBackend | None = None
         self.backend_type: BackendType = BackendType.SQLITE
+        self._conn_lock = threading.RLock()
 
         if backend and backend.backend_type == BackendType.POSTGRESQL:
             self.backend = backend
@@ -1797,50 +1799,72 @@ class WorkflowsDatabase:
     # ---------- Definitions ----------
 
     # SQLite write helpers with backoff to mitigate 'database is locked' under bursts
+    @contextlib.contextmanager
+    def _sqlite_conn_guard(self, conn: Any) -> Iterator[None]:
+        """Serialize access when an operation uses the shared primary SQLite connection."""
+        lock = getattr(self, "_conn_lock", None)
+        if conn is self._conn and lock is not None:
+            with lock:
+                yield
+        else:
+            yield
+
     def _sqlite_retry_execute(self, query: str, params: Any | None = None, *, max_tries: int = 5) -> None:
         import time as _time
         tries = 0
-        while True:
-            try:
-                self._conn.execute(query, params or ())
-                return
-            except sqlite3.OperationalError as e:
-                if "locked" in str(e).lower() and tries < max_tries - 1:
-                    # Shared schedule; jitter=False preserves existing timing.
-                    _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
-                    tries += 1
-                    continue
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            while True:
+                try:
+                    self._conn.execute(query, params or ())
+                    return
+                except sqlite3.OperationalError as e:
+                    if "locked" in str(e).lower() and tries < max_tries - 1:
+                        # Shared schedule; jitter=False preserves existing timing.
+                        _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
+                        tries += 1
+                        continue
+                    raise
 
     def _sqlite_retry_commit(self, *, max_tries: int = 5) -> None:
         import time as _time
 
         tries = 0
-        while True:
-            try:
-                self._conn.commit()
-                return
-            except sqlite3.OperationalError as e:
-                if "locked" in str(e).lower() and tries < max_tries - 1:
-                    # Shared schedule; jitter=False preserves existing timing.
-                    _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
-                    tries += 1
-                    continue
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            while True:
+                try:
+                    self._conn.commit()
+                    return
+                except sqlite3.OperationalError as e:
+                    if "locked" in str(e).lower() and tries < max_tries - 1:
+                        # Shared schedule; jitter=False preserves existing timing.
+                        _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
+                        tries += 1
+                        continue
+                    raise
 
     def _acquire_sqlite(self) -> sqlite3.Connection:
         """Acquire a SQLite connection from pool if enabled, else return primary connection."""
-        if getattr(self, "_sqlite_pool", None):
+        pool = getattr(self, "_sqlite_pool", None)
+        if pool:
+            lock = getattr(self, "_conn_lock", None)
             try:
-                return self._sqlite_pool.pop() if self._sqlite_pool else self._conn
+                if lock is not None:
+                    with lock:
+                        return pool.pop() if pool else self._conn
+                return pool.pop() if pool else self._conn
             except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
                 return self._conn
         return self._conn
 
     def _release_sqlite(self, conn: sqlite3.Connection) -> None:
         if conn is not self._conn:
+            lock = getattr(self, "_conn_lock", None)
             try:
-                self._sqlite_pool.append(conn)
+                if lock is not None:
+                    with lock:
+                        self._sqlite_pool.append(conn)
+                else:
+                    self._sqlite_pool.append(conn)
             except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
                 with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
                     conn.close()
@@ -2004,16 +2028,17 @@ class WorkflowsDatabase:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                # Retry with backoff on lock contention
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
-            else:
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            try:
+                self._conn.execute(query, params)
+                self._conn.commit()
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower():
+                    # Retry with backoff on lock contention
+                    self._sqlite_retry_execute(query, params)
+                    self._sqlite_retry_commit()
+                else:
+                    raise
 
     def get_run(self, run_id: str) -> WorkflowRun | None:
         # Defensive conversion to avoid sqlite binding errors when callers pass UUID/None
@@ -2030,8 +2055,9 @@ class WorkflowsDatabase:
 
         conn = self._acquire_sqlite()
         try:
-            row = conn.cursor().execute("SELECT * FROM workflow_runs WHERE run_id = ?", (run_id_param,)).fetchone()
-            row_data = dict(row) if row else None
+            with self._sqlite_conn_guard(conn):
+                row = conn.cursor().execute("SELECT * FROM workflow_runs WHERE run_id = ?", (run_id_param,)).fetchone()
+                row_data = dict(row) if row else None
             if row_data is None:
                 row_data = self._get_run_via_independent_sqlite(run_id_param)
         except sqlite3.InterfaceError as exc:
@@ -2267,15 +2293,16 @@ class WorkflowsDatabase:
             else:
                 self._execute_backend(query, params, connection=connection)
         else:
-            try:
-                self._conn.execute(query, params)
-                self._conn.commit()
-            except sqlite3.OperationalError as e:
-                if "locked" in str(e).lower():
-                    self._sqlite_retry_execute(query, params)
-                    self._sqlite_retry_commit()
-                else:
-                    raise
+            with self._sqlite_conn_guard(self._conn):
+                try:
+                    self._conn.execute(query, params)
+                    self._conn.commit()
+                except sqlite3.OperationalError as e:
+                    if "locked" in str(e).lower():
+                        self._sqlite_retry_execute(query, params)
+                        self._sqlite_retry_commit()
+                    else:
+                        raise
         try:
             from loguru import logger as _logger
             _logger.debug(f"WorkflowsDB: run {run_id} -> status={status}")
@@ -2325,14 +2352,15 @@ class WorkflowsDatabase:
             with self.backend.transaction() as conn:  # type: ignore[union-attr]
                 self._execute_backend(query, params, connection=conn)
         else:
-            try:
-                self._conn.execute(query, params)
-                self._conn.commit()
-            except sqlite3.OperationalError as exc:
-                if "locked" not in str(exc).lower():
-                    raise
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
+            with self._sqlite_conn_guard(self._conn):
+                try:
+                    self._conn.execute(query, params)
+                    self._conn.commit()
+                except sqlite3.OperationalError as exc:
+                    if "locked" not in str(exc).lower():
+                        raise
+                    self._sqlite_retry_execute(query, params)
+                    self._sqlite_retry_commit()
 
     # ---------- Run control ----------
     def set_cancel_requested(self, run_id: str, cancel: bool = True) -> None:
@@ -2349,32 +2377,34 @@ class WorkflowsDatabase:
 
         conn = self._acquire_sqlite()
         try:
-            conn.execute("UPDATE workflow_runs SET cancel_requested = ? WHERE run_id = ?", params)
-            conn.commit()
-        except sqlite3.OperationalError as e:
-            with contextlib.suppress(sqlite3.Error):
-                conn.rollback()
-            if "locked" not in str(e).lower():
-                raise
-            import time as _time
-
-            tries = 0
-            while True:
+            with self._sqlite_conn_guard(conn):
                 try:
                     conn.execute("UPDATE workflow_runs SET cancel_requested = ? WHERE run_id = ?", params)
                     conn.commit()
-                    break
-                except sqlite3.OperationalError as retry_error:
-                    if "locked" in str(retry_error).lower() and tries < 4:
-                        with contextlib.suppress(sqlite3.Error):
-                            conn.rollback()
-                        # Shared schedule; jitter=False preserves existing timing.
-                        _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
-                        tries += 1
-                        continue
+                except sqlite3.OperationalError as e:
                     with contextlib.suppress(sqlite3.Error):
                         conn.rollback()
-                    raise
+                    if "locked" not in str(e).lower():
+                        raise
+                    import time as _time
+
+                    tries = 0
+                    while True:
+                        try:
+                            conn.execute("UPDATE workflow_runs SET cancel_requested = ? WHERE run_id = ?", params)
+                            conn.commit()
+                            break
+                        except sqlite3.OperationalError as retry_error:
+                            if "locked" in str(retry_error).lower() and tries < 4:
+                                with contextlib.suppress(sqlite3.Error):
+                                    conn.rollback()
+                                # Shared schedule; jitter=False preserves existing timing.
+                                _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
+                                tries += 1
+                                continue
+                            with contextlib.suppress(sqlite3.Error):
+                                conn.rollback()
+                            raise
         finally:
             self._release_sqlite(conn)
 
@@ -2392,10 +2422,11 @@ class WorkflowsDatabase:
 
         conn = self._acquire_sqlite()
         try:
-            row = conn.cursor().execute(
-                "SELECT cancel_requested FROM workflow_runs WHERE run_id = ?",
-                (run_id_param,),
-            ).fetchone()
+            with self._sqlite_conn_guard(conn):
+                row = conn.cursor().execute(
+                    "SELECT cancel_requested FROM workflow_runs WHERE run_id = ?",
+                    (run_id_param,),
+                ).fetchone()
             return bool(row[0]) if row else False
         finally:
             self._release_sqlite(conn)
@@ -2465,78 +2496,80 @@ class WorkflowsDatabase:
         # SQLite path
         conn = self._acquire_sqlite()
         try:
-            tries = 0
-            while True:
+            with self._sqlite_conn_guard(conn):
                 try:
-                    conn.execute("BEGIN IMMEDIATE")
-                    break
-                except sqlite3.OperationalError as e:
-                    if "locked" in str(e).lower() and tries < 4:
-                        import time as _time
+                    tries = 0
+                    while True:
+                        try:
+                            conn.execute("BEGIN IMMEDIATE")
+                            break
+                        except sqlite3.OperationalError as e:
+                            if "locked" in str(e).lower() and tries < 4:
+                                import time as _time
 
-                        # Shared schedule; jitter=False preserves existing timing.
-                        _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
-                        tries += 1
-                        continue
+                                # Shared schedule; jitter=False preserves existing timing.
+                                _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
+                                tries += 1
+                                continue
+                            raise
+
+                    cur = conn.cursor()
+                    try:
+                        # Try per-run counter with an explicit write transaction so
+                        # the counter increment and event insert share one serialized
+                        # critical section on SQLite.
+                        row = cur.execute(
+                            """
+                            INSERT INTO workflow_event_counters(run_id, next_seq)
+                            VALUES (?, 1)
+                            ON CONFLICT(run_id) DO UPDATE SET next_seq = workflow_event_counters.next_seq + 1
+                            RETURNING next_seq
+                            """,
+                            (run_id,),
+                        ).fetchone()
+                        next_seq = int(row["next_seq"] if isinstance(row, dict) else row[0]) if row else 1
+                    except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
+                        # Fallback for older SQLite builds or partially migrated tables.
+                        row = cur.execute(
+                            "SELECT next_seq FROM workflow_event_counters WHERE run_id = ?",
+                            (run_id,),
+                        ).fetchone()
+                        if not row:
+                            next_seq = 1
+                            cur.execute(
+                                "INSERT OR IGNORE INTO workflow_event_counters(run_id, next_seq) VALUES (?, ?)",
+                                (run_id, next_seq),
+                            )
+                        else:
+                            current = int(row[0] if not isinstance(row, dict) else row.get("next_seq", 0))
+                            next_seq = current + 1
+                            cur.execute(
+                                "UPDATE workflow_event_counters SET next_seq = ? WHERE run_id = ?",
+                                (next_seq, run_id),
+                            )
+
+                    params_insert = (
+                        tenant_id,
+                        run_id,
+                        step_run_id,
+                        next_seq,
+                        event_type,
+                        json.dumps(payload or {}),
+                        _utcnow_iso(),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO workflow_events(tenant_id, run_id, step_run_id, event_seq, event_type, payload_json, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        params_insert,
+                    )
+                    conn.commit()
+                    return next_seq
+                except (sqlite3.Error, TypeError, ValueError):
+                    with contextlib.suppress(sqlite3.Error):
+                        conn.rollback()
                     raise
-
-            cur = conn.cursor()
-            try:
-                # Try per-run counter with an explicit write transaction so
-                # the counter increment and event insert share one serialized
-                # critical section on SQLite.
-                row = cur.execute(
-                    """
-                    INSERT INTO workflow_event_counters(run_id, next_seq)
-                    VALUES (?, 1)
-                    ON CONFLICT(run_id) DO UPDATE SET next_seq = workflow_event_counters.next_seq + 1
-                    RETURNING next_seq
-                    """,
-                    (run_id,),
-                ).fetchone()
-                next_seq = int(row["next_seq"] if isinstance(row, dict) else row[0]) if row else 1
-            except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-                # Fallback for older SQLite builds or partially migrated tables.
-                row = cur.execute(
-                    "SELECT next_seq FROM workflow_event_counters WHERE run_id = ?",
-                    (run_id,),
-                ).fetchone()
-                if not row:
-                    next_seq = 1
-                    cur.execute(
-                        "INSERT OR IGNORE INTO workflow_event_counters(run_id, next_seq) VALUES (?, ?)",
-                        (run_id, next_seq),
-                    )
-                else:
-                    current = int(row[0] if not isinstance(row, dict) else row.get("next_seq", 0))
-                    next_seq = current + 1
-                    cur.execute(
-                        "UPDATE workflow_event_counters SET next_seq = ? WHERE run_id = ?",
-                        (next_seq, run_id),
-                    )
-
-            params_insert = (
-                tenant_id,
-                run_id,
-                step_run_id,
-                next_seq,
-                event_type,
-                json.dumps(payload or {}),
-                _utcnow_iso(),
-            )
-            cur.execute(
-                """
-                INSERT INTO workflow_events(tenant_id, run_id, step_run_id, event_seq, event_type, payload_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                params_insert,
-            )
-            conn.commit()
-            return next_seq
-        except (sqlite3.Error, TypeError, ValueError):
-            with contextlib.suppress(sqlite3.Error):
-                conn.rollback()
-            raise
         finally:
             self._release_sqlite(conn)
 
@@ -2635,15 +2668,16 @@ class WorkflowsDatabase:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
-            else:
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            try:
+                self._conn.execute(query, params)
+                self._conn.commit()
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower():
+                    self._sqlite_retry_execute(query, params)
+                    self._sqlite_retry_commit()
+                else:
+                    raise
 
     def complete_step_run(
         self,
@@ -2671,15 +2705,16 @@ class WorkflowsDatabase:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
-            else:
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            try:
+                self._conn.execute(query, params)
+                self._conn.commit()
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower():
+                    self._sqlite_retry_execute(query, params)
+                    self._sqlite_retry_commit()
+                else:
+                    raise
 
     def cancel_running_step_runs(self, *, run_id: str) -> None:
         """Complete the run's step runs still ``running`` as cancelled, in one conditional statement.
@@ -2698,15 +2733,16 @@ class WorkflowsDatabase:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
-            else:
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            try:
+                self._conn.execute(query, params)
+                self._conn.commit()
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower():
+                    self._sqlite_retry_execute(query, params)
+                    self._sqlite_retry_commit()
+                else:
+                    raise
 
     def get_latest_step_run(self, *, run_id: str, step_id: str) -> dict[str, Any] | None:
         """Return the most recent step run for a run/step_id pair."""
@@ -3093,15 +3129,16 @@ class WorkflowsDatabase:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
-            else:
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            try:
+                self._conn.execute(query, params)
+                self._conn.commit()
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower():
+                    self._sqlite_retry_execute(query, params)
+                    self._sqlite_retry_commit()
+                else:
+                    raise
         try:
             from loguru import logger as _logger
             _logger.debug(f"WorkflowsDB: heartbeat step_run_id={step_run_id}")

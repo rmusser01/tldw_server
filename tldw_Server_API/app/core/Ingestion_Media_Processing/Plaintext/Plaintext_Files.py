@@ -135,14 +135,14 @@ def convert_to_plain_text(file_path: Path, base_dir: Optional[Path] = None) -> s
 
 
 def _xml_to_text_simple(element):
-    text = ''
+    parts: list[str] = []
     if element.text:
-        text += element.text.strip()
+        parts.append(element.text.strip())
     for child in element:
-        text += ' ' + _xml_to_text_simple(child)
+        parts.append(' ' + _xml_to_text_simple(child))
     if element.tail:
-        text += ' ' + element.tail.strip()
-    return text.strip()
+        parts.append(' ' + element.tail.strip())
+    return "".join(parts).strip()
 
 # ───────────────────────────  Conversion Function ───────────────────────────
 
@@ -238,6 +238,7 @@ def convert_document_to_text(
             h.body_width = 0 # Don't wrap lines
             html_content = _read_text(file_path, base_dir)
             # Defense-in-depth: strip script/style/noscript tags and comments before conversion
+            soup = None
             try:
                 soup = BeautifulSoup(html_content, 'html.parser')
                 for tag_name in ('script', 'style', 'noscript'):
@@ -253,15 +254,18 @@ def convert_document_to_text(
                 sanitized_html = str(soup)
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 # Fallback: use original content if BeautifulSoup fails
+                soup = None
                 sanitized_html = html_content
             content = h.handle(sanitized_html) # Convert to Markdown
-            # Try extracting title/author
-            soup = BeautifulSoup(html_content, 'html.parser')
-            title_tag = soup.find('title')
-            extracted_title = title_tag.string.strip() if title_tag and title_tag.string else None
-            meta_author_tag = soup.find('meta', attrs={'name': 'author'})
-            if meta_author_tag and meta_author_tag.get('content'):
-                extracted_author = meta_author_tag['content'].strip()
+            # Try extracting title/author — from the SAME soup (the original
+            # HTML was parsed once above; a second full parse doubled the cost
+            # of every HTML document ingest).
+            if soup is not None:
+                title_tag = soup.find('title')
+                extracted_title = title_tag.string.strip() if title_tag and title_tag.string else None
+                meta_author_tag = soup.find('meta', attrs={'name': 'author'})
+                if meta_author_tag and meta_author_tag.get('content'):
+                    extracted_author = meta_author_tag['content'].strip()
             raw_metadata = {'html_title': extracted_title, 'html_author': extracted_author}
             log_counter("html_conversion_success", labels={"file_path": str(file_path)})
         elif extension == '.xml':

@@ -25,7 +25,6 @@ from functools import partial
 import asyncio
 import base64
 import contextlib
-import json as _json
 import os
 import re
 import uuid as _uuid
@@ -700,13 +699,16 @@ async def build_context_and_messages(
                     conv_id, history_limit, 0, db_order,
                     **({"strict_images": True} if reuse_saved_turn else {})),
             )
+        metadata_map: dict[str, dict[str, Any]] = {}
+        history_message_ids = [m.get("id") for m in raw_hist if m.get("id")]
+        if history_message_ids:
+            try:
+                metadata_map = await cs._message_metadata_map(chat_db, history_message_ids)
+            except cs._CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
+                cs.logger.debug("Metadata map lookup failed for conversation {}: {}", conv_id, meta_err)
         for db_msg in raw_hist:
             sender_val = str(db_msg.get("sender", "") or "")
-            metadata = None
-            try:
-                metadata = await asyncio.to_thread(chat_db.get_message_metadata, db_msg.get("id"))
-            except cs._CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
-                cs.logger.debug("Metadata lookup failed for message {}: {}", db_msg.get("id"), meta_err)
+            metadata = metadata_map.get(db_msg.get("id")) if db_msg.get("id") else None
 
             tool_calls_meta = metadata.get("tool_calls") if metadata else None
             extra_meta = metadata.get("extra") if metadata else None
@@ -875,7 +877,7 @@ async def build_context_and_messages(
                          for message_id in tail_ids]
             if any(row is None for row in tail_rows):
                 raise cs.HTTPException(status_code=409, detail="The failed turn changed. Reload before retrying.")
-        tail_metadata = {row["id"]: await asyncio.to_thread(chat_db.get_message_metadata, row["id"]) for row in tail_rows}
+        tail_metadata = await cs._message_metadata_map(chat_db, [row["id"] for row in tail_rows if row.get("id")])
         requested_user = request_messages[-1]
         if requested_user.get("role") != "user":
             raise cs.HTTPException(status_code=409, detail="The failed turn changed. Reload the conversation before retrying.")
@@ -921,7 +923,7 @@ async def build_context_and_messages(
             msg.get("role") in {"assistant", "tool"} for msg in request_messages
         )
         all_user_roles = all(msg.get("role") == "user" for msg in request_messages)
-        def _msg_sig(msg: dict[str, Any]) -> str:
+        def _msg_sig(msg: dict[str, Any]) -> bytes:
             payload = {
                 "role": msg.get("role"),
                 "content": (cs._retry_content_components(retry_history_content.get(id(msg), msg.get("content"))) if reuse_saved_turn and msg.get("role") == "user" else cs._normalize_history_overlap_content(msg.get("content"), assistant=msg.get("role") == "assistant")),
@@ -929,10 +931,7 @@ async def build_context_and_messages(
                 "function_call": msg.get("function_call"),
                 "tool_call_id": msg.get("tool_call_id"),
             }
-            try:
-                return _json.dumps(payload, sort_keys=True, default=str)
-            except cs._CHAT_NONCRITICAL_EXCEPTIONS:
-                return str(payload)
+            return cs._hash_message_signature(payload)
 
         if has_non_user_role:
             # Overlap detection assumes chronological ordering for comparison.
@@ -947,30 +946,24 @@ async def build_context_and_messages(
             # an interrupted saved user. Only explicit Retry may reuse it.
             if request_messages[-1].get("role") == "user" and not retry_user_message_id:
                 req_sigs = req_sigs[:-1]
-            max_k = min(len(hist_sigs), len(req_sigs))
-            overlap_start = None
-            overlap_k = 0
-            for k in range(max_k, 0, -1):
-                tail = hist_sigs[-k:]
-                for i in range(0, len(req_sigs) - k + 1):
-                    if req_sigs[i:i + k] == tail:
-                        overlap_start = i
-                        overlap_k = k
-                        break
-                if overlap_k:
-                    break
+            overlap_start, overlap_k = cs._find_history_tail_overlap(hist_sigs, req_sigs)
             if not overlap_k:
                 # A restored client can lag behind an interrupted canonical
                 # turn. Trim only its exact historical PREFIX, including an
                 # assistant, proven within the loaded history window. Later
                 # canonical rows remain model context; do not replay them.
-                for k in range(max_k, 0, -1):
-                    if not any(message.get("role") == "assistant" for message in request_messages[:k]):
-                        continue
-                    if any(hist_sigs[i:i + k] == req_sigs[:k] for i in range(len(hist_sigs) - k + 1)):
-                        overlap_start = 0
-                        overlap_k = k
-                        break
+                prefix_has_assistant: list[bool] = []
+                seen_assistant = False
+                for message in request_messages:
+                    seen_assistant = seen_assistant or message.get("role") == "assistant"
+                    prefix_has_assistant.append(seen_assistant)
+                prefix_k = cs._longest_request_prefix_in_history(
+                    hist_sigs, req_sigs,
+                    has_assistant_prefix=prefix_has_assistant[:len(req_sigs)],
+                )
+                if prefix_k:
+                    overlap_start = 0
+                    overlap_k = prefix_k
             if overlap_k and overlap_start is not None:
                 overlap_cut = overlap_start + overlap_k
                 if overlap_cut > 0:

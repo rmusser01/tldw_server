@@ -839,7 +839,7 @@ async def start_queued_stream(cst: "StreamCall") -> None:
     cst.stream_channel: asyncio.Queue = cs.QueueStreamChannel(
         maxsize=stream_channel_maxsize
     )
-    est_tokens_for_queue = cs.estimate_tokens_from_json(cst.request_json)
+    est_tokens_for_queue = cs._queue_token_estimate(cst.request_json, cst.estimated_request_tokens)
 
     cst.queue_request_id = cst.queue_request_id or cs.get_request_id() or "unknown"
     try:

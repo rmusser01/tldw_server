@@ -159,12 +159,9 @@ class _ReadingDigestScheduler:
         user_ids: set[int] = set()
         try:
             base = DatabasePaths.get_user_db_base_dir()
-            for p in base.iterdir():
-                if p.is_dir():
-                    try:
-                        user_ids.add(int(p.name))
-                    except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
-                        continue
+            from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_cached
+
+            user_ids.update(enumerate_user_ids_cached(base))
         except _READING_DIGEST_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"Reading digest scheduler: failed to enumerate user dirs: {exc}")
         with contextlib.suppress(_READING_DIGEST_NONCRITICAL_EXCEPTIONS):

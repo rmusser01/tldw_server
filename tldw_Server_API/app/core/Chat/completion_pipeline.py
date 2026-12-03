@@ -227,7 +227,7 @@ async def _record_fallback_use_after_cancel(cst: "NonStreamCall", result: Any) -
 async def call_non_stream_provider(cst: "NonStreamCall") -> None:
     """Call the provider through the request queue or a bounded worker."""
     if cst.queue_enabled:
-        est_tokens_for_queue = cs.estimate_tokens_from_json(cst.request_json)
+        est_tokens_for_queue = cs._queue_token_estimate(cst.request_json, cst.estimated_request_tokens)
         try:
             fut = await cst.queue_for_exec.enqueue(
                 request_id=(cs.get_request_id() or "unknown"),
