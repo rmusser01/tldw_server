@@ -7,6 +7,7 @@ Implements speaker identification using vector embeddings approach.
 # Imports
 import contextlib
 import importlib.util
+import re
 import threading
 import time
 from enum import Enum
@@ -366,6 +367,21 @@ class DiarizationService:
         if config:
             self.config.update(config)
 
+        logger.debug(f"Diarization service configuration: {self.config}")
+
+        # Validate configuration
+        self._validate_config(self.config)
+
+        # Model storage (lazy loaded)
+        self._vad_model = None
+        self._vad_utils = None
+        self._embedding_model = None
+        self._model_lock = threading.RLock()
+
+        # Check availability (without importing)
+        # Public attribute - can be accessed directly by callers
+        self.is_available = self._check_availability()
+
     async def propose_human_edit_boundaries(
         self,
         transcript_entries: list[dict[str, Any]],
@@ -426,21 +442,6 @@ class DiarizationService:
         except _DIARIZATION_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to propose edit boundaries: {e}")
             raise
-
-        logger.debug(f"Diarization service configuration: {self.config}")
-
-        # Validate configuration
-        self._validate_config(self.config)
-
-        # Model storage (lazy loaded)
-        self._vad_model = None
-        self._vad_utils = None
-        self._embedding_model = None
-        self._model_lock = threading.RLock()
-
-        # Check availability (without importing)
-        # Public attribute - can be accessed directly by callers
-        self.is_available = self._check_availability()
 
     def _check_availability(self) -> bool:
         """Check if all required dependencies are available."""
@@ -548,6 +549,10 @@ class DiarizationService:
         if loaded_config_data:
             diarization_config = loaded_config_data.get('diarization', {})
             config = {**default_config, **diarization_config}
+            # Older shipped profiles paired a 30-second window with a 3-second
+            # ceiling. Restore the service default for that contradictory pair.
+            if (diarization_config.get('segment_duration'), diarization_config.get('max_segment_duration')) == (30.0, 3.0):
+                config['segment_duration'] = DEFAULT_SEGMENT_DURATION
         else:
             config = default_config
 
@@ -608,8 +613,9 @@ class DiarizationService:
 
         # Embedding device validation
         valid_devices = [e.value for e in EmbeddingDevice]
-        if config['embedding_device'] not in valid_devices:
-            raise ValueError(f"embedding_device must be one of {valid_devices}")
+        device = config['embedding_device']
+        if device not in valid_devices and not (isinstance(device, str) and re.fullmatch(r'cuda:[0-9]+', device)):
+            raise ValueError(f"embedding_device must be one of {valid_devices} or cuda:<index>")
 
         # Clustering method validation
         valid_methods = [m.value for m in ClusteringMethod]
@@ -1150,7 +1156,12 @@ class DiarizationService:
         try:
             # Ensure VAD model is loaded
             if not self._vad_model:
-                self._load_vad_model()
+                try:
+                    self._load_vad_model()
+                except DiarizationError:
+                    if not allow_fallback:
+                        raise
+                    return _fallback_full_span()
 
             # Validate VAD utilities are loaded
             if not self._vad_utils or 'get_speech_timestamps' not in self._vad_utils:
@@ -1635,26 +1646,16 @@ class DiarizationService:
             # Can't check without numpy, assume multiple speakers
             return False
 
-        sklearn_modules = _lazy_import_sklearn()
-        if not sklearn_modules or 'normalize' not in sklearn_modules:
-            # Can't normalize without sklearn, assume multiple speakers
-            return False
-
         try:
-            # Ensure embeddings are normalized
-            normalize = sklearn_modules['normalize']
-            normalized = normalize(embeddings, axis=1, norm='l2')
-
-            # Compute pairwise cosine similarities
-            similarities = normalized @ normalized.T
-
-            # Calculate average similarity (excluding diagonal)
             n = len(embeddings)
-            if n <= 1:
-                return True  # Single embedding is single speaker
+            if n < 2:
+                return n == 1
 
-            # Sum all similarities minus diagonal, divide by number of pairs
-            avg_similarity = (similarities.sum() - n) / (n * (n - 1))
+            # Clustering already normalized the rows. The sum of their pairwise
+            # dot products equals the squared length of the feature sum.
+            # Subtract one per row, including zero vectors, as before.
+            feature_sum = np.sum(embeddings, axis=0, dtype=np.float64)
+            avg_similarity = (feature_sum @ feature_sum - n) / (n * (n - 1))
 
             logger.debug(f"Average cosine similarity: {avg_similarity:.3f}, threshold: {threshold}")
 
@@ -1700,37 +1701,52 @@ class DiarizationService:
             diarization_segments: list[dict],
             transcription_segments: list[dict]
     ) -> list[dict]:
-        """Align diarization results with transcription segments."""
-        aligned = []
+        """Assign the longest overlapping speaker turn to each transcript segment."""
+        aligned = list(transcription_segments)
+        if not diarization_segments or not transcription_segments:
+            return aligned
 
-        for trans_seg in transcription_segments:
-            # Find overlapping diarization segments
-            overlaps = []
+        # Close intervals before opening others at the same time. A pair is
+        # visited exactly once, when the later of its two intervals opens.
+        events = []
+        for is_transcript, segments in ((False, diarization_segments), (True, transcription_segments)):
+            for index, segment in enumerate(segments):
+                start, end = segment['start'], segment['end']
+                if end > start:
+                    events.append((start, True, is_transcript, index))
+                    events.append((end, False, is_transcript, index))
 
-            for diar_seg in diarization_segments:
-                # Check for overlap
-                overlap_start = max(trans_seg['start'], diar_seg['start'])
-                overlap_end = min(trans_seg['end'], diar_seg['end'])
-
-                if overlap_end > overlap_start:
-                    overlap_duration = overlap_end - overlap_start
-                    overlaps.append((diar_seg['speaker_id'], overlap_duration))
-
-            # Assign speaker based on maximum overlap
-            if overlaps:
-                # Sort by overlap duration
-                overlaps.sort(key=lambda x: x[1], reverse=True)
-                speaker_id = overlaps[0][0]
-
-                # Create aligned segment
-                aligned_seg = trans_seg.copy()
-                aligned_seg['speaker_id'] = speaker_id
-                aligned_seg['speaker_label'] = f"{SPEAKER_LABEL_PREFIX}{speaker_id}"
-                aligned.append(aligned_seg)
+        active_transcripts = {}
+        active_turns = {}
+        best = {}
+        for timestamp, opening, is_transcript, index in sorted(events):
+            if is_transcript:
+                active, others = active_transcripts, active_turns
+                segments = transcription_segments
             else:
-                # No overlap found, keep original
-                aligned.append(trans_seg)
+                active, others = active_turns, active_transcripts
+                segments = diarization_segments
+            if not opening:
+                del active[index]
+                continue
 
+            end = segments[index]['end']
+            active[index] = end
+            for other, other_end in others.items():
+                transcript, turn = (index, other) if is_transcript else (other, index)
+                overlap = min(end, other_end) - timestamp
+                previous = best.get(transcript)
+                if (previous is None or overlap > previous[0]
+                        or (overlap == previous[0] and turn < previous[1])):
+                    best[transcript] = (overlap, turn)
+
+        for transcript, (_, turn) in best.items():
+            speaker = diarization_segments[turn]['speaker_id']
+            aligned[transcript] = {
+                **transcription_segments[transcript],
+                'speaker_id': speaker,
+                'speaker_label': f"{SPEAKER_LABEL_PREFIX}{speaker}",
+            }
         return aligned
 
     def _calculate_speaker_stats(self, segments: list[dict]) -> list[dict]:
