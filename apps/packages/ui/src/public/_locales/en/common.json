@@ -752,6 +752,27 @@
   "requestError_reviewSavedReplyFlashcard": {
     "message": "Check Flashcards and Notes before trying again."
   },
+  "requestError_chatSaveStartFailed": {
+    "message": "Could not start saving this chat."
+  },
+  "requestError_chatSaveUnconfirmed": {
+    "message": "Could not confirm the chat save."
+  },
+  "requestError_chatSaveIncomplete": {
+    "message": "Earlier messages still need to be saved."
+  },
+  "requestError_reopenChatForSave": {
+    "message": "Reopen this chat and try again."
+  },
+  "requestError_reviewChatSave": {
+    "message": "Check your chat history before trying again."
+  },
+  "requestError_chatSaveReconnect": {
+    "message": "Reconnect to the server, then retry saving this chat."
+  },
+  "requestError_chatSaveHistoryChanged": {
+    "message": "The saved chat history changed. Keep this chat and check the history on the server before trying again."
+  },
   "requestError_chatMessageNotAdded": {
     "message": "Your message wasn't added to the chat."
   },
