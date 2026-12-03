@@ -9,7 +9,7 @@ const chatAndNotesSections = {
   common: [
     "chatSidebar", "chatWithCharacter", "chatWithCurrentPage", "startChat",
     "temporaryChatDiscardConfirmation", "serverChats", "serverChatLoadError",
-    "editMessage", "deleteMessage", "regenerateMessage", "continueMessage"
+    "editMessage", "deleteMessage", "regenerateMessage", "continueMessage", "requestError"
   ],
   option: ["newChat", "temporaryChat", "notes", "notesSearch", "notesEmpty"],
   sidepanel: [
