@@ -1003,26 +1003,27 @@ class HybridClaimVerifier:
                 self._nli = None
             return self._nli
 
-    @staticmethod
-    def _nli_best_label(scores: list[Any]) -> tuple[str, float] | None:
-        """Read the strongest class from either single-input Transformers output shape."""
-        if scores and isinstance(scores[0], list):
-            scores = scores[0]
-        if not scores:
-            return None
-        try:
-            best = max(scores, key=lambda entry: entry["score"])
-            score = best["score"]
-            if isinstance(score, bool) or not 0 <= score <= 1:
-                return None
-        except (KeyError, TypeError):
-            return None
-        label = {"entailment": "supported", "contradiction": "refuted", "neutral": "nei"}.get(
-            str(best.get("label", "")).lower()
-        )
-        if label is None:
-            return None
-        return label, float(score)
+    _NLI_LABELS = {"entailment": "supported", "contradiction": "refuted", "neutral": "nei"}
+
+    @classmethod
+    def _nli_score_batch(cls, output: Any) -> list[list[dict[str, Any]]]:
+        """Normalize flat or batched Transformers scores for this single evidence/claim pair."""
+        if not isinstance(output, list) or not output:
+            return []
+        scores = output[0] if isinstance(output[0], list) else output
+        for entry in scores:
+            if not isinstance(entry, dict) or str(entry.get("label", "")).lower() not in cls._NLI_LABELS:
+                return []
+            confidence = entry.get("score")
+            if not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or not 0 <= confidence <= 1:
+                return []
+        return [scores] if scores else []
+
+    @classmethod
+    def _nli_best_label(cls, scores: list[dict[str, Any]]) -> tuple[str, float]:
+        """Decode the most confident class in one validated model prediction."""
+        best = max(scores, key=lambda entry: entry["score"])
+        return cls._NLI_LABELS[best["label"].lower()], float(best["score"])
 
     async def verify(
         self,
@@ -1087,16 +1088,17 @@ class HybridClaimVerifier:
             if nli is not None:
                 try:
                     decisions = []
+                    best_tuple = ("nei", 0.0, -1)
                     for i, ev in enumerate(evidence_snips):
-                        scores = nli({"text": ev.snippet, "text_pair": claim_text})
-                        decision = self._nli_best_label(scores) if isinstance(scores, list) else None
-                        if decision is not None:
-                            decisions.append((*decision, i))
+                        scores = self._nli_score_batch(nli({"text": ev.snippet, "text_pair": claim_text}))
+                        if scores:
+                            lab, sc = self._nli_best_label(scores[0])
+                            decisions.append((lab, sc, i))
                     # A confident neutral verdict on an unrelated document cannot
                     # outweigh a decisive verdict on a different source.
                     directional = [d for d in decisions if d[0] in {"supported", "refuted"} and d[1] >= conf_threshold]
-                    best_tuple = max(directional or decisions, key=lambda d: d[1], default=None)
-                    if directional:
+                    best_tuple = max(directional or decisions, key=lambda d: d[1], default=best_tuple)
+                    if best_tuple[0] in {"supported", "refuted"} and best_tuple[1] >= conf_threshold:
                         nli_status = (
                             VerificationStatus.VERIFIED if best_tuple[0] == "supported" else VerificationStatus.REFUTED
                         )
@@ -1120,7 +1122,7 @@ class HybridClaimVerifier:
                             source_authority=max_auth,
                         )
                     else:
-                        nli_decision = best_tuple
+                        nli_decision = best_tuple if best_tuple[2] >= 0 else None
                 except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
                     if mode == "hybrid":
                         logger.warning(f"NLI verification failed; falling back to LLM judge: {e}")
