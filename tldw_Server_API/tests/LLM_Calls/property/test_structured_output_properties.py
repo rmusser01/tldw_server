@@ -68,6 +68,16 @@ def test_first_container_requires_the_complete_outer_judgment(inner: list[Any] |
     with pytest.raises(StructuredOutputNoPayloadError):
         parse_first_json_container("Model response: " + encoded[:-1])
 
+    for trailing in ("]", "}", " []", " {", ' "another output"', " true", " 1e2"):
+        with pytest.raises(StructuredOutputNoPayloadError):
+            parse_first_json_container(encoded + trailing)
+
+
+def test_judgment_wrappers_preserve_literal_model_text() -> None:
+    claims = ['Text with ```, <think>literal</think>, {braces} and [brackets].']
+    encoded = json.dumps(claims)
+    assert parse_first_json_container(f"2 claims summarized:\n```json\n{encoded}\n```\nThose are the claims.") == claims
+
 
 class TestParseStructuredOutput:
     @_COMMON

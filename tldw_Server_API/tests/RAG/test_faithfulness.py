@@ -678,11 +678,29 @@ class TestFaithfulnessEvaluatorDetailed:
         assert result.claims[0].supported is supported
         assert result.claims[0].reasoning == "No reasoning provided."
 
+    @pytest.mark.parametrize("text", [
+        '[]]', '[] ["factual assertion"]', '{"claims":[]}}', '[] (more below) [',
+        '"claims": []', 'null []', '[] true', '[] 1e2', '[]garbage', 'garbage[]', '[] , 42',
+        '[]<broken>', '{"claims":[], "weight":NaN}',
+        'The answer is "[]', 'Output: "claims": []',
+        '[] Correction: ["factual assertion"]', '{"claims":["Fact"],"claims":[]}',
+        '```json\n[]\n', '```json\n[] malformed content\n```',
+        '{"claims":<think>bad</think>[]}',
+    ])
+    async def test_corrupt_extraction_does_not_certify_no_claims(self, text):
+        llm = MockLLM(claim_extraction_response=text)
+        result = await FaithfulnessEvaluator(llm).evaluate_detailed("A factual assertion.", "Context.")
+        assert result.score is None and result.failure_code == "invalid_model_output"
+        assert len(llm.call_log) == 1
+
     @pytest.mark.parametrize(
         "judgment",
         [
             "{}", "malformed", '{"supported":null}', '{"supported":"maybe"}', '{"supported":[]}',
             '{"supported":2}', '[{"supported":true},{"supported":false}]',
+            '{"supported":true}]', '{"supported":true} {"supported":false}',
+            '{"supported":true} Correction: {"supported":false}',
+            '{"supported":false,"supported":true}', '"verdict": {"supported":true}',
         ],
     )
     async def test_malformed_claim_leaves_whole_response_unscored(self, judgment):

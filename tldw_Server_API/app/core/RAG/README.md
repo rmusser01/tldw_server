@@ -145,6 +145,8 @@ Citation, hard-citation, claim, numeric fidelity, and post-verification features
 
 With `enable_faithfulness_eval`, an explicit empty claim list scores 1.0. The judge returns a boolean for each extracted claim. The evaluator also accepts case-insensitive `"true"` and `"false"` strings and the integers 1 and 0. If extraction or a verdict is malformed, `metadata.faithfulness` reports `faithfulness_score: null`, `verification_available: false`, and `failure_code: "invalid_model_output"`. Only scored requests update the online faithfulness gauge.
 
+The judge may surround a complete answer with prose or a JSON code fence. Adjacent answers, incomplete containers, and duplicate object keys leave the request unscored. For compatibility, when prose separates two complete nonempty lists of claim strings, extraction uses the first list. An empty list followed by another claim list gives an ambiguous answer.
+
 Multi-tenant or production usage should avoid assumptions about raw SQL fallbacks and should preserve user and tenant scoping through injected adapters, paths, and permissions.
 
 The public source values are normalized before retrieval: `media_db`, `notes`, `chats`, `characters`, `kanban`, `prompts`, `world_books`, `dictionaries`, and `sql`. `characters` and `chats` are separate public source values; `characters` maps to character-card data, while `chats` maps to chat history. `metadata.source_status` reports each requested source as `searched`, `empty`, or `unavailable` with counts and clear reasons. Generated, test, and workspace-scoped artifacts are filtered from global retrieval unless `workspace_id` is provided.

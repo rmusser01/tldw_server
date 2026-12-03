@@ -260,26 +260,106 @@ def parse_structured_output(
     raise StructuredOutputNoPayloadError(f"Unable to parse JSON payload: {last_error}")
 
 
+def _judgment_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject duplicate keys before the decoder silently replaces an earlier judgment."""
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise StructuredOutputNoPayloadError("The judgment contains duplicate JSON keys.")
+    return result
+
+
+def _reject_nonfinite_number(token: str) -> None:
+    """The Python decoder accepts NaN and Infinity as extensions to JSON."""
+    raise StructuredOutputNoPayloadError(f"{token} is not a JSON number.")
+
+
+_JUDGMENT_DECODER = json.JSONDecoder(object_pairs_hook=_judgment_object, parse_constant=_reject_nonfinite_number)
+_JUDGMENT_BOUNDARY = re.compile(r"```|[\[\]{}]")
+_OPEN_JSON_FENCE = re.compile(r"```(?:json)?[ \t]*\r?\n\s*", re.IGNORECASE)
+
+
+def _judgment_prose(text: str) -> bool:
+    """Distinguish a prose wrapper from JSON tokens outside the answer."""
+    words = text.strip()
+    if not words or words in {".", "!"}:
+        return True
+    if words[0] in "\"'`,:;" or re.match(r"(?:true|false|null|NaN|-?Infinity)\b", words):
+        return False
+    if words.count('"') % 2 or re.search(r':\s*"[^"]*"\s*:$', words):
+        return False
+    if re.fullmatch(r"[+-]?\d[\d.eE+-]*", words):
+        return False
+    return any(char.isalpha() for char in words)
+
+
+def _nonempty_string_list(value: Any) -> bool:
+    return isinstance(value, list) and bool(value) and all(isinstance(item, str) for item in value)
+
+
 def parse_first_json_container(payload: Any) -> dict[str, Any] | list[Any]:
-    """Read an object or array, tolerating surrounding prose and fences but never salvaging an inner verdict."""
+    """Read one complete judgment, including supported model prose and JSON fences.
+
+    For historical claim extraction, prose can introduce another nonempty list of
+    strings after the first. Adjacent values, competing verdicts and incomplete
+    containers have no unambiguous judgment.
+    """
     if isinstance(payload, (dict, list)):
         return payload
     if not isinstance(payload, str):
         raise StructuredOutputNoPayloadError("Expected a JSON payload.")
-    try:
-        value = json.loads(payload)
-    except json.JSONDecodeError:
-        visible = _strip_think_tags(payload)
-        opening = re.search(r"[\[{]", visible)
-        if opening is None:
-            raise StructuredOutputNoPayloadError("Expected a JSON object or array.") from None
+
+    text = payload.strip()
+    while text.lower().startswith("<think>"):
+        end = text.lower().find("</think>", len("<think>"))
+        if end < 0:
+            raise StructuredOutputNoPayloadError("Unclosed reasoning block before the judgment.")
+        text = text[end + len("</think>") :].lstrip()
+
+    opening = _JUDGMENT_BOUNDARY.search(text)
+    if opening is None:
+        raise StructuredOutputNoPayloadError("Expected a JSON judgment.")
+    offset = opening.start()
+    preamble = text[:offset]
+    if not _judgment_prose(preamble) or (preamble and preamble[-1].isalnum()):
+        raise StructuredOutputNoPayloadError("Unexpected content before the JSON judgment.")
+    fenced = opening.group() == "```"
+    if fenced:
+        fence = _OPEN_JSON_FENCE.match(text, offset)
+        if fence is None:
+            raise StructuredOutputNoPayloadError("Expected a JSON fence.")
+        offset = fence.end()
+
+    first = None
+    while True:
         try:
-            value, _ = json.JSONDecoder().raw_decode(visible, opening.start())
-        except json.JSONDecodeError as exc:
-            raise StructuredOutputNoPayloadError("The first JSON container was incomplete or invalid.") from exc
-    if not isinstance(value, (dict, list)):
-        raise StructuredOutputSchemaError("Expected a JSON object or array.")
-    return value
+            value, end = _JUDGMENT_DECODER.raw_decode(text, offset)
+        except (ValueError, RecursionError) as exc:
+            raise StructuredOutputNoPayloadError("The JSON judgment is incomplete or invalid.") from exc
+        if not isinstance(value, (dict, list)):
+            raise StructuredOutputSchemaError("Expected a JSON object or array.")
+        if first is None:
+            first = value
+        elif not _nonempty_string_list(value):
+            raise StructuredOutputNoPayloadError("The response contains competing judgments.")
+
+        if fenced:
+            close = re.match(r"\s*```", text[end:])
+            if close is None:
+                raise StructuredOutputNoPayloadError("The fenced judgment contains extra content or is unclosed.")
+            end += close.end()
+
+        boundary = _JUDGMENT_BOUNDARY.search(text, end)
+        prose = text[end : boundary.start() if boundary else len(text)]
+        if not _judgment_prose(prose) or (prose and not prose[0].isspace() and prose[0] not in ".!?"):
+            raise StructuredOutputNoPayloadError("Unexpected content after the JSON judgment.")
+        if boundary is None:
+            return first
+        if (
+            fenced or boundary.group() != "[" or not any(char.isalpha() for char in prose)
+            or not _nonempty_string_list(first)
+        ):
+            raise StructuredOutputNoPayloadError("The response contains extra JSON syntax.")
+        offset = boundary.start()
 
 
 def extract_items(

@@ -4022,9 +4022,15 @@ async def test_runtime_bound_reranker_late_failure_does_not_mark_used(
     ("outputs", "score"),
     [
         (["malformed extraction"], None),
+        (['[]]'], None),
+        (['[] ["factual assertion"]'], None),
+        (['{"claims":[]}}'], None),
+        (['["Claim"]', '{"supported":true} {"supported":false}'], None),
+        (['["Claim"]', '{"supported":true}]'], None),
         (['["Claim"]', "{}"], None),
         (['["Claim"]', '{"supported":"false"}'], 0.0),
         (['{"claims":[]}'], 1.0),
+        (['Here is my answer:\n```json\n[]\n```\nThat is all.'], 1.0),
     ],
 )
 async def test_unified_faithfulness_publishes_only_valid_scores(
