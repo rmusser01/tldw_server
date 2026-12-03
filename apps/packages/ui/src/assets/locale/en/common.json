@@ -442,6 +442,8 @@
     "reviewChatSave": "Check your chat history before trying again.",
     "chatSaveReconnect": "Reconnect to the server, then retry saving this chat.",
     "chatSaveHistoryChanged": "The saved chat history changed. Keep this chat and check the history on the server before trying again.",
+    "followUpResearchUnconfirmed": "Could not confirm the follow-up research run.",
+    "reviewFollowUpResearch": "Check linked research runs before starting another.",
     "chatMessageNotAdded": "Your message wasn't added to the chat.",
     "connection": "Check the server connection and try again.",
     "retry": "Try again.",

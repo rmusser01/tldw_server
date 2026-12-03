@@ -773,6 +773,12 @@
   "requestError_chatSaveHistoryChanged": {
     "message": "The saved chat history changed. Keep this chat and check the history on the server before trying again."
   },
+  "requestError_followUpResearchUnconfirmed": {
+    "message": "Could not confirm the follow-up research run."
+  },
+  "requestError_reviewFollowUpResearch": {
+    "message": "Check linked research runs before starting another."
+  },
   "requestError_chatMessageNotAdded": {
     "message": "Your message wasn't added to the chat."
   },

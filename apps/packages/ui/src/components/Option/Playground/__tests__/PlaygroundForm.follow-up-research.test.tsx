@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { render, screen, within } from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -20,6 +20,12 @@ const createResearchRunMock = vi.hoisted(() =>
     control_state: "running"
   }))
 )
+const researchNotification = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  warning: vi.fn(),
+  info: vi.fn()
+}))
 const speechRecognitionState = vi.hoisted(() => ({
   transcript: "",
   isListening: false,
@@ -717,12 +723,7 @@ vi.mock("@/components/Common/Button", () => ({
 }))
 
 vi.mock("@/hooks/useAntdNotification", () => ({
-  useAntdNotification: () => ({
-    success: vi.fn(),
-    error: vi.fn(),
-    warning: vi.fn(),
-    info: vi.fn()
-  })
+  useAntdNotification: () => researchNotification
 }))
 
 vi.mock("@/utils/onboarding-ingestion-telemetry", () => ({
@@ -853,6 +854,8 @@ beforeEach(() => {
   onSubmitMock.mockClear()
   createChatCompletionMock.mockClear()
   createResearchRunMock.mockClear()
+  researchNotification.success.mockClear()
+  researchNotification.error.mockClear()
   playgroundFormMessageOptionState.value = createMessageOptionState()
   playgroundFormConnectionState.phase = "connected"
   playgroundFormConnectionState.isConnected = true
@@ -960,6 +963,30 @@ describe("PlaygroundForm follow-up research", () => {
     expect(
       screen.queryByRole("button", { name: "Follow-up Research" })
     ).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [new TypeError("Failed to fetch"), "Check linked research runs before starting another."],
+    [Object.assign(new Error("Private research response details"), { status: 403 }),
+      "Your account does not have permission for this action."]
+  ])("shows shared follow-up research recovery and keeps the question after %s", async (error, hint) => {
+    const user = userEvent.setup()
+    createResearchRunMock.mockRejectedValueOnce(error)
+    render(<PlaygroundForm droppedFiles={[]} attachedResearchContext={buildAttachedResearchContext()} />)
+
+    await user.type(screen.getByTestId("composer-textarea"), "Investigate battery recycling")
+    await user.click(screen.getByRole("button", { name: "Follow-up Research" }))
+    const dialog = screen.getByRole("dialog", { name: "Follow-up Research" })
+    await user.click(within(dialog).getByRole("button", { name: "Start research" }))
+
+    await waitFor(() => expect(researchNotification.error).toHaveBeenCalledExactlyOnceWith({
+      message: "Follow-up Research",
+      description: `Could not confirm the follow-up research run. ${hint}`
+    }))
+    expect(within(dialog).getByText("Investigate battery recycling")).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: "Start research" })).toBeEnabled()
+    expect(researchNotification.success).not.toHaveBeenCalled()
+    expect(createResearchRunMock).toHaveBeenCalledOnce()
   })
 
   it("starts follow-up research once with bounded attached background", async () => {
