@@ -51,7 +51,7 @@ describe("SidepanelHeaderSimple focus indicators", () => {
     )
 
     const controls = [
-      screen.getByTestId("chat-open-tts-clips"),
+      screen.getByRole("button", { name: "Audio clips" }),
       screen.getByTestId("chat-open-persona"),
       screen.getByTestId("chat-open-flashcards"),
       screen.getByTestId("chat-open-full-screen"),

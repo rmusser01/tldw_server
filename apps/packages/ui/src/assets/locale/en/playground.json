@@ -525,6 +525,8 @@
       "sending": "Sending..."
     },
     "coreTools": "Conversation options",
+    "openuiMode": "Interactive answer",
+    "openuiModeTooltip": "Reply with buttons and forms where useful",
     "toolChoiceLabel": "Tool choice",
     "toolChoiceAuto": "Auto",
     "toolChoiceRequired": "Required",
@@ -1202,10 +1204,10 @@
     "presencePenalty": "Presence Penalty"
   },
   "ttsClips": {
-    "title": "TTS clips",
+    "title": "Audio clips",
     "empty": "Generate chat audio to save it here.",
     "clearAll": "Clear all",
-    "clearConfirm": "Clear all saved TTS clips?",
+    "clearConfirm": "Clear all saved chat audio clips?",
     "deleteConfirm": "Delete this clip?",
     "download": "Download",
     "downloadAll": "Download all segments",

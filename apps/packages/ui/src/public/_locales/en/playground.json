@@ -819,10 +819,10 @@
     "message": "More tools"
   },
   "composer_openuiMode": {
-    "message": "OpenUI"
+    "message": "Interactive answer"
   },
   "composer_openuiModeTooltip": {
-    "message": "Answer with an OpenUI interface for the next message."
+    "message": "Reply with buttons and forms where useful"
   },
   "composer_scrollToLatest": {
     "message": "Scroll to latest messages"
@@ -2523,7 +2523,7 @@
     "message": "Presence Penalty"
   },
   "ttsClips_title": {
-    "message": "TTS clips"
+    "message": "Audio clips"
   },
   "ttsClips_empty": {
     "message": "Generate chat audio to save it here."
@@ -2532,7 +2532,7 @@
     "message": "Clear all"
   },
   "ttsClips_clearConfirm": {
-    "message": "Clear all saved TTS clips?"
+    "message": "Clear all saved chat audio clips?"
   },
   "ttsClips_deleteConfirm": {
     "message": "Delete this clip?"

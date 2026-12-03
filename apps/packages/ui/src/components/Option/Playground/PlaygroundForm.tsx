@@ -5937,12 +5937,16 @@ export const PlaygroundForm = ({
     />
   );
 
+  const openUIRequestLabel = t(
+    "playground:composer.openuiMode",
+    "Interactive answer",
+  ) as string;
   const openUIRequestButton = (
     <Tooltip
       title={
         t(
           "playground:composer.openuiModeTooltip",
-          "Answer with an OpenUI interface for the next message.",
+          "Reply with buttons and forms where useful",
         ) as string
       }
     >
@@ -5951,7 +5955,7 @@ export const PlaygroundForm = ({
         onClick={() => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); }}
         disabled={isSending}
         aria-pressed={openUIRequestMode}
-        aria-label={t("playground:composer.openuiMode", "OpenUI") as string}
+        aria-label={openUIRequestLabel}
         data-testid="openui-request-mode-toggle"
         className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50 ${
           openUIRequestMode
@@ -5960,7 +5964,7 @@ export const PlaygroundForm = ({
         }`}
       >
         <LayoutTemplate className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{t("playground:composer.openuiMode", "OpenUI")}</span>
+        <span>{openUIRequestLabel}</span>
       </button>
     </Tooltip>
   );
