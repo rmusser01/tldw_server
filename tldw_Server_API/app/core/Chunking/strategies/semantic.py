@@ -380,6 +380,7 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
 
     def _get_tokenizer(self, tokenizer_name: str) -> TokenizerProtocol:
         """Keep the last model for repeated sentence counts, using local Transformers files."""
+        tokenizer_name = (tokenizer_name.strip() if isinstance(tokenizer_name, str) else "") or "gpt2"
         with self._tokenizer_lock:
             if self._tokenizer is None or self._tokenizer_name != tokenizer_name:
                 self._tokenizer = resolve_tokenizer(tokenizer_name, local_files_only=True)

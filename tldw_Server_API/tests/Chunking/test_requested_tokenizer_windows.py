@@ -163,6 +163,7 @@ def test_semantic_token_budget_switches_between_explicit_models(tokenizers):
     opts.pop("method")
     assert strategy.chunk(text, tokenizer_name="gpt2", **opts) == ["Same one.", "Same two.", "Same six."]
     assert strategy.chunk(text, tokenizer_name=model, **opts) == ["Same one. Same two.", "Same six."]
+    assert strategy.chunk(text, tokenizer_name=f"  {model}  ", **opts) == ["Same one. Same two.", "Same six."]
     assert all(kwargs.get("local_files_only") for _, kwargs in attempts)
 
 
