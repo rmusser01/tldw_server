@@ -3214,10 +3214,18 @@ class WorkspaceStore:
             item["metadata"] = self._workspace_file_inventory_json_load(item.get("metadata_json"), fallback={})
         return {"items": visible_rows, "next_cursor": next_cursor}
 
+    def _workspace_migration_owner_join(self, *, receipts: bool = False) -> tuple[str, tuple[str, ...]]:
+        """Supply a fixed join and bound owner for shared PostgreSQL, including retired targets."""
+        if self._ctx.backend_type != BackendType.POSTGRESQL:
+            return "", ()
+        join = "JOIN workspace_migration_sessions s ON s.id = c.migration_id " if receipts else ""
+        return join + "JOIN workspaces w ON w.id = s.target_workspace_id AND w.client_id = ?", (self._ctx.client_id,)
+
     def _get_workspace_migration_session_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        owner_join, owner = self._workspace_migration_owner_join()
         cursor = self._ctx.execute_query(
-            "SELECT * FROM workspace_migration_sessions WHERE idempotency_key = ?",
-            (idempotency_key,),
+            f"SELECT s.* FROM workspace_migration_sessions s {owner_join} WHERE s.idempotency_key = ?",  # nosec B608
+            (*owner, idempotency_key),
             read_only=True,
         )
         row = cursor.fetchone()
@@ -3226,18 +3234,21 @@ class WorkspaceStore:
         return workspace_migration_session_from_row(row, chunks=self._list_workspace_migration_chunks(str(row["id"])))
 
     def _list_workspace_migration_chunks(self, migration_id: str) -> list[dict[str, Any]]:
+        owner_join, owner = self._workspace_migration_owner_join(receipts=True)
         cursor = self._ctx.execute_query(
-            "SELECT * FROM workspace_migration_chunks WHERE migration_id = ? ORDER BY accepted_at, id",
-            (migration_id,),
+            f"SELECT c.* FROM workspace_migration_chunks c {owner_join} "  # nosec B608
+            "WHERE c.migration_id = ? ORDER BY c.accepted_at, c.id",
+            (*owner, migration_id),
             read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
     def get_workspace_migration_session(self, migration_id: str) -> dict[str, Any] | None:
         """Return a Research Workspace migration session and accepted chunk receipts."""
+        owner_join, owner = self._workspace_migration_owner_join()
         cursor = self._ctx.execute_query(
-            "SELECT * FROM workspace_migration_sessions WHERE id = ?",
-            (migration_id,),
+            f"SELECT s.* FROM workspace_migration_sessions s {owner_join} WHERE s.id = ?",  # nosec B608
+            (*owner, migration_id),
             read_only=True,
         )
         row = cursor.fetchone()
@@ -3248,11 +3259,12 @@ class WorkspaceStore:
     def list_workspace_migration_sessions(self, *, limit: int = 100) -> list[dict[str, Any]]:
         """Return recent Research Workspace migration sessions with accepted chunk receipts."""
         bounded_limit = max(1, min(int(limit), 500))
+        session_join, owner = self._workspace_migration_owner_join()
         cursor = self._ctx.execute_query(
-            "SELECT id, idempotency_key, target_workspace_id, target_workspace_name, source_product, "
-            "manifest_hash, status, declared_chunks_json, recovery_manifest_json, created_at, updated_at, finalized_at "
-            "FROM workspace_migration_sessions ORDER BY updated_at DESC, created_at DESC LIMIT ?",
-            (bounded_limit,),
+            "SELECT s.id, s.idempotency_key, s.target_workspace_id, s.target_workspace_name, s.source_product, "  # nosec B608
+            "s.manifest_hash, s.status, s.declared_chunks_json, s.recovery_manifest_json, s.created_at, s.updated_at, s.finalized_at "
+            f"FROM workspace_migration_sessions s {session_join} ORDER BY s.updated_at DESC, s.created_at DESC LIMIT ?",
+            (*owner, bounded_limit),
             read_only=True,
         )
         rows = cursor.fetchall()
@@ -3260,11 +3272,12 @@ class WorkspaceStore:
             return []
         chunks_by_session: dict[str, list[dict[str, Any]]] = {row["id"]: [] for row in rows}
         placeholders = ", ".join("?" for _ in rows)
+        receipt_join, owner = self._workspace_migration_owner_join(receipts=True)
         chunk_cursor = self._ctx.execute_query(
-            "SELECT id, migration_id, sha256, byte_count, chunk_kind, metadata_json, accepted_at "  # nosec B608
-            f"FROM workspace_migration_chunks WHERE migration_id IN ({placeholders}) "
-            "ORDER BY migration_id, accepted_at, id",
-            tuple(chunks_by_session),
+            "SELECT c.id, c.migration_id, c.sha256, c.byte_count, c.chunk_kind, c.metadata_json, c.accepted_at "  # nosec B608
+            f"FROM workspace_migration_chunks c {receipt_join} WHERE c.migration_id IN ({placeholders}) "
+            "ORDER BY c.migration_id, c.accepted_at, c.id",
+            (*owner, *chunks_by_session),
             read_only=True,
         )
         for chunk in chunk_cursor.fetchall():
@@ -3272,9 +3285,10 @@ class WorkspaceStore:
         return [workspace_migration_session_from_row(row, chunks=chunks_by_session[row["id"]]) for row in rows]
 
     def _get_workspace_migration_chunk(self, migration_id: str, chunk_id: str) -> dict[str, Any] | None:
+        owner_join, owner = self._workspace_migration_owner_join(receipts=True)
         cursor = self._ctx.execute_query(
-            "SELECT * FROM workspace_migration_chunks WHERE migration_id = ? AND id = ?",
-            (migration_id, chunk_id),
+            f"SELECT c.* FROM workspace_migration_chunks c {owner_join} WHERE c.migration_id = ? AND c.id = ?",  # nosec B608
+            (*owner, migration_id, chunk_id),
             read_only=True,
         )
         row = cursor.fetchone()
@@ -3452,13 +3466,12 @@ class WorkspaceStore:
         self, conn: Any, migration_id: str, *, with_receipts: bool
     ) -> dict[str, Any]:
         """Serialize uploads and finalization on the session within the caller's transaction."""
-        if with_receipts:
-            query = "SELECT * FROM workspace_migration_sessions WHERE id = ?"
-        else:
-            query = "SELECT status, declared_chunks_json FROM workspace_migration_sessions WHERE id = ?"
+        owner_join, owner = self._workspace_migration_owner_join()
+        projection = "s.*" if with_receipts else "s.status, s.declared_chunks_json"
+        query = f"SELECT {projection} FROM workspace_migration_sessions s {owner_join} WHERE s.id = ?"  # nosec B608
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            query += " FOR UPDATE"
-        row = conn.execute(query, (migration_id,)).fetchone()
+            query += " FOR UPDATE OF s"
+        row = conn.execute(query, (*owner, migration_id)).fetchone()
         if row is None:
             raise ConflictError(  # noqa: TRY003
                 "Workspace migration not found.",
