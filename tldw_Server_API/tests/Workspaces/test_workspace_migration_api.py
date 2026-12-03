@@ -225,6 +225,121 @@ def test_workspace_migration_chunk_rejects_missing_undeclared_and_finalized(work
 
 
 @pytest.mark.integration
+def test_workspace_migration_standalone_selects_opt_into_read_scope(db, monkeypatch):
+    payload = _session_payload()
+    store = db.workspace_store
+    store.upsert_workspace_migration_session(payload)
+    execute = db.execute_query
+    unscoped = []
+
+    def record_scope(query, *args, **kwargs):
+        if "FROM workspace_migration_" in query and not kwargs.get("read_only"):
+            unscoped.append(query)
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(db, "execute_query", record_scope)
+    store.list_workspace_migration_sessions()
+    store.upsert_workspace_migration_session(payload)
+    store.add_workspace_migration_chunk("mig-1", "chunk-1", {"sha256": _CHUNK_HASH, "byte_count": 64})
+    assert unscoped == []
+
+
+@pytest.mark.integration
+def test_postgres_migration_reads_and_replays_respect_caller_transaction(pg_restricted_backend, monkeypatch):
+    db = CharactersRAGDB(":memory:", client_id="1", backend=pg_restricted_backend)
+    try:
+        store = db.workspace_store
+        payload = _session_payload()
+        receipt = {"sha256": _CHUNK_HASH, "byte_count": 64}
+        store.upsert_workspace_migration_session(payload)
+        conn = db.get_connection()
+        conn.rollback()
+        original = store.add_workspace_migration_chunk("mig-1", "chunk-1", receipt)
+        assert conn.info.transaction_status.name == "IDLE"
+        before = store.get_workspace_migration_session("mig-1")
+        # Exercise a unique-key collision even when the first receipt lookup misses.
+        with monkeypatch.context() as patch:
+            lookup = store._get_workspace_migration_chunk
+
+            def first_lookup_misses(*args):
+                patch.setattr(store, "_get_workspace_migration_chunk", lookup)
+                return None
+
+            patch.setattr(store, "_get_workspace_migration_chunk", first_lookup_misses)
+            assert store.add_workspace_migration_chunk("mig-1", "chunk-1", receipt) == original
+        assert store.get_workspace_migration_session("mig-1") == before
+        assert conn.info.transaction_status.name == "IDLE"
+        store.list_workspace_migration_sessions()
+        assert conn.info.transaction_status.name == "IDLE"
+        store.upsert_workspace_migration_session(payload)
+        assert conn.info.transaction_status.name == "IDLE"
+        with pytest.raises(ConflictError):
+            store.add_workspace_migration_chunk("missing", "chunk-1", receipt)
+        assert conn.info.transaction_status.name == "IDLE"
+
+        conn.execute("UPDATE workspace_migration_sessions SET target_workspace_name = ? WHERE id = ?", ("Pending", "mig-1"))
+        assert store.list_workspace_migration_sessions()[0]["target_workspace_name"] == "Pending"
+        store.add_workspace_migration_chunk("mig-1", "chunk-1", receipt)
+        assert conn.info.transaction_status.name == "INTRANS"
+        conn.rollback()
+        assert store.get_workspace_migration_session("mig-1")["target_workspace_name"] == payload["target_workspace_name"]
+        assert conn.info.transaction_status.name == "IDLE"
+    finally:
+        db.close_all_connections()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("first_writer", ["finalize", "same", "different"])
+def test_workspace_migration_upload_observes_prior_writer_at_transaction_entry(workspace_client, db, monkeypatch, first_writer):
+    db.workspace_store.upsert_workspace_migration_session(_session_payload(declared_chunks=[]))
+    other = CharactersRAGDB(db.db_path_str, client_id="user-1")
+    winner = {}
+    receipt = {"sha256": _CHUNK_HASH, "byte_count": 0}
+    transaction = db.transaction
+
+    def after_other_writer(*args, **kwargs):
+        if first_writer == "finalize":
+            other.workspace_store.finalize_workspace_migration("mig-1", {"manifest_hash": _MANIFEST_HASH})
+        else:
+            competing = dict(receipt, metadata={"writer": "first"})
+            if first_writer == "different":
+                competing["sha256"] = _OTHER_CHUNK_HASH
+            other.workspace_store.add_workspace_migration_chunk("mig-1", "chunk-1", competing)
+        winner.update(other.workspace_store.get_workspace_migration_session("mig-1"))
+        return transaction(*args, **kwargs)
+
+    monkeypatch.setattr(db, "transaction", after_other_writer)
+    try:
+        response = workspace_client.put("/api/v1/workspaces/migrations/mig-1/chunks/chunk-1", json=receipt)
+        if first_writer == "same":
+            assert response.status_code == 200, response.text
+            assert response.json()["metadata"] == {"writer": "first"}
+        else:
+            assert response.status_code == 409, response.text
+        assert db.workspace_store.get_workspace_migration_session("mig-1") == winner
+    finally:
+        other.close_all_connections()
+
+
+@pytest.mark.integration
+def test_workspace_migration_finalize_includes_receipt_committed_before_transaction(db, monkeypatch):
+    db.workspace_store.upsert_workspace_migration_session(_session_payload(declared_chunks=[]))
+    other = CharactersRAGDB(db.db_path_str, client_id="user-1")
+    transaction = db.transaction
+
+    def after_receipt(*args, **kwargs):
+        other.workspace_store.add_workspace_migration_chunk("mig-1", "chunk-1", {"sha256": _CHUNK_HASH, "byte_count": 0})
+        return transaction(*args, **kwargs)
+
+    monkeypatch.setattr(db, "transaction", after_receipt)
+    try:
+        session = db.workspace_store.finalize_workspace_migration("mig-1", {"manifest_hash": _MANIFEST_HASH})
+        assert json.loads(session["recovery_manifest_json"])["accepted_chunk_count"] == len(session["_chunks"]) == 1
+    finally:
+        other.close_all_connections()
+
+
+@pytest.mark.integration
 def test_workspace_migration_create_is_idempotent_for_same_manifest(workspace_client):
     first = _create_session(workspace_client)
     second = workspace_client.post("/api/v1/workspaces/migrations", json=_session_payload())
