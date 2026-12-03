@@ -26,6 +26,7 @@ Port the completed Watchlists feed validation to current dev and verify RSS, Ato
 ADR required: no. ADR-026 already governs the tenant checks. Current dev sanitizes HTTP status failures, so the probe uses its response-header callback and bounded stream. Dev source preview retains alternate-feed discovery.
 Live OPML import against an isolated SQLite watchlist saved https://xkcd.com/rss.xml and https://blog.rust-lang.org/feed.xml. It rejected https://rust-lang.org/ with Website guidance and no source record. A separate GET confirmed exactly two persisted sources in the watchlist.
 Verification on the dev-based candidate: 62 backend tests passed. Frontend verification passed 63 focused, 122 accessibility, and 57 scale tests. Scoped Bandit reported no new findings. Ruff lint and formatting passed for the new Python files.
+Draft PR against dev: https://github.com/rmusser01/tldw_server/pull/4171
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
