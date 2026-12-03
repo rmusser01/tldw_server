@@ -66,7 +66,7 @@ from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 # Import unified service
 from tldw_Server_API.app.core.Evaluations.webhook_identity import webhook_user_id_from_user
 from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookEvent, WebhookManager
-from tldw_Server_API.app.core.exceptions import raise_detached_error
+from tldw_Server_API.app.core.exceptions import OCRThresholdError, raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
@@ -2300,6 +2300,8 @@ async def evaluate_ocr_endpoint(
         except _EVALS_NONCRITICAL_EXCEPTIONS:
             pass
         return OCREvaluationResponse(**result)
+    except OCRThresholdError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except _EVALS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"OCR evaluation endpoint failed: {e}")
         raise HTTPException(
@@ -2431,6 +2433,8 @@ async def evaluate_ocr_pdf_endpoint(
         return OCREvaluationResponse(**result)
     except HTTPException:
         raise
+    except OCRThresholdError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except _EVALS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"OCR PDF evaluation endpoint failed: {e}")
         raise HTTPException(
