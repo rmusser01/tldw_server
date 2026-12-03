@@ -678,17 +678,9 @@ def process_pdf(
             elif parser == "pymupdf":
                  content = extract_text_and_format_from_pdf(path_for_processing)
             elif parser == "docling":
-                DOCLING_AVAILABLE = importlib.util.find_spec("docling.document_converter") is not None
-                if not DOCLING_AVAILABLE:
-                    raise ImportError("Docling parser selected, but library is not installed.")
-                # Docling currently pulls torch-backed layout models. Avoid
-                # running docling when torch is missing or clearly stubbed.
-                if not _is_usable_torch_module_for_docling():
-                    logging.info(
-                        "Docling parser requested but torch is unavailable/stubbed; "
-                        "falling back to pymupdf4llm for %s",
-                        filename,
-                    )
+                # Probe the top-level package; probing a dotted name raises when the parent is absent.
+                if importlib.util.find_spec("docling") is None or not _is_usable_torch_module_for_docling():
+                    logging.info("Docling or torch unavailable; falling back to pymupdf4llm for %s", filename)
                     result["parser_used"] = "pymupdf4llm"
                     content = pymupdf4llm_parse_pdf(path_for_processing)
                 else:
