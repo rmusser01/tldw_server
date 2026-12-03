@@ -1,12 +1,12 @@
 ---
-id: TASK-15854
+id: TASK-15984
 title: Implement Web Scraping Phase 6 search provider split
 status: Done
 labels:
 - web-scraping
 - refactor
 dependencies:
-- TASK-15703
+- TASK-15983
 references:
 - Docs/superpowers/specs/2026-11-29-web-scraping-phase-6-search-provider-split-design.md
 - Docs/superpowers/plans/2026-11-29-web-scraping-phase-6-search-provider-split.md
@@ -35,6 +35,7 @@ Stage 2: Kagi and the one lazy shared config/policy owner moved in 4d9947a678; e
 Stage 3: all remaining provider checkpoints passed independent review (b81bcfb69b, d6259bb7cf, dbf9518a78, 3bfff43e4d, de4c68143e plus 4chan parity fixes a17dcb31b0 and afbd5869b7). Verified provider wire shapes, exact Searx scope, seven call-time env reads moved without broadening, 4chan archive and failure behavior, staged hooks and inventories. Compared all 39 public facade signatures with pinned dev; exact match.
 Stage 4: search dispatch and workflow moved in 39613a3aa4, with identity re-exports, 39 matching public signatures, both cold import orders, canonical scraper call, and exact size limit. 575 scoped and 262 defensive checks, 2 real route cases, final endpoint and inventory checks, scoped scans and hooks passed; independently reviewed. Pinned diff has no legacy, preflight, orchestration, RAG, or Research endpoint source changes.
 Stage 5: live README and final verification at 2bed042952; whole-branch spec PASS and quality APPROVED. The review's only finding was stale architecture documentation, updated and independently re-reviewed at 85579b6ac5. Final scoped test receipts: 916 provider/route/defensive/consumer passes, 197 additional Phase 4 consumer passes, and 4 Backlog format passes (1,117 total); 11 manual credential-dependent placeholders skipped, 10 live smoke cases excluded. Repeated 8 offline endpoint cases and exact inventory after import formatting, and 6 focused controller checks on the final documentation revision. Exact inventory, shard coverage, Backlog IDs and formatting, staged hooks, 39 signatures, and protected-source comparison passed. Touched production Ruff clean with no new diagnostics; Bandit matched the three baseline LOW findings. Full repository, live providers, and hosted CI not run.
+Renumbered from TASK-15854 during the Phase 6 rebase because dev already uses the original ID.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

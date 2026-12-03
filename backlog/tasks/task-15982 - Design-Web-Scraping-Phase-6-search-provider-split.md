@@ -1,5 +1,5 @@
 ---
-id: TASK-15702
+id: TASK-15982
 title: Design Web Scraping Phase 6 search provider split
 status: Done
 labels:
@@ -28,6 +28,7 @@ Specify the approved staged split of live WebSearch providers and workflow witho
 ADR required: no new ADR. This implements the existing Web Scraping modular refactor design; ADR-090 and ADR-105 remain unchanged.
 Builder check found ambiguity between the existing cooperative disconnect stop and actual task cancellation; the design now specifies both separately and preserves them. Existing baseline: 65 passed, 11 manual provider tests skipped after the managed-worktree fixture write permission was supplied. Requester design approval and planning remain pending.
 Requester approved the staged design with the review corrections. The reviewed starting commit passed the scope, environment-read, and function-size gates; the exact import inventory was stale before any refactor. Refreshing it is a first implementation checkpoint. The existing RAG double parse remains a separate fix. Bandit is not applicable to this documentation-only design.
+Renumbered from TASK-15702 during the Phase 6 rebase because an open PR already uses the original ID.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -1,12 +1,12 @@
 ---
-id: TASK-15703
+id: TASK-15983
 title: Plan Web Scraping Phase 6 staged provider split
 status: Done
 labels:
 - web-scraping
 - planning
 dependencies:
-- TASK-15702
+- TASK-15982
 references:
 - Docs/superpowers/specs/2026-11-29-web-scraping-phase-6-search-provider-split-design.md
 - Docs/superpowers/plans/2026-11-29-web-scraping-phase-6-search-provider-split.md
@@ -31,6 +31,7 @@ Produce an executable, reviewable implementation plan for the approved Phase 6 d
 ADR required: no new ADR. Follow the approved modular refactor design and existing ADR-090 and ADR-105 without changing endpoint authority or crawl and Jobs ownership.
 Implementation plan drafted and self-reviewed against the approved design. Five green-checkpoint stages cover the baseline inventory, boundary tests, Kagi pilot, remaining providers, workflow move, and certification. Verified referenced paths and design links. Only documentation was added, so Bandit is not applicable here. Requester plan approval and execution method are pending.
 Requester approved the review corrections and subagent-driven execution on 2026-11-30. Six cache and provider baseline tests passed during review. The plan now requires deterministic capture failure, retargeted cache and 4chan tests, and pinned execution tracking. Bandit is not applicable to this documentation-only planning task.
+Renumbered from TASK-15703 during the Phase 6 rebase because dev already uses the original ID.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

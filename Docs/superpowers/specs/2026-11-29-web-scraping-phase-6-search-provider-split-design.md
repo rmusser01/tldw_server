@@ -1,7 +1,7 @@
 # Web Scraping Phase 6: Search Provider Split
 
 - **Status:** Approved for implementation planning on 2026-11-29
-- **Backlog:** TASK-15702
+- **Backlog:** TASK-15982
 - **Baseline:** `dev` at `0cb8fe10f7`; refresh the inventory on the implementation base.
 
 ## Intent

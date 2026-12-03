@@ -8,7 +8,7 @@
 
 **Tech Stack:** Existing Python, pytest, FastAPI TestClient, checked HTTP client, and governed Web Scraping runtime. No new dependencies.
 
-**Spec:** [Approved Phase 6 design](../specs/2026-11-29-web-scraping-phase-6-search-provider-split-design.md). **Tracking:** Implementation TASK-15854; planning TASK-15703; design TASK-15702. **Status:** Approved for subagent-driven execution on 2026-11-30.
+**Spec:** [Approved Phase 6 design](../specs/2026-11-29-web-scraping-phase-6-search-provider-split-design.md). **Tracking:** Implementation TASK-15984; planning TASK-15983; design TASK-15982. **Status:** Approved for subagent-driven execution on 2026-11-30.
 
 ## Global Constraints
 
