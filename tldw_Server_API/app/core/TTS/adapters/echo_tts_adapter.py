@@ -526,7 +526,7 @@ class EchoTTSAdapter(TTSAdapter):
                 register_result = resource_manager.register_model(
                     provider=self.PROVIDER_KEY,
                     model_instance=self._model,
-                    cleanup_callback=self._cleanup_resources,
+                    cleanup_callback=self._model_slot_cleanup("_model", self.close),
                     model_key=str(self.model_repo),
                 )
                 if asyncio.iscoroutine(register_result):

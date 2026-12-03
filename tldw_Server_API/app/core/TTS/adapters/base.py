@@ -3,8 +3,9 @@
 #
 # Imports
 import asyncio
+import inspect
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional, cast
@@ -488,6 +489,23 @@ class TTSAdapter(ABC):
                 f"Error closing {self.provider_name} adapter; "
                 f"exception_type={type(e).__name__}"
             )
+
+    def _model_slot_cleanup(
+        self, attribute: str, release_related: Optional[Callable] = None,
+    ) -> Callable[[], Awaitable[None]]:
+        """Release this registration only while the adapter still owns that exact model."""
+        model = getattr(self, attribute)
+
+        async def release() -> None:
+            if getattr(self, attribute) is not model:
+                return
+            setattr(self, attribute, None)
+            if release_related is not None:
+                result = release_related()
+                if inspect.isawaitable(result):
+                    await result
+
+        return release
 
     async def _cleanup_resources(self):  # noqa: B027
         """Override this method for adapter-specific cleanup"""

@@ -167,7 +167,7 @@ class SupertonicOnnxAdapter(TTSAdapter):
             register_result = resource_manager.register_model(
                 provider=self.PROVIDER_KEY,
                 model_instance=self._engine,
-                cleanup_callback=lambda: setattr(self, "_engine", None),
+                cleanup_callback=self._model_slot_cleanup("_engine", self.close),
                 model_key=str(self.onnx_dir),
             )
             if asyncio.iscoroutine(register_result):

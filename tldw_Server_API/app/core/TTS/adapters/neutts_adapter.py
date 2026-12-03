@@ -87,7 +87,7 @@ class NeuTTSAdapter(TTSAdapter):
                 register_result = resource_manager.register_model(
                     provider=self.provider_name.lower(),
                     model_instance=self._engine,
-                    cleanup_callback=lambda: setattr(self, "_engine", None),
+                    cleanup_callback=self._model_slot_cleanup("_engine", self.close),
                     model_key=f"{self.backbone_repo}:{self.codec_repo}",
                 )
                 if asyncio.iscoroutine(register_result):

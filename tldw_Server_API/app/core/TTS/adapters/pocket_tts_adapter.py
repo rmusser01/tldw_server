@@ -180,7 +180,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
             register_result = resource_manager.register_model(
                 provider=self.PROVIDER_KEY,
                 model_instance=engine,
-                cleanup_callback=self._cleanup_resources,
+                cleanup_callback=self._model_slot_cleanup("_engine", self.close),
                 model_key=f"{self.models_dir}:{self.precision}",
             )
             if asyncio.iscoroutine(register_result):

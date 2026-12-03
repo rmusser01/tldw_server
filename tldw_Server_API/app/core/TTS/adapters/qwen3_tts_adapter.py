@@ -646,7 +646,7 @@ class Qwen3TTSAdapter(TTSAdapter):
                 register_result = resource_manager.register_model(
                     provider=self.PROVIDER_KEY,
                     model_instance=pipeline,
-                    cleanup_callback=lambda: self._drop_pipeline(load_id),
+                    cleanup_callback=lambda: self._drop_pipeline(load_id, pipeline),
                     model_key=str(load_id),
                 )
                 if asyncio.iscoroutine(register_result):
@@ -655,11 +655,10 @@ class Qwen3TTSAdapter(TTSAdapter):
                 pass
             return pipeline
 
-    def _drop_pipeline(self, load_id: str) -> None:
+    def _drop_pipeline(self, load_id: str, pipeline: Any) -> None:
         """Remove cached pipeline and run any best-effort cleanup."""
-        pipeline = self._pipelines.pop(load_id, None)
-        if pipeline is None:
-            return
+        if self._pipelines.get(load_id) is pipeline:
+            del self._pipelines[load_id]
         for attr in ("close", "shutdown", "cleanup"):
             handler = getattr(pipeline, attr, None)
             if callable(handler):

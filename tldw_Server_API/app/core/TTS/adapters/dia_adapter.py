@@ -193,7 +193,7 @@ class DiaAdapter(TTSAdapter):
                 register_result = resource_manager.register_model(
                     provider=self.provider_name.lower(),
                     model_instance=self.model,
-                    cleanup_callback=self._cleanup_resources,
+                    cleanup_callback=self._model_slot_cleanup("model", self.close),
                     model_key=str(self.model_path),
                 )
                 if asyncio.iscoroutine(register_result):

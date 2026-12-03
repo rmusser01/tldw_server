@@ -4,12 +4,14 @@
 # Imports
 import asyncio
 import gc
+import inspect
 import os
 import sys
 import threading
 import time
 import weakref
 from collections import OrderedDict
+from collections.abc import Awaitable, Iterable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from enum import Enum
@@ -90,12 +92,47 @@ class ModelCacheEntry:
     """Track cached TTS model instances for LRU eviction."""
     provider: str
     cache_key: str
-    model_ref: weakref.ReferenceType
+    model: Any
     cleanup_callback: Optional[Callable]
     created_at: float
     last_used: float
     use_count: int = 0
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+def _run_model_cleanups(
+    callbacks: Iterable[tuple[str, Callable]],
+) -> Optional[Awaitable[None]]:
+    """Run synchronous releases now and return any asynchronous work to the caller."""
+    pending = []
+
+    async def finish(result: Awaitable, error_message: str) -> None:
+        try:
+            await result
+        except Exception:
+            # Cleanup is an adapter boundary. A broken release must not strand its peers.
+            logger.error(error_message)
+
+    for error_message, callback in callbacks:
+        try:
+            result = callback()
+            if inspect.isawaitable(result):
+                pending.append(finish(result, error_message))
+        except Exception:
+            logger.error(error_message)
+
+    if pending:
+        async def wait_for_releases() -> None:
+            # The entries have been detached. Finish their releases even if the caller cancels.
+            releases = asyncio.gather(*pending)
+            try:
+                await asyncio.shield(releases)
+            except asyncio.CancelledError:
+                await releases
+                raise
+
+        return wait_for_releases()
+    return None
 
 
 class StreamingSession:
@@ -329,7 +366,8 @@ class MemoryMonitor:
         check_interval: float = 30.0,    # Check every 30 seconds
         cleanup_threshold: float = 0.90,  # Force cleanup at 90%
         warning_threshold: Optional[float] = None,  # Alias for memory_threshold (for tests)
-        critical_threshold: Optional[float] = None  # Alias for cleanup_threshold (for tests)
+        critical_threshold: Optional[float] = None,  # Alias for cleanup_threshold (for tests)
+        cleanup_models: Optional[Callable[[], Awaitable[None]]] = None,
     ):
         """
         Initialize memory monitor.
@@ -355,15 +393,17 @@ class MemoryMonitor:
 
         self._monitoring = False
         self._monitor_task: Optional[asyncio.Task] = None
-        self._model_references: set[weakref.ReferenceType] = set()
         self._last_check_time = 0
         self._last_memory_usage = None
-        self._cleanup_callbacks: list[Callable] = []
+        self._cleanup_models = cleanup_models
+        # Standalone monitor registrations. Managed models are owned by the manager's cache.
+        self._callbacks: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+        self._callbacks_lock = threading.Lock()
 
         # Get system memory info
         self.total_memory = psutil.virtual_memory().total
 
-    def register_model(self, model_instance: Any, cleanup_callback: Optional[Callable] = None):
+    def register_model(self, model_instance: Any, cleanup_callback: Optional[Callable] = None) -> None:
         """
         Register a model instance for memory monitoring.
 
@@ -371,12 +411,16 @@ class MemoryMonitor:
             model_instance: Model instance to monitor
             cleanup_callback: Optional cleanup function for the model
         """
-        # Use weak reference to avoid circular references
-        weak_ref = weakref.ref(model_instance)
-        self._model_references.add(weak_ref)
-
-        if cleanup_callback:
-            self._cleanup_callbacks.append(cleanup_callback)
+        callback = cleanup_callback
+        if inspect.ismethod(callback):
+            # A bound adapter method may own this model. Keep its owner weak when possible.
+            with suppress(TypeError):  # Methods on slotted owners can lack weak-reference support.
+                callback = weakref.WeakMethod(callback)
+        with self._callbacks_lock:
+            if callback is None:
+                self._callbacks.pop(model_instance, None)
+            else:
+                self._callbacks[model_instance] = callback
 
         logger.debug(f"Registered model for memory monitoring: {type(model_instance).__name__}")
 
@@ -474,22 +518,19 @@ class MemoryMonitor:
         """Check if memory usage is at warning level (alias for is_memory_high)"""
         return self.is_memory_high()
 
-    async def force_cleanup(self):
+    async def force_cleanup(self) -> None:
         """Force memory cleanup"""
         logger.warning("Forcing memory cleanup due to high usage")
 
-        # Run cleanup callbacks
-        for callback in self._cleanup_callbacks:
-            try:
-                if asyncio.iscoroutinefunction(callback):
-                    await callback()
-                else:
-                    callback()
-            except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
-                logger.error("Error in cleanup callback")
-
-        # Clean up dead references
-        self._model_references = {ref for ref in self._model_references if ref() is not None}
+        if self._cleanup_models is not None:
+            await self._cleanup_models()
+        with self._callbacks_lock:
+            callbacks = list(self._callbacks.values())
+            self._callbacks.clear()
+        live_callbacks = (cb() if isinstance(cb, weakref.WeakMethod) else cb for cb in callbacks)
+        pending = _run_model_cleanups(("Error in cleanup callback", cb) for cb in live_callbacks if cb is not None)
+        if pending is not None:
+            await pending
 
         # Force garbage collection
         gc.collect()
@@ -733,7 +774,8 @@ class TTSResourceManager:
             check_interval=self.config.get("memory_check_interval", 30.0),
             cleanup_threshold=self.config.get("memory_cleanup_threshold", 0.90),
             warning_threshold=self.config.get("memory_warning_threshold"),
-            critical_threshold=self.config.get("memory_critical_threshold")
+            critical_threshold=self.config.get("memory_critical_threshold"),
+            cleanup_models=self._release_models,
         )
 
         # Streaming session management
@@ -743,8 +785,6 @@ class TTSResourceManager:
         self._session_timeout = self.config.get("streaming_session_timeout", 300)  # 5 minutes
 
         # Model instance tracking
-        self._model_instances: dict[str, weakref.ReferenceType] = {}
-        self._registered_models: dict[str, dict[str, Any]] = {}
         self._model_cache: OrderedDict[str, ModelCacheEntry] = OrderedDict()
         self._model_cache_lock = threading.Lock()
         self._model_cache_evictions = 0
@@ -825,6 +865,8 @@ class TTSResourceManager:
             await session.close()
         self._streaming_sessions.clear()
 
+        await self._release_models()
+
         # Close connection pools
         await self.connection_pool.close_all()
 
@@ -873,46 +915,62 @@ class TTSResourceManager:
         cleanup_callback: Optional[Callable] = None,
         model_key: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,
-    ):
-        """Register model instance for resource management."""
+    ) -> Optional[Awaitable[None]]:
+        """Register a loaded instance. Await the result when retired adapters release asynchronously."""
         cache_key = self._normalize_cache_key(provider, model_key)
         now = time.time()
-
+        retired: list[tuple[ModelCacheEntry, str]] = []
+        critical = self.memory_monitor.is_memory_critical()
         with self._model_cache_lock:
-            entry = self._model_cache.get(cache_key)
-            if entry is None:
-                entry = ModelCacheEntry(
-                    provider=provider,
-                    cache_key=cache_key,
-                    model_ref=weakref.ref(model_instance),
-                    cleanup_callback=cleanup_callback,
-                    created_at=now,
-                    last_used=now,
-                    use_count=1,
-                    metadata=metadata or {},
-                )
-                self._model_cache[cache_key] = entry
-            else:
-                entry.model_ref = weakref.ref(model_instance)
-                entry.cleanup_callback = cleanup_callback
-                entry.last_used = now
-                entry.use_count += 1
+            previous = self._model_cache.pop(cache_key, None)
+            if previous is not None and previous.model is model_instance:
+                previous.last_used = now
+                previous.use_count += 1
+                previous.cleanup_callback = cleanup_callback
                 if metadata:
-                    entry.metadata.update(metadata)
-                self._model_cache.move_to_end(cache_key)
+                    previous.metadata.update(metadata)
+                self._model_cache[cache_key] = previous
+            else:
+                if previous is not None:
+                    retired.append((previous, "replacement"))
+                self._model_cache[cache_key] = ModelCacheEntry(
+                    provider=provider, cache_key=cache_key, model=model_instance,
+                    cleanup_callback=cleanup_callback, created_at=now, last_used=now,
+                    use_count=1, metadata=metadata or {},
+                )
 
-            # Track explicit registered models as expected by tests
-            self._registered_models[provider] = {"model": model_instance, "cleanup": cleanup_callback}
-            self._model_instances[provider] = weakref.ref(model_instance)
+            limit = self._model_cache_max_entries
+            if limit is not None and len(self._model_cache) > limit:
+                retired.append((self._model_cache.popitem(last=False)[1], "capacity"))
+                self._model_cache_evictions += 1
+            if critical and len(self._model_cache) > 1:
+                retired.append((self._model_cache.popitem(last=False)[1], "memory"))
+                self._model_cache_evictions += 1
 
-        self.memory_monitor.register_model(model_instance, cleanup_callback)
+        if not retired:
+            return None
 
-        eviction_coros = self._evict_models_if_needed(exclude_keys={cache_key})
-        if eviction_coros:
-            async def _run_evictions():
-                for coro in eviction_coros:
-                    await coro
-            return _run_evictions()
+        # Detach ownership before calling adapter code, which can reenter the manager.
+        def retired_callbacks() -> Iterable[tuple[str, Callable]]:
+            for entry, reason in retired:
+                logger.info("Evicting TTS model cache entry '{}' (reason={})", entry.cache_key, reason)
+                if entry.cleanup_callback is not None:
+                    yield f"Error cleaning model for {entry.cache_key}", entry.cleanup_callback
+
+        pending = _run_model_cleanups(retired_callbacks())
+        if pending is not None:
+            async def finish_eviction() -> None:
+                try:
+                    await pending
+                finally:
+                    self._cleanup_device_cache()
+
+            return finish_eviction()
+
+        # The model objects must be unreachable before collecting device allocations.
+        retired.clear()
+        del previous
+        self._cleanup_device_cache()
         return None
 
     def touch_model(self, provider: str, model_key: Optional[str] = None) -> bool:
@@ -928,68 +986,6 @@ class TTSResourceManager:
             entry.use_count += 1
             self._model_cache.move_to_end(cache_key)
         return True
-
-    def _evict_models_if_needed(self, exclude_keys: Optional[set[str]] = None) -> list[Any]:
-        """Evict least-recently-used models when limits are exceeded."""
-        async_cleanups: list[Any] = []
-        exclude_keys = exclude_keys or set()
-        max_entries = self._model_cache_max_entries
-
-        with self._model_cache_lock:
-            while max_entries is not None and len(self._model_cache) > max_entries:
-                evicted = self._evict_one_locked(exclude_keys, async_cleanups, reason="capacity")
-                if not evicted:
-                    break
-
-            if self.memory_monitor.is_memory_critical():
-                # Best-effort eviction if memory is critical
-                self._evict_one_locked(exclude_keys, async_cleanups, reason="memory")
-
-        return async_cleanups
-
-    def _evict_one_locked(self, exclude_keys: set[str], async_cleanups: list[Any], reason: str) -> bool:
-        """Evict a single oldest entry (lock must be held)."""
-        for key, entry in list(self._model_cache.items()):
-            if key in exclude_keys:
-                continue
-            _cleanup = self._evict_entry_locked(key, entry, reason)
-            if _cleanup is not None:
-                async_cleanups.append(_cleanup)
-            return True
-        return False
-
-    def _evict_entry_locked(self, cache_key: str, entry: ModelCacheEntry, reason: str) -> Optional[Any]:
-        """Remove cache entry and run cleanup (lock must be held)."""
-        self._model_cache.pop(cache_key, None)
-        self._model_cache_evictions += 1
-
-        provider = entry.provider
-        self._model_instances.pop(provider, None)
-        self._registered_models.pop(provider, None)
-
-        cleanup_cb = entry.cleanup_callback
-        logger.info(f"Evicting TTS model cache entry '{cache_key}' (reason={reason})")
-
-        if cleanup_cb is None:
-            self._cleanup_device_cache()
-            return None
-
-        if asyncio.iscoroutinefunction(cleanup_cb):
-            async def _wrapped():
-                try:
-                    await cleanup_cb()
-                except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
-                    logger.error(f"Error cleaning model for {cache_key}")
-                finally:
-                    self._cleanup_device_cache()
-            return _wrapped()
-
-        try:
-            cleanup_cb()
-        except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
-            logger.error(f"Error cleaning model for {cache_key}")
-        self._cleanup_device_cache()
-        return None
 
     def register_cleanup_handler(self, resource_type: ResourceType, handler: Callable):
         """Register cleanup handler for resource type"""
@@ -1023,29 +1019,25 @@ class TTSResourceManager:
                 logger.error("Error in session cleanup")
                 await asyncio.sleep(60)
 
-    async def unregister_model(self, provider: str):
-        """Unregister a model instance and run its cleanup callback"""
-        entry = self._registered_models.pop(provider, None)
-        if entry is not None:
-            cleanup_cb = entry.get("cleanup")
-            if cleanup_cb:
-                try:
-                    if asyncio.iscoroutinefunction(cleanup_cb):
-                        await cleanup_cb()
-                    else:
-                        cleanup_cb()
-                except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
-                    logger.error(f"Error in model cleanup for {provider}")
-            logger.debug(f"Unregistered model for provider: {provider}")
-        # Drop any cached entries for this provider
+    async def _release_models(self, provider: Optional[str] = None) -> None:
+        """Detach all matching entries before running callbacks that may reload models."""
         with self._model_cache_lock:
-            keys_to_drop = [
-                key for key, cache_entry in self._model_cache.items()
-                if cache_entry.provider == provider
-            ]
-            for key in keys_to_drop:
-                self._model_cache.pop(key, None)
-        self._model_instances.pop(provider, None)
+            if provider is None:
+                entries = list(self._model_cache.values())
+                self._model_cache.clear()
+            else:
+                keys = [key for key, entry in self._model_cache.items() if entry.provider == provider]
+                entries = [self._model_cache.pop(key) for key in keys]
+        pending = _run_model_cleanups(
+            (f"Error in model cleanup for {entry.provider}", entry.cleanup_callback)
+            for entry in entries if entry.cleanup_callback is not None
+        )
+        if pending is not None:
+            await pending
+
+    async def unregister_model(self, provider: str) -> None:
+        """Unregister every active model belonging to a provider."""
+        await self._release_models(provider)
 
     async def create_streaming_session(self, provider: str) -> str:
         """Create a new streaming session
@@ -1065,12 +1057,13 @@ class TTSResourceManager:
             "active": len(self.connection_pool._clients),
             "providers": list(self.connection_pool._clients.keys())
         }
-        models = {
-            "registered": list(self._registered_models.keys()),
-            "cache_size": len(self._model_cache),
-            "cache_max_entries": self._model_cache_max_entries,
-            "cache_evictions": self._model_cache_evictions,
-        }
+        with self._model_cache_lock:
+            models = {
+                "registered": list(dict.fromkeys(entry.provider for entry in self._model_cache.values())),
+                "cache_size": len(self._model_cache),
+                "cache_max_entries": self._model_cache_max_entries,
+                "cache_evictions": self._model_cache_evictions,
+            }
         sessions = {
             "active": len(self.session_manager._sessions),
             "ids": list(self.session_manager._sessions.keys())
@@ -1084,13 +1077,7 @@ class TTSResourceManager:
 
     async def cleanup_all(self):
         """Cleanup all resources: models, clients, and sessions"""
-        # Cleanup registered models
-        # Make a copy of keys to avoid mutation during iteration
-        for provider in list(self._registered_models.keys()):
-            try:
-                await self.unregister_model(provider)
-            except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
-                logger.error(f"Error cleaning model {provider}")
+        await self._release_models()
 
         # Close all sessions managed by the session manager
         for sid in list(self.session_manager._sessions.keys()):
@@ -1104,6 +1091,8 @@ class TTSResourceManager:
 
     def get_resource_stats(self) -> dict[str, Any]:
         """Get resource usage statistics"""
+        with self._model_cache_lock:
+            model_instances = {entry.provider: True for entry in self._model_cache.values()}
         return {
             "http_connections": self.connection_pool.get_stats(),
             "memory": self.memory_monitor.get_memory_usage(),
@@ -1120,10 +1109,7 @@ class TTSResourceManager:
                     for session in self._streaming_sessions.values()
                 ]
             },
-            "model_instances": {
-                provider: ref() is not None
-                for provider, ref in self._model_instances.items()
-            }
+            "model_instances": model_instances
         }
 
 
