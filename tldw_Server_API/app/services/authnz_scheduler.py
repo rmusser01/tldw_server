@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.monitoring_repo import AuthnzMonitoringRepo
 from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
+from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
 
 #
 # Local imports
@@ -94,6 +95,7 @@ class AuthNZScheduler:
 
             # Register cleanup jobs
             self._register_session_cleanup()
+            self._register_token_blacklist_cleanup()
             self._register_api_key_cleanup()
             self._register_audit_log_cleanup()
             self._register_expired_registration_cleanup()
@@ -161,6 +163,19 @@ class AuthNZScheduler:
             max_instances=1
         )
         logger.debug(f"Registered session cleanup job (every {self.settings.SESSION_CLEANUP_INTERVAL_HOURS} hours)")
+
+    def _register_token_blacklist_cleanup(self):
+        """Register job to delete token_blacklist rows that are past their expiry (same interval as sessions)."""
+        self.scheduler.add_job(
+            self._cleanup_expired_blacklist_tokens,
+            trigger=IntervalTrigger(
+                hours=self.settings.SESSION_CLEANUP_INTERVAL_HOURS
+            ),
+            id='token_blacklist_cleanup',
+            name='Delete expired token blacklist rows',
+            replace_existing=True,
+            max_instances=1
+        )
 
     def _register_api_key_cleanup(self):
         """Register job to clean up expired API keys"""
@@ -367,6 +382,14 @@ class AuthNZScheduler:
                 logger.info(f"Cleaned up {count} expired sessions")
         except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to cleanup expired sessions: {e}")
+
+    async def _cleanup_expired_blacklist_tokens(self):
+        """Delete token_blacklist rows past their expiry: a revoked token that has expired is refused anyway."""
+        try:
+            # cleanup_expired logs the count it deleted and its own database errors.
+            await get_token_blacklist().cleanup_expired()
+        except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
+            logger.error(f"Failed to cleanup expired blacklist tokens: {e}")
 
     async def _cleanup_expired_api_keys(self):
         """Mark expired API keys as expired"""
