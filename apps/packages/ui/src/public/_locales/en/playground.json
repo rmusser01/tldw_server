@@ -1827,16 +1827,16 @@
     "message": "Unhelpful source"
   },
   "composer_toolChoiceLabel": {
-    "message": "Tool choice"
+    "message": "When to use tools"
   },
   "composer_toolChoiceAuto": {
     "message": "Auto"
   },
   "composer_toolChoiceRequired": {
-    "message": "Required"
+    "message": "Always"
   },
   "composer_toolChoiceNone": {
-    "message": "None"
+    "message": "Off"
   },
   "composer_slashVisionDesc": {
     "message": "Attach an image for vision"
@@ -1983,7 +1983,7 @@
     "message": "No TTS voices are available on the server."
   },
   "composer_mcpToolsLabel": {
-    "message": "MCP tools"
+    "message": "Tools"
   },
   "composer_mcpToolsLoading": {
     "message": "Loading tools..."
@@ -1998,10 +1998,10 @@
     "message": "No MCP tools available"
   },
   "composer_mcpAriaUnavailable": {
-    "message": "MCP tools unavailable"
+    "message": "Tools unavailable"
   },
   "composer_mcpAriaLabel": {
-    "message": "MCP tools: {{choice}}, {{summary}}"
+    "message": "Tools: {{choice}}, {{summary}}"
   },
   "composer_mcpConfigure": {
     "message": "Configure tools"
@@ -4071,7 +4071,7 @@
     "message": "Customize chat"
   },
   "composer_mcpSelectedSummary": {
-    "message": "MCP tools selected: {{choice}}"
+    "message": "Tools: {{choice}}"
   },
   "composer_formattingGuideActive": {
     "message": "Formatting guide on"
@@ -5123,5 +5123,8 @@
   },
   "drop_busy": {
     "message": "Wait for this drop to finish, then try {{names}} again."
+  },
+  "composer_mcpToolsHelp": {
+    "message": "Uses MCP tools configured on your server"
   }
 }

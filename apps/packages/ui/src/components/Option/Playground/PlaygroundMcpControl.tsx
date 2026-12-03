@@ -66,32 +66,37 @@ export const PlaygroundMcpControl: React.FC<PlaygroundMcpControlProps> =
     }
 
     const disabled = !hasMcp || mcpHealthState === "unhealthy"
+    const toolsLabel = t("playground:composer.mcpToolsLabel", "Tools")
+    const choiceLabel = t(
+      "playground:composer.toolChoiceLabel",
+      "When to use tools"
+    )
 
     const controlContent = (
       <div onKeyDown={handleEscape} className="flex w-64 flex-col gap-2 p-2">
         <div className="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-          {t("playground:composer.mcpToolsLabel", "MCP tools")}
+          {toolsLabel}
         </div>
         <div className="text-xs text-text-muted">{mcpSummaryLabel}</div>
         <div className="flex flex-col gap-1">
           <div className="text-xs font-semibold text-text-muted">
-            {t("playground:composer.toolChoiceLabel", "Tool choice")}
+            {choiceLabel}
           </div>
           <Radio.Group
             size="small"
             value={toolChoice}
             onChange={(e) => onToolChoiceChange(e.target.value)}
             className="flex flex-wrap gap-1"
-            aria-label={t("playground:composer.toolChoiceLabel", "Tool choice")}
+            aria-label={choiceLabel}
             disabled={disabled || mcpToolsLoading || mcpToolsCount === 0}>
             <Radio.Button value="auto">
               {t("playground:composer.toolChoiceAuto", "Auto")}
             </Radio.Button>
             <Radio.Button value="required">
-              {t("playground:composer.toolChoiceRequired", "Required")}
+              {t("playground:composer.toolChoiceRequired", "Always")}
             </Radio.Button>
             <Radio.Button value="none">
-              {t("playground:composer.toolChoiceNone", "None")}
+              {t("playground:composer.toolChoiceNone", "Off")}
             </Radio.Button>
           </Radio.Group>
           <div className="text-[11px] text-text-muted">
@@ -119,12 +124,19 @@ export const PlaygroundMcpControl: React.FC<PlaygroundMcpControlProps> =
         size="md"
         shape="pill"
         ariaLabel={mcpAriaLabel}
-        title={mcpAriaLabel}
+        title={
+          disabled
+            ? mcpAriaLabel
+            : t(
+                "playground:composer.mcpToolsHelp",
+                "Uses MCP tools configured on your server"
+              )
+        }
         disabled={disabled}
         data-testid="mcp-tools-toggle"
         className="gap-1.5 min-h-[44px]">
         <span className="inline-flex items-center gap-1.5">
-          <span className="text-[11px] font-semibold">MCP</span>
+          <span className="text-[11px] font-semibold">{toolsLabel}</span>
           <span className="text-[11px] text-text-muted">{mcpChoiceLabel}</span>
           {!mcpToolsLoading && hasMcp && mcpToolsCount > 0 && (
             <span className="rounded-full bg-surface2 px-1.5 py-0.5 text-[10px] text-text-muted">

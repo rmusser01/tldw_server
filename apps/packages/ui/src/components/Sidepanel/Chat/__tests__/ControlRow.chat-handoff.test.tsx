@@ -1,6 +1,6 @@
 import React from "react"
 import { type PopoverProps } from "antd"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ControlRow } from "../ControlRow"
 
@@ -353,14 +353,22 @@ describe("ControlRow vocabulary matches the full page (XP-12)", () => {
   // Review fix: lane 7A's full page ends Tools with a "More tools" group.
   it("groups Tools like the full page: Context setup, Response & tools, then More tools", () => {
     render(<ControlRow {...defaultProps()} fullPage={fullPage()} />)
-    const menu = screen.getByTestId("mock-popover-content").textContent ?? ""
-    const order = ["Context setup", "Web search", "Response & tools", "Tool choice", "MCP tools", "More tools", "Images", "Vision", "Attach image", "Advanced", "Open in full page"]
-      .map((label) => menu.indexOf(label))
+    const content = screen.getByTestId("mock-popover-content")
+    const menu = content.textContent ?? ""
+    const order = [
+      "Context setup", "Web search", "Response & tools", "When to use tools",
+      "Tools on your server", "More tools", "Images", "Vision", "Attach image",
+      "Advanced", "Open in full page"
+    ].map((label) => menu.indexOf(label))
     expect(order.every((index) => index >= 0)).toBe(true)
     expect([...order].sort((a, b) => a - b)).toEqual(order)
     expect(menu).not.toContain("Search & Vision")
     expect(menu).not.toContain("Upload Image")
     expect(menu).not.toContain("Quick actions")
     expect(menu).not.toContain("Knowledge Search")
+    const options = within(content)
+    expect(options.getByRole("button", { name: "Auto" })).toHaveAttribute("data-value", "auto")
+    expect(options.getByRole("button", { name: "Always" })).toHaveAttribute("data-value", "required")
+    expect(options.getByRole("button", { name: "Off" })).toHaveAttribute("data-value", "none")
   })
 })

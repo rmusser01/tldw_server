@@ -630,10 +630,10 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
           {toolChoice !== "none" && (
             <span>
               {t("playground:composer.mcpSelectedSummary", {
-                defaultValue: "MCP tools selected: {{choice}}",
+                defaultValue: "Tools: {{choice}}",
                 choice:
                   toolChoice === "required"
-                    ? t("playground:composer.toolChoiceRequired", "Required")
+                    ? t("playground:composer.toolChoiceRequired", "Always")
                     : t("playground:composer.toolChoiceAuto", "Auto"),
               })}
             </span>

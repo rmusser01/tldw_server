@@ -404,7 +404,7 @@ describe("Casual task-based customization", () => {
               toolChoice="auto"
               onToolChoiceChange={noop}
               toolRunStatusLabel="Ready"
-              mcpAriaLabel="MCP tools"
+              mcpAriaLabel="Tools: Auto, 2 tools"
               mcpSummaryLabel="2 tools"
               mcpChoiceLabel="Auto"
               mcpDisabledReason=""
@@ -486,7 +486,7 @@ describe("Casual task-based customization", () => {
       const trigger = screen.getByRole("button", {
         name:
           kind === "MCP"
-            ? "MCP tools"
+            ? "Tools: Auto, 2 tools"
             : kind === "Modes"
               ? "Modes"
               : "More tools"
@@ -497,7 +497,7 @@ describe("Casual task-based customization", () => {
       // inside the open popup.
       const child =
         kind === "MCP"
-          ? await screen.findByRole("radio", { name: "Required" })
+          ? await screen.findByRole("radio", { name: "Always" })
           : (
               await screen.findAllByRole("button", {
                 name: kind === "Modes" ? /Compare models/ : "Generate image"
@@ -698,7 +698,7 @@ describe("Casual task-based customization", () => {
     })
     mount(value)
     expect(
-      await screen.findByText("MCP tools selected: Required")
+      await screen.findByText("Tools: Always")
     ).toBeVisible()
     expect(screen.getByText("Formatting guide on")).toBeVisible()
     expect(screen.getByText("Interactive response on")).toBeVisible()
