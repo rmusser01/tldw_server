@@ -18,6 +18,7 @@ import copy
 import inspect
 import json
 import re
+import threading
 from collections.abc import Generator
 from typing import Any, Callable, Optional, Union
 
@@ -668,6 +669,7 @@ def analyze(
     provider_credentials: Optional[ProviderCallCredentials] = None,
     raise_on_error: bool = False,
     llm_surface: str = DEFAULT_SUMMARY_SURFACE,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Union[str, Generator[str, None, None]]:
     """
     Performs analysis(summarization by default) using a specified API, with optional chunking strategies. Provide a system prompt to avoid summarization.
@@ -684,6 +686,7 @@ def analyze(
                    If chunking is enabled, the function will process internally and return a final string.
         recursive_summarization: If True, uses a recursive summarization strategy:
                                  Summarize chunk 1 -> Combine summary 1 + chunk 2 -> Summarize -> ...
+        cancel_event: Stop before the next recursive provider call when the caller cancels.
         chunked_summarization: If True, summarizes each chunk individually and concatenates the results.
                                Mutually exclusive with recursive_summarization.
         chunk_options: Dictionary of options for the chunking process (passed to improved_chunking_process).
@@ -783,6 +786,8 @@ def analyze(
             # It captures necessary variables (api_name, key, temp, prompts, etc.) from the outer scope (closure).
             # It must handle potential errors from the API call and return an error string if needed.
             def recursive_step_processor(text_to_summarize: str) -> str:
+                if cancel_event is not None and cancel_event.is_set():
+                    return "Error: Recursive summarization cancelled."
                 logging.debug(f"recursive_step_processor called with text length: {len(text_to_summarize)}")
                 # Force non-streaming for internal steps and consume immediately
                 api_result = _dispatch_to_api(

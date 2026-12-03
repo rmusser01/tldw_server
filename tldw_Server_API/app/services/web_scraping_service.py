@@ -4,7 +4,6 @@
 # This replaces the placeholder with a production-ready implementation
 #
 # Imports
-import asyncio
 import contextlib
 import json
 import logging
@@ -24,6 +23,11 @@ from tldw_Server_API.app.core.Web_Scraping.contracts.requests import CrawlReques
 from tldw_Server_API.app.core.Web_Scraping.jobs.projections import public_crawl_outcome
 from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
 from tldw_Server_API.app.core.Web_Scraping.orchestration.crawl import execute_crawl
+from tldw_Server_API.app.core.Web_Scraping.summary_execution import (
+    mark_analysis_state,
+    record_web_summary,
+    run_web_summary,
+)
 
 # Import the enhanced service
 from tldw_Server_API.app.services.enhanced_web_scraping_service import (
@@ -47,44 +51,6 @@ _ANALYSIS_PROVIDER_REQUIRED_MESSAGE = "Choose an analysis provider before runnin
 def _has_analysis_provider(api_name: Optional[str]) -> bool:
     provider = str(api_name or "").strip()
     return bool(provider) and provider.lower() != "none"
-
-
-def _analysis_error_detail(value: Any) -> Optional[str]:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text.lower().startswith("error:"):
-        return None
-    return text.split(":", 1)[1].strip() or "Analysis failed."
-
-
-def _mark_analysis_state(
-    article: dict[str, Any],
-    field_name: str,
-    status: str,
-    message: str,
-) -> dict[str, Any]:
-    article[field_name] = None
-    article["analysis_status"] = status
-    article["analysis_error"] = message
-    warnings = article.setdefault("warnings", [])
-    if isinstance(warnings, list) and message not in warnings:
-        warnings.append(message)
-    return article
-
-
-def _sanitize_analysis_result(
-    article: dict[str, Any],
-    field_name: str,
-    value: Any,
-) -> bool:
-    detail = _analysis_error_detail(value)
-    if not detail:
-        return False
-    normalized = detail.lower()
-    status = "skipped" if "provider is required" in normalized or "no api specified" in normalized else "failed"
-    _mark_analysis_state(article, field_name, status, detail)
-    return True
 
 
 def _normalize_strategy_value(crawl_strategy: Optional[str]) -> Optional[str]:
@@ -127,6 +93,7 @@ async def process_web_scraping_task(
     auto_chunking_use_llm: bool = False,
     summary_prompt_overrides: Mapping[str, str] | None = None,
     include_extracted_content: bool = False,
+    recursive_summarization: bool = False,
 ) -> dict[str, Any]:
     """
     Enhanced web scraping with production features:
@@ -219,6 +186,7 @@ async def process_web_scraping_task(
         mode=mode,
         priority=priority,
         include_extracted_content=include_extracted_content,
+        recursive_summarization=recursive_summarization,
         user_id=user_id,
         user_agent=user_agent,
         custom_headers=custom_headers,
@@ -376,23 +344,24 @@ async def ingest_web_content_orchestrate(
             return article
 
         if not successful_article(article):
-            return _mark_analysis_state(article, "analysis", "skipped", "No content to analyze.")
+            return mark_analysis_state(article, "analysis", "skipped", "No content to analyze.")
         content = article.get("content", "")
         if not content:
-            return _mark_analysis_state(article, "analysis", "skipped", "No content to analyze.")
+            return mark_analysis_state(article, "analysis", "skipped", "No content to analyze.")
 
         api_name = getattr(request, "api_name", None)
         if not _has_analysis_provider(api_name):
-            return _mark_analysis_state(
+            return mark_analysis_state(
                 article,
                 "analysis",
                 "skipped",
                 _ANALYSIS_PROVIDER_REQUIRED_MESSAGE,
             )
 
-        analysis_results = await asyncio.to_thread(
+        analysis_results = await run_web_summary(
             analyze,
             input_data=content,
+            recursive_summarization=getattr(request, "perform_rolling_summarization", False),
             custom_prompt_arg=(summary_prompt_overrides or {}).get(
                 "user", getattr(request, "custom_prompt", None) or "Summarize this article."
             ),
@@ -402,14 +371,7 @@ async def ingest_web_content_orchestrate(
                 "system", getattr(request, "system_prompt", None) or "Act as a professional summarizer."
             ),
         )
-        if not _sanitize_analysis_result(article, "analysis", analysis_results):
-            article["analysis"] = analysis_results
-
-        if getattr(request, "perform_rolling_summarization", False):
-            logging.info("Performing rolling summarization (placeholder).")
-        if getattr(request, "perform_confabulation_check_of_analysis", False):
-            logging.info("Performing confabulation check of analysis (placeholder).")
-
+        record_web_summary(article, "analysis", analysis_results)
         return article
 
     def parse_cookies() -> Optional[list[dict[str, Any]]]:
@@ -579,6 +541,7 @@ async def ingest_web_content_orchestrate(
                 max_pages=requested_max_pages,
                 max_depth=level,
                 summarize_checkbox=bool(getattr(request, "perform_analysis", False)),
+                recursive_summarization=getattr(request, "perform_rolling_summarization", False),
                 summary_prompt_overrides=summary_prompt_overrides,
                 custom_prompt=getattr(request, "custom_prompt", None),
                 api_name=getattr(request, "api_name", None),
@@ -635,6 +598,7 @@ async def ingest_web_content_orchestrate(
                 max_pages=max_pages,
                 max_depth=max_depth,
                 summarize_checkbox=bool(getattr(request, "perform_analysis", False)),
+                recursive_summarization=getattr(request, "perform_rolling_summarization", False),
                 summary_prompt_overrides=summary_prompt_overrides,
                 custom_prompt=getattr(request, "custom_prompt", None),
                 api_name=getattr(request, "api_name", None),
