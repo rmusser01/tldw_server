@@ -1985,6 +1985,9 @@
   "composer_mcpToolsLabel": {
     "message": "Tools"
   },
+  "composer_mcpToolsHelp": {
+    "message": "Uses MCP tools configured on your server"
+  },
   "composer_mcpToolsLoading": {
     "message": "Loading tools..."
   },
@@ -5123,8 +5126,5 @@
   },
   "drop_busy": {
     "message": "Wait for this drop to finish, then try {{names}} again."
-  },
-  "composer_mcpToolsHelp": {
-    "message": "Uses MCP tools configured on your server"
   }
 }
