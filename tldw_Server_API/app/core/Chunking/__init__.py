@@ -83,7 +83,7 @@ def improved_chunking_process(text: str,
     Args:
         text: Text to chunk
         chunk_options: Dictionary of chunking options
-        tokenizer_name_or_path: Optional tokenizer (not used in new API)
+        tokenizer_name_or_path: Tokenizer override when the options omit a tokenizer.
         llm_call_func: Optional LLM function for methods like rolling_summarize
         llm_api_config: Optional LLM configuration
 
@@ -107,6 +107,8 @@ def improved_chunking_process(text: str,
         for k, v in options.items()
         if k not in ['method', 'max_size', 'overlap', 'language', 'align_text_to_source']
     }
+    if tokenizer_name_or_path and not (filtered_options.get('tokenizer_name_or_path') or filtered_options.get('tokenizer_name')):
+        filtered_options['tokenizer_name_or_path'] = tokenizer_name_or_path
     align_text_to_source = options.get('align_text_to_source')
     if align_text_to_source is None:
         align_text_to_source = True
@@ -123,6 +125,11 @@ def improved_chunking_process(text: str,
     # Convert to expected format
     result = []
     for chunk in chunks:
+        token_metadata = {}
+        if method in ('tokens', 'semantic') and chunk.metadata.token_count is not None:
+            token_metadata['token_count'] = chunk.metadata.token_count
+            if (chunk.metadata.options or {}).get('approximate'):
+                token_metadata['approximate'] = True
         result.append({
             'text': chunk.text,
             'metadata': {
@@ -130,6 +137,7 @@ def improved_chunking_process(text: str,
                 'start_index': chunk.metadata.start_char,
                 'end_index': chunk.metadata.end_char,
                 'word_count': chunk.metadata.word_count,
+                **token_metadata,
                 'language': chunk.metadata.language,
                 # Standardized keys for consistency across endpoints
                 'chunk_method': method,

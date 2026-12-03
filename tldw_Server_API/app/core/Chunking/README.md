@@ -192,7 +192,8 @@ Add a simple classifier (top-level or under `chunking.config`) for `/chunking/te
 ### Tokens Strategy Notes
 - `TokenChunkingStrategy.chunk_with_metadata(...)` now emits precise character offsets when possible:
   - Transformers fast tokenizers: uses `offset_mapping` for exact spans.
-  - tiktoken: decodes each token and maps via a monotonic, rolling pointer.
+  - tiktoken maps each token’s UTF-8 bytes to the source characters they touch. When a character spans token IDs, each intersecting window includes that whole character. The count records the token IDs in the window. Text and metadata use the same source slice, including the configured grapheme-end expansion.
+  - The token and semantic strategies resolve the requested tiktoken model or encoding, then the named Transformers artifact. Semantic counting uses locally available Transformers files. When neither can resolve the name, word-based estimates are marked `approximate` in chunk metadata. Slow tokenizers that reproduce the input can recover shared UTF-8 spans from decoded token groups. When a decoder normalizes away source content, chunking returns flagged word estimates that preserve the source text and its whitespace.
   - Fallback tokenizer: approximates tokens via word windows, with precise char spans and approximate `token_count`.
 
 ### Streaming Overlap Semantics

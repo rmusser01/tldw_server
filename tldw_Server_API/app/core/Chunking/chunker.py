@@ -610,8 +610,9 @@ class Chunker:
         use_per_call_strategy = bool(tokenizer_override) and method == ChunkingMethod.TOKENS.value
         strategy_options: dict[str, Any] = dict(options_raw)
         strategy_options.pop("code_mode", None)
-        strategy_options.pop("tokenizer_name", None)
-        strategy_options.pop("tokenizer_name_or_path", None)
+        if method != ChunkingMethod.SEMANTIC.value:
+            strategy_options.pop("tokenizer_name", None)
+            strategy_options.pop("tokenizer_name_or_path", None)
 
         # Check cache if enabled
         cache_key = None
@@ -790,8 +791,9 @@ class Chunker:
             # Allow strategies to opt into/out of source-aligned text
             strategy_options["align_text_to_source"] = align_text_to_source
         strategy_options.pop("code_mode", None)
-        strategy_options.pop("tokenizer_name", None)
-        strategy_options.pop("tokenizer_name_or_path", None)
+        if method != ChunkingMethod.SEMANTIC.value:
+            strategy_options.pop("tokenizer_name", None)
+            strategy_options.pop("tokenizer_name_or_path", None)
 
         effective_llm_call, effective_llm_cfg = self._get_effective_llm_hooks()
         strategy_lock = self._strategy_lock if self._strategy_cache_mode == "shared" else nullcontext()
@@ -902,8 +904,9 @@ class Chunker:
         use_per_call_strategy = bool(tokenizer_override) and method == ChunkingMethod.TOKENS.value
         strategy_options: dict[str, Any] = dict(options_raw)
         strategy_options.pop("code_mode", None)
-        strategy_options.pop("tokenizer_name", None)
-        strategy_options.pop("tokenizer_name_or_path", None)
+        if method != ChunkingMethod.SEMANTIC.value:
+            strategy_options.pop("tokenizer_name", None)
+            strategy_options.pop("tokenizer_name_or_path", None)
 
         effective_llm_call, effective_llm_cfg = self._get_effective_llm_hooks()
         use_ephemeral_strategy = self._strategy_cache_mode == "shared"
