@@ -314,6 +314,13 @@ async def test_capabilities_counts_only_live_assets_without_loading_asset_rows(c
         assert 1 <= len(asset_reads) <= 2
         assert all("count(" in stmt for stmt in asset_reads)
 
+    updated = await module.execute_tool(
+        "persona_visuals.update_manifest",
+        {"pack_id": "draft-000", "manifest": {"manifest_version": 1, "renderer_type": "sprite_frames"}},
+        _context(path, persona),
+    )
+    assert updated["pack"]["assets_count"] == 501
+
 
 
 @pytest.mark.parametrize("other_status", ["archived", "draft"], ids=["archived", "lookahead"])

@@ -602,12 +602,9 @@ class PersonaVisualsModule(BaseModule):
             return None
         assets_count = pack.get("assets_count")
         if assets_count is None:
-            assets = pack.get("assets")
-            if not isinstance(assets, list):
-                assets = db.list_persona_visual_assets(
-                    pack_id=str(pack.get("id") or ""), persona_id=persona_id, user_id=user_id,
-                )
-            assets_count = len(assets)
+            assets_count = db.persona_state_store.count_persona_visual_pack_assets(
+                pack_id=str(pack["id"]), persona_id=persona_id, user_id=user_id,
+            )
         return {
             "id": str(pack.get("id") or ""),
             "persona_id": str(pack.get("persona_id") or persona_id),

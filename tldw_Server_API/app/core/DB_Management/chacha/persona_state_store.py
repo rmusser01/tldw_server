@@ -3734,6 +3734,24 @@ class PersonaStateStore:
         )
         return self._persona_visual_asset_row_to_dict(cursor.fetchone())
 
+    def count_persona_visual_pack_assets(self, *, pack_id: str, persona_id: str, user_id: str) -> int:
+        """Count live assets for a single owned pack after a visual-pack edit."""
+        live = False if self.backend_type == BackendType.POSTGRESQL else 0
+        cursor = self.execute_query(
+            """
+            SELECT COUNT(*) AS assets_count
+              FROM persona_visual_assets a
+              JOIN persona_visual_packs p
+                ON p.id = a.pack_id AND p.persona_id = a.persona_id AND p.user_id = a.user_id
+              JOIN persona_profiles pp ON pp.id = p.persona_id AND pp.user_id = p.user_id
+             WHERE a.pack_id = ? AND a.persona_id = ? AND a.user_id = ?
+               AND a.deleted = ? AND p.deleted = ? AND pp.deleted = ?
+            """,
+            (pack_id, persona_id, user_id, live, live, live),
+            read_only=True,
+        )
+        return int(cursor.fetchone()["assets_count"])
+
     def list_persona_visual_assets(
         self,
         *,
