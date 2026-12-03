@@ -624,12 +624,12 @@ class AuthnzRateLimitsRepo:
                         ON CONFLICT (identifier, attempt_type)
                         DO UPDATE SET
                             attempt_count = CASE
-                                WHEN datetime(window_start, '+' || ? || ' minutes') < ?
+                                WHEN datetime(window_start, '+' || ? || ' minutes') < datetime(?)
                                 THEN 1
                                 ELSE attempt_count + 1
                             END,
                             window_start = CASE
-                                WHEN datetime(window_start, '+' || ? || ' minutes') < ?
+                                WHEN datetime(window_start, '+' || ? || ' minutes') < datetime(?)
                                 THEN ?
                                 ELSE window_start
                             END

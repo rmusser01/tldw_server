@@ -115,3 +115,46 @@ async def test_authnz_rate_limits_repo_lockout_and_cleanup_sqlite(
         identifier=identifier
     )
     assert not endpoints_after_delete
+
+
+# The failed-attempt counter inside its window (TASK-15641). Each call passes its own ``now``.
+
+_NOON = datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)
+
+
+async def _fail_at(repo: AuthnzRateLimitsRepo, when: datetime) -> dict:
+    return await repo.record_failed_attempt_and_lockout(
+        identifier="user:7",
+        attempt_type="current_password",
+        now=when,
+        lockout_threshold=5,
+        lockout_duration_minutes=15,
+    )
+
+
+@pytest.mark.asyncio
+async def test_failed_attempts_count_inside_the_window_sqlite(sqlite_rate_limits_repo: AuthnzRateLimitsRepo) -> None:
+    """Six attempts a second apart count 1 to 6 and the fifth locks. The count used to restart at 1 every time:
+    the window's end was compared as text with a space against a bound value with a ``T``."""
+    results = [await _fail_at(sqlite_rate_limits_repo, _NOON + timedelta(seconds=n)) for n in range(6)]
+    assert [result["attempt_count"] for result in results] == [1, 2, 3, 4, 5, 6]
+    assert [result["is_locked"] for result in results] == [False, False, False, False, True, True]
+
+
+@pytest.mark.asyncio
+async def test_failed_attempt_window_restarts_after_it_ends_sqlite(
+    sqlite_rate_limits_repo: AuthnzRateLimitsRepo,
+) -> None:
+    await _fail_at(sqlite_rate_limits_repo, _NOON)
+    later = await _fail_at(sqlite_rate_limits_repo, _NOON + timedelta(minutes=16))
+    assert later["attempt_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_attempt_window_survives_utc_midnight_sqlite(
+    sqlite_rate_limits_repo: AuthnzRateLimitsRepo,
+) -> None:
+    before_midnight = datetime(2026, 6, 15, 23, 58, tzinfo=timezone.utc)
+    first = await _fail_at(sqlite_rate_limits_repo, before_midnight)
+    second = await _fail_at(sqlite_rate_limits_repo, before_midnight + timedelta(minutes=3))
+    assert (first["attempt_count"], second["attempt_count"]) == (1, 2)
