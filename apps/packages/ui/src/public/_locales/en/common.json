@@ -716,6 +716,21 @@
   "requestError_reviewCharacterImport": {
     "message": "Check the character list before importing again."
   },
+  "requestError_reloadCharacterList": {
+    "message": "Reload the character list before trying again."
+  },
+  "requestError_portraitChangeFailed": {
+    "message": "Could not confirm the character portrait change."
+  },
+  "requestError_favoriteChangeFailed": {
+    "message": "Could not confirm the favorite change."
+  },
+  "requestError_portraitChangedRefresh": {
+    "message": "Portrait change saved. Reload the page to see the latest portrait."
+  },
+  "requestError_portraitImageReadFailed": {
+    "message": "Could not read this image. Choose another image and try again."
+  },
   "requestError_chatMessageNotAdded": {
     "message": "Your message wasn't added to the chat."
   },

@@ -21,7 +21,7 @@ import { useConfirmModal } from "@/hooks/useConfirmModal"
 import { useSelectedCharacter } from "@/hooks/useSelectedCharacter"
 import { collectGreetings } from "@/utils/character-greetings"
 import { createImageDataUrl, safeImageUrl } from "@/utils/image-utils"
-import { describeCharacterImportError } from "@/utils/server-error-message"
+import { describeCharacterChangeError, describeCharacterImportError, getCharacterPortraitFailureNotice } from "@/utils/server-error-message"
 import {
   CHARACTER_MOOD_OPTIONS,
   getCharacterMoodImagesFromExtensions,
@@ -594,6 +594,7 @@ export const CharacterSelect: React.FC<Props> = ({
         (option) => option.key === pendingMood
       )
       const moodLabel = moodOption?.label ?? pendingMood ?? "mood"
+      let saved = false
 
       try {
         if (!file || !pendingMood || !activeCharacterId) {
@@ -639,7 +640,16 @@ export const CharacterSelect: React.FC<Props> = ({
             reject(reader.error || new Error("Failed to read image"))
           }
           reader.readAsDataURL(file)
-        })
+        }).catch(() => null)
+        if (!dataUrl) {
+          notification.error({
+            message: t("common:error.label", { defaultValue: "Error" }),
+            description: t("common:requestError.portraitImageReadFailed", {
+              defaultValue: "Could not read this image. Choose another image and try again."
+            })
+          })
+          return
+        }
 
         await tldwClient.initialize().catch(() => null)
         const fetchedCharacter = (await tldwClient.getCharacter(
@@ -663,6 +673,7 @@ export const CharacterSelect: React.FC<Props> = ({
           },
           expectedVersion
         )) as CharacterSummary
+        saved = true
         const normalized = normalizeCharacter(
           updatedCharacter || {
             ...(baseCharacter || {}),
@@ -673,7 +684,7 @@ export const CharacterSelect: React.FC<Props> = ({
           await setSelectedCharacter(preserveSelectionMode(normalized))
         }
         await setShowCharacterPortraits(true)
-        await refetch({ cancelRefetch: true })
+        await refetch({ cancelRefetch: true, throwOnError: true })
 
         notification.success({
           message: t("option:characters.moodPortraitSaved", {
@@ -682,18 +693,8 @@ export const CharacterSelect: React.FC<Props> = ({
           })
         })
       } catch (error) {
-        const messageText =
-          error instanceof Error ? error.message : String(error)
-        notification.error({
-          message: t("settings:manageCharacters.notification.error", {
-            defaultValue: "Error"
-          }),
-          description:
-            messageText ||
-            t("settings:manageCharacters.notification.someError", {
-              defaultValue: "Something went wrong. Please try again later"
-            })
-        })
+        const { severity, ...notice } = getCharacterPortraitFailureNotice(error, t, saved)
+        notification[severity](notice)
       } finally {
         pendingMoodUploadRef.current = null
         event.target.value = ""
@@ -724,6 +725,7 @@ export const CharacterSelect: React.FC<Props> = ({
         (option) => option.key === mood
       )
       const moodLabel = moodOption?.label ?? mood
+      let saved = false
       try {
         await tldwClient.initialize().catch(() => null)
         const fetchedCharacter = (await tldwClient.getCharacter(
@@ -749,6 +751,7 @@ export const CharacterSelect: React.FC<Props> = ({
           { extensions: nextExtensions },
           expectedVersion
         )) as CharacterSummary
+        saved = true
         const normalized = normalizeCharacter(
           updatedCharacter || {
             ...(baseCharacter || {}),
@@ -758,7 +761,7 @@ export const CharacterSelect: React.FC<Props> = ({
         if (normalized) {
           await setSelectedCharacter(preserveSelectionMode(normalized))
         }
-        await refetch({ cancelRefetch: true })
+        await refetch({ cancelRefetch: true, throwOnError: true })
         notification.success({
           message: t("option:characters.moodPortraitRemoved", {
             defaultValue: "{{mood}} mood portrait removed",
@@ -766,18 +769,8 @@ export const CharacterSelect: React.FC<Props> = ({
           })
         })
       } catch (error) {
-        const messageText =
-          error instanceof Error ? error.message : String(error)
-        notification.error({
-          message: t("settings:manageCharacters.notification.error", {
-            defaultValue: "Error"
-          }),
-          description:
-            messageText ||
-            t("settings:manageCharacters.notification.someError", {
-              defaultValue: "Something went wrong. Please try again later"
-            })
-        })
+        const { severity, ...notice } = getCharacterPortraitFailureNotice(error, t, saved)
+        notification[severity](notice)
       }
     },
     [
@@ -1235,17 +1228,9 @@ export const CharacterSelect: React.FC<Props> = ({
             // noop
           }
         }
-        const messageText =
-          error instanceof Error ? error.message : String(error)
         notification.error({
-          message: t("settings:manageCharacters.notification.error", {
-            defaultValue: "Error"
-          }),
-          description:
-            messageText ||
-            t("settings:manageCharacters.notification.someError", {
-              defaultValue: "Something went wrong. Please try again later"
-            })
+          message: t("common:error.label", { defaultValue: "Error" }),
+          description: describeCharacterChangeError(error, t, "favorite")
         })
       }
     },

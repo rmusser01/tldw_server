@@ -15,7 +15,8 @@ const requestRecoveryCopy = {
   retry: "Try again.",
   reattach: "Remove the file and attach it again.",
   checkCharacterFile: "Check that the file is a valid character card, or choose another file.",
-  reviewCharacterImport: "Check the character list before importing again."
+  reviewCharacterImport: "Check the character list before importing again.",
+  reloadCharacterList: "Reload the character list before trying again."
 }
 
 const requestRecoveryByStatus: Partial<Record<number, keyof typeof requestRecoveryCopy>> = {
@@ -30,7 +31,7 @@ export const formatServerRequestErrorToast = (
   error: unknown,
   summary: string,
   translate: RequestErrorTranslator,
-  defaultRecovery: "retry" | "reattach" | "checkCharacterFile" | "reviewCharacterImport" = "retry"
+  defaultRecovery: "retry" | "reattach" | "checkCharacterFile" | "reviewCharacterImport" | "reloadCharacterList" = "retry"
 ): string => {
   const failure = classifyBackendUnreachableError(error)
   const connectionIssue = failure.kind === "backend_unreachable" &&
@@ -53,6 +54,33 @@ export const describeCharacterImportError = (error: unknown, translate: RequestE
   return formatServerRequestErrorToast(error, translate("common:requestError.characterImportFailed", {
     defaultValue: "Could not confirm the character import."
   }), translate, status === 400 || status === 422 ? "checkCharacterFile" : "reviewCharacterImport")
+}
+
+export const describeCharacterChangeError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  change: "portrait" | "favorite"
+): string => {
+  const summary = change === "portrait"
+    ? translate("common:requestError.portraitChangeFailed", { defaultValue: "Could not confirm the character portrait change." })
+    : translate("common:requestError.favoriteChangeFailed", { defaultValue: "Could not confirm the favorite change." })
+  return formatServerRequestErrorToast(error, summary, translate, "reloadCharacterList")
+}
+
+export const getCharacterPortraitFailureNotice = (error: unknown, translate: RequestErrorTranslator, saved: boolean) => {
+  if (saved) {
+    return {
+      severity: "warning" as const,
+      message: translate("common:requestError.portraitChangedRefresh", {
+        defaultValue: "Portrait change saved. Reload the page to see the latest portrait."
+      })
+    }
+  }
+  return {
+    severity: "error" as const,
+    message: translate("common:error.label", { defaultValue: "Error" }),
+    description: describeCharacterChangeError(error, translate, "portrait")
+  }
 }
 
 export const describeChatRequestError = (error: unknown, translate: RequestErrorTranslator): string =>
