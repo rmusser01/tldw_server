@@ -93,7 +93,31 @@ describe("composer profile preference reads (XP-16)", () => {
     expect(mocks.resolveServicePromptScope).toHaveBeenCalledTimes(1)
     expect(mocks.getProfilePreferences).toHaveBeenCalledWith({
       requestScope: verifiedScope,
+      fresh: false,
     })
+  })
+
+  it("asks the shared read for a fresh answer when the composer becomes active again", async () => {
+    mocks.getProfilePreferences.mockResolvedValue({ preferences: {} })
+    renderHook(() => useComposerPreferences())
+    await waitFor(() =>
+      expect(mocks.getProfilePreferences).toHaveBeenCalledTimes(1)
+    )
+    await act(async () => {})
+
+    // TASK-15856: returning to a surface may follow a change made in another
+    // storage origin, so the activation read must not join an older one.
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"))
+    })
+
+    await waitFor(() =>
+      expect(mocks.getProfilePreferences).toHaveBeenCalledTimes(2)
+    )
+    expect(mocks.getProfilePreferences.mock.calls).toEqual([
+      [{ requestScope: verifiedScope, fresh: false }],
+      [{ requestScope: verifiedScope, fresh: true }],
+    ])
   })
 
   it("does not read the profile when the account cannot be verified", async () => {

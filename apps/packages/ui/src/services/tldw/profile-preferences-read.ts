@@ -24,6 +24,9 @@ import {
  *
  * Nothing is kept once a read settles. A pending read is not shared after
  * the account or server changes, or after a profile preference is written.
+ * A caller that must see changes made since a pending read began (the
+ * composer when its surface becomes active again, TASK-15856) asks for a
+ * fresh read; readers that start after it share that one.
  */
 export type ProfilePreferences = {
   preferences?: Record<string, unknown> | null
@@ -50,11 +53,12 @@ const ownCopy = (profile: ProfilePreferences): ProfilePreferences =>
   structuredClone(profile)
 
 export const readScopedProfilePreferences = (
-  requestScope: ServicePromptRequestScope
+  requestScope: ServicePromptRequestScope,
+  options: { fresh?: boolean } = {}
 ): Promise<ProfilePreferences> => {
   watchAccountOnce()
   const key = servicePromptAuthorityKey(requestScope)
-  const pending = pendingReads.get(key)
+  const pending = options.fresh ? undefined : pendingReads.get(key)
   if (pending) return pending.then(ownCopy)
   let request: Promise<ProfilePreferences>
   try {

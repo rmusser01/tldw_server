@@ -192,4 +192,23 @@ describe("owner-scoped profile preference reads (XP-16)", () => {
     expect(mocks.bgRequest).toHaveBeenCalledTimes(2)
     beforeWrite.resolve({ preferences: { written: false } })
   })
+
+  it("starts a fresh read when asked and shares it with readers that start after it", async () => {
+    const older = deferredProfile()
+    const fresh = deferredProfile()
+    mocks.bgRequest
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(fresh.promise)
+
+    const before = readScopedProfilePreferences(scope())
+    const activation = readScopedProfilePreferences(scope(), { fresh: true })
+    const after = readScopedProfilePreferences(scope())
+    older.resolve({ preferences: { saved: "before" } })
+    fresh.resolve({ preferences: { saved: "after" } })
+
+    await expect(before).resolves.toEqual({ preferences: { saved: "before" } })
+    await expect(activation).resolves.toEqual({ preferences: { saved: "after" } })
+    await expect(after).resolves.toEqual({ preferences: { saved: "after" } })
+    expect(mocks.bgRequest).toHaveBeenCalledTimes(2)
+  })
 })

@@ -113,4 +113,20 @@ describe("Service Prompt scope resolution after a bootstrap verification", () =>
     expect(scope.userId).toBe(8)
     expect(authMeCalls()).toBe(2)
   })
+
+  it("verifies afresh when the caller asks for the browser principal", async () => {
+    await tldwAuth.getCurrentUser()
+    currentUserId = 8
+    mocks.bgRequest.mockImplementation(async (request: { path: string }) =>
+      request.path === "/api/v1/users/me/profile"
+        ? { user: { id: currentUserId, username: "user-8", is_active: true } }
+        : request.path === "/api/v1/auth/me"
+          ? { id: currentUserId, username: `user-${currentUserId}`, is_active: true }
+          : undefined
+    )
+
+    const scope = await resolveServicePromptScope({ verifyBrowserPrincipal: true })
+
+    expect(scope.userId).toBe(8)
+  })
 })

@@ -2858,8 +2858,12 @@ export class TldwApiClientBase {
    */
   async getProfilePreferences(options: {
     requestScope: ServicePromptRequestScope
+    /** Start a new read instead of sharing one already pending. */
+    fresh?: boolean
   }): Promise<ProfilePreferences> {
-    return await readScopedProfilePreferences(options.requestScope)
+    return await readScopedProfilePreferences(options.requestScope, {
+      fresh: options.fresh
+    })
   }
 
   async updateCurrentUserProfile(payload: {

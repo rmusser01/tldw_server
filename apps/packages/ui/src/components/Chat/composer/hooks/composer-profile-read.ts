@@ -18,7 +18,8 @@ import type { ProfilePreferences } from "@/services/tldw/profile-preferences-rea
  *
  * Nothing is kept once the read settles. A pending read is not shared after
  * the account or server changes, or after a composer preference is changed,
- * so a later composer never sees an older answer.
+ * so a later composer never sees an older answer. When the surface becomes
+ * active again (TASK-15856) the readers start, and share, a fresh read.
  */
 type ProfileWithPreferences = ProfilePreferences
 
@@ -46,6 +47,9 @@ export const readComposerProfilePreferences =
     const request = (async (): Promise<ProfileWithPreferences> =>
       await tldwClient.getProfilePreferences({
         requestScope: await resolveServicePromptScope(),
+        // The shared read behind this one must be fresh too, or an activation
+        // could still be handed the answer from before it.
+        fresh: onActivation,
       }))()
     const read = request.finally(() => {
       if (pendingRead?.promise === read) pendingRead = null
