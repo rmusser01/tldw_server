@@ -76,11 +76,13 @@ def test_schema_memo_verifier_accepts_sqlite_mapping_rows(
         "quick_ingest_plan_attempts",
     ):
         backend.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+    backend.execute("CREATE TABLE audiobook_projects (id INTEGER PRIMARY KEY)")
+    backend.execute("CREATE INDEX idx_audiobook_projects_pending_id ON audiobook_projects(id)")
 
     ensure_calls: list[int] = []
     monkeypatch.setattr(
         CollectionsDatabase,
-        "ensure_schema",
+        "_create_schema_tables",
         lambda self: ensure_calls.append(1),
     )
     monkeypatch.setattr(
@@ -112,8 +114,9 @@ def test_cached_postgres_adapter_does_not_write_sqlite_fts(
         backend_type=BackendType.POSTGRESQL,
         execute=lambda query, *_args: executed_sql.append(query),
     )
+    monkeypatch.setattr(CollectionsDatabase, "_initialize_owner_data", lambda self: None)
     key = "cached-postgres-fts-probe"
-    monkeypatch.setattr(CollectionsDatabase, "_postgres_can_migrate", staticmethod(lambda _backend: True))
+    monkeypatch.setattr(CollectionsDatabase, "_postgres_schema_state", staticmethod(lambda _backend: (True, True)))
     monkeypatch.setattr(CollectionsDatabase, "_backend_target_key", lambda self, _backend: key)
     CollectionsDatabase._bootstrapped_backend_targets.add(key)
     try:

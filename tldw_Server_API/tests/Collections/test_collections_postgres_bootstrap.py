@@ -169,6 +169,8 @@ def test_nonowner_collections_explicit_ensure_never_replays_ddl(migrated_collect
         ("DROP TABLE public.audio_studio_idempotency_keys",),
         ("ALTER TABLE public.user_notifications DROP COLUMN delivery_status",),
         ("ALTER TABLE public.audiobook_projects DROP COLUMN project_id",),
+        ("ALTER TABLE public.audiobook_projects DROP COLUMN project_id_checked_at",),
+        ("DROP INDEX public.ux_collection_tags_user_name_identity",),
         ("DROP INDEX public.ux_outputs_user_idempotency_active",),
         (
             "DROP INDEX public.ux_outputs_user_idempotency_active",
@@ -195,6 +197,8 @@ def test_nonowner_collections_explicit_ensure_never_replays_ddl(migrated_collect
         "late-table",
         "backfill-column",
         "project-column",
+        "project-repair-revision",
+        "tag-identity-index",
         "unique-index",
         "predicate",
         "predicate-grouping",
