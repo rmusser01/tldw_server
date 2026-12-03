@@ -1673,6 +1673,7 @@
     "notesStudioHandwritingAccented": "Accented",
     "notesStudioHandwritingOff": "Off",
     "notesStudioCreateError": "Failed to create Notes Studio note.",
+    "notesStudioCreatedOpenFailed": "The Notes Studio note was created. Open it from the notes list or reload Notes.",
     "notesStudioLoadError": "Failed to load Notes Studio state.",
     "notesStudioStaleWarning": "This Studio view is stale because the markdown companion changed.",
     "notesStudioRegenerateAction": "Regenerate Studio view from current Markdown",
