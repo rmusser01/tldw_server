@@ -1259,6 +1259,9 @@
   "notesSearch_exportNoteSuccess": {
     "message": "Exported ({{size}})"
   },
+  "notesSearch_exportRequestFailed": {
+    "message": "Could not export notes."
+  },
   "notesSearch_exportSuccess": {
     "message": "Exported {{count}} notes ({{size}})"
   },

@@ -1579,6 +1579,7 @@
     "exportCsvTooltip": "Export matching notes as CSV",
     "exportJsonTooltip": "Export matching notes as JSON",
     "exportNoteSuccess": "Exported ({{size}})",
+    "exportRequestFailed": "Could not export notes.",
     "exportSuccess": "Exported {{count}} notes ({{size}})",
     "exportCsvSuccess": "Exported {{count}} notes as CSV ({{size}})",
     "exportJsonSuccess": "Exported {{count}} notes as JSON ({{size}})",

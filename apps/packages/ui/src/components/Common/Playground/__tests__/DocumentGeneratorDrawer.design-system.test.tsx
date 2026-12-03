@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { render, screen, waitFor } from "@testing-library/react"
+import { message } from "antd"
 import { describe, expect, it, vi } from "vitest"
 
 import { DocumentGeneratorDrawer } from "../DocumentGeneratorDrawer"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, fallback?: string | { defaultValue?: string }) =>
-      typeof fallback === "string" ? fallback : fallback?.defaultValue ?? _key
-  })
-}))
+vi.mock("react-i18next", () => {
+  const t = (key: string, fallback?: string | { defaultValue?: string }) =>
+    typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key
+  return { useTranslation: () => ({ t }) }
+})
 
 vi.mock("@tanstack/react-query", async (original) => {
   const actual = await original<typeof import("@tanstack/react-query")>()
@@ -28,7 +29,8 @@ vi.mock("@/services/tldw-server", () => ({
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
-    initialize: vi.fn()
+    initialize: vi.fn(),
+    listChatDocuments: vi.fn()
   }
 }))
 
@@ -119,6 +121,20 @@ vi.mock("../Markdown", () => ({
 }))
 
 describe("DocumentGeneratorDrawer design-system recovery alerts", () => {
+  it("shows plain recovery copy when the document list request is rate limited", async () => {
+    vi.mocked(tldwClient.listChatDocuments).mockRejectedValueOnce(
+      Object.assign(new Error("rate_limited (GET /api/v1/chat/documents)"), { status: 429 }),
+    )
+
+    render(
+      <DocumentGeneratorDrawer open onClose={() => undefined} conversationId="chat-1" />,
+    )
+
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(
+      "Could not load documents. Wait a moment and try again.",
+    ))
+  })
+
   it("renders availability recovery and drawer actions through shared primitives", () => {
     capabilitiesState.hasChatDocuments = false
 

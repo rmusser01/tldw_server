@@ -349,7 +349,13 @@
     "progress": "{{percent}}% complete",
     "noContent": "No content available.",
     "errors": {
-      "missingModel": "Select a model and provider first."
+      "missingModel": "Select a model and provider first.",
+      "load": "Could not load documents.",
+      "loadPrompt": "Could not load the prompt preset.",
+      "generate": "Could not generate the document.",
+      "delete": "Could not delete the document.",
+      "cancel": "Could not cancel document generation.",
+      "savePrompt": "Could not save the prompt preset."
     },
     "types": {
       "summary": "Summary",

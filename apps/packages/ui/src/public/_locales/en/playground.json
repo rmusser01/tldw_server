@@ -1952,6 +1952,24 @@
   "documentGenerator_errors_missingModel": {
     "message": "Select a model and provider first."
   },
+  "documentGenerator_errors_load": {
+    "message": "Could not load documents."
+  },
+  "documentGenerator_errors_loadPrompt": {
+    "message": "Could not load the prompt preset."
+  },
+  "documentGenerator_errors_generate": {
+    "message": "Could not generate the document."
+  },
+  "documentGenerator_errors_delete": {
+    "message": "Could not delete the document."
+  },
+  "documentGenerator_errors_cancel": {
+    "message": "Could not cancel document generation."
+  },
+  "documentGenerator_errors_savePrompt": {
+    "message": "Could not save the prompt preset."
+  },
   "documentGenerator_types_summary": {
     "message": "Summary"
   },
