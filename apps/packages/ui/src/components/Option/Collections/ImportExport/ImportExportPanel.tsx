@@ -324,6 +324,12 @@ const ImportSection: React.FC<{ active: boolean }> = ({ active }) => {
         : 2
 
   const importTitle = t("collections:import.title", "Import")
+  const sourceTitle = t("collections:import.selectedSource", "Source: {{source}}", {
+    source: importSource
+      ? t(`collections:import.sources.${importSource}.label`, importSource)
+      : t("collections:import.sources.auto.label", "Auto-detect")
+  })
+  const sourceDescription = describeExpectedFormats(importSource)
   const processingMessage = t("collections:import.processing", "Processing file...")
   const progressTitle = importJob
     ? t("collections:import.currentStatus", "Current status: {{status}}", {
@@ -343,12 +349,14 @@ const ImportSection: React.FC<{ active: boolean }> = ({ active }) => {
       ? t("collections:import.errorsSummary", "Import errors: {{count}}", { count: resultErrorCount })
       : ""
   const resultState = importFailed ? "error" : resultErrorCount > 0 ? "degraded" : "ready"
-  const importAnnouncement =
+  const uploadAnnouncement = importInProgress
+    ? [progressTitle, progressMessage]
+    : [sourceTitle, sourceDescription]
+  const importAnnouncement = (
     importWizardStep === "result"
-      ? [resultTitle, failureMessage, resultSummary, resultErrors].filter(Boolean).join(". ")
-      : importInProgress
-        ? [progressTitle, progressMessage].filter(Boolean).join(". ")
-        : ""
+      ? [resultTitle, failureMessage, resultSummary, resultErrors]
+      : importWizardStep === "upload" ? uploadAnnouncement : []
+  ).filter(Boolean).join(". ")
 
   return (
     <Card
@@ -392,17 +400,9 @@ const ImportSection: React.FC<{ active: boolean }> = ({ active }) => {
         <div className="space-y-4">
           <Alert
             aria-live="off"
-            title={
-              <span className="text-text">
-                {t("collections:import.selectedSource", "Source: {{source}}", {
-                  source: importSource
-                    ? t(`collections:import.sources.${importSource}.label`, importSource)
-                    : t("collections:import.sources.auto.label", "Auto-detect")
-                })}
-              </span>
-            }
+            title={<span className="text-text">{sourceTitle}</span>}
           >
-            <span className="text-text">{describeExpectedFormats(importSource)}</span>
+            <span className="text-text">{sourceDescription}</span>
           </Alert>
 
           <Checkbox
@@ -439,7 +439,7 @@ const ImportSection: React.FC<{ active: boolean }> = ({ active }) => {
                   {t("collections:import.dropzone", "Click or drag file to upload")}
                 </p>
                 <p className="mt-2 text-sm text-text-subtle">
-                  {describeExpectedFormats(importSource)}
+                  {sourceDescription}
                 </p>
                 <p className="mt-1 text-xs text-text-subtle">
                   {t("collections:import.maxSize", "Max file size: {{size}} MB", {
@@ -1172,9 +1172,10 @@ const ExportSection: React.FC = () => {
                 )}
               </span>
             }
-            secondaryAction={{
+            action={{
               label: t("collections:export.switchToJsonl", "Switch to JSONL"),
-              onClick: () => setExportFormat("jsonl")
+              onClick: () => setExportFormat("jsonl"),
+              variant: "outline"
             }}
           >
             <span className="text-text">

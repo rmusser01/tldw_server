@@ -146,6 +146,16 @@ describe("ImportExportPanel", () => {
     )
   })
 
+  it("announces the selected source and accepted file type before upload", () => {
+    render(<ImportExportPanel />)
+    const region = screen.getByRole("status", { name: "Import" })
+    expect(region).toBeEmptyDOMElement()
+
+    fireEvent.click(screen.getByRole("button", { name: /sources\.pocket\.label/ }))
+
+    expect(region).toHaveTextContent("Source: pocket. Pocket imports require JSON exports")
+  })
+
   it("announces a successful import and can start another import", () => {
     const store = useCollectionsStore.getState()
     store.setImportWizardStep("result")
