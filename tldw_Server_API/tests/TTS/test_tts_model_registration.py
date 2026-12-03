@@ -139,24 +139,86 @@ async def test_registration_during_async_cleanup_survives(manager, release):
 
 
 @pytest.mark.asyncio
-async def test_chatterbox_capacity_eviction_preserves_new_family(manager, monkeypatch):
+@pytest.mark.parametrize("victim", ["standard", "multilingual", "turbo", "vc"])
+async def test_chatterbox_eviction_preserves_other_families_and_reloads_only_victim(monkeypatch, tmp_path, victim):
     from tldw_Server_API.app.core.TTS import tts_resource_manager
     from tldw_Server_API.app.core.TTS.adapters.chatterbox_adapter import ChatterboxAdapter, ChatterboxModelFamily
 
-    adapter = ChatterboxAdapter({"chatterbox_device": "cpu"})
+    class Runtime:
+        def __init__(self, **kwargs):
+            self.preparations = 0
+            self.conds = None
+
+        def prepare_conditionals(self, path):
+            self.preparations += 1
+            self.conds = path
+
+    # Each upstream family exposes its own loader. Exercise the real adapter cache and resource manager.
+    manager = TTSResourceManager({"model_cache_max_entries": 4})
+    monkeypatch.setattr(manager.memory_monitor, "is_memory_critical", lambda: False)
     monkeypatch.setattr(tts_resource_manager, "get_resource_manager", AsyncMock(return_value=manager))
-    standard, turbo = Model("standard", []), Model("turbo", [])
-    monkeypatch.setitem(sys.modules, "chatterbox.tts", Mock(ChatterboxTTS=Mock()))
-    monkeypatch.setitem(sys.modules, "chatterbox.tts_turbo", Mock(ChatterboxTurboTTS=Mock()))
-    monkeypatch.setattr(adapter, "_load_chatterbox_runtime", Mock(side_effect=[standard, turbo]))
-    assert await adapter._get_model("en", ChatterboxModelFamily.STANDARD) is standard
-    adapter._conditionals_cache[("standard", "voice", 1.0)] = "standard conditioning"
-    adapter._conditionals_cache[("turbo", "voice", 1.0)] = "turbo conditioning"
-    assert await adapter._get_model("en", ChatterboxModelFamily.TURBO) is turbo
-    assert adapter.model_en is None
-    assert list(adapter._conditionals_cache.values()) == ["turbo conditioning"]
+    adapter = ChatterboxAdapter({"chatterbox_device": "cpu", "chatterbox_conditionals_cache_size": 4})
+    families = {
+        "standard": ("chatterbox.tts", "ChatterboxTTS", "en"),
+        "multilingual": ("chatterbox.mtl_tts", "ChatterboxMultilingualTTS", "multi"),
+        "turbo": ("chatterbox.tts_turbo", "ChatterboxTurboTTS", "turbo"),
+        "vc": ("chatterbox.vc", "ChatterboxVC", "vc"),
+    }
+    loaders = {}
+    for name, (module, cls, _) in families.items():
+        loaders[name] = Mock(side_effect=Runtime)
+        monkeypatch.setitem(sys.modules, module, Mock(**{cls: Mock(from_pretrained=loaders[name])}))
+    reference = tmp_path / "voice.wav"
+    reference.write_bytes(b"voice reference")
+
+    async def load(name):
+        if name == "vc":
+            return await adapter._get_vc_model()
+        return await adapter._get_model("en", ChatterboxModelFamily(name))
+
+    async def condition(name, model):
+        return await adapter._prepare_cached_conditionals(
+            model,
+            voice_reference_path=str(reference),
+            family=ChatterboxModelFamily(name),
+            exaggeration=0.5,
+        )
+
+    instances = {}
+    for name in [victim, *(name for name in families if name != victim)]:
+        instances[name] = await load(name)
+        if name != "vc":
+            assert await condition(name, instances[name])
+    eviction = manager.register_model("other", Model("other", []))
+    await eviction
+    await manager.unregister_model("other")
+
+    for name, (_, _, slot) in families.items():
+        if name == victim:
+            assert getattr(adapter, f"model_{slot}") is None
+            assert not manager.touch_model("chatterbox", f"{slot}:cpu")
+        else:
+            assert await load(name) is instances[name]
+            if name != "vc":
+                instances[name].conds = None
+                assert await condition(name, instances[name])
+                assert instances[name].conds == str(reference)
+                assert instances[name].preparations == 1
+    reloaded = await load(victim)
+    assert reloaded is not instances[victim]
+    assert await load(victim) is reloaded
+    assert manager.touch_model("chatterbox", f"{families[victim][2]}:cpu")
+    if victim != "vc":
+        assert await condition(victim, reloaded)
+        assert reloaded.preparations == 1
+    assert {name: loader.call_count for name, loader in loaders.items()} == {
+        name: 2 if name == victim else 1 for name in families
+    }
+
     await manager.shutdown()
-    assert adapter.model_turbo is None
+    assert all(getattr(adapter, f"model_{slot}") is None for _, _, slot in families.values())
+    assert not adapter._conditionals_cache
+    assert manager.get_statistics()["models"]["cache_size"] == 0
 
 
 @pytest.mark.asyncio
