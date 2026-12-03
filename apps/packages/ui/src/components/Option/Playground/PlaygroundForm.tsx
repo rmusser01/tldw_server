@@ -143,6 +143,7 @@ import {
   resolveVoiceConversationTtsConfig,
   shouldProbeVoiceConversationAudioHealth,
 } from "@/services/tldw/voice-conversation";
+import { describeFollowUpResearchError } from "@/utils/server-error-message";
 import {
   buildWatchlistChatHint,
   normalizeWatchlistChatHandoffPayload,
@@ -4178,11 +4179,11 @@ export const PlaygroundForm = ({
       });
     } catch (error) {
       notificationApi.error({
-        message: t(
-          "playground:actions.followUpResearchFailed",
-          "Unable to start follow-up research.",
+        message: t("playground:actions.followUpResearch", "Follow-up Research"),
+        description: describeFollowUpResearchError(
+          error,
+          (key, { defaultValue }) => t(key, defaultValue),
         ),
-        description: error instanceof Error ? error.message : undefined,
       });
     } finally {
       followUpResearchPendingRef.current = false;

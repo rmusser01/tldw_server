@@ -20,7 +20,8 @@ const requestRecoveryCopy = {
   reviewSavedReplyNote: "Check Notes before trying again.",
   reviewSavedReplyFlashcard: "Check Flashcards and Notes before trying again.",
   reopenChatForSave: "Reopen this chat and try again.",
-  reviewChatSave: "Check your chat history before trying again."
+  reviewChatSave: "Check your chat history before trying again.",
+  reviewFollowUpResearch: "Check linked research runs before starting another."
 }
 
 type RequestRecovery = keyof typeof requestRecoveryCopy
@@ -89,6 +90,11 @@ export const describeChatSaveError = (
     stage === "unconfirmed" ? { connectionRecovery: recovery } : undefined
   )
 }
+
+export const describeFollowUpResearchError = (error: unknown, translate: RequestErrorTranslator): string =>
+  formatServerRequestErrorToast(error, translate("common:requestError.followUpResearchUnconfirmed", {
+    defaultValue: "Could not confirm the follow-up research run."
+  }), translate, "reviewFollowUpResearch", { connectionRecovery: "reviewFollowUpResearch" })
 
 export const describeCharacterImportError = (error: unknown, translate: RequestErrorTranslator): string => {
   const { status } = classifyBackendUnreachableError(error)
