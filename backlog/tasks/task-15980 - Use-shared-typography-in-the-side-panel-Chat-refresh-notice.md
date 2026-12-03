@@ -9,6 +9,7 @@ labels:
 references:
 - https://github.com/rmusser01/tldw_server/issues/3132
 - Docs/Design/2026-10-02-notes-chat-ux-review.md
+- https://github.com/rmusser01/tldw_server/pull/4184
 ---
 
 ## Description
@@ -29,6 +30,7 @@ Continue N25 in GitHub #3132 in the side panel notice that indicates a saved cha
 ADR required: no. The existing notice reuses shared typography and small Button variants within the current side panel layout.
 Verification. The updated route test failed on the previous notice typography. Chromium reproduced overflow on a long translated Refresh label and measured Dismiss below 28 px before the change. All 128 final cases passed at 200, 240, 320, and 420 px across both client styles, light and dark themes, and default and enlarged text. The extension keyboard check followed Refresh then Dismiss. The four focused Vitest files passed 30 tests. Extension compile, scoped ESLint, and code pre-commit passed. The shared UI typecheck and product-state guard matched the 12 existing diagnostics and 27 existing baseline exceptions. Bandit found no Python files in the touched scope.
 The WebUI typecheck passed. No documentation changes were needed for the existing refresh flow.
+Opened draft PR #4184 against dev. Publication verification repeated 30 focused Vitest tests and 128 Chromium layout cases successfully.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
