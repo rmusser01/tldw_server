@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 import re
+import unicodedata
+from collections.abc import Iterable
 
 NORMALIZATION_VERSION = "norm-v2"
+UNICODE_NORMALIZATION_VERSION = "norm-v3"
 DEFAULT_NAMESPACE = "general"
 
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -86,13 +88,33 @@ def resolve_topic_alias(label: str) -> tuple[str, str]:
 
 
 def canonical_slug(label: str) -> str:
-    slug = _NON_ALNUM_RE.sub("-", label.lower()).strip("-")
-    slug = _WHITESPACE_RE.sub("-", slug)
-    return slug or DEFAULT_NAMESPACE
+    """Keep NFC letters, numbers and attached combining marks in topic keys."""
+    parts: list[str] = []
+    for char in unicodedata.normalize("NFC", label.lower()):
+        if char.isalnum() or (parts and parts[-1] != "-" and unicodedata.category(char).startswith("M")):
+            parts.append(char)
+        elif parts and parts[-1] != "-":
+            parts.append("-")
+    return "".join(parts).rstrip("-") or DEFAULT_NAMESPACE
 
 
 def topic_key_for(namespace: str, canonical_label: str) -> str:
     return f"{namespace}:{canonical_slug(canonical_label)}"
+
+
+def normalization_version_for(topic_key: str) -> str:
+    """Retain the existing fingerprint version for unchanged ASCII keys."""
+    return NORMALIZATION_VERSION if topic_key.isascii() else UNICODE_NORMALIZATION_VERSION
+
+
+def legacy_topic_keys_for(namespace: str, label: str) -> set[str]:
+    """Project a label and its canonical spellings onto the former ASCII key."""
+    _, semantic_label = resolve_topic_alias(label)
+    spellings = {semantic_label, unicodedata.normalize("NFC", semantic_label), unicodedata.normalize("NFD", semantic_label)}
+    return {
+        f"{namespace}:{_NON_ALNUM_RE.sub('-', spelling.lower()).strip('-') or DEFAULT_NAMESPACE}"
+        for spelling in spellings
+    }
 
 
 def dedupe_reasons(reasons: Iterable[str]) -> list[str]:
