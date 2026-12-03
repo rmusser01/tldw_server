@@ -422,6 +422,13 @@ CREATE TABLE IF NOT EXISTS sync_domain_state (
     PRIMARY KEY (dataset_id, domain)
 );
 
+CREATE TABLE IF NOT EXISTS sync_conversation_keyword_intents (
+    dataset_id TEXT NOT NULL REFERENCES sync_datasets(dataset_id) ON DELETE CASCADE,
+    group_id TEXT NOT NULL,
+    intent_json TEXT NOT NULL,
+    PRIMARY KEY(dataset_id, group_id)
+);
+
 CREATE TABLE IF NOT EXISTS sync_envelopes (
     server_sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     dataset_id TEXT NOT NULL,
@@ -1055,6 +1062,13 @@ CREATE TABLE IF NOT EXISTS sync_domain_state (
     state_json TEXT NOT NULL DEFAULT '{}',
     updated_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (dataset_id, domain)
+);
+
+CREATE TABLE IF NOT EXISTS sync_conversation_keyword_intents (
+    dataset_id TEXT NOT NULL REFERENCES sync_datasets(dataset_id) ON DELETE CASCADE,
+    group_id TEXT NOT NULL,
+    intent_json TEXT NOT NULL,
+    PRIMARY KEY(dataset_id, group_id)
 );
 
 CREATE TABLE IF NOT EXISTS sync_envelopes (
@@ -2678,6 +2692,41 @@ class SyncDatabase:
             if _is_materialization_lock_error(exc):
                 raise SyncMaterializationBusyError() from exc
             raise
+
+    def put_conversation_keyword_intent(
+        self, dataset_id: str, group_id: str, intent: Mapping[str, Any], *, connection: Any,
+    ) -> None:
+        """Keep owner-local recovery fields private to the pending journal group."""
+        self.execute(
+            "INSERT INTO sync_conversation_keyword_intents(dataset_id,group_id,intent_json) VALUES (?,?,?) "
+            "ON CONFLICT(dataset_id,group_id) DO NOTHING",
+            (dataset_id, group_id, json.dumps(intent, default=str)), connection=connection,
+        )
+
+    def get_conversation_keyword_intent(
+        self, dataset_id: str, group_id: str, *, connection: Any,
+    ) -> dict[str, Any] | None:
+        row = _first(self.execute(
+            "SELECT intent_json FROM sync_conversation_keyword_intents WHERE dataset_id=? AND group_id=?",
+            (dataset_id, group_id), connection=connection,
+        ))
+        return json.loads(row["intent_json"]) if row else None
+
+    def clear_conversation_keyword_intent(self, dataset_id: str, group_id: str, *, connection: Any) -> None:
+        self.execute(
+            "DELETE FROM sync_conversation_keyword_intents WHERE dataset_id=? AND group_id=?",
+            (dataset_id, group_id), connection=connection,
+        )
+
+    @contextmanager
+    def pending_projection_checkpoint(self, *, connection: Any) -> Iterator[None]:
+        """Leave the accepted journal pending until a separate product store commits."""
+        self.execute("SAVEPOINT pending_product_projection", connection=connection)
+        try:
+            yield
+        finally:
+            self.execute("ROLLBACK TO SAVEPOINT pending_product_projection", connection=connection)
+            self.execute("RELEASE SAVEPOINT pending_product_projection", connection=connection)
 
     @contextmanager
     def conflict_resolution_savepoint(self, *, connection: Any) -> Iterator[None]:
@@ -8329,6 +8378,7 @@ class SyncDatabase:
         self,
         envelopes: Sequence[SyncEnvelopeCreate],
         *,
+        connection: Any | None = None,
         trusted_notes_organization_bootstrap_id: str | None = None,
         trusted_notes_task_bootstrap_id: str | None = None,
         trusted_notes_task_coordinator: bool = False,
@@ -8340,7 +8390,7 @@ class SyncDatabase:
         try:
             plan = self._validate_mutation_group_plan(submitted_plan, verified_notes_bootstrap=trusted_notes_provenance_bootstrap is not None)
         except SyncStoreError as exc:
-            if self._has_existing_mutation_group(submitted_plan):
+            if self._has_existing_mutation_group(submitted_plan, connection=connection):
                 raise SyncIdempotencyConflictError(
                     "Sync mutation group idempotency key was reused with different content"
                 ) from exc
@@ -8351,7 +8401,7 @@ class SyncDatabase:
             raise SyncStoreError("Atomic Sync append requires mutation group metadata")
 
         try:
-            with self.backend.transaction() as conn:
+            with self.backend.transaction(connection) as conn:
                 for envelope in plan:
                     if (
                         envelope.domain in {"notes.task", "notes.task_activity"}
@@ -8447,7 +8497,7 @@ class SyncDatabase:
                     for envelope in plan
                 ]
         except SyncHeadConflictError:
-            with self.backend.transaction() as conn:
+            with self.backend.transaction(connection) as conn:
                 existing_rows = self._list_mutation_group_rows(
                     first.dataset_id,
                     mutation_group_id,
@@ -8459,7 +8509,7 @@ class SyncDatabase:
         except BackendDatabaseError as exc:
             if not _is_mutation_group_step_unique_error(exc):
                 raise
-            with self.backend.transaction() as conn:
+            with self.backend.transaction(connection) as conn:
                 existing_rows = self._list_mutation_group_rows(
                     first.dataset_id,
                     mutation_group_id,
@@ -8472,6 +8522,7 @@ class SyncDatabase:
     def _has_existing_mutation_group(
         self,
         plan: Sequence[SyncEnvelopeCreate],
+        *, connection: Any | None = None,
     ) -> bool:
         identities = {
             (envelope.dataset_id, envelope.mutation_group_id)
@@ -8480,7 +8531,7 @@ class SyncDatabase:
         }
         if not identities:
             return False
-        with self.backend.transaction() as conn:
+        with self.backend.transaction(connection) as conn:
             return any(
                 self._list_mutation_group_rows(
                     dataset_id,

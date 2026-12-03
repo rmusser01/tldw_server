@@ -113,6 +113,7 @@ class SyncV2Store:
     def __init__(self, db: SyncDatabase, *, connection: Any | None = None) -> None:
         self.db = db
         self._connection = connection
+        self._defer_projection_checkpoints = False
         self._trusted_notes_task_bootstrap_id: str | None = None
         self._trusted_notes_task_coordinator = False
 
@@ -133,7 +134,11 @@ class SyncV2Store:
                     envelopes,
                     connection=self._connection,
                 )
-            yield self
+            if self._defer_projection_checkpoints:
+                with self.db.pending_projection_checkpoint(connection=self._connection):
+                    yield self
+            else:
+                yield self
             return
         keys = [
             (envelope.dataset_id, envelope.domain, envelope.object_id)
@@ -162,6 +167,8 @@ class SyncV2Store:
         self,
         dataset_id: str,
         domains: Sequence[SyncDomain],
+        *,
+        defer_projection_checkpoints: bool = False,
     ) -> Iterator[SyncV2Store]:
         """Hold the dataset projection fence for a caller that commits its own projection.
 
@@ -179,6 +186,7 @@ class SyncV2Store:
         with self.db.materialization_transaction(keys) as connection:
             guarded = copy(self)
             guarded._connection = connection
+            guarded._defer_projection_checkpoints = defer_projection_checkpoints
             yield guarded
 
     @contextmanager
@@ -1078,6 +1086,7 @@ class SyncV2Store:
 
         return self.db.insert_envelopes_atomic(
             envelopes,
+            connection=self._connection,
             trusted_notes_organization_bootstrap_id=trusted_notes_organization_bootstrap_id,
             trusted_notes_provenance_bootstrap=trusted_notes_provenance_bootstrap,
             trusted_notes_task_bootstrap_id=trusted_notes_task_bootstrap_id,
@@ -1096,6 +1105,21 @@ class SyncV2Store:
             mutation_group_id,
             connection=self._connection,
         )
+
+    def put_conversation_keyword_intent(self, dataset_id: str, group_id: str, intent: Mapping[str, Any]) -> None:
+        if self._connection is None:
+            raise SyncStoreError("Conversation recovery intent requires the dataset fence")
+        self.db.put_conversation_keyword_intent(dataset_id, group_id, intent, connection=self._connection)
+
+    @property
+    def projection_checkpoints_deferred(self) -> bool:
+        return self._defer_projection_checkpoints
+
+    def get_conversation_keyword_intent(self, dataset_id: str, group_id: str) -> dict[str, Any] | None:
+        return self.db.get_conversation_keyword_intent(dataset_id, group_id, connection=self._connection)
+
+    def clear_conversation_keyword_intent(self, dataset_id: str, group_id: str) -> None:
+        self.db.clear_conversation_keyword_intent(dataset_id, group_id, connection=self._connection)
 
     def get_existing_envelope_for_idempotency(
         self,
