@@ -166,18 +166,33 @@ export const toChatMatchPreview = (snippet: string | null | undefined): string =
     toPlainPreview(part, { maxLength: Infinity, preserveSearchText: true })
   const parts: string[] = []
   let offset = 0
+  const fences = Array.from(excerpt.matchAll(EXCERPT_FENCE))
+  const hasInfoString = (match: RegExpMatchArray) =>
+    /[^\s…]/.test(excerpt[(match.index ?? 0) + match[0].length] ?? '')
+
   let openFence: string | undefined
+  let ambiguousLeadingFence = false
+  if (excerpt.startsWith(ELLIPSIS) && fences.length > 0) {
+    if (hasInfoString(fences[0])) {
+      openFence = undefined
+    } else if (fences.length >= 2 && hasInfoString(fences[1])) {
+      openFence = fences[0][0]
+    } else {
+      ambiguousLeadingFence = true
+    }
+  }
 
   // The server flattens line breaks. Keep code between visible fences literal.
-  for (const match of excerpt.matchAll(EXCERPT_FENCE)) {
+  for (const match of fences) {
     const fence = match[0]
+    const matchIndex = match.index ?? 0
     if (openFence && !fence.startsWith(openFence)) continue
-    const part = excerpt.slice(offset, match.index)
+    const part = excerpt.slice(offset, matchIndex)
     // A left-clipped excerpt may start inside code and show only the closing fence.
-    const keepLiteral = openFence || (offset === 0 && excerpt.startsWith(ELLIPSIS))
+    const keepLiteral = Boolean(openFence) || (offset === 0 && ambiguousLeadingFence)
     parts.push(keepLiteral ? part.trim() : formatProse(part))
     openFence = openFence ? undefined : fence
-    offset = match.index + fence.length
+    offset = matchIndex + fence.length
   }
   const tail = excerpt.slice(offset)
   parts.push(openFence ? tail.trim() : formatProse(tail))

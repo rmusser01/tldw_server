@@ -120,7 +120,19 @@ describe("toChatMatchPreview", () => {
     ["Use `<LaunchButton />` in the form.", "Use <LaunchButton /> in the form."],
     ["Use `__init__` as the method.", "Use __init__ as the method."],
     ["Use `C:\\_temp` as the path.", "Use C:\\_temp as the path."],
-    ["…base**launch**power ``` **Done**…", "…base**launch**power **Done**…"]
+    ["…base**launch**power ``` **Done**…", "…base**launch**power **Done**…"],
+    [
+      "…update **launch** in `app.yaml`: ```yaml service: web ``` **Done.**",
+      "…update launch in app.yaml: yaml service: web Done."
+    ],
+    [
+      "…update **launch** in `app.yaml`: ```yaml service: web…",
+      "…update launch in app.yaml: yaml service: web…"
+    ],
+    [
+      "…x = 1 ``` Now **run** `cmd`: ```python base**launch**power…",
+      "…x = 1 Now run cmd: python base**launch**power…"
+    ]
   ])("keeps literal code from %j", (source, preview) => {
     expect(toChatMatchPreview(source)).toBe(preview)
   })
