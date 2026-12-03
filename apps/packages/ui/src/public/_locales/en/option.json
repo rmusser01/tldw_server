@@ -1223,6 +1223,48 @@
   "notes": {
     "message": "Notes"
   },
+  "notesSearch_requestErrors_importNotes": {
+    "message": "Could not import notes."
+  },
+  "notesSearch_requestErrors_refreshAfterImport": {
+    "message": "Import finished. Reload Notes to see the latest list."
+  },
+  "notesSearch_requestErrors_loadTags": {
+    "message": "Could not load tags."
+  },
+  "notesSearch_requestErrors_deleteTag": {
+    "message": "Could not delete the tag."
+  },
+  "notesSearch_requestErrors_renameTag": {
+    "message": "Could not rename the tag."
+  },
+  "notesSearch_requestErrors_mergeTags": {
+    "message": "Could not merge the tags."
+  },
+  "notesSearch_requestErrors_createManualLink": {
+    "message": "Could not create the manual link."
+  },
+  "notesSearch_requestErrors_removeManualLink": {
+    "message": "Could not remove the manual link."
+  },
+  "notesSearch_requestErrors_verifyNoteVersion": {
+    "message": "Could not check whether the note changed."
+  },
+  "notesSearch_requestErrors_moveToTrash": {
+    "message": "Could not move the note to Trash."
+  },
+  "notesSearch_requestErrors_restoreNote": {
+    "message": "Could not restore the note."
+  },
+  "notesSearch_requestErrors_restoreNotes": {
+    "message": "Could not finish restoring the notes."
+  },
+  "notesSearch_requestErrors_moveNotesToTrash": {
+    "message": "Could not finish moving the notes to Trash."
+  },
+  "notesSearch_requestErrors_addTagsToNotes": {
+    "message": "Could not finish adding tags to the selected notes."
+  },
   "notesSearch_editingManual": {
     "message": "Editing: Manual"
   },

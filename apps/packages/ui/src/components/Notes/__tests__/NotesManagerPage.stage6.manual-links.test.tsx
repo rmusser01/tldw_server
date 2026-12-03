@@ -299,7 +299,10 @@ describe('NotesManagerPage stage 6 manual link management', () => {
     )
   })
 
-  it('surfaces duplicate-link conflicts without mutating local state', async () => {
+  it.each([
+    [409, 'warning', 'Manual link already exists'],
+    [403, 'error', 'Could not create the manual link. Your account does not have permission for this action.']
+  ] as const)('explains a manual link failure (HTTP %i) without mutating local state', async (status, kind, copy) => {
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       const path = String(request.path || '')
       const method = String(request.method || 'GET').toUpperCase()
@@ -336,7 +339,7 @@ describe('NotesManagerPage stage 6 manual link management', () => {
         }
       }
       if (path === '/api/v1/notes/note-a/links' && method === 'POST') {
-        throw { status: 409, message: 'duplicate manual link' }
+        throw { status, message: 'link_error (POST /api/v1/notes/note-a/links)' }
       }
       return {}
     })
@@ -357,7 +360,7 @@ describe('NotesManagerPage stage 6 manual link management', () => {
     fireEvent.click(screen.getByTestId('notes-manual-link-add'))
 
     await waitFor(() => {
-      expect(mockMessageWarning).toHaveBeenCalledWith('Manual link already exists')
+      expect(kind === 'warning' ? mockMessageWarning : mockMessageError).toHaveBeenCalledWith(copy)
     })
     expect(screen.getByTestId('notes-manual-links-empty')).toHaveTextContent('No manual links yet.')
   })

@@ -23,6 +23,7 @@ import { useServerCapabilities } from '@/hooks/useServerCapabilities'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import { useAntdMessage } from '@/hooks/useAntdMessage'
+import { formatServerRequestErrorToast } from '@/utils/server-error-message'
 import { useAntdModal } from '@/hooks/useAntdModal'
 import { useUndoNotification } from '@/hooks/useUndoNotification'
 import { useStoreMessageOption, type Message as ChatMessage } from "@/store/option"
@@ -262,6 +263,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     preserveScopeOnCookieResume: true,
   })
   const message = useAntdMessage()
+  const reportNotesRequestError = React.useCallback((error: unknown, key: string, defaultValue: string) => {
+    const summary = t(key, { defaultValue })
+    message.error(formatServerRequestErrorToast(error, summary, t))
+  }, [message, t])
   const modal = useAntdModal()
   const { showUndoNotification } = useUndoNotification()
   const bulkRun = useNotesBulkRun(notesGraphAuthorityScope)
@@ -1220,17 +1225,18 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       message.success('Manual link created')
       ed.setManualLinkTargetId(null)
       ed.setGraphMutationTick((current) => current + 1)
-    } catch (error: any) {
-      const status = Number(error?.status ?? error?.response?.status)
+    } catch (error) {
+      const response = error as { status?: unknown; response?: { status?: unknown } } | null
+      const status = Number(response?.status ?? response?.response?.status)
       if (status === 409) {
         message.warning('Manual link already exists')
       } else {
-        message.error(String(error?.message || 'Could not create manual link'))
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.createManualLink', 'Could not create the manual link.')
       }
     } finally {
       ed.setManualLinkSaving(false)
     }
-  }, [ed, message])
+  }, [ed, message, reportNotesRequestError])
 
   const removeManualLink = React.useCallback(
     async (edgeId: string) => {
@@ -1247,13 +1253,13 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         await deleteManualNoteLink(edgeId)
         message.success('Manual link removed')
         ed.setGraphMutationTick((current) => current + 1)
-      } catch (error: any) {
-        message.error(String(error?.message || 'Could not remove manual link'))
+      } catch (error) {
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.removeManualLink', 'Could not remove the manual link.')
       } finally {
         ed.setManualLinkDeletingEdgeId(null)
       }
     },
-    [confirmDanger, ed, message]
+    [confirmDanger, ed, message, reportNotesRequestError]
   )
 
   // Mutations and their retained Undo callbacks belong to the original owner.
@@ -1471,8 +1477,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           const detail = await fetchNote(targetId, ownedRequest)
           operation.requireCurrent()
           expectedVersion = toNoteVersion(detail)
-        } catch (e: any) {
-          if (operation.isCurrent()) message.error(e?.message || 'Could not verify note version')
+        } catch (error) {
+          if (operation.isCurrent()) {
+            reportNotesRequestError(error, 'option:notesSearch.requestErrors.verifyNoteVersion', 'Could not check whether the note changed.')
+          }
           return
         }
       }
@@ -1493,12 +1501,12 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       showDeleteUndo(targetId, operation, buildMovedToTrashMessage(t, { noteTitle, inboundReferenceCount }), initiator)
       if (operation.isEditorCurrent() && ed.selectedId != null && String(ed.selectedId) === targetId) resetEditorToEmptyState()
       await operation.refetch()
-    } catch (e: any) {
+    } catch (error) {
       if (!operation.isCurrent()) return
-      if (ed.isVersionConflictError(e)) {
+      if (ed.isVersionConflictError(error)) {
         if (operation.isEditorCurrent()) ed.handleVersionConflict(target)
       } else {
-        message.error(String(e?.message || '') || 'Operation failed')
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.moveToTrash', 'Could not move the note to Trash.')
       }
     } finally { operation.release() }
   }
@@ -1532,12 +1540,12 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         openLabel: t('option:notesSearch.restoredOpenNote', { defaultValue: 'Open note' }),
         onOpen: () => { void openRestoredNote(restoredId, operation) }
       })
-    } catch (error: any) {
+    } catch (error) {
       if (!operation.isCurrent()) return
       if (ed.isVersionConflictError(error)) {
         message.error('Restore conflict. Refresh trash and retry.')
       } else {
-        message.error(String(error?.message || 'Could not restore note'))
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.restoreNote', 'Could not restore the note.')
       }
     } finally { operation.release() }
   }
@@ -1743,13 +1751,15 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       }
       return restoredIds.size
     } catch (error) {
-      if (operation.isCurrent()) message.error(error instanceof Error ? error.message : 'Operation failed')
+      if (operation.isCurrent()) {
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.restoreNotes', 'Could not finish restoring the notes.')
+      }
       return null
     } finally {
       operation.release()
       run.finish(failedNotes)
     }
-  }, [beginNoteMutation, bulkRun, dismissNotesUndo, ed, list, lookupDeletedNoteVersions, message, t])
+  }, [beginNoteMutation, bulkRun, dismissNotesUndo, ed, list, lookupDeletedNoteVersions, message, reportNotesRequestError, t])
 
   // Bulk operations: one run at a time, with n/N progress and Retry for failures (NL-05).
   // Retry passes the failed notes back in and skips the confirm the user already gave.
@@ -1863,12 +1873,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         message.warning(`${failed} selected note${failed === 1 ? '' : 's'} failed to delete`)
       }
     } catch (error) {
-      if (operation.isCurrent()) message.error(error instanceof Error ? error.message : 'Operation failed')
+      if (operation.isCurrent()) {
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.moveNotesToTrash', 'Could not finish moving the notes to Trash.')
+      }
     } finally {
       operation.release()
       run.finish(failedNotes)
     }
-  }, [beginNoteMutation, bulkRun, currentNotesUndo, ed, list, message, resetEditorToEmptyState, restoreSelectedBulk, showNotesUndo, t])
+  }, [beginNoteMutation, bulkRun, currentNotesUndo, ed, list, message, reportNotesRequestError, resetEditorToEmptyState, restoreSelectedBulk, showNotesUndo, t])
 
   const refreshAfterBulkTagChange = React.useCallback(async (noteIds: readonly string[], operation: NoteMutation, ownedRequest: NotesOwnedRequestOptions) => {
     operation.requireCurrent()
@@ -2049,12 +2061,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       }
       if (problems.length > 0) message.warning(problems.join(' '))
     } catch (error) {
-      if (operation.isCurrent()) message.error(error instanceof Error ? error.message : 'Operation failed')
+      if (operation.isCurrent()) {
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.addTagsToNotes', 'Could not finish adding tags to the selected notes.')
+      }
     } finally {
       operation.release()
       run.finish(failedNotes, additions)
     }
-  }, [beginNoteMutation, bulkRun, ed, kw, list, message, modal, refreshAfterBulkTagChange, showUndoNotification, t, undoBulkTagAdd])
+  }, [beginNoteMutation, bulkRun, ed, kw, list, message, modal, refreshAfterBulkTagChange, reportNotesRequestError, showUndoNotification, t, undoBulkTagAdd])
 
   const retryBulkFailures = () => {
     const failures = bulkRun.failures

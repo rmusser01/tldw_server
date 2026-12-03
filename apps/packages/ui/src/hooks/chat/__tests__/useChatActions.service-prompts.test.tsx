@@ -25,6 +25,7 @@ import { buildChatToolFilterState } from "@/utils/chat-tools";
 import type { ActorSceneRead } from "@/services/actor-settings";
 import { NativeHistorySettingsReadError } from "../native-character-preflight";
 import { watchChatAccountChanges } from "@/services/chat-account-boundary";
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error";
 
 const {
   addChatMessageMock,
@@ -1459,11 +1460,18 @@ describe("useChatActions Compare service prompt snapshot", () => {
     });
   });
 
-  it("does not create a shared user message or history when snapshot loading fails", async () => {
-    loadServicePromptSnapshotMock.mockRejectedValueOnce(
-      new Error("Workflow prompts are unavailable"),
-    );
+  it.each([
+    ["workflow unavailable", new Error("Workflow prompts are unavailable"), "Workflow prompts are unavailable"],
+    [
+      "request scope changed",
+      createServicePromptScopeChangedError("request_config_scope_changed"),
+      "Could not complete the chat request. The active server or account changed. Reopen the page and try again."
+    ]
+  ])("does not create a shared user message or history when snapshot loading fails (%s)", async (_, error, description) => {
+    loadServicePromptSnapshotMock.mockRejectedValueOnce(error);
     const options = createHookOptions();
+    options.t = (key, fallback?: string | { defaultValue?: string }) =>
+      typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key;
     const { result } = renderHook(() =>
       useChatActions(
         options as unknown as Parameters<typeof useChatActions>[0],
@@ -1486,7 +1494,7 @@ describe("useChatActions Compare service prompt snapshot", () => {
     expect(releaseSnapshotMock).not.toHaveBeenCalled();
     expect(options.notification.error).toHaveBeenCalledWith({
       message: "error",
-      description: "Workflow prompts are unavailable",
+      description,
     });
   });
 

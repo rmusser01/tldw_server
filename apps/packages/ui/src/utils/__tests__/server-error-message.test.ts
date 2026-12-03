@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
   buildServerLogHint,
   extractServerCorrelationId,
@@ -31,6 +32,16 @@ describe("formatServerRequestErrorToast", () => {
   it("uses safe recovery text for unknown failures", () => {
     expect(formatServerRequestErrorToast({ detail: "internal_failure" }, "Could not load notes.", translate)).toBe(
       "Could not load notes. Try again."
+    )
+  })
+
+  it("maps a structured request scope change to clear recovery instructions", () => {
+    expect(formatServerRequestErrorToast(
+      createServicePromptScopeChangedError(),
+      "Could not load notes.",
+      translate
+    )).toBe(
+      "Could not load notes. The active server or account changed. Reopen the page and try again."
     )
   })
 })

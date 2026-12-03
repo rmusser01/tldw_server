@@ -177,7 +177,7 @@ describe("NotesManagerPage stage 8 trash/restore", () => {
 
   // NL-05: a restore stays in Trash so several notes can be restored in a row;
   // the toast's "Open note" opens it (NotesManagerPage.nl05.bulk.test.tsx).
-  it("restores a trashed note and stays in Trash", async () => {
+  it.each(["success", "rate limited"])("reports the %s restore outcome and stays in Trash", async (outcome) => {
     let activeNotes = [{ id: "note-active", title: "Active note", content: "active", version: 1, deleted: false }]
     let trashNotes = [{ id: "note-trash", title: "Trash note", content: "trashed", version: 7, deleted: true }]
 
@@ -200,6 +200,9 @@ describe("NotesManagerPage stage 8 trash/restore", () => {
       }
 
       if (path === "/api/v1/notes/note-trash/restore?expected_version=7" && method === "POST") {
+        if (outcome === "rate limited") {
+          throw Object.assign(new Error("rate_limited (POST /api/v1/notes/note-trash/restore)"), { status: 429 })
+        }
         trashNotes = []
         activeNotes = [
           { id: "note-active", title: "Active note", content: "active", version: 1, deleted: false },
@@ -240,6 +243,18 @@ describe("NotesManagerPage stage 8 trash/restore", () => {
 
     expect(await screen.findByText("Trash note")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("notes-restore-note-trash"))
+
+    if (outcome === "rate limited") {
+      await waitFor(() => {
+        expect(mockMessageError).toHaveBeenCalledWith(
+          "Could not restore the note. Wait a moment and try again."
+        )
+      })
+      expect(screen.getByText("Trash note")).toBeInTheDocument()
+      expect(screen.getByTestId("notes-mode-trash")).toHaveAttribute("aria-pressed", "true")
+      expect(mockMessageSuccess).not.toHaveBeenCalled()
+      return
+    }
 
     await waitFor(() => {
       expect(mockMessageSuccess).toHaveBeenCalledWith("Note restored")
