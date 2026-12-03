@@ -19,7 +19,7 @@ import asyncio
 import os
 from pathlib import Path
 from typing import Any, Dict
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 from xml.etree import ElementTree as ET  # nosec B405 - tests parse controlled RSS fixtures only.
 
 import pytest
@@ -1702,10 +1702,6 @@ async def test_character_chat_adapter_message_uses_current_core_writer(monkeypat
         "tldw_Server_API.app.core.Workflows.adapters.integration.messaging.is_test_mode",
         lambda: False,
     )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Workflows.adapters.integration.messaging.DatabasePaths.get_chacha_db_path",
-        lambda _user_id: Path(":memory:"),
-    )
 
     offloaded: list[Any] = []
 
@@ -1765,8 +1761,8 @@ async def test_character_chat_adapter_message_uses_current_core_writer(monkeypat
         return {"choices": [{"message": {"content": "Hello from Luna"}}]}
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB.CharactersRAGDB",
-        lambda *_args, **_kwargs: fake_db,
+        "tldw_Server_API.app.core.Character_Chat.chacha_db_provider.get_chacha_db_for_user_id",
+        AsyncMock(return_value=fake_db),
     )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Character_Chat.modules.character_chat.load_chat_and_character",
@@ -1818,9 +1814,11 @@ async def test_character_chat_adapter_message_uses_current_core_writer(monkeypat
             "is_user_message": False,
         },
     ]
-    fake_db.count_messages_for_conversation.assert_called_once_with("conv-123")
+    # One quota preflight precedes generation, another protects the commit.
+    assert fake_db.count_messages_for_conversation.call_args_list == [call("conv-123"), call("conv-123")]
     assert fake_load_chat_and_character in offloaded
-    assert offloaded.count(fake_post_message_to_conversation) == 2
+    from tldw_Server_API.app.core.Character_Chat.modules.character_chat import post_character_turn
+    assert offloaded.count(post_character_turn) == 1
 
 
 @pytest.mark.asyncio
@@ -1832,7 +1830,6 @@ async def test_character_chat_adapter_refused_answer_fails_the_step_and_is_not_s
     monkeypatch.delenv("TLDW_TEST_MODE", raising=False)
     messaging = "tldw_Server_API.app.core.Workflows.adapters.integration.messaging"
     monkeypatch.setattr(f"{messaging}.is_test_mode", lambda: False)
-    monkeypatch.setattr(f"{messaging}.DatabasePaths.get_chacha_db_path", lambda _user_id: Path(":memory:"))
 
     async def fake_to_thread(func: Any, /, *args: Any, **kwargs: Any) -> Any:
         return func(*args, **kwargs)
@@ -1845,7 +1842,7 @@ async def test_character_chat_adapter_refused_answer_fails_the_step_and_is_not_s
     async def refused(**_kwargs: Any):
         return {"choices": [{"message": {"content": "Output violates moderation policy"}, "finish_reason": "content_filter"}]}
 
-    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB.CharactersRAGDB", lambda *_a, **_k: fake_db)
+    monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.chacha_db_provider.get_chacha_db_for_user_id", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Character_Chat.modules.character_chat.load_chat_and_character",
         lambda db, conversation_id_str, user_name: ({"name": "Luna"}, [], None),
@@ -1877,10 +1874,6 @@ async def test_character_chat_adapter_message_preflights_limit_before_llm(monkey
         "tldw_Server_API.app.core.Workflows.adapters.integration.messaging.is_test_mode",
         lambda: False,
     )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Workflows.adapters.integration.messaging.DatabasePaths.get_chacha_db_path",
-        lambda _user_id: Path(":memory:"),
-    )
 
     from tldw_Server_API.app.core.Character_Chat import character_limits as limits
 
@@ -1904,8 +1897,8 @@ async def test_character_chat_adapter_message_preflights_limit_before_llm(monkey
         return "msg-1"
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB.CharactersRAGDB",
-        lambda *_args, **_kwargs: fake_db,
+        "tldw_Server_API.app.core.Character_Chat.chacha_db_provider.get_chacha_db_for_user_id",
+        AsyncMock(return_value=fake_db),
     )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Character_Chat.modules.character_chat.load_chat_and_character",
@@ -1943,12 +1936,8 @@ async def test_character_chat_adapter_invalid_max_tokens_is_sanitized(monkeypatc
         lambda: False,
     )
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Workflows.adapters.integration.messaging.DatabasePaths.get_chacha_db_path",
-        lambda _user_id: Path(":memory:"),
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB.CharactersRAGDB",
-        lambda *_args, **_kwargs: MagicMock(),
+        "tldw_Server_API.app.core.Character_Chat.chacha_db_provider.get_chacha_db_for_user_id",
+        AsyncMock(return_value=MagicMock()),
     )
 
     from tldw_Server_API.app.core.Workflows.adapters.integration import run_character_chat_adapter
@@ -1975,10 +1964,6 @@ async def test_character_chat_adapter_post_failure_includes_context(monkeypatch)
         "tldw_Server_API.app.core.Workflows.adapters.integration.messaging.is_test_mode",
         lambda: False,
     )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Workflows.adapters.integration.messaging.DatabasePaths.get_chacha_db_path",
-        lambda _user_id: Path(":memory:"),
-    )
 
     fake_db = MagicMock()
     fake_db.count_messages_for_conversation.return_value = 0
@@ -1993,8 +1978,8 @@ async def test_character_chat_adapter_post_failure_includes_context(monkeypatch)
         return None
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB.CharactersRAGDB",
-        lambda *_args, **_kwargs: fake_db,
+        "tldw_Server_API.app.core.Character_Chat.chacha_db_provider.get_chacha_db_for_user_id",
+        AsyncMock(return_value=fake_db),
     )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Character_Chat.modules.character_chat.load_chat_and_character",
