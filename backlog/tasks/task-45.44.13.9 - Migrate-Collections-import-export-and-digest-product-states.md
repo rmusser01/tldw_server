@@ -35,6 +35,7 @@ Base verified against remote dev at eb48892630330498346153332d6d3951fe942f41. Th
 All 48 focused Vitest tests passed across 15 files. Shared UI type checking and scoped ESLint passed. Bandit found no Python files in the touched Collections scope. The independent code review identified a missing partial-import announcement, which is now tested with a completed job that has errors and zero skipped items.
 Visual QA covered Collections at 1440×900 and 390×844 in Chromium with fixtures. The selected source guidance stayed legible, the ZIP warning and its focused link fit at phone width, and Enter switched to JSONL with the selection intact. Desktop also covered upload progress, partial result counts and visible error details, and Import More. The packaged Chrome extension displayed the digest error and recovered on Retry. Saved before and final captures locally.
 Pull request https://github.com/rmusser01/tldw_server/pull/3673
+Integration against current dev preserves the owner-scoped Jobs admission, resume and error paths already merged for Reading imports. The shared result panel and live region preserve failure status, partial counts and Retry for failed, cancelled and quarantined Jobs. Moved the asynchronous announcement coverage into the existing owner-scoped Jobs tests. Exact baseline resolution removes only the seven original Collections exceptions. All 86 focused tests, scoped ESLint, strict typecheck, and task format and ID checks passed. No new architecture decision is needed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
