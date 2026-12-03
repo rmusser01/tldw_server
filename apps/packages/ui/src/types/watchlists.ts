@@ -1227,6 +1227,9 @@ export interface SourcesImportItem {
 export interface SourcesImportResponse {
   items: SourcesImportItem[]
   total: number
+  created: number
+  skipped: number
+  errors: number
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

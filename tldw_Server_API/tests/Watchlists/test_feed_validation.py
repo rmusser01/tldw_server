@@ -60,10 +60,15 @@ def offline_feed_documents(monkeypatch):
         return httpx.Response(status, content=body, headers={"content-type": mime})
 
     transport = httpx.MockTransport(publish)
-    monkeypatch.setattr(http_client, "create_async_client", lambda **kw: httpx.AsyncClient(transport=transport))
+    create_async_client = http_client.create_async_client
+
+    def create_publisher_client(**kwargs) -> httpx.AsyncClient:
+        return create_async_client(transport=transport, **kwargs)
+
+    monkeypatch.setattr(http_client, "create_async_client", create_publisher_client)
 
     async def fetch_for_preview(*, url, **_kwargs):
-        async with httpx.AsyncClient(transport=transport) as client:
+        async with create_publisher_client() as client:
             return await client.get(url)
 
     monkeypatch.setattr(http_client, "afetch", fetch_for_preview)
