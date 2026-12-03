@@ -577,7 +577,7 @@ class KokoroAdapter(TTSAdapter):
                     register_result = resource_manager.register_model(
                         provider=self.provider_name.lower(),
                         model_instance=self.kokoro_instance,
-                        cleanup_callback=self._cleanup_resources,
+                        cleanup_callback=self._model_slot_cleanup("kokoro_instance"),
                         model_key=f"onnx:{self.model_path}",
                     )
                     if asyncio.iscoroutine(register_result):
@@ -662,7 +662,7 @@ class KokoroAdapter(TTSAdapter):
                     register_result = resource_manager.register_model(
                         provider=self.provider_name.lower(),
                         model_instance=self.kokoro_pt_model,
-                        cleanup_callback=self._cleanup_resources,
+                        cleanup_callback=self._model_slot_cleanup("kokoro_pt_model", self.kokoro_pt_pipelines.clear),
                         model_key=f"torch:{self.model_path}",
                     )
                     if asyncio.iscoroutine(register_result):
@@ -692,7 +692,7 @@ class KokoroAdapter(TTSAdapter):
                         register_result = resource_manager.register_model(
                             provider=self.provider_name.lower(),
                             model_instance=self.model_pt,
-                            cleanup_callback=self._cleanup_resources,
+                            cleanup_callback=self._model_slot_cleanup("model_pt"),
                             model_key=f"torch:{self.model_path}",
                         )
                         if asyncio.iscoroutine(register_result):
