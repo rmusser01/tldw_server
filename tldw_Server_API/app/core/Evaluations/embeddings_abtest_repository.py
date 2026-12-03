@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -21,11 +21,19 @@ from sqlalchemy import (
     create_engine,
     func,
     select,
+    update,
 )
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, selectinload, sessionmaker
 
+from tldw_Server_API.app.core.DB_Management.backends.query_utils import convert_sqlite_placeholders_to_postgres
 from tldw_Server_API.app.core.DB_Management.db_path_utils import resolve_trusted_database_path
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import (
+    DELETE_SCORE_RUNS,
+    SCORE_RUNS_DDL,
+    update_score_run,
+)
 
 
 def _utcnow() -> datetime:
@@ -159,6 +167,8 @@ class EmbeddingABTestRepository:
     def from_config(cls, config: RepositoryConfig) -> EmbeddingABTestRepository:
         engine = create_engine(config.db_url, echo=config.echo, future=True)
         Base.metadata.create_all(engine)
+        with engine.begin() as conn:
+            conn.exec_driver_sql(SCORE_RUNS_DDL)
         factory = sessionmaker(bind=engine, expire_on_commit=False, future=True)
         return cls(engine, factory)
 
@@ -289,6 +299,7 @@ class EmbeddingABTestRepository:
         ranked_metadatas: list[dict[str, Any]] | None = None,
         ranked_documents: list[str] | None = None,
         rerank_scores: list[float] | None = None,
+        checkpoint: bool = False,
     ) -> EmbeddingABTestResult:
         with self.session_scope() as session:
             result = EmbeddingABTestResult(
@@ -306,26 +317,52 @@ class EmbeddingABTestRepository:
                 rerank_scores=json.dumps(rerank_scores) if rerank_scores else None,
             )
             session.add(result)
-            session.flush()
+            try:
+                session.flush()
+            except IntegrityError:
+                if not checkpoint:
+                    raise
+                session.rollback()
+                existing = session.get(EmbeddingABTestResult, result_id)
+                if existing is None or (existing.test_id, existing.arm_id, existing.query_id) != (test_id, arm_id, query_id):
+                    raise
+                return existing
             session.refresh(result)
             return result
 
+    @staticmethod
+    def _score_run_executor(session: Session) -> Callable[..., Any]:
+        """Execute the shared receipt statements on the owning SQLAlchemy transaction."""
+        conn = session.connection()
+
+        def execute(sql: str, params: tuple[Any, ...]):
+            if conn.dialect.name == "postgresql":
+                sql = convert_sqlite_placeholders_to_postgres(sql)
+            return conn.exec_driver_sql(sql, params)
+
+        return execute
+
     def update_test_status(
-        self,
-        *,
-        test_id: str,
-        status: str,
-        stats: dict[str, Any] | None = None,
-    ) -> None:
+        self, *, test_id: str, status: str, stats: dict[str, Any] | None = None,
+        score_run: str | None = None, admit_run: bool = False,
+    ) -> bool:
+        row = EmbeddingABTest
+        stmt = update(row).where(row.test_id == test_id)
         with self.session_scope() as session:
-            stmt = select(EmbeddingABTest).where(EmbeddingABTest.test_id == test_id)
-            entity = session.execute(stmt).scalar_one_or_none()
-            if not entity:
-                raise ValueError(f"Embedding A/B test {test_id} not found")
-            entity.status = status
+            if score_run is not None:
+                locked = session.execute(stmt.values(status=row.status)).rowcount
+                if not locked:
+                    return False
+                return update_score_run(
+                    self._score_run_executor(session), test_id, score_run, status, stats, admit=admit_run,
+                )
+            stmt = stmt.values(status=status)
             if stats is not None:
-                entity.stats_json = json.dumps(stats, sort_keys=True)
-            session.add(entity)
+                stmt = stmt.values(stats_json=json.dumps(stats, sort_keys=True))
+            changed = session.execute(stmt).rowcount
+            if not changed:
+                raise ValueError(f"Embedding A/B test {test_id} not found")
+            return True
 
     def get_test_with_children(self, test_id: str) -> EmbeddingABTest | None:
         with self._session_factory() as session:
@@ -410,7 +447,7 @@ class EmbeddingABTestRepository:
             stmt = (
                 select(EmbeddingABTestResult)
                 .where(EmbeddingABTestResult.test_id == test_id)
-                .order_by(EmbeddingABTestResult.created_at.asc())
+                .order_by(EmbeddingABTestResult.created_at.asc(), EmbeddingABTestResult.result_id.asc())
                 .limit(limit)
                 .offset(offset)
             )
@@ -418,6 +455,15 @@ class EmbeddingABTestRepository:
             for row in rows:
                 session.expunge(row)
             return rows, total
+
+    def run_scores(self, test_id: str, result_prefix: str) -> list[dict[str, Any]]:
+        """Read only the measurements used to resume and summarize this execution."""
+        row = EmbeddingABTestResult
+        stmt = select(row.arm_id, row.query_id, row.metrics_json, row.latency_ms).where(
+            row.test_id == test_id, row.result_id.startswith(result_prefix, autoescape=True)
+        )
+        with self._session_factory() as session:
+            return [dict(item) for item in session.execute(stmt).mappings()]
 
     def delete_test(self, test_id: str) -> int:
         """Delete an A/B test and cascade to related rows."""
@@ -427,6 +473,7 @@ class EmbeddingABTestRepository:
             ).scalar_one_or_none()
             if not entity:
                 return 0
+            self._score_run_executor(session)(DELETE_SCORE_RUNS, (test_id,))
             session.delete(entity)
             session.commit()
             return 1
@@ -580,10 +627,15 @@ class EmbeddingsABTestStore:
             )
         return ids
 
-    def set_abtest_status(self, test_id: str, status: str, stats_json: dict[str, Any] | None = None, *, created_by: str | None = None) -> None:
+    def set_abtest_status(
+        self, test_id: str, status: str, stats_json: dict[str, Any] | None = None, *,
+        created_by: str | None = None, score_run: str | None = None, admit_run: bool = False,
+    ) -> bool:
         if not self._authorized(test_id, created_by):
-            return
-        self._repo.update_test_status(test_id=test_id, status=status, stats=stats_json)
+            return False
+        return self._repo.update_test_status(
+            test_id=test_id, status=status, stats=stats_json, score_run=score_run, admit_run=admit_run,
+        )
 
     def insert_abtest_result(
         self,
@@ -598,10 +650,13 @@ class EmbeddingsABTestStore:
         ranked_metadatas: list[dict[str, Any]] | None = None,
         ranked_documents: list[str] | None = None,
         rerank_scores: list[float] | None = None,
+        *,
+        result_id: str | None = None,
     ) -> str:
-        rid = f"res_{uuid.uuid4().hex[:12]}"
+        rid = result_id or f"res_{uuid.uuid4().hex[:12]}"
         self._repo.record_result(
             result_id=rid,
+            checkpoint=result_id is not None,
             test_id=test_id,
             arm_id=arm_id,
             query_id=query_id,
@@ -647,6 +702,9 @@ class EmbeddingsABTestStore:
         if not self._authorized(test_id, created_by):
             return []
         return [serialize_query(q) for q in self._repo.list_queries(test_id)]
+
+    def get_abtest_run_scores(self, test_id: str, result_prefix: str) -> list[dict[str, Any]]:
+        return self._repo.run_scores(test_id, result_prefix)
 
     def list_abtest_results(self, test_id: str, limit: int, offset: int, *, created_by: str | None = None) -> tuple[list[dict[str, Any]], int]:
         if not self._authorized(test_id, created_by):

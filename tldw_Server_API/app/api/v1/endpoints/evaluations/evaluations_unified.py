@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Annotated, Any, Optional, Union
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 from loguru import logger
@@ -796,7 +797,8 @@ async def export_embeddings_abtest(
         headers = {}
         if idempotency_key:
             headers = {"Idempotency-Key": idempotency_key}
-        return Response(content=json.dumps({"test_id": test_id, "total": total, "results": normalized_rows}), media_type='application/json', headers=headers)
+        payload = {"test_id": test_id, "total": total, "results": normalized_rows}
+        return Response(content=json.dumps(payload, default=jsonable_encoder), media_type='application/json', headers=headers)
     # CSV
     import csv
     import io
