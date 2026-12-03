@@ -141,8 +141,15 @@ async def test_warm_policy_and_script_requests_skip_schema_and_builtin_probes(po
 
         monkeypatch.setattr(pool, "transaction", watch_transaction)
         monkeypatch.setattr(pool, "fetchone", watch_fetchone)
-        (await api.get("/vn-policy/generation-profiles")).raise_for_status()
-        (await api.post("/vn-scripts/scripts", json={"title": "Fresh", "primary_asset_pack_id": 1})).raise_for_status()
+        profiles_response = await api.get("/vn-policy/generation-profiles")
+        profiles_response.raise_for_status()
+        profile_items = profiles_response.json().get("items") or profiles_response.json().get("profiles") or []
+        assert "story_default" in {item["profile_id"] for item in profile_items}
+        script_response = await api.post(
+            "/vn-scripts/scripts", json={"title": "Fresh", "primary_asset_pack_id": 1}
+        )
+        script_response.raise_for_status()
+        assert script_response.json()["title"] == "Fresh"
         assert statements == []
 
 
