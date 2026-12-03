@@ -4927,12 +4927,14 @@ def test_import_respects_query_param_caps(client_with_flashcards_db: TestClient,
 
 
 def test_config_endpoint_flashcards_import_limits(client_with_flashcards_db: TestClient, monkeypatch):
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_BODY_BYTES", "65536")
     monkeypatch.setenv('FLASHCARDS_IMPORT_MAX_LINES', '999')
     monkeypatch.setenv('FLASHCARDS_IMPORT_MAX_LINE_LENGTH', '12345')
     monkeypatch.setenv('FLASHCARDS_IMPORT_MAX_FIELD_LENGTH', '2345')
     r = client_with_flashcards_db.get("/api/v1/config/flashcards-import-limits", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
+    assert data["max_body_bytes"] == 65536
     assert data.get('max_lines') == 999
     assert data.get('max_line_length') == 12345
     assert data.get('max_field_length') == 2345
@@ -5005,6 +5007,130 @@ def test_bulk_create_rejects_fields_longer_than_import_cap(
     assert detail["error"] == "Flashcard field too long"
     assert detail["invalid_fields"] == ["front"]
     assert "10 bytes" in detail["message"]
+
+
+
+@pytest.mark.parametrize("container", ["array", "items", "jsonl"])
+def test_import_counts_invalid_json_records_before_truncation(
+    client_with_flashcards_db, monkeypatch, container,
+):
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_LINES", "2")
+    rows = [{}, None, {"front": "outside the limit"}, {}]
+    if container == "jsonl":
+        content = "\n\n".join(map(json.dumps, rows))
+    else:
+        content = json.dumps({"source": "test", "items": rows} if container == "items" else rows)
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import/json", files={"file": ("cards", content)},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["items"] == []
+    assert [error["index"] for error in result["errors"]] == [1, 2, 3]
+    assert "limit" in result["errors"][-1]["error"]
+
+
+def test_import_counts_nonblank_tsv_records_after_header(client_with_flashcards_db, monkeypatch):
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_LINES", "2")
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import",
+        json={"content": "Deck\tFront\r\n\r\nD\rD\n\nD\tlate", "has_header": True},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["items"] == []
+    assert [error["line"] for error in result["errors"]] == [3, 4, None]
+    assert "limit" in result["errors"][-1]["error"]
+
+
+@pytest.mark.parametrize("container", ["array", "jsonl"])
+def test_import_mixed_json_validates_before_deck_or_card_writes(
+    client_with_flashcards_db, flashcards_db, monkeypatch, container,
+):
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_FIELD_LENGTH", "8")
+    rows = [
+        {"deck_name": "ok", "question": " first ", "answer": " #1 ", "tags": "a, b"},
+        {"deck": "bad", "front": 123},
+        {"deck": "bad", "front": "f", "note": []},
+        {"deck": "bad", "front": "f", "tags": "ééééé"},
+        {"deck": "bad", "front": "f", "tags": ["éé", "éé"]},
+        {"deck": "bad", "front": "f", "deckDescription": 0},
+        {"deck": "bad", "front": "f", "type": False},
+        {"deck": "bad", "front": "f", "extra": {}},
+        {"deck": "bad", "front": "f", "answer": 0},
+        {"deck": "ok", "front": "last", "note": " <x> ", "tags": ["ab", "é"]},
+    ]
+    content = "\r\n\r\n".join(map(json.dumps, rows)) if container == "jsonl" else json.dumps(rows)
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import/json", files={"file": ("cards", content)},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["imported"] == 2
+    assert [error["index"] for error in result["errors"]] == list(range(2, 10))
+    assert "Tags" in result["errors"][2]["error"]
+    assert "Tags" in result["errors"][3]["error"]
+    cards = [flashcards_db.flashcard_store.get_flashcard(item["uuid"]) for item in result["items"]]
+    assert [(card["front"], card["back"]) for card in cards] == [("first", "#1"), ("last", "")]
+    assert cards[1]["notes"] == " <x> "
+    assert "bad" not in {deck["name"] for deck in flashcards_db.flashcard_store.list_decks()}
+
+
+@pytest.mark.parametrize("tail", [b"\xff", b"not a record"])
+def test_import_json_rejects_invalid_document_before_writes(client_with_flashcards_db, flashcards_db, tail):
+    before = flashcards_db.flashcard_store.list_decks()
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import/json",
+        files={"file": ("cards.jsonl", b'{"deck":"first","front":"first"}\n' + tail)},
+    )
+    assert response.status_code == 400
+    assert flashcards_db.flashcard_store.list_decks() == before
+
+
+@pytest.mark.parametrize("multipart", [False, True])
+def test_import_checks_actual_request_bytes(client_with_flashcards_db, monkeypatch, multipart):
+    path = "/api/v1/flashcards/import"
+    if multipart:
+        path += "/json"
+        request = client_with_flashcards_db.build_request(
+            "POST", path, files={"file": ("cards.json", b'[{"front":"hello"}]')},
+        )
+    else:
+        request = client_with_flashcards_db.build_request("POST", path, json={"content": "ok\thello"})
+    body = request.read()
+    headers = {"content-type": request.headers["content-type"]}
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_BODY_BYTES", str(len(body) - 1))
+    response = client_with_flashcards_db.post(path, content=iter([body[:-1], body[-1:]]), headers=headers)
+    assert response.status_code == 413
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_BODY_BYTES", str(len(body)))
+    response = client_with_flashcards_db.post(path, content=iter([body]), headers=headers)
+    assert response.status_code == 200
+    assert response.json()["imported"] == 1
+
+
+@pytest.mark.asyncio
+async def test_import_stops_reading_over_limit_multipart_stream(client_with_flashcards_db, monkeypatch):
+    import httpx
+
+    path = "/api/v1/flashcards/import/json"
+    request = client_with_flashcards_db.build_request(
+        "POST", path, files={"file": ("cards.json", b'[{"front":"hello"}]')},
+    )
+    body = request.read()
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_BODY_BYTES", str(len(body) - 1))
+
+    async def chunks():
+        yield body[:-1]
+        yield body[-1:]
+        pytest.fail("The importer read past the first over-limit chunk")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client_with_flashcards_db.app), base_url="http://test",
+    ) as client:
+        response = await client.post(
+            path, content=chunks(), headers={"content-type": request.headers["content-type"], **AUTH_HEADERS},
+        )
+    assert response.status_code == 413
 
 
 def test_import_json_file_basic(client_with_flashcards_db: TestClient):
