@@ -951,6 +951,30 @@ def test_start_attempt_returns_404_for_conflict_error(
     assert response.json()["detail"] == "Quiz attempt target not found"
 
 
+def test_invalid_submission_leaves_attempt_open_for_retry(
+    client_with_quizzes_db: TestClient, quizzes_db: CharactersRAGDB
+):
+    quiz_id = quizzes_db.create_quiz(name="Retry")
+    question_id = quizzes_db.create_question(quiz_id, "true_false", "Ready?", "true", points=2)
+    other_quiz = quizzes_db.create_quiz(name="Other")
+    foreign_id = quizzes_db.create_question(other_quiz, "true_false", "Other?", "true")
+    attempt_id = quizzes_db.start_attempt(quiz_id)["id"]
+    url = f"/api/v1/quizzes/attempts/{attempt_id}"
+    before = client_with_quizzes_db.get(url).json()
+    valid = {"question_id": question_id, "user_answer": "true", "time_spent_ms": 2000}
+
+    for invalid_id in (question_id, foreign_id):
+        response = client_with_quizzes_db.put(
+            url, json={"answers": [valid, {**valid, "question_id": invalid_id}]}
+        )
+        assert response.status_code == 400
+        assert client_with_quizzes_db.get(url).json() == before
+
+    retry = client_with_quizzes_db.put(url, json={"answers": [valid]})
+    assert retry.status_code == 200
+    assert retry.json()["score"] == retry.json()["total_possible"] == 2
+
+
 def test_submit_attempt_returns_404_for_missing_attempt(client_with_quizzes_db: TestClient):
     response = client_with_quizzes_db.put(
         "/api/v1/quizzes/attempts/999",
@@ -1133,6 +1157,52 @@ def test_get_attempt_happy_path(client_with_quizzes_db: TestClient):
     assert payload["quiz_id"] == quiz_id
     assert payload["questions"][0]["id"] == question_id
     assert payload["answers"][0]["question_id"] == question_id
+
+
+def test_attempt_review_uses_original_answer_keys_only_when_requested(
+    client_with_quizzes_db: TestClient, quizzes_db: CharactersRAGDB
+):
+    quiz_id = quizzes_db.create_quiz(name="Review")
+    answered = quizzes_db.create_question(
+        quiz_id, "multiple_choice", "First letter?", 0, options=["A", "B"], explanation="A comes first."
+    )
+    omitted = quizzes_db.create_question(
+        quiz_id, "fill_blank", "Last letter?", "Z", explanation="Z comes last.", order_index=1
+    )
+    start = client_with_quizzes_db.post(f"/api/v1/quizzes/{quiz_id}/attempts")
+    assert start.status_code == 200
+    url = f"/api/v1/quizzes/attempts/{start.json()['id']}"
+    review_flags = {"include_questions": True, "include_answers": True}
+    active = client_with_quizzes_db.get(url, params=review_flags)
+    assert active.status_code == 200
+    for question in start.json()["questions"] + active.json()["questions"]:
+        assert {"correct_answer", "explanation"}.isdisjoint(question)
+
+    quizzes_db.update_question(answered, {"correct_answer": 1, "explanation": "Edited."})
+    quizzes_db.delete_question(omitted)
+    submitted = client_with_quizzes_db.put(url, json={"answers": [{"question_id": answered, "user_answer": 0}]})
+    assert submitted.status_code == 200
+    graded = submitted.json()["answers"]
+    assert [(a["question_id"], a["correct_answer"], a["explanation"]) for a in graded] == [
+        (answered, 0, "A comes first.")
+    ]
+
+    for flags in ({}, {"include_answers": True}, {"include_questions": True}, review_flags):
+        response = client_with_quizzes_db.get(url, params=flags)
+        assert response.status_code == 200
+        attempt = response.json()
+        assert attempt["answers"] == graded
+        if not flags.get("include_questions"):
+            assert "questions" not in attempt
+            continue
+        questions = attempt["questions"]
+        assert [q["id"] for q in questions] == [answered, omitted]
+        if flags.get("include_answers"):
+            assert [(q["correct_answer"], q["explanation"]) for q in questions] == [
+                (0, "A comes first."), ("Z", "Z comes last.")
+            ]
+        else:
+            assert all({"correct_answer", "explanation"}.isdisjoint(q) for q in questions)
 
 
 def test_get_attempt_returns_404_for_missing_attempt(client_with_quizzes_db: TestClient):
