@@ -30,6 +30,7 @@ Report a first-page Notes export request failure as an error in Markdown, CSV, a
 - [x] #12 Explain failed Notes study-pack and flashcard transfers in plain language while preserving browser storage guidance and silent cancellation.
 - [x] #13 Restore the original composer draft after a confirmed failed saved-chat settings read before admission on full Chat and compact Chat.
 - [x] #14 Use shared recovery guidance for saved character, Compare, and other Chat failure notifications and queued-send feedback. Preserve the existing saved action hints, admission recovery, and internal statuses.
+- [x] #15 Chat and side-panel attachment checks show shared, actionable recovery when the request fails. The composer displays the blocked reason without requiring users to open per-file settings.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -53,12 +54,14 @@ Q14 continuation. Legacy compact website retrieval can roll back an unadmitted q
 The compact website composer rolls back its optimistic turn on Stop or a typed scope refusal before dispatch and returns the original draft guard for restoration. Compact website, vision, and preset failure toasts use the shared request formatter. Notes transfers preserve the messages authored for browser handoff failures and give shared recovery copy for request failures. The focused suite passed 439 tests in 14 files. All 38 changed English keys match the extension mirror. The patch copy lint passed, scoped ESLint added no findings, and Bandit found no Python.
 Q14 follow-up for saved character and Compare. Restore only a true pre-dispatch NativeHistorySettingsReadError for a still-owned composer. Keep existing specific saved action and roleplay guidance and supply plain recovery text to the queued request instead of displaying raw transport details. Admitted or uncertain replies keep their existing recovery records.
 A failed saved-chat settings read returns the original composer fence when the failure is known to predate admission. Stop during the read stays quiet and returns a normal cancellation. Saved character and Compare request failures use shared recovery feedback in notifications and queued sends while retaining the original machine outcome for callers. The final suites passed 1,004 tests across 12 files. All 38 updated English keys match the extension mirror. Scoped ESLint, copy lint and the base typecheck comparison passed. Bandit found no Python.
+Q14 attachment follow-up on current dev. Reuse the established request classifier for attachment checks and show the resulting reason in the shared document choices. Preserve healthy attachments, existing capability decisions, and the retry/remove flow. No ADR needed because the attachment contracts and error-classification policy stay in place.
+Chat and the side panel now use shared request recovery for failed attachment checks. The document choices show a failed check in the composer and still expose each file reason when expanded. The regression run passed all 144 tests in 13 files, including a real side-panel form. All 41 changed English locale values match the extension mirror. Copy lint and scoped ESLint found no new issues, and shared UI typecheck matched the existing 12 dev diagnostics. Bandit found no Python in the touched scope.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Notes actions and Chat document, image, linked Chat, character, comparison, and compact reply failures show localized recovery guidance. Notes transfers explain request refusals and browser handoff problems. Chat restores a still-owned draft after verified prompt, Compare title, compact RAG, vision, website context, and saved-chat settings refusals before admission. Stop during website or saved-chat settings preparation returns the unsent question to its composer. Queued Chat failures use the same recovery guidance as request notifications.
+Notes actions and Chat document, image, linked Chat, character, comparison, and compact reply failures show localized recovery guidance. Notes transfers explain request refusals and browser handoff problems. Chat restores a still-owned draft after verified prompt, Compare title, compact RAG, vision, website context, and saved-chat settings refusals before admission. Stop during website or saved-chat settings preparation returns the unsent question to its composer. Queued Chat failures use the same recovery guidance as request notifications. Both Chat composers explain failed attachment checks beside the document controls and direct users to the appropriate recovery action.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

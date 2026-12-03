@@ -179,6 +179,7 @@ import {
   normalizeChatModelId
 } from "@/utils/chat-model-availability"
 import { createSafeStorage } from "@/utils/safe-storage"
+import { describeAttachmentCheckError } from "@/utils/server-error-message"
 import {
   isFreshChatState,
   resolveCharacterSelectionId,
@@ -1808,17 +1809,14 @@ export const SidepanelForm = ({
                   normalizeDocumentPreflightResponse(response, prev)
                 )
               } catch (error) {
-                console.error("Sidepanel document preflight failed:", error)
+                const processingBlockedReason = describeAttachmentCheckError(error, t)
                 setContextFiles((prev) =>
                   prev.map((file) =>
                     batchFileIds.has(file.id)
                       ? {
                           ...file,
                           processingStatus: "blocked",
-                          processingBlockedReason: t(
-                            "sidepanel:composer.documentPreflightFailed",
-                            "Document preflight failed. Try again or remove the file."
-                          )
+                          processingBlockedReason
                         }
                       : file
                   )
@@ -1841,10 +1839,10 @@ export const SidepanelForm = ({
             })
           })
         }
-      } catch (error: any) {
+      } catch {
         notification.error({
           message: t("sidepanel:composer.fileAddError", "Failed to add file"),
-          description: error?.message || ""
+          description: t("sidepanel:composer.fileReadRetry", "Choose the file again to retry.")
         })
       } finally {
         event.target.value = ""

@@ -12,7 +12,8 @@ const requestRecoveryCopy = {
   rateLimited: "Wait a moment and try again.",
   scopeChanged: "The active server or account changed. Reopen the page and try again.",
   connection: "Check the server connection and try again.",
-  retry: "Try again."
+  retry: "Try again.",
+  reattach: "Remove the file and attach it again."
 }
 
 const requestRecoveryByStatus: Partial<Record<number, keyof typeof requestRecoveryCopy>> = {
@@ -26,18 +27,24 @@ const requestRecoveryByStatus: Partial<Record<number, keyof typeof requestRecove
 export const formatServerRequestErrorToast = (
   error: unknown,
   summary: string,
-  translate: RequestErrorTranslator
+  translate: RequestErrorTranslator,
+  retry: "retry" | "reattach" = "retry"
 ): string => {
   const failure = classifyBackendUnreachableError(error)
   const connectionIssue = failure.kind === "backend_unreachable" &&
     failure.subtype !== "timeout" && failure.subtype !== "server_error"
   const recovery = isRequestConfigScopeChangedError(error)
     ? "scopeChanged"
-    : requestRecoveryByStatus[failure.status ?? 0] ?? (connectionIssue ? "connection" : "retry")
+    : requestRecoveryByStatus[failure.status ?? 0] ?? (connectionIssue ? "connection" : retry)
   return `${summary} ${translate(`common:requestError.${recovery}`, {
     defaultValue: requestRecoveryCopy[recovery]
   })}`
 }
+
+export const describeAttachmentCheckError = (error: unknown, translate: RequestErrorTranslator): string =>
+  formatServerRequestErrorToast(error, translate("common:requestError.attachmentCheckFailed", {
+    defaultValue: "Could not check this attachment."
+  }), translate, "reattach")
 
 export const describeChatRequestError = (error: unknown, translate: RequestErrorTranslator): string =>
   formatServerRequestErrorToast(error, translate("common:requestError.chatRequestFailed", {
