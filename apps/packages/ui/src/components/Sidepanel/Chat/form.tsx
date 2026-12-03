@@ -132,7 +132,6 @@ import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import {
-  normalizeVoiceConversationRuntimeError,
   isVoiceConversationAuthReady,
   resolveVoiceConversationAvailability,
   resolveVoiceConversationTtsConfig,
@@ -179,7 +178,11 @@ import {
   normalizeChatModelId
 } from "@/utils/chat-model-availability"
 import { createSafeStorage } from "@/utils/safe-storage"
-import { describeAttachmentCheckError } from "@/utils/server-error-message"
+import {
+  describeAttachmentCheckError,
+  describeVoiceConversationError,
+  describeVoiceConversationWarning
+} from "@/utils/server-error-message"
 import {
   isFreshChatState,
   resolveCharacterSelectionId,
@@ -764,8 +767,14 @@ export const SidepanelForm = ({
   const voiceChat = useBoundVoiceChatStream({
     active: voiceChatEnabled && voiceChatAvailable,
     voiceChatMessages,
-    onErrorToast: (description) => notification.error({ message: t("playground:voiceChat.errorTitle", "Voice chat error"), description }),
-    onWarningToast: (description) => notification.warning({ message: t("playground:voiceChat.warningTitle", "Voice chat warning"), description }),
+    onErrorToast: (error, cause) => notification.error({
+      message: t("playground:voiceChat.errorTitle", "Voice chat error"),
+      description: describeVoiceConversationError(error, cause, t)
+    }),
+    onWarningToast: (warningType) => notification.warning({
+      message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
+      description: describeVoiceConversationWarning(warningType, t)
+    }),
     onDisableVoiceChat: () => setVoiceChatEnabled(false)
   })
 

@@ -1,5 +1,7 @@
 import { classifyBackendUnreachableError } from "@/services/backend-unreachable"
+import type { DictationErrorClass } from "@/hooks/useDictationStrategy"
 import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import type { VoiceConversationRuntimeError } from "@/services/tldw/voice-conversation"
 import { formatErrorMessage } from "@/utils/format-error-message"
 
 const MAX_ERROR_LENGTH = 220
@@ -21,7 +23,19 @@ const requestRecoveryCopy = {
   reviewSavedReplyFlashcard: "Check Flashcards and Notes before trying again.",
   reopenChatForSave: "Reopen this chat and try again.",
   reviewChatSave: "Check your chat history before trying again.",
-  reviewFollowUpResearch: "Check linked research runs before starting another."
+  reviewFollowUpResearch: "Check linked research runs before starting another.",
+  allowMicrophone: "Allow microphone access in your browser, then try again.",
+  chooseMicrophone: "Connect a microphone or choose another input, then try again.",
+  checkMicrophone: "Check the microphone in your device settings, then try again.",
+  checkVoiceSpeech: "Check your speech model and voice in Settings, then try again.",
+  chooseAnotherChatModel: "Choose another chat model and try again.",
+  checkVoiceProviderCredentials: "Check the credentials for your chat provider in Settings.",
+  checkAudioLimits: "Check the audio limits for your account before trying again.",
+  checkDictationModel: "Check the transcription model in Settings, then try again.",
+  checkDictationAvailability: "Check that your server supports dictation.",
+  retryDictationSpeech: "Speak into the microphone and try again.",
+  allowClipPlayback: "Allow audio playback in your browser, then try again.",
+  downloadClipForPlayback: "Download it and open it in another audio player."
 }
 
 type RequestRecovery = keyof typeof requestRecoveryCopy
@@ -95,6 +109,160 @@ export const describeFollowUpResearchError = (error: unknown, translate: Request
   formatServerRequestErrorToast(error, translate("common:requestError.followUpResearchUnconfirmed", {
     defaultValue: "Could not confirm the follow-up research run."
   }), translate, "reviewFollowUpResearch", { connectionRecovery: "reviewFollowUpResearch" })
+
+const getBrowserErrorName = (error: unknown) =>
+  typeof error === "object" && error !== null && "name" in error ? error.name : undefined
+
+const getMicrophoneRecovery = (error: unknown): RequestRecovery | undefined => {
+  switch (getBrowserErrorName(error)) {
+    case "NotAllowedError":
+    case "SecurityError":
+      return "allowMicrophone"
+    case "NotFoundError":
+    case "OverconstrainedError":
+      return "chooseMicrophone"
+    case "NotReadableError":
+      return "checkMicrophone"
+  }
+}
+
+const getAudioCredentialRecovery = (message: string): RequestRecovery | undefined => {
+  switch (message) {
+    case "Not authenticated. Configure tldw credentials in Settings.":
+    case "Invalid or expired credentials":
+      return "signInAgain"
+    case "Credential not permitted":
+      return "forbidden"
+  }
+}
+
+const getVoiceChatRecovery = (message: string, cause: unknown): RequestRecovery => {
+  const credentialRecovery = getAudioCredentialRecovery(message)
+  if (credentialRecovery) return credentialRecovery
+  if (message.startsWith("Unable to resolve provider for model ")) return "chooseAnotherChatModel"
+
+  const code = typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined
+  switch (code) {
+    case "rate_limited":
+      return "rateLimited"
+    case "quota_exceeded":
+      return "checkAudioLimits"
+    case "model_unavailable":
+      return "checkDictationModel"
+    case "provider_authentication_failed":
+    case "invalid_provider_credentials":
+    case "missing_provider_credentials":
+      return "checkVoiceProviderCredentials"
+    case "provider_disabled":
+    case "model_denied":
+    case "model_not_allowed":
+    case "model_not_available":
+      return "chooseAnotherChatModel"
+    default:
+      return "retry"
+  }
+}
+
+const voiceChatInterruptionCopy = new Map<string, readonly [string, string]>([
+  ["voice_chat_disconnected", ["voiceChatDisconnected", "Voice chat disconnected."]],
+  ["voice_chat_tts_error", ["voiceReplyAudioFailed", "Could not play the voice reply."]],
+  ["voice_chat_error", ["voiceChatStopped", "Voice chat stopped."]]
+])
+
+export const formatChatInterruptionReason = (reason: string, translate: RequestErrorTranslator): string => {
+  const copy = voiceChatInterruptionCopy.get(reason)
+  if (!copy) return reason
+  const [key, defaultValue] = copy
+  return translate(`common:requestError.${key}`, { defaultValue })
+}
+
+export const describeVoiceConversationError = (
+  { message, reason }: VoiceConversationRuntimeError,
+  cause: unknown,
+  translate: RequestErrorTranslator
+): string => {
+  const format = (summary: string, recovery: RequestRecovery) =>
+    formatServerRequestErrorToast(cause, summary, translate, recovery)
+  const microphoneRecovery = getMicrophoneRecovery(cause)
+  if (microphoneRecovery) {
+    return format(translate("common:requestError.microphoneUnavailable", {
+      defaultValue: "Could not access the microphone."
+    }), microphoneRecovery)
+  }
+  if (message === "Voice chat connection timed out") {
+    return format(translate("common:requestError.voiceChatConnectionFailed", {
+      defaultValue: "Could not connect to voice chat."
+    }), "connection")
+  }
+  if (message === "Voice conversation needs a server TTS model and voice." ||
+      message === "Voice conversation TTS provider is unsupported") {
+    return format(translate("common:requestError.voiceChatSpeechSetup", {
+      defaultValue: "Voice chat needs a supported speech model and voice."
+    }), "checkVoiceSpeech")
+  }
+  const summary = formatChatInterruptionReason(reason, translate)
+  if (reason === "voice_chat_disconnected" || message === "Voice chat websocket error") {
+    return format(summary, "connection")
+  }
+  if (reason === "voice_chat_tts_error") {
+    return format(summary, "checkVoiceSpeech")
+  }
+  return format(summary, getVoiceChatRecovery(message, cause))
+}
+
+export const describeVoiceConversationWarning = (warningType: string | undefined, translate: RequestErrorTranslator): string => {
+  switch (warningType) {
+    case "vad_unavailable":
+      return translate("common:requestError.voiceChatAutoSendUnavailable", {
+        defaultValue: "Voice chat may miss when you stop speaking. If your turn doesn't send, type it in Chat."
+      })
+    case "persistence_unavailable":
+      return translate("common:requestError.voiceChatHistoryUnavailable", {
+        defaultValue: "This voice turn may be missing from chat history. Copy anything you want to keep."
+      })
+    default:
+      return translate("common:requestError.voiceChatWarning", {
+        defaultValue: "Voice chat is still running. If it stops responding, start it again."
+      })
+  }
+}
+
+const dictationRecoveryByClass: Partial<Record<DictationErrorClass, RequestRecovery>> = {
+  permission_denied: "allowMicrophone",
+  unsupported_api: "checkDictationAvailability",
+  auth_error: "signInAgain",
+  quota_error: "checkAudioLimits",
+  model_unavailable: "checkDictationModel",
+  empty_transcript: "retryDictationSpeech"
+}
+
+export const describeServerDictationError = (
+  error: unknown,
+  errorClass: DictationErrorClass,
+  translate: RequestErrorTranslator,
+  fallback: "retry" | "connection" = "retry"
+): string => {
+  const microphoneRecovery = getMicrophoneRecovery(error)
+  const summary = microphoneRecovery || errorClass === "permission_denied"
+    ? translate("common:requestError.microphoneUnavailable", { defaultValue: "Could not access the microphone." })
+    : translate("common:requestError.dictationFailed", { defaultValue: "Could not transcribe your speech." })
+  const recovery = microphoneRecovery ?? dictationRecoveryByClass[errorClass] ??
+    getAudioCredentialRecovery(normalizeRawError(error)) ?? fallback
+  return formatServerRequestErrorToast(error, summary, translate, recovery)
+}
+
+export const describeClipPlaybackError = (error: unknown, translate: RequestErrorTranslator): string => {
+  const name = getBrowserErrorName(error)
+  const unsupportedSource = name === "NotSupportedError" || (
+    typeof MediaError !== "undefined" && error instanceof MediaError &&
+    error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+  )
+  const recovery = name === "NotAllowedError" ? "allowClipPlayback"
+    : unsupportedSource ? "downloadClipForPlayback" : "retry"
+  return formatServerRequestErrorToast(undefined, translate("common:requestError.clipPlayFailed", {
+    defaultValue: "Could not play this clip."
+  }), translate, recovery)
+}
 
 export const describeCharacterImportError = (error: unknown, translate: RequestErrorTranslator): string => {
   const { status } = classifyBackendUnreachableError(error)

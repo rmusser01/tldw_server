@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const navigateMock = vi.hoisted(() => vi.fn())
+const voice = vi.hoisted(() => ({
+  captureCallbacks: vi.fn(),
+  failTurn: vi.fn(),
+  errorToast: vi.fn(),
+  warningToast: vi.fn()
+}))
+type VoiceOptions = Parameters<typeof import("@/hooks/useVoiceChatStream").useVoiceChatStream>[0]
 
 const createMessageOptionState = () => ({
   onSubmit: vi.fn(async () => null),
@@ -79,12 +86,12 @@ let capturedToolsPopoverProps: { voiceChatUnavailableReason?: string | null } | 
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string, options?: Record<string, unknown>) => {
+    t: (key: string, fallback?: string | { defaultValue: string }, options?: Record<string, unknown>) => {
       const translations: Record<string, string> = {
         "playground:voiceChat.unavailableReasons.transportMissing":
           "This server does not advertise voice conversation streaming."
       }
-      const template = translations[key] || fallback || key
+      const template = translations[key] || (typeof fallback === "string" ? fallback : fallback?.defaultValue) || key
       if (!options) return template
       return template.replace(/\{\{(\w+)\}\}/g, (_match, token) => {
         const value = options[token]
@@ -305,7 +312,10 @@ vi.mock("@/hooks/useVoiceChatSettings", () => ({
 }))
 
 vi.mock("@/hooks/useVoiceChatStream", () => ({
-  useVoiceChatStream: () => ({ state: "idle" })
+  useVoiceChatStream: (options: VoiceOptions) => {
+    voice.captureCallbacks(options)
+    return { state: "idle" }
+  }
 }))
 
 vi.mock("@/hooks/useVoiceChatMessages", () => ({
@@ -313,7 +323,7 @@ vi.mock("@/hooks/useVoiceChatMessages", () => ({
     beginTurn: vi.fn(),
     appendAssistantDelta: vi.fn(),
     finalizeAssistant: vi.fn(),
-    failTurn: vi.fn(),
+    failTurn: voice.failTurn,
     abandonTurn: vi.fn()
   })
 }))
@@ -366,9 +376,9 @@ vi.mock("@/hooks/useTldwAudioStatus", () => ({
 vi.mock("@/hooks/useAntdNotification", () => ({
   useAntdNotification: () => ({
     success: vi.fn(),
-    error: vi.fn(),
+    error: voice.errorToast,
     info: vi.fn(),
-    warning: vi.fn()
+    warning: voice.warningToast
   })
 }))
 
@@ -855,6 +865,7 @@ describe("PlaygroundForm voice visibility", () => {
     messageOptionOverrides.base = createMessageOptionState()
     messageOptionOverrides.value = {}
     navigateMock.mockClear()
+    Object.values(voice).forEach((mock) => mock.mockClear())
   })
 
   it("hides the main voice button but forwards the shared unavailable reason when voice transport is missing", () => {
@@ -865,6 +876,45 @@ describe("PlaygroundForm voice visibility", () => {
     expect(capturedToolsPopoverProps?.voiceChatUnavailableReason).toBe(
       "This server does not advertise voice conversation streaming."
     )
+  })
+
+  it.each([
+    ["websocket disconnected at wss://private.test/stream", undefined, "voice_chat_disconnected",
+      "Voice chat disconnected. Check the server connection and try again."],
+    ["Voice chat websocket error", undefined, "voice_chat_error",
+      "Voice chat stopped. Check the server connection and try again."],
+    ["Invalid or expired credentials", {}, "voice_chat_error",
+      "Voice chat stopped. Sign in again or check your API key in Settings."],
+    ["Private speech model diagnostic", { code: "model_unavailable" }, "voice_chat_error",
+      "Voice chat stopped. Check the transcription model in Settings, then try again."],
+    ["TTS failed at /tmp/provider-secret", { code: "tts_error" }, "voice_chat_tts_error",
+      "Could not play the voice reply. Check your speech model and voice in Settings, then try again."],
+    ["Browser message containing a private device name", new DOMException("private device", "NotAllowedError"), "voice_chat_error",
+      "Could not access the microphone. Allow microphone access in your browser, then try again."],
+    ["Provider debug information", { code: "rate_limited" }, "voice_chat_error",
+      "Voice chat stopped. Wait a moment and try again."]
+  ])("shows recovery and closes the turn when voice chat fails with %s", (message, cause, reason, description) => {
+    render(<PlaygroundForm droppedFiles={[]} />)
+    const callbacks: VoiceOptions = voice.captureCallbacks.mock.lastCall?.[0]
+
+    act(() => callbacks.onError?.(message, cause))
+
+    expect(voice.errorToast).toHaveBeenCalledWith({ message: "Voice chat error", description })
+    expect(voice.failTurn).toHaveBeenCalledWith(reason)
+  })
+
+  it.each([
+    ["vad_unavailable", "Voice chat may miss when you stop speaking. If your turn doesn't send, type it in Chat."],
+    ["persistence_unavailable", "This voice turn may be missing from chat history. Copy anything you want to keep."],
+    ["unknown-warning-with-debug-text", "Voice chat is still running. If it stops responding, start it again."]
+  ])("explains a voice warning without closing the turn (%s)", (warningType, description) => {
+    render(<PlaygroundForm droppedFiles={[]} />)
+    const callbacks: VoiceOptions = voice.captureCallbacks.mock.lastCall?.[0]
+
+    act(() => callbacks.onWarning?.(warningType))
+
+    expect(voice.warningToast).toHaveBeenCalledWith({ message: "Voice chat warning", description })
+    expect(voice.failTurn).not.toHaveBeenCalled()
   })
 
   it("shows the most recent chat error above the composer with a diagnostics action", async () => {

@@ -8,6 +8,7 @@ import type { TtsClip, TtsClipSegment } from "@/db/dexie/types"
 import { clearTtsClips, deleteTtsClip } from "@/db/dexie/tts-clips"
 import { downloadBlob } from "@/utils/download-blob"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
+import { describeClipPlaybackError } from "@/utils/server-error-message"
 
 const formatTimestamp = (value: number) => {
   const date = new Date(value)
@@ -93,7 +94,10 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
         const audio = new Audio(url)
         audioRef.current = audio
         audio.playbackRate = playbackRate
+        let finished = false
         const finish = (err?: unknown) => {
+          if (finished) return
+          finished = true
           URL.revokeObjectURL(url)
           audio.onended = null
           audio.onerror = null
@@ -148,18 +152,18 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
           await playBlob(segment.blob, clip.playbackSpeed || 1, controller.signal)
         }
       } catch (error) {
-        notification.error({
-          message: t("playground:tts.playErrorTitle", "Error"),
-          description:
-            error instanceof Error
-              ? error.message
-              : t(
-                  "playground:tts.playErrorDescription",
-                  "Something went wrong while trying to play the audio"
-                )
-        })
+        if (abortRef.current === controller) {
+          notification.error({
+            message: t("playground:tts.playErrorTitle", "Error"),
+            description: describeClipPlaybackError(error, t)
+          })
+        }
       } finally {
-        setPlayingClipId(null)
+        if (abortRef.current === controller) {
+          abortRef.current = null
+          audioRef.current = null
+          setPlayingClipId(null)
+        }
       }
     },
     [notification, playBlob, playingClipId, stopPlayback, t]

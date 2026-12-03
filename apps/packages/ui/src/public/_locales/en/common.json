@@ -779,6 +779,75 @@
   "requestError_reviewFollowUpResearch": {
     "message": "Check linked research runs before starting another."
   },
+  "requestError_allowMicrophone": {
+    "message": "Allow microphone access in your browser, then try again."
+  },
+  "requestError_chooseMicrophone": {
+    "message": "Connect a microphone or choose another input, then try again."
+  },
+  "requestError_checkMicrophone": {
+    "message": "Check the microphone in your device settings, then try again."
+  },
+  "requestError_checkVoiceSpeech": {
+    "message": "Check your speech model and voice in Settings, then try again."
+  },
+  "requestError_chooseAnotherChatModel": {
+    "message": "Choose another chat model and try again."
+  },
+  "requestError_checkVoiceProviderCredentials": {
+    "message": "Check the credentials for your chat provider in Settings."
+  },
+  "requestError_checkAudioLimits": {
+    "message": "Check the audio limits for your account before trying again."
+  },
+  "requestError_checkDictationModel": {
+    "message": "Check the transcription model in Settings, then try again."
+  },
+  "requestError_checkDictationAvailability": {
+    "message": "Check that your server supports dictation."
+  },
+  "requestError_retryDictationSpeech": {
+    "message": "Speak into the microphone and try again."
+  },
+  "requestError_dictationFailed": {
+    "message": "Could not transcribe your speech."
+  },
+  "requestError_allowClipPlayback": {
+    "message": "Allow audio playback in your browser, then try again."
+  },
+  "requestError_downloadClipForPlayback": {
+    "message": "Download it and open it in another audio player."
+  },
+  "requestError_microphoneUnavailable": {
+    "message": "Could not access the microphone."
+  },
+  "requestError_voiceChatDisconnected": {
+    "message": "Voice chat disconnected."
+  },
+  "requestError_voiceChatConnectionFailed": {
+    "message": "Could not connect to voice chat."
+  },
+  "requestError_voiceChatSpeechSetup": {
+    "message": "Voice chat needs a supported speech model and voice."
+  },
+  "requestError_voiceReplyAudioFailed": {
+    "message": "Could not play the voice reply."
+  },
+  "requestError_voiceChatStopped": {
+    "message": "Voice chat stopped."
+  },
+  "requestError_voiceChatAutoSendUnavailable": {
+    "message": "Voice chat may miss when you stop speaking. If your turn doesn't send, type it in Chat."
+  },
+  "requestError_voiceChatHistoryUnavailable": {
+    "message": "This voice turn may be missing from chat history. Copy anything you want to keep."
+  },
+  "requestError_voiceChatWarning": {
+    "message": "Voice chat is still running. If it stops responding, start it again."
+  },
+  "requestError_clipPlayFailed": {
+    "message": "Could not play this clip."
+  },
   "requestError_chatMessageNotAdded": {
     "message": "Your message wasn't added to the chat."
   },
