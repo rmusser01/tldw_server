@@ -6,7 +6,7 @@ import { createContinueSavedReply, savedReplyActionFeedback } from "./native-his
 import { captureChatDraftSource } from "./chat-draft-transition"
 import { bindActorSceneAfterLoad, captureActorSceneSend, type ActorSceneSend } from "./actor-scene-source"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
-import { formatServerRequestErrorToast } from "@/utils/server-error-message"
+import { describeChatRequestScopeChange } from "@/utils/server-error-message"
 import type { GreetingSeed } from "@/utils/character-greetings"
 import {
   captureLocalMutationOwner,
@@ -79,7 +79,7 @@ import { type UploadedFile } from "@/db/dexie/types"
 import type { HistoryTurnRecoveryEntry } from "@/services/history-turn-keep"
 import { buildAssistantErrorContent, decodeChatErrorPayload } from "@/utils/chat-error-message"
 import { dispatchChatRouteReplacement } from "@/utils/character-chat-mode-intent"
-import { buildCharacterChatAssistantErrorContent, classifyCharacterChatFailureRecovery } from "./useCharacterChatMode"
+import { buildCharacterChatAssistantErrorContent, classifyCharacterChatFailureRecovery, formatCharacterChatFailureToast } from "./useCharacterChatMode"
 import { detectCharacterMood } from "@/utils/character-mood"
 import { WEBUI_CHARACTER_CHAT_SOURCE } from "@/utils/character-chat-session"
 import {
@@ -548,14 +548,6 @@ type UseChatActionsOptions = {
   visualIdentityManualExpressionOverride?: string | null;
   setVisualIdentityManualExpressionOverride?: (expressionKey: string) => void;
 };
-
-const describeChatRequestScopeChange = (error: unknown, t: TFunction, beforeAdmission = false): string | null => {
-  if (!isRequestConfigScopeChangedError(error)) return null
-  const summary = beforeAdmission
-    ? t("common:requestError.chatMessageNotAdded", "Your message wasn't added to the chat.")
-    : t("common:requestError.chatRequestFailed", "Could not complete the chat request.")
-  return formatServerRequestErrorToast(error, summary, t)
-}
 
 export const useChatActions = ({
   t,
@@ -3274,14 +3266,7 @@ export const useChatActions = ({
         return chatSubmitSkipped("Request scope changed")
       }
       if (!errorSave) {
-        const isInactivityTimeout =
-          e instanceof Error && (e as any).name === "StreamInactivityTimeout"
-        notification.error({
-          message: isInactivityTimeout
-            ? t("playground:streamTimeout", { defaultValue: "Stream timed out" })
-            : t("error"),
-          description: e instanceof Error ? e.message : t("somethingWentWrong")
-        })
+        notification.error(formatCharacterChatFailureToast(e, t))
       }
       setIsProcessing(false)
       setStreaming(false)

@@ -2809,7 +2809,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       const resolvedLabel = toConversationLabel(chat)
       if (resolvedLabel) rememberConversationLabel(conversationId, resolvedLabel)
     } catch (error) {
-      if (isCurrent()) message.error(error instanceof Error ? error.message : t("option:notesSearch.openConversationError", { defaultValue: "Failed to open linked conversation." }))
+      if (isCurrent()) reportNotesRequestError(error, "option:notesSearch.openConversationError", "Could not open the linked chat.")
     } finally {
       stopWatchingChat()
       stopWatchingAuthority?.()

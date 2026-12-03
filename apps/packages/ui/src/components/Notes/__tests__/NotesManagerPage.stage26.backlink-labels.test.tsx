@@ -440,6 +440,22 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     expect(mockBgRequest.mock.calls.some(([request]) => request?.path === "/api/v1/notes/note-backlink-1")).toBe(false)
   })
 
+  it("keeps Notes open and explains a denied linked chat request", async () => {
+    configureCommonRequests("conv-denied")
+    mockGetChat.mockResolvedValue({ id: "conv-denied", title: "Linked chat" })
+    mockListChatMessages.mockRejectedValueOnce(Object.assign(new Error("chat_access_denied GET /api/v1/chat/conv-denied"), {
+      status: 403
+    }))
+
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-from-chat-note-backlink-1"))
+
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith(
+      "Could not open the linked chat. Your account does not have permission for this action."
+    ))
+    expect(mockNavigate).not.toHaveBeenCalled()
+  })
+
   it("opens linked conversations in the same tab by default", async () => {
     configureCommonRequests("conv-same-tab")
     mockGetChat.mockResolvedValue({

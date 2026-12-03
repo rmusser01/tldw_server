@@ -5,6 +5,7 @@ import { serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import type { AssistantSelection } from "@/types/assistant-selection"
 import type { EffectiveAssistantState } from "@/hooks/chat/effective-assistant-state"
 import type { SelectedChatModelValidationResult } from "@/utils/chat-model-validation"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -1321,6 +1322,33 @@ describe("useMessage legacy Sidepanel Service Prompts", () => {
     const snapshot = await mocks.loadServicePromptSnapshot.mock.results[0].value
     expect(Object.isFrozen(snapshot)).toBe(true)
     expect(Object.isFrozen(snapshot.definitions)).toBe(true)
+  })
+
+  it.each(["rag", "vision"] as const)("returns a still-owned side-panel draft after a scope refusal before %s sends", async chatMode => {
+    mocks.loadServicePromptSnapshot.mockRejectedValueOnce(createServicePromptScopeChangedError("request_config_scope_changed"))
+    const { result } = renderHook(() => useMessage())
+
+    let outcome!: Awaited<ReturnType<typeof result.current.onSubmit>>
+    await act(async () => {
+      outcome = await result.current.onSubmit({
+        message: "Question to keep", image: "", controller: new AbortController(), requestOverrides: { chatMode }
+      })
+    })
+
+    const description = "Your message wasn't added to the chat. The active server or account changed. Reopen the page and try again."
+    expect(outcome).toMatchObject({ status: "failed", restoreDraft: true, errorMessage: description })
+    const sourceIsCurrent = outcome?.status === "failed" ? outcome.restoreDraftIsCurrent : undefined
+    expect(sourceIsCurrent?.()).toBe(true)
+    const { restoreRevision } = usePlaygroundSessionStore.getState()
+    try {
+      act(() => usePlaygroundSessionStore.setState({ restoreRevision: restoreRevision + 1 }))
+      expect(sourceIsCurrent?.()).toBe(false)
+    } finally {
+      act(() => usePlaygroundSessionStore.setState({ restoreRevision }))
+    }
+    expectNoMessageMutation()
+    expect(mocks.promptForRag).not.toHaveBeenCalled()
+    expect(mocks.notification.error).toHaveBeenCalledWith({ message: "error", description })
   })
 
   it("blocks unresolved supported-server migration with a Workflow prompts link", async () => {
