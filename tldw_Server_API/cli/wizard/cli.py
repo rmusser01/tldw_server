@@ -10,6 +10,7 @@ import socket
 import subprocess  # nosec B404
 import sys
 import time
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from . import profiles as profile_utils
 from .utils import detect as detect_utils
 from .utils import env as env_utils
 from .utils import files as files_utils
+from .utils import format as format_utils
 from .utils import git as git_utils
 
 app = typer.Typer(add_completion=False, no_args_is_help=True, help="tldw_server setup wizard CLI")
@@ -1516,24 +1518,34 @@ def format(
     json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON output"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview actions without writing"),
 ):
-    """Format changed files with Black/Ruff when available (scaffold)."""
-    base = Path.cwd()
-    actions: dict[str, Any] = {"formatted": []}
-    if git_utils.is_git_repo(base):
-        changed = git_utils.changed_or_untracked_files(base)
-        if changed:
-            try:
-                if dry_run:
-                    actions["would_format"] = changed
-                else:
-                    from .utils import format as format_utils
+    """Run available Black and Ruff tools on changed Python files from the Git root.
 
-                    format_utils.maybe_format(changed)
-                    actions["formatted"] = changed
-            except _WIZARD_NONCRITICAL_EXCEPTIONS as e:
-                actions["error"] = str(e)
-    result = {"command": "format", "status": "ok", "actions": actions, "dry_run": dry_run}
+    Checked files passed all available tools. Formatted files changed on disk.
+    A dry run lists eligible files without running the tools.
+    """
+    base = Path.cwd()
+    summary = format_utils.FormatResult()
+    notes = []
+    if git_utils.is_git_repo(base):
+        try:
+            summary = format_utils.maybe_format(git_utils.changed_or_untracked_files(base), dry_run=dry_run)
+        except subprocess.CalledProcessError as exc:
+            summary.error = f"git status exited {exc.returncode}: {os.fsdecode(exc.stderr or b'').strip()}"
+        except OSError as exc:
+            summary.error = str(exc)
+    else:
+        notes.append("Formatting skipped outside a Git root.")
+    failed = bool(summary.error or summary.failed)
+    result = {
+        "command": "format",
+        "status": "error" if failed else "ok",
+        "actions": asdict(summary),
+        "dry_run": dry_run,
+        "notes": notes,
+    }
     _emit(result, json_out)
+    if failed:
+        raise typer.Exit(1)
 
 
 @app.command()
