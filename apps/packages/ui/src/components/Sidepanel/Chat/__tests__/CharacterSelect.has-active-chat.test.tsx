@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent, render, waitFor } from "@testing-library/react"
+import type { MenuProps } from "antd"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 // Real zustand store so the derived-boolean selector semantics (re-render only
@@ -11,13 +12,26 @@ const dropdownRenders = vi.hoisted(() => ({ count: 0 }))
 const useQueryMock = vi.hoisted(() => vi.fn())
 const importCharacterFile = vi.hoisted(() => vi.fn())
 const notifyError = vi.hoisted(() => vi.fn())
+const notifyWarning = vi.hoisted(() => vi.fn())
 const confirmImageOnly = vi.hoisted(() => vi.fn(async () => true))
+const characters = vi.hoisted(() => ({
+  selected: null as { id: string; name: string; version: number; extensions: unknown } | null,
+  get: vi.fn(),
+  update: vi.fn(),
+  refetch: vi.fn(),
+  queryClient: {
+    getQueriesData: vi.fn(),
+    setQueriesData: vi.fn(),
+    setQueryData: vi.fn(),
+    invalidateQueries: vi.fn()
+  }
+}))
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string | { defaultValue?: string }) => {
+    t: (key: string, fallback?: string | { defaultValue?: string; mood?: string }) => {
       if (typeof fallback === "string") return fallback
-      if (fallback?.defaultValue) return fallback.defaultValue
+      if (fallback?.defaultValue) return fallback.defaultValue.replace("{{mood}}", fallback.mood ?? "")
       return key
     }
   })
@@ -25,7 +39,7 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("@tanstack/react-query", () => ({
   useQuery: (...args: unknown[]) => useQueryMock(...args),
-  useQueryClient: () => ({ invalidateQueries: vi.fn() })
+  useQueryClient: () => characters.queryClient
 }))
 
 vi.mock("@plasmohq/storage/hook", async () => {
@@ -50,9 +64,14 @@ vi.mock("antd", async () => {
   // Render counter: the antd Dropdown mock re-renders exactly once per
   // CharacterSelect render (its children element is recreated each render),
   // so its invocation count observes CharacterSelect re-renders.
-  const Dropdown = ({ children }: { children?: React.ReactNode }) => {
+  const Dropdown = ({ children, menu }: { children?: React.ReactNode; menu?: MenuProps }) => {
     dropdownRenders.count += 1
-    return <>{children ?? null}</>
+    return <>{children}{menu?.items?.map(item => {
+      if (!item || !("label" in item) || item.type === "group" || item.type === "submenu") return null
+      return <div key={item.key} onClick={() => {
+        if ("onClick" in item && item.onClick) item.onClick({ key: String(item.key) } as Parameters<NonNullable<MenuProps["onClick"]>>[0])
+      }}>{item.label}</div>
+    })}</>
   }
   const Tooltip = ({ children }: { children?: React.ReactNode }) => (
     <>{children ?? null}</>
@@ -77,6 +96,8 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     initialize: vi.fn(async () => null),
     importCharacterFile,
+    getCharacter: characters.get,
+    updateCharacter: characters.update,
     listPersonaProfiles: vi.fn(async () => []),
     fetchWithAuth: vi.fn(async () => ({ ok: false, json: async () => [], text: async () => "" }))
   }
@@ -91,13 +112,6 @@ vi.mock("@/hooks/useServerCapabilities", () => ({
 vi.mock("@/utils/character-greetings", () => ({
   collectGreetings: vi.fn(() => []),
   pickGreeting: vi.fn(() => null)
-}))
-
-vi.mock("@/utils/character-mood", () => ({
-  CHARACTER_MOOD_OPTIONS: [],
-  getCharacterMoodImagesFromExtensions: vi.fn(() => ({})),
-  removeCharacterMoodImage: vi.fn(),
-  upsertCharacterMoodImage: vi.fn()
 }))
 
 vi.mock("@/utils/message-steering", () => ({
@@ -118,7 +132,7 @@ vi.mock("@/hooks/useAntdNotification", () => ({
   useAntdNotification: () => ({
     success: vi.fn(),
     error: notifyError,
-    warning: vi.fn(),
+    warning: notifyWarning,
     info: vi.fn()
   })
 }))
@@ -137,7 +151,7 @@ vi.mock("@/hooks/useConfirmModal", () => ({
 }))
 
 vi.mock("@/hooks/useSelectedCharacter", () => ({
-  useSelectedCharacter: () => [null, vi.fn(async () => undefined)]
+  useSelectedCharacter: () => [characters.selected, vi.fn(async () => undefined)]
 }))
 
 vi.mock("@/hooks/useSelectedAssistant", () => ({
@@ -187,13 +201,44 @@ const pickCharacterFile = (container: HTMLElement, file: File) => {
   fireEvent.change(input, { target: { files: [file] } })
 }
 
+const characterWithPortrait = {
+  id: "guide",
+  name: "Guide",
+  version: 7,
+  extensions: { tldw: { mood_images: { happy: "https://example.test/happy.png" } } }
+}
+
+const replaceHappyPortrait = (container: HTMLElement) => {
+  fireEvent.click(screen.getByText("Replace Happy mood portrait"))
+  const input = Array.from(container.querySelectorAll<HTMLInputElement>('input[accept^="image/"]')).at(-1)
+  if (!input) throw new Error("Mood portrait input is missing")
+  fireEvent.change(input, { target: { files: [new File(["image"], "happy.png", { type: "image/png" })] } })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  importCharacterFile.mockReset()
+  resetStore()
+  dropdownRenders.count = 0
+  characters.selected = null
+  characters.get.mockReset().mockResolvedValue(characterWithPortrait)
+  characters.update.mockReset().mockResolvedValue(characterWithPortrait)
+  characters.refetch.mockReset().mockResolvedValue({ isError: false })
+  characters.queryClient.getQueriesData.mockReset().mockReturnValue([])
+  useQueryMock.mockImplementation(({ queryKey }: { queryKey: string[] }) => ({
+    data: queryKey[0] === "persona-profiles" || !characters.selected ? [] : [characters.selected],
+    isLoading: false,
+    refetch: characters.refetch
+  }))
+})
+
 describe.each([
   {
     label: "Sidepanel/Chat/CharacterSelect",
     mount: () =>
       render(
         <SidepanelCharacterSelect
-          selectedCharacterId={null}
+          selectedCharacterId={characters.selected?.id ?? null}
           setSelectedCharacterId={vi.fn()}
         />
       )
@@ -203,18 +248,6 @@ describe.each([
     mount: () => render(<CommonCharacterSelect />)
   }
 ])("$label", ({ mount }) => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    importCharacterFile.mockReset()
-    resetStore()
-    dropdownRenders.count = 0
-    useQueryMock.mockImplementation(() => ({
-      data: [],
-      isLoading: false,
-      refetch: vi.fn()
-    }))
-  })
-
   it.each([
     [401, "Sign in again or check your API key in Settings."],
     [400, "Check that the file is a valid character card, or choose another file."],
@@ -248,6 +281,69 @@ describe.each([
     }))
     expect(confirmImageOnly).toHaveBeenCalledOnce()
     expect(importCharacterFile).toHaveBeenNthCalledWith(2, image, { allowImageOnly: true })
+  })
+
+  it("explains a rejected portrait replacement with shared account guidance", async () => {
+    characters.selected = characterWithPortrait
+    characters.update.mockRejectedValueOnce(Object.assign(new Error("Private character write failure"), { status: 403 }))
+    const { container } = mount()
+    replaceHappyPortrait(container)
+
+    await waitFor(() => expect(notifyError).toHaveBeenCalledExactlyOnceWith({
+      message: "Error",
+      description: "Could not confirm the character portrait change. Your account does not have permission for this action."
+    }))
+    expect(characters.update).toHaveBeenCalledWith("guide", expect.any(Object), 7)
+    expect(characters.refetch).not.toHaveBeenCalled()
+  })
+
+  it("suggests another file when the browser cannot read the portrait image", async () => {
+    characters.selected = characterWithPortrait
+    const read = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementationOnce(() => {
+      throw new Error("Private browser file failure")
+    })
+    try {
+      const { container } = mount()
+      replaceHappyPortrait(container)
+      await waitFor(() => expect(notifyError).toHaveBeenCalledExactlyOnceWith({
+        message: "Error",
+        description: "Could not read this image. Choose another image and try again."
+      }))
+      expect(characters.get).not.toHaveBeenCalled()
+    } finally {
+      read.mockRestore()
+    }
+  })
+
+  it("asks for a fresh list when another update prevents portrait removal", async () => {
+    characters.selected = characterWithPortrait
+    characters.update.mockRejectedValueOnce(Object.assign(new Error("Private version conflict"), { status: 409 }))
+    mount()
+    fireEvent.click(screen.getByText("Remove Happy mood portrait"))
+
+    await waitFor(() => expect(notifyError).toHaveBeenCalledExactlyOnceWith({
+      message: "Error",
+      description: "Could not confirm the character portrait change. Reload the character list before trying again."
+    }))
+    expect(characters.update).toHaveBeenCalledWith("guide", { extensions: {} }, 7)
+  })
+
+  it.each(["replacement", "removal"])("confirms portrait %s when only the list refresh fails", async change => {
+    characters.selected = characterWithPortrait
+    const refreshError = new Error("Private request failure during refresh")
+    characters.refetch.mockImplementationOnce(async ({ throwOnError }: { throwOnError?: boolean }) => {
+      if (throwOnError) throw refreshError
+      return { isError: true, error: refreshError }
+    })
+    const { container } = mount()
+    if (change === "replacement") replaceHappyPortrait(container)
+    else fireEvent.click(screen.getByText("Remove Happy mood portrait"))
+
+    await waitFor(() => expect(notifyWarning).toHaveBeenCalledExactlyOnceWith({
+      message: "Portrait change saved. Reload the page to see the latest portrait."
+    }))
+    expect(characters.update).toHaveBeenCalledOnce()
+    expect(notifyError).not.toHaveBeenCalled()
   })
 
   it("does not re-render on last-message text changes and re-renders only when hasActiveChat flips", async () => {
@@ -299,4 +395,21 @@ describe.each([
     })
     expect(dropdownRenders.count).toBeGreaterThan(withUser)
   })
+})
+
+it("restores the full Chat favorite cache and explains a failed write", async () => {
+  characters.selected = characterWithPortrait
+  const key = ["tldw:listCharacters"]
+  const original = [characterWithPortrait]
+  characters.queryClient.getQueriesData.mockReturnValue([[key, original]])
+  characters.update.mockRejectedValueOnce(Object.assign(new Error("Private favorite failure"), { status: 401 }))
+  render(<CommonCharacterSelect />)
+  fireEvent.click(screen.getByRole("button", { name: "Add to favorites" }))
+
+  await waitFor(() => expect(notifyError).toHaveBeenCalledExactlyOnceWith({
+    message: "Error",
+    description: "Could not confirm the favorite change. Sign in again or check your API key in Settings."
+  }))
+  expect(characters.queryClient.setQueriesData).toHaveBeenCalledOnce()
+  expect(characters.queryClient.setQueryData).toHaveBeenCalledExactlyOnceWith(key, original)
 })
