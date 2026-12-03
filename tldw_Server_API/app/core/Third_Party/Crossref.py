@@ -5,10 +5,11 @@ standardized return signatures expected by the API layer.
 """
 from __future__ import annotations
 
-import contextlib
 from typing import Any
 
-from tldw_Server_API.app.core.http_client import fetch, fetch_json
+from tldw_Server_API.app.core.exceptions import ThirdPartyHTTPStatusError
+from tldw_Server_API.app.core.http_client import RetryPolicy, fetch, fetch_json
+from tldw_Server_API.app.core.Third_Party._http_helpers import ProviderHTTPError, check_provider_status
 
 BASE_URL = "https://api.crossref.org"
 
@@ -112,18 +113,21 @@ def search_crossref(
         return None, 0, "Crossref request failed."
 
 
-def get_crossref_by_doi(doi: str) -> tuple[dict | None, str | None]:
+def get_crossref_by_doi(doi: str, *, retry: RetryPolicy | None = None) -> tuple[dict | None, str | None]:
     try:
         doi_clean = doi.strip()
         url = f"{BASE_URL}/works/{doi_clean}"
-        r = fetch(method="GET", url=url, timeout=20)
-        if r.status_code == 404:
-            with contextlib.suppress(Exception):
-                r.close()
+        response = fetch(method="GET", url=url, timeout=20, retry=retry)
+        try:
+            check_provider_status(response)
+            data = response.json() or {}
+            return _normalize_item(data.get("message") or {}), None
+        finally:
+            response.close()
+    except ThirdPartyHTTPStatusError as exc:
+        if exc.status_code == 404:
             return None, None
-        data = r.json() or {}
-        msg = (data.get("message") or {})
-        return _normalize_item(msg), None
+        return None, ProviderHTTPError("Crossref", exc)
     except TimeoutError:
         return None, "Crossref request timed out."
     except Exception:

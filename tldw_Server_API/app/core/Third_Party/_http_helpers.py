@@ -3,7 +3,28 @@ from __future__ import annotations
 from typing import Any
 
 from tldw_Server_API.app.core.exceptions import JSONDecodeError, ThirdPartyHTTPStatusError
-from tldw_Server_API.app.core.http_client import fetch
+from tldw_Server_API.app.core.http_client import SyncResponseLike, fetch
+
+
+def check_provider_status(response: SyncResponseLike) -> None:
+    """Preserve the retry hint before the provider response is closed."""
+    if response.status_code >= 400:
+        raise ThirdPartyHTTPStatusError(
+            response.status_code,
+            getattr(response, "reason_phrase", "") or None,
+            retry_after=getattr(response, "headers", {}).get("retry-after"),
+        )
+
+
+class ProviderHTTPError(str):
+    """A safe error message retaining the retry header for in-process callers."""
+
+    retry_after: str | None
+
+    def __new__(cls, provider: str, error: ThirdPartyHTTPStatusError) -> ProviderHTTPError:
+        message = super().__new__(cls, f"{provider} HTTP Error: {error.status_code}")
+        message.retry_after = error.retry_after
+        return message
 
 
 def fetch_json_checked(
@@ -16,11 +37,7 @@ def fetch_json_checked(
 ) -> Any:
     response = fetch(method=method, url=url, **kwargs)
     try:
-        if response.status_code >= 400:
-            raise ThirdPartyHTTPStatusError(
-                response.status_code,
-                getattr(response, "reason_phrase", "") or None,
-            )
+        check_provider_status(response)
         content_type = (response.headers.get("content-type") or "").lower()
         if require_json_ct and "application/json" not in content_type:
             raise JSONDecodeError("Response is not application/json")

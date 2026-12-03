@@ -161,7 +161,7 @@ async def test_ingest_batch_routes_arxiv_items_through_media_repository(
     async def _fake_download_pdf_bytes(url, **kwargs):
         return b"%PDF-1.5\n..."
 
-    def _fake_fetch_arxiv_xml(arxiv_id):
+    def _fake_fetch_arxiv_xml(arxiv_id, **_kwargs):
         return "<feed></feed>"
 
     def _fake_parse_arxiv_feed(xml_content: bytes):
@@ -186,7 +186,7 @@ async def test_ingest_batch_routes_arxiv_items_through_media_repository(
 
     from tldw_Server_API.app.core.Third_Party import Arxiv as _Arxiv
 
-    monkeypatch.setattr(_Arxiv, "fetch_arxiv_xml", _fake_fetch_arxiv_xml)
+    monkeypatch.setattr(_Arxiv, "_fetch_arxiv_xml", _fake_fetch_arxiv_xml)
     monkeypatch.setattr(_Arxiv, "parse_arxiv_feed", _fake_parse_arxiv_feed)
     monkeypatch.setattr(_Arxiv, "fetch_arxiv_pdf_url", lambda arxiv_id: None)
 
