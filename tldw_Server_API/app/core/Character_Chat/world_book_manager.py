@@ -29,7 +29,9 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from itertools import batched
 from typing import Any, Optional, Union
 
 import regex as _regex
@@ -45,8 +47,8 @@ except ImportError:
 from tldw_Server_API.app.core.Character_Chat.constants import (
     MAX_BOOK_CACHE_SIZE,
     MAX_ENTRY_CACHE_SIZE,
-    MAX_REGEX_MATCH_TIME_MS,
     MAX_RECURSIVE_DEPTH,
+    MAX_REGEX_MATCH_TIME_MS,
     safe_parse_json_dict,
     safe_parse_json_list,
 )
@@ -54,15 +56,46 @@ from tldw_Server_API.app.core.Character_Chat.constants import (
 # Import shared regex safety utilities
 from tldw_Server_API.app.core.Character_Chat.regex_safety import (
     safe_compile_regex as _safe_compile_regex,
+)
+from tldw_Server_API.app.core.Character_Chat.regex_safety import (
     validate_regex_safety as _validate_regex_safety,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, ConstraintViolationError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
+
+_WORLD_BOOK_BATCH_SIZE = 200
+_ENTRY_INSERT = """
+    INSERT INTO world_book_entries
+    (world_book_id, keywords, content, priority, enabled, case_sensitive, regex_match, whole_word_match, metadata)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+@contextmanager
+def _batch_savepoint(conn):
+    """Keep batch failures local to this operation on either database."""
+    conn.execute("SAVEPOINT world_book_batch")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK TO SAVEPOINT world_book_batch")
+        conn.execute("RELEASE SAVEPOINT world_book_batch")
+        raise
+    else:
+        conn.execute("RELEASE SAVEPOINT world_book_batch")
+
+
+def _entry_priority(value: Any) -> int:
+    try:
+        return max(0, min(100, int(value)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
 
 # Whitelisted field names for dynamic UPDATE statements (SQL injection prevention)
 _WORLD_BOOK_UPDATE_FIELDS = frozenset({
@@ -1098,6 +1131,42 @@ class WorldBookService:
 
     # --- World Book CRUD Operations ---
 
+    @contextmanager
+    def _batch_transaction(self):
+        """Roll back the batch even when a caller catches a failure inside its own transaction."""
+        with self.db.transaction(preserve_existing=True) as conn, _batch_savepoint(conn):
+            yield conn
+        self._invalidate_cache()
+
+    def _locked_book(self, conn, column: str, value: int | str):
+        lookup = {"id": "id = ?", "name": "name = ?"}[column]
+        owner_filter, owner_params = self._owner_filter()
+        lock = " FOR UPDATE" if self.db.backend_type == BackendType.POSTGRESQL else ""
+        sql = ("SELECT * FROM world_books WHERE " + lookup + " AND deleted = ? AND " + owner_filter + lock)  # nosec B608
+        row = conn.execute(sql, (value, False, *owner_params)).fetchone()
+        return dict(row) if row is not None else None
+
+    def _insert_book(self, conn, data: Mapping[str, Any]) -> int | None:
+        """Use the owner/name uniqueness constraint to settle simultaneous imports."""
+        params = (
+            data["name"], data.get("description"), data.get("scan_depth", 3), data.get("token_budget", 500),
+            _coerce_metadata_bool(data.get("recursive_scanning"), default=False),
+            _coerce_metadata_bool(data.get("enabled"), default=True),
+        )
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            cursor = conn.execute(
+                "INSERT INTO world_books (name, description, scan_depth, token_budget, recursive_scanning, enabled, client_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (client_id, name) DO NOTHING RETURNING id",
+                (*params, str(self.db.client_id)),
+            )
+            row = cursor.fetchone()
+            return int(row["id"]) if row is not None else None
+        cursor = conn.execute(
+            "INSERT INTO world_books (name, description, scan_depth, token_budget, recursive_scanning, enabled) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING", params,
+        )
+        return int(cursor.lastrowid) if cursor.rowcount else None
+
     def create_world_book(
         self,
         name: str,
@@ -1130,38 +1199,12 @@ class WorldBookService:
 
         try:
             with self.db.transaction() as conn:
-                insert_sql = """
-                    INSERT INTO world_books
-                    (name, description, scan_depth, token_budget, recursive_scanning, enabled)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                """
-                params = (
-                    name.strip(),
-                    description,
-                    scan_depth,
-                    token_budget,
-                    _coerce_metadata_bool(recursive_scanning, default=False),
-                    _coerce_metadata_bool(enabled, default=True),
-                )
-                if self.db.backend_type == BackendType.POSTGRESQL:
-                    insert_sql = """
-                        INSERT INTO world_books
-                        (name, description, scan_depth, token_budget, recursive_scanning, enabled, client_id)
-                        VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
-                    """
-                    params += (str(self.db.client_id),)
-
-                cursor = conn.execute(insert_sql, params)
-
-                if self.db.backend_type == BackendType.POSTGRESQL:
-                    row = cursor.fetchone()
-                    world_book_id = (row or {}).get("id") if row else None
-                else:
-                    world_book_id = cursor.lastrowid
-
+                world_book_id = self._insert_book(conn, {
+                    "name": name.strip(), "description": description, "scan_depth": scan_depth,
+                    "token_budget": token_budget, "recursive_scanning": recursive_scanning, "enabled": enabled,
+                })
                 if world_book_id is None:
-                    raise CharactersRAGDBError("Database did not return a world book id.")
-
+                    raise ConflictError(f"World book with name '{name}' already exists", "world_books", name)
                 logger.info(f"Created world book '{name}' with ID {world_book_id}")
                 self._invalidate_cache()
                 return int(world_book_id)
@@ -1503,69 +1546,19 @@ class WorldBookService:
         Returns:
             The ID of the created entry
         """
-        if not keywords:
-            # Tests expect ValueError for empty keywords
-            raise ValueError("Entry must have at least one keyword")
-        # Empty content is allowed (store empty string)
-        if content is None:
-            content = ""
+        params = self._entry_values(world_book_id, {
+            "keywords": keywords, "content": content, "priority": priority, "enabled": enabled,
+            "case_sensitive": case_sensitive, "regex_match": regex_match, "whole_word_match": whole_word_match,
+            "metadata": metadata, **kwargs,
+        })
         if self.db.backend_type == BackendType.POSTGRESQL and self.get_world_book(world_book_id) is None:
             raise InputError("World book not found")
-        # Clamp priority to [0, 100]
-        try:
-            priority = int(priority)
-        except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS:
-            priority = 0
-        priority = max(0, min(100, priority))
-
-        # Support per-entry recursive scanning via metadata
-        if 'recursive_scanning' in kwargs:
-            md = dict(metadata or {})
-            md['recursive_scanning'] = _coerce_metadata_bool(
-                kwargs['recursive_scanning'],
-                default=False,
-            )
-            metadata = md
-
-        # Validate regex patterns if regex_match is True (including ReDoS prevention)
-        if regex_match:
-            for keyword in keywords:
-                # Validate regex safety (ReDoS prevention)
-                is_safe, reason = _validate_regex_safety(keyword)
-                if not is_safe:
-                    raise InputError(f"Unsafe regex pattern '{keyword}': {reason}")
-                try:
-                    re.compile(keyword)
-                except re.error as e:
-                    raise InputError(f"Invalid regex pattern '{keyword}': {e}") from e
-
-        keywords_json = json.dumps(keywords)
-        metadata_json = json.dumps(metadata or {})
-
         try:
             with self.db.transaction() as conn:
-                insert_sql = """
-                    INSERT INTO world_book_entries
-                    (world_book_id, keywords, content, priority, enabled,
-                     case_sensitive, regex_match, whole_word_match, metadata)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """
-                params = (
-                    world_book_id,
-                    keywords_json,
-                    content,
-                    priority,
-                    _coerce_metadata_bool(enabled, default=True),
-                    _coerce_metadata_bool(case_sensitive, default=False),
-                    _coerce_metadata_bool(regex_match, default=False),
-                    _coerce_metadata_bool(whole_word_match, default=True),
-                    metadata_json,
-                )
+                insert_sql = _ENTRY_INSERT
                 if self.db.backend_type == BackendType.POSTGRESQL:
                     insert_sql += " RETURNING id"
-
                 cursor = conn.execute(insert_sql, params)
-
                 if self.db.backend_type == BackendType.POSTGRESQL:
                     row = cursor.fetchone()
                     entry_id = (row or {}).get("id") if row else None
@@ -1582,6 +1575,61 @@ class WorldBookService:
         except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error adding world book entry: {e}")
             raise CharactersRAGDBError(f"Error adding world book entry: {e}") from e
+
+    @staticmethod
+    def _entry_values(world_book_id: int, entry: Mapping[str, Any]) -> tuple:
+        """Normalize the effective entry before either a single or batched insert."""
+        keywords = entry.get("keywords")
+        if not isinstance(keywords, list) or not keywords or not all(isinstance(key, str) for key in keywords):
+            raise InputError("Entry must have at least one keyword and all keywords must be strings")
+        content = entry.get("content", "")
+        if content is not None and not isinstance(content, str):
+            raise InputError("World book entry content must be text")
+        metadata = entry.get("metadata")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise InputError("World book entry metadata must be an object")
+        metadata = dict(metadata or {})
+        for flag in ("appendable", "recursive_scanning"):
+            if entry.get(flag) is not None:
+                metadata[flag] = _coerce_metadata_bool(entry[flag], default=False)
+        if entry.get("group") is not None:
+            group = str(entry["group"]).strip()
+            if group:
+                metadata["group"] = group
+            else:
+                metadata.pop("group", None)
+        regex_match = _coerce_metadata_bool(entry.get("regex_match"), default=False)
+        if regex_match:
+            for keyword in keywords:
+                safe, reason = _validate_regex_safety(keyword)
+                if not safe:
+                    raise InputError(f"Unsafe regex pattern '{keyword}': {reason}")
+                try:
+                    re.compile(keyword)
+                except re.error as exc:
+                    raise InputError(f"Invalid regex pattern '{keyword}': {exc}") from exc
+        try:
+            metadata_json = json.dumps(metadata)
+        except (TypeError, ValueError) as exc:
+            raise InputError("World book entry metadata must be JSON serializable") from exc
+        return (
+            world_book_id, json.dumps(keywords), content or "", _entry_priority(entry.get("priority", 0)),
+            _coerce_metadata_bool(entry.get("enabled"), default=True),
+            _coerce_metadata_bool(entry.get("case_sensitive"), default=False), regex_match,
+            _coerce_metadata_bool(entry.get("whole_word_match"), default=True), metadata_json,
+        )
+
+    def _insert_entries(self, conn, world_book_id: int, entries) -> int:
+        count = 0
+        for batch in batched(entries, _WORLD_BOOK_BATCH_SIZE):
+            params = []
+            for entry in batch:
+                if not isinstance(entry, Mapping):
+                    raise InputError("World book entries must be objects")
+                params.append(self._entry_values(world_book_id, entry))
+            conn.executemany(_ENTRY_INSERT, params)
+            count += len(params)
+        return count
 
     def add_world_book_entry(
         self,
@@ -1901,13 +1949,8 @@ class WorldBookService:
                 params.append(content)
 
             if priority is not None:
-                try:
-                    p = int(priority)
-                except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS:
-                    p = 0
-                p = max(0, min(100, p))
                 updates.append("priority = ?")
-                params.append(p)
+                params.append(_entry_priority(priority))
 
             if enabled is not None:
                 updates.append("enabled = ?")
@@ -2328,62 +2371,33 @@ class WorldBookService:
         Returns:
             ID of the imported/merged world book
         """
-        # Support both nested and flattened formats
-        if 'world_book' in data and isinstance(data['world_book'], dict):
-            book_data = data['world_book']
-            entries_data = data.get('entries', [])
-        else:
-            book_data = {k: v for k, v in data.items() if k != 'entries'}
-            entries_data = data.get('entries', [])
+        return self.import_world_book_with_outcome(data, merge_on_conflict)["world_book_id"]
 
-        if not book_data.get("name"):
+    def import_world_book_with_outcome(self, data: dict[str, Any], merge_on_conflict: bool = False) -> dict[str, Any]:
+        """Commit one import and return the outcome observed inside that transaction."""
+        if not isinstance(data, dict):
+            raise InputError("World book import must be an object")
+        book = data["world_book"] if isinstance(data.get("world_book"), dict) else data
+        name = book.get("name")
+        if not isinstance(name, str) or not name.strip():
             raise InputError("World book must have a name")
+        name = name.strip()
+        entries = data.get("entries", [])
+        if not isinstance(entries, list):
+            raise InputError("World book entries must be a list")
 
-        # Check for existing book
-        existing = self.get_world_book(name=book_data["name"])
-
-        if existing:
-            if not merge_on_conflict:
-                raise ConflictError(f"World book '{book_data['name']}' already exists")
-            world_book_id = existing["id"]
-            logger.info(f"Merging into existing world book {world_book_id}")
-        else:
-            # Create new world book
-            world_book_id = self.create_world_book(
-                name=book_data["name"],
-                description=book_data.get("description"),
-                scan_depth=book_data.get("scan_depth", 3),
-                token_budget=book_data.get("token_budget", 500),
-                recursive_scanning=_coerce_metadata_bool(
-                    book_data.get("recursive_scanning", False),
-                    default=False,
-                ),
-                enabled=_coerce_metadata_bool(
-                    book_data.get("enabled", True),
-                    default=True,
-                ),
-            )
-
-        # Import entries
-        for entry_data in entries_data:
-            self.add_entry(
-                world_book_id=world_book_id,
-                keywords=entry_data.get("keywords", []),
-                content=entry_data.get("content", ""),
-                priority=entry_data.get("priority", 0),
-                enabled=_coerce_metadata_bool(entry_data.get("enabled", True), default=True),
-                case_sensitive=_coerce_metadata_bool(entry_data.get("case_sensitive", False)),
-                regex_match=_coerce_metadata_bool(entry_data.get("regex_match", False)),
-                whole_word_match=_coerce_metadata_bool(entry_data.get("whole_word_match", True), default=True),
-                metadata=entry_data.get("metadata", {}),
-                recursive_scanning=_coerce_metadata_bool(
-                    entry_data.get('recursive_scanning', False),
-                    default=False,
-                ),
-            )
-
-        logger.info(f"Imported world book with {len(entries_data)} entries")
-        return world_book_id
+        with self._batch_transaction() as conn:
+            # If an active book already exists, only the entries are merged.
+            existing = self._locked_book(conn, "name", name) if merge_on_conflict else None
+            book_id = existing["id"] if existing else self._insert_book(conn, {**book, "name": name})
+            if book_id is None:
+                # Another importer may have committed after our first read.
+                existing = self._locked_book(conn, "name", name) if merge_on_conflict else None
+                if existing is None:
+                    raise ConflictError(f"World book '{name}' already exists", "world_books", name)
+                book_id = existing["id"]
+            count = self._insert_entries(conn, book_id, entries)
+        return {"world_book_id": book_id, "name": name, "entries_imported": count, "merged": existing is not None}
 
     # --- Helper Methods ---
 
@@ -2558,122 +2572,83 @@ class WorldBookService:
         Returns:
             Number of entries updated
         """
-        try:
-            if not entry_ids:
-                return 0
-            if self.db.backend_type == BackendType.POSTGRESQL and self.get_world_book(world_book_id) is None:
-                return 0
+        return len(self.mutate_entries(entry_ids, world_book_id=world_book_id, enabled=enabled, priority=priority))
 
-            updates = []
-            params = []
-
-            if enabled is not None:
-                updates.append("enabled = ?")
-                params.append(bool(enabled))
-
-            if priority is not None:
-                updates.append("priority = ?")
-                params.append(priority)
-
-            if not updates:
-                return 0
-
+    def mutate_entries(
+        self, entry_ids: Sequence[int], *, world_book_id: int | None = None,
+        enabled: bool | None = None, priority: int | None = None, delete: bool = False,
+    ) -> set[int]:
+        """Return distinct IDs actually affected across this owner's live books."""
+        if delete and (enabled is not None or priority is not None):
+            raise InputError("Delete cannot also set entry fields")
+        if not entry_ids or (not delete and enabled is None and priority is None):
+            return set()
+        updates, params = [], []
+        if enabled is not None:
+            updates.append("enabled = ?")
+            params.append(_coerce_metadata_bool(enabled, default=True))
+        if priority is not None:
+            updates.append("priority = ?")
+            params.append(_entry_priority(priority))
+        if delete:
+            command = "DELETE FROM world_book_entries"
+        else:
             updates.append("last_modified = CURRENT_TIMESTAMP")
+            command = "UPDATE world_book_entries SET " + _build_safe_update_clause(updates, _WORLD_BOOK_ENTRY_UPDATE_FIELDS)  # nosec B608
+        owner, owner_params = self._owner_filter()
+        book_condition = " AND world_book_id = ?" if world_book_id is not None else ""
+        book_params = (world_book_id,) if world_book_id is not None else ()
+        affected: set[int] = set()
 
-            with self.db.transaction() as conn:
-                # Build the IN clause for entry IDs
-                placeholders = ','.join('?' * len(entry_ids))
-                params.extend(entry_ids)
-                params.append(world_book_id)
+        def apply_batch(conn, ids: tuple[int, ...]) -> None:
+            marks = ",".join("?" for _ in ids)
+            sql = (
+                command + " WHERE id IN (" + marks + ") AND world_book_id IN "  # nosec B608 - fixed SQL and bind placeholders
+                "(SELECT id FROM world_books WHERE deleted = ? AND " + owner + ")" + book_condition + " RETURNING id"
+            )
+            try:
+                with _batch_savepoint(conn):
+                    rows = conn.execute(sql, (*params, *ids, False, *owner_params, *book_params)).fetchall()
+            except (sqlite3.IntegrityError, ConstraintViolationError):
+                # Split only a known row constraint failure. Missing/invisible
+                # IDs already return no rows and operational errors roll back all writes.
+                if len(ids) > 1:
+                    midpoint = len(ids) // 2
+                    apply_batch(conn, ids[:midpoint])
+                    apply_batch(conn, ids[midpoint:])
+            else:
+                affected.update(int(row["id"]) for row in rows)
 
-                set_clause = _build_safe_update_clause(updates, _WORLD_BOOK_ENTRY_UPDATE_FIELDS)
-                entry_ids_clause = f"({placeholders})"
-                update_entries_sql_template = """
-                    UPDATE world_book_entries
-                    SET {set_clause}
-                    WHERE id IN {entry_ids_clause}
-                    AND world_book_id = ?
-                    """
-                update_entries_sql = update_entries_sql_template.format_map(locals())  # nosec B608
-                cursor = conn.execute(
-                    update_entries_sql,
-                    params
-                )
-
-                updated_count = cursor.rowcount
-                logger.info(f"Updated {updated_count} entries in world book {world_book_id}")
-                self._invalidate_cache()
-                return updated_count
-
-        except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error bulk updating entries: {e}")
-            raise CharactersRAGDBError(f"Error bulk updating entries: {e}") from e
+        with self._batch_transaction() as conn:
+            batch_size = _WORLD_BOOK_BATCH_SIZE
+            if self.db.backend_type == BackendType.SQLITE:
+                available = conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - len(params) - 1 - len(book_params)
+                batch_size = max(1, min(available, batch_size))
+            for ids in batched(dict.fromkeys(entry_ids), batch_size):
+                apply_batch(conn, ids)
+        return affected
 
     def clone_world_book(self, source_wb_id: int, new_name: str) -> int:
-        """
-        Create a copy of a world book with all its entries.
-
-        Args:
-            source_wb_id: Source world book ID
-            new_name: Name for the cloned world book
-
-        Returns:
-            ID of the new world book
-        """
-        try:
-            # Get source world book
-            source_wb = self.get_world_book(source_wb_id)
-            if not source_wb:
+        """Clone a live book and all its entries in one transaction."""
+        if not isinstance(new_name, str) or not new_name.strip():
+            raise InputError("World book name cannot be empty")
+        with self._batch_transaction() as conn:
+            source = self._locked_book(conn, "id", source_wb_id)
+            if source is None:
                 raise InputError(f"Source world book {source_wb_id} not found")
-
-            # Create new world book
-            new_wb_id = self.create_world_book(
-                name=new_name,
-                description=f"Cloned from {source_wb['name']}",
-                scan_depth=source_wb.get('scan_depth', 3),
-                token_budget=source_wb.get('token_budget', 500),
-                recursive_scanning=source_wb.get('recursive_scanning', False),
-                enabled=source_wb.get('enabled', True)
+            book_id = self._insert_book(conn, {
+                **source, "name": new_name.strip(), "description": f"Cloned from {source['name']}",
+            })
+            if book_id is None:
+                raise ConflictError(f"World book '{new_name}' already exists", "world_books", new_name)
+            # The view's top-level metadata flags are projections with defaults.
+            # Copy the actual stored metadata, including absent optional flags.
+            rows = (
+                {k: v for k, v in entry._d.items() if k not in ("appendable", "recursive_scanning", "group")}
+                for entry in self.get_entries(source_wb_id, enabled_only=False)
             )
-
-            # Get all entries from source world book
-            entries = self.get_entries(source_wb_id, enabled_only=False)
-
-            # Add entries to new world book
-            if entries:
-                with self.db.transaction() as conn:
-                    for entry in entries:
-                        metadata_json = json.dumps(entry.get('metadata') or {})
-
-                        conn.execute(
-                            """
-                            INSERT INTO world_book_entries
-                            (world_book_id, keywords, content, priority, enabled,
-                             case_sensitive, regex_match, whole_word_match, metadata)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                new_wb_id,
-                                json.dumps(entry.get('keywords') or []),
-                                entry.get('content', ''),
-                                int(entry.get('priority', 0)),
-                                _coerce_metadata_bool(entry.get('enabled', True), default=True),
-                                _coerce_metadata_bool(entry.get('case_sensitive', False), default=False),
-                                _coerce_metadata_bool(entry.get('regex_match', False), default=False),
-                                _coerce_metadata_bool(entry.get('whole_word_match', True), default=True),
-                                metadata_json,
-                            ),
-                        )
-
-            logger.info(f"Cloned world book {source_wb_id} to new world book {new_wb_id} with {len(entries)} entries")
-            self._invalidate_cache()
-            return new_wb_id
-
-        except ConflictError:
-            raise
-        except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error cloning world book: {e}")
-            raise CharactersRAGDBError(f"Error cloning world book: {e}") from e
+            self._insert_entries(conn, book_id, rows)
+        return book_id
 
     def close(self):
         """
@@ -2710,22 +2685,14 @@ class WorldBookService:
             raise CharactersRAGDBError(f"Error toggling entry enabled: {e}") from e
 
     def bulk_add_entries(self, world_book_id: int, entries: list[dict[str, Any]]) -> dict[str, int]:
-        added = 0
-        for e in entries:
-            self.add_entry(
-                world_book_id=world_book_id,
-                keywords=e.get('keywords', []),
-                content=e.get('content', ''),
-                priority=e.get('priority', 0),
-                enabled=e.get('enabled', True),
-                case_sensitive=e.get('case_sensitive', False),
-                regex_match=e.get('regex_match', False),
-                whole_word_match=e.get('whole_word_match', True),
-                metadata=e.get('metadata', {}),
-                recursive_scanning=_coerce_metadata_bool(e.get('recursive_scanning', False), default=False),
-            )
-            added += 1
-        return {'added': added}
+        """Add every supplied entry or roll back the entire append."""
+        if not entries:
+            return {"added": 0}
+        with self._batch_transaction() as conn:
+            if self._locked_book(conn, "id", world_book_id) is None:
+                raise InputError("World book not found")
+            count = self._insert_entries(conn, world_book_id, entries)
+        return {"added": count}
 
     def filter_entries(self, world_book_id: int, min_priority: Optional[int] = None, recursive_only: bool = False) -> list[dict[str, Any]]:
         entries = self.get_entries(world_book_id, enabled_only=True)
