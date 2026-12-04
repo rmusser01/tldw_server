@@ -210,7 +210,10 @@ async def test_registry_default_provider_ignores_planner_supplied_model(monkeypa
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", chat)
     monkeypatch.setattr(web, "perform_websearch", lambda **kwargs: {"results": []})
     registry = factory(enable_image_search=True, enable_video_search=True)
-    await registry.execute(action_name, {"query": "map", "llm_provider": "other", "llm_model": "other"})
+    output = await registry.execute(action_name, {"query": "map", "llm_provider": "other", "llm_model": "other"})
+    assert output.success is True
+    assert output.action_name == action_name
+    assert output.metadata["type"] == ("images" if action_name == "image_search" else "videos")
     assert providers == [("openai", None)]
 
 
@@ -218,14 +221,29 @@ async def test_registry_default_provider_ignores_planner_supplied_model(monkeypa
 async def test_media_only_then_planner_failure_preserves_images_and_falls_back(monkeypatch):
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
-    decisions = iter([action("image_search", query="maps"), "invalid planner decision"])
+    decisions = iter(
+        [
+            json.dumps(
+                {
+                    "skip_search": False,
+                    "search_local_db": False,
+                    "search_web": False,
+                    "search_academic": True,
+                    "search_discussions": False,
+                    "standalone_query": "maps",
+                    "detected_intent": "factual",
+                    "confidence": 0.9,
+                    "reasoning": "needs academic sources",
+                }
+            ),
+            action("image_search", query="maps"),
+            "invalid planner decision",
+        ]
+    )
     retrieval = []
 
     async def chat(*, max_tokens, **kwargs):
         return next(decisions) if max_tokens == 500 else "maps"
-
-    async def classify(**kwargs):
-        return QueryClassification(standalone_query="maps", search_local_db=False, search_academic=True)
 
     class LocalRetriever:
         def __init__(self, *args, **kwargs):
@@ -236,7 +254,6 @@ async def test_media_only_then_planner_failure_preserves_images_and_falls_back(m
             return [Document(id="fallback", content="Text about maps", metadata={}, source=DataSource.MEDIA_DB)]
 
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", chat)
-    monkeypatch.setattr(up, "classify_and_reformulate", classify)
     monkeypatch.setattr(up, "MultiDatabaseRetriever", LocalRetriever)
     monkeypatch.setattr(
         web,

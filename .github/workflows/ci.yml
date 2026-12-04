@@ -1252,6 +1252,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py
           - name: rag-new-integration-batch
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py
@@ -3019,6 +3020,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py
           - name: rag-new-integration-batch
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py
@@ -4594,6 +4596,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py
           - name: rag-new-integration-batch
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py
@@ -6073,6 +6076,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py
           - name: rag-new-integration-batch
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py
@@ -7543,6 +7547,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py
           - name: rag-new-integration-batch
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py
