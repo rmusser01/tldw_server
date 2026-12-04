@@ -1,7 +1,7 @@
 import importlib
+import runpy
 
 import pytest
-
 
 pytestmark = pytest.mark.unit
 
@@ -20,10 +20,10 @@ def test_query_features_treats_test_mode_y_as_enabled(monkeypatch: pytest.Monkey
     monkeypatch.delenv("ALLOW_NLTK_DOWNLOADS", raising=False)
 
     module = importlib.import_module("tldw_Server_API.app.core.RAG.rag_service.query_features")
-    module = importlib.reload(module)
-
-    assert module._TEST_MODE is True
-    assert module._ALLOW_NLTK_DOWNLOADS is False
+    # Keep the pipeline's already-imported QueryIntent members valid for later requests.
+    settings = runpy.run_path(module.__file__)
+    assert settings["_TEST_MODE"] is True
+    assert settings["_ALLOW_NLTK_DOWNLOADS"] is False
 
 
 def test_nltk_download_error_warning_omits_resource_and_exception_details(
