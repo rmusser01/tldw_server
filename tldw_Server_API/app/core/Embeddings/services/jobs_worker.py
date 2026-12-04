@@ -1218,11 +1218,19 @@ def _publish_terminal_failure(job: dict[str, Any], exc: Exception) -> None:
     job_type = job.get("job_type")
     if not isinstance(payload, dict) or job_type not in _HANDLED_JOB_TYPES:
         return
-    media_id = _job_media_id(job_type, payload)
-    user_id = _get_user_id(job, payload)
     error = str(exc)
     _update_root_job(_root_job_uuid(payload), status="failed", error=error)
     if _should_track_media_state(job_type, payload):
+        try:
+            media_id = _job_media_id(job_type, payload)
+            user_id = _get_user_id(job, payload)
+        except (EmbeddingsJobError, TypeError, ValueError) as resolve_exc:
+            logger.warning(
+                "Skipping media embeddings error update for job {} due to invalid payload identity: {}",
+                job.get("id"),
+                resolve_exc,
+            )
+            return
         _mark_media_embeddings_error_safely(user_id=user_id, media_id=media_id, error_message=error)
 
 
