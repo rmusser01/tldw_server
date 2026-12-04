@@ -21,6 +21,7 @@ import {
 } from "@/services/tldw/browser-networking"
 import { getRuntimeSingleUserApiKeyOverride, isCookieSessionConfigInvalidated } from "@/services/tldw/runtime-auth-override"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
+import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
 import { resolveBrowserRequestTransport } from "@/services/tldw/request-core"
 import { isPlaceholderApiKey } from "@/utils/api-key"
 import {
@@ -1091,8 +1092,19 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
 
   async restartOnboarding() {
     invalidateConnectionAuthority()
+    const revision = getAuthConnectionRevision()
     const prev = get().state
-    await (await getTldwClient()).clearManualSingleUserCredentials()
+    const { captureTtsPreferenceScope, removeCurrentTtsBackendPreferences } =
+      await import("@/services/settings/tts-backend-preferences")
+    const outgoing = await captureTtsPreferenceScope().catch(() => null)
+    if (revision !== getAuthConnectionRevision()) return
+    if (outgoing) await removeCurrentTtsBackendPreferences(outgoing).catch(() => undefined)
+    const client = await getTldwClient()
+    if (revision !== getAuthConnectionRevision()) return
+    await client.clearManualSingleUserCredentials()
+    if (typeof window !== "undefined" && revision === getAuthConnectionRevision()) {
+      window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "onboarding-reset" } }))
+    }
     await setFirstRunCompleteFlag(false)
     set({
       state: {

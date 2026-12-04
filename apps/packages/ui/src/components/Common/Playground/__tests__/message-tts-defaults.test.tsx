@@ -3,9 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useMessageState } from "@/components/Common/Playground/useMessageState"
 
-const DEFAULT_KITTEN_MODEL = "KittenML/kitten-tts-nano-0.8"
-const DEFAULT_KITTEN_VOICE = "Bella"
-
 const storageState = vi.hoisted(() => ({
   values: new Map<string, unknown>()
 }))
@@ -166,7 +163,8 @@ describe("useMessageState TTS defaults", () => {
     ttsStatusState.calls = []
   })
 
-  it("uses the canonical Kitten defaults on a clean profile", () => {
+  it("does not pass an unowned model to audio readiness", () => {
+    storageState.values.set("tldwTtsModel", "RetiredProfile/Model")
     const { result } = renderHook(() =>
       useMessageState({
         message: "hello",
@@ -183,11 +181,7 @@ describe("useMessageState TTS defaults", () => {
     )
 
     expect(result.current.ttsProvider).toBe("tldw")
-    expect(ttsStatusState.calls[0]).toEqual(
-      expect.objectContaining({
-        requireVoices: true,
-        tldwTtsModel: DEFAULT_KITTEN_MODEL
-      })
-    )
+    expect(ttsStatusState.calls[0]?.requireVoices).toBe(true)
+    expect(ttsStatusState.calls[0]).not.toHaveProperty("tldwTtsModel")
   })
 })

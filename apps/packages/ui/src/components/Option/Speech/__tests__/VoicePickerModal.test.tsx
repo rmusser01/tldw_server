@@ -177,9 +177,10 @@ describe("VoicePickerModal", () => {
     expect(onClose).toHaveBeenCalled()
   })
 
-  it("saves and displays recent voices", () => {
+  it("displays scoped TTS recents and ignores unowned TTS entries", () => {
     const storedVoices: VoiceSelection[] = [
-      { provider: "tldw", voice: "af_heart", model: "kokoro" }
+      { provider: "tldw", voice: "old-voice", model: "kokoro" },
+      { provider: "browser", voice: "LocalBrowserVoice" }
     ]
     localStorage.setItem("tts-recent-voices", JSON.stringify(storedVoices))
 
@@ -189,11 +190,14 @@ describe("VoicePickerModal", () => {
         onClose={vi.fn()}
         onSelect={vi.fn()}
         providersInfo={mockProvidersInfo}
+        scopedRecentVoices={[{ provider: "tldw", voice: "af_heart", model: "kokoro" }]}
       />,
       { wrapper }
     )
     expect(screen.getByText("Recent")).toBeInTheDocument()
     expect(screen.getByText("kokoro/af_heart")).toBeInTheDocument()
+    expect(screen.queryByText("kokoro/old-voice")).not.toBeInTheDocument()
+    expect(screen.getByText("browser/LocalBrowserVoice")).toBeInTheDocument()
   })
 
   it("keeps the exact named backend for selection and generated previews", async () => {

@@ -12,6 +12,9 @@ vi.mock('@/services/tts', () => ({
   getTTSProvider: vi.fn(async () => 'browser'),
   getTldwTTSModel: vi.fn(async () => 'kokoro'),
   getTldwTTSBackend: vi.fn(async () => ''),
+  getTldwTTSSelection: vi.fn(async () => ({
+    backend: "legacy", model: "kokoro", voice: "af_heart", voiceMode: "catalog", format: "mp3", allowFallback: true
+  })),
   getTldwTTSResponseFormat: vi.fn(async () => 'mp3'),
   getTldwTTSSpeed: vi.fn(async () => 1),
   getTldwTTSVoice: vi.fn(async () => 'af_heart'),
@@ -57,7 +60,10 @@ vi.mock('@/services/tldw/TldwApiClient', () => ({
   }
 }))
 
+vi.mock('@/services/tldw/audio-providers', () => ({ fetchTtsProviders: vi.fn() }))
+
 import { tldwClient } from '@/services/tldw/TldwApiClient'
+import { fetchTtsProviders } from '@/services/tldw/audio-providers'
 import { generateSpeech } from '@/services/elevenlabs'
 import { generateOpenAITTS } from '@/services/openai-tts'
 import { markdownToText } from '@/utils/markdown-to-text'
@@ -67,7 +73,7 @@ import {
   getElevenLabsVoiceId,
   getOpenAITTSModel,
   getOpenAITTSVoice,
-  getTldwTTSBackend,
+  getTldwTTSSelection,
   getVoice,
   isSSMLEnabled
 } from '@/services/tts'
@@ -79,18 +85,61 @@ import {
 describe('tts provider read-along synthesis', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(fetchTtsProviders).mockResolvedValue({
+      supports_explicit_backend: true, voices: {}, providers: {
+        openrouter: {
+          models: ["Scope/Model", "Vendor/Exact"],
+          model_capabilities: {
+            "Scope/Model": { voices: ["Exact Voice"], allows_manual_voice: true, formats: ["wav"], supports_speed: false },
+            "Vendor/Exact": { voices: ["Narrator"], formats: ["mp3"] }
+          },
+          fallback: { available: true }
+        }
+      }
+    })
   })
 
   it('passes abort signals through tldw synthesis', async () => {
-    const signal = new AbortController().signal
+    const controller = new AbortController()
     const context = await resolveTtsProviderContext('hello', { provider: 'tldw' })
 
-    await context.synthesize?.('hello', { signal })
+    await context.synthesize?.('hello', { signal: controller.signal })
 
     expect(tldwClient.synthesizeSpeechDetailed).toHaveBeenCalledWith(
       'hello',
-      expect.objectContaining({ signal })
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
+  })
+
+  it("uses an owner's atomic selection and fallback for implicit playback", async () => {
+    vi.mocked(getTldwTTSSelection).mockResolvedValueOnce({
+      backend: "openrouter", model: "Scope/Model", voice: "Exact Voice",
+      voiceMode: "manual", format: "wav", allowFallback: false
+    })
+    const context = await resolveTtsProviderContext("hello", { provider: "tldw" })
+    await context.synthesize?.("hello")
+    expect(tldwClient.synthesizeSpeechDetailed).toHaveBeenCalledWith("hello", expect.objectContaining({
+      backend: "openrouter", model: "Scope/Model", voice: "Exact Voice", responseFormat: "wav", allowFallback: false
+    }))
+    expect(vi.mocked(tldwClient.synthesizeSpeechDetailed).mock.calls.at(-1)?.[1]).not.toHaveProperty("speed")
+  })
+
+  it("uses the same owner's legacy selection on a server without explicit backend support", async () => {
+    vi.mocked(getTldwTTSSelection)
+      .mockResolvedValueOnce({
+        backend: "openrouter", model: "Gateway/Model", voice: "GatewayVoice",
+        voiceMode: "catalog", format: "mp3", allowFallback: false
+      })
+      .mockResolvedValueOnce({
+        backend: "legacy", model: "Legacy/Model", voice: "LegacyVoice",
+        voiceMode: "catalog", format: "wav", allowFallback: true
+      })
+    vi.mocked(fetchTtsProviders).mockResolvedValueOnce({ providers: {}, voices: {}, supports_explicit_backend: false })
+    const context = await resolveTtsProviderContext("hello", { provider: "tldw" })
+    await context.synthesize?.("hello")
+    expect(tldwClient.synthesizeSpeechDetailed).toHaveBeenCalledWith("hello", expect.objectContaining({
+      backend: undefined, model: "Legacy/Model", voice: "LegacyVoice", responseFormat: "wav", requireExplicitBackend: false
+    }))
   })
 
   it('uses an override backend before the stored preference and preserves the exact model', async () => {
@@ -115,7 +164,6 @@ describe('tts provider read-along synthesis', () => {
       backend: 'gateway:company-proxy',
       cacheable: false
     })
-    expect(getTldwTTSBackend).not.toHaveBeenCalled()
   })
 
   it('does not reapply saved speed and language to a gateway model that rejects them', async () => {
@@ -131,7 +179,9 @@ describe('tts provider read-along synthesis', () => {
   })
 
   it('passes the stored backend with an explicit fallback default', async () => {
-    vi.mocked(getTldwTTSBackend).mockResolvedValueOnce('openrouter')
+    vi.mocked(getTldwTTSSelection).mockResolvedValueOnce({
+      backend: "openrouter", model: "Vendor/Exact", voice: "Narrator", voiceMode: "catalog", format: "mp3", allowFallback: true
+    })
     const context = await resolveTtsProviderContext('hello', {
       provider: 'tldw'
     })
@@ -148,7 +198,6 @@ describe('tts provider read-along synthesis', () => {
   })
 
   it('keeps empty backend preferences on the legacy inference path', async () => {
-    vi.mocked(getTldwTTSBackend).mockResolvedValueOnce('')
     const context = await resolveTtsProviderContext('hello', {
       provider: 'tldw'
     })

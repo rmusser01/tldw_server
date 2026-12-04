@@ -1,10 +1,10 @@
 # ADR-121: Scope browser TTS defaults and history to the account and server
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-04
 **Backfilled from:** not backfilled
 **Decision owner:** Requester approved the V2 isolation correction
-**Related task:** TASK-13140.1
+**Related tasks:** TASK-13140.1, TASK-13140.4
 **Related spec/plan:** [TTS gateway V2 design](../superpowers/specs/2026-09-10-tts-gateway-metadata-preferences-design.md), [implementation plan](../superpowers/plans/2026-12-04-tts-gateway-v2-implementation-plan.md)
 
 ## Decision
@@ -44,12 +44,13 @@ Audio API and egress behavior. None is superseded.
   global TTS selections will need to be chosen again in the correct account.
 - Persist no credentials. Retire pending operations on an authority change and
   clear the owner's records on explicit removal. Ordinary switching retains the
-  old owner's history for when they return.
+  old owner's history for when they return. Removal leaves an empty revision
+  marker, so a tab with an earlier, absent snapshot cannot recreate the record.
 - Gateway recents follow the same boundary. Browser-only settings outside the
   TTS selection and cross-device synchronization are outside this decision.
 
-## Follow-up
+## Verification
 
-Implement and verify the storage boundary in Stage 3. Verify isolation with two
-accounts using the same allowed models and with an interrupted or conflicting save
-before accepting the ADR.
+Stage 3 verified two accounts with the same allowed models, two server URLs,
+Settings discard and Save, a competing save in another tab, and owner-guarded
+pending reads, writes, and speech jobs. Both records round-trip independently.

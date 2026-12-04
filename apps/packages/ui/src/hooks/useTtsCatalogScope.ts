@@ -4,6 +4,7 @@ import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { resolveRecipePersistenceOwnerView } from "@/services/recipe-persistence-uncertainty"
 import { fetchTtsProviders } from "@/services/tldw/audio-providers"
 import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
+import { LEGACY_TTS_SELECTION, readSavedTtsSelection } from "@/services/settings/tts-backend-preferences"
 
 const subscribe = (notify: () => void) =>
   watchChatAccountChanges((changed) => { if (changed) notify() })
@@ -71,3 +72,17 @@ export function useTtsProvidersCatalog(scope: ReturnType<typeof useTtsCatalogSco
     placeholderData: undefined
   })
 }
+
+export function useSavedTtsSelection(enabled: boolean, mode: "active" | "legacy" = "active") {
+  const scope = useTtsCatalogScope(enabled)
+  const { data } = useQuery({
+    queryKey: ["fetchTTSSettings", "selection", mode, ...scope.key],
+    queryFn: () => readSavedTtsSelection(scope.key, mode),
+    enabled: scope.ready,
+    placeholderData: undefined
+  })
+  return data ?? LEGACY_TTS_SELECTION
+}
+
+/** The realtime voice protocol cannot select an explicit speech gateway. */
+export const useLegacyTtsSelection = (enabled: boolean) => useSavedTtsSelection(enabled, "legacy")

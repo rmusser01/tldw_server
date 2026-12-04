@@ -17,6 +17,8 @@ vi.mock("@/services/tldw", () => ({ tldwClient: { synthesizeSpeech: mocks.synthe
 vi.mock("@/hooks/document-workspace/useDocumentOperation", () => ({
   useDocumentOperation: () => ({
     requestScope,
+    authorityKey: `${requestScope.config.serverUrl}/${requestScope.userId}`,
+    authorityRevision: 0,
     signal: new AbortController().signal,
     isCurrent: () => true
   })
@@ -28,8 +30,7 @@ vi.mock("@/services/tldw/audio-voices", () => ({
 
 vi.mock("@/services/tts", () => ({
   DEFAULT_TLDW_TTS_VOICE: "Bella",
-  getTldwTTSModel: mocks.getTldwTTSModel,
-  getTldwTTSVoice: mocks.getTldwTTSVoice
+  getTldwTTSSelection: async () => ({ model: await mocks.getTldwTTSModel(), voice: await mocks.getTldwTTSVoice() })
 }))
 
 const buildWrapper = () => {
@@ -50,6 +51,21 @@ describe("useDocumentTTS", () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+    localStorage.removeItem("tts-voice")
+    requestScope.userId = "alice"
+    mocks.getTldwTTSVoice.mockResolvedValue("Bella")
+  })
+
+  it("ignores an unowned saved voice and does not show another account's document choice", async () => {
+    localStorage.setItem("tts-voice", "Unowned")
+    const { result, rerender } = renderHook(() => useDocumentTTS(), { wrapper: buildWrapper() })
+    await waitFor(() => expect(result.current.voice).toBe("Bella"))
+    act(() => result.current.setVoice("AliceOnly"))
+    expect(result.current.voice).toBe("AliceOnly")
+    requestScope.userId = "bob"
+    rerender()
+    await waitFor(() => expect(result.current.voice).toBe("Bella"))
+    expect(localStorage.getItem("tts-voice")).toBe("Unowned")
   })
 
   it("falls back to defaults when localStorage reads throw", async () => {

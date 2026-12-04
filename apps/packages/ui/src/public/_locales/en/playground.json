@@ -5297,5 +5297,20 @@
   },
   "tts_pricing_refresh": {
     "message": "Refresh speech catalog"
+  },
+  "tts_voice_backend": {
+    "message": "Speech TTS backend"
+  },
+  "tts_voice_legacyBackend": {
+    "message": "Automatic (legacy model inference)"
+  },
+  "tts_voice_modelUnavailable": {
+    "message": "This model is not available on the selected speech backend."
+  },
+  "tts_preferences_saveFailed": {
+    "message": "Could not save speech choices"
+  },
+  "tts_preferences_temporary": {
+    "message": "These choices are temporary. Switch backends to restore remembered choices."
   }
 }

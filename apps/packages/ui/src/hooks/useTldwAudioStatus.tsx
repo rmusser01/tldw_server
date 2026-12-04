@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { apiSend } from "@/services/api-send"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
+import { readTtsCatalog, useSavedTtsSelection, useTtsCatalogRevision } from "@/hooks/useTtsCatalogScope"
 import {
   fetchTldwVoiceCatalog,
   fetchTldwVoices,
@@ -117,6 +118,10 @@ export const useTldwAudioStatus = (options: Options = {}): AudioStatus => {
   const { capabilities, loading } = useServerCapabilities()
   const probeEnabled = options.enabled ?? true
   const shouldProbeVoices = probeEnabled && Boolean(options.requireVoices)
+  const revision = useTtsCatalogRevision()
+  const saved = useSavedTtsSelection(shouldProbeVoices && !options.tldwTtsModel)
+  const voiceBackend = options.tldwTtsModel ? inferTldwProviderFromModel(options.tldwTtsModel) :
+    saved.backend === "legacy" ? inferTldwProviderFromModel(saved.model) : saved.backend
   const requestedTtsProvider = String(options.ttsProvider || "")
     .trim()
     .toLowerCase()
@@ -124,7 +129,7 @@ export const useTldwAudioStatus = (options: Options = {}): AudioStatus => {
     !requestedTtsProvider ||
     requestedTtsProvider === "browser" ||
     requestedTtsProvider === "tldw"
-      ? inferTldwProviderFromModel(options.tldwTtsModel)
+      ? (options.tldwTtsModel || shouldProbeVoices ? voiceBackend : null)
       : null
   const selectedTtsProvider =
     requestedTtsProvider === "openai" || requestedTtsProvider === "elevenlabs"
@@ -136,9 +141,7 @@ export const useTldwAudioStatus = (options: Options = {}): AudioStatus => {
         : inferredSelectedTtsProvider
           ? toServerTtsProviderKey(inferredSelectedTtsProvider)
           : null
-  const inferredTldwProvider = options.requireVoices
-    ? inferTldwProviderFromModel(options.tldwTtsModel)
-    : null
+  const inferredTldwProvider = options.requireVoices ? voiceBackend : null
   const catalogProvider = inferredTldwProvider
     ? toServerTtsProviderKey(inferredTldwProvider)
     : null
@@ -159,7 +162,7 @@ export const useTldwAudioStatus = (options: Options = {}): AudioStatus => {
     Boolean(capabilities?.hasAudio ?? (hasStt || hasTts || hasVoiceChat))
 
   const ttsHealthQuery = useQuery<AudioHealthResponse>({
-    queryKey: ["audio-health", "tts"],
+    queryKey: ["audio-health", "tts", revision],
     queryFn: async () =>
       (await apiSend({
         path: "/api/v1/audio/health",
@@ -175,7 +178,7 @@ export const useTldwAudioStatus = (options: Options = {}): AudioStatus => {
   })
 
   const sttHealthQuery = useQuery<AudioHealthResponse>({
-    queryKey: ["audio-health", "stt"],
+    queryKey: ["audio-health", "stt", revision],
     queryFn: async () =>
       (await apiSend({
         path: "/api/v1/audio/transcriptions/health",
@@ -221,16 +224,18 @@ export const useTldwAudioStatus = (options: Options = {}): AudioStatus => {
   }
 
   const voicesQuery = useQuery<TldwVoice[]>({
-    queryKey: ["audio-voices", catalogProvider],
-    queryFn: async () => {
+    queryKey: ["audio-voices", revision, catalogProvider, !options.tldwTtsModel ? saved.model : undefined],
+    queryFn: () => readTtsCatalog(revision, async () => {
       if (catalogProvider) {
-        const catalogVoices = await fetchTldwVoiceCatalog(catalogProvider)
+        const catalogVoices = saved.backend !== "legacy" && !options.tldwTtsModel
+          ? await fetchTldwVoiceCatalog(catalogProvider, { model: saved.model })
+          : await fetchTldwVoiceCatalog(catalogProvider)
         if (catalogVoices.length > 0) {
           return catalogVoices
         }
       }
       return fetchTldwVoices()
-    },
+    }),
     enabled:
       shouldProbeVoices &&
       !loading &&

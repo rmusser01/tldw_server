@@ -175,7 +175,7 @@ describe("useTtsProviderData", () => {
 
   it("scopes model and voice queries by exact backend and model", async () => {
     vi.mocked(fetchTtsProviders).mockResolvedValue({
-      providers: {},
+      providers: { "gateway:Company": { models: ["Vendor/Exact-Case"] } },
       voices: {},
       supports_explicit_backend: true
     })
@@ -220,7 +220,7 @@ describe("useTtsProviderData", () => {
 
   it("ignores late model and voice results from a previous selection", async () => {
     vi.mocked(fetchTtsProviders).mockResolvedValue({
-      providers: {},
+      providers: { "gateway:Old": { models: ["Old/Model"] }, "gateway:New": { models: ["New/Model"] } },
       voices: {},
       supports_explicit_backend: true
     })
@@ -283,7 +283,8 @@ describe("useTtsProviderData", () => {
 
   it.each([
     ["false", false],
-    ["missing", undefined]
+    ["missing", undefined],
+    ["true but the backend is no longer admitted", true]
   ])(
     "uses legacy discovery when explicit backend support is %s",
     async (_label, supportsExplicitBackend) => {
@@ -375,7 +376,7 @@ describe("useTtsProviderData", () => {
     expect(fetchTldwTtsModels).not.toHaveBeenCalledWith("gateway:Stored")
 
     resolveProviders({
-      providers: {},
+      providers: { "gateway:Stored": { models: ["Vendor/Exact"] } },
       voices: {},
       supports_explicit_backend: true
     })

@@ -16,6 +16,7 @@ import { Play, Square, AlertCircle, Check, Loader2 } from "lucide-react"
 import { useAudiobookStudioStore } from "@/store/audiobook-studio"
 import { useAudiobookGeneration } from "@/hooks/useAudiobookGeneration"
 import { getTTSSettings } from "@/services/tts"
+import { readTtsCatalog, useTtsCatalogScope } from "@/hooks/useTtsCatalogScope"
 import { getTtsProviderLabel } from "@/services/tts-providers"
 import {
   useTtsProviderData,
@@ -41,16 +42,19 @@ export const GenerationPanel: React.FC = () => {
 
   const { generateAllChapters, cancelGeneration } = useAudiobookGeneration()
 
+  const scope = useTtsCatalogScope(true)
   const { data: ttsSettings } = useQuery({
-    queryKey: ["fetchTTSSettings"],
-    queryFn: getTTSSettings
+    queryKey: ["fetchTTSSettings", "audiobook", ...scope.key],
+    queryFn: () => readTtsCatalog(scope.revision, getTTSSettings),
+    enabled: scope.ready,
+    placeholderData: undefined
   })
 
   const provider = defaultVoiceConfig.provider || ttsSettings?.ttsProvider || "browser"
   const isTldw = provider === "tldw"
-  const hasLocalBackendChoice = defaultVoiceConfig.tldwBackend !== undefined
+  const hasLocalBackendChoice = defaultVoiceConfig.tldwBackend !== undefined || !!(defaultVoiceConfig.tldwModel || defaultVoiceConfig.tldwVoice)
   const configuredBackend =
-    defaultVoiceConfig.tldwBackend ?? ttsSettings?.tldwTtsBackend ?? ""
+    defaultVoiceConfig.tldwBackend ?? (hasLocalBackendChoice ? "" : ttsSettings?.tldwTtsBackend ?? "")
   const configuredTldwModel =
     defaultVoiceConfig.tldwModel ||
     (hasLocalBackendChoice ? undefined : ttsSettings?.tldwTtsModel)
@@ -72,7 +76,8 @@ export const GenerationPanel: React.FC = () => {
     backend: configuredBackend || undefined,
     model: configuredTldwModel,
     elevenLabsApiKey: ttsSettings?.elevenLabsApiKey,
-    inferredProviderKey
+    inferredProviderKey,
+    scope
   })
 
   const completedCount = chapters.filter((ch) => ch.status === "completed").length

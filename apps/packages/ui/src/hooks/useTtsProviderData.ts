@@ -45,6 +45,7 @@ type UseTtsProviderDataArgs = {
   model?: string
   elevenLabsApiKey?: string | null
   inferredProviderKey?: string | null
+  scope?: ReturnType<typeof useTtsCatalogScope>
 }
 
 export const useTtsProviderData = ({
@@ -52,7 +53,8 @@ export const useTtsProviderData = ({
   backend,
   model,
   elevenLabsApiKey,
-  inferredProviderKey
+  inferredProviderKey,
+  scope
 }: UseTtsProviderDataArgs) => {
   const { capabilities, loading: capsLoading } = useServerCapabilities()
   const isOnline = useServerOnline()
@@ -61,7 +63,8 @@ export const useTtsProviderData = ({
     !capsLoading &&
     Boolean(capabilities?.hasTts ?? capabilities?.hasAudio)
 
-  const catalogScope = useTtsCatalogScope(hasAudio)
+  const standaloneScope = useTtsCatalogScope(hasAudio && !scope)
+  const catalogScope = scope ? { ...scope, ready: scope.ready && hasAudio } : standaloneScope
   const {
     data: providersInfo,
     isLoading: providersLoading,
@@ -70,7 +73,7 @@ export const useTtsProviderData = ({
   } = useTtsProvidersCatalog(catalogScope)
 
   const explicitBackend =
-    providersInfo?.supports_explicit_backend === true && backend
+    providersInfo?.supports_explicit_backend === true && backend && providersInfo.providers[backend]
       ? backend
       : undefined
 

@@ -993,6 +993,15 @@
     "noProviderTitle": "No TTS provider detected on your server",
     "noProviderDescription": "Your tldw server doesn't have a TTS engine configured yet. <settingsLink>Open Speech Settings</settingsLink> to configure one, or switch to <strong>Browser</strong> TTS which works without any setup.",
     "progressSegments": "{{completed}}/{{total}} segments",
+    "voice": {
+      "backend": "Speech TTS backend",
+      "legacyBackend": "Automatic (legacy model inference)",
+      "modelUnavailable": "This model is not available on the selected speech backend."
+    },
+    "preferences": {
+      "saveFailed": "Could not save speech choices",
+      "temporary": "These choices are temporary. Switch backends to restore remembered choices."
+    },
     "pricing": {
       "heading": "Speech pricing comparison",
       "refresh": "Refresh speech catalog",

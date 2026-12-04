@@ -95,6 +95,17 @@ place. The inspector and voice picker use an available MP3 or WAV format for
 gateway previews. Settings will not preview a saved gateway as a legacy provider
 when the catalog fails to load.
 
+The browser remembers the model, voice, output format, and fallback choice for
+each backend and for **Automatic (legacy model inference)** separately. These
+choices belong to the current account and server. In Settings, switch backends
+freely and click **Save** to update both the default and its remembered choices.
+Speech Playground starts from that account's Settings default and remembers its
+own changes without changing Settings. Applying a preset or replaying a clip does
+not replace those remembered choices. Previously shared browser choices are not
+imported; select them again on the intended account. Signing out or resetting
+the connection clears that owner's remembered selections for this browser;
+switching between accounts keeps each account's choices separate.
+
 Set the gateway's native formats to those the upstream accepts for the chosen
 model. The [OpenRouter speech models catalog](https://openrouter.ai/docs/guides/overview/multimodal/tts#model-discovery)
 can help check published native formats; some models accept PCM or WAV and do

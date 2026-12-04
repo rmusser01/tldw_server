@@ -11,6 +11,11 @@ type Props = {
   model: string
   voice: string
   backend?: string
+  backendOptions?: { label: string; value: string }[]
+  onBackendChange?: (value: string) => void
+  selectionDisabled?: boolean
+  transient?: boolean
+  voiceMode?: "catalog" | "manual"
   allowFallback?: boolean
   allowsManualVoice?: boolean
   partialDiscovery?: boolean
@@ -18,7 +23,7 @@ type Props = {
   previewFormat?: "mp3" | "wav" | null
   onProviderChange: (value: string) => void
   onModelChange: (value: string) => void
-  onVoiceChange: (value: string) => void
+  onVoiceChange: (value: string, voiceMode?: "catalog" | "manual") => void
   modelOptions: { label: string; value: string }[]
   voiceOptions: { label: string; value: string }[]
   language?: string
@@ -69,6 +74,26 @@ export const TtsVoiceTab: React.FC<Props> = (props) => {
           options={TTS_PROVIDER_OPTIONS.map(({ label, value }) => ({ label, value }))}
         />
       </div>
+      {props.backendOptions && (
+        <div>
+          <label className="text-sm text-text mb-1 block">
+            {t("tts.voice.backend", "Speech TTS backend")}
+          </label>
+          <Select
+            aria-label={t("tts.voice.backend", "Speech TTS backend")}
+            className="w-full"
+            value={props.backend || ""}
+            options={props.backendOptions}
+            disabled={props.selectionDisabled}
+            onChange={props.onBackendChange}
+          />
+        </div>
+      )}
+      {props.transient && (
+        <p role="status" className="text-xs text-text-subtle">
+          {t("tts.preferences.temporary", "These choices are temporary. Switch backends to restore remembered choices.")}
+        </p>
+      )}
       {showModel(props.provider) && (
         <div>
           <label className="text-sm text-text mb-1 block">Model</label>
@@ -77,6 +102,7 @@ export const TtsVoiceTab: React.FC<Props> = (props) => {
             className="w-full"
             value={props.model}
             onChange={props.onModelChange}
+            disabled={props.selectionDisabled}
             options={props.modelOptions}
             showSearch
             optionFilterProp="label"
@@ -91,9 +117,11 @@ export const TtsVoiceTab: React.FC<Props> = (props) => {
             id={voiceId}
             label={voiceLabel}
             value={props.voice}
+            voiceMode={props.voiceMode}
             onChange={props.onVoiceChange}
             options={props.voiceOptions}
             allowsManualVoice={props.allowsManualVoice}
+            disabled={props.selectionDisabled}
             controlRef={(node) => { voiceRef.current = node }}
           />
         ) : (
@@ -103,7 +131,8 @@ export const TtsVoiceTab: React.FC<Props> = (props) => {
             aria-label={voiceLabel}
             className="w-full"
             value={props.voice}
-            onChange={props.onVoiceChange}
+            onChange={(value) => props.onVoiceChange(value, "catalog")}
+            disabled={props.selectionDisabled}
             options={props.voiceOptions}
             showSearch
             optionFilterProp="label"
