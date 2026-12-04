@@ -20,11 +20,11 @@ from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.monitoring_repo import AuthnzMonitoringRepo
 from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
-from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
 
 #
 # Local imports
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
 from tldw_Server_API.app.core.Metrics import set_gauge
 from tldw_Server_API.app.core.Provider_Credentials.repos.byok_oauth_state_repo import AuthnzByokOAuthStateRepo
 
@@ -386,7 +386,8 @@ class AuthNZScheduler:
     async def _cleanup_expired_blacklist_tokens(self):
         """Delete token_blacklist rows past their expiry: a revoked token that has expired is refused anyway."""
         try:
-            # cleanup_expired logs the count it deleted and its own database errors.
+            # cleanup_expired logs the count it deleted and the errors it catches itself; APScheduler logs a
+            # job that raises anything else.
             await get_token_blacklist().cleanup_expired()
         except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to cleanup expired blacklist tokens: {e}")

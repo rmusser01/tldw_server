@@ -165,9 +165,9 @@ async def test_unchanged_or_refused_changes_are_not_counted(two_user_client):
 async def test_the_email_change_cap_lifts_after_a_day(two_user_client):
     ctx = two_user_client
     alice = bearer(login(ctx.client, "alice", ctx.password))
-    for address in ("one@example.com", "two@example.com"):
-        _put_email(ctx, alice, address, ctx.password)
+    changes = [_put_email(ctx, alice, address, ctx.password) for address in ("one@example.com", "two@example.com")]
     await _age(ctx.alice_id, "email_change", hours=25)
     third = _put_email(ctx, alice, "three@example.com", ctx.password)
+    assert [change.json()["email"] for change in changes] == ["one@example.com", "two@example.com"]
     assert third.json()["email"] == "three@example.com"
     assert _stored_email(ctx, alice) == "three@example.com"

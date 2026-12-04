@@ -15,7 +15,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def test_purge_deletes_only_rows_past_their_expiry_postgres(isolated_test_environment, monkeypatch) -> None:
-    _client, db_name = isolated_test_environment
+    client, db_name = isolated_test_environment
     pg = get_pg_env()
     now = datetime.now(timezone.utc).replace(tzinfo=None)  # naive UTC, as revoke_token stores an expiry
     monkeypatch.setattr(token_blacklist, "_token_blacklist", None)
@@ -25,7 +25,8 @@ async def test_purge_deletes_only_rows_past_their_expiry_postgres(isolated_test_
             "INSERT INTO token_blacklist (jti, token_type, expires_at) VALUES ($1, 'access', $2)",
             [("past", now - timedelta(hours=1)), ("future", now + timedelta(hours=1))],
         )
-        await AuthNZScheduler()._cleanup_expired_blacklist_tokens()
+        # On the app's event loop: the purge uses the process pool, which belongs to that loop.
+        client.portal.call(AuthNZScheduler()._cleanup_expired_blacklist_tokens)
         remaining = [row["jti"] for row in await conn.fetch("SELECT jti FROM token_blacklist")]
     finally:
         await conn.close()

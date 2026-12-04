@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.AuthNZ import settings
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.rate_limits_repo import AuthnzRateLimitsRepo
 
-WRONG_PASSWORD = "current_password"
+WRONG_PASSWORD = "current_password"  # nosec B105 - the name of an attempt type, not a password
 EMAIL_CHANGE = "email_change"
 
 # kind -> (uses, minutes): the window the uses are counted in, and the wait that starts with the last of them.

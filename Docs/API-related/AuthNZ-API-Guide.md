@@ -216,7 +216,7 @@ Authorization: Bearer your-jwt-token
 }
 ```
 
-A wrong current password answers 401 `{"detail": "Current password is incorrect"}`. After five wrong current passwords in 15 minutes, counted per user across every route that asks for the current password, the answer is 429 with `Retry-After` (seconds) and `{"detail": "Too many wrong passwords. Try again later."}` until 15 minutes after the fifth, also for the right password. Sign-in is not affected.
+A wrong current password answers 401 `{"detail": "Current password is incorrect"}`. After five wrong current passwords in 15 minutes, counted per user across change-password, the email change, `POST /auth/mfa/verify` and `POST /auth/mfa/disable`, the answer is 429 with `Retry-After` (seconds) and `{"detail": "Too many wrong passwords. Try again later."}` until 15 minutes after the fifth, also for the right password. Sign-in is not affected.
 
 ### API Key Management (Status)
 
@@ -712,7 +712,7 @@ Without the password it answers 403 with code `current_password_required`, with 
 {"token": "<the link's token>", "mfa_token": "123456"}
 ```
 
-Without it the answer is 401 with code `mfa_required`, with a wrong one 401 `mfa_invalid`. The link stays unused both times: send the same token again with the code. Codes are limited to 10 a minute per account (429 with `Retry-After`), together with `POST /auth/mfa/login`, while the server's Resource Governor is on. The mail sent when two-factor authentication is turned on is a notice and does not list the backup codes: they are shown once, in the response of `POST /auth/mfa/verify`. A mail sent by an earlier version does list them, and whoever can read it can use one with an emailed link, so delete it. When two-factor authentication cannot be read the answer is 503 and nothing is granted. This applies to sign-in links and to the unlock link of a locked account. A take-back link (the one mailed to the previous address) asks for no code and turns two-factor authentication off, because the authenticator may not be the owner's.
+Without it the answer is 401 with code `mfa_required`, with a wrong one 401 `mfa_invalid`. The link stays unused both times: send the same token again with the code. Codes are limited to 10 a minute per account (429 with `Retry-After`), together with `POST /auth/mfa/login`, while the server's Resource Governor is on. The mail sent when two-factor authentication is turned on is a notice and does not list the backup codes: they are shown in the responses of `POST /auth/mfa/setup` and `POST /auth/mfa/verify`, and nowhere after that. A mail sent by an earlier version does list them, and whoever can read it can use one with an emailed link, so delete it. When two-factor authentication cannot be read the answer is 503 and nothing is granted. This applies to sign-in links and to the unlock link of a locked account. A take-back link (the one mailed to the previous address) asks for no code and turns two-factor authentication off, because the authenticator may not be the owner's.
 
 **A lost authenticator.** Use a backup code. Without one, an administrator unlocks the account if it is locked (`POST /admin/users/{user_id}/security-unlock`) and turns two-factor authentication off (`POST /admin/users/{user_id}/mfa/disable`), or an operator runs `python -m tldw_Server_API.app.core.AuthNZ.reset_admin_password --username U --new-password P --disable-mfa` on the server.
 
