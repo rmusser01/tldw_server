@@ -501,6 +501,13 @@ export default function NotificationsPage() {
   ]);
 
   const scopedItems = loadedScopeKey === scopeKey ? items : [];
+  const selectedNotificationId = useMemo(() => {
+    const raw = router.query?.selected;
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    if (!value) return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }, [router.query?.selected]);
   const scopedSnoozedItems = loadedScopeKey === scopeKey ? snoozed.items : [];
   const hasNotifications = scopedItems.length > 0;
   const hasAnyNotifications = hasNotifications || scopedSnoozedItems.length > 0;
@@ -708,7 +715,17 @@ export default function NotificationsPage() {
           <ul className="space-y-3">
             {scopedItems.map((item) => {
               const destination = notificationDestination(item);
-              return <li key={item.id} className="rounded border border-border/70 bg-card/80 p-3">
+              const isSelected = selectedNotificationId === item.id;
+              return (
+              <li
+                key={item.id}
+                data-selected={isSelected ? 'true' : undefined}
+                className={`rounded-lg border p-3 ${
+                  isSelected
+                    ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
+                    : 'border-border/70 bg-card/80'
+                }`}
+              >
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-semibold text-foreground">{item.title}</h2>
@@ -767,7 +784,8 @@ export default function NotificationsPage() {
                     Dismiss
                   </button>
                 </div>
-              </li>;
+              </li>
+              );
             })}
           </ul>
         ) : null}
