@@ -4515,7 +4515,8 @@ class CharactersRAGDB:
                 "title = EXCLUDED.title, centroid = EXCLUDED.centroid, size = EXCLUDED.size, "
                 "updated_at = NOW()"
             )
-            self.backend.execute(query, (cluster_id, title, centroid, int(size)))
+            with self.transaction(preserve_existing=True) as conn:
+                conn.execute(query, (cluster_id, title, centroid, int(size)))
             return True  # noqa: TRY300
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             logger.error("Failed to upsert conversation cluster {}: {}", cluster_id, exc)
