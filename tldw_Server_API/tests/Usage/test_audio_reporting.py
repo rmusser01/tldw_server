@@ -92,6 +92,33 @@ async def test_monthly_denial_is_named_monthly_with_no_daily_limit(
     assert await audio_quota.monthly_minutes_exhausted(7, 5.0) is True
 
 
+@pytest.mark.parametrize("store_failure", ["none", "unavailable"])
+async def test_monthly_minutes_exhausted_fails_open_when_store_unavailable(
+    store_failure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Public monthly_minutes_exhausted fails open on store outage while admission checks still raise."""
+    from tldw_Server_API.app.core.exceptions import AudioQuotaStoreUnavailable
+
+    async def _limits(_user_id: int) -> dict:
+        """A monthly limit with no daily limit."""
+        return {"daily_minutes": None, "monthly_minutes": 60, "concurrent_jobs": None}
+
+    async def _unavailable_ledger():
+        """Return None or raise AudioQuotaStoreUnavailable depending on the case."""
+        if store_failure == "unavailable":
+            raise AudioQuotaStoreUnavailable("ledger offline")
+        return None
+
+    monkeypatch.setattr(audio_quota, "get_limits_for_user", _limits)
+    monkeypatch.setattr(audio_quota, "_get_daily_ledger", _unavailable_ledger)
+
+    assert await audio_quota.monthly_minutes_exhausted(7, 1.0) is False
+    with pytest.raises(AudioQuotaStoreUnavailable):
+        await audio_quota.check_daily_minutes_allow(7, 1.0)
+    with pytest.raises(AudioQuotaStoreUnavailable):
+        await audio_quota.consume_daily_minutes(7, 1.0)
+
+
 def test_dead_rg_handle_machinery_is_gone() -> None:
     """Nothing tracks per-process audio RG handles any more."""
     for name in ("_rg_job_handles", "_rg_stream_handles", "_get_audio_rg_governor", "active_streams_count"):
