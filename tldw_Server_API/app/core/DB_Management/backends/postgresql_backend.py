@@ -185,8 +185,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
         self._closed = False
         self._dsn = config.postgres_connection_string()
         # Create a psycopg_pool.ConnectionPool with sane production defaults
-        max_size = max(1, int(self.config.pool_size or 10))
-        timeout = float(self.config.pool_timeout or 30.0)
+        max_size, timeout = config.postgres_pool_limits()
         recycle = int(self.config.pool_recycle or 3600)
         self._pool: _psycopg_pool.ConnectionPool[psycopg.Connection[Any]]
         try:
@@ -204,7 +203,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
         except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
             # Session cleanup is owned by return_connection on both paths.
             self._pool = psycopg_pool.ConnectionPool(
-                self._dsn, open=True
+                self._dsn, min_size=1, max_size=max_size, timeout=timeout, open=True
             )
         pool_class = type(self._pool)
         logger.info(
