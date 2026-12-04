@@ -1,8 +1,42 @@
 from datetime import datetime, timezone
 
 import pytest
+import pytest_asyncio
 
 pytestmark = pytest.mark.integration
+
+
+@pytest_asyncio.fixture
+async def sqlite_audio_pool(tmp_path, monkeypatch, restart_audio_ledger_caches, fresh_services):
+    """Provision an isolated SQLite AuthNZ pool with audio quota tables ready."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
+    from tldw_Server_API.app.core.Usage import audio_quota
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'audio_quota.db'}")
+    await reset_db_pool()
+    pool = await get_db_pool()
+    restart_audio_ledger_caches()
+    await audio_quota._ensure_tables(pool)
+    return pool
+
+
+@pytest.fixture
+def frozen_utc_clock(monkeypatch):
+    """Freeze UTC time across audio_quota and Resource_Daily_Ledger."""
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.DB_Management import Resource_Daily_Ledger
+    from tldw_Server_API.app.core.Usage import audio_quota
+
+    current = [datetime(2026, 11, 30, 23, 59, tzinfo=timezone.utc)]
+    clock = SimpleNamespace(now=lambda tz: current[0])
+    monkeypatch.setattr(audio_quota, "datetime", clock)
+    monkeypatch.setattr(Resource_Daily_Ledger, "datetime", clock)
+
+    def set_now(dt: datetime) -> None:
+        current[0] = dt
+
+    return set_now
 
 
 @pytest.mark.asyncio
@@ -96,23 +130,17 @@ async def test_reporting_first_backfills_legacy_audio_minutes(tmp_path, monkeypa
 @pytest.mark.parametrize("failure", ["write", "cancel"])
 async def test_incomplete_backfill_retries_only_unmigrated_rows(
     failure,
-    tmp_path,
+    sqlite_audio_pool,
     monkeypatch,
     restart_audio_ledger_caches,
-    fresh_services,
 ):
     import asyncio
 
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
     from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import ResourceDailyLedger
     from tldw_Server_API.app.core.exceptions import AudioQuotaStoreUnavailable
     from tldw_Server_API.app.core.Usage import audio_quota
 
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'retry.db'}")
-    await reset_db_pool()
-    pool = await get_db_pool()
-    restart_audio_ledger_caches()
-    await audio_quota._ensure_tables(pool)
+    pool = sqlite_audio_pool
     day = datetime.now(timezone.utc).date().isoformat()
     for user in (7, 8, 9):
         await pool.execute(
@@ -196,37 +224,26 @@ async def test_charge_and_reports_follow_replaced_database(
 
 @pytest.mark.asyncio
 async def test_rollover_migrates_new_day_before_concurrent_charges(
-    tmp_path, monkeypatch, restart_audio_ledger_caches, fresh_services
+    sqlite_audio_pool, frozen_utc_clock, monkeypatch
 ):
     import asyncio
-    from types import SimpleNamespace
 
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
-    from tldw_Server_API.app.core.DB_Management import Resource_Daily_Ledger
     from tldw_Server_API.app.core.Usage import audio_quota
 
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'rollover.db'}")
     monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "0")
-    await reset_db_pool()
-    pool = await get_db_pool()
-    await audio_quota._ensure_tables(pool)
-    now = datetime(2026, 11, 30, 23, 59, tzinfo=timezone.utc)
-    clock = SimpleNamespace(now=lambda tz: now)
-    monkeypatch.setattr(audio_quota, "datetime", clock)
-    monkeypatch.setattr(Resource_Daily_Ledger, "datetime", clock)
+    pool = sqlite_audio_pool
     for day, minutes in (("2026-11-30", 7), ("2026-12-01", 2)):
         await pool.execute("INSERT INTO audio_usage_daily (user_id, day, minutes_used) VALUES (7, ?, ?)", day, minutes)
     assert await audio_quota.get_daily_minutes_used(7) == 7
-    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    frozen_utc_clock(datetime(2026, 12, 1, tzinfo=timezone.utc))
     await asyncio.gather(audio_quota.consume_daily_minutes(7, 0.5), audio_quota.consume_daily_minutes(7, 1))
     assert await audio_quota.get_daily_minutes_used(7) == 3.5
     assert await audio_quota.get_monthly_minutes_used(7) == 3.5
 
 
 @pytest.mark.asyncio
-async def test_sqlite_charge_visible_in_audio_and_profile(tmp_path, monkeypatch, fresh_services):
+async def test_sqlite_charge_visible_in_audio_and_profile(sqlite_audio_pool, monkeypatch):
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
 
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
@@ -238,14 +255,12 @@ async def test_sqlite_charge_visible_in_audio_and_profile(tmp_path, monkeypatch,
     )
     from tldw_Server_API.app.api.v1.endpoints import users
     from tldw_Server_API.app.api.v1.endpoints.audio import audio_streaming
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
     from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
     from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
     from tldw_Server_API.app.core.Usage import audio_quota
+    from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
 
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'http.db'}")
-    await reset_db_pool()
-    repo = await AuthnzUsersRepo.from_pool()
+    repo = AuthnzUsersRepo(sqlite_audio_pool)
     await repo.ensure_single_user_admin_user(user_id=7)
     app = FastAPI()
     app.include_router(users.router, prefix="/api/v1")
@@ -253,8 +268,15 @@ async def test_sqlite_charge_visible_in_audio_and_profile(tmp_path, monkeypatch,
     app.dependency_overrides[get_auth_principal] = lambda: AuthPrincipal(kind="user", user_id=7)
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=7)
     app.dependency_overrides[get_session_manager_dep] = lambda: None
-    monkeypatch.setattr(users.UserProfileService, "build_security", AsyncMock(return_value={}))
-    monkeypatch.setattr(audio_quota, "get_limits_for_user", AsyncMock(return_value={"daily_minutes": 30}))
+
+    async def _empty_security(self, **_kwargs):
+        return {}
+
+    async def _daily_limit(_uid):
+        return {"daily_minutes": 30}
+
+    monkeypatch.setattr(UserProfileService, "build_security", _empty_security)
+    monkeypatch.setattr(audio_quota, "get_limits_for_user", _daily_limit)
 
     assert await audio_quota.consume_daily_minutes(7, 1.5) == (True, 28.5)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -269,36 +291,26 @@ async def test_sqlite_charge_visible_in_audio_and_profile(tmp_path, monkeypatch,
 
 @pytest.mark.asyncio
 async def test_first_admission_crossing_midnight_waits_for_new_days_backfill(
-    tmp_path,
+    sqlite_audio_pool,
+    frozen_utc_clock,
     monkeypatch,
-    fresh_services,
 ):
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
-    from tldw_Server_API.app.core.DB_Management import Resource_Daily_Ledger
+    from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import ResourceDailyLedger
     from tldw_Server_API.app.core.Usage import audio_quota
 
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'midnight.db'}")
-    await reset_db_pool()
-    pool = await get_db_pool()
-    await audio_quota._ensure_tables(pool)
+    pool = sqlite_audio_pool
     for day in ("2026-11-30", "2026-12-01"):
         await pool.execute("INSERT INTO audio_usage_daily (user_id, day, minutes_used) VALUES (7, ?, 3)", day)
-    before = datetime(2026, 11, 30, 23, 59, tzinfo=timezone.utc)
     midnight = datetime(2026, 12, 1, tzinfo=timezone.utc)
-    now = before
-    clock = SimpleNamespace(now=lambda tz: now)
-    monkeypatch.setattr(audio_quota, "datetime", clock)
-    monkeypatch.setattr(Resource_Daily_Ledger, "datetime", clock)
-    original = Resource_Daily_Ledger.ResourceDailyLedger.add
+    original = ResourceDailyLedger.add
 
     async def cross_midnight(self, entry):
-        nonlocal now
-        now = midnight
+        frozen_utc_clock(midnight)
         return await original(self, entry)
 
-    monkeypatch.setattr(Resource_Daily_Ledger.ResourceDailyLedger, "add", cross_midnight)
-    monkeypatch.setattr(audio_quota, "get_limits_for_user", AsyncMock(return_value={"daily_minutes": 3}))
+    async def _daily_limit(_uid):
+        return {"daily_minutes": 3}
+
+    monkeypatch.setattr(ResourceDailyLedger, "add", cross_midnight)
+    monkeypatch.setattr(audio_quota, "get_limits_for_user", _daily_limit)
     assert await audio_quota.consume_daily_minutes(7, 1) == (False, 0.0)
