@@ -15,6 +15,9 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Chat import document_generator
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.LLM_Calls.sse import openai_delta_chunk, sse_data, sse_done
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    ProviderCredentialRuntime,
+)
 
 API = "/api/v1/chat/documents"
 
@@ -64,12 +67,12 @@ class Exchange:
     async def request(self):
         async with asyncio.timeout(5):
             response = await self.client.post(f"{API}/generate", json=self.payload)
-        assert response.status_code == 200, response.text  # nosec B101
+        response.raise_for_status()
         return event_data(response.text)
 
     async def history(self):
         reply = await self.client.get(API, params={"conversation_id": self.payload["conversation_id"]})
-        assert reply.status_code == 200, reply.text  # nosec B101
+        reply.raise_for_status()
         return [doc["content"] for doc in reply.json()["documents"]]
 
 
@@ -84,20 +87,18 @@ async def exchange(request, tmp_path, monkeypatch):
     db.add_message({"conversation_id": cid, "sender": "user", "content": "Summarize this.", "client_id": "1"})
     lifecycle = []
 
-    class Credentials:
-        def __init__(self, **_kwargs):
-            pass
+    async def _resolve(_self, provider, *, model=None):
+        return SimpleNamespace(provider=provider, api_key=None, app_config={}, credentials_resolved=True)
 
-        async def resolve(self, provider, *, model=None):
-            return SimpleNamespace(provider=provider, api_key=None, app_config={}, credentials_resolved=True)
+    async def _mark_used(_self, _handle):
+        lifecycle.append("provider used")
 
-        async def mark_used(self, _handle):
-            lifecycle.append("provider used")
+    async def _close(_self):
+        lifecycle.append("credentials closed")
 
-        async def close(self):
-            lifecycle.append("credentials closed")
-
-    monkeypatch.setattr(routes, "ProviderCredentialRuntime", Credentials)
+    monkeypatch.setattr(ProviderCredentialRuntime, "resolve", _resolve)
+    monkeypatch.setattr(ProviderCredentialRuntime, "mark_used", _mark_used)
+    monkeypatch.setattr(ProviderCredentialRuntime, "close", _close)
 
     def user_database(req: Request):
         return reader if req.method == "GET" else db
