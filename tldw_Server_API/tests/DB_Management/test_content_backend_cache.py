@@ -720,7 +720,9 @@ def test_analytics_database_initialization_uses_pinned_backend_during_refresh(
     _ = analytics_db.AnalyticsDatabase(db_path="analytics.db")
 
     assert len(old_backend.create_tables_calls) == 1
-    assert len(old_backend.execute_calls) == len(analytics_db.AnalyticsDatabase._INDEX_STATEMENTS)
+    statements = [query for query, _, _ in old_backend.execute_calls]
+    assert statements[0].startswith("SELECT pg_advisory_xact_lock")
+    assert tuple(statements[1:]) == analytics_db.AnalyticsDatabase._INDEX_STATEMENTS
     assert new_backend.create_tables_calls == []
     assert new_backend.execute_calls == []
 
