@@ -12,7 +12,8 @@ from tldw_Server_API.tests.MediaDB2.test_claim_cluster_rebuild_snapshot_postgres
 pytestmark = [pytest.mark.postgres, pytest.mark.integration]
 
 
-def test_delegated_edit_and_owner_recovery_use_restricted_postgres(pg_source_db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("initial_owner", [42, None])
+def test_delegated_edit_and_owner_recovery_use_restricted_postgres(pg_source_db, tmp_path, monkeypatch, initial_owner):
     db = pg_source_db
     monkeypatch.setitem(config.settings, "CLAIMS_EMBED", True)
     monkeypatch.setitem(config.settings, "USER_DB_BASE_DIR", str(tmp_path))
@@ -21,8 +22,9 @@ def test_delegated_edit_and_owner_recovery_use_restricted_postgres(pg_source_db,
     media, claim = seed(db, owner=42, text="original")
     with scoped_context(user_id=42, is_admin=False, team_ids=[9]):
         db.execute_query(
-            "UPDATE Media SET visibility = 'team', team_id = 9, version = version + 1 WHERE id = ?",
-            (media,),
+            "UPDATE Media SET visibility = 'team', team_id = 9, owner_user_id = ?, client_id = 'api_client', "
+            "version = version + 1 WHERE id = ?",
+            (initial_owner, media),
             commit=True,
         )
     with scoped_context(user_id=17, is_admin=False, team_ids=[9]):
@@ -30,6 +32,13 @@ def test_delegated_edit_and_owner_recovery_use_restricted_postgres(pg_source_db,
     with scoped_context(user_id=18, is_admin=False):
         assert repair.work.pending_claims(db, "42") == []
     with scoped_context(user_id=42, is_admin=True):
+        if initial_owner is None:
+            assert repair.work.pending_claims(db, "42") == []
+            db.execute_query(
+                "UPDATE Media SET owner_user_id = 42, version = version + 1 WHERE id = ?",
+                (media,),
+                commit=True,
+            )
         assert repair.work.pending_claims(db, "42") == [edited["uuid"]]
         repair.reconcile_claim(db, "42", edited["uuid"])
         assert repair.work.pending_claims(db, "42") == []

@@ -388,3 +388,93 @@ async def test_failed_mounted_edit_keeps_previous_vectors_and_committed_text(sto
     assert response.status_code == 200, response.text
     assert db.get_claim_with_media(cid)["claim_text"] == "committed"
     assert indexed() == original
+
+
+@pytest.mark.parametrize("initial_owner", [None, 17])
+@pytest.mark.parametrize("route", ["review", "items"])
+async def test_restart_resolves_durable_owner_inside_existing_workspace(storage, monkeypatch, initial_owner, route):
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.endpoints import claims
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime import claim_vector_work
+    from tldw_Server_API.app.services import claim_vector_recovery
+
+    _, db, media, cid, uuid = storage
+    base = Path(config.settings["USER_DB_BASE_DIR"])
+    monkeypatch.setattr(DatabasePaths, "resolve_user_db_base_dir", lambda *args, **kwargs: base)
+    db.execute_query(
+        "UPDATE Media SET owner_user_id = ?, client_id = 'api_client', version = version + 1 WHERE id = ?",
+        (initial_owner, media),
+        commit=True,
+    )
+    principal = AuthPrincipal(kind="user", user_id=91, roles=["admin"], permissions=["claims.admin", "claims.review"])
+    app = FastAPI()
+    app.include_router(claims.router, prefix="/api/v1")
+    app.dependency_overrides[claims.get_auth_principal] = lambda: principal
+    app.dependency_overrides[claims.get_request_user] = lambda: SimpleNamespace(id=91, is_admin=True)
+    app.dependency_overrides[claims.get_media_db_for_user] = lambda: db
+
+    def offline(**kwargs):
+        raise OSError("provider unavailable before restart")
+
+    monkeypatch.setattr(chroma, "create_embeddings_batch", offline)
+    suffix = f"{cid}/review" if route == "review" else f"items/{cid}"
+    payload = (
+        {"status": "approved", "corrected_text": "corrected", "review_version": 1}
+        if route == "review"
+        else {"claim_text": "corrected"}
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+    ) as client:
+        response = await client.patch(f"/api/v1/claims/{suffix}", json=payload)
+    assert response.status_code == 200, response.text
+    assert db.get_claim_with_media(cid)["claim_text"] == "corrected"
+    assert db.execute_query("SELECT 1 FROM claim_vector_work WHERE claim_uuid = ?", (uuid,)).fetchone()
+    monkeypatch.setattr(chroma, "create_embeddings_batch", lambda **kwargs: [[0.0, 1.0]])
+    if initial_owner is None:
+        await claim_vector_recovery.recover_once(asyncio.Event())
+        assert list(base.glob("*/chroma_storage")) == []
+        db.execute_query(
+            "UPDATE Media SET owner_user_id = 17, version = version + 1 WHERE id = ?", (media,), commit=True
+        )
+    await claim_vector_recovery.recover_once(asyncio.Event())
+    assert not claim_vector_work.pending_claims(db, "17")
+    assert not db.execute_query("SELECT 1 FROM claim_vector_work WHERE claim_uuid = ?", (uuid,)).fetchone()
+    assert indexed("17") == {claim_embedding_id(media, 0, "corrected")}
+    assert not (base / "17" / DatabasePaths.MEDIA_DB_NAME).exists()
+    assert not (base / "91").exists()
+    assert not (base / "42" / "chroma_storage").exists()
+
+
+async def test_foreign_workspace_defers_if_owner_has_the_same_local_media_id(storage, monkeypatch):
+    import asyncio
+
+    from tldw_Server_API.app.core.Claims_Extraction import claim_vector_reconciliation as repair
+    from tldw_Server_API.app.core.Claims_Extraction.claims_embeddings import claim_embedding_ids
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.services import claim_vector_recovery
+
+    path, db, media, cid, uuid = storage
+    base = Path(config.settings["USER_DB_BASE_DIR"])
+    monkeypatch.setattr(DatabasePaths, "resolve_user_db_base_dir", lambda *args, **kwargs: base)
+    monkeypatch.setattr(chroma, "create_embeddings_batch", lambda **kwargs: [[0.0, 1.0]])
+    db.execute_query("UPDATE Media SET owner_user_id = 17, version = version + 1 WHERE id = ?", (media,), commit=True)
+    owner_path = base / "17" / DatabasePaths.MEDIA_DB_NAME
+    with managed_media_database(client_id="17", db_path=str(owner_path)) as owner_db:
+        other_media, _ = seed(owner_db, owner=17, text="original")
+        assert media == other_media
+    shared = set(claim_embedding_ids(media, 0, "original"))
+    with vectors("17") as manager:
+        manager.get_or_create_collection("claims_for_17").upsert(ids=sorted(shared), embeddings=[[1.0, 0.0]] * 2)
+    db.update_claim(cid, claim_text="foreign edit", reconcile_vectors=True)
+    repair.deliver("17", uuid, path)
+    await claim_vector_recovery.recover_once(asyncio.Event())
+    assert indexed("17") == shared
+    assert repair.work.pending_claims(db, "17") == [uuid]
