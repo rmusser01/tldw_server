@@ -20,14 +20,17 @@ All public methods use the underlying DB's ``transaction()`` context manager
 and follow the existing optimistic-locking / soft-delete conventions.
 """
 
+import hashlib  # noqa: E402
 import json  # noqa: E402
 import sqlite3  # noqa: E402
 import uuid  # noqa: E402
 from collections.abc import Mapping, Sequence  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
 from typing import Any  # noqa: E402
 
 from loguru import logger  # noqa: E402
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (  # noqa: E402
     CharactersRAGDB,
     ConflictError,
@@ -240,6 +243,19 @@ def _word_count(text: str | None) -> int:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True, repr=False)
+class ManuscriptAnalysisContext:
+    """The saved narrative and references used to generate one analysis batch."""
+
+    project_id: str
+    scope_type: str
+    scope_id: str
+    text: str
+    characters: str = ""
+    world: str = ""
+    narrative_digest: bytes = b""
+
+
 class ManuscriptDBHelper:
     """High-level CRUD facade for manuscript tables.
 
@@ -309,7 +325,7 @@ class ManuscriptDBHelper:
                     version_number INTEGER NOT NULL,
                     label TEXT,
                     payload_json TEXT NOT NULL,
-                    created_at DATETIME NOT NULL,
+                    created_at TIMESTAMP NOT NULL,
                     client_id TEXT NOT NULL DEFAULT 'unknown',
                     UNIQUE(entity_type, entity_id, version_number)
                 )
@@ -1999,21 +2015,23 @@ class ManuscriptDBHelper:
             restored = self._fetch_entity_row(conn, normalized_type, entity_id, deleted=False)
         return restored
 
+    def _project_analysis_scenes(self, conn: Any, project_id: str) -> list:
+        return conn.execute(
+            "SELECT s.id, s.chapter_id, s.content_json, s.content_plain "
+            "FROM manuscript_scenes s "
+            "JOIN manuscript_chapters c ON c.id = s.chapter_id AND c.deleted = 0 "
+            "LEFT JOIN manuscript_parts p ON p.id = c.part_id AND p.deleted = 0 "
+            "WHERE s.project_id = ? AND s.deleted = 0 "
+            "ORDER BY COALESCE(p.sort_order, -1), c.sort_order, s.sort_order",
+            (project_id,),
+        ).fetchall()
+
     def get_all_scene_texts(self, project_id: str) -> list[str]:
-        """Get all scene plain texts for a project in narrative order (single query)."""
+        """Get all scene plain texts for a project in narrative order."""
         with self.db.transaction() as conn:
             if not self._project_is_active(conn, project_id):
                 return []
-            cur = conn.execute(
-                "SELECT s.content_plain "
-                "FROM manuscript_scenes s "
-                "JOIN manuscript_chapters c ON c.id = s.chapter_id AND c.deleted = 0 "
-                "LEFT JOIN manuscript_parts p ON p.id = c.part_id AND p.deleted = 0 "
-                "WHERE s.project_id = ? AND s.deleted = 0 "
-                "ORDER BY COALESCE(p.sort_order, -1), c.sort_order, s.sort_order",
-                (project_id,),
-            )
-            return [row["content_plain"] for row in cur.fetchall() if row["content_plain"]]
+            return [s["content_plain"] for s in self._project_analysis_scenes(conn, project_id) if s["content_plain"]]
 
     # ------------------------------------------------------------------
     # Word-count propagation
@@ -2399,8 +2417,8 @@ class ManuscriptDBHelper:
                   FROM manuscript_characters
                  WHERE project_id = ?
                    AND deleted = 0
-                   AND (? IS NULL OR role = ?)
-                   AND (? IS NULL OR cast_group = ?)
+                   AND (CAST(? AS TEXT) IS NULL OR role = ?)
+                   AND (CAST(? AS TEXT) IS NULL OR cast_group = ?)
                  ORDER BY sort_order
                 """,
                 (
@@ -3532,6 +3550,76 @@ class ManuscriptDBHelper:
     # AI Analyses
     # ------------------------------------------------------------------
 
+    def get_analysis_context(self, scope_type: str, scope_id: str) -> ManuscriptAnalysisContext | None:
+        """Capture the complete input under a short transaction, released before generation."""
+        with self.db.transaction() as conn:
+            if self.db.backend_type == BackendType.POSTGRESQL:
+                # PG READ COMMITTED can otherwise see different edits across the reads.
+                # SHARE also fences inserts/reorders that row locks on existing scenes cannot cover.
+                conn.execute(
+                    "LOCK TABLE manuscript_projects, manuscript_chapters, "
+                    "manuscript_scenes IN SHARE MODE"
+                )
+                if scope_type == "project":
+                    conn.execute(
+                        "LOCK TABLE manuscript_parts, manuscript_characters, "
+                        "manuscript_world_info IN SHARE MODE"
+                    )
+            characters = world = ""
+            if scope_type == "scene":
+                scene = self._fetch_active_project_owned_row(conn, "manuscript_scenes", scope_id)
+                if scene is None or not self._analysis_scope_is_active(
+                    conn, scope_type=scope_type, scope_id=scope_id, project_id=scene["project_id"]
+                ):
+                    return None
+                project_id = scene["project_id"]
+                scenes = [scene]
+            elif scope_type == "chapter":
+                chapter = self.get_chapter(scope_id)
+                if chapter is None:
+                    return None
+                project_id = chapter["project_id"]
+                scenes = conn.execute(
+                    "SELECT id, chapter_id, content_json, content_plain FROM manuscript_scenes "
+                    "WHERE chapter_id = ? AND deleted = 0 ORDER BY sort_order", (scope_id,),
+                ).fetchall()
+            elif scope_type == "project":
+                if not self._project_is_active(conn, scope_id):
+                    return None
+                project_id = scope_id
+                scenes = self._project_analysis_scenes(conn, scope_id)
+                characters = ", ".join(f"{r['name']} ({r['role']})" for r in self.list_characters(scope_id))
+                world = ", ".join(f"{r['name']} ({r['kind']})" for r in self.list_world_info(scope_id))
+            else:
+                raise InputError("Unsupported manuscript analysis scope")
+            # Content or scene order changes invalidate an analysis; cosmetic edits do not.
+            digest = hashlib.sha256()
+            for row in scenes:
+                inputs = (row["id"], row["chapter_id"], row["content_plain"], row["content_json"])
+                digest.update(json.dumps(inputs).encode("ascii"))
+            text = "\n\n".join(r["content_plain"] or "" for r in scenes if scope_type != "project" or r["content_plain"])
+            return ManuscriptAnalysisContext(project_id, scope_type, scope_id, text, characters, world, digest.digest())
+
+    def publish_analyses(
+        self, context: ManuscriptAnalysisContext, results: list[tuple[str, dict, float | None]],
+        *, provider: str | None, model: str | None,
+    ) -> list[dict[str, Any]]:
+        """Verify the input and publish the whole batch under the same writer transaction."""
+        with self.db.transaction():
+            if self.get_analysis_context(context.scope_type, context.scope_id) != context:
+                raise ConflictError("Manuscript analysis input changed during generation. Retry with current content.")
+            analyses = []
+            for kind, result, score in results:
+                analysis_id = self.create_analysis(
+                    context.project_id, context.scope_type, context.scope_id, kind, result,
+                    score=score, provider=provider, model=model,
+                )
+                analysis = self.get_analysis(analysis_id)
+                if analysis is None:
+                    raise ConflictError("Manuscript analysis is no longer visible")
+                analyses.append(analysis)
+            return analyses
+
     def create_analysis(
         self,
         project_id: str,
@@ -3613,10 +3701,10 @@ class ManuscriptDBHelper:
                   FROM manuscript_ai_analyses
                  WHERE project_id = ?
                    AND deleted = 0
-                   AND (? = 1 OR stale = 0)
-                   AND (? IS NULL OR scope_type = ?)
-                   AND (? IS NULL OR scope_id = ?)
-                   AND (? IS NULL OR analysis_type = ?)
+                   AND (? = 1 OR stale = FALSE)
+                   AND (CAST(? AS TEXT) IS NULL OR scope_type = ?)
+                   AND (CAST(? AS TEXT) IS NULL OR scope_id = ?)
+                   AND (CAST(? AS TEXT) IS NULL OR analysis_type = ?)
                    AND (
                         scope_type = 'project'
                         OR (
@@ -3683,8 +3771,8 @@ class ManuscriptDBHelper:
         with self.db.transaction() as conn:
             cur = conn.execute(
                 "UPDATE manuscript_ai_analyses "
-                "SET stale = 1, last_modified = ?, version = version + 1, client_id = ? "
-                "WHERE scope_type = ? AND scope_id = ? AND stale = 0 AND deleted = 0",
+                "SET stale = TRUE, last_modified = ?, version = version + 1, client_id = ? "
+                "WHERE scope_type = ? AND scope_id = ? AND stale = FALSE AND deleted = 0",
                 (now, self._client_id, scope_type, scope_id),
             )
             return cur.rowcount
@@ -3694,8 +3782,8 @@ class ManuscriptDBHelper:
         now = self._now()
         cur = conn.execute(
             "UPDATE manuscript_ai_analyses "
-            "SET stale = 1, last_modified = ?, version = version + 1, client_id = ? "
-            "WHERE scope_type = ? AND scope_id = ? AND stale = 0 AND deleted = 0",
+            "SET stale = TRUE, last_modified = ?, version = version + 1, client_id = ? "
+            "WHERE scope_type = ? AND scope_id = ? AND stale = FALSE AND deleted = 0",
             (now, self._client_id, scope_type, scope_id),
         )
         return cur.rowcount

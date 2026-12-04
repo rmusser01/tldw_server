@@ -314,3 +314,61 @@ class TestAnalysisCRUD:
         update_payload = json.loads(update_row["payload"])
         assert update_row["operation"] == "update"
         assert json.loads(update_payload["result_json"]) == result
+
+
+@pytest.mark.parametrize("scope", ["scene", "chapter", "project"])
+def test_non_input_edits_during_generation_can_still_publish(mdb, scope):
+    project = mdb.create_project("Example")
+    chapter = mdb.create_chapter(project, "Start")
+    scene = mdb.create_scene(chapter, project, title="Initial", content_plain="Same story", content_json="{}")
+    target = {"scene": scene, "chapter": chapter, "project": project}[scope]
+    context = mdb.get_analysis_context(scope, target)
+    scene_version = mdb.get_scene(scene)["version"]
+    mdb.update_scene(scene, {"title": "Cosmetic scene title"}, scene_version)
+    mdb.update_project(project, {"title": "Cosmetic project title"}, mdb.get_project(project)["version"])
+    saved = mdb.publish_analyses(context, [("pacing", {"pacing": 0.5}, 0.5)], provider="mock", model="fixture")
+    assert len(saved) == 1 and not saved[0]["stale"]
+
+
+@pytest.mark.parametrize("store", ["sqlite", "postgresql"])
+def test_publication_keeps_writer_exclusion_between_context_check_and_insert(tmp_path, request, monkeypatch, store):
+    import sqlite3
+
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = None
+    config = None
+    if store == "postgresql":
+        config = request.getfixturevalue("pg_database_config")
+        backend = DatabaseBackendFactory.create_backend(config)
+    path = tmp_path / "publication.db"
+    db = CharactersRAGDB(str(path), client_id="writer-exclusion", backend=backend)
+    try:
+        helper = ManuscriptDBHelper(db)
+        project = helper.create_project("Example")
+        chapter = helper.create_chapter(project, "Start")
+        scene = helper.create_scene(chapter, project, title="Scene", content_plain="Story", content_json="{}")
+        capture = helper.get_analysis_context
+        context = capture("scene", scene)
+
+        def competing_writer(scope, target):
+            saved = capture(scope, target)
+            if store == "sqlite":
+                from contextlib import closing
+                with closing(sqlite3.connect(path, timeout=0)) as other, pytest.raises(sqlite3.OperationalError, match="locked"):
+                    other.execute("BEGIN IMMEDIATE")
+            else:
+                import psycopg
+                with psycopg.connect(config.postgres_connection_string()) as other:
+                    with pytest.raises(psycopg.errors.LockNotAvailable), other.transaction():
+                        other.execute("LOCK TABLE manuscript_scenes IN ROW EXCLUSIVE MODE NOWAIT")
+            return saved
+
+        monkeypatch.setattr(helper, "get_analysis_context", competing_writer)
+        rows = helper.publish_analyses(context, [("pacing", {"pacing": 0.5}, 0.5)], provider=None, model=None)
+        helper.update_scene(scene, {"content_plain": "Changed"}, helper.get_scene(scene)["version"])
+        assert len(rows) == 1 and helper.get_analysis(rows[0]["id"])["stale"]
+    finally:
+        db.close_connection()
+        if backend is not None:
+            backend.get_pool().close_all()

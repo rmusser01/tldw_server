@@ -25,7 +25,7 @@ ChaChaNotes/Manuscript DB helpers that persist drafts and manuscripts.
 ## Responsibilities
 
 - Run structured manuscript analysis prompts for pacing, plot holes, and
-  consistency, then normalize provider responses into JSON-ish dictionaries.
+  consistency. Each requested type runs once in first-occurrence order.
 - Generate note titles through a heuristic path, with an optional LLM-backed path
   behind `NOTES_TITLE_LLM_ENABLED`.
 - Support endpoint-layer writing operations by documenting the core DB,
@@ -37,7 +37,11 @@ ChaChaNotes/Manuscript DB helpers that persist drafts and manuscripts.
 
 - `manuscript_analysis.py` builds literary analysis prompts, calls the Chat
   service, strips Markdown fences, extracts content from provider response
-  shapes, and parses JSON output.
+  shapes, and validates each result against its analysis type. Malformed provider
+  output returns HTTP 502, and an unavailable provider returns 503. Quota and
+  moderation refusals retain their existing status. The API publishes the batch
+  only after all results validate and its saved manuscript context still matches.
+  A concurrent change to that context returns HTTP 409 so the caller can retry.
 - `note_title.py` extracts a title from free-form note content, truncates safely,
   and optionally asks an LLM adapter for a concise title.
 - `__init__.py` intentionally exports no broad facade; call specific helpers

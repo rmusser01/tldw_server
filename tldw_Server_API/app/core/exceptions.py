@@ -1405,6 +1405,10 @@ class RecipeEnqueueError(RuntimeError):
         self.error_code = error_code
 
 
+class ManuscriptAnalysisUnavailable(RuntimeError):
+    """A provider could not supply a manuscript analysis response."""
+
+
 class WritingAnnotationReviewEnqueueError(RuntimeError):
     """Raised when a manuscript scene annotation review cannot be queued."""
 

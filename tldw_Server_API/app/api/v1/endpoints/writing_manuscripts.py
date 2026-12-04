@@ -104,7 +104,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.DB_Management.ManuscriptDB import ManuscriptDBHelper
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import PROVIDER_CAPABILITIES
-from tldw_Server_API.app.core.exceptions import WritingAnnotationReviewEnqueueError
+from tldw_Server_API.app.core.exceptions import (
+    ManuscriptAnalysisUnavailable, StructuredOutputSchemaError, WritingAnnotationReviewEnqueueError,
+)
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
 import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 
@@ -2627,9 +2629,58 @@ def _validate_analysis_overrides(
     return provider_key, normalized_model
 
 
+_ANALYSIS_ERROR_RESPONSES = {
+    409: {"description": "The manuscript input changed during generation. Retry against the current manuscript."},
+    502: {"description": "The provider returned an invalid structured analysis."},
+    503: {"description": "The analysis service is unavailable."},
+}
+
+
+async def _analyze_manuscript(
+    scope_type: str, scope_id: str, analysis_types: list[str], payload: ManuscriptAnalysisRequest,
+    db: CharactersRAGDB, rate_limiter: RateLimiter, current_user: User,
+) -> list[ManuscriptAnalysisResponse]:
+    from tldw_Server_API.app.core.Writing.manuscript_analysis import (
+        analyze_consistency, analyze_pacing, analyze_plot_holes,
+    )
+
+    try:
+        await _enforce_rate_limit(rate_limiter, int(current_user.id), "writing.manuscripts.analyze")
+        provider, model = _validate_analysis_overrides(provider=payload.provider, model=payload.model)
+        helper = _get_helper(db)
+        context = helper.get_analysis_context(scope_type, scope_id)
+        if context is None:
+            raise HTTPException(status_code=404, detail=f"{scope_type.capitalize()} not found")
+        outputs = []
+        for kind in analysis_types:
+            if kind == "pacing":
+                result = await analyze_pacing(context.text, provider=provider, model=model)
+                score = result.get("pacing")
+            elif kind == "plot_holes":
+                result = await analyze_plot_holes(
+                    context.text, context.characters, context.world, provider=provider, model=model
+                )
+                score = None
+            else:
+                result = await analyze_consistency(
+                    context.text, context.characters, context.world, provider=provider, model=model
+                )
+                score = result.get("overall_score")
+            outputs.append((kind, result, score))
+        published = helper.publish_analyses(context, outputs, provider=provider, model=model)
+        return [ManuscriptAnalysisResponse(**row) for row in published]
+    except ManuscriptAnalysisUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except StructuredOutputSchemaError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except _MANUSCRIPT_NONCRITICAL_EXCEPTIONS as exc:
+        _handle_db_errors(exc, f"{scope_type} analysis")
+
+
 @router.post(
     "/scenes/{scene_id}/analyze",
     response_model=list[ManuscriptAnalysisResponse],
+    responses=_ANALYSIS_ERROR_RESPONSES,
     summary="Run AI analysis on a scene",
     tags=["manuscripts"],
 )
@@ -2642,55 +2693,13 @@ async def analyze_scene(
     _: None = Depends(rbac_rate_limit("writing.manuscripts.analyze")),
 ) -> list[ManuscriptAnalysisResponse]:
     """Run one or more LLM-powered analyses on a single scene."""
-    try:
-        await _enforce_rate_limit(rate_limiter, int(current_user.id), "writing.manuscripts.analyze")
-        provider_override, model_override = _validate_analysis_overrides(
-            provider=payload.provider,
-            model=payload.model,
-        )
-        helper = _get_helper(db)
-        scene = helper.get_scene(scene_id)
-        if not scene:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scene not found")
-
-        from tldw_Server_API.app.core.Writing.manuscript_analysis import (
-            analyze_pacing,
-            analyze_consistency as _analyze_consistency,
-            analyze_plot_holes as _analyze_plot_holes,
-        )
-
-        text = scene.get("content_plain", "") or ""
-        results: list[ManuscriptAnalysisResponse] = []
-        for analysis_type in payload.analysis_types:
-            if analysis_type == "pacing":
-                result = await analyze_pacing(text, provider=provider_override, model=model_override)
-                score = result.get("pacing") if isinstance(result.get("pacing"), (int, float)) else None
-            elif analysis_type == "plot_holes":
-                result = await _analyze_plot_holes(text, provider=provider_override, model=model_override)
-                score = None
-            elif analysis_type == "consistency":
-                result = await _analyze_consistency(text, provider=provider_override, model=model_override)
-                score = result.get("overall_score") if isinstance(result.get("overall_score"), (int, float)) else None
-            else:
-                result = {"error": f"Unknown analysis type: {analysis_type}"}
-                score = None
-
-            aid = helper.create_analysis(
-                scene["project_id"], "scene", scene_id, analysis_type,
-                result, score=score, provider=provider_override, model=model_override,
-            )
-            analysis = helper.get_analysis(aid)
-            if analysis:
-                results.append(ManuscriptAnalysisResponse(**analysis))
-
-        return results
-    except _MANUSCRIPT_NONCRITICAL_EXCEPTIONS as exc:
-        _handle_db_errors(exc, "scene analysis")
+    return await _analyze_manuscript("scene", scene_id, payload.analysis_types, payload, db, rate_limiter, current_user)
 
 
 @router.post(
     "/chapters/{chapter_id}/analyze",
     response_model=list[ManuscriptAnalysisResponse],
+    responses=_ANALYSIS_ERROR_RESPONSES,
     summary="Run AI analysis on a chapter",
     tags=["manuscripts"],
 )
@@ -2703,75 +2712,13 @@ async def analyze_chapter(
     _: None = Depends(rbac_rate_limit("writing.manuscripts.analyze")),
 ) -> list[ManuscriptAnalysisResponse]:
     """Run LLM analysis across all scenes in a chapter."""
-    try:
-        await _enforce_rate_limit(rate_limiter, int(current_user.id), "writing.manuscripts.analyze")
-        provider_override, model_override = _validate_analysis_overrides(
-            provider=payload.provider,
-            model=payload.model,
-        )
-        helper = _get_helper(db)
-        chapter = helper.get_chapter(chapter_id)
-        if not chapter:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chapter not found")
-
-        # Gather all scene text
-        scenes = helper.list_scenes(chapter_id)
-        combined_text = "\n\n".join(s.get("content_plain", "") or "" for s in scenes)
-
-        from tldw_Server_API.app.core.Writing.manuscript_analysis import (
-            analyze_pacing,
-            analyze_consistency as _analyze_consistency,
-            analyze_plot_holes as _analyze_plot_holes,
-        )
-
-        results: list[ManuscriptAnalysisResponse] = []
-        for analysis_type in payload.analysis_types:
-            if analysis_type == "pacing":
-                result = await analyze_pacing(combined_text, provider=provider_override, model=model_override)
-                score = result.get("pacing") if isinstance(result.get("pacing"), (int, float)) else None
-            elif analysis_type == "plot_holes":
-                result = await _analyze_plot_holes(combined_text, provider=provider_override, model=model_override)
-                score = None
-            elif analysis_type == "consistency":
-                result = await _analyze_consistency(combined_text, provider=provider_override, model=model_override)
-                score = result.get("overall_score") if isinstance(result.get("overall_score"), (int, float)) else None
-            else:
-                result = {"error": f"Unknown analysis type: {analysis_type}"}
-                score = None
-
-            aid = helper.create_analysis(
-                chapter["project_id"], "chapter", chapter_id, analysis_type,
-                result, score=score, provider=provider_override, model=model_override,
-            )
-            analysis = helper.get_analysis(aid)
-            if analysis:
-                results.append(ManuscriptAnalysisResponse(**analysis))
-
-        return results
-    except _MANUSCRIPT_NONCRITICAL_EXCEPTIONS as exc:
-        _handle_db_errors(exc, "chapter analysis")
-
-
-def _gather_project_text(helper: ManuscriptDBHelper, project_id: str) -> str:
-    """Collect all scene text across the whole project in a single query."""
-    all_texts = helper.get_all_scene_texts(project_id)
-    return "\n\n".join(all_texts)
-
-
-def _gather_character_and_world_summaries(
-    helper: ManuscriptDBHelper, project_id: str,
-) -> tuple[str, str]:
-    """Build short summaries of characters and world info for analysis prompts."""
-    characters = helper.list_characters(project_id)
-    char_summary = ", ".join(f"{c['name']} ({c['role']})" for c in characters)
-    world_info = helper.list_world_info(project_id)
-    world_summary = ", ".join(f"{w['name']} ({w['kind']})" for w in world_info)
-    return char_summary, world_summary
+    return await _analyze_manuscript("chapter", chapter_id, payload.analysis_types, payload, db, rate_limiter, current_user)
 
 
 @router.post(
     "/projects/{project_id}/analyze/plot-holes",
     response_model=list[ManuscriptAnalysisResponse],
+    responses=_ANALYSIS_ERROR_RESPONSES,
     summary="AI plot hole detection",
     tags=["manuscripts"],
 )
@@ -2784,40 +2731,13 @@ async def analyze_plot_holes_endpoint(
     _: None = Depends(rbac_rate_limit("writing.manuscripts.analyze")),
 ) -> list[ManuscriptAnalysisResponse]:
     """Detect plot holes and inconsistencies across an entire project."""
-    try:
-        await _enforce_rate_limit(rate_limiter, int(current_user.id), "writing.manuscripts.analyze")
-        provider_override, model_override = _validate_analysis_overrides(
-            provider=payload.provider,
-            model=payload.model,
-        )
-        helper = _get_helper(db)
-        proj = helper.get_project(project_id)
-        if not proj:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
-
-        combined_text = _gather_project_text(helper, project_id)
-        char_summary, world_summary = _gather_character_and_world_summaries(helper, project_id)
-
-        from tldw_Server_API.app.core.Writing.manuscript_analysis import analyze_plot_holes as _analyze_plot_holes
-
-        result = await _analyze_plot_holes(
-            combined_text, char_summary, world_summary,
-            provider=provider_override, model=model_override,
-        )
-
-        aid = helper.create_analysis(
-            project_id, "project", project_id, "plot_holes",
-            result, provider=provider_override, model=model_override,
-        )
-        analysis = helper.get_analysis(aid)
-        return [ManuscriptAnalysisResponse(**analysis)] if analysis else []
-    except _MANUSCRIPT_NONCRITICAL_EXCEPTIONS as exc:
-        _handle_db_errors(exc, "plot hole analysis")
+    return await _analyze_manuscript("project", project_id, ["plot_holes"], payload, db, rate_limiter, current_user)
 
 
 @router.post(
     "/projects/{project_id}/analyze/consistency",
     response_model=list[ManuscriptAnalysisResponse],
+    responses=_ANALYSIS_ERROR_RESPONSES,
     summary="Check character/world consistency",
     tags=["manuscripts"],
 )
@@ -2830,36 +2750,7 @@ async def analyze_consistency_endpoint(
     _: None = Depends(rbac_rate_limit("writing.manuscripts.analyze")),
 ) -> list[ManuscriptAnalysisResponse]:
     """Check character and world-building consistency across an entire project."""
-    try:
-        await _enforce_rate_limit(rate_limiter, int(current_user.id), "writing.manuscripts.analyze")
-        provider_override, model_override = _validate_analysis_overrides(
-            provider=payload.provider,
-            model=payload.model,
-        )
-        helper = _get_helper(db)
-        proj = helper.get_project(project_id)
-        if not proj:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
-
-        combined_text = _gather_project_text(helper, project_id)
-        char_summary, world_summary = _gather_character_and_world_summaries(helper, project_id)
-
-        from tldw_Server_API.app.core.Writing.manuscript_analysis import analyze_consistency as _analyze_consistency
-
-        result = await _analyze_consistency(
-            combined_text, char_summary, world_summary,
-            provider=provider_override, model=model_override,
-        )
-        score = result.get("overall_score") if isinstance(result.get("overall_score"), (int, float)) else None
-
-        aid = helper.create_analysis(
-            project_id, "project", project_id, "consistency",
-            result, score=score, provider=provider_override, model=model_override,
-        )
-        analysis = helper.get_analysis(aid)
-        return [ManuscriptAnalysisResponse(**analysis)] if analysis else []
-    except _MANUSCRIPT_NONCRITICAL_EXCEPTIONS as exc:
-        _handle_db_errors(exc, "consistency analysis")
+    return await _analyze_manuscript("project", project_id, ["consistency"], payload, db, rate_limiter, current_user)
 
 
 @router.get(
