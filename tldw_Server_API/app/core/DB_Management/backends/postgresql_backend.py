@@ -221,7 +221,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
         )
 
     def get_connection(self) -> Any:
-        if not self._close_pool.alive:
+        if self._closed:
             raise DatabaseError("Connection pool is closed")
         conn = self._pool.getconn()
         if hasattr(conn, 'row_factory'):
@@ -235,7 +235,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
         return conn
 
     def return_connection(self, connection: Any) -> None:
-        if not self._close_pool.alive or connection is None:
+        if self._closed or connection is None:
             with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 connection.close()
             return
@@ -304,7 +304,12 @@ class PostgreSQLConnectionPool(ConnectionPool):
         self._close_pool()
 
     def get_stats(self) -> dict[str, Any]:
-        return {"closed": not self._close_pool.alive, "backend": "postgresql"}
+        return {"closed": self._closed, "backend": "postgresql"}
+
+    @property
+    def _closed(self) -> bool:
+        """Whether shutdown has claimed the one-shot native pool closer."""
+        return not self._close_pool.alive
 
 
 class PostgreSQLBackend(DatabaseBackend):
