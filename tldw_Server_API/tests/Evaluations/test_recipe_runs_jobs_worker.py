@@ -430,28 +430,51 @@ def test_historical_id_only_run_checks_approved_content_before_generation(tmp_pa
 
 
 def test_enqueue_failure_keeps_validated_embedding_query_batch(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
     from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
     from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import mark_recipe_run_enqueue_failure
+    from tldw_Server_API.app.core.exceptions import RecipeEnqueueError
 
     db, service, owner = _service(tmp_path)
     samples = _embeddings_dataset()
     draft = {**samples[0], "query_id": "draft", "synthetic_eval": {"review_state": "draft"}}
     dataset_id = db.create_dataset("source", [samples[0], draft, samples[1]], created_by=owner)
-    run = service.create_run("embeddings_model_selection", dataset_id=dataset_id, run_config=_embeddings_run_config())
+    run_config = {
+        **_embeddings_run_config(),
+        "candidates": [
+            {"provider": "openai", "model": "text-embedding-3-small"},
+            {"provider": "openai", "model": "text-embedding-3-large"},
+        ],
+    }
+    run = service.create_run("embeddings_model_selection", dataset_id=dataset_id, run_config=run_config)
+    queue = Mock()
+    queue.create_job.side_effect = TimeoutError("queue unavailable")
+    with pytest.raises(RecipeEnqueueError):
+        enqueue_recipe_run(run, owner_user_id=owner, job_manager=queue)
     mark_recipe_run_enqueue_failure(service, run)
+    failed = db.get_recipe_run(run.run_id)
+    assert failed.status is RunStatus.FAILED
+    assert failed.metadata["jobs"]["worker_state"] == "enqueue_failed"
     assert db.delete_dataset(dataset_id, created_by=owner)
+
     seen = []
 
-    def inspect_config(*, name, config, created_by):
-        seen.extend(query["text"] for query in config["queries"])
-        raise TimeoutError("A/B store temporarily unavailable")
+    async def interrupt_scoring(db, config, test_id, user_id, media_db, **kwargs):
+        seen.extend(query.text for query in config.queries)
+        assert user_id == owner
+        assert sorted(row["text"] for row in db.get_abtest_queries(test_id, created_by=owner)) == sorted(seen)
+        raise TimeoutError("A/B scoring temporarily unavailable")
 
-    monkeypatch.setattr(db, "create_abtest", inspect_config)
+    monkeypatch.setattr(worker, "run_abtest_full", interrupt_scoring)
     job = {"owner_user_id": owner, "payload": {"recipe_id": run.recipe_id, "run_id": run.run_id}}
-    with pytest.raises(RecipeRunJobError, match="A/B store temporarily unavailable"):
+    with pytest.raises(RecipeRunJobError, match="A/B scoring temporarily unavailable") as error:
         worker.handle_recipe_run_job(job, db=db)
+    assert error.value.retryable
     assert seen == [sample["input"] for sample in samples]
-    assert db.get_recipe_run(run.run_id).status is RunStatus.PENDING
+    pending = db.get_recipe_run(run.run_id)
+    assert pending.status is RunStatus.PENDING
+    assert pending.metadata["jobs"]["worker_state"] == "retrying"
 
 
 def test_recipe_metadata_update_preserves_captured_rows(snapshot_db):
