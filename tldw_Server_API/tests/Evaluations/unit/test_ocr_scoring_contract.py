@@ -121,8 +121,16 @@ async def test_other_request_can_finish_during_edit_scoring(evaluation_app, monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["ocr", "ocr-pdf"])
-@pytest.mark.parametrize("thresholds", [{"bogus": 0.5}, {"max_wer": 0.2}, {"max_cer": -0.1}, {"max_cer": "nan"}])
-async def test_routes_reject_unusable_threshold_configuration(evaluation_app, route, thresholds):
+@pytest.mark.parametrize(
+    ("thresholds", "expected_detail"),
+    [
+        ({"bogus": 0.5}, "Unknown OCR threshold: bogus"),
+        ({"max_wer": 0.2}, "requires the wer metric"),
+        ({"max_cer": -0.1}, "outside its valid range"),
+        ({"max_cer": "nan"}, "outside its valid range"),
+    ],
+)
+async def test_routes_reject_unusable_threshold_configuration(evaluation_app, route, thresholds, expected_detail):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=evaluation_app), base_url="http://test") as client:
         if route == "ocr":
             response = await client.post(
@@ -142,6 +150,8 @@ async def test_routes_reject_unusable_threshold_configuration(evaluation_app, ro
                 data={"metrics": "cer", "thresholds_json": json.dumps(thresholds)},
             )
     assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert expected_detail in str(detail)
 
 
 @pytest.mark.asyncio
