@@ -1556,7 +1556,7 @@ def _sanitize_url_for_logs(u: str | Any) -> str:
         scheme = (parsed.scheme or "").lower()
         host = (parsed.hostname or "").lower()
         if not scheme or not host:
-            return "" if _effective_sensitive_observability() else s
+            return ""
         if _effective_sensitive_observability():
             try:
                 host = host.encode("idna").decode("ascii")
@@ -1570,12 +1570,33 @@ def _sanitize_url_for_logs(u: str | Any) -> str:
             return f"{scheme}://{authority}"
         port = parsed.port
         path = _redact_path_for_logging(host, parsed.path or "/")
-        authority = host
+        authority = f"[{host}]" if ":" in host else host
         if port is not None:
-            authority = f"{host}:{port}"
+            authority = f"{authority}:{port}"
         return f"{scheme}://{authority}{path}"
     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-        return "" if _effective_sensitive_observability() else s
+        return ""
+
+
+class _HTTPXRequestSummaryFilter(logging.Filter):
+    """Sanitize the native HTTPX destination before any handler formats or queues the record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if record.msg == 'HTTP Request: %s %s "%s %d %s"' and isinstance(args, tuple) and len(args) == 5:
+            method, url, version, status, reason = args
+            record.args = (method, _sanitize_url_for_logs(url), version, status, reason)
+        return True
+
+
+def _install_httpx_request_summary_filter() -> None:
+    source = logging.getLogger("httpx")
+    name = "tldw.httpx.request-summary"
+    if not any(getattr(item, "name", None) == name for item in source.filters):
+        source.addFilter(_HTTPXRequestSummaryFilter(name))
+
+
+_install_httpx_request_summary_filter()
 
 
 def _raise_if_json_response_exceeds_limit(
@@ -1614,6 +1635,8 @@ def _url_parts(u: str | Any) -> tuple[str, str, str]:
         p = urlparse(s)
         scheme = (p.scheme or "").lower()
         host = (p.hostname or "").lower()
+        if not scheme or not host:
+            return "", "", ""
         if _effective_sensitive_observability():
             try:
                 host = host.encode("idna").decode("ascii")
@@ -1624,6 +1647,22 @@ def _url_parts(u: str | Any) -> tuple[str, str, str]:
         return scheme, host, path  # noqa: TRY300
     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
         return "", "", ""
+
+
+def _log_http_retry(operation: str, url: str, attempt: int, reason: str, delay_s: float) -> None:
+    """Log the retry decision using only the destination allowed by this context."""
+    endpoint_id = _opaque_stt_endpoint_id()
+    if endpoint_id is not None:
+        logger.bind(endpoint_id=endpoint_id).debug("planned STT HTTP retry")
+        return
+    scheme, host, path = _url_parts(url)
+    logger.bind(scheme=scheme, host=host, path=path).debug(
+        "{operation} retry attempt={attempt} reason={reason} delay={delay_s:.3f}s",
+        operation=operation,
+        attempt=attempt,
+        reason=reason,
+        delay_s=delay_s,
+    )
 
 
 def _log_outbound_request(
@@ -4096,10 +4135,7 @@ async def _afetch_httpx(
                                 delay = _parse_retry_after_delay_seconds(resp.headers.get("retry-after")) or 0.0
                             if delay <= 0:
                                 delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                            logger.debug(
-                                f"afetch retry attempt={attempt} reason={reason} delay={delay:.3f}s "
-                                f"url={_sanitize_url_for_logs(observability_url)}"
-                            )
+                            _log_http_retry("afetch", observability_url, attempt, reason, delay)
                             with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                 tm.add_event("http.retry", {"attempt": attempt, "reason": reason})
                             await asyncio.sleep(delay)
@@ -4124,10 +4160,7 @@ async def _afetch_httpx(
                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                         get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
                     delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                    logger.debug(
-                        f"afetch network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                        f"url={_sanitize_url_for_logs(observability_url)}"
-                    )
+                    _log_http_retry("afetch", observability_url, attempt, rsn, delay)
                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                         tm.add_event("http.retry", {"attempt": attempt, "reason": rsn})
                     await asyncio.sleep(delay)
@@ -4462,10 +4495,7 @@ async def _afetch_aiohttp(
                     delay = _parse_retry_after_delay_seconds(resp.headers.get("retry-after")) or 0.0
                 if delay <= 0:
                     delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                logger.debug(
-                    f"afetch retry attempt={attempt} reason={reason} delay={delay:.3f}s "
-                    f"url={_sanitize_url_for_logs(observability_url)}"
-                )
+                _log_http_retry("afetch", observability_url, attempt, reason, delay)
                 with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                     tm.add_event("http.retry", {"attempt": attempt, "reason": reason})
                 await asyncio.sleep(delay)
@@ -4488,10 +4518,7 @@ async def _afetch_aiohttp(
                 with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                     get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
                 delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                logger.debug(
-                    f"afetch network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                    f"url={_sanitize_url_for_logs(observability_url)}"
-                )
+                _log_http_retry("afetch", observability_url, attempt, rsn, delay)
                 with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                     tm.add_event("http.retry", {"attempt": attempt, "reason": rsn})
                 await asyncio.sleep(delay)
@@ -4923,10 +4950,7 @@ def _fetch_httpx_response(
                         with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                             get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
                         delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                        logger.debug(
-                            f"fetch network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                            f"url={_sanitize_url_for_logs(observability_url)}"
-                        )
+                        _log_http_retry("fetch", observability_url, attempt, rsn, delay)
                         _retry_sleep(delay)
                         sleep_s = delay
                         break
@@ -5015,10 +5039,7 @@ def _fetch_httpx_response(
                         delay = _parse_retry_after_delay_seconds(resp.headers.get("retry-after")) or 0.0
                     if delay <= 0:
                         delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                    logger.debug(
-                        f"fetch retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                        f"url={_sanitize_url_for_logs(observability_url)}"
-                    )
+                    _log_http_retry("fetch", observability_url, attempt, rsn, delay)
                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                         tm.add_event("http.retry", {"attempt": attempt, "reason": rsn})
                     _retry_sleep(delay)
@@ -6001,10 +6022,7 @@ async def _astream_bytes_httpx(
                                     retry.backoff_base_ms,
                                     retry.backoff_cap_s,
                                 )
-                            logger.debug(
-                                f"astream_bytes retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                                f"url={observability_url}"
-                            )
+                            _log_http_retry("astream_bytes", observability_url, attempt, rsn, delay)
                             await asyncio.sleep(delay)
                             sleep_s = delay
                             continue
@@ -6104,10 +6122,7 @@ async def _astream_bytes_httpx(
                     retry.backoff_base_ms,
                     retry.backoff_cap_s,
                 )
-                logger.debug(
-                    f"astream_bytes network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                    f"url={observability_url}"
-                )
+                _log_http_retry("astream_bytes", observability_url, attempt, rsn, delay)
                 await asyncio.sleep(delay)
                 sleep_s = delay
             except NetworkError as e:
@@ -6149,10 +6164,7 @@ async def _astream_bytes_httpx(
                     retry.backoff_base_ms,
                     retry.backoff_cap_s,
                 )
-                logger.debug(
-                    f"astream_bytes network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                    f"url={observability_url}"
-                )
+                _log_http_retry("astream_bytes", observability_url, attempt, rsn, delay)
                 await asyncio.sleep(delay)
                 sleep_s = delay
     finally:
@@ -6288,10 +6300,7 @@ async def _astream_bytes_aiohttp(
                                 retry.backoff_base_ms,
                                 retry.backoff_cap_s,
                             )
-                        logger.debug(
-                            f"astream_bytes retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                            f"url={observability_url}"
-                        )
+                        _log_http_retry("astream_bytes", observability_url, attempt, rsn, delay)
                         await asyncio.sleep(delay)
                         sleep_s = delay
                         continue
@@ -6380,10 +6389,7 @@ async def _astream_bytes_aiohttp(
                 retry.backoff_base_ms,
                 retry.backoff_cap_s,
             )
-            logger.debug(
-                f"astream_bytes network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                f"url={observability_url}"
-            )
+            _log_http_retry("astream_bytes", observability_url, attempt, rsn, delay)
             await asyncio.sleep(delay)
             sleep_s = delay
         except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
@@ -6430,10 +6436,7 @@ async def _astream_bytes_aiohttp(
                 retry.backoff_base_ms,
                 retry.backoff_cap_s,
             )
-            logger.debug(
-                f"astream_bytes network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                f"url={observability_url}"
-            )
+            _log_http_retry("astream_bytes", observability_url, attempt, rsn, delay)
             await asyncio.sleep(delay)
             sleep_s = delay
 
@@ -7191,10 +7194,7 @@ def download(
                         with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                             get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
                         delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                        logger.debug(
-                            f"download retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                            f"url={_sanitize_url_for_logs(observability_url)}"
-                        )
+                        _log_http_retry("download", observability_url, attempt, rsn, delay)
                         time.sleep(delay)
                         sleep_s = delay
                         if not resume:
@@ -7231,10 +7231,7 @@ def download(
                 with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                     get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
                 delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                logger.debug(
-                    f"download network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                    f"url={_sanitize_url_for_logs(observability_url)}"
-                )
+                _log_http_retry("download", observability_url, attempt, rsn, delay)
                 time.sleep(delay)
                 sleep_s = delay
                 continue
