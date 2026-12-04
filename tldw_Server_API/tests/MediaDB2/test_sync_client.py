@@ -474,8 +474,9 @@ class TestClientSyncEnginePullApply:
 
         assert sync_engine.last_server_log_id_processed == 0
 
+    @pytest.mark.parametrize("stamp_kind", ["absent", "null", "explicit"])
     @patch('tldw_Server_API.app.core.Sync.Sync_Client.fetch')
-    def test_pull_and_apply_create_success(self, mock_get, sync_engine, client_db):
+    def test_pull_and_apply_create_success(self, mock_get, sync_engine, client_db, stamp_kind):
         """Test pulling and applying a 'create' change successfully."""
         kw_uuid = "uuid-from-server-create"
         kw_name = "server_created_keyword"
@@ -484,8 +485,12 @@ class TestClientSyncEnginePullApply:
             entity="Keywords", uuid=kw_uuid, op="create",
             client="other_client", version=1,
             payload_dict={"uuid": kw_uuid, "keyword": kw_name, "deleted": False, "client_id": "other_client"},
-            ts="2023-10-28T10:00:00Z" # Assume server adds this authoritative timestamp
+            ts="2023-10-28T10:00:00Z"
         )
+        if stamp_kind == "explicit":
+            server_change.update(timestamp="2023-10-27T09:00:00Z", server_timestamp="2023-10-28T10:00:00Z")
+        elif stamp_kind == "null":
+            server_change["server_timestamp"] = None
         # Configure mock response
         mock_response = MagicMock()
         mock_response.raise_for_status.return_value = None
@@ -784,8 +789,9 @@ class TestClientSyncEnginePullApply:
 
 class TestClientSyncEngineConflict:
 
+    @pytest.mark.parametrize("stamp_kind", ["absent", "null", "explicit"])
     @patch('tldw_Server_API.app.core.Sync.Sync_Client.fetch')
-    def test_conflict_detected_and_remote_wins_lww(self, mock_get, sync_engine, client_db):
+    def test_conflict_detected_and_remote_wins_lww(self, mock_get, sync_engine, client_db, stamp_kind):
         """Test conflict where remote change wins based on LWW timestamp."""
         # 1. Setup initial synced state (V1)
         kw_uuid = "uuid-conflict-remote-wins"
@@ -808,8 +814,12 @@ class TestClientSyncEngineConflict:
                change_id=102, entity="Keywords", uuid=kw_uuid, op="update",
                client="other_client", version=2, # Based on V1
                payload_dict={"keyword": "server_v2_wins"},
-               ts=ts_server_v2 # Server's authoritative timestamp > local timestamp
+               ts=ts_server_v2
           )
+        if stamp_kind == "explicit":
+            server_change.update(timestamp=ts_v1, server_timestamp=ts_server_v2)
+        elif stamp_kind == "null":
+            server_change["server_timestamp"] = None
         mock_response = MagicMock()
         mock_response.raise_for_status.return_value = None
         mock_response.json.return_value = {"changes": [server_change], "latest_change_id": 102}
