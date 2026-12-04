@@ -381,6 +381,11 @@ save_video_transcripts = True
 save_character_chats = False
 save_rag_chats = False
 
+[Notes]
+# Per-attachment limit for Notes uploads and Web Clipper slots, in decoded bytes.
+# NOTES_ATTACHMENT_MAX_BYTES overrides this setting. Active Sync may impose a smaller limit.
+# attachment_max_bytes = 26214400
+
 [Prompts]
 prompt_sample = "What is the meaning of life?"
 video_summarize_prompt = "Above is the transcript of a video. Please read through the transcript carefully. Identify the main topics that are discussed over the course of the transcript. Then, summarize the key points about each main topic in bullet points. The bullet points should cover the key information conveyed about each topic in the video, but should be much shorter than the full transcript. Please output your bullet point summary inside <bulletpoints> tags. Do not repeat yourself while writing the summary."

@@ -7,10 +7,12 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
 )
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Notes.organization_capture import capture_plan, stable_note_id
 from tldw_Server_API.app.core.Sync.v2 import server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
@@ -333,3 +335,27 @@ def test_active_not_ready_states_write_nothing(
     assert db.get_note_by_id(stable_note_id("web-clipper", "user-1\0clip-123")) is None
     assert db.get_keyword_by_text("must-not-write") is None
     assert _clip_envelopes(sync_store) == []
+
+
+@pytest.mark.parametrize(("notes_limit", "blob_limit", "attachment_limit"), [(4, 8, 2), (8, 4, 2), (8, None, 4)])
+def test_active_clip_attachment_uses_notes_and_sync_limits(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, notes_limit, blob_limit, attachment_limit,
+):
+    db, store, sync_service = build_ready_notes_sync_stack(tmp_path)
+    sync_service.settings = replace(sync_service.settings, max_blob_bytes=blob_limit, max_attachment_bytes=attachment_limit)
+    _patch_active_service(monkeypatch, sync_service)
+    monkeypatch.setitem(config.settings, "NOTES_ATTACHMENT_MAX_BYTES", notes_limit)
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _user: tmp_path)
+    clipper = WebClipperService(db=db, user_id="user-1")
+    request = _request(clip_id="sync-attachment-limit")
+    request.attachments = [
+        WebClipperSaveRequest.AttachmentPayload(
+            slot=slot, file_name=f"{slot}.txt", media_type="text/plain", text_content=content,
+        )
+        for slot, content in [("exact", "🙂"), ("over", "🙂!")]
+    ]
+    first = clipper.save_clip(request)
+    retry = clipper.save_clip(request)
+    assert first.status == retry.status == "saved_with_warnings"
+    assert [(item.slot, item.size_bytes) for item in retry.attachments] == [("exact", 4)]
+    assert len(_clip_envelopes(store)) == 1
