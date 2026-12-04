@@ -259,3 +259,21 @@ def test_semantic_preserves_word_estimate_if_model_rejects_input(tokenizers, mon
     assert [r.text for r in rows] == [text]
     assert rows[0].metadata.options["approximate"] is True
     assert rows[0].metadata.token_count == int(4 * 1.3)
+
+
+def test_failed_tokenizer_negative_cache_is_bounded_and_expires(monkeypatch):
+    from tldw_Server_API.app.core.Chunking.strategies import tokens as tokens_mod
+
+    clock = [1000.0]
+    monkeypatch.setattr(tokens_mod.time, "monotonic", lambda: clock[0])
+    cache = tokens_mod._BoundedFailedTokenizerCache(maxsize=3, ttl_seconds=10.0, max_name_len=16)
+    cache.add("x" * 17)
+    assert len(cache) == 0
+    for name in ("a", "b", "c", "d"):
+        cache.add(name)
+    assert len(cache) == 3
+    assert "a" not in cache
+    assert "d" in cache
+    clock[0] += 11.0
+    assert "d" not in cache
+    assert len(cache) == 0

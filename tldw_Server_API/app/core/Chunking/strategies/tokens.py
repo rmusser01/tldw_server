@@ -5,6 +5,8 @@ Splits text into chunks based on token count using transformers or fallback meth
 """
 
 import threading
+import time
+from collections import OrderedDict
 from collections.abc import Generator
 from typing import Optional, Protocol
 
@@ -308,15 +310,65 @@ def resolve_tokenizer(name: str, *, local_files_only: bool = False) -> Tokenizer
         return FallbackTokenizer(name)
 
 
+class _BoundedFailedTokenizerCache:
+    """Set-like bounded FIFO/TTL negative cache for failed tokenizer resolutions."""
+
+    def __init__(self, *, maxsize: int = 256, ttl_seconds: float = 300.0, max_name_len: int = 256) -> None:
+        self._maxsize = maxsize
+        self._ttl_seconds = ttl_seconds
+        self._max_name_len = max_name_len
+        self._entries: OrderedDict[str, float] = OrderedDict()
+
+    def _prune_expired(self, now: float) -> None:
+        cutoff = now - self._ttl_seconds
+        while self._entries:
+            oldest_key, oldest_ts = next(iter(self._entries.items()))
+            if oldest_ts <= cutoff:
+                self._entries.pop(oldest_key, None)
+            else:
+                break
+
+    def add(self, name: str) -> None:
+        if not isinstance(name, str) or len(name) > self._max_name_len:
+            return
+        now = time.monotonic()
+        self._prune_expired(now)
+        self._entries[name] = now
+        self._entries.move_to_end(name)
+        while len(self._entries) > self._maxsize:
+            self._entries.popitem(last=False)
+
+    def discard(self, name: str) -> None:
+        self._entries.pop(name, None)
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def __contains__(self, name: object) -> bool:
+        if not isinstance(name, str):
+            return False
+        ts = self._entries.get(name)
+        if ts is None:
+            return False
+        if (time.monotonic() - ts) >= self._ttl_seconds:
+            self._entries.pop(name, None)
+            return False
+        return True
+
+    def __len__(self) -> int:
+        self._prune_expired(time.monotonic())
+        return len(self._entries)
+
+
 class TokenChunkingStrategy(BaseChunkingStrategy):
     """
     Chunks text by token count.
     Uses transformers library when available, falls back to word-based approximation.
     """
 
-    # Class-level cache for failed tokenizer names to avoid repeated import attempts
+    # Bounded class-level negative cache for failed tokenizer names to avoid repeated import attempts
     # Protected by _failed_tokenizers_lock for thread-safe access
-    _failed_tokenizers: set = set()
+    _failed_tokenizers = _BoundedFailedTokenizerCache()
     _failed_tokenizers_lock = threading.Lock()
 
     def __init__(self,
