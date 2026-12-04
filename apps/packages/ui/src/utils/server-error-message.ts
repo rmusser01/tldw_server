@@ -30,6 +30,7 @@ const requestRecoveryCopy = {
   chooseUniqueNoteTitle: "Another note has the same title. Choose a unique title and try again.",
   chooseLinkableNoteTitle: "Choose a title that can be used in a link and try again.",
   checkRenamedNote: "Reload Notes and check whether the renamed note is still available.",
+  checkNoteAvailability: "Reload Notes and check whether this note is still available.",
   allowMicrophone: "Allow microphone access in your browser, then try again.",
   chooseMicrophone: "Connect a microphone or choose another input, then try again.",
   checkMicrophone: "Check the microphone in your device settings, then try again.",

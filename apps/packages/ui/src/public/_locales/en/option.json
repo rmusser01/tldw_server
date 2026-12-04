@@ -1271,6 +1271,9 @@
   "notesSearch_requestErrors_suggestTitle": {
     "message": "Could not suggest a title."
   },
+  "notesSearch_requestErrors_openNote": {
+    "message": "Could not open this note."
+  },
   "notesSearch_requestErrors_openFlashcards": {
     "message": "Could not open Flashcards."
   },

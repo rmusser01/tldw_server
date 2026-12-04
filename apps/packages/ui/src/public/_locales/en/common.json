@@ -800,6 +800,9 @@
   "requestError_checkRenamedNote": {
     "message": "Reload Notes and check whether the renamed note is still available."
   },
+  "requestError_checkNoteAvailability": {
+    "message": "Reload Notes and check whether this note is still available."
+  },
   "requestError_allowMicrophone": {
     "message": "Allow microphone access in your browser, then try again."
   },

@@ -972,14 +972,18 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       editRevisionRef.current = { ...acceptedSnapshot, revision: previous.revision + (authoredDraftChanged ? 1 : 0) }
       await refreshTaskStateForNote(id, ownedRequest)
       return isCurrent()
-    } catch {
-      if (isCurrent() && editRevisionRef.current.revision === editRevision) message.error('Failed to load note')
+    } catch (error) {
+      if (isCurrent() && editRevisionRef.current.revision === editRevision) {
+        message.error(formatServerRequestErrorToast(error, t('option:notesSearch.requestErrors.openNote', {
+          defaultValue: 'Could not open this note.'
+        }), t, 'checkNoteAvailability'))
+      }
       return false
     } finally {
       if (pendingSelectionEpochRef.current === noteEpoch) pendingSelectionEpochRef.current = null
       if (isCurrent()) setLoadingDetail(false)
     }
-  }, [applyOfflineDraftToEditor, assignSelectedVersion, authorityScope, clearAssistUndoState, clearTaskState, dispatchSave, isOnline, message, refreshTaskStateForNote, rememberRecentNote, replaceWysiwygHtml, setDirtyFlag, setEditorKeywords, setLoadingDetail, setMonitoringNotice, setOriginalMetadata])
+  }, [applyOfflineDraftToEditor, assignSelectedVersion, authorityScope, clearAssistUndoState, clearTaskState, dispatchSave, isOnline, message, refreshTaskStateForNote, rememberRecentNote, replaceWysiwygHtml, setDirtyFlag, setEditorKeywords, setLoadingDetail, setMonitoringNotice, setOriginalMetadata, t])
 
   const dismissTaskActivity = React.useCallback(async (eventId: string) => {
     const normalizedEventId = String(eventId || '').trim()
