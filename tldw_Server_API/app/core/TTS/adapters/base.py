@@ -39,6 +39,7 @@ class ProviderStatus(Enum):
     """Provider availability status"""
     AVAILABLE = "available"
     INITIALIZING = "initializing"
+    EVICTED = "evicted"
     ERROR = "error"
     DISABLED = "disabled"
     NOT_CONFIGURED = "not_configured"

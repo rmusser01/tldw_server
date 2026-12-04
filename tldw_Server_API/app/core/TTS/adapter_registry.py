@@ -669,6 +669,12 @@ class TTSAdapterRegistry:
         key = (provider_key, self._adapter_generations.get(provider_key, 0))
         in_flight = self._initializations.get(key)
         if in_flight is None:
+            cached = self._adapters.get(provider_key)
+            if cached is not None and cached.status is ProviderStatus.EVICTED:
+                # Rematerialize through normal enablement, memory and generation checks.
+                self._base.invalidate_provider(provider_key)
+                self._adapters.pop(provider_key)
+                self._initialized_providers.discard(provider_key)
             task = asyncio.ensure_future(self._base.get_adapter_async(provider_key))
             in_flight = self._initializations[key] = (task, asyncio.get_running_loop().time())
             task.add_done_callback(lambda done: self._initialization_done(key, done))
