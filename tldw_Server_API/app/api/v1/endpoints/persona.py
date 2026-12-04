@@ -1288,14 +1288,15 @@ def _persist_persona_session_preferences(
         return merged_preferences
 
     try:
-        with db.persona_state_store.live_control_transaction(uid):
-            row = db.get_persona_session(sid, user_id=uid)
+        store = db.persona_state_store
+        with store.live_control_transaction(uid):
+            row = store.get_persona_session(sid, user_id=uid)
             if row is None:
                 return merged_preferences
             current = row.get("preferences") or {}
             merged_preferences = _merge_private_persona_session_preferences(current, patch)
             if merged_preferences != current:
-                db.update_persona_session(
+                store.update_persona_session(
                     session_id=sid, user_id=uid, update_data={"preferences_json": merged_preferences},
                     expected_version=row["version"],
                 )
