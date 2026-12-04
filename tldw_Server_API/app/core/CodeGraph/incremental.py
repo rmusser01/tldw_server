@@ -13,7 +13,7 @@ from .models import ExtractionResult
 EXTRACTION_VERSION = 1
 
 
-def extraction_generation(workspace_key: str, language: str) -> str:
+def extraction_generation(workspace_key: str, language: str, extractor_version: int = 1) -> str:
     """Include the workspace identity and the parser implementation used to produce node IDs and spans."""
     versions = [sys.implementation.cache_tag]
     if language != "python":
@@ -23,7 +23,10 @@ def extraction_generation(workspace_key: str, language: str) -> str:
                 versions.append(metadata.version(package))
             except metadata.PackageNotFoundError:
                 versions.append(None)
-    return json.dumps([EXTRACTION_VERSION, workspace_key, language, versions])
+    generation = [EXTRACTION_VERSION, workspace_key, language, versions]
+    if extractor_version != 1:
+        generation.append(extractor_version)
+    return json.dumps(generation)
 
 
 def imports_match(imports: str, root: Path, path: str) -> bool:

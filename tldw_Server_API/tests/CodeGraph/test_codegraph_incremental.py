@@ -86,6 +86,28 @@ def test_warm_sync_retries_truncated_resolution_without_reparsing(tmp_path, monk
     assert calls == [None, None]
 
 
+def test_only_the_upgraded_extractor_rebuilds_previously_successful_files(tmp_path, monkeypatch):
+    indexer = make_indexer()
+    if "javascript" not in indexer._extractors:
+        pytest.skip("JavaScript grammar unavailable")
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "demo.py").write_text("def demo(): pass\n")
+    (root / "demo.js").write_text("export function demo() {}\n")
+    repo = CodeGraphRepository(tmp_path / "graph.db")
+
+    sync(indexer, root, repo)
+    assert sync(indexer, root, repo).counters["files_unchanged"] == 2
+    extractor = indexer._extractors["python"]
+    monkeypatch.setattr(extractor, "extraction_version", getattr(extractor, "extraction_version", 1) + 1, raising=False)
+    parse = Mock(wraps=indexer._extract)
+    monkeypatch.setattr(indexer, "_extract", parse)
+    result = sync(indexer, root, repo)
+    assert result.counters["files_unchanged"] == 1
+    assert [call.args[1].relative_path for call in parse.call_args_list] == ["demo.py"]
+    assert sync(indexer, root, repo).counters["files_unchanged"] == 2
+
+
 def test_unchanged_caller_rebinds_after_target_change_delete_and_rename(tmp_path, monkeypatch):
     root = tmp_path / "source"
     root.mkdir()

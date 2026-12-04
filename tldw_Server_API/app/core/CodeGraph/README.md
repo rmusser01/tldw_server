@@ -72,7 +72,7 @@ An index or sync reuses the stored graph for files whose content, parser version
 
 ### Extension Checklist
 
-When an extractor change affects persisted nodes, edges, or references, bump `EXTRACTION_VERSION` in `incremental.py` so the next sync rebuilds graphs produced by the previous implementation.
+When a language extractor changes the nodes, edges, or references it emits, increment its integer `extraction_version` (the default is 1). The next sync rebuilds that language's graphs. Increment `EXTRACTION_VERSION` in `incremental.py` for changes that invalidate every language.
 
 - New language support: update `language_registry.py`, add or extend an extractor under `extractors/`, and add extractor plus indexer tests.
 - New graph query: update `resolver.py`, repository read helpers, MCP tool schema/handler, and `tests/CodeGraph/`.
