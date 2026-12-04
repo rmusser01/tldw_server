@@ -169,3 +169,37 @@ def test_cold_write_can_publish_when_its_loader_refreshes(monkeypatch, cold_sett
     monkeypatch.setattr(config, "load_settings", loader)
     cold_settings.override = 1
     assert dict(cold_settings) == {"value": "fresh", "override": 1}
+
+
+def test_cold_read_waits_for_in_flight_cache_clear(monkeypatch, cold_settings):
+    cleared = threading.Event()
+    in_clear = threading.Event()
+    release_clear = threading.Event()
+    orig_clear = config.load_comprehensive_config.cache_clear
+
+    class _ClearProxy:
+        def cache_clear(self):
+            in_clear.set()
+            assert release_clear.wait(5)
+            orig_clear()
+            cleared.set()
+
+    monkeypatch.setattr(config, "load_comprehensive_config", _ClearProxy())
+    monkeypatch.setattr(
+        config,
+        "load_settings",
+        lambda: {"value": "fresh" if cleared.is_set() else "stale"},
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        clearing = executor.submit(config.clear_config_cache)
+        try:
+            assert in_clear.wait(5)
+            reading = executor.submit(lambda: cold_settings["value"])
+            # Give the cold reader a brief window to attempt loading before cache_clear completes.
+            assert not reading.done()
+        finally:
+            release_clear.set()
+        clearing.result(timeout=5)
+        assert reading.result(timeout=5) == "fresh"
+    assert dict(cold_settings) == {"value": "fresh"}
