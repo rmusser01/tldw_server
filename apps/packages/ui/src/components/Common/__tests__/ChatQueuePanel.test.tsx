@@ -4,7 +4,7 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 
-import { buildQueuedRequest } from "@/utils/chat-request-queue"
+import { buildQueuedRequest, restoreQueuedRequests } from "@/utils/chat-request-queue"
 import { ChatQueuePanel } from "../ChatQueuePanel"
 
 vi.mock("react-i18next", () => ({
@@ -190,16 +190,17 @@ describe("ChatQueuePanel", () => {
     expect(screen.getByText("Blocked via registry")).toBeInTheDocument()
   })
 
-  it("keeps custom blocked reasons unchanged", () => {
+  it("restores app-authored recovery for a blocked request", () => {
     const blocked = buildQueuedRequest({
       promptText: "retry after reviewing diagnostics",
       status: "blocked",
-      blockedReason: "Review diagnostics before retrying"
+      blockedReason: "dispatch_failed",
+      blockedRecovery: "Review diagnostics before retrying"
     })
 
     render(
       <ChatQueuePanel
-        queue={[blocked]}
+        queue={restoreQueuedRequests([blocked])}
         isConnectionReady
         isStreaming={false}
         onRunNext={vi.fn()}
@@ -214,5 +215,22 @@ describe("ChatQueuePanel", () => {
     expect(
       screen.getByText("Review diagnostics before retrying")
     ).toBeInTheDocument()
+  })
+
+  it("uses plain recovery for older queue rows with opaque error text", () => {
+    render(<ChatQueuePanel
+      queue={restoreQueuedRequests([{ promptText: "Keep this request", status: "blocked", blockedReason: "GET /api/v1/chats/private/messages" }])}
+      isConnectionReady
+      isStreaming={false}
+      onRunNext={vi.fn()}
+      onRunNow={vi.fn()}
+      onDelete={vi.fn()}
+      onMove={vi.fn()}
+      onUpdate={vi.fn()}
+      onClearAll={vi.fn()}
+    />)
+
+    expect(screen.getByText("Could not run this queued request. Review it and try again.")).toBeInTheDocument()
+    expect(screen.queryByText(/GET \/api/)).not.toBeInTheDocument()
   })
 })

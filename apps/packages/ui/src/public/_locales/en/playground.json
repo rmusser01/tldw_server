@@ -449,6 +449,9 @@
   "documentProcessing_blocked": {
     "message": "Document processing blocked"
   },
+  "documentProcessing_queuedRequestHelp": {
+    "message": "Review the attached document in the composer before running this request again."
+  },
   "documentProcessing_failed": {
     "message": "Document processing failed"
   },
@@ -4195,6 +4198,9 @@
   },
   "composer_queueConnectionUnavailable": {
     "message": "Connection was interrupted. Review this request and run it after reconnecting."
+  },
+  "composer_queue_dispatchFailed": {
+    "message": "Could not run this queued request. Review it and try again."
   },
   "characterRail_nativePersonaUnavailable": {
     "message": "Saved persona chats cannot start in this view. Use an overlay personality instead; your current chat and draft are still here."

@@ -181,6 +181,7 @@ import {
 import { createSafeStorage } from "@/utils/safe-storage"
 import {
   describeAttachmentCheckError,
+  describeChatRequestError,
   describeVoiceConversationError,
   describeVoiceConversationWarning
 } from "@/utils/server-error-message"
@@ -198,7 +199,7 @@ import {
 import { useComposerEnabledPreference } from "@/components/Chat/composer/hooks/useComposerEnabledPreference"
 import { browser } from "wxt/browser"
 import type { Character } from "@/types/character"
-import type { QueuedRequest } from "@/utils/chat-request-queue"
+import { QueuedRequestBlockedError, type QueuedRequest } from "@/utils/chat-request-queue"
 import { AudioSourcePicker } from "@/components/Common/AudioSourcePicker"
 import { CharacterControlsSheet } from "@/components/Sidepanel/Chat/CharacterControlsSheet"
 import { getSidepanelOverlayResumeMarkerKey } from "@/utils/sidepanel-overlay-resume"
@@ -3077,7 +3078,7 @@ export const SidepanelForm = ({
       const validationError = validateQueuedRequest(item)
       if (validationError) {
         form.setFieldError("message", validationError)
-        throw new Error(validationError)
+        throw new QueuedRequestBlockedError(validationError)
       }
 
       const sourceContext = (item.sourceContext ?? null) as SidepanelQueuedSourceContext | null
@@ -3086,7 +3087,7 @@ export const SidepanelForm = ({
       const assertPreparationCurrent = () => {
         assertQueuedDispatchCurrent()
         assertDispatchReady()
-        if (dispatchIsCurrent?.() === false || sceneCapture?.isCurrent() === false) throw new Error(t(
+        if (dispatchIsCurrent?.() === false || sceneCapture?.isCurrent() === false) throw new QueuedRequestBlockedError(t(
           "playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again."
         ))
       }
@@ -3102,7 +3103,7 @@ export const SidepanelForm = ({
           item.snapshot.selectedSystemPrompt ||
           item.snapshot.toolChoice === "required"
         )
-          throw new Error(
+          throw new QueuedRequestBlockedError(
             t(
               "playground:composer.roleplayResumeContext",
               "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
@@ -3127,7 +3128,7 @@ export const SidepanelForm = ({
       assertPreparationCurrent()
       modelSettings.setActiveSettingsScope(queuedModelSelection.settingsScope ?? null)
       assertPreparationCurrent()
-      if (useStoreChatModelSettings.getState().activeSettingsScope !== (queuedModelSelection.settingsScope ?? undefined)) throw new Error(t(
+      if (useStoreChatModelSettings.getState().activeSettingsScope !== (queuedModelSelection.settingsScope ?? undefined)) throw new QueuedRequestBlockedError(t(
         "playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again."
       ))
       dispatchIsCurrent = captureChatDispatchSource({
@@ -3282,12 +3283,14 @@ export const SidepanelForm = ({
         )
       : null
 
+  const describeDispatchError = React.useCallback((error: unknown) => describeChatRequestError(error, t), [t])
   const queue = useComposerQueue({
     isConnectionReady: isConnectionReady && conversationMetadata.isReady,
     isStreaming: isSending,
     queuedMessages,
     setQueuedMessages,
     sendQueuedRequest,
+    describeDispatchError,
     canCommitDispatchResult: () => queuedCompletionIsCurrent() && conversationMetadata.isQueuedCompletionCurrent(),
     stopStreamingRequest,
     resolveConversationId: resolveQueueConversationId,

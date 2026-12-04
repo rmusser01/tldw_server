@@ -240,6 +240,7 @@
     "processing": "Processing documents",
     "ready": "Documents ready",
     "blocked": "Document processing blocked",
+    "queuedRequestHelp": "Review the attached document in the composer before running this request again.",
     "failed": "Document processing failed",
     "sending": "Sending prompt",
     "cancelled": "Processing cancelled",
@@ -571,6 +572,9 @@
     "queueRestoredRequest": "This request was restored. Review the conversation for an existing response before running it.",
     "queueChatChanged": "This chat or setup changed. Review the queued request before running it again.",
     "queueConnectionUnavailable": "Connection was interrupted. Review this request and run it after reconnecting.",
+    "queue": {
+      "dispatchFailed": "Could not run this queued request. Review it and try again."
+    },
     "submitAriaEnter": "Send message (Enter)",
     "submitAriaModEnter": "Send message ({{modifier}})",
     "collapsedMessageLabel": "[{lines, plural, one {# line} other {# lines}}/{chars, plural, one {# char} other {# chars}} in message]",
