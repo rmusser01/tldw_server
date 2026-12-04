@@ -659,6 +659,8 @@ class AuthnzBackupSchedulesRepo:
         connection: Any | None = None,
     ) -> dict[str, Any] | None:
         pg = self._is_postgres_backend()
+        job_id_mismatch = False
+        updated_run: dict[str, Any] | None = None
         async with self._run_transaction(connection) as conn:
             sql = "SELECT * FROM backup_schedule_runs WHERE id = ?"
             if pg:
@@ -667,70 +669,73 @@ class AuthnzBackupSchedulesRepo:
             if not run:
                 return None
             if job_id is not None and run["job_id"] is not None and str(run["job_id"]) != str(job_id):
-                raise ValueError("job_id_mismatch")
-            if expected_started_at is not None and (
+                job_id_mismatch = True
+            elif expected_started_at is not None and (
                 not run["started_at"] or _instant(run["started_at"]) != _instant(expected_started_at)
             ):
                 return self._row_to_dict(run)
+            else:
+                now = self._normalize_timestamp(datetime.now(dt_timezone.utc).isoformat())
+                old = dict(run)
+                if job_id is not None and run["job_id"] is None:
+                    run["job_id"] = str(job_id)
+                    if status == "queued" and run["status"] in ("queued", "error"):
+                        run.update(status="queued", enqueued_at=now, error=None, completed_at=None)
 
-            now = self._normalize_timestamp(datetime.now(dt_timezone.utc).isoformat())
-            old = dict(run)
-            if job_id is not None and run["job_id"] is None:
-                run["job_id"] = str(job_id)
-                if status == "queued" and run["status"] in ("queued", "error"):
-                    run.update(status="queued", enqueued_at=now, error=None, completed_at=None)
+                if status == "running" and run["status"] in ("queued", "failed", "error", "running"):
+                    # Even a reclaimed legacy 'running' record gets a distinct attempt
+                    # under a stationary or backwards-moving wall clock.
+                    start = _instant(now)
+                    if run["started_at"] and _instant(run["started_at"]) >= start:
+                        start = _instant(run["started_at"]) + timedelta(microseconds=1)
+                    run.update(
+                        status="running",
+                        started_at=self._normalize_timestamp(start.isoformat()),
+                        completed_at=None,
+                        error=None,
+                    )
+                elif status == "succeeded" and run["status"] != "succeeded" and (run["status"] == "running" or recovered):
+                    run.update(status="succeeded", completed_at=now, error=None)
+                elif (
+                    status == "failed"
+                    and (run["status"] == "running" or (recovered and run["status"] in ("queued", "error")))
+                ) or (status == "error" and run["status"] == "queued" and run["job_id"] is None):
+                    run.update(status=status, completed_at=now, error=error)
 
-            if status == "running" and run["status"] in ("queued", "failed", "error", "running"):
-                # Even a reclaimed legacy 'running' record gets a distinct attempt
-                # under a stationary or backwards-moving wall clock.
-                start = _instant(now)
-                if run["started_at"] and _instant(run["started_at"]) >= start:
-                    start = _instant(run["started_at"]) + timedelta(microseconds=1)
-                run.update(
-                    status="running",
-                    started_at=self._normalize_timestamp(start.isoformat()),
-                    completed_at=None,
-                    error=None,
-                )
-            elif status == "succeeded" and run["status"] != "succeeded" and (run["status"] == "running" or recovered):
-                run.update(status="succeeded", completed_at=now, error=None)
-            elif (
-                status == "failed"
-                and (run["status"] == "running" or (recovered and run["status"] in ("queued", "error")))
-            ) or (status == "error" and run["status"] == "queued" and run["job_id"] is None):
-                run.update(status=status, completed_at=now, error=error)
-
-            if old != run:
-                await execute(
-                    conn,
-                    pg,
-                    """
-                    UPDATE backup_schedule_runs SET status = ?, job_id = ?, enqueued_at = ?,
-                        started_at = ?, completed_at = ?, error = ? WHERE id = ?
-                """,
-                    (
-                        run["status"],
-                        run["job_id"],
-                        run["enqueued_at"],
-                        run["started_at"],
-                        run["completed_at"],
-                        run["error"],
-                        run_id,
-                    ),
-                )
-            if result is not None and run["status"] == "succeeded":
-                await execute(
-                    conn,
-                    pg,
-                    """
-                    INSERT INTO backup_schedule_run_state (run_id, result_json) VALUES (?, ?)
-                    ON CONFLICT (run_id) DO UPDATE SET result_json = excluded.result_json
-                    WHERE backup_schedule_run_state.result_json IS NULL
-                """,
-                    (run_id, json.dumps(result)),
-                )
-            await self._sync_schedule_from_run(conn, run, now, next_run_at if advance else None)
-            return self._row_to_dict(run)
+                if old != run:
+                    await execute(
+                        conn,
+                        pg,
+                        """
+                        UPDATE backup_schedule_runs SET status = ?, job_id = ?, enqueued_at = ?,
+                            started_at = ?, completed_at = ?, error = ? WHERE id = ?
+                    """,
+                        (
+                            run["status"],
+                            run["job_id"],
+                            run["enqueued_at"],
+                            run["started_at"],
+                            run["completed_at"],
+                            run["error"],
+                            run_id,
+                        ),
+                    )
+                if result is not None and run["status"] == "succeeded":
+                    await execute(
+                        conn,
+                        pg,
+                        """
+                        INSERT INTO backup_schedule_run_state (run_id, result_json) VALUES (?, ?)
+                        ON CONFLICT (run_id) DO UPDATE SET result_json = excluded.result_json
+                        WHERE backup_schedule_run_state.result_json IS NULL
+                    """,
+                        (run_id, json.dumps(result)),
+                    )
+                await self._sync_schedule_from_run(conn, run, now, next_run_at if advance else None)
+                updated_run = self._row_to_dict(run)
+        if job_id_mismatch:
+            raise ValueError("job_id_mismatch")
+        return updated_run
 
     async def _sync_schedule_from_run(
         self, conn: Any, run: dict[str, Any], now: str | datetime, next_run_at: str | None

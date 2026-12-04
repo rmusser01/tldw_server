@@ -53,7 +53,7 @@ async def create_schedule(repo, due):
         dataset="authnz",
         target_user_id=None,
         frequency="daily",
-        time_of_day="01:05",
+        time_of_day=(due + timedelta(hours=2)).strftime("%H:%M"),
         timezone="UTC",
         anchor_day_of_week=None,
         anchor_day_of_month=None,
@@ -582,3 +582,16 @@ async def test_scheduler_start_recovers_an_interrupted_claim_after_long_downtime
         assert aps.get_job(schedule["id"]).next_run_time > datetime.now(timezone.utc)  # nosec B101
     finally:
         await restarted.stop()
+
+
+async def test_mark_run_queued_propagates_job_id_mismatch_value_error(stores):
+    repo, _, jobs = stores
+    schedule, job = await dispatched(stores)
+    run_id = job["payload"]["run_id"]
+    with pytest.raises(ValueError, match="job_id_mismatch"):
+        await repo.mark_run_queued(
+            run_id=run_id,
+            job_id="other-job-id",
+            next_run_at=schedule["next_run_at"],
+            last_run_at=schedule["next_run_at"],
+        )
