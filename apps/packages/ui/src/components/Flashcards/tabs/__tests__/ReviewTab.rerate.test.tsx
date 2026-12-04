@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ReviewTab } from "../ReviewTab"
+import { useFlashcardShortcuts as useRealShortcuts } from "../../hooks/useFlashcardShortcuts"
 import {
   useDecksQuery,
   useCramQueueQuery,
@@ -334,7 +335,7 @@ describe("ReviewTab re-rate action", () => {
     expect(screen.getByTestId("flashcards-review-rate-4")).toHaveTextContent("2 mo")
   })
 
-  it("keeps the current preview and does not enable re-rate when saving fails", async () => {
+  it("keeps the current preview on failure and retries the original rating", async () => {
     const mutation = vi.mocked(useReviewFlashcardMutation)().mutateAsync
     vi.mocked(mutation).mockRejectedValueOnce(new Error("Controlled review failure"))
     render(<ReviewTab onNavigateToCreate={vi.fn()} onNavigateToImport={vi.fn()}
@@ -345,5 +346,36 @@ describe("ReviewTab re-rate action", () => {
     expect(screen.getByText("Answer one")).toBeInTheDocument()
     expect(screen.getByTestId("flashcards-review-rate-2")).toHaveTextContent("6 days")
     expect(screen.queryByTestId("flashcards-review-undo-rating")).not.toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-review-rate-3")).toBeEnabled()
+    fireEvent.click(screen.getByTestId("flashcards-review-retry-button"))
+    await screen.findByText("Question two")
+    expect(mutation).toHaveBeenCalledTimes(2)
+    expect(mutation).toHaveBeenLastCalledWith(expect.objectContaining({ cardUuid: firstCard.uuid, rating: 3 }))
+  })
+
+  it("records one rating across mouse and keyboard while a displayed card is pending", async () => {
+    vi.mocked(useFlashcardShortcuts).mockImplementation(useRealShortcuts)
+    const mutation = vi.mocked(useReviewFlashcardMutation)().mutateAsync
+    const save = vi.mocked(mutation).getMockImplementation()!
+    let finish!: () => void
+    const held = new Promise<void>(resolve => { finish = resolve })
+    vi.mocked(mutation).mockImplementationOnce(async (...args) => { await held; return save(...args) })
+    render(<ReviewTab onNavigateToCreate={vi.fn()} onNavigateToImport={vi.fn()}
+      reviewDeckId={1} onReviewDeckChange={vi.fn()} isActive />)
+    fireEvent.click(screen.getByTestId("flashcards-review-show-answer"))
+    fireEvent.click(screen.getByTestId("flashcards-review-rate-3"))
+    await waitFor(() => expect(mutation).toHaveBeenCalledOnce())
+    const ratings = screen.getByRole("group", { name: "Rating options" })
+    expect(ratings).toHaveAttribute("aria-busy", "true")
+    for (const button of within(ratings).getAllByRole("button")) expect(button).toBeDisabled()
+    fireEvent.click(screen.getByTestId("flashcards-review-rate-2"))
+    fireEvent.keyDown(window, { key: "4" })
+    expect(mutation).toHaveBeenCalledOnce()
+    expect(screen.getByText("Question one")).toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-review-progress")).toHaveTextContent("0 reviewed")
+    await act(async () => finish())
+    expect(await screen.findByText("Question two")).toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-review-progress")).toHaveTextContent("1 reviewed")
+    expect(mutation).toHaveBeenCalledOnce()
   })
 })

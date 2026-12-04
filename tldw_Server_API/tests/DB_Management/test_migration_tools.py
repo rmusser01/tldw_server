@@ -139,6 +139,54 @@ def test_migrate_sqlite_to_postgres_user_scoped_truncate(monkeypatch: pytest.Mon
     assert child_rows == [(1, "u1", 1)]
 
 
+@pytest.mark.parametrize("requested_owner", ["owner-7", ""])
+def test_cli_rejects_scoped_workflows_before_writing_any_target(
+    requested_owner: str, sqlite_db: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unexpected_backend(_config: DatabaseConfig) -> None:
+        pytest.fail("The CLI contacted PostgreSQL for an unsupported workflow scope")
+
+    monkeypatch.setattr(migration_tools.DatabaseBackendFactory, "create_backend", unexpected_backend)
+    with pytest.raises(SystemExit) as error:
+        migration_tools.main([
+            "--content-sqlite", str(sqlite_db),
+            "--workflows-sqlite", str(sqlite_db),
+            f"--user-id={requested_owner}",
+        ])
+
+    assert error.value.code == 2  # nosec B101 -- CLI usage error contract.
+    diagnostic = capsys.readouterr().err.splitlines()[-1]
+    assert "--user-id" in diagnostic and "--workflows-sqlite" in diagnostic  # nosec B101 -- CLI diagnostic.
+
+
+@pytest.mark.parametrize("batch_size", [0, -1])
+def test_workflow_import_requires_positive_batches_before_connecting(
+    batch_size: int, sqlite_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unexpected_backend(_config: DatabaseConfig) -> None:
+        pytest.fail("Invalid batch size reached the destination")
+
+    monkeypatch.setattr(migration_tools.DatabaseBackendFactory, "create_backend", unexpected_backend)
+    with pytest.raises(ValueError, match="batch size must be positive"):
+        migration_tools.migrate_workflows_sqlite_to_postgres(
+            sqlite_db, DatabaseConfig(backend_type=BackendType.POSTGRESQL), batch_size=batch_size
+        )
+
+
+def test_workflow_import_rejects_sqlite_destination_before_opening_a_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "workflows.db"
+    migration_tools.WorkflowsDatabase(db_path=str(source)).close()
+
+    def unexpected_backend(_config: DatabaseConfig) -> None:
+        pytest.fail("A workflow import with a SQLite destination opened a backend")
+
+    monkeypatch.setattr(migration_tools.DatabaseBackendFactory, "create_backend", unexpected_backend)
+    with pytest.raises(ValueError, match="PostgreSQL destination"):
+        migration_tools.migrate_workflows_sqlite_to_postgres(source, DatabaseConfig(backend_type=BackendType.SQLITE))
+
+
 def test_copy_table_escapes_double_quote_identifiers(tmp_path: Path) -> None:
     table_name = 'odd"name'
     col_name = 'col"name'

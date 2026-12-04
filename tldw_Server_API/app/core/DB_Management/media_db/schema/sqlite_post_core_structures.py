@@ -120,6 +120,8 @@ def ensure_sqlite_data_tables(db: Any, conn: sqlite3.Connection) -> None:
         # Replacement live indexes must exist before removing tombstone uniqueness.
         conn.execute("DROP INDEX IF EXISTS ux_data_table_columns_table_position_active")
         conn.execute("DROP INDEX IF EXISTS ux_data_table_rows_table_index_active")
+        conn.execute("DROP INDEX IF EXISTS ux_data_table_columns_table_column")
+        conn.execute("DROP INDEX IF EXISTS ux_data_table_rows_table_row")
     except sqlite3.Error as exc:
         logger.warning(f"Could not ensure data_tables schema on SQLite: {exc}")
 

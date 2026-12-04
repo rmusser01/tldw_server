@@ -82,6 +82,11 @@ describe("ResultsList FTUX", () => {
     expect(screen.queryByTestId("first-ingest-tutorial")).not.toBeInTheDocument()
   })
 
+  it("keeps first-ingest instructions out of an existing library with no current rows", () => {
+    render(<ResultsList {...emptyProps} showFirstIngestTutorial={false} />)
+    expect(screen.queryByTestId("first-ingest-tutorial")).not.toBeInTheDocument()
+  })
+
   it("persists dismissal to localStorage", () => {
     render(<ResultsList {...emptyProps} />)
     fireEvent.click(screen.getByText(/skip/i))

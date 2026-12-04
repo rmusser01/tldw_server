@@ -10,7 +10,7 @@ import pytest
 
 from tldw_Server_API.app.core.Usage import llm_usage_normalizer, usage_tracker
 from tldw_Server_API.app.core.Usage.llm_usage_normalizer import normalize_llm_usage
-from tldw_Server_API.app.core.Usage.pricing_catalog import PricingCatalog, list_provider_models, reset_pricing_catalog
+from tldw_Server_API.app.core.Usage.pricing_catalog import PricingCatalog, reset_pricing_catalog
 from tldw_Server_API.app.core.Usage.usage_tracker import compute_costs
 
 pytestmark = pytest.mark.unit
@@ -171,7 +171,7 @@ def test_dated_openai_snapshots_carry_their_alias_service_tiers() -> None:
     cat = PricingCatalog()
     checked = 0
 
-    for model in list_provider_models("openai"):
+    for model in cat._catalog["openai"]:  # hidden snapshots are still billed, so check them too
         dated = re.match(r"^(.*)-(\d{4}-\d{2}-\d{2})$", model)
         if dated is None or dated.group(1) not in OPENAI_TIER_PRICES:
             continue

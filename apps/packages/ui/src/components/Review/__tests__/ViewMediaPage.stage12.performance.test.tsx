@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ViewMediaPage from '../ViewMediaPage'
+import { mediaSearchPageFixture } from './mediaSearchPageFixture'
 import { MEDIA_TYPES_CACHE_KEY } from '../mediaTypeCache'
 
 const mocks = vi.hoisted(() => ({
@@ -44,7 +45,7 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: () => ({
-    data: mocks.queryData,
+    data: mediaSearchPageFixture(mocks.queryData),
     refetch: mocks.refetch,
     isLoading: false,
     isFetching: false
@@ -356,7 +357,7 @@ describe('ViewMediaPage stage 12 performance guardrails', () => {
       }
     }
     mocks.refetch.mockReset()
-    mocks.refetch.mockResolvedValue({ data: mocks.queryData })
+    mocks.refetch.mockResolvedValue({ data: mediaSearchPageFixture(mocks.queryData) })
     mocks.tldwClientGetConfig.mockReset()
     mocks.tldwClientGetConfig.mockResolvedValue({})
     mocks.tldwClientGetCurrentUserStorageQuota.mockReset()

@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PublicShare } from "../PublicShare"
+import { usePrototypeWorkspaceStore } from "@/store/prototype-workspace"
 
 const hookMocks = vi.hoisted(() => ({
   usePublicPreview: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock("@/hooks/useSharing", () => ({
 describe("PublicShare", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    usePrototypeWorkspaceStore.getState().reset()
     hookMocks.useVerifySharePassword.mockReturnValue({
       isPending: false,
       mutateAsync: vi.fn()
@@ -69,8 +71,9 @@ describe("PublicShare", () => {
     )
   })
 
-  it("passes a verified prototype share password through navigation state", async () => {
-    const verifyPassword = vi.fn().mockResolvedValue({ verified: true })
+  it("passes the verified prototype share password in memory for the receiving route", async () => {
+    const sharingBase = "http://localhost/api/v1/sharing"
+    const verifyPassword = vi.fn().mockResolvedValue({ verified: true, sharingBase })
     hookMocks.usePublicPreview.mockReturnValue({
       data: {
         resource_type: "prototype_workspace",
@@ -106,13 +109,9 @@ describe("PublicShare", () => {
       screen.getByRole("button", { name: "Open Prototype Collaboration" })
     )
 
-    expect(routerMocks.navigate).toHaveBeenCalledWith(
-      "/prototype-workspaces?share_token=prototype-token",
-      {
-        state: {
-          prototypeSharePassword: "demo-pass"
-        }
-      }
-    )
+    expect(routerMocks.navigate).toHaveBeenCalledWith("/prototype-workspaces?share_token=prototype-token")
+    expect(usePrototypeWorkspaceStore.getState().sharePasswordHandoff).toEqual({
+      token: "prototype-token", password: "demo-pass", sharingBase
+    })
   })
 })

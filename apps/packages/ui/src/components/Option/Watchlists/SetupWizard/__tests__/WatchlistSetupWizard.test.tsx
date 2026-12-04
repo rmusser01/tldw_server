@@ -13,6 +13,8 @@ const services = vi.hoisted(() => ({
   previewSchedule: vi.fn()
 }))
 
+vi.mock("../../shared/AudioProviderNotice", () => ({ AudioProviderNotice: () => null }))
+
 vi.mock("@/services/watchlists", () => ({
   triggerWatchlistRun: (...args: unknown[]) => services.triggerRun(...args),
   getWatchlistRunBriefing: (...args: unknown[]) => services.getBriefing(...args),

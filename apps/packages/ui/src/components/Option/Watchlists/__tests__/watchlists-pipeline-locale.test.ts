@@ -190,9 +190,9 @@ describe("Watchlists pipeline locale contract", () => {
     expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 1 })).toBe("1 feed")
     expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 2 })).toBe("2 feeds")
     await instance.changeLanguage("ru")
-    expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 1 })).toBe("1 источник")
-    expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 2 })).toBe("2 источника")
-    expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 5 })).toBe("5 источников")
+    expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 1 })).toBe("1 лента")
+    expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 2 })).toBe("2 ленты")
+    expect(instance.t("overview.pipelineSetup.receipt.sources", { count: 5 })).toBe("5 лент")
   })
 
   it("ships localized terminal outcomes and exact-schedule feedback outside English", () => {

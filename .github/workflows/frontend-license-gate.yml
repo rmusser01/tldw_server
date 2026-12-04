@@ -19,6 +19,12 @@ on:
         description: Intended PR head for queue deduplication (metadata only; policy resolves the live PR)
         required: false
         type: string
+      # Set to 'true' only by the merge queue, for its batch PR (TASK-15790): judge every member of the
+      # batch candidate with its own author, and require head to be that candidate.
+      batch:
+        description: Set to 'true' only by the merge queue, for its batch PR
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -35,7 +41,14 @@ concurrency:
 
 jobs:
   frontend-license-gate-audit:
-    if: github.event_name == 'pull_request_target'
+    # Not for the merge queue's batch PR (queue/batch, opened by the queue's token): its author is the
+    # token, not the members' authors, and a result posted here would race the batch job's. The batch
+    # job below posts its status instead. Any other PR from a branch of that name is still audited.
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      !(github.event.pull_request.head.ref == 'queue/batch' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == 'github-actions[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -149,7 +162,9 @@ jobs:
   frontend-license-gate-dispatch:
     # Only from dev. The checkout below takes github.sha, which on this event is the tip
     # of the dispatched ref, so the policy that runs is always dev's.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' &&
+      github.event.inputs.batch != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -193,6 +208,8 @@ jobs:
           pr_state="$(jq -r '.state // empty' <<< "${pull}")"
           base_ref="$(jq -r '.base.ref // empty' <<< "${pull}")"
           head_sha="$(jq -r '.head.sha // empty' <<< "${pull}")"
+          head_ref="$(jq -r '.head.ref // empty' <<< "${pull}")"
+          head_repo="$(jq -r '.head.repo.full_name // empty' <<< "${pull}")"
           pr_author="$(jq -r '.user.login // empty' <<< "${pull}")"
 
           [[ "${pr_number}" == "${PR_INPUT}" ]] || fail 'GitHub returned a different pull request.'
@@ -200,6 +217,12 @@ jobs:
           [[ "${base_ref}" == dev || "${base_ref}" == main ]] || fail 'The pull request base is not dev or main.'
           [[ "${head_sha}" =~ ${sha_pattern} ]] || fail 'The pull request head is not a commit SHA.'
           [[ "${pr_author}" =~ ${login_pattern} ]] || fail 'The pull request author is not a well-formed login.'
+          # The merge queue's batch PR is judged member by member by the batch job (TASK-15790), as the
+          # audit job skips it too. Judged here by its author, the queue's token, it would post a failure
+          # that races the batch job's result. Nothing is posted.
+          if [[ "${head_ref}" == queue/batch && "${head_repo}" == "${STATUS_REPOSITORY}" && "${pr_author}" == 'github-actions[bot]' ]]; then
+            fail "The merge queue's batch PR is judged by the batch job (dispatch with batch=true)."
+          fi
 
           # The base branch as it is now, not the base recorded on the pull request: the
           # evaluate step fetches the branch and requires its tip to equal BASE_SHA.
@@ -290,6 +313,85 @@ jobs:
 
       - name: Publish trusted policy result
         if: always() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure')
+        shell: bash
+        env:
+          VERDICT: ${{ steps.evaluate.outputs.verdict }}
+        run: |
+          set -euo pipefail
+          state=failure
+          description='Trusted frontend license policy failed closed'
+          if [[ "${VERDICT}" == success ]]; then
+            state=success
+            description='Trusted frontend license policy authorized this exact commit'
+          fi
+          gh api --method POST \
+            "repos/${STATUS_REPOSITORY}/statuses/${HEAD_SHA}" \
+            -f state="${state}" \
+            -f context="${STATUS_CONTEXT}" \
+            -f description="${description}"
+          [[ "${state}" == success ]]
+
+  # The merge queue's batch route (TASK-15790; spec
+  # Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md, section 6). The batch PR's
+  # author is the queue's token, so this job judges each member of the candidate with that member's
+  # own author: Helper_Scripts/ci/license_gate_batch.py. The pending and publish steps are the audit
+  # job's, verbatim (tldw_Server_API/tests/CI/test_license_gate_batch.py).
+  frontend-license-gate-batch:
+    # Only from dev, so the policy that runs is always dev's (the checkout takes github.sha).
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' &&
+      github.event.inputs.batch == 'true'
+    runs-on: ubuntu-latest
+    # A blobless clone of the candidate's full history, to re-merge every member (batch_trees.py).
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STATUS_REPOSITORY: ${{ github.repository }}
+      REPOSITORY_OWNER: ${{ github.repository_owner }}
+    steps:
+      # The policy code runs first here, because resolving a batch walks the candidate's commits.
+      # Nothing is posted until the batch has resolved: a missing status never satisfies the check.
+      - name: Checkout trusted policy
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          # Depth 1 for the reason given on the audit job's checkout (TASK-13361). The evaluate step
+          # clones the candidate's history blobless into the runner's temp directory instead.
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Resolve the batch candidate and its members
+        shell: bash
+        env:
+          PR_INPUT: ${{ inputs.pr }}
+          HEAD_INPUT: ${{ inputs.head }}
+        run: python3 -m Helper_Scripts.ci.license_gate_batch resolve
+
+      - name: Mark trusted policy pending
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --method POST \
+            "repos/${STATUS_REPOSITORY}/statuses/${HEAD_SHA}" \
+            -f state=pending \
+            -f context="${STATUS_CONTEXT}" \
+            -f description='Trusted frontend license policy is evaluating this exact commit'
+
+      - id: evaluate
+        name: Evaluate every member's changes with its own author
+        shell: bash
+        run: python3 -m Helper_Scripts.ci.license_gate_batch evaluate
+
+      # The audit job's publisher, except that an `unchecked` verdict (git could not check the candidate)
+      # publishes nothing: the status stays pending and goes stale, and the queue dispatches this again.
+      - name: Publish trusted policy result
+        if: >-
+          always() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure') &&
+          steps.evaluate.outputs.verdict != 'unchecked'
         shell: bash
         env:
           VERDICT: ${{ steps.evaluate.outputs.verdict }}

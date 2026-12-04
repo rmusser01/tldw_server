@@ -179,6 +179,9 @@ def _candidate_sql(
     elif command.job_types is not None:
         sql += " AND job_type IN (SELECT value FROM json_each(?))"
         params.append(json.dumps(command.job_types))
+    if command.excluded_owner_ids:
+        sql += " AND (owner_user_id IS NULL OR owner_user_id NOT IN (SELECT value FROM json_each(?)))"
+        params.append(json.dumps(command.excluded_owner_ids))
 
     if command.tie_break == "fifo":
         tie_direction = "ASC"

@@ -10,6 +10,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -86,7 +87,16 @@ class _CompanionReflectionScheduler:
             slot_key = f"{slot_time.isocalendar().year}-W{slot_time.isocalendar().week:02d}"
         else:
             slot_key = slot_time.date().isoformat()
+        blocked_ids = await asyncio.to_thread(blocked_owners.blocked_owner_ids)
         for user_id, profile in self._iter_user_profiles():
+            if blocked_owners.is_blocked(blocked_ids, user_id):
+                logger.debug(
+                    "Companion reflection scheduler skipped user_id={} cadence={} reason={}",
+                    user_id,
+                    cadence,
+                    blocked_owners.OWNER_BLOCKED_REASON,
+                )
+                continue
             allowed, reason = companion_reflection_enabled_for_profile(profile, cadence)
             if not allowed:
                 logger.debug(

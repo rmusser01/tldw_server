@@ -82,8 +82,7 @@ export SINGLE_USER_API_KEY="your-single-user-api-key"   # Used via X-API-KEY hea
 export OPENAI_API_KEY="sk-..."
 export COHERE_API_KEY="..."
 export GOOGLE_API_KEY="..."
-export MISTRAL_API_KEY="..."
-export VOYAGE_API_KEY="..."
+# Voyage and Mistral embeddings are not implemented (requests answer 400); no key is needed for them.
 
 # Optional: user DB base directory (default: Databases/user_databases)
 export USER_DB_BASE_DIR="$(pwd)/Databases/user_databases"  # USER_DB_BASE is deprecated alias
@@ -234,7 +233,7 @@ Most runtime behavior is configured via code defaults or YAML, not environment v
 - `AUTH_MODE` (`single_user` | `multi_user`)
 - `SINGLE_USER_API_KEY` (single-user mode)
 - `JWT_SECRET_KEY` (multi-user mode)
-- Provider keys: `OPENAI_API_KEY`, `COHERE_API_KEY`, `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `VOYAGE_API_KEY`
+- Provider keys: `OPENAI_API_KEY`, `COHERE_API_KEY`, `GOOGLE_API_KEY` (Voyage and Mistral embeddings are not implemented and answer 400)
 - `USER_DB_BASE_DIR` (optional; defined in `tldw_Server_API.app.core.config`, default `Databases/user_databases/` under the project root; override via environment variable or `Config_Files/config.txt`)
 - `EMBEDDINGS_RATE_LIMIT=on` enables the built-in rate limiter for the embeddings endpoint
 - `ALLOW_ZERO_EMBEDDINGS_MEDIA_TYPES` allows media-embeddings jobs to succeed with zero vectors for types like `audio,video` (also configurable via `Config_Files/config.txt`).

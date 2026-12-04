@@ -12,10 +12,7 @@ systemic patterns:
 5. Genuine O(n²) algorithms (string `+=` accumulation, pairwise dedup, signature-slice scans).
 
 Scope: **backend only** (`tldw_Server_API/**`). `apps/**` (WebUI) is explicitly out of
-scope — a separate workstream owns it:
-[WebUI/extension perf remediation index](2026-10-06-webui-perf-remediation-coordination-index.md)
-(TASK-13520–13525). Its **[BE]**-marked stages request endpoints from this program's
-Batch 3 (TASK-13515). This mirrors the collision rules of the
+scope — a separate workstream owns it. This mirrors the collision rules of the
 [credit workstreams index](2026-10-01-credit-workstreams-coordination-index.md).
 
 ## Batch → plan → task map
@@ -23,9 +20,9 @@ Batch 3 (TASK-13515). This mirrors the collision rules of the
 | Batch | Plan | Scope flavor | Size | Backlog task |
 |-------|------|--------------|------|--------------|
 | 0 | [Baseline harness](2026-10-06-perf-batch-0-baseline-harness-implementation-plan.md) | Measurement infrastructure | 2-3 days | TASK-13512 |
-| 1 | [Per-request fixed costs](2026-10-06-perf-batch-1-request-fixed-costs-implementation-plan.md) | Auth, ChaCha deps, MCP tools/list, config | ~3 days | TASK-13513 |
+| 1 | [Per-request fixed costs](2026-10-06-perf-batch-1-request-fixed-costs-implementation-plan.md) | Auth, ChaCha deps, MCP tools/list, config | ~3 days | TASK-15185 |
 | 2 | [Chat & character per-turn path](2026-10-06-perf-batch-2-chat-turn-path-implementation-plan.md) | History assembly, templates, world books, streaming | ~1 week | TASK-13514 |
-| 3 | [N+1 batching](2026-10-06-perf-batch-3-n-plus-one-batching-implementation-plan.md) | DB + endpoint layer | ~1 week | TASK-13515 |
+| 3 | [N+1 batching](2026-10-06-perf-batch-3-n-plus-one-batching-implementation-plan.md) | DB + endpoint layer | ~1 week | TASK-15186 |
 | 4 | [SQL/FTS pushdown & indexes](2026-10-06-perf-batch-4-sql-fts-pushdown-implementation-plan.md) | Search paths, aggregation, schema index | ~1 week | TASK-13516 |
 | 5 | [Event loop, workers, schedulers, MCP memory](2026-10-06-perf-batch-5-event-loop-workers-implementation-plan.md) | Background efficiency + memory hygiene | ~1 week | TASK-13517 |
 | 6 | [Ingestion throughput](2026-10-06-perf-batch-6-ingestion-throughput-implementation-plan.md) | MediaWiki, parsers, embeddings batching | ~1 week | TASK-13518 |
@@ -112,3 +109,24 @@ implicate them): `endpoints/chat.py:6822` per-tag keyword queries in
 
 See `Docs/Reviews/PERF_BASELINE_2026_10.md` after Batch 0 lands. Every batch's
 benchmark assertions reference that file's baseline numbers.
+
+## Integration onto dev
+
+The program was merged onto dev as one merge, since a rebase across the
+intervening drift was not practical. Dev had moved some of the code this
+program changed, so the following now live in new homes:
+
+- Template compile cache and identity short-circuit (Batch 2):
+  `app/core/Utils/template_render.py`.
+- ChaCha per-request fixes (Batch 1): `core/Character_Chat/chacha_db_provider.py`
+  and `core/DB_Management/chacha/runtime.py`.
+
+Dev's shared tag-identity and keyword-filter code superseded this program's
+own batchers for Collections, Watchlists and Media keywords, and a
+conversation delete no longer touches its messages (CS-N2, #3104), so the
+bulk message soft-delete was removed. Dev had renumbered three tasks:
+TASK-13511, TASK-13513 and TASK-13515 are now TASK-15181, TASK-15185 and
+TASK-15186.
+
+Defects found while integrating, the ratchet ceilings that were raised and
+why, and one behaviour change to confirm are recorded in TASK-15181.

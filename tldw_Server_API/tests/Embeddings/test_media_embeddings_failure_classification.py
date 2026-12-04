@@ -1,7 +1,7 @@
 import pytest
 from unittest.mock import MagicMock
 
-from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced
+import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 from tldw_Server_API.app.core.Embeddings import media_embeddings
 
 
@@ -23,7 +23,7 @@ async def test_storage_failure_after_successful_primary_generation_returns_stora
             raise RuntimeError("chroma write failed")
 
     monkeypatch.setattr(
-        embeddings_v5_production_enhanced,
+        emb_runtime,
         "create_embeddings_batch_async",
         fake_create_embeddings_batch_async,
         raising=True,
@@ -74,7 +74,7 @@ async def test_generation_failure_can_fall_back_and_succeed(monkeypatch, tmp_pat
             stores.append(embedding_model_id_for_dim_check)
 
     monkeypatch.setattr(
-        embeddings_v5_production_enhanced,
+        emb_runtime,
         "create_embeddings_batch_async",
         fake_create_embeddings_batch_async,
         raising=True,
@@ -117,7 +117,7 @@ async def test_generation_failure_sanitizes_fallback_failure(monkeypatch, tmp_pa
         raise RuntimeError("fallback provider exploded at /private/fallback")
 
     monkeypatch.setattr(
-        embeddings_v5_production_enhanced,
+        emb_runtime,
         "create_embeddings_batch_async",
         fake_create_embeddings_batch_async,
         raising=True,
@@ -166,7 +166,7 @@ async def test_generation_failure_sanitizes_fallback_storage_log(monkeypatch, tm
             raise RuntimeError("fallback chroma write failed at /private/chroma")
 
     monkeypatch.setattr(
-        embeddings_v5_production_enhanced,
+        emb_runtime,
         "create_embeddings_batch_async",
         fake_create_embeddings_batch_async,
         raising=True,
@@ -220,3 +220,25 @@ async def test_generation_failure_sanitizes_outer_error_log(monkeypatch):
     assert result["message"] == "Failed to generate embeddings"
     assert result["error"] == "Embedding generation failed"
     logger_stub.error.assert_called_once_with("Error generating embeddings")
+
+
+@pytest.mark.asyncio
+async def test_generate_embeddings_for_media_refuses_an_unimplemented_provider(monkeypatch):
+    def _no_chunking(*_args, **_kwargs):
+        raise AssertionError("an unimplemented provider must be refused before chunking")
+
+    monkeypatch.setattr(media_embeddings, "chunk_media_content", _no_chunking)
+
+    result = await media_embeddings.generate_embeddings_for_media(
+        media_id=11,
+        media_content={"media_item": {}, "content": {"content": "hello"}},
+        embedding_model="voyage:voyage-3",
+        embedding_provider="huggingface",
+        chunk_size=1000,
+        chunk_overlap=200,
+        user_id="tenant-1",
+    )
+
+    assert result["status"] == "error"
+    assert result["message"] == "Provider 'voyage' not implemented"
+    assert result["embedding_count"] == 0

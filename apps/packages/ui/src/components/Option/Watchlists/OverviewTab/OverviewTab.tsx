@@ -44,7 +44,7 @@ import {
   getOverviewTabBadges,
   type WatchlistsOverviewData
 } from "@/services/watchlists-overview"
-import { describeNextRun } from "../shared/next-run"
+import { describeNextRun, isOverdue } from "../shared/next-run"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { Alert as DesignSystemAlert } from "@/components/ui"
 import {
@@ -478,6 +478,8 @@ export const OverviewTab: React.FC = () => {
     void trackWatchlistsOnboardingTelemetry({ type: "pipeline_setup_opened" })
   }, [hasSources])
 
+  // The hook, unlike Modal.confirm, follows the theme.
+  const [modal, modalHolder] = Modal.useModal()
   const handleTestLatest = useCallback(async (jobId?: number) => {
     if (!jobId) {
       openPipelineSetup()
@@ -511,7 +513,7 @@ export const OverviewTab: React.FC = () => {
       return
     }
     // A run is live: it sends to every configured destination.
-    Modal.confirm({
+    modal.confirm({
       title: t("watchlists:overview.runNow.confirmTitle", "Run and deliver this briefing?"),
       content: (
         <>
@@ -525,7 +527,7 @@ export const OverviewTab: React.FC = () => {
       cancelText: t("common:cancel", "Cancel"),
       onOk: run
     })
-  }, [invalidate, openPipelineSetup, t])
+  }, [invalidate, modal, openPipelineSetup, t])
 
   const closePipelineSetup = useCallback(() => {
     if (pipelineSetupSubmitting) return
@@ -780,6 +782,7 @@ export const OverviewTab: React.FC = () => {
   const overviewBadges = getOverviewTabBadges(data?.health)
   const isNewWatchlist = Boolean(data) &&
     data!.sources.total + data!.jobs.total + data!.outputs.total + data!.items.unread === 0
+  const overdueRun = data?.jobs.nextRunAt && isOverdue(data.jobs.nextRunAt) ? data.jobs.nextRunAt : null
   const handleAddFirstFeed = () => {
     setActiveTab("sources")
     openSourceForm()
@@ -820,6 +823,7 @@ export const OverviewTab: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      {modalHolder}
       <div
         className="sr-only"
         role="status"
@@ -880,7 +884,7 @@ export const OverviewTab: React.FC = () => {
 
       {data && !isNewWatchlist && (
         <>
-          {data.health.attention.total > 0 ? (
+          {data.health.attention.total > 0 || overdueRun ? (
             <section
               className="rounded-xl border border-border bg-surface p-4"
               aria-labelledby="watchlists-overview-attention-heading"
@@ -910,6 +914,11 @@ export const OverviewTab: React.FC = () => {
                     {t("watchlists:overview.attention.outputs", "Reports need review ({{count}})", {
                       count: overviewBadges.outputs
                     })}
+                  </Button>
+                )}
+                {overdueRun && (
+                  <Button onClick={handleOpenJobs} data-testid="watchlists-overview-attention-overdue">
+                    {describeNextRun(overdueRun, t)}
                   </Button>
                 )}
                 {data.jobs.attention > 0 && (

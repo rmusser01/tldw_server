@@ -398,14 +398,14 @@ class RequestBatcher:
                 embeddings = await self._create_local_embeddings(texts, model)
             else:
                 from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-                    create_embeddings_batch_async as embeddings_create_embeddings_batch_async,
+                    run_embeddings_batch,
                 )
 
                 # Create config for batch
                 batch_config = override_config or self._build_user_app_config(provider, model)
 
                 # Get embeddings
-                embeddings = await embeddings_create_embeddings_batch_async(
+                embeddings = await run_embeddings_batch(
                     texts,
                     batch_config,
                     model_id_override=f"{provider}:{model}"
@@ -945,7 +945,7 @@ def _resolve_provider_model(
 
 
 # Convenience function for batched requests
-async def create_embeddings_batch_async(
+async def submit_texts(
     texts: list[str],
     config: dict[str, Any],
     model_id_override: Optional[str] = None,

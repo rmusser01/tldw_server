@@ -3,7 +3,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced
+import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
@@ -235,7 +235,7 @@ async def test_embeddings_worker_custom_content_stores_in_chroma(monkeypatch, tm
             stored["embedding_model_id_for_dim_check"] = embedding_model_id_for_dim_check
 
     monkeypatch.setattr(
-        embeddings_v5_production_enhanced,
+        emb_runtime,
         "create_embeddings_batch_async",
         fake_create_embeddings_batch_async,
     )
@@ -588,3 +588,46 @@ async def test_embeddings_worker_chunking_skip_delays_complete_until_root_bookke
 
     assert ("complete", "user-707", 707) not in call_order
     assert captured["error"] == ("user-707", 707, "root update failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "job_type",
+    ["embeddings_embedding", "content_embeddings"],
+    ids=["jobs-embedding", "jobs-content"],
+)
+async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monkeypatch, job_type):
+    root_calls: list[dict[str, object]] = []
+    def _must_not_run(*_a, **_kw):
+        raise AssertionError("an unimplemented provider must be refused before any embedding work")
+
+    for name in ("generate_embeddings_for_media", "_handle_custom_content_job", "_artifact_dir"):
+        monkeypatch.setattr(jobs_worker, name, _must_not_run)
+    monkeypatch.setattr(jobs_worker, "_resolve_model_provider", lambda *_: ("voyage-3", "voyage"))
+    monkeypatch.setattr(
+        jobs_worker,
+        "_update_root_job",
+        lambda root_uuid, **kwargs: root_calls.append({"root": root_uuid, **kwargs}),
+    )
+    monkeypatch.setattr(jobs_worker, "_mark_media_embeddings_error_safely", lambda **_kw: None)
+
+    job = {
+        "job_type": job_type,
+        "owner_user_id": "user-1",
+        "payload": {
+            "media_id": 5,
+            "root_job_uuid": "root-1",
+            "embedding_model": "voyage-3",
+            "embedding_provider": "voyage",
+            "content": "text",
+            "collection_name": "coll",
+            "document_id": "doc-1",
+        },
+    }
+
+    with pytest.raises(jobs_worker.EmbeddingsJobError) as excinfo:
+        await jobs_worker._handle_job(job)
+
+    assert excinfo.value.retryable is False
+    assert str(excinfo.value) == "Provider 'voyage' not implemented"
+    assert root_calls == [{"root": "root-1", "status": "failed", "error": "Provider 'voyage' not implemented"}]

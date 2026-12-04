@@ -24,6 +24,8 @@ import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { classNames } from "@/libs/class-name"
 import { useNavigate } from "react-router-dom"
 import { buildNotePath } from "@/routes/hooks/useNotesRouteAddress"
+import { stripKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance"
+import { toPlainPreview } from "@/utils/plain-text-preview"
 import { getQueryClient } from "@/services/query-client"
 import TaskChecklistPreview, {
   type TaskChecklistTogglePayload
@@ -325,6 +327,16 @@ export const NotesDockPanel: React.FC = () => {
     () => notes.some((note) => note.isDirty),
     [notes]
   )
+
+  const archivePreviews = useMemo(() => new Map(
+    notesList.map(({ note }) => [
+      note,
+      toPlainPreview(stripKnowledgeNoteProvenance(note.content ?? ""), {
+        maxLength: 80,
+        skipLine: note.title
+      })
+    ])
+  ), [notesList])
 
   const activeNote = useMemo(
     () => notes.find((note) => note.localId === activeNoteId) ?? null,
@@ -1127,8 +1139,7 @@ export const NotesDockPanel: React.FC = () => {
                               {note.title || t("option:notesDock.untitled", "Untitled")}
                             </p>
                             <p className="line-clamp-2 text-[11px] text-text-subtle">
-                              {note.content?.slice(0, 80) ||
-                                t("option:notesDock.empty", "No content")}
+                              {archivePreviews.get(note) || t("option:notesDock.empty", "No content")}
                             </p>
                             {note.keywords && note.keywords.length > 0 && (
                               <div className="mt-1 flex flex-wrap gap-1">

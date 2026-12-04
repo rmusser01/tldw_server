@@ -1,7 +1,7 @@
 ---
 id: TASK-15657
 title: Finish the intermediate and intricate Buddy starter artwork
-status: In Progress
+status: Done
 created_date: 2026-11-24 16:51
 labels:
 - buddy
@@ -55,12 +55,13 @@ Live Advanced WebUI verification used the repository authentication fixture with
 The required coverage job reached its 30-minute limit twice on the same commit. The global coverage floor passed both times. The authorization suite reached 98% on the first attempt and 94% on the second, with no test failure reported. Its local replay passed at 46% coverage above the 35% floor. Rebased without conflicts onto dev at d511f40e74 and extended the existing required coverage budget to 40 minutes. The parsed workflow comparison isolates the change to that timeout.
 Rebased without conflicts onto dev at 84a6dad06b. Superpowers code review reproduced the loss of Study Desk custom-state generation. The catalog again exposes the existing recipe output, with a regression test covering the real generation intent. The source and published catalog guides now distinguish all seven Basic starters from the six original defaults.
 Rebased onto dev at d4b8d058d8. Dropped the temporary 40-minute coverage change because dev now runs the global and AuthNZ coverage floors in separate jobs.
+Merged in Server PR #3605 (5e850ff8a2f4cf46ac1c51cd3c5f952138726d0b). The design guide records the six starter packs and their visual verification.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-All six bundled starter packs preview, animate, and activate in the live WebUI. PR #3605 is pending GitHub CI and maintainer review.
+Server PR #3605 merged with all six bundled starter packs. Each pack was previewed, animated, and activated in the live WebUI.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

@@ -1641,6 +1641,34 @@ describe('VNPlayWorkspace', () => {
     expect(screen.queryByRole('link', { name: /open generation inspector/i })).not.toBeInTheDocument();
   });
 
+  const linkedSession: VNPlaySession = {
+    id: 1, mode: 'story', title: 'First Door', primary_character_id: 1, vn_asset_pack_id: 2,
+    scene_version: 1, scene_state: { scene_version: 1 },
+  };
+
+  it('reports an absent linked session without fetching the history of the first session', async () => {
+    mockVNPlayApi({ sessions: [linkedSession] });
+    render(<VNPlayWorkspace generationInspectorRoute initialSessionId={9999} />);
+
+    expect(await screen.findByText('Session 9999 was not found.')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Back to sessions' })).toHaveAttribute('href', '/vn-play');
+    expect(mocks.listVNPlayGenerations).not.toHaveBeenCalled();
+    expect(mocks.listVNPlayEvents).not.toHaveBeenCalled();
+    expect(screen.queryByText('Selected session: First Door')).not.toBeInTheDocument();
+  });
+
+  it('navigates to a chosen inspector session before reading its history', async () => {
+    const next = { ...linkedSession, id: 2, title: 'Second Door' };
+    const changeRoute = vi.fn();
+    mockVNPlayApi({ sessions: [linkedSession, next] });
+    render(<VNPlayWorkspace generationInspectorRoute initialSessionId={1} onInspectSession={changeRoute} />);
+
+    expect(await screen.findByText('Selected session: First Door')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /Second Door/ }));
+    expect(changeRoute).toHaveBeenCalledWith(2);
+    expect(mocks.listVNPlayGenerations).not.toHaveBeenCalledWith(2, expect.anything());
+  });
+
   it('loads additional generation history pages', async () => {
     const user = userEvent.setup();
     const session: VNPlaySession = {

@@ -6,7 +6,8 @@ Provider adapters for external scholarly/metadata services used by the Paper Sea
 
 - Purpose: Unified access to paper/preprint providers (search + DOI/ID lookups) with consistent return signatures and resilient HTTP behavior.
 - Capabilities (adapters):
-  - arXiv: query + XML convert helpers — `Arxiv.py`
+  - `Arxiv.py` builds compound searches and reads each paper's metadata and PDF link from one Atom response. Single and batch PDF ingestion use the standard arXiv PDF URL when metadata or a link is unavailable.
+  - arXiv export API attempts use one connection at a time and start at least three seconds apart. Workers coordinate through `.provider-locks` in the shared `USER_DB_BASE_DIR`. Deployments using multiple workers must share this directory to coordinate their requests. [arXiv API terms](https://info.arxiv.org/help/api/tou.html)
   - BioRxiv/MedRxiv: multiple report feeds, raw passthroughs — `BioRxiv.py`
   - PubMed + PMC (OAI-PMH, OA service): search and ingest helpers — `PubMed.py`, `PMC_OAI.py`, `PMC_OA.py`
   - Semantic Scholar: search + details — `Semantic_Scholar.py`

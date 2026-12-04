@@ -17,6 +17,7 @@ from typing import Any, Optional, Union, cast
 #
 # 3rd-party imports
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, ValidationError
@@ -1089,11 +1090,17 @@ async def create_keyword(
     dependencies=[Depends(verify_prompts_user)]
 )
 async def list_all_keywords(
+    limit: int = Query(500, ge=1, le=2000, description="Maximum number of keywords to return."),
+    offset: int = Query(0, ge=0, description="Number of keywords to skip."),
     db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
     try:
-        # Stored display casing (TASK-13950.5).
-        return db.fetch_all_keywords(include_deleted=False)
+        # Stored display casing (TASK-13950.5); pagination in SQL (TASK-13516).
+        try:
+            return db.fetch_all_keywords(include_deleted=False, limit=limit, offset=offset)
+        except TypeError:
+            # Minimal fakes may not accept pagination kwargs.
+            return db.fetch_all_keywords(include_deleted=False)[offset : offset + limit]
     except DatabaseError as e:
         logger.error(f"Database error listing keywords: {e}", exc_info=True)
         raise map_db_error_to_http(e, default_detail="Database error.") from e
@@ -1129,7 +1136,7 @@ async def delete_keyword(
     dependencies=[Depends(verify_prompts_user)]
 )
 async def export_prompts_api(
-    export_format: str = Query("csv", enum=["csv", "markdown"]),
+    export_format: str = Query("csv", json_schema_extra={"enum": ["csv", "markdown"]}),
     filter_keywords: Optional[list[str]] = Query(None),
     include_system: bool = Query(True),
     include_user: bool = Query(True),
@@ -1159,9 +1166,12 @@ async def export_prompts_api(
                  return schemas.ExportResponse(message=status_msg, file_content_b64=None)
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Export failed")
 
-        with open(file_path_or_content, "rb") as f:
-            file_bytes = f.read()
-        file_b64 = base64.b64encode(file_bytes).decode('utf-8')
+        def _read_and_encode() -> str:
+            with open(file_path_or_content, "rb") as f:
+                file_bytes = f.read()
+            return base64.b64encode(file_bytes).decode('utf-8')
+
+        file_b64 = await run_in_threadpool(_read_and_encode)
 
         # Clean up the temporary file
         try:
@@ -1197,9 +1207,12 @@ async def export_keywords_api(
                  return schemas.ExportResponse(message=status_msg, file_content_b64=None)
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Keyword export failed")
 
-        with open(file_path, "rb") as f:
-            file_bytes = f.read()
-        file_b64 = base64.b64encode(file_bytes).decode('utf-8')
+        def _read_and_encode() -> str:
+            with open(file_path, "rb") as f:
+                file_bytes = f.read()
+            return base64.b64encode(file_bytes).decode('utf-8')
+
+        file_b64 = await run_in_threadpool(_read_and_encode)
         try:
             os.remove(file_path)
         except OSError as e:
@@ -1553,13 +1566,29 @@ async def bulk_update_prompt_keywords(
         if isinstance(k, str) and k.strip()
     }
 
-    for prompt_id in payload.prompt_ids:
+    # Batched existence check: one IN query over ids (no full prompt fetches),
+    # resolved in the DB layer so a soft-deleted prompt counts as absent.
+    prompt_ids = [int(pid) for pid in payload.prompt_ids]
+    try:
+        existing_ids = db.fetch_existing_prompt_ids(prompt_ids)
+        keywords_map = db.fetch_keywords_for_prompts(
+            [pid for pid in prompt_ids if pid in existing_ids],
+            include_deleted=False,
+        )
+    except (InputError, DatabaseError) as e:
+        logger.warning(f"Bulk keyword update existence check failed: {e}")
+        return schemas.PromptBulkKeywordsResponse(
+            updated=0,
+            failed=len(prompt_ids),
+            failed_ids=prompt_ids
+        )
+
+    for prompt_id in prompt_ids:
         try:
-            prompt = db.fetch_prompt_details(prompt_id)
-            if not prompt:
-                failed_ids.append(int(prompt_id))
+            if prompt_id not in existing_ids:
+                failed_ids.append(prompt_id)
                 continue
-            current_keywords = db.fetch_keywords_for_prompt(int(prompt_id), include_deleted=False)
+            current_keywords = keywords_map.get(prompt_id, [])
             filtered = [
                 k for k in current_keywords
                 if _normalize_for_compare(k) not in remove_set
@@ -1573,11 +1602,11 @@ async def bulk_update_prompt_keywords(
                 if norm_key not in existing_norms:
                     filtered.append(normalized_kw)
                     existing_norms.add(norm_key)
-            db.update_keywords_for_prompt(int(prompt_id), filtered)
+            db.update_keywords_for_prompt(prompt_id, filtered)
             updated += 1
         except (InputError, DatabaseError) as e:
             logger.warning(f"Bulk keyword update failed for prompt {prompt_id}: {e}")
-            failed_ids.append(int(prompt_id))
+            failed_ids.append(prompt_id)
     return schemas.PromptBulkKeywordsResponse(
         updated=updated,
         failed=len(failed_ids),

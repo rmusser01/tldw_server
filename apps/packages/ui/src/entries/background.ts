@@ -4673,7 +4673,8 @@ export default defineBackground({
               // from an {type:"auth", token} first frame sent below on open
               // (streaming_service.py:641-647 multi-user / 720-723 single-user).
               const url = `${base}/api/v1/audio/stream/transcribe`;
-              ws = new WebSocket(url);
+              const socket = new WebSocket(url);
+              ws = socket;
               ws.binaryType = "arraybuffer";
               connectTimer = setTimeout(() => {
                 if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -4690,7 +4691,8 @@ export default defineBackground({
                   ws = null;
                 }
               }, 10000);
-              ws.onopen = () => {
+              socket.onopen = () => {
+                if (ws !== socket) return;
                 if (connectTimer) {
                   clearTimeout(connectTimer);
                   connectTimer = null;
@@ -4698,8 +4700,8 @@ export default defineBackground({
                 // Send auth as the first frame, before the content script starts
                 // streaming audio (it only sends audio after the "open" event).
                 try {
-                  ws?.send(JSON.stringify({ type: "auth", token }));
-                  ws?.send(
+                  socket.send(JSON.stringify({ type: "auth", token }));
+                  socket.send(
                     JSON.stringify({
                       type: "config",
                       protocol_version: 1,
@@ -4711,6 +4713,14 @@ export default defineBackground({
                   );
                 } catch (error) {
                   logBackgroundError("stt websocket send auth/config", error);
+                  safePost({ event: "error", message: "STT connection setup failed." });
+                  try {
+                    socket.close();
+                  } catch (closeError) {
+                    logBackgroundError("stt websocket close (setup)", closeError);
+                  }
+                  if (ws === socket) ws = null;
+                  return;
                 }
                 safePost({ event: "open" });
               };

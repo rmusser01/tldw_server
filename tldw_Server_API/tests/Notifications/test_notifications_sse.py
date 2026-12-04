@@ -199,9 +199,13 @@ def test_notifications_stream_emits_required_notification_fields(notifications_s
         title="Reminder",
         message="Review item",
         severity="info",
+        link_type="note",
+        link_id="note-77",
+        link_url="/notes?id=77#entry",
     )
 
     with TestClient(notifications_sse_app) as client:
+        listed = client.get("/api/v1/notifications").json()["items"][0]
         with client.stream("GET", "/api/v1/notifications/stream?after=0") as response:
             assert response.status_code == 200
             assert "text/event-stream" in response.headers.get("content-type", "").lower()
@@ -217,6 +221,9 @@ def test_notifications_stream_emits_required_notification_fields(notifications_s
     assert payload["notification_id"] == row.id
     assert payload["kind"] == row.kind
     assert payload.get("created_at")
+    assert {key: payload.get(key) for key in ("link_type", "link_id", "link_url")} == {
+        key: listed[key] for key in ("link_type", "link_id", "link_url")
+    }
 
 
 def test_notifications_stream_prefers_last_event_id_header(notifications_sse_app):

@@ -1,6 +1,9 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import userEvent from "@testing-library/user-event"
 import { EvaluationsTab } from "../EvaluationsTab"
+
+const listItems: { id: string; name: string }[] = []
 
 const storeState = {
   selectedEvalId: null as string | null,
@@ -32,10 +35,11 @@ vi.mock("react-i18next", () => ({
         | string
         | {
             defaultValue?: string
+            id?: string
           }
     ) => {
       if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
-      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
+      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue.replace("{{id}}", defaultValueOrOptions.id ?? "")
       return key
     }
   })
@@ -49,7 +53,7 @@ vi.mock("@tanstack/react-query", () => ({
 
 vi.mock("../../hooks/useEvaluations", () => ({
   useEvaluationsList: () => ({
-    data: { data: { data: [] } },
+    data: { data: { data: listItems } },
     isLoading: false,
     isError: false
   }),
@@ -77,10 +81,7 @@ vi.mock("../../hooks/useEvaluations", () => ({
 }))
 
 vi.mock("../../hooks/useDatasets", () => ({
-  useDatasetsList: () => ({
-    data: { data: { data: [] } },
-    isLoading: false
-  })
+  useWizardDatasetOptions: () => ({ datasets: [], loading: false })
 }))
 
 vi.mock("@/store/evaluations", () => ({
@@ -88,8 +89,8 @@ vi.mock("@/store/evaluations", () => ({
     selector(storeState)
 }))
 
-vi.mock("../../components", () => ({
-  CopyButton: () => null,
+vi.mock("../../components", async () => ({
+  CopyButton: (await import("../../components/CopyButton")).CopyButton,
   CreateEvaluationWizard: () => <div data-testid="create-eval-wizard" />
 }))
 
@@ -131,8 +132,26 @@ describe("EvaluationsTab empty-state guardrails", () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    listItems.length = 0
     storeState.selectedEvalId = null
     storeState.createEvalOpen = false
+  })
+
+  it("selects by keyboard while copying an ID leaves the current evaluation open", async () => {
+    const user = userEvent.setup()
+    const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined)
+    listItems.push({ id: "ev-1", name: "First evaluation" }, { id: "ev-2", name: "Second evaluation" })
+    render(<EvaluationsTab />)
+    const select = screen.getByRole("button", { name: "First evaluation" })
+    select.focus()
+    await user.keyboard("{Enter}")
+    expect(storeState.setSelectedEvalId.mock.calls).toEqual([["ev-1"]])
+    expect(clipboard).not.toHaveBeenCalled()
+    const copy = screen.getByRole("button", { name: /copy.*ev-2/i })
+    copy.focus()
+    await user.keyboard(" ")
+    expect(clipboard).toHaveBeenCalledWith("ev-2")
+    expect(storeState.setSelectedEvalId.mock.calls).toEqual([["ev-1"]])
   })
 
   it("keeps the clean empty state and disabled edit/delete affordances", () => {

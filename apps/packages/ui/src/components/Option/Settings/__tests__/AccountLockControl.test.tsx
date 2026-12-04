@@ -100,7 +100,9 @@ describe("AccountLockControl", () => {
     expect(dialog).toHaveTextContent("Lock your account?")
     expect(dialog).toHaveTextContent("An unlock link goes to a***@example.com.")
     expect(dialog).toHaveTextContent("Every session of this account ends, including this one.")
-    expect(dialog).toHaveTextContent("Scheduled tasks and queued jobs are not paused yet and keep running.")
+    expect(dialog).toHaveTextContent(
+      "While the account is locked, scheduled tasks are skipped and queued jobs wait. Running workflows are cancelled. A job that is already running finishes."
+    )
     expect(dialog).not.toHaveTextContent("You are an administrator.")
   })
 

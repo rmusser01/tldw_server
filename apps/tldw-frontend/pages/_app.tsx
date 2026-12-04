@@ -92,6 +92,7 @@ const SECONDARY_WARM_PREFETCH_ROUTES = [
 const DEGRADED_READINESS_ROUTES = new Set(["/chat", "/research-workspace"])
 // Signed-out pages: no login redirect, no layout, no first-run gate.
 const PUBLIC_AUTH_ROUTES = new Set(["/login", "/auth/magic-link", "/auth/reset-password"])
+const PUBLIC_AUDIENCE_ROUTES = new Set(["/for/journalists", "/for/researchers", "/for/osint"])
 
 const PREFETCH_STEP_DELAY_MS = 250
 const PREFETCH_IDLE_TIMEOUT_MS = 2000
@@ -268,7 +269,16 @@ const getConfiguredAuthState = async (
   }
 }
 
-export default function App({ Component, pageProps }: AppProps) {
+export default function App(props: AppProps) {
+  const { pathname } = useRouter()
+  if (PUBLIC_AUDIENCE_ROUTES.has(pathname)) {
+    const { Component, pageProps } = props
+    return <Component {...pageProps} />
+  }
+  return <ApplicationShell {...props} />
+}
+
+function ApplicationShell({ Component, pageProps }: AppProps) {
   const router = useRouter()
   const pathname = router.pathname || ""
   const routePath =

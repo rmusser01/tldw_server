@@ -278,10 +278,12 @@ export function useFlashcardReviewRun({ context, enabled, review, end, onCloseEr
   }, [finish, owns])
   const run = current.current
   const visible = run && owns(run) && !run.completed ? run : null
+  const isRating = Boolean(visible?.rating)
   return {
     submit, complete, restart, authorityRevision,
     canRestart: Boolean(visible?.inactive),
     activeSessionId: visible?.sessionId ?? null,
-    isPending: Boolean(visible?.rating || visible?.ending)
+    isRating,
+    isPending: isRating || Boolean(visible?.ending)
   }
 }

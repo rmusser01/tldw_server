@@ -18,6 +18,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict, deque
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial
 from typing import Any, Callable, Literal
@@ -37,6 +38,7 @@ from fastapi import (
 # ---------------------------------------------------------------------------
 # Imports
 # ---------------------------------------------------------------------------
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -52,6 +54,11 @@ from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import (
     HistoryCaptureResultV1,
     LegacyHistoryProjectionV1,
     LegacyProjectionConfirmEnvelopeV1,
+)
+from tldw_Server_API.app.api.v1.utils.media_analysis import (
+    media_source_sha256,
+    prepare_analysis_text,
+    read_saved_media_text,
 )
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
@@ -121,6 +128,7 @@ from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import (
     ChatCompletionSystemMessageParam,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     ChatCompletionUserMessageParam,
     RagContext,
+    SavedMediaAnalysisResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.chat_validators import (
     validate_character_id,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
@@ -156,9 +164,10 @@ from tldw_Server_API.app.core.Chat.chat_helpers import (
 from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics
 from tldw_Server_API.app.core.Chat.chat_service import (
     build_call_params_from_request,
-    estimate_tokens_from_json,
+    estimate_tokens_from_json,  # noqa: F401 - read by tests and the completion modules
     execute_streaming_call,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     perform_chat_api_call,
+    resolve_model_context_window,
     resolve_provider_and_model,
     resolve_provider_api_key,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
 )
@@ -271,7 +280,7 @@ from tldw_Server_API.app.api.v1.utils.chat_http_errors import (  # noqa: F401 - 
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.core.Usage.llm_budget_guard import enforce_llm_budget
-from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
+from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ, SYSTEM_LOGS
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory, get_billing_enforcer
 from tldw_Server_API.app.core.Chat import command_router
 from tldw_Server_API.app.core.Chat.command_authorization import (
@@ -782,7 +791,9 @@ async def _existing_input_validation_request(
         message = ChatCompletionUserMessageParam(role="user", content=text)
     except ValidationError as exc:
         raise HTTPException(413, detail="Saved question exceeds the supported message size.") from exc
-    return request_data.model_copy(deep=True, update={"messages": [message]})
+    # Current system-only instructions come first, then the saved question (ADR-068).
+    instructions = [instruction.model_copy(deep=True) for instruction in request_data.messages]
+    return request_data.model_copy(deep=True, update={"messages": [*instructions, message]})
 
 
 _trusted_credential_runtime_scope = derive_trusted_credential_scope
@@ -795,22 +806,12 @@ def _attach_credential_runtime_cleanup(
     stream_error_state: dict[str, Any] | None = None,
     *,
     sanitize_provider_errors: bool = True,
+    initial_metadata: dict[str, Any] | None = None,
 ) -> Any:
     """Keep credentials alive through streaming and release them on termination."""
     body_iterator = response.body_iterator
 
     async def iterator():
-        if not sanitize_provider_errors:
-            try:
-                async for chunk in body_iterator:
-                    yield chunk
-            finally:
-                try:
-                    await _close_provider_stream_iterator(body_iterator)
-                finally:
-                    await runtime.close()
-            return
-
         error_emitted = False
 
         async def emit(chunk: Any):
@@ -832,6 +833,12 @@ def _attach_credential_runtime_cleanup(
             yield _provider_stream_error_frame_for_code(error_code) if error_code else chunk
 
         try:
+            if initial_metadata is not None:
+                yield sse_data(initial_metadata)
+            if not sanitize_provider_errors:
+                async for chunk in body_iterator:
+                    yield chunk
+                return
             for chunk in initial_chunks:
                 async for emitted_chunk in emit(chunk):
                     yield emitted_chunk
@@ -2769,6 +2776,7 @@ class _ChatCompletionDeps:
             "validate_tool_definitions",
             "resolve_user_id_for_request",
             "_existing_input_validation_request",
+            "_prepare_saved_media_analysis",
             "_resolve_conversation_scope",
             "_scoped_conversation_fields",
             "_verify_conversation_ownership",
@@ -2817,6 +2825,65 @@ class _ChatCompletionDeps:
 _CHAT_COMPLETION_DEPS = _ChatCompletionDeps()
 
 
+async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -> None:
+    """Load the owner's saved text after validating the client-supplied payload."""
+    message = state.request_data.messages[-1]
+    if message.role != "user" or not isinstance(message.content, str):
+        raise HTTPException(400, "Media analysis requires a plain-text user message.")
+    if not state.request_model_was_explicit:
+        try:
+            default_model = _get_default_model_for_provider_name(state.selected_provider)
+        except ByokResolutionError as exc:
+            raise_detached_error(_provider_credential_http_exception(exc))
+        if default_model:
+            state.selected_model = default_model
+            state.request_data.model = default_model
+    async with asynccontextmanager(get_media_db_for_user)(state.request, state.current_user) as media_db:
+        text = await asyncio.to_thread(
+            read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
+        )
+    message.content = prepare_analysis_text(message.content, text)
+    state.analyzed_source_sha256 = media_source_sha256(text)
+    state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
+    media_estimated_tokens = estimate_tokens_from_json(state.request_json)
+    state._estimated_request_tokens = media_estimated_tokens
+    context_window = resolve_model_context_window(state.selected_provider, state.selected_model)
+    completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
+    if isinstance(context_window, int) and context_window > 0 and (
+        media_estimated_tokens + completion_cap > context_window
+    ):
+        raise HTTPException(413, detail={
+            "code": "media_analysis_context_too_large",
+            "message": "This item is too large for the selected model. Choose a larger context window or split the item.",
+        })
+
+
+def _chat_completion_dependencies(endpoint_id: str) -> list:
+    """Share chat admission dependencies while scoping each endpoint separately."""
+    return [
+        Depends(require_expected_user),
+        Depends(rbac_rate_limit("chat.create")),
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id=endpoint_id, count_as="call")),
+        Depends(get_auth_principal),
+        Depends(enforce_llm_budget),
+        Depends(require_within_limit(LimitCategory.API_CALLS_DAY, 1)),
+    ]
+
+
+@router.post(
+    "/completions/media/{media_analysis_id:int}",
+    response_model=SavedMediaAnalysisResponse,
+    summary="Analyze a saved media item",
+    responses={200: {
+        "description": "Analysis and source digest as JSON, or an SSE stream starting with the source digest.",
+        "content": {"text/event-stream": {}},
+    }},
+    tags=["chat"],
+    dependencies=_chat_completion_dependencies("media.analysis"),
+    openapi_extra={"parameters": [
+        {"name": "media_analysis_id", "in": "path", "required": True, "schema": {"type": "integer", "minimum": 1}},
+    ]},
+)
 @router.post(
     "/completions",
     response_model=ChatCompletionResponse,
@@ -2857,14 +2924,7 @@ _CHAT_COMPLETION_DEPS = _ChatCompletionDeps()
         status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Service temporarily unavailable or misconfigured (e.g., provider API key issue)."},
         status.HTTP_504_GATEWAY_TIMEOUT: {"description": "Upstream LLM provider timed out."},
     },
-    dependencies=[
-        Depends(require_expected_user),
-        Depends(rbac_rate_limit("chat.create")),
-        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="chat.completions", count_as="call")),
-        Depends(get_auth_principal),  # Establish AuthPrincipal/AuthContext early for guardrails
-        Depends(enforce_llm_budget),  # Hard budget stop before handler runs
-        Depends(require_within_limit(LimitCategory.API_CALLS_DAY, 1)),  # Billing: daily API call limit
-    ]
+    dependencies=_chat_completion_dependencies("chat.completions"),
 )
 async def create_chat_completion(
     request: Request,  # Request object for audit logging, rate limiting, and provider state access
@@ -2894,6 +2954,22 @@ async def create_chat_completion(
         Response: A StreamingResponse (for streaming requests) or JSONResponse containing the LLM completion payload or an error body; raises HTTPException for client/server errors.
     """
     state = _call_state.ChatCompletionCall.from_call_locals(locals())
+    state.media_analysis_id = request.path_params.get("media_analysis_id")
+    state.analyzed_source_sha256 = None
+    if state.media_analysis_id is not None:
+        if not 1 <= state.media_analysis_id <= 2**63 - 1:
+            raise HTTPException(404, "Media item not found.")
+        await RequirePermission(MEDIA_READ)(await get_auth_principal(request))
+        if (
+            request_data.conversation_id
+            or request_data.character_id
+            or request_data.tldw_history_selection_v1
+            or request_data.tldw_history_server_existing_input_v1
+        ):
+            raise HTTPException(400, "Media analysis requires a standalone completion.")
+        request_data.save_to_db = False
+        if request_data.max_tokens is None and request_data.max_completion_tokens is None:
+            request_data.max_tokens = 4096
 
     state.current_loop = asyncio.get_running_loop()
 
@@ -2921,6 +2997,7 @@ async def create_chat_completion(
     state.strict_model_selection = _should_enforce_strict_model_selection()
     state.allow_provider_fallback_for_request = (
         ENABLE_PROVIDER_FALLBACK
+        and state.media_analysis_id is None
         and not (state.strict_model_selection and state.explicit_model_requested)
     )
     state.routing_decision = None
@@ -3006,14 +3083,9 @@ async def create_chat_completion(
             # Slash command handling: compute, moderate, then optionally inject
             await _completion_admission.admit_chat_completion_request(state, _CHAT_COMPLETION_DEPS)
 
-            # Token estimate shared by the billing pre-check and the usage-quota
-            # check below: both need the same estimate for this request body.
-            try:
-                _estimated_request_tokens = (
-                    estimate_tokens_from_json(state.request_json) if state.request_json else 1000
-                )
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                _estimated_request_tokens = 1000
+            # Billing and the usage-quota check below size the request with the
+            # estimate admission already made for this body.
+            _estimated_request_tokens = state._estimated_request_tokens
 
             # Billing: LLM token enforcement via context manager (tracks actual usage). A request whose
             # provider runs on the user's own key is neither checked nor counted as plan usage (ADR-083),
@@ -3038,7 +3110,7 @@ async def create_chat_completion(
             state.model = state.selected_model
 
             try:
-                if not state.request_model_was_explicit:
+                if not state.request_model_was_explicit and state.media_analysis_id is None:
                     default_model_for_provider = _get_default_model_for_provider_name(state.provider)
                     if default_model_for_provider:
                         state.model = default_model_for_provider
@@ -4872,27 +4944,27 @@ async def get_chat_analytics(
                 detail=f"Date range exceeds maximum of {ANALYTICS_MAX_RANGE_DAYS} days",
             )
 
-        rows = db.search_conversations(
-            None,
+        # SQL GROUP BY aggregation (TASK-13516): the endpoint no longer
+        # materializes every conversation row in the range; bucketing keys
+        # mirror the previous Python implementation exactly.
+        grouped_rows = db.count_conversations_grouped(
             client_id=str(current_user.id),
             start_date=start_dt.isoformat(),
             end_date=end_dt.isoformat(),
-            date_field="last_modified",
+            group_expr=bucket_granularity,
         )
 
         buckets: dict[tuple[datetime, str | None, str], int] = {}
-        for row in rows:
-            dt = _coerce_datetime(row.get("last_modified")) or _coerce_datetime(row.get("created_at"))
-            if not dt:
-                continue
-            if dt < start_dt or dt > end_dt:
-                continue
-            bucket_date = (dt - timedelta(days=dt.weekday())).date() if bucket_granularity == "week" else dt.date()
-            bucket_start = datetime.combine(bucket_date, datetime.min.time(), tzinfo=timezone.utc)
+        for row in grouped_rows:
+            bucket_start = datetime.combine(
+                date.fromisoformat(str(row.get("bucket_date"))),
+                datetime.min.time(),
+                tzinfo=timezone.utc,
+            )
             state_val = row.get("state") or "in-progress"
             topic_val = row.get("topic_label")
             key = (bucket_start, topic_val, state_val)
-            buckets[key] = buckets.get(key, 0) + 1
+            buckets[key] = buckets.get(key, 0) + int(row.get("cnt") or 0)
 
         sorted_keys = sorted(
             buckets.keys(),
@@ -5190,6 +5262,10 @@ async def capture_conversation_history(
         "Omitted or false preserves the legacy response; completion admission rechecks ownership."
     )),
     include_reasoning_history_support: bool = Query(False),
+    include_existing_input_system_messages_support: bool = Query(False, description=(
+        "Opt in to native_completion_v1.existing_input_system_messages_supported: an existing-input completion "
+        "may carry system-only current messages. Omitted or false preserves the earlier response."
+    )),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
     document: DocumentChatQuery = None,
@@ -5253,6 +5329,8 @@ async def capture_conversation_history(
                     "supported": document is None and _active_message_sync_service(current_user, scope) is None,
                     "storage_context_digest": snap.storage_context_digest,
                     **({"reasoning_history_supported": True} if include_reasoning_history_support else {}),
+                    **({"existing_input_system_messages_supported": True}
+                       if include_existing_input_system_messages_support else {}),
                 }})
             proof = {}
             if body.accepted_input_admission is not None:
