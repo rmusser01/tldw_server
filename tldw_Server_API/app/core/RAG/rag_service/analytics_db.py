@@ -933,6 +933,17 @@ class AnalyticsDatabase:
             results = ("CASE WHEN jsonb_typeof(payload->'results_count') = 'number' "
                        "THEN (payload->>'results_count')::numeric END")
             hit = "(payload->'cache_hit') = 'true'::jsonb"
+
+        def average(column: str) -> str:
+            if self.backend_type != BackendType.SQLITE:
+                return f"AVG({column})"
+            # SQLite accumulates doubles. Scaling by an exact power of two lets
+            # even its maximum row count (2**63 - 1) sum finite samples safely.
+            # Preserve the unscaled mean for ordinary and subnormal values.
+            scale = float(2**63)
+            return (f"CASE WHEN AVG({column}) <= 1.7976931348623157e308 THEN AVG({column}) "
+                    f"ELSE MIN(MAX({column}), AVG({column} / {scale}) * {scale}) END")
+
         query = f"""
             WITH events AS (
                 SELECT {payload} AS payload FROM analytics_events
@@ -947,8 +958,8 @@ class AnalyticsDatabase:
                        CASE WHEN result_count BETWEEN 0 AND 1.7976931348623157e308 THEN result_count END,
                        hit, FALSE FROM samples
             )
-            SELECT COUNT(*) AS total_searches, AVG(response_time_ms) AS avg_response_time,
-                   AVG(results_count) AS avg_results,
+            SELECT COUNT(*) AS total_searches, {average("response_time_ms")} AS avg_response_time,
+                   {average("results_count")} AS avg_results,
                    COALESCE(AVG(CASE WHEN cache_hit THEN 100.0 ELSE 0 END), 0) AS cache_hit_rate,
                    COALESCE(AVG(CASE WHEN error_occurred THEN 100.0 ELSE 0 END), 0) AS error_rate
               FROM searches
