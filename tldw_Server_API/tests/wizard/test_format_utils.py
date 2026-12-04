@@ -52,7 +52,7 @@ def formatters(tmp_path, monkeypatch):
             "args = sys.argv[1:]\n"
             "assert args[:args.index('--')] == ([] if name == 'black' else ['check', '--fix'])\n"
             "for arg in args[args.index('--') + 1:]:\n"
-            "    path = Path(arg).absolute().relative_to(Path.cwd())\n"
+            "    path = Path(arg).resolve().relative_to(Path.cwd().resolve())\n"
             f"    with open({str(log)!r}, 'a', encoding='utf-8') as log:\n"
             "        print(json.dumps([name, path.as_posix()]), file=log)\n"
             "    text = path.read_text()\n"
@@ -243,3 +243,33 @@ def test_format_from_outside_git_root_remains_a_no_op(tmp_path, monkeypatch, for
     assert result.exit_code == 0
     payload = json.loads(result.output)
     assert payload["notes"] and not payload["actions"]["checked"]
+
+
+def test_formatter_failure_decodes_non_utf8_and_joins_stderr_stdout(repo, tmp_path, monkeypatch):
+    script = tmp_path / "noisy_ruff.py"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "sys.stderr.buffer.write(b'err \\xff detail\\n')\n"
+        "sys.stdout.buffer.write(b'out detail\\n')\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        launcher = tmp_path / "noisy_ruff.cmd"
+        launcher.write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+    else:
+        launcher = script
+        launcher.chmod(0o700)
+    monkeypatch.setattr(format_utils, "_tool_path", lambda name: str(launcher) if name == "ruff" else None)
+    Path("work.py").write_text("x = 1\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["format", "--json"])
+
+    assert result.exit_code != 0
+    payload = json.loads(result.output)
+    assert payload["status"] == "error"
+    failed_msgs = payload["actions"]["failed"]["work.py"]
+    assert len(failed_msgs) == 1
+    assert "err \ufffd detail" in failed_msgs[0]
+    assert "out detail" in failed_msgs[0]

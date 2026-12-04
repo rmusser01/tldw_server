@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import shutil
 
 # Formatter commands are fixed executable paths and run with shell=False.
@@ -37,7 +36,9 @@ def _run_formatters(path: Path, commands: dict[str, list[str]]) -> list[str]:
             errors.append(f"{tool}: {exc}")
             continue
         if proc.returncode:
-            detail = os.fsdecode(proc.stderr or proc.stdout).strip()
+            stderr = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+            stdout = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
+            detail = "\n".join(part for part in (stderr, stdout) if part)
             errors.append(f"{tool} exited {proc.returncode}: {detail}".rstrip(": "))
     return errors
 
@@ -45,7 +46,7 @@ def _run_formatters(path: Path, commands: dict[str, list[str]]) -> list[str]:
 def maybe_format(paths: Iterable[str], *, dry_run: bool = False) -> FormatResult:
     """Run Black then Ruff on regular Python files inside the current worktree."""
     result = FormatResult()
-    base = Path.cwd()
+    base = Path.cwd().resolve()
     eligible = []
     for name in paths:
         path = base / name
