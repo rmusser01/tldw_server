@@ -535,7 +535,7 @@ describe("Casual task-based customization", () => {
     async (layout) => {
       mount(props(layout))
       await waitFor(() => expect(customize()).toBeEnabled())
-      for (const name of ["Choose model", "Attach", "Send"])
+      for (const name of ["Choose model", "Attach", "Start dictation", "Send"])
         expect(screen.getByRole("button", { name })).toBeVisible()
       for (const name of [
         "MCP tools",
@@ -545,8 +545,7 @@ describe("Casual task-based customization", () => {
         "Chat modes",
         "Compare models",
         "Interactive response",
-        "Voice chat",
-        "Start dictation"
+        "Voice chat"
       ])
         expect(
           screen.queryByRole("button", { name, exact: true })

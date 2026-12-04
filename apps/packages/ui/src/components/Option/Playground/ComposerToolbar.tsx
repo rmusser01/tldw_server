@@ -9,6 +9,7 @@ import {
   Search,
   SlidersHorizontal,
   Users,
+  X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -133,6 +134,8 @@ export type ComposerContextItem = {
   value?: string;
   tone?: "neutral" | "active" | "warning";
   onClick?: () => void;
+  onDismiss?: () => void;
+  dismissLabel?: string;
 };
 
 /** Shared composer footer; tools stay mounted so starter events can open their selectors. */
@@ -379,14 +382,14 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
         }
         aria-pressed={dictationActive}
         data-testid="dictation-button"
-        className={`${controlClass} disabled:cursor-not-allowed disabled:opacity-50 ${dictationActive ? "bg-primary/10 text-primaryStrong" : ""}`}
+        className={`inline-flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center gap-1.5 rounded-md px-2 text-xs text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 ${dictationActive ? "bg-primary/10 text-primaryStrong" : ""}`}
       >
         <MicIcon className="h-4 w-4" aria-hidden="true" />
-        <span className="hidden sm:inline">
-          {dictationActive
-            ? t("playground:actions.speechStop", "Stop dictation")
-            : t("playground:actions.speechStart", "Start dictation")}
-        </span>
+        {dictationActive && (
+          <span className="hidden sm:inline whitespace-nowrap">
+            {t("playground:actions.speechStop", "Stop dictation")}
+          </span>
+        )}
       </button>
     </Tooltip>
   ) : null;
@@ -514,7 +517,11 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
           className="flex flex-wrap items-center gap-2 px-2 pb-3"
         >
           {activeContextItems.map((item) => {
-            const className = `inline-flex min-h-9 items-center gap-1.5 rounded-md px-2 py-1 text-xs ${item.tone === "warning" ? "bg-warn/10 text-text" : "bg-surface2 text-text"}`;
+            const toneClass =
+              item.tone === "warning"
+                ? "bg-warn/10 text-text"
+                : "bg-surface2 text-text";
+            const className = `inline-flex min-h-9 items-center gap-1.5 rounded-md px-2 py-1 text-xs ${toneClass}`;
             const content = (
               <>
                 <span className="font-medium">{item.label}</span>
@@ -527,20 +534,66 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
               item.id === "sessionStatus"
                 ? "composer-session-status-chip"
                 : undefined;
-            return item.onClick ? (
+            const resolvedClick =
+              (item.id === "rolePlayIdentity" || item.id === "character") &&
+              rolePlayActions?.onOpenRolePlaySetup
+                ? rolePlayActions.onOpenRolePlaySetup
+                : item.onClick;
+            const titleText = item.value
+              ? `${item.label}: ${item.value}`
+              : item.label;
+            const dismissLabel =
+              item.dismissLabel ||
+              (t("playground:composer.removeContextItem", {
+                defaultValue: "Remove {{label}}",
+                label: item.label,
+              }) as string);
+
+            if (item.onDismiss) {
+              return (
+                <div
+                  key={item.id}
+                  data-testid={testId}
+                  className={`inline-flex min-h-9 items-center rounded-md text-xs ${toneClass}`}
+                >
+                  {resolvedClick ? (
+                    <button
+                      type="button"
+                      onClick={resolvedClick}
+                      title={titleText}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-l-md px-2 py-1 transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    >
+                      {content}
+                    </button>
+                  ) : (
+                    <span
+                      title={titleText}
+                      className="inline-flex min-h-9 items-center gap-1.5 px-2 py-1"
+                    >
+                      {content}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={item.onDismiss}
+                    aria-label={dismissLabel}
+                    title={dismissLabel}
+                    className="inline-flex min-h-9 min-w-8 items-center justify-center rounded-r-md px-1.5 text-text-muted transition-colors hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            }
+
+            return resolvedClick ? (
               <button
                 key={item.id}
                 type="button"
-                onClick={
-                  !isProMode &&
-                  (item.id === "rolePlayIdentity" || item.id === "character") &&
-                  rolePlayActions?.onOpenRolePlaySetup
-                    ? rolePlayActions.onOpenRolePlaySetup
-                    : item.onClick
-                }
+                onClick={resolvedClick}
                 data-testid={testId}
-                title={item.value ? `${item.label}: ${item.value}` : item.label}
-                className={`${className} transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
+                title={titleText}
+                className={`${className} transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
               >
                 {content}
               </button>
@@ -548,7 +601,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
               <span
                 key={item.id}
                 data-testid={testId}
-                title={item.value ? `${item.label}: ${item.value}` : item.label}
+                title={titleText}
                 className={className}
               >
                 {content}
@@ -898,12 +951,12 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
               aria-hidden="true"
             />
           </button>
-          <span className="text-xs text-text-muted sm:px-2">
+          <span className="hidden whitespace-nowrap text-xs text-text-muted xl:inline sm:px-2">
             {composerShortcutHint(t, mentionsAvailable)}
           </span>
         </div>
         <div
-          className={`flex min-w-0 items-center gap-2 ${isMobile ? "w-full justify-between" : "flex-1 justify-end"}`}
+          className={`flex min-w-0 flex-wrap items-center gap-2 ${isMobile ? "w-full justify-between" : "flex-1 justify-end"}`}
         >
           <Tooltip title={persistenceTooltip}>
             <span className="text-xs">
@@ -914,24 +967,24 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                 aria-pressed={!temporaryChat}
                 aria-label={persistenceControlLabel}
                 data-testid="composer-persistence"
-                className={`min-h-9 rounded-md px-2 transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed ${temporaryChat ? "bg-warn/10 text-text" : "text-text-muted"}`}
+                className={`min-h-11 sm:min-h-9 whitespace-nowrap rounded-md px-2 transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed ${temporaryChat ? "bg-warn/10 text-text" : "text-text-muted"}`}
               >
                 {persistenceLabel}
               </button>
             </span>
           </Tooltip>
+          {dictationControl}
           <div
-            hidden={!optionsExpanded && !dictationActive && !voiceChatEnabled}
+            hidden={!optionsExpanded && !voiceChatEnabled}
             onClickCapture={() => {
               if (!optionsExpanded) toggleRef.current?.focus();
             }}
-            className={`${optionsExpanded || dictationActive || voiceChatEnabled ? "flex" : ""} shrink-0 items-center gap-1`}
+            className={`${optionsExpanded || voiceChatEnabled ? "flex" : ""} shrink-0 items-center gap-1`}
           >
-            {dictationControl}
             {voiceChatButton}
           </div>
           <div
-            className={`min-w-0 ${isMobile ? "max-w-[10rem]" : "max-w-[18rem]"} [&>button]:max-w-full`}
+            className={`min-w-0 ${isMobile ? "max-w-[10rem]" : "min-w-[8rem] max-w-[18rem]"} [&>button]:max-w-full`}
           >
             {modelSelectButton}
           </div>

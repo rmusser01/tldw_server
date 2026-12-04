@@ -868,6 +868,27 @@ describe("App layout routing", () => {
     expect(layout).toHaveAttribute("data-hide-sidebar", "true")
   })
 
+  it("keeps header and sidebar visible on /chat in unconfigured self-hosted mode", async () => {
+    currentConfig = null
+    renderApp("/chat")
+    const layout = await screen.findByTestId("option-layout")
+    await waitFor(() => {
+      expect(layout).toHaveAttribute("data-hide-header", "false")
+    })
+    expect(layout).toHaveAttribute("data-hide-sidebar", "false")
+  })
+
+  it("keeps header and sidebar hidden on /chat in unauthenticated hosted mode", async () => {
+    process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "hosted"
+    currentConfig = null
+    renderApp("/chat")
+    const layout = await screen.findByTestId("option-layout")
+    await waitFor(() => {
+      expect(layout).toHaveAttribute("data-hide-header", "true")
+    })
+    expect(layout).toHaveAttribute("data-hide-sidebar", "true")
+  })
+
   it("waits for runtime bootstrap before reading configured auth state", async () => {
     resetRuntimeBootstrap(true)
     currentConfig = {

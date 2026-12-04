@@ -495,7 +495,15 @@ export default function App({ Component, pageProps }: AppProps) {
     }
   }, [authResolved, isAuthenticated, isPublicAuthRoute, routePath, router])
 
-  const hideShellNav = !authResolved || !isAuthenticated
+  const isHostedMode = isHostedTldwDeployment()
+  const allowUnauthenticatedSelfHostedChatShell =
+    routePath === "/chat" &&
+    authResolved &&
+    !requiresLogin &&
+    !isHostedMode
+  const hideShellNav =
+    !authResolved ||
+    (!isAuthenticated && !allowUnauthenticatedSelfHostedChatShell)
   const shouldAllowDegradedReadiness = DEGRADED_READINESS_ROUTES.has(routePath)
   const firstRunRouteParts = React.useMemo(
     () => splitRouteAsPath(router.asPath || routePath || "/"),

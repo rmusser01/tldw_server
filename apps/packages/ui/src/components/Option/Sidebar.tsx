@@ -62,7 +62,6 @@ import { useClearChat } from "@/hooks/chat/useClearChat"
 import { useSelectServerChat } from "@/hooks/chat/useSelectServerChat"
 import { useStoreChatModelSettings } from "@/store/model"
 import { useStoreMessageOption } from "@/store/option"
-import { ModeToggle } from "@/components/Sidepanel/Chat/ModeToggle"
 
 const FOLDER_CONVERSATION_BATCH_SIZE = 10
 
@@ -1091,10 +1090,6 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
           />
         </div>
       )}
-
-      <div className="mt-4 border-t border-border pt-3">
-        <ModeToggle />
-      </div>
 
       {/* Folder Picker Modal */}
       <React.Suspense

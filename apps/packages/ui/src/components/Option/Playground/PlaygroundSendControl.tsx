@@ -100,8 +100,8 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
             <TldwButton
               variant="outline"
               size={isMobileViewport ? "lg" : "sm"}
-              shape={isProMode ? "rounded" : "pill"}
-              iconOnly={!isProMode}
+              shape="rounded"
+              iconOnly
               ariaLabel={
                 t(
                   "playground:actions.attachImage",
@@ -119,19 +119,10 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
               onClick={onImageUpload}
               className="rounded-r-none"
             >
-              {isProMode ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <PaperclipIcon className="h-4 w-4" aria-hidden="true" />
-                  <span>{t("playground:actions.attach", "Attach")}</span>
-                </span>
-              ) : (
-                <>
-                  <PaperclipIcon className="h-4 w-4" aria-hidden="true" />
-                  <span className="sr-only">
-                    {t("playground:actions.attachImage", "Attach image")}
-                  </span>
-                </>
-              )}
+              <PaperclipIcon className="h-4 w-4" aria-hidden="true" />
+              <span className="sr-only">
+                {t("playground:actions.attachImage", "Attach image")}
+              </span>
             </TldwButton>
           </span>
         </Tooltip>
@@ -146,8 +137,10 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
           <TldwButton
             variant="outline"
             size={isMobileViewport ? "lg" : "sm"}
-            shape={isProMode ? "rounded" : "pill"}
+            shape="rounded"
             iconOnly
+            aria-haspopup="menu"
+            aria-expanded={attachmentMenuOpen}
             ariaLabel={
               t(
                 "playground:actions.attachMore",
@@ -335,11 +328,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
 
     return (
       <div className="flex items-center gap-2">
-        <Space.Compact
-          className={`!justify-end !w-auto ${
-            isProMode ? "" : "!h-9 !rounded-full !px-3 !text-xs"
-          }`}
-        >
+        <Space.Compact className="!justify-end !w-auto">
           <Button
             type={draftEmpty ? "default" : "primary"}
             size={controlSize}
@@ -355,11 +344,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
             title={submitDisabledReason ?? primaryActionTitle}
             aria-label={primaryActionAriaLabel}
           >
-            <div
-              className={`inline-flex items-center ${
-                isProMode ? "gap-2" : "gap-1"
-              }`}
-            >
+            <div className="inline-flex items-center gap-1.5">
               {compactMobileBlockerAction ? (
                 <Settings2 className="h-5 w-5" aria-hidden="true" />
               ) : null}
@@ -414,6 +399,8 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
             <Button
               size={controlSize}
               disabled={compareNeedsMoreModels || isPreparingDocuments}
+              aria-haspopup="menu"
+              aria-expanded={sendMenuOpen}
               className={
                 isMobileViewport
                   ? "min-h-[44px] min-w-[44px]"
@@ -438,7 +425,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
                   viewBox="0 0 24 24"
                   strokeWidth={1.5}
                   stroke="currentColor"
-                  className={isProMode ? "w-5 h-5" : "w-4 h-4"}
+                  className="w-4 h-4"
                 >
                   <path
                     strokeLinecap="round"

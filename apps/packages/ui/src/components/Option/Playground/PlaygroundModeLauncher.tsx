@@ -233,6 +233,8 @@ export const PlaygroundModeLauncher: React.FC<PlaygroundModeLauncherProps> =
         <TldwButton
           ref={triggerRef}
           onKeyDown={open ? handleEscape : undefined}
+          aria-haspopup="menu"
+          aria-expanded={open}
           variant="outline"
           size="sm"
           shape="pill"

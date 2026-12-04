@@ -590,24 +590,25 @@ describe("composer audio focus", () => {
     },
   );
 
-  it.each(["dictation", "voice"] as const)(
-    "returns focus to Tools when stopping %s with Tools closed",
-    (mode) => {
-      render(<AudioHarness mode={mode} />);
-      fireEvent.click(
-        screen.getByRole("button", {
-          name: mode === "dictation" ? "Start dictation" : "Start voice chat",
-        }),
-      );
-      fireEvent.click(screen.getByTestId("composer-options-toggle"));
-      const stop = screen.getByRole("button", {
-        name: mode === "dictation" ? "Stop dictation" : "Stop voice chat",
-      });
-      stop.focus();
-      fireEvent.click(stop);
-      expect(screen.getByTestId("composer-options-toggle")).toHaveFocus();
-    },
-  );
+  it("keeps focus on Start dictation when stopping dictation with Tools closed", () => {
+    render(<AudioHarness mode="dictation" />);
+    fireEvent.click(screen.getByRole("button", { name: "Start dictation" }));
+    fireEvent.click(screen.getByTestId("composer-options-toggle"));
+    const stop = screen.getByRole("button", { name: "Stop dictation" });
+    stop.focus();
+    fireEvent.click(stop);
+    expect(screen.getByRole("button", { name: "Start dictation" })).toHaveFocus();
+  });
+
+  it("returns focus to Tools when stopping voice with Tools closed", () => {
+    render(<AudioHarness mode="voice" />);
+    fireEvent.click(screen.getByRole("button", { name: "Start voice chat" }));
+    fireEvent.click(screen.getByTestId("composer-options-toggle"));
+    const stop = screen.getByRole("button", { name: "Stop voice chat" });
+    stop.focus();
+    fireEvent.click(stop);
+    expect(screen.getByTestId("composer-options-toggle")).toHaveFocus();
+  });
 });
 
 describe("history mode labels", () => {

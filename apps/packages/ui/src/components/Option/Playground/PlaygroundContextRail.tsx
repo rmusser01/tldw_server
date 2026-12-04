@@ -80,8 +80,10 @@ export type PlaygroundContextRailProps = {
   webSearch: boolean;
   onToggleWebSearch: () => void;
   temporaryChat: boolean;
+  temporaryChatLocked?: boolean;
+  temporaryChatLockedReason?: string | null;
   onToggleTemporaryChat: (next: boolean) => void;
-  contextCounts: {
+  contextCounts?: {
     files: number;
     knowledge: number;
     media: number;
@@ -145,8 +147,10 @@ export const PlaygroundContextRail = ({
   webSearch,
   onToggleWebSearch,
   temporaryChat,
+  temporaryChatLocked = false,
+  temporaryChatLockedReason,
   onToggleTemporaryChat,
-  contextCounts,
+  contextCounts = { files: 0, knowledge: 0, media: 0, research: 0 },
   promptSummary,
   promptSelectControl,
   assistantControl,
@@ -521,15 +525,26 @@ export const PlaygroundContextRail = ({
             {sessionError}
           </p>
         )}
-        {historyLinked && (
-          <p className={cockpitRailStyles.muted}>
-            {t("cockpit.historyLinked", "History linked")}
-          </p>
-        )}
+        {historyLinked &&
+          !sessionDetail
+            ?.toLowerCase()
+            .includes(
+              t("cockpit.historyLinked", "History linked").toLowerCase(),
+            ) && (
+            <p className={cockpitRailStyles.muted}>
+              {t("cockpit.historyLinked", "History linked")}
+            </p>
+          )}
         <button
           type="button"
+          disabled={temporaryChatLocked}
+          title={
+            temporaryChatLocked
+              ? temporaryChatLockedReason || undefined
+              : undefined
+          }
           onClick={() => onToggleTemporaryChat(!temporaryChat)}
-          className={`${railActionClass} mt-2`}
+          className={`${railActionClass} mt-2 disabled:cursor-not-allowed disabled:opacity-50`}
           aria-pressed={temporaryChat}
           aria-label={
             temporaryChat

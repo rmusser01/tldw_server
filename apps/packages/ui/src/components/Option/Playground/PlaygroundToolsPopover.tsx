@@ -3,14 +3,12 @@ import type { KnowledgeTab } from "@/components/Knowledge"
 import { Popover, Radio, Switch, Tooltip } from "antd"
 import {
   ArrowRight,
-  ChevronDown,
+  ArrowUpRight,
   ChevronRight,
   EraserIcon,
   FileText,
-  GitBranch,
   Globe,
   Headphones,
-  ImageIcon,
   Settings2,
   SlidersHorizontal,
   WandSparkles
@@ -171,9 +169,12 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
 
         <div className="border-t border-border my-1" />
 
-        <div className="flex items-center justify-between px-2">
-          <span className="text-sm text-text">
-            {t("playground:tools.useOCR", "Use OCR")}
+        <div className="flex items-center justify-between gap-2 px-2">
+          <span className="flex items-center gap-1.5 text-sm text-text">
+            <span>{t("playground:tools.useOCR", "Use OCR")}</span>
+            <span className="rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+              {t("playground:tools.scopeThisChat", "This chat")}
+            </span>
           </span>
           <Switch
             size="small"
@@ -192,9 +193,14 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
           {hasWebSearch ? (
             <>
               <div className="flex items-center justify-between gap-2 px-2">
-                <span className="flex items-center gap-2 text-sm text-text">
-                  <Globe className="h-4 w-4 text-text-subtle" />
-                  {t("playground:tools.webSearchEnabled", "Enable web search")}
+                <span className="flex min-w-0 items-center gap-1.5 text-sm text-text">
+                  <Globe className="h-4 w-4 shrink-0 text-text-subtle" />
+                  <span className="truncate">
+                    {t("playground:tools.webSearchEnabled", "Enable web search")}
+                  </span>
+                  <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                    {t("playground:tools.scopeThisChat", "This chat")}
+                  </span>
                 </span>
                 <Switch
                   size="small"
@@ -203,11 +209,16 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
                 />
               </div>
               <div className="flex items-center justify-between gap-2 px-2">
-                <span className="text-sm text-text">
-                  {t(
-                    "playground:tools.webSearchSimpleMode",
-                    "Simple search mode"
-                  )}
+                <span className="flex min-w-0 items-center gap-1.5 text-sm text-text">
+                  <span className="truncate">
+                    {t(
+                      "playground:tools.webSearchSimpleMode",
+                      "Simple search mode"
+                    )}
+                  </span>
+                  <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                    {t("playground:tools.scopeGlobal", "Global")}
+                  </span>
                 </span>
                 <Switch
                   size="small"
@@ -216,11 +227,16 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
                 />
               </div>
               <div className="flex items-center justify-between gap-2 px-2">
-                <span className="text-sm text-text">
-                  {t(
-                    "playground:tools.webSearchDefaultOn",
-                    "Default on for new chats"
-                  )}
+                <span className="flex min-w-0 items-center gap-1.5 text-sm text-text">
+                  <span className="truncate">
+                    {t(
+                      "playground:tools.webSearchDefaultOn",
+                      "Default on for new chats"
+                    )}
+                  </span>
+                  <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                    {t("playground:tools.scopeNewChats", "New chats")}
+                  </span>
                 </span>
                 <Switch
                   size="small"
@@ -261,6 +277,7 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
         {/* ADVANCED Section (collapsible) */}
         <button
           type="button"
+          aria-expanded={advancedToolsExpanded}
           onClick={() => onAdvancedToolsExpandedChange(!advancedToolsExpanded)}
           className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase text-text-muted tracking-wider hover:text-text transition">
           <span>{t("playground:tools.advanced", "Advanced")}</span>
@@ -410,13 +427,15 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
           to="/model-playground"
           title={
             t(
-              "playground:actions.workspacePlayground",
-              "Compare models"
+              "playground:actions.openModelPlayground",
+              "Open Model Playground"
             ) as string
           }
           className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2">
-          <span>{t("playground:actions.compareModels", "Compare models")}</span>
-          <GitBranch className="h-4 w-4" />
+          <span>
+            {t("playground:actions.openModelPlayground", "Open Model Playground")} ↗
+          </span>
+          <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
         </Link>
         <button
           type="button"
@@ -443,23 +462,19 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
         <TldwButton
           ref={triggerRef}
           onKeyDown={toolsPopoverOpen ? handleEscape : undefined}
+          aria-haspopup="dialog"
+          aria-expanded={toolsPopoverOpen}
           variant="outline"
           size="sm"
-          shape={isProMode ? "rounded" : "pill"}
-          iconOnly={!isProMode}
+          shape="rounded"
+          iconOnly
           ariaLabel={t("playground:composer.moreTools", "More tools") as string}
           title={t("playground:composer.moreTools", "More tools") as string}
           data-testid="tools-button">
-          {isProMode ? (
-            <span>{t("playground:composer.toolsButton", "+Tools")}</span>
-          ) : (
-            <>
-              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-              <span className="sr-only">
-                {t("playground:composer.moreTools", "More tools")}
-              </span>
-            </>
-          )}
+          <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+          <span className="sr-only">
+            {t("playground:composer.moreTools", "More tools")}
+          </span>
         </TldwButton>
       </Popover>
     )

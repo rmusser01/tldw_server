@@ -83,7 +83,7 @@ type PlaygroundCompareClusterProps = {
   toggleMessagePinned: (index: number) => Promise<void> | void
   createChatBranch: (messageId: string, comparison?: {model_id: string; cluster_id: string | null}, onOpened?: (childId: string) => void) => Promise<ForkResultV1>
   stopStreamingRequest: (...args: any[]) => void
-  runContinue: () => void
+  runContinue?: () => void
   runSteeredContinue: (mode: "continue_as_user" | "impersonate_user") => void
   buildMessageResearchActions: (metadataExtra?: Record<string, unknown>) => any
   handleVariantSwipe: (messageId: string | undefined, direction: "prev" | "next") => void
@@ -518,7 +518,7 @@ export const PlaygroundCompareCluster = ({
         onMessageSteeringForceNarrateChange={characterIdentityEnabled ? setMessageSteeringForceNarrate : undefined}
         onClearMessageSteering={characterIdentityEnabled ? clearMessageSteering : undefined}
       />
-      <div className="ml-10 space-y-2 border-l border-dashed border-border pl-4">
+      <div className="ml-0 space-y-2 border-l border-dashed border-border pl-2 sm:ml-10 sm:pl-4">
         <div className="mb-1 flex items-center justify-between text-[11px] text-text-muted">
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center rounded-full bg-surface2 px-2 py-0.5 text-[10px] font-medium text-text">
@@ -1264,7 +1264,7 @@ export const PlaygroundCompareCluster = ({
                         "Continue with winner"
                       ) as string
                     }
-                    className="rounded border border-primary bg-primary px-2 py-0.5 text-[10px] font-medium text-white hover:bg-primaryStrong">
+                    className="rounded border border-primary bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground">
                     {t("playground:composer.compareContinueWinner", "Continue with winner")}
                   </button>
                 ) : (

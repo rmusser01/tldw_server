@@ -89,12 +89,8 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
   const minHeight = isMobile
     ? "40px"
     : compactWhenInactive
-      ? isProMode
-        ? "44px"
-        : "40px"
-      : isProMode
-        ? "60px"
-        : "44px"
+      ? "40px"
+      : "44px"
 
   return (
     <div className="relative min-w-0 px-1 pb-2 pt-1">
@@ -123,7 +119,7 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
         }}
         onFocus={onFocus}
         ref={attachTextarea ?? textareaRef}
-        className={`w-full resize-none bg-transparent text-base leading-6 text-text placeholder:text-text-muted/80 focus-within:outline-none focus:ring-0 focus-visible:ring-0 ring-0 border-0 ${isProMode ? "px-3 py-2.5" : "px-3 py-2"}`}
+        className="w-full resize-none bg-transparent px-3 py-2 text-base leading-6 text-text placeholder:text-text-muted/80 focus-within:outline-none focus:ring-0 focus-visible:ring-0 ring-0 border-0"
         onPaste={(e) => {
           try {
             onPaste(e)
