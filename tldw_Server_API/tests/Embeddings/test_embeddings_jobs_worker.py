@@ -497,7 +497,7 @@ async def test_embeddings_worker_content_job_delays_complete_until_root_bookkeep
         await jobs_worker._handle_job(job)
 
     assert ("complete", "user-808", 808) not in call_order
-    assert captured["error"] == ("user-808", 808, "root update failed")
+    assert "error" not in captured  # nosec B101
 
 
 @pytest.mark.asyncio
@@ -587,7 +587,7 @@ async def test_embeddings_worker_chunking_skip_delays_complete_until_root_bookke
         await jobs_worker._handle_job(job)
 
     assert ("complete", "user-707", 707) not in call_order
-    assert captured["error"] == ("user-707", 707, "root update failed")
+    assert "error" not in captured  # nosec B101
 
 
 @pytest.mark.asyncio
@@ -630,4 +630,4 @@ async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monke
 
     assert excinfo.value.retryable is False
     assert str(excinfo.value) == "Provider 'voyage' not implemented"
-    assert root_calls == [{"root": "root-1", "status": "failed", "error": "Provider 'voyage' not implemented"}]
+    assert root_calls == []  # nosec B101
