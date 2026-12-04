@@ -39,4 +39,8 @@ class ReferenceManagerAdapter(Protocol):
         self,
         account: dict[str, Any],
         attachment: ReferenceAttachmentCandidate,
-    ) -> bytes: ...
+        *,
+        max_bytes: int | None = None,
+    ) -> bytes:
+        """Bound the response during download and raise ResponseTooLargeError if it exceeds max_bytes."""
+        ...
