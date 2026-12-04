@@ -20,7 +20,7 @@ from urllib.parse import urlsplit, urlunsplit
 # 3rd-party imports
 import asyncpg
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from loguru import logger
 from pydantic import BaseModel, EmailStr, Field, SecretStr
@@ -196,6 +196,7 @@ from tldw_Server_API.app.services.registration_service import RegistrationServic
 from tldw_Server_API.app.services.storage_quota_service import resolved_storage_quota_mb
 import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
 import tldw_Server_API.app.core.AuthNZ.auth_governor as _auth_governor
+import tldw_Server_API.app.core.AuthNZ.identity_write_limits as _identity_write_limits
 import tldw_Server_API.app.core.AuthNZ.jwt_service as _jwt_service
 import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
 import tldw_Server_API.app.core.AuthNZ.password_service as _password_service
@@ -3626,40 +3627,60 @@ async def verify_mfa_setup(
         # as the lock (423) or as the new password hash.
         async with db_pool.transaction() as conn:
             await assert_identity_write_allowed(conn, user_id, is_postgres=is_pg)
+            if password and password.strip():
+                # Five wrong passwords in 15 minutes stop the check for this user (TASK-15641).
+                wait = await _identity_write_limits.seconds_until_allowed(
+                    conn, user_id, _identity_write_limits.WRONG_PASSWORD
+                )
+                if wait is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail={
+                            "code": "current_password_rate_limited",
+                            "message": "Too many wrong passwords. Try again later.",
+                        },
+                        headers={"Retry-After": str(wait)},
+                    )
             refusal = await _password_service.current_password_refusal(conn, user_id, password, is_postgres=is_pg)
-            if refusal is not None:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail={"code": refusal, "message": _MFA_PASSWORD_REFUSALS[refusal]},
-                )
-            # Verify TOTP token
-            if not mfa_service.verify_totp(secret, data.token):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Invalid TOTP token",
+            if refusal == "current_password_invalid":
+                # Counted in this transaction. The 403 is raised after the block: a raise in here rolls it back.
+                await _identity_write_limits.count(conn, user_id, _identity_write_limits.WRONG_PASSWORD)
+            if refusal is None:
+                # Verify TOTP token
+                if not mfa_service.verify_totp(secret, data.token):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Invalid TOTP token",
+                    )
+
+                # Generate final backup codes if none were staged during setup
+                if not isinstance(backup_codes, list) or not backup_codes:
+                    backup_codes = mfa_service.generate_backup_codes()
+
+                # Enable MFA
+                success = await mfa_service.enable_mfa(
+                    user_id=user_id,
+                    secret=secret,
+                    backup_codes=backup_codes,
+                    conn=conn,
                 )
 
-            # Generate final backup codes if none were staged during setup
-            if not isinstance(backup_codes, list) or not backup_codes:
-                backup_codes = mfa_service.generate_backup_codes()
+                if not success:
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail="Failed to enable MFA",
+                    )
 
-            # Enable MFA
-            success = await mfa_service.enable_mfa(
-                user_id=user_id,
-                secret=secret,
-                backup_codes=backup_codes,
-                conn=conn,
+        if refusal is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": refusal, "message": _MFA_PASSWORD_REFUSALS[refusal]},
             )
-
-            if not success:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to enable MFA",
-                )
 
         await session_manager.delete_ephemeral_value(_mfa_setup_cache_key(user_id))
 
-        # Send email with backup codes (best effort; MFA enablement already committed).
+        # Send the notice (best effort; MFA enablement already committed). The backup codes are in this route's
+        # response only, never in the mail.
         email = _current_user_value(current_user, "email")
         if email:
             email_service = _get_email_service()
@@ -3668,7 +3689,6 @@ async def verify_mfa_setup(
                 await email_service.send_mfa_enabled_email(
                     to_email=str(email),
                     username=username,
-                    backup_codes=backup_codes,
                     ip_address=client_ip,
                 )
             except _AUTH_NONCRITICAL_EXCEPTIONS as email_exc:
@@ -3707,6 +3727,9 @@ async def disable_mfa(
         if user_id is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
 
+        # A lock or take-back that starts now waits for this transaction; one that committed is seen (423).
+        await assert_identity_write_allowed(db, int(user_id), is_postgres=await is_postgres_backend())
+
         user_record = await _auth_service.fetch_active_user_by_id(db, int(user_id))
         if not isinstance(user_record, dict):
             try:
@@ -3720,16 +3743,26 @@ async def disable_mfa(
         if not isinstance(password_hash, str) or not password_hash:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
 
-        try:
-            password_service.hasher.verify(password_hash, password)
-        except _AUTH_NONCRITICAL_EXCEPTIONS:
+        # Five wrong passwords in 15 minutes stop the check for this user (TASK-15641).
+        wait = await _identity_write_limits.seconds_until_allowed(
+            db, int(user_id), _identity_write_limits.WRONG_PASSWORD
+        )
+        if wait is not None:
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid credentials",
-            ) from None
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many wrong passwords. Try again later.",
+                headers={"Retry-After": str(wait)},
+            )
+
+        # verify_password answers a mismatch with False; hasher.verify raised an error no handler here caught.
+        if not password_service.verify_password(password, password_hash)[0]:
+            await _identity_write_limits.count(db, int(user_id), _identity_write_limits.WRONG_PASSWORD)
+            # Returned, not raised: a raise rolls the request transaction back and the count with it.
+            return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": "Invalid credentials"})
 
         mfa_service = _get_mfa_service()
-        success = await mfa_service.disable_mfa(int(user_id))
+        # On the request's connection: a second one cannot write while this transaction holds the user's row.
+        success = await mfa_service.disable_mfa(int(user_id), conn=db)
 
         if not success:
             raise HTTPException(
