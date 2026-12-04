@@ -201,16 +201,18 @@ def _close_backend_pool(backend: DatabaseBackend | None) -> None:
 
 def _retire_backend_pool(backend: DatabaseBackend | None) -> None:
     """Close a superseded backend only after active references release it."""
-    # The native PostgreSQL wrapper owns its delegate even if a retained
-    # borrower first opens it after rotation. Only custom backends need the
-    # cache to arrange their pool shutdown.
-    if backend is None or isinstance(backend, PostgreSQLBackend):
+    if backend is None:
         return
 
     backend_id = id(backend)
 
     try:
-        pool = backend.get_pool()
+        get_pool = backend.get_pool
+        # The native wrapper owns its delegate, including on a first use
+        # after rotation. Registered extensions can supply a different pool.
+        if getattr(get_pool, "__func__", None) is PostgreSQLBackend.get_pool:
+            return
+        pool = get_pool()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to retire superseded content backend pool: {}", exc)
         return
