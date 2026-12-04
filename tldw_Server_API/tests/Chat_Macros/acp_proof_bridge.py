@@ -551,7 +551,7 @@ def _consume_runner_stderr(
                 continue
             try:
                 evidence = parse_isolation_evidence(line, canary_token)
-            except ValueError:
+            except (ValueError, RecursionError):
                 emit({"event": "isolation_error"})
                 continue
             if evidence is None:

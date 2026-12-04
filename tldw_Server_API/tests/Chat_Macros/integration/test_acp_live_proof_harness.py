@@ -6,12 +6,14 @@ import ast
 import asyncio
 import hashlib
 import http.client
+import io
 import json
 import os
 import secrets
 import shutil
 import signal
 import socket
+import sqlite3
 import stat
 import subprocess  # nosec B404
 import sys
@@ -1688,12 +1690,22 @@ async def test_full_offline_live_proof_worker_passes_all_nine_checks(tmp_path, m
         deadline=None,
         socket_receipt_path=None,
     ):
+        from tldw_Server_API.tests.Chat_Macros.acp_proof_auth import _cleanup_socket_dir
+
         assert socket_receipt_path == root / "sockets.json"
         assert deadline is not None
-        (root / "sockets.json").write_text('{"socket_dir":"/tmp/fake","sockets":["api","owner"]}', encoding="ascii")
+        short_tmp = "/tmp"  # nosec B108
+        sock_dir = Path(os.path.realpath(short_tmp)) / f"acpa-test-{secrets.token_hex(6)}"
+        sock_dir.mkdir(mode=0o700)
+        (sock_dir / "api").write_text("", encoding="ascii")
+        (sock_dir / "owner").write_text("", encoding="ascii")
+        socket_receipt_path.write_text(
+            json.dumps({"socket_dir": str(sock_dir), "sockets": ["api", "owner"]}),
+            encoding="ascii",
+        )
         revoked: set[str] = set()
-        locked = False
-        active = True
+        locked_state = False
+        active_state = True
         owner_closed = False
 
         class FakeAPI:
@@ -1748,18 +1760,12 @@ async def test_full_offline_live_proof_worker_passes_all_nine_checks(tmp_path, m
                 except LinkedACPError as exc:
                     raise ProbeRequestError(exc.code, 503 if exc.code == "runtime_unavailable" else 403) from None
 
-        locked_state = locked
-        active_state = active
         try:
             yield FakeAPI()
         finally:
-            (root / "sockets.json").unlink(missing_ok=True)
+            _cleanup_socket_dir(sock_dir)
 
     monkeypatch.setattr("tldw_Server_API.tests.Chat_Macros.acp_proof_auth.api_probe", fake_api_probe)
-    monkeypatch.setattr(
-        "tldw_Server_API.tests.Chat_Macros.acp_proof_auth.cleanup_recorded_sockets",
-        lambda path: not path.exists(),
-    )
 
     await h.run_proof_worker(tmp_path)
     result = json.loads((tmp_path / "worker-result.json").read_text())
@@ -1830,3 +1836,282 @@ async def test_protocol_phase_and_container_session_do_not_mask_recovery_or_chil
             raise h.ProofBlocked("proof_job_mismatch")
     assert child_err_state.failure_phase == "proof_job_mismatch"
     assert child_err_state.recovery_required is False
+
+
+def test_consume_runner_stderr_handles_deep_json_recursion_without_crashing():
+    b = _bridge()
+    canary = "d" * 64
+    deep_json = ('{"a":' * 2500) + "1" + ("}" * 2500)
+    raw = (f"{acp_proof_isolation.EVIDENCE_PREFIX}{canary} {deep_json}\nunstructured runner log line\n").encode()
+    emitted: list[dict[str, object]] = []
+    b._consume_runner_stderr(
+        io.BytesIO(raw),
+        canary,
+        acp_proof_isolation.parse_isolation_evidence,
+        emitted.append,
+    )
+    assert emitted == [{"event": "isolation_error"}]
+
+
+def _install_minimal_parent_child_doubles(
+    root: Path,
+    monkeypatch,
+    *,
+    fail_wrong_user_with_401: bool = False,
+):
+    from tldw_Server_API.tests.Chat_Macros.acp_proof_auth import _cleanup_socket_dir
+
+    h = _harness()
+    b = _bridge()
+    docker = FakeDocker(root)
+    docker.binary = Path("/trusted/docker")
+    (root / "assets").mkdir(exist_ok=True)
+    monkeypatch.setattr(h, "_validate_assets", lambda _assets: {})
+    monkeypatch.setattr(h.Docker, "from_environment", lambda _root: docker)
+
+    class MiniClient:
+        def __init__(self, *, command, args, cwd, rpc_timeout_sec=25):
+            cid = args[-1]
+            self.cid = cid
+            self.role = str(docker.containers[cid]["role"])
+            self.token = str(docker.containers[cid]["bridge_token"])
+            self.stderr_handler = None
+            self.notif_handler = None
+            self.is_running = False
+
+        def set_stderr_handler(self, handler):
+            self.stderr_handler = handler
+
+        def set_notification_handler(self, handler):
+            self.notif_handler = handler
+
+        def set_request_handler(self, _handler):
+            pass
+
+        def _emit(self, payload: dict[str, object]) -> None:
+            if self.stderr_handler is not None:
+                self.stderr_handler(_bridge_line(self.token, payload))
+
+        async def start(self):
+            self.is_running = True
+            docker.containers[self.cid]["running"] = True
+
+        async def close(self):
+            self.is_running = False
+            docker.containers[self.cid]["running"] = False
+
+        async def call(self, method: str, params: dict[str, object], *, on_response_received=None, **_kwargs):
+            if method == "initialize":
+                return SimpleNamespace(
+                    result={
+                        "protocolVersion": 1,
+                        "agentInfo": {"name": "tldw-agent-runner", "version": "0.1.0"},
+                        "agentCapabilities": {"mcpCapabilities": {"http": False, "sse": False}},
+                    }
+                )
+            if method == "session/new":
+                if params.get("mcpServers") or "promptOnly" in params:
+                    raise stdio_client.ACPResponseError("rejected", code=-32602)
+                self._emit({"event": "isolation", "evidence": _valid_isolation_evidence(8)})
+                return SimpleNamespace(result={"sessionId": f"{self.role}-sess"})
+            if method == "session/close":
+                return SimpleNamespace(result=None)
+            if method == "session/prompt" and self.role == "parent":
+                for c in b.PARENT_TURN1_CHUNKS:
+                    await self.notif_handler(
+                        SimpleNamespace(
+                            method="session/update",
+                            params={
+                                "sessionId": "parent-sess",
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": c},
+                                },
+                            },
+                        )
+                    )
+                on_response_received()
+                self._emit({"event": "parent_turn", "turn": 1, "tools_offered": False, "child_leakage": False})
+                return SimpleNamespace(result={"stopReason": "end_turn"})
+            return SimpleNamespace(result={})
+
+    monkeypatch.setattr(stdio_client, "ACPStdioClient", MiniClient)
+
+    @asynccontextmanager
+    async def real_socket_fake_api_probe(
+        probe_root,
+        session_id,
+        *,
+        dispatch,
+        current_owner,
+        owner_id="proof-worker",
+        generation=1,
+        epoch=1,
+        deadline=None,
+        socket_receipt_path=None,
+    ):
+        assert socket_receipt_path is not None
+        # Mirror Scope B: acpa-* dir under realpath("/tmp") deleted on __aexit__, sockets.json stays.
+        short_tmp = "/tmp"  # nosec B108
+        sock_dir = Path(os.path.realpath(short_tmp)) / f"acpa-test-{secrets.token_hex(6)}"
+        sock_dir.mkdir(mode=0o700)
+        (sock_dir / "api").write_text("", encoding="ascii")
+        (sock_dir / "owner").write_text("", encoding="ascii")
+        socket_receipt_path.write_text(
+            json.dumps({"socket_dir": str(sock_dir), "sockets": ["api", "owner"]}),
+            encoding="ascii",
+        )
+
+        class ProbeAPI:
+            api_pid = os.getpid() + 7
+            owner_user_id = 1
+
+            def issue_access(self, *, other_user: bool = False):
+                return "alt-user-ctx" if other_user else "owner-ctx"
+
+            async def request(self, method, *, operation_id, params=None, access_token=None, epoch=1):
+                if access_token == "alt-user-ctx" and fail_wrong_user_with_401:  # nosec B105
+                    raise ProbeRequestError("authentication_required", 401)
+                cmd = OwnerCommand(
+                    owner_id=owner_id,
+                    session_id=session_id,
+                    generation=generation,
+                    epoch=epoch,
+                    operation_id=operation_id,
+                    method=method,
+                    params=params or {},
+                    delegation="signed",
+                )
+                if not await current_owner(1, cmd):
+                    raise ProbeRequestError("inaccessible_owner", 403)
+                return await dispatch(cmd)
+
+        try:
+            yield ProbeAPI()
+        finally:
+            _cleanup_socket_dir(sock_dir)
+
+    monkeypatch.setattr("tldw_Server_API.tests.Chat_Macros.acp_proof_auth.api_probe", real_socket_fake_api_probe)
+    return docker
+
+
+def test_child_probe_failure_still_cleans_and_verifies_sockets_preserving_primary_phase(tmp_path, monkeypatch):
+    h = _harness()
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "tldw-agent-acp").write_bytes(b"runner-bytes")
+    runner_sha = hashlib.sha256(b"runner-bytes").hexdigest()
+    docker_bin = tmp_path / "docker"
+    docker_bin.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+    docker_bin.chmod(0o755)
+
+    # macOS $TMPDIR exceeds AF_UNIX's 104-byte path limit; /tmp keeps socket path short.
+    short_tmp = "/tmp"  # nosec B108
+    with tempfile.TemporaryDirectory(prefix="acp-dsock3-", dir=short_tmp) as sock_dir:
+        docker_sock = Path(sock_dir) / "docker.sock"
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.bind(str(docker_sock))
+        finally:
+            sock.close()
+
+        monkeypatch.setenv(h.ASSETS_ENV, str(source))
+        monkeypatch.setenv(h.DOCKER_ENV, str(docker_bin))
+        monkeypatch.setenv(h.SOCKET_ENV, str(docker_sock))
+        monkeypatch.setenv(h.RUNNER_PIN_ENV, runner_sha)
+
+        def fake_worker(root: Path) -> None:
+            _install_minimal_parent_child_doubles(root, monkeypatch, fail_wrong_user_with_401=True)
+            asyncio.run(h.run_proof_worker(root))
+
+        monkeypatch.setattr(h, "_run_worker_process", fake_worker)
+        evidence_path = tmp_path / "evidence.json"
+        checks = h.run_runtime_proof("opencode", evidence_path)
+
+    assert checks == dict.fromkeys(REQUIRED_CHECKS, False)
+    worker_result = json.loads((tmp_path / "evidence.json.work" / "worker-result.json").read_text(encoding="utf-8"))
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    for payload in (worker_result, evidence):
+        assert payload["status"] == "blocked"
+        assert payload["observations"]["sockets_absent"] is True
+        assert payload["recovery_required"] is False
+        assert payload["failure_phase"] == "owner_api_probe_failed"
+        assert payload["reason"] == "owner_api_probe_failed"
+
+
+@pytest.mark.parametrize("use_custom_session", [False, True])
+async def test_job_mismatch_records_sanitized_failure_without_raw_error(
+    tmp_path, monkeypatch, use_custom_session: bool
+):
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    h = _harness()
+    _install_minimal_parent_child_doubles(tmp_path, monkeypatch)
+
+    orig_create = JobManager.create_job
+
+    def mismatched_create(self, *args, **kwargs):
+        created = orig_create(self, *args, **kwargs)
+        return {**created, "uuid": "mismatched-job-uuid"}
+
+    monkeypatch.setattr(JobManager, "create_job", mismatched_create)
+
+    probe = (lambda _c, _s: asyncio.sleep(0)) if use_custom_session else None
+    await h.run_proof_worker(tmp_path, on_session=probe)
+
+    worker_result = json.loads((tmp_path / "worker-result.json").read_text(encoding="utf-8"))
+    assert worker_result["status"] == "blocked"
+    assert worker_result["reason"] == "proof_job_mismatch"
+    assert worker_result["failure_phase"] == "proof_job_mismatch"
+    assert worker_result["recovery_required"] is False
+    assert worker_result["observations"]["jobs_completed"] is False
+
+    with sqlite3.connect(tmp_path / "jobs.db") as conn:
+        row = conn.execute("SELECT status, error_message FROM jobs LIMIT 1").fetchone()
+    assert row == ("failed", "proof_job_mismatch")
+
+
+@pytest.mark.parametrize(
+    ("exc_factory", "expected_phase"),
+    [
+        ("proof_liveness", "parent_liveness_failed"),
+        ("raw_runtime", "runtime_probe_failed"),
+    ],
+)
+async def test_parent_post_check_failure_sanitizes_jobs_db_and_preserves_phase(
+    tmp_path, monkeypatch, exc_factory: str, expected_phase: str
+):
+    h = _harness()
+    _install_minimal_parent_child_doubles(tmp_path, monkeypatch)
+
+    async def fake_child_ok(_root, _docker, _jm, _acq, _state):
+        return None
+
+    secret_marker = "secret parent context " + "sk-hidden-99999"
+
+    async def failing_parent_post(*_args, **_kwargs):
+        if exc_factory == "proof_liveness":
+            raise h.ProofBlocked("parent_liveness_failed")
+        raise RuntimeError(secret_marker)
+
+    monkeypatch.setattr(h, "_run_child_live_proof", fake_child_ok)
+    monkeypatch.setattr(h, "_run_parent_post_check", failing_parent_post)
+
+    await h.run_proof_worker(tmp_path)
+
+    raw_report = (tmp_path / "worker-result.json").read_text(encoding="utf-8")
+    assert secret_marker not in raw_report
+    assert "sk-hidden-99999" not in raw_report
+    worker_result = json.loads(raw_report)
+    assert worker_result["status"] == "blocked"
+    assert worker_result["reason"] == expected_phase
+    assert worker_result["failure_phase"] == expected_phase
+    assert worker_result["recovery_required"] is False
+    assert worker_result["observations"]["jobs_completed"] is False
+
+    raw_db = (tmp_path / "jobs.db").read_bytes()
+    assert secret_marker.encode("utf-8") not in raw_db
+    assert b"sk-hidden-99999" not in raw_db
+    with sqlite3.connect(tmp_path / "jobs.db") as conn:
+        row = conn.execute("SELECT status, error_message FROM jobs LIMIT 1").fetchone()
+    assert row == ("failed", expected_phase)

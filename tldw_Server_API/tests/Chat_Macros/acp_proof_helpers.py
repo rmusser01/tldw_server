@@ -1623,6 +1623,8 @@ async def _run_child_live_proof(
             owner_controls=owner_controls,
         )
 
+        socket_receipt = root / "sockets.json"
+        primary_error: BaseException | None = None
         try:
             shared_deadline = asyncio.get_running_loop().time() + OWNER_BUDGET_SECONDS
             async with api_probe(
@@ -1634,7 +1636,7 @@ async def _run_child_live_proof(
                 generation=1,
                 epoch=1,
                 deadline=shared_deadline,
-                socket_receipt_path=root / "sockets.json",
+                socket_receipt_path=socket_receipt,
             ) as api:
                 obs.update(
                     await _exercise_negative_api_probes(
@@ -1654,16 +1656,32 @@ async def _run_child_live_proof(
                     owner_controls=owner_controls,
                     state=state,
                 )
-
-            try:
-                if cleanup_recorded_sockets(root / "sockets.json"):
-                    obs["sockets_absent"] = True
-            except (RuntimeError, ValueError, OSError) as exc:
+        except BaseException as exc:
+            primary_error = exc
+            if isinstance(exc, RuntimeRecoveryRequired):
                 state.recovery_required = True
-                raise RuntimeRecoveryRequired("socket_cleanup_unverified") from exc
+            elif isinstance(exc, ProofBlocked):
+                code = str(exc) if str(exc) in ALLOWED_WORKER_REASONS else "runtime_probe_failed"
+                state.record_failure(code)
+            raise
         finally:
             client.set_notification_handler(None)
             client.set_request_handler(None)
+            if os.path.lexists(socket_receipt):
+                cleaned = False
+                exc_cause: Exception | None = None
+                try:
+                    cleaned = bool(cleanup_recorded_sockets(socket_receipt))
+                except (RuntimeError, ValueError, OSError) as exc:
+                    exc_cause = exc
+                if cleaned:
+                    obs["sockets_absent"] = True
+                else:
+                    state.recovery_required = True
+                    if primary_error is None or not isinstance(
+                        primary_error, (RuntimeRecoveryRequired, asyncio.CancelledError, KeyboardInterrupt)
+                    ):
+                        raise RuntimeRecoveryRequired("socket_cleanup_unverified") from exc_cause
 
         if recorder.late_event_detected or recorder.chunk_integrity_error:
             raise ProofBlocked("late_chunk_detected")
@@ -1815,6 +1833,33 @@ async def run_proof_worker(root: Path, *, on_session: SessionProbe | None = None
                 max_retries=0,
             )
 
+            async def _execute_leased_job(
+                action: Callable[[dict], Awaitable[None]],
+                *,
+                timeout: float,
+            ) -> None:
+                async def handle(acquired: dict) -> dict:
+                    worker.stop()
+                    try:
+                        if acquired.get("uuid") != job["uuid"]:
+                            raise ProofBlocked("proof_job_mismatch")
+                        await action(acquired)
+                        return state.observations.copy()
+                    except asyncio.CancelledError:
+                        raise
+                    except RuntimeRecoveryRequired:
+                        state.recovery_required = True
+                        raise ProofBlocked("runtime_recovery_required") from None
+                    except ProofBlocked as exc:
+                        code = str(exc) if str(exc) in ALLOWED_WORKER_REASONS else "runtime_probe_failed"
+                        state.record_failure(code)
+                        raise ProofBlocked(code) from None
+                    except Exception:  # noqa: BLE001 - never persist raw errors into Jobs DB.
+                        state.record_failure("runtime_probe_failed")
+                        raise ProofBlocked("runtime_probe_failed") from None
+
+                await asyncio.wait_for(worker.run(handler=handle, job_type="one_turn"), timeout=timeout)
+
             async def _run_with_parent() -> None:
                 async with _container_session(
                     root,
@@ -1828,23 +1873,16 @@ async def run_proof_worker(root: Path, *, on_session: SessionProbe | None = None
                         parent_client, parent_session_id, parent_collector, state
                     )
 
-                    async def handle(acquired: dict) -> dict:
-                        worker.stop()
-                        if acquired.get("uuid") != job["uuid"]:
-                            raise ProofBlocked("proof_job_mismatch")
+                    async def _parent_and_child_action(acquired: dict) -> None:
                         await _run_child_live_proof(root, docker, jm, acquired, state)
                         await _run_parent_post_check(
                             root, docker, parent_client, parent_collector, parent_recorder, state
                         )
-                        return state.observations.copy()
 
-                    await asyncio.wait_for(worker.run(handler=handle, job_type="one_turn"), timeout=120)
+                    await _execute_leased_job(_parent_and_child_action, timeout=120)
 
             async def _run_custom_session(session_probe: SessionProbe) -> None:
-                async def handle(acquired: dict) -> dict:
-                    worker.stop()
-                    if acquired.get("uuid") != job["uuid"]:
-                        raise ProofBlocked("proof_job_mismatch")
+                async def _custom_action(_acquired: dict) -> None:
                     async with _container_session(
                         root,
                         docker,
@@ -1855,9 +1893,8 @@ async def run_proof_worker(root: Path, *, on_session: SessionProbe | None = None
                     ) as (client, session_id, _collector):
                         with _protocol_phase("runner_prompt_failed"):
                             await asyncio.wait_for(session_probe(client, session_id), timeout=30)
-                    return state.observations.copy()
 
-                await asyncio.wait_for(worker.run(handler=handle, job_type="one_turn"), timeout=90)
+                await _execute_leased_job(_custom_action, timeout=90)
 
             if on_session is not None:
                 await _run_custom_session(on_session)
