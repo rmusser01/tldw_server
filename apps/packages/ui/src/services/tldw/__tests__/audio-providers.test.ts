@@ -10,6 +10,12 @@ vi.mock("@/services/background-proxy", () => ({
 
 import { fetchTtsProviders } from "../audio-providers"
 
+const livePrice = {
+  currency: "USD", basis: "input_character", rate: "0", per: 1,
+  status: "comparable", source: "openrouter", freshness: "fresh",
+  fetched_at: 100, fresh_until: 110, stale_until: 130
+}
+
 describe("fetchTtsProviders", () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -87,6 +93,67 @@ describe("fetchTtsProviders", () => {
       voices: ["Default"], requires_freeform_voice: false, allows_manual_voice: true,
       suggested_voices: ["Guide", "guide", "Cafe\u202fFR"],
       voice_catalog: { source: "openrouter", freshness: "stale", fetched_at: 123 }
+    })
+  })
+
+  it("keeps typed quotes without forwarding upstream fields or turning missing rates into zero", async () => {
+    const unavailable = {
+      source: "unavailable", freshness: "unavailable", status: "unknown", reason: "suppressed",
+      fetched_at: null, fresh_until: null, stale_until: null
+    }
+    mocks.bgRequestClient.mockResolvedValue({
+      providers: { openrouter: { model_capabilities: {
+        "Vendor/Zero": { pricing: { ...livePrice, vendor_detail: "ignore", reason: "raw" } },
+        "Vendor/Unknown": { pricing: unavailable }
+      } } }
+    })
+    expect((await fetchTtsProviders())?.providers.openrouter?.model_capabilities).toEqual({
+      "Vendor/Zero": { pricing: livePrice },
+      "Vendor/Unknown": { pricing: unavailable }
+    })
+  })
+
+  it.each([
+    { rate: 0 }, { rate: "NaN" }, { rate: "0\n" }, { rate: "1e-6" }, { rate: "-0.01" },
+    { rate: "1000.000000000001" }, { rate: "0.0000000000001" }, { rate: "0".repeat(33) },
+    { rate: "0.0000001", per: 1_000_000 }, { per: true },
+    { per: 10 }, { currency: "EUR" }, { basis: "input_token" },
+    { freshness: "configured" }, { status: "free" }, { fresh_until: null },
+    { stale_until: 99 }, { fetched_at: -1 }, { rate: undefined }
+  ])("drops a malformed tariff without dropping voice or capability data: %j", async (invalid) => {
+    mocks.bgRequestClient.mockResolvedValue({
+      providers: { openrouter: { model_capabilities: {
+        "Vendor/Exact": { voices: ["Guide"], pricing: { ...livePrice, ...invalid } }
+      } } }
+    })
+    expect((await fetchTtsProviders())?.providers.openrouter?.model_capabilities).toEqual({
+      "Vendor/Exact": { voices: ["Guide"] }
+    })
+  })
+
+  it("does not drop fresh quotes when the server config disables stale fallback", async () => {
+    const pricing = { ...livePrice, stale_until: livePrice.fetched_at }
+    mocks.bgRequestClient.mockResolvedValue({
+      providers: { openrouter: { model_capabilities: { "Vendor/Exact": { pricing } } } }
+    })
+    expect((await fetchTtsProviders())?.providers.openrouter?.model_capabilities).toEqual({
+      "Vendor/Exact": { pricing }
+    })
+  })
+
+  it("normalizes a declared non-character tariff only as incomparable", async () => {
+    const configured = {
+      currency: "USD", basis: "audio_second", rate: "0.005", per: 1,
+      status: "incomparable", source: "configuration", freshness: "configured",
+      fetched_at: null, fresh_until: null, stale_until: null
+    }
+    mocks.bgRequestClient.mockResolvedValue({
+      providers: { "gateway:exact": { model_capabilities: {
+        "Vendor/Exact": { pricing: configured }
+      } } }
+    })
+    expect((await fetchTtsProviders())?.providers["gateway:exact"]?.model_capabilities).toEqual({
+      "Vendor/Exact": { pricing: configured }
     })
   })
 

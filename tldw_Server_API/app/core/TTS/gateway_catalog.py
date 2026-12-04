@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.http_client import RetryPolicy, afetch_json
 
 from .gateway_config import GatewaySpec, build_gateway_url
+from .gateway_pricing import DiscoveredPrice, parse_openrouter_speech_price
 
 MAX_DISCOVERY_BYTES = 1_048_576
 MAX_DISCOVERY_MODELS = 1_000
@@ -55,6 +56,7 @@ class GatewayModelMetadata:
     """Advisory upstream metadata for an exact model ID."""
 
     voices: tuple[str, ...] | None
+    pricing: DiscoveredPrice | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,8 +222,9 @@ class GatewayCatalog:
         ):
             for model_id, row in rows.items():
                 voices = _parse_supported_voices(row.get("supported_voices"))
-                if voices is not None:
-                    metadata[model_id] = GatewayModelMetadata(voices=voices)
+                pricing = parse_openrouter_speech_price(model_id, row)
+                if voices is not None or pricing is not None:
+                    metadata[model_id] = GatewayModelMetadata(voices=voices, pricing=pricing)
         return tuple(rows), MappingProxyType(metadata)
 
     @classmethod

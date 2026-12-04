@@ -21,6 +21,8 @@ from urllib.parse import unquote, urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .gateway_pricing import GatewayTariff
+
 _SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}\Z")
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
@@ -273,6 +275,7 @@ class GatewayConfig(_FrozenModel):
     allowed_models: tuple[str, ...] | None = None
     allow_discovered_models: bool = False
     model_overrides: dict[str, ModelOverlay] = Field(default_factory=dict)
+    model_prices: dict[str, GatewayTariff | None] = Field(default_factory=dict)
     capability_defaults: GatewayCapabilities = Field(default_factory=GatewayCapabilities)
     allowed_request_options: tuple[str, ...] = ()
     fallback: GatewayFallbackPolicy = Field(default_factory=GatewayFallbackPolicy)
@@ -308,6 +311,7 @@ class GatewaySpec:
     allowed_models_configured: bool
     allow_discovered_models: bool
     model_overrides: Mapping[str, ModelOverlay]
+    model_prices: Mapping[str, GatewayTariff | None]
     capability_defaults: GatewayCapabilities
     allowed_request_options: frozenset[str]
     fallback: GatewayFallbackPolicy
@@ -854,6 +858,10 @@ def _normalize_one(
             key: value.model_dump(mode="json")
             for key, value in sorted(config.model_overrides.items())
         },
+        "model_prices": {
+            key: value.model_dump(mode="json") if value is not None else None
+            for key, value in sorted(config.model_prices.items())
+        },
         "capability_defaults": config.capability_defaults.model_dump(mode="json"),
         "allowed_request_options": sorted(request_options),
         "fallback": fallback_output,
@@ -879,6 +887,7 @@ def _normalize_one(
         allowed_models_configured=allowed_models_configured,
         allow_discovered_models=config.allow_discovered_models,
         model_overrides=immutable_overrides,
+        model_prices=MappingProxyType(dict(config.model_prices)),
         capability_defaults=config.capability_defaults,
         allowed_request_options=request_options,
         fallback=fallback,

@@ -62,7 +62,12 @@ export const useTtsProviderData = ({
     Boolean(capabilities?.hasTts ?? capabilities?.hasAudio)
 
   const catalogScope = useTtsCatalogScope(hasAudio)
-  const { data: providersInfo, isLoading: providersLoading } = useTtsProvidersCatalog(catalogScope)
+  const {
+    data: providersInfo,
+    isLoading: providersLoading,
+    isFetching: providersRefreshing,
+    refetch: refetchTtsProviders
+  } = useTtsProvidersCatalog(catalogScope)
 
   const explicitBackend =
     providersInfo?.supports_explicit_backend === true && backend
@@ -131,6 +136,8 @@ export const useTtsProviderData = ({
     ffmpegAvailable: capabilities?.ffmpegAvailable ?? null,
     providersInfo,
     providersLoading: hasAudio && (!catalogScope.ready || providersLoading),
+    providersRefreshing,
+    refetchTtsProviders,
     catalogScope,
     tldwTtsModels,
     tldwVoiceCatalog,

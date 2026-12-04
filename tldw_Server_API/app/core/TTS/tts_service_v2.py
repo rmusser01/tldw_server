@@ -63,6 +63,7 @@ from .circuit_breaker import (
     build_qwen_runtime_breaker_key,
     get_circuit_manager,
 )
+from .gateway_pricing import configured_price_quote
 from .realtime_session import (
     BufferedRealtimeSession,
     RealtimeSessionConfig,
@@ -1601,6 +1602,8 @@ class TTSServiceV2:
         model_metadata = getattr(result, "model_metadata", {})
         discovery_status = getattr(result, "discovery_status", "unavailable")
         fetched_at = getattr(result, "fetched_at", None)
+        fresh_until = getattr(result, "fresh_until", None)
+        stale_until = getattr(result, "stale_until", None)
         model_capabilities: dict[str, dict[str, Any]] = {}
         public_formats = {audio_format.value for audio_format in AudioFormat}
         for model in models:
@@ -1665,6 +1668,13 @@ class TTSServiceV2:
                 "allows_manual_voice": not bool(configured_voices),
                 "voice_catalog": voice_catalog,
             }
+            if model in spec.model_prices:
+                model_capabilities[model]["pricing"] = configured_price_quote(spec.model_prices[model])
+            elif metadata is not None and metadata.pricing is not None:
+                model_capabilities[model]["pricing"] = metadata.pricing.public_quote(
+                    freshness=discovery_status, fetched_at=fetched_at,
+                    fresh_until=fresh_until, stale_until=stale_until,
+                )
         fallback_targets = list(dict.fromkeys(target.backend for target in spec.fallback.targets))
         return {
             "display_name": spec.display_name,
@@ -1679,8 +1689,8 @@ class TTSServiceV2:
                 "source": getattr(result, "source", "static"),
                 "stale": bool(getattr(result, "stale", False)),
                 "fetched_at": fetched_at,
-                "fresh_until": getattr(result, "fresh_until", None),
-                "stale_until": getattr(result, "stale_until", None),
+                "fresh_until": fresh_until,
+                "stale_until": stale_until,
                 "discovered_model_count": getattr(result, "discovered_model_count", None),
             },
             "fallback": {

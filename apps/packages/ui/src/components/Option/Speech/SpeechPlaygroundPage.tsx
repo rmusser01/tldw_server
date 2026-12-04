@@ -45,6 +45,7 @@ import {
   useTtsProviderData
 } from "@/hooks/useTtsProviderData"
 import { readTtsCatalog } from "@/hooks/useTtsCatalogScope"
+import { TtsPriceComparison } from "./TtsPriceComparison"
 import { allowsManualGatewayVoice, gatewayModelVoiceIds, gatewayPreviewFormat, isPartialTtsDiscovery, isTtsGatewayBackend } from "@/services/tldw/tts-catalog-voices"
 import {
   DEFAULT_TLDW_TTS_MODEL,
@@ -929,6 +930,8 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     ffmpegAvailable,
     providersInfo,
     providersLoading,
+    providersRefreshing,
+    refetchTtsProviders,
     catalogScope,
     tldwTtsModels,
     tldwVoiceCatalog,
@@ -3281,6 +3284,15 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                     </div>
 
                     {/* Compose & Compare: Render Strips Zone */}
+                    {catalogScope.ready && (
+                      <TtsPriceComparison
+                        key={catalogScope.revision}
+                        catalog={providersInfo}
+                        text={useDraftEditor ? transcriptDraft : ttsText}
+                        refresh={refetchTtsProviders}
+                        refreshing={providersRefreshing}
+                      />
+                    )}
                     {multiRender.renders.length > 0 && (
                       <div className="space-y-2" role="region" aria-label="Render strips for A/B comparison">
                         <div className="flex items-center justify-between">

@@ -46,6 +46,7 @@ import React, { useState } from "react"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useSimpleForm } from "@/hooks/useSimpleForm"
 import { isTimeoutLikeError } from "@/utils/request-timeout"
+import { describeTtsPrice, useTtsPricingClock } from "@/utils/tts-pricing"
 
 const ELEVENLABS_KEY_DEBOUNCE_MS = 350
 const TTS_PREVIEW_TEXT =
@@ -116,7 +117,7 @@ const isAbortError = (error: unknown) =>
     : error instanceof Error && error.name === "AbortError"
 
 export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
-  const { t } = useTranslation("settings")
+  const { t, i18n } = useTranslation(["settings", "playground"])
   const message = useAntdMessage()
   const { setTTSEnabled } = useWebUI()
   const queryClient = useQueryClient()
@@ -142,6 +143,7 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
     elevenModel: "elevenlabs-model-select",
     tldwBackend: "tldw-backend-select",
     tldwModel: "tldw-model-select",
+    tldwModelPricing: "tldw-model-pricing",
     tldwVoice: "tldw-voice-select",
     tldwResponseFormat: "tldw-response-format",
     tldwSpeed: "tldw-speed-input",
@@ -349,6 +351,13 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
   const selectedModelCaps = selectedBackendCaps?.model_capabilities?.[
     form.values.tldwTtsModel
   ]
+  const showPricing = catalogScope.ready &&
+    selectedBackendCaps?.models?.includes(form.values.tldwTtsModel)
+  const modelPricing = showPricing ? selectedModelCaps?.pricing : undefined
+  const pricingClock = useTtsPricingClock([modelPricing])
+  const priceLabel = showPricing
+    ? describeTtsPrice(modelPricing, pricingClock, t, i18n?.resolvedLanguage)
+    : undefined
   const selectedModelVoices = React.useMemo(
     () => gatewayModelVoiceIds(selectedModelCaps),
     [selectedModelCaps]
@@ -1490,13 +1499,21 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
               </div>
             )}
             <div className="flex sm:flex-row flex-col space-y-4 sm:space-y-0 sm:justify-between">
-              <label className="text-text" htmlFor={ids.tldwModel}>
-                TTS Model
-              </label>
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <label className="text-text" htmlFor={ids.tldwModel}>
+                  TTS Model
+                </label>
+                {priceLabel && (
+                  <span id={ids.tldwModelPricing} className="text-xs text-text-subtle">
+                    {[priceLabel.rate, priceLabel.source, priceLabel.freshness].filter(Boolean).join(" · ")}
+                  </span>
+                )}
+              </div>
               {displayedTldwModels && displayedTldwModels.length > 0 ? (
                 <Select
                   id={ids.tldwModel}
                   aria-label="tldw TTS model"
+                  aria-describedby={priceLabel ? ids.tldwModelPricing : undefined}
                   className=" mt-4 sm:mt-0 !w-[300px] sm:w-[200px] focus-ring"
                   placeholder="Select a model"
                   options={displayedTldwModels.map((m: TldwTtsModel) => ({
@@ -1510,6 +1527,7 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
                 <Input
                   id={ids.tldwModel}
                   aria-label="tldw TTS model"
+                  aria-describedby={priceLabel ? ids.tldwModelPricing : undefined}
                   placeholder={DEFAULT_TLDW_TTS_MODEL}
                   className=" mt-4 sm:mt-0 !w-[300px] sm:w-[200px]"
                   value={form.values.tldwTtsModel}

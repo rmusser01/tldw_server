@@ -713,6 +713,32 @@ describe("TTSModeSettings explicit backend discovery", () => {
     expect(previewOptions).not.toHaveProperty("language")
   })
 
+  it("shows a rate and source only for the selected admitted model", async () => {
+    getTTSSettingsMock.mockResolvedValue(buildTtsSettings({
+      ttsProvider: "tldw", tldwTtsBackend: "gateway:company", tldwTtsModel: "Vendor/Exact"
+    }))
+    const infoFor = (models: string[]) => ({
+      supports_explicit_backend: true, voices: {},
+      providers: { "gateway:company": {
+        models, discovery: { status: "unavailable" },
+        model_capabilities: { "Vendor/Exact": { pricing: {
+          currency: "USD", basis: "input_character", rate: "0.016", per: 1000,
+          status: "comparable", source: "configuration", freshness: "configured",
+          fetched_at: null, fresh_until: null, stale_until: null
+        } } }
+      } }
+    })
+    fetchTtsProvidersMock.mockResolvedValue(infoFor(["Vendor/Exact"]))
+    const { client } = renderSettings()
+    const info = await screen.findByText(/USD 0\.016 per 1,000 characters/)
+    expect(info).toHaveTextContent("Administrator configuration")
+    expect(screen.getByLabelText("tldw TTS model")).toHaveAccessibleDescription(/USD\s+0\.016 per 1,000 characters/)
+
+    fetchTtsProvidersMock.mockResolvedValue(infoFor([]))
+    await act(async () => { await client.refetchQueries({ queryKey: ["tldw-tts-providers"] }) })
+    await waitFor(() => expect(screen.queryByText(/USD 0\.016 per 1,000 characters/)).not.toBeInTheDocument())
+  })
+
   it("does not reroute a saved gateway preview when provider discovery fails", async () => {
     getTTSSettingsMock.mockResolvedValue(buildTtsSettings({
       ttsProvider: "tldw", tldwTtsBackend: "openrouter", tldwTtsModel: "Vendor/Exact", tldwTtsVoice: "ExactVoice"

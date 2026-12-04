@@ -142,7 +142,8 @@ const { storageValues, setSpeechModeMock, setSpeechHistoryMock, tMock } = vi.hoi
   storageValues: new Map<string, unknown>(),
   setSpeechModeMock: vi.fn(),
   setSpeechHistoryMock: vi.fn(),
-  tMock: vi.fn((_key: string, fallback?: string) => fallback || _key),
+  tMock: vi.fn((key: string, fallback = key, values: Record<string, string> = {}) =>
+    fallback.replace(/{{(\w+)}}/g, (placeholder, property) => values[property] ?? placeholder)),
 }))
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -1134,6 +1135,45 @@ describe("SpeechPlaygroundPage", () => {
       expect(screen.getByTestId("tts-play-button")).toBeDisabled()
       expect(screen.getByTestId("tts-play-disabled-reason")).toHaveTextContent("Choose a listed voice")
     }
+  })
+
+  it.each(["tldw", "browser"])("compares authorized gateway prices with %s as the default", (provider) => {
+    ttsSettingsRef.current.ttsProvider = provider
+    const refetchTtsProviders = vi.fn()
+    ttsProviderDataRef.current.refetchTtsProviders = refetchTtsProviders
+    ttsProviderDataRef.current.providersInfo = {
+      supports_explicit_backend: true, voices: {}, providers: {
+        "gateway:priced": {
+          models: ["Vendor/Exact"],
+          model_capabilities: {
+            "Vendor/Exact": { pricing: {
+              currency: "USD", basis: "input_character", rate: "0.016", per: 1000,
+              status: "comparable", source: "configuration", freshness: "configured",
+              fetched_at: null, fresh_until: null, stale_until: null
+            } },
+            "Vendor/Denied": { pricing: {
+              currency: "USD", basis: "input_character", rate: "0", per: 1000,
+              status: "comparable", source: "configuration", freshness: "configured",
+              fetched_at: null, fresh_until: null, stale_until: null
+            } }
+          }
+        }
+      }
+    }
+
+    const { rerender } = render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+    const pricing = within(screen.getByRole("table", { name: "Speech pricing comparison" }))
+    expect(pricing.getByRole("rowheader", { name: /Vendor\/Exact/ })).toBeInTheDocument()
+    expect(pricing.getByText(/USD 0\.016 per 1,000 characters/)).toBeInTheDocument()
+    expect(pricing.queryByText("Vendor/Denied")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Refresh speech catalog" }))
+    expect(refetchTtsProviders).toHaveBeenCalledOnce()
+    expect(addRenderMock).not.toHaveBeenCalled()
+    expect(setTTSSettingsMock).not.toHaveBeenCalled()
+
+    ttsProviderDataRef.current.providersInfo = null
+    rerender(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+    expect(screen.queryByRole("table", { name: "Speech pricing comparison" })).not.toBeInTheDocument()
   })
 
   it("keeps Browser TTS playable when a gateway preference is still saved", () => {

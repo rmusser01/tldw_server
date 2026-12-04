@@ -5225,5 +5225,77 @@
   },
   "acp_ownerUnavailable": {
     "message": "Connect to your server account to open its agent sessions."
+  },
+  "tts_pricing_heading": {
+    "message": "Speech pricing comparison"
+  },
+  "tts_pricing_explainer": {
+    "message": "Current character rates are sorted lowest first. Estimates cover one attempt; routing, fallback, and provider billing can change the actual cost."
+  },
+  "tts_pricing_model": {
+    "message": "Backend / model"
+  },
+  "tts_pricing_rate": {
+    "message": "Published rate"
+  },
+  "tts_pricing_estimate": {
+    "message": "Single-attempt estimate"
+  },
+  "tts_pricing_noEstimate": {
+    "message": "Not estimated"
+  },
+  "tts_pricing_source": {
+    "message": "Source and freshness"
+  },
+  "tts_pricing_unknown": {
+    "message": "Price unknown"
+  },
+  "tts_pricing_unavailable": {
+    "message": "Unavailable"
+  },
+  "tts_pricing_unconfirmed": {
+    "message": "Price unknown: billing unit unconfirmed"
+  },
+  "tts_pricing_additionalCharge": {
+    "message": "Not comparable: additional or conditional charges"
+  },
+  "tts_pricing_zero": {
+    "message": "Published zero rate: {{rate}}"
+  },
+  "tts_pricing_characters": {
+    "message": "{{amount}} per {{quantity}} characters"
+  },
+  "tts_pricing_audioSecond": {
+    "message": "{{amount}} per audio second"
+  },
+  "tts_pricing_audioSeconds": {
+    "message": "{{amount}} per {{quantity}} audio seconds"
+  },
+  "tts_pricing_inputToken": {
+    "message": "{{amount}} per input token"
+  },
+  "tts_pricing_inputTokens": {
+    "message": "{{amount}} per {{quantity}} input tokens"
+  },
+  "tts_pricing_admin": {
+    "message": "Administrator configuration"
+  },
+  "tts_pricing_openrouter": {
+    "message": "OpenRouter published top-provider rate"
+  },
+  "tts_pricing_configured": {
+    "message": "Configured"
+  },
+  "tts_pricing_fresh": {
+    "message": "Fresh"
+  },
+  "tts_pricing_staleAge": {
+    "message": "Stale · {{age}} min old"
+  },
+  "tts_pricing_showMore": {
+    "message": "Show more rates"
+  },
+  "tts_pricing_refresh": {
+    "message": "Refresh speech catalog"
   }
 }

@@ -1,7 +1,7 @@
 import React from "react"
 import { describe, expect, it, vi, beforeEach } from "vitest"
 import { act, renderHook, waitFor } from "@testing-library/react"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useTtsProviderData } from "@/hooks/useTtsProviderData"
 import { getModels, getVoices } from "@/services/elevenlabs"
 import { fetchTldwTtsModels } from "@/services/tldw/audio-models"
@@ -47,7 +47,7 @@ vi.mock("@/services/tldw/audio-voices", () => ({
 const buildHarness = () => {
   const client = new QueryClient({
     defaultOptions: {
-      queries: { retry: false }
+      queries: { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false }
     }
   })
   return {
@@ -89,6 +89,33 @@ describe("useTtsProviderData", () => {
       expect(result.current.providersInfo?.providers.openrouter.models).toEqual(["B/Only"])
     }
   )
+
+  it.each(["focus", "reconnect"])("refreshes the scoped prices on %s", async (event) => {
+    const pricingAt = (rate: string): TldwTtsProvidersInfo => ({
+      supports_explicit_backend: true, voices: {},
+      providers: { openrouter: { models: ["Model"], model_capabilities: { Model: { pricing: {
+        currency: "USD", basis: "input_character", rate, per: 1,
+        status: "comparable", source: "openrouter", freshness: "fresh",
+        fetched_at: 100, fresh_until: 160, stale_until: 220
+      } } } } }
+    })
+    vi.mocked(fetchTtsProviders).mockResolvedValueOnce(pricingAt("0.016")).mockResolvedValue(pricingAt("0.021"))
+    const { result } = renderHook(() => useTtsProviderData({ provider: "tldw" }), { wrapper: buildHarness().wrapper })
+    const rate = () => result.current.providersInfo?.providers.openrouter.model_capabilities?.Model.pricing?.rate
+
+    await waitFor(() => expect(rate()).toBe("0.016"))
+    try {
+      const setAvailability = (available: boolean) => event === "focus"
+        ? focusManager.setFocused(available)
+        : onlineManager.setOnline(available)
+      act(() => setAvailability(false))
+      act(() => setAvailability(true))
+      await waitFor(() => expect(rate()).toBe("0.021"))
+    } finally {
+      focusManager.setFocused(undefined)
+      onlineManager.setOnline(true)
+    }
+  })
 
   it("loads ElevenLabs metadata with a bounded timeout", async () => {
     vi.mocked(getVoices).mockResolvedValue([

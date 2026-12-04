@@ -101,6 +101,42 @@ can help check published native formats; some models accept PCM or WAV and do
 not return MP3. Its public capabilities do not override tldw configuration or
 cover private and BYOK-only routes.
 
+#### Compare speech rates
+
+Speech Playground compares the authorized gateway models. It ranks current
+USD character rates per 1,000 characters and shows the source and freshness.
+Per-token and per-second rates keep their own units and are not ranked against
+character rates. Unknown and expired prices are never shown as free. Settings
+also shows the selected model's rate when available. Use **Refresh speech
+catalog** to recheck rates in the Playground. The app also refreshes the
+scoped catalog on focus and reconnection, subject to the discovery cache.
+
+Set `model_prices` beside `model_overrides` in an individual gateway's YAML
+definition. Use exact model IDs and quote decimal rates, as in this example:
+
+```yaml
+model_prices:
+  "Vendor/Expressive-TTS":
+    currency: "USD"
+    basis: "input_character"
+    rate: "0.016"
+    per: 1000
+```
+
+`model_prices` cannot add a model to a catalog or authorize it for synthesis.
+Omit the key for a model to inherit any available discovery rate; set the model's
+value to `null` to suppress that rate. An object replaces the full tariff.
+Allowed bases are `input_character`, `input_token`, and `audio_second`;
+denominators are `1`, `1000`, and `1000000`. Rates accept up to 32 decimal
+characters (no signs or exponents), at most 12 fractional digits per unit,
+and at most USD 1,000 per unit.
+
+OpenRouter discovery compares rates only for an exact model whose billing unit
+is confirmed. Its catalog price describes the published top-provider rate.
+The optional draft estimate counts Unicode code points and covers one attempt.
+Text normalization, provider routing, fallback, and billing conventions can
+change actual cost. Price display never selects a provider or changes fallback.
+
 #### URL and request authority
 
 Only an administrator can configure `base_url`, `speech_path`, `models_path`,
