@@ -31,6 +31,10 @@ class _Cursor:
         self.lastrowid = lastrowid
 
 
+    async def fetchall(self) -> list:
+        return []
+
+
 class _SQLiteConnection:
     def __init__(self, *, rowcount: Any = 1, lastrowid: Any = 41) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
@@ -69,6 +73,9 @@ class _PostgresConnection:
         )
         self.execute_calls.append((guarded, parameters))
         return self.status
+
+    async def fetch(self, statement: str, *parameters: Any) -> list:
+        return []
 
     async def fetchval(self, statement: Any, *parameters: Any) -> Any:
         guarded = _guard_sql(

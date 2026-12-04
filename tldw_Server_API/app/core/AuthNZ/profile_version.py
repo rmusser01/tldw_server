@@ -454,7 +454,11 @@ class VersionedUserWriteGateway:
                 return UserWriteResult((), operation_clock)
             _require_exactly_one(changed)
             user_id = _inserted_id(cursor)
-        return UserWriteResult((_validate_inserted_id(user_id),), operation_clock)
+        from .native_storage_schema import provision_inserted_user_pool
+
+        user_id = _validate_inserted_id(user_id)
+        await provision_inserted_user_pool(conn, postgres=self._backend == "postgres", user_id=user_id)
+        return UserWriteResult((user_id,), operation_clock)
 
     def insert_user_sync(
         self,
@@ -489,7 +493,11 @@ class VersionedUserWriteGateway:
             return UserWriteResult((), operation_clock)
         _require_exactly_one(changed)
         user_id = _sync_inserted_id(result)
-        return UserWriteResult((_validate_inserted_id(user_id),), operation_clock)
+        from .native_storage_schema import provision_inserted_user_pool_sync
+
+        user_id = _validate_inserted_id(user_id)
+        provision_inserted_user_pool_sync(executor, conn, postgres=self._backend == "postgres", user_id=user_id)
+        return UserWriteResult((user_id,), operation_clock)
 
     async def _execute_async(
         self,

@@ -1125,7 +1125,10 @@ class DatabasePool:
                             validate_postgres_auth_runtime,
                         )
 
+                        from .dsr_execution_schema import require_execution_catalog
+
                         await validate_postgres_auth_runtime(conn)
+                        await require_execution_catalog(conn, postgres=True)
                         await validate_postgres_profile_version_on_connection(conn)
                         await validate_postgres_profile_candidate_schema(conn)
                         return
@@ -1153,6 +1156,9 @@ class DatabasePool:
                     )
                     for statement in native_quota_schema_statements(postgres=True):
                         await conn.execute(statement)
+                    from .pg_migrations_extra import _ensure_dsr_schema_on_connection_pg
+
+                    await _ensure_dsr_schema_on_connection_pg(conn)
                     await ensure_postgres_profile_version_on_connection(conn)
                     await repair_postgres_profile_candidate_timestamps(conn)
                     await validate_postgres_profile_candidate_schema(conn)
@@ -1235,6 +1241,14 @@ class DatabasePool:
                 validate_sqlite_profile_version_database,
                 self._sqlite_fs_path,
             )
+
+            from .dsr_execution_schema import require_execution_catalog
+            from .native_storage_schema import subject_pool_catalog_installed
+
+            async with aiosqlite.connect(self.db_path or self._sqlite_fs_path, uri=self._sqlite_uri) as conn:
+                await configure_sqlite_connection_async(conn)
+                if await subject_pool_catalog_installed(conn, postgres=False):
+                    await require_execution_catalog(conn, postgres=False)
 
     @asynccontextmanager
     async def transaction(

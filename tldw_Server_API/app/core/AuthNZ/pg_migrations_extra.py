@@ -2343,17 +2343,17 @@ _CREATE_ORG_STT_SETTINGS = [
 _CREATE_DATA_SUBJECT_REQUESTS_TABLES = [
     (
         """
-        CREATE TABLE IF NOT EXISTS data_subject_requests (
+        CREATE TABLE IF NOT EXISTS public.data_subject_requests (
             id SERIAL PRIMARY KEY,
             client_request_id TEXT NOT NULL UNIQUE,
             requester_identifier TEXT NOT NULL,
-            resolved_user_id INTEGER NULL REFERENCES users(id) ON DELETE SET NULL,
+            resolved_user_id INTEGER NULL REFERENCES public.users(id) ON DELETE SET NULL,
             request_type TEXT NOT NULL,
             status TEXT NOT NULL,
             selected_categories JSONB NOT NULL DEFAULT '[]'::jsonb,
             preview_summary JSONB NOT NULL DEFAULT '[]'::jsonb,
             coverage_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-            requested_by_user_id INTEGER NULL REFERENCES users(id) ON DELETE SET NULL,
+            requested_by_user_id INTEGER NULL REFERENCES public.users(id) ON DELETE SET NULL,
             requested_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
             notes TEXT NULL
         )
@@ -2362,27 +2362,27 @@ _CREATE_DATA_SUBJECT_REQUESTS_TABLES = [
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_requester "
-        "ON data_subject_requests(requester_identifier)",
+        "ON public.data_subject_requests(requester_identifier)",
         (),
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_resolved_user "
-        "ON data_subject_requests(resolved_user_id)",
+        "ON public.data_subject_requests(resolved_user_id)",
         (),
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_type "
-        "ON data_subject_requests(request_type)",
+        "ON public.data_subject_requests(request_type)",
         (),
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_status "
-        "ON data_subject_requests(status)",
+        "ON public.data_subject_requests(status)",
         (),
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_requested_at "
-        "ON data_subject_requests(requested_at)",
+        "ON public.data_subject_requests(requested_at)",
         (),
     ),
 ]
@@ -3745,6 +3745,7 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
             )
             for statement in native_quota_schema_statements(postgres=True):
                 await conn.execute(statement)
+            await _ensure_dsr_schema_on_connection_pg(conn)
             await ensure_postgres_session_last_activity(conn)
             await _ensure_users_email_change_columns(conn)
             await _ensure_account_lock_columns(conn)
@@ -4406,16 +4407,7 @@ async def ensure_data_subject_requests_table_pg(pool: DatabasePool | None = None
         db_pool = pool or await get_db_pool()
         if getattr(db_pool, "pool", None) is None:
             return False
-        try:
-            await ensure_authnz_core_tables_pg(db_pool)
-        except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"PG ensure authnz core tables before data_subject_requests failed: {exc}")
-        for sql, params in _CREATE_DATA_SUBJECT_REQUESTS_TABLES:
-            try:
-                await db_pool.execute(sql, *params)
-            except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"PG ensure data_subject_requests DDL failed: {exc}")
-        logger.info("Ensured PostgreSQL data_subject_requests table (idempotent)")
+        await ensure_dsr_execution_schema_pg(db_pool)
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(f"Failed to ensure PostgreSQL data_subject_requests table: {exc}")
@@ -4489,3 +4481,45 @@ async def ensure_resource_daily_ledger_pg(db_pool: DatabasePool) -> bool:
 
     await ResourceDailyLedger(db_pool=db_pool).initialize()
     return True
+
+
+async def _ensure_dsr_schema_on_connection_pg(conn: Any) -> None:
+    """Install or verify the qualified catalog in the bootstrap transaction."""
+    from .dsr_execution_schema import dsr_execution_schema_statements, require_execution_catalog
+    from .native_storage_schema import (
+        _ACCOUNT_INSTALL_LOCK,
+        _PG_CATALOG,
+        _pool_catalog_installed,
+        chat_pool_namespace_statements,
+        native_storage_schema_statements,
+    )
+
+    names = {row["name"] for row in await conn.fetch(_PG_CATALOG)}
+    if not names:
+        # Serialize first installers and fence concurrent account creation. An
+        # installer may have committed while this transaction waited for users.
+        await conn.execute(_ACCOUNT_INSTALL_LOCK)
+        names = {row["name"] for row in await conn.fetch(_PG_CATALOG)}
+    if _pool_catalog_installed(names, marker="protocol_installed" in names):
+        await require_execution_catalog(conn, postgres=True)
+        return
+    for statement, params in _CREATE_DATA_SUBJECT_REQUESTS_TABLES:
+        await conn.execute(statement, *params)
+    for statement in (
+        native_storage_schema_statements(postgres=True)
+        + chat_pool_namespace_statements(postgres=True)
+        + dsr_execution_schema_statements(postgres=True)
+    ):
+        await conn.execute(statement)
+    await require_execution_catalog(conn, postgres=True)
+    # All DDL precedes deferred FK events caused by these new rows.
+    await conn.execute(
+        """INSERT INTO public.native_storage_pools(pool_id,kind,original_entity_id,user_id)
+        SELECT replace(pg_catalog.gen_random_uuid()::text,'-',''),'user',id,id FROM public.users"""
+    )
+
+
+async def ensure_dsr_execution_schema_pg(pool: DatabasePool) -> None:
+    """Upgrade and verify the catalog atomically using the current transaction API."""
+    async with pool.transaction() as conn:
+        await _ensure_dsr_schema_on_connection_pg(conn)

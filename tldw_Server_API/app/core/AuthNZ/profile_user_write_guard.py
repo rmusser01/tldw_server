@@ -618,8 +618,32 @@ def _active_capability_count() -> int:
         return len(_active_capabilities)
 
 
+@lru_cache(maxsize=1)
+def _native_pg_bootstrap_guard_ddl() -> frozenset[str]:
+    """Allow only the finite, byte-exact internal native guard bootstrap DDL."""
+    from .dsr_execution_schema import dsr_execution_schema_statements
+    from .native_storage_schema import (
+        _ACCOUNT_INSTALL_LOCK,
+        chat_pool_namespace_statements,
+        native_storage_schema_statements,
+    )
+
+    statements = (
+        native_storage_schema_statements(postgres=True)
+        + chat_pool_namespace_statements(postgres=True)
+        + dsr_execution_schema_statements(postgres=True)
+    )
+    return frozenset({_ACCOUNT_INSTALL_LOCK}) | frozenset(
+        statement
+        for statement in statements
+        if statement.startswith(("CREATE OR REPLACE FUNCTION", "CREATE TRIGGER", "DROP TRIGGER"))
+    )
+
+
 @lru_cache(maxsize=4096)
 def _classify_sql(query: str, backend: str) -> _SqlClassification:
+    if backend == "postgres" and query in _native_pg_bootstrap_guard_ddl():
+        return _SqlClassification(False, "trusted_native_guard_bootstrap", ())
     normalized_command = " ".join(query.strip().rstrip(";").split()).casefold()
     if backend == "postgres" and query.isascii() and normalized_command in {
         "create extension if not exists pgcrypto",
