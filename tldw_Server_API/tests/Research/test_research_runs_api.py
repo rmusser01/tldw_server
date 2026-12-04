@@ -9,6 +9,7 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Research.jobs import enqueue_research_phase_job
 from tldw_Server_API.app.core.Research.phase_dispatch import new_phase_dispatch
+from tldw_Server_API.app.core.Research.phase_jobs import adopt_bound_legacy_dispatch
 from tldw_Server_API.app.core.Research.service import ResearchService
 
 
@@ -153,6 +154,97 @@ def test_cancellation_racing_the_initial_job_binding_settles_both_records(tmp_pa
         response = client.post(f"/api/v1/research/runs/{run.id}/cancel")
     assert response.json()["status"] == "cancelled"
     assert manager.get_job(int(claimed[0]))["status"] == "cancelled"
+    events = db.list_run_events_after(owner_user_id="1", session_id=run.id, after_id=0)
+    assert sum(event.event_type == "terminal" for event in events) == 1
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+def test_cancellation_racing_legacy_dispatch_adoption_records_cancellation(tmp_path, monkeypatch, claimed):
+    manager = JobManager(tmp_path / "jobs.db", backend="sqlite")
+    client, service = _research_client(tmp_path, manager)
+    db = service._db_for_user("1")
+    run = db.create_session(
+        owner_user_id="1", query="Observatory", source_policy="web", autonomy_mode="manual", limits_json={}
+    )
+    job = enqueue_research_phase_job(jm=manager, owner_user_id="1", session_id=run.id, phase=run.phase)
+    run = db.update_phase(run.id, phase=run.phase, status="queued", active_job_id=str(job["id"]))
+    assert run.phase_dispatch_json == {}
+    get_owned = service._get_owned_session
+    adopted = []
+
+    def observe_then_adopt(**kwargs):
+        observed = get_owned(**kwargs)
+        if not adopted:
+            active_job = (
+                manager.acquire_next_job(domain="research", queue="default", worker_id="adopting", lease_seconds=30)
+                if claimed
+                else job
+            )
+            adopted.append(active_job)
+            adopt_bound_legacy_dispatch(db, observed, active_job)
+        return observed
+
+    monkeypatch.setattr(service, "_get_owned_session", observe_then_adopt)
+    with client:
+        response = client.post(f"/api/v1/research/runs/{run.id}/cancel")
+    assert response.status_code == 200
+    current = db.get_session(run.id)
+    if claimed:
+        assert response.json()["control_state"] == "cancel_requested"
+        assert (current.control_state, current.active_job_id) == ("cancel_requested", str(job["id"]))
+        assert current.phase_dispatch_json["job_uuid"] == job["uuid"]
+        stored_job = manager.get_job(job["id"])
+        assert (stored_job["status"], stored_job["lease_id"]) == ("processing", adopted[0]["lease_id"])
+    else:
+        assert response.json()["status"] == "cancelled"
+        assert (current.status, current.control_state, current.active_job_id) == ("cancelled", "cancelled", None)
+        assert manager.get_job(job["id"])["status"] == "cancelled"
+        events = db.list_run_events_after(owner_user_id="1", session_id=run.id, after_id=0)
+        assert sum(event.event_type == "terminal" for event in events) == 1
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_cancellation_racing_pause_parking_cancels_the_run(tmp_path, monkeypatch, legacy):
+    manager = JobManager(tmp_path / "jobs.db", backend="sqlite")
+    client, service = _research_client(tmp_path, manager)
+    db = service._db_for_user("1")
+    if legacy:
+        run = db.create_session(
+            owner_user_id="1", query="Observatory", source_policy="web", autonomy_mode="manual", limits_json={}
+        )
+        job = enqueue_research_phase_job(jm=manager, owner_user_id="1", session_id=run.id, phase=run.phase)
+        db.update_phase(run.id, phase=run.phase, status="queued", active_job_id=str(job["id"]))
+    else:
+        run = service.create_session(owner_user_id="1", query="Observatory", source_policy="web", autonomy_mode="manual")
+        job = manager.get_job(int(run.active_job_id))
+    paused = service.pause_run(owner_user_id="1", session_id=run.id)
+    assert paused.control_state == "pause_requested"
+    get_owned = service._get_owned_session
+    parked = []
+
+    def observe_then_park(**kwargs):
+        observed = get_owned(**kwargs)
+        if not parked:
+            parked.append(True)
+            base = adopt_bound_legacy_dispatch(db, observed, job) if legacy else observed
+            result = db.compare_and_set_phase(
+                base,
+                phase=base.phase,
+                status=base.status,
+                control_state="paused",
+                active_job_id=None,
+                phase_dispatch_json=base.phase_dispatch_json,
+            )
+            assert result is not None
+        return observed
+
+    monkeypatch.setattr(service, "_get_owned_session", observe_then_park)
+    with client:
+        response = client.post(f"/api/v1/research/runs/{run.id}/cancel")
+    assert response.status_code == 200
+    assert response.json()["status"] == "cancelled"
+    current = db.get_session(run.id)
+    assert (current.status, current.control_state, current.active_job_id) == ("cancelled", "cancelled", None)
     events = db.list_run_events_after(owner_user_id="1", session_id=run.id, after_id=0)
     assert sum(event.event_type == "terminal" for event in events) == 1
 

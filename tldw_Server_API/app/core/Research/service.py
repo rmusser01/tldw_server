@@ -790,15 +790,39 @@ class ResearchService:
                 break
             current = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
             dispatch_id = session.phase_dispatch_json.get("dispatch_id")
+            current_dispatch_id = current.phase_dispatch_json.get("dispatch_id")
+            parked_same_job = (
+                session.active_job_id is not None
+                and current.active_job_id is None
+                and current.control_state == "paused"
+            )
+            adopted_legacy_dispatch = (
+                dispatch_id is None
+                and current_dispatch_id is not None
+                and session.active_job_id is not None
+                and (
+                    current.active_job_id == session.active_job_id
+                    or (parked_same_job and current.phase_dispatch_json.get("predecessor_job_uuid") is None)
+                )
+            )
+            late_initial_bind = (
+                session.active_job_id is None
+                and current.active_job_id is not None
+                and bool(dispatch_id)
+            )
             if (
                 self._is_terminal(current)
                 or current.phase != session.phase
                 or current.latest_checkpoint_id != session.latest_checkpoint_id
-                or current.phase_dispatch_json.get("dispatch_id") != dispatch_id
-                or (current.active_job_id != session.active_job_id and (session.active_job_id or not dispatch_id))
+                or (current_dispatch_id != dispatch_id and not adopted_legacy_dispatch)
+                or (
+                    current.active_job_id != session.active_job_id
+                    and not late_initial_bind
+                    and not parked_same_job
+                )
             ):
                 return current
-            # A claim or a late initial binding can change this same dispatch while its intent is being recorded.
+            # A claim, legacy adoption, pause-park, or late initial binding can change this same dispatch while its intent is being recorded.
             session = current
 
         manager = self._job_manager_for_session()
