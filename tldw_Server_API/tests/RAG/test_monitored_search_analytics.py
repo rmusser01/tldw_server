@@ -122,6 +122,19 @@ async def test_offset_searches_and_out_of_range_samples_preserve_the_dashboard(s
         "cache_hit_rate": 50, "error_rate": 0,
     }
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sample", [1e308, float.fromhex("0x1.fffffffffffffp+1023"), 1e-310])
+async def test_dashboard_averages_finite_samples_even_if_their_sum_overflows(system, sample):
+    for _ in range(5):
+        system.analytics.db.record_event({"event_type": "search", "metrics": {
+            "latency_ms": sample, "results_count": sample,
+        }})
+    stats = (await system.get_analytics_dashboard())["search_analytics"]
+    assert stats["total_searches"] == 5
+    for field in ("avg_response_time", "avg_results"):
+        assert float(stats[field]) == pytest.approx(sample, rel=1e-14, abs=0)
+
+
 def test_reopening_legacy_sqlite_with_a_noncalendar_timestamp(tmp_path):
     import sqlite3
 
