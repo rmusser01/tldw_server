@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.health import probe_chacha_co
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
     chacha_operation,
     current_operation_holds_connection,
+    current_operation_is_open,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.exceptions import BuiltinCharacterSeedError
@@ -190,6 +191,22 @@ def _on_closed_loop(awaitable: asyncio.Future) -> bool:
         return awaitable.get_loop().is_closed()
     except (AttributeError, RuntimeError):
         return False
+
+
+def owner_checkout_held_on_caller(db: CharactersRAGDB) -> bool:
+    """Whether dispatching verification to another thread would lose its current checkout."""
+    local = getattr(getattr(db, "_local", None), "conn", None)
+    held = current_operation_holds_connection(db)
+    if not held and local is not None:
+        if isinstance(local, sqlite3.Connection):
+            try:
+                held = local.in_transaction
+            except sqlite3.ProgrammingError:
+                held = False  # A closed legacy handle will be reopened by verification.
+        elif not current_operation_is_open():
+            # An idle legacy checkout can occupy the only slot in its pool.
+            held = not local.closed
+    return held
 
 
 class ChaChaRuntimeManager:
@@ -454,13 +471,29 @@ class ChaChaRuntimeManager:
                 pass
         return bool(result)
 
-    async def get_db(self, key: str, factory: Callable[[], CharactersRAGDB], *, user_id: int) -> CharactersRAGDB:
+    @staticmethod
+    async def _verify_returned_owner(
+        db: CharactersRAGDB, verify: Callable[[CharactersRAGDB], None],
+    ) -> bool:
+        """Reuse the caller's checkout or release a worker checkout when verification finishes."""
+        if owner_checkout_held_on_caller(db):
+            verify(db)
+            return True
+        await asyncio.to_thread(chacha_operation(independent=True)(verify), db)
+        return False
+
+    async def get_db(
+        self, key: str, factory: Callable[[], CharactersRAGDB], *, user_id: int,
+        verify: Callable[[CharactersRAGDB], None] | None = None,
+    ) -> CharactersRAGDB:
         """Return a cached owner database or serialize and publish its initialization."""
         if self.shutting_down:
             raise ChaChaRuntimeUnavailableError(_CHACHA_SHUTDOWN_INIT_ERROR_DETAIL)
         with self._cache_lock:
             db_instance = self._instances.get(key)
         if db_instance:
+            if verify is not None and await self._verify_returned_owner(db_instance, verify):
+                return db_instance
             # A connection this operation already holds proves the instance usable.
             # Re-probing could evict it mid-request (the probe has a 1s deadline)
             # and hand a nested accessor a different instance, splitting one request
@@ -490,6 +523,8 @@ class ChaChaRuntimeManager:
         if cached_instance is not None:
             with self._health_lock:
                 self._health["cached_instances"] = cached_count
+            if verify is not None:
+                await self._verify_returned_owner(cached_instance, verify)
             return cached_instance
 
         if wait_for_existing_init:
@@ -509,6 +544,8 @@ class ChaChaRuntimeManager:
                 cached_instance = self._instances.get(key)
                 init_error = self._init_errors.get(key)
             if cached_instance is not None:
+                if verify is not None:
+                    await self._verify_returned_owner(cached_instance, verify)
                 return cached_instance
             if isinstance(init_error, ChaChaInitAbortedError):
                 raise ChaChaInitAbortedError(_CHACHA_SHUTDOWN_INIT_ERROR_DETAIL) from init_error
@@ -522,6 +559,12 @@ class ChaChaRuntimeManager:
                 loop.run_in_executor(self.executor(), factory),
                 timeout=init_timeout,
             )
+            if verify is not None:
+                try:
+                    await self._verify_returned_owner(db_instance, verify)
+                except BaseException:
+                    db_instance.close_connection()
+                    raise
             duration_ms = (time.perf_counter() - start) * 1000
             self._record_init(duration_ms, True)
             if duration_ms / 1000 > self.watchdog_secs:

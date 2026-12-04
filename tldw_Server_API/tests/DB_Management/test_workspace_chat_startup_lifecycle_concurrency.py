@@ -297,9 +297,10 @@ def test_postgres_hard_delete_waits_for_native_operation_before_chat_lock(
         pytest.skip("PostgreSQL row-lock ordering")
     cid = creation_db.add_conversation({"title": "Native child", "character_id": 1})
     owner = AuthorizedNativeOwner("user-1", "native:user-1", NativeScopeV1(kind="global"))
+    admission = creation_db.capture_chat_write_admission()
     with creation_db.transaction() as conn:
         creation_db.native_forks.reserve_operation(
-            owner, "native_fork_v1", "operation-1", "sha256:one", {"title": "Native child"}, conn=conn,
+            owner, "native_fork_v1", "operation-1", "sha256:one", {"title": "Native child"}, admission=admission, conn=conn,
         )
         conn.execute(
             "UPDATE native_chat_operations SET state = 'committed', child_conversation_id = ?, result_json = '{}' "

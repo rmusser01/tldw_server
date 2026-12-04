@@ -70,6 +70,7 @@ class NativeChatAssetStore:
         if operation is None:
             raise ValueError("operation_not_recorded")
         self._db.native_forks._check_identity(operation, owner, request_digest)
+        self._db.native_forks._require_operation_admission(owner, operation, conn=conn)
         lease_text = operation["lease_expires_at"]
         if (operation["state"] != "preparing" or operation["attempt_generation"] != generation
                 or not isinstance(lease_text, str)):
@@ -173,6 +174,8 @@ class NativeChatAssetStore:
         )
         conn.execute("SAVEPOINT native_retention_candidate")
         try:
+            if self._db.native_forks._row(owner, "native_asset_retention_v1", request.operation_id, conn=conn) is None:
+                raise ValueError("operation_not_recorded")
             result = self._db.native_forks.reserve_retention_operation(
                 owner, request, conn=conn
             )
@@ -957,6 +960,11 @@ class NativeChatAssetStore:
         if operation is None:
             raise ValueError("operation_not_recorded")
         self._db.native_forks._check_identity(operation, owner, request_digest)
+        if operation["admission_namespace_id"] is None or operation["admission_epoch"] is None:
+            raise ValueError("native_ownership_repair_required")
+        original = self._db.native_owners.lock(owner.client_id, conn=conn, create=False)
+        if operation["admission_namespace_id"] != original["owner_namespace_id"]:
+            raise ValueError("native_owner_namespace_stale")
         candidate = self._candidate_row(owner.client_id, candidate_id, conn=conn)
         if candidate is None or any((candidate["owner_key"] != owner.owner_key,
                                      candidate["operation_kind"] != kind,

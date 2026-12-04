@@ -966,7 +966,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
         raise CharactersRAGDBError(f"Unexpected error applying schema for '{ctx.schema_name}': {e}") from e  # noqa: TRY003
 
 
-def _postgres_schema_is_current(ctx, conn: Any) -> bool:
+def _postgres_schema_is_current(ctx, conn: Any, *, repair_assistant_identity: bool = False) -> bool:
     """Verify the current completed schema without replaying migration writes.
 
         This is a database check on every open, including a worker's first open;
@@ -981,8 +981,28 @@ def _postgres_schema_is_current(ctx, conn: Any) -> bool:
             f"Database schema version ({current_version}) is newer than supported by code "
             f"({ctx.postgres_schema_version})."
         )
+    if 76 <= current_version < 92 and ctx.postgres_schema_version >= 93:
+        from .native_catalog_convergence import refuse_parallel_ownership_lineage
+        refuse_parallel_ownership_lineage(conn, postgres=True)
     if current_version < 71 or current_version != ctx.postgres_schema_version:
         return False
+    native_qualified = True
+    if current_version >= 93:
+        if repair_assistant_identity:
+            native_qualified = ctx.db._qualify_current_native_catalog_for_open(conn, postgres=True)
+        else:
+            # Direct verifiers and validation at the end of a migration stay strict.
+            from .native_catalog_convergence import qualify_chat_catalogs
+
+            qualify_chat_catalogs(conn, postgres=True, require_erasure=True)
+    if not native_qualified:
+        required = {ctx.map_table(table) for table in schema_sql._SQLITE_CORE_SCHEMA_TABLES}
+        rows = conn.execute(
+            "SELECT relname FROM pg_catalog.pg_class WHERE relnamespace=current_schema()::regnamespace "
+            "AND relkind='r' AND pg_table_is_visible(oid) AND relname::text=ANY(%s)", (sorted(required),)
+        ).fetchall()
+        if {row["relname"] for row in rows} != required:
+            raise SchemaError("Current PostgreSQL schema is missing required ordinary core tables.")
     postgres_schema._verify_note_attachment_schema_postgres(ctx, conn, runtime=True)
     postgres_schema._verify_note_task_schema_postgres(ctx, conn, runtime=True)
     has_owner_authority = postgres_schema._verify_notes_moodboard_studio_schema_postgres(ctx, conn)
@@ -1022,6 +1042,10 @@ def _postgres_schema_is_current(ctx, conn: Any) -> bool:
         register_fts_table: Callable[[str, str], None] = getattr(ctx.backend, "register_fts_table")  # noqa: B009
         register_fts_table(fts_table, ctx.map_table(source_table))
     ctx.db.runtime_schema_version = current_version
+    if repair_assistant_identity and native_qualified and current_version >= 74:
+        ctx.db.repair_conversation_assistant_identity(
+            BackendConnectionWrapper(ctx.db, conn, ctx.backend, operation_owned=False)
+        )
     return True
 
 
@@ -1032,18 +1056,25 @@ def _initialize_schema_postgres(ctx):
     backend = ctx.backend
     target_version = ctx.postgres_schema_version
 
+    def open_current(conn: Any) -> bool:
+        if target_version >= 93:
+            return _postgres_schema_is_current(ctx, conn, repair_assistant_identity=True)
+        if not _postgres_schema_is_current(ctx, conn):
+            return False
+        if target_version >= 74:
+            ctx.db.repair_conversation_assistant_identity(
+                BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False)
+            )
+        return True
+
     with backend.transaction() as conn:
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
-        if _postgres_schema_is_current(ctx, conn):
-            if target_version >= 74:
-                ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
+        if open_current(conn):
             return
 
     with postgres_schema_migration(backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
-        if _postgres_schema_is_current(ctx, conn):
-            if target_version >= 74:
-                ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
+        if open_current(conn):
             return
         schema_exists = backend.table_exists('db_schema_version', connection=conn)
 
@@ -1093,7 +1124,7 @@ def _initialize_schema_postgres(ctx):
             postgres_schema._set_schema_version_postgres(ctx, conn, 72)
             current_version = 72
 
-        if current_version in (71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90) and target_version >= 72:
+        if (current_version == 71 or current_version in postgres_steps.POSTGRES_STEPS) and target_version >= 72:
             # Completed dev schemas need only the new migrations, avoiding
             # replay of the earlier schema reconciliation and its DDL.
             if current_version == 71:

@@ -2343,6 +2343,19 @@ def _migrate_from_v64_to_v65_postgres(ctx, conn: Any) -> None:
         )
 
 
+def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
+    """Install namespaced original admission and direct policies in the migration transaction."""
+    from ..native_catalog_convergence import install_owner_catalog
+
+    install_owner_catalog(conn, postgres=True)
+    changed = ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 93 WHERE schema_name = %s AND version = 92",
+        (ctx.schema_name,), connection=conn,
+    ).rowcount
+    if changed != 1:
+        raise SchemaError("Native owner catalog version changed during migration.")
+
+
 def _migrate_from_v91_to_v92_postgres(ctx, conn: Any) -> None:
     """Add Document Workspace chat links and force owner-only row access."""
     for statement in (
@@ -2387,4 +2400,5 @@ POSTGRES_STEPS: dict[int, str] = {
     89: "_migrate_from_v89_to_v90_postgres",
     90: "_migrate_from_v90_to_v91_postgres",
     91: "_migrate_from_v91_to_v92_postgres",
+    92: "_migrate_from_v92_to_v93_postgres",
 }

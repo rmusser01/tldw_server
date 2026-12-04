@@ -96,6 +96,7 @@ def accept_review(db, captured, authorized):
     data.update(operation_id=str(uuid4()), child_title="Independent child", request_digest="0" * 64)
     request = NativeForkRequestV1.model_validate(data)
     request = NativeForkRequestV1.model_validate({**data, "request_digest": native_fork_request_digest(request)})
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         db.native_forks.reserve_operation(
             authorized,
@@ -103,7 +104,7 @@ def accept_review(db, captured, authorized):
             request.operation_id,
             request.request_digest,
             request.model_dump(mode="json"),
-            conn=conn,
+            admission=admission, conn=conn,
         )
         attempt = db.native_forks.claim_attempt(
             authorized, "native_fork_v1", request.operation_id, request.request_digest, now=NOW, conn=conn

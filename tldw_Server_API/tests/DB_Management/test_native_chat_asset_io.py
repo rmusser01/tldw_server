@@ -55,9 +55,10 @@ def owner() -> AuthorizedNativeOwner:
 
 
 def reserve(db: CharactersRAGDB, *, operation_id: str) -> None:
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         db.native_forks.reserve_operation(
-            owner(), "native_fork_v1", operation_id, "sha256:one", {"title": "A"}, conn=conn
+            owner(), "native_fork_v1", operation_id, "sha256:one", {"title": "A"}, admission=admission, conn=conn
         )
 
 
@@ -981,8 +982,9 @@ def test_retention_lease_renews_only_after_actual_empty_candidate_cleanup(native
     with db.transaction() as conn:
         token = db.native_forks.read_retention_source_revision(owner(), cid, conn=conn)
     original = request(payload(cid) | {"owner_key": owner().owner_key, "expected_asset_manifest_revision": token})
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
-        first = db.native_forks.claim_retention_attempt(owner(), original, conn=conn)
+        first = db.native_forks.claim_retention_attempt(owner(), original, admission=admission, conn=conn)
         db.native_assets.reserve_candidate(
             owner(),
             KIND,
@@ -1003,8 +1005,9 @@ def test_retention_lease_renews_only_after_actual_empty_candidate_cleanup(native
             "UPDATE native_chat_operations SET lease_expires_at = ? WHERE operation_id = ?",
             ("2000-01-01T00:00:00+00:00", OPERATION),
         )
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
-        assert db.native_forks.claim_retention_attempt(owner(), original, conn=conn).state == "reconciliation_required"
+        assert db.native_forks.claim_retention_attempt(owner(), original, admission=admission, conn=conn).state == "reconciliation_required"
     root = tmp_path / "retention-root"
     root.mkdir()
     adapter = _io(db, root, monkeypatch)
@@ -1015,8 +1018,9 @@ def test_retention_lease_renews_only_after_actual_empty_candidate_cleanup(native
         ).fetchone()["state"]
         == "discarded"
     )
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
-        second = db.native_forks.claim_retention_attempt(owner(), original, conn=conn)
+        second = db.native_forks.claim_retention_attempt(owner(), original, admission=admission, conn=conn)
         assert second.generation == first.generation + 1
         with pytest.raises(ValueError, match="stale_attempt"):
             db.native_assets.reserve_candidate(
