@@ -309,6 +309,83 @@ def process_db_messages_to_ui_history(
     return processed_history
 
 
+def _message_detail(
+    message: dict[str, Any],
+    content: str,
+    *,
+    include_metadata: bool = True,
+) -> dict[str, Any]:
+    """Build a single message entry for UI history, optionally omitting metadata."""
+    if not include_metadata:
+        return {"content": content}
+    raw_sender = message.get("sender")
+    sender = raw_sender.strip() if isinstance(raw_sender, str) else raw_sender
+    return {
+        "id": message.get("id"),
+        "sender": sender or raw_sender,
+        "content": content,
+        "raw_sender": raw_sender,
+        "attachments": _extract_message_attachments(message),
+        "metadata": {
+            "timestamp": message.get("timestamp"),
+            "ranking": message.get("ranking"),
+            "version": message.get("version"),
+        },
+    }
+
+
+def _resolve_ambiguous_sender(
+    message_index: int,
+    processed_text: str,
+    pending_user_buffer: bool,
+    character_messages_seen: int,
+    user_messages_seen: int,
+    next_sender_lower: Optional[str],
+    *,
+    char_first_message_normalized: Optional[str],
+    user_identifiers: set[str],
+    char_identifiers: set[str],
+) -> str:
+    """Resolve a sender that matches both user and character aliases."""
+    if pending_user_buffer:
+        return "character"
+    processed_text_normalized = processed_text.strip()
+    if (
+        char_first_message_normalized
+        and processed_text_normalized
+        and processed_text_normalized == char_first_message_normalized
+        and character_messages_seen == 0
+    ):
+        return "character"
+    if user_messages_seen > character_messages_seen:
+        return "character"
+    if character_messages_seen > user_messages_seen:
+        return "user"
+    if next_sender_lower:
+        # If the following sender is clearly a user (and not a character),
+        # then this ambiguous message is best treated as a character reply.
+        if (
+            next_sender_lower in user_identifiers
+            and next_sender_lower not in char_identifiers
+        ):
+            return "character"
+        # If the following sender is clearly a character (and not a user),
+        # then this ambiguous message should be a user message to maintain alternation.
+        if (
+            next_sender_lower in char_identifiers
+            and next_sender_lower not in user_identifiers
+        ):
+            return "user"
+    if message_index == 0 and char_first_message_normalized:
+        return "character"
+    # Truly ambiguous case - log for debugging
+    logger.debug(
+        f"Ambiguous sender at message index {message_index}, defaulting to 'character'. "
+        f"user_seen={user_messages_seen}, char_seen={character_messages_seen}"
+    )
+    return "character"
+
+
 def process_db_messages_to_rich_ui_history(
     db_messages: list[dict[str, Any]],
     char_name_from_card: str,
@@ -370,70 +447,6 @@ def process_db_messages_to_rich_ui_history(
     if isinstance(char_first_message, str):
         char_first_message_normalized = char_first_message.strip()
 
-    def _message_detail(message: dict[str, Any], content: str) -> dict[str, Any]:
-        if not include_metadata:
-            return {"content": content}
-        raw_sender = message.get("sender")
-        sender = raw_sender.strip() if isinstance(raw_sender, str) else raw_sender
-        return {
-            "id": message.get("id"),
-            "sender": sender or raw_sender,
-            "content": content,
-            "raw_sender": raw_sender,
-            "attachments": _extract_message_attachments(message),
-            "metadata": {
-                "timestamp": message.get("timestamp"),
-                "ranking": message.get("ranking"),
-                "version": message.get("version"),
-            },
-        }
-
-    def _resolve_ambiguous_sender(
-        message_index: int,
-        processed_text: str,
-        pending_user_buffer: bool,
-        character_messages_seen: int,
-        user_messages_seen: int,
-        next_sender_lower: Optional[str],
-    ) -> str:
-        if pending_user_buffer:
-            return "character"
-        processed_text_normalized = processed_text.strip()
-        if (
-            char_first_message_normalized
-            and processed_text_normalized
-            and processed_text_normalized == char_first_message_normalized
-            and character_messages_seen == 0
-        ):
-            return "character"
-        if user_messages_seen > character_messages_seen:
-            return "character"
-        if character_messages_seen > user_messages_seen:
-            return "user"
-        if next_sender_lower:
-            # If the following sender is clearly a user (and not a character),
-            # then this ambiguous message is best treated as a character reply.
-            if (
-                next_sender_lower in user_identifiers
-                and next_sender_lower not in char_identifiers
-            ):
-                return "character"
-            # If the following sender is clearly a character (and not a user),
-            # then this ambiguous message should be a user message to maintain alternation.
-            if (
-                next_sender_lower in char_identifiers
-                and next_sender_lower not in user_identifiers
-            ):
-                return "user"
-        if message_index == 0 and char_first_message_normalized:
-            return "character"
-        # Truly ambiguous case - log for debugging
-        logger.debug(
-            f"Ambiguous sender at message index {message_index}, defaulting to 'character'. "
-            f"user_seen={user_messages_seen}, char_seen={character_messages_seen}"
-        )
-        return "character"
-
     character_messages_seen = 0
     user_messages_seen = 0
     total_messages = len(db_messages)
@@ -470,7 +483,7 @@ def process_db_messages_to_rich_ui_history(
                     formatted_content = f"[{sender_normalized}] {processed_content}"
                 else:
                     formatted_content = f"[{sender_normalized}]"
-            detail = _message_detail(msg_data, formatted_content)
+            detail = _message_detail(msg_data, formatted_content, include_metadata=include_metadata)
             if user_msg_detail_buffer is not None:
                 rich_history.append(
                     {
@@ -541,6 +554,9 @@ def process_db_messages_to_rich_ui_history(
                     character_messages_seen=character_messages_seen,
                     user_messages_seen=user_messages_seen,
                     next_sender_lower=next_sender_lower,
+                    char_first_message_normalized=char_first_message_normalized,
+                    user_identifiers=user_identifiers,
+                    char_identifiers=char_identifiers,
                 )
         elif in_user_identifiers:
             sender_role = "user"
@@ -550,7 +566,7 @@ def process_db_messages_to_rich_ui_history(
             sender_role = None
 
         if sender_role == "character":
-            detail = _message_detail(msg_data, processed_content)
+            detail = _message_detail(msg_data, processed_content, include_metadata=include_metadata)
             if user_msg_detail_buffer is not None:
                 rich_history.append(
                     {
@@ -574,7 +590,7 @@ def process_db_messages_to_rich_ui_history(
             continue
 
         if sender_role == "user":
-            detail = _message_detail(msg_data, processed_content)
+            detail = _message_detail(msg_data, processed_content, include_metadata=include_metadata)
             if user_msg_detail_buffer is not None:
                 rich_history.append(
                     {
@@ -604,7 +620,7 @@ def process_db_messages_to_rich_ui_history(
             formatted_content = f"[{sender_label}] {processed_content}"
         else:
             formatted_content = processed_content
-        detail = _message_detail(msg_data, formatted_content)
+        detail = _message_detail(msg_data, formatted_content, include_metadata=include_metadata)
         if user_msg_detail_buffer is not None:
             rich_history.append(
                 {
