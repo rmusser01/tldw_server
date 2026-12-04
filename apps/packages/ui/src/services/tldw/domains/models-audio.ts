@@ -82,6 +82,7 @@ export type TldwSpeechOptions = {
   normalizationOptions?: Record<string, unknown>
   extraParams?: Record<string, unknown>
   backend?: string
+  requireExplicitBackend?: boolean
   allowFallback?: boolean
   stream?: boolean
   returnDownloadLink?: boolean
@@ -1183,6 +1184,7 @@ export const modelsAudioMethods = {
     text: string,
     options?: TldwSpeechOptions
   ): Promise<TldwSpeechDetailedResult> {
+    options?.signal?.throwIfAborted()
     if (options?.returnDownloadLink && options.stream === true) {
       throw new Error("Stored speech requires non-streaming audio.")
     }
@@ -1206,6 +1208,10 @@ export const modelsAudioMethods = {
       options?.backend && await supportsExplicitTtsBackend(this, config, options)
         ? getTtsCapabilityScope(config)
         : undefined
+    options?.signal?.throwIfAborted()
+    if (options?.requireExplicitBackend && !negotiatedScope) {
+      throw new Error("The selected TTS backend could not be confirmed.")
+    }
     const accept = (() => {
       switch ((options?.responseFormat || "").trim().toLowerCase()) {
         case "wav":
@@ -1230,6 +1236,7 @@ export const modelsAudioMethods = {
       }
     })()
     const buildRequest = (dispatchConfig: TldwConfig) => {
+      options?.signal?.throwIfAborted()
         const dispatchBody = { ...body }
         if (
           negotiatedScope &&
@@ -1237,6 +1244,8 @@ export const modelsAudioMethods = {
         ) {
           dispatchBody.backend = options?.backend
           dispatchBody.allow_fallback = options?.allowFallback ?? true
+      } else if (options?.requireExplicitBackend) {
+        throw new Error("The connection changed before the selected TTS backend could be used.")
         }
         const cfgTtsTimeout = Number(
           (dispatchConfig as any)?.ttsRequestTimeoutMs

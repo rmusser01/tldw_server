@@ -1,5 +1,7 @@
 import { SaveButton } from "@/components/Common/SaveButton"
 import { speakBrowserUtterance } from "@/services/browser-speech"
+import { GatewayVoiceField } from "@/components/Common/GatewayVoiceField"
+import { readTtsCatalog, runTtsCatalogAction, useTtsCatalogScope, useTtsProvidersCatalog } from "@/hooks/useTtsCatalogScope"
 import { generateSpeech, getModels, getVoices } from "@/services/elevenlabs"
 import { generateOpenAITTS } from "@/services/openai-tts"
 import {
@@ -19,12 +21,10 @@ import {
   fetchTldwVoices,
   type TldwVoice
 } from "@/services/tldw/audio-voices"
-import {
-  fetchTtsProviders,
-  type TldwTtsProvidersInfo,
-  type TldwTtsVoiceInfo,
-  type TldwTtsProviderCapabilities,
-  type TldwTtsModelCapabilities
+import type {
+  TldwTtsVoiceInfo,
+  TldwTtsProviderCapabilities,
+  TldwTtsModelCapabilities
 } from "@/services/tldw/audio-providers"
 import {
   fetchTldwTtsModels,
@@ -32,6 +32,7 @@ import {
 } from "@/services/tldw/audio-models"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { normalizeTtsProviderKey, toServerTtsProviderKey } from "@/services/tldw/tts-provider-keys"
+import { allowsManualGatewayVoice, gatewayModelVoiceIds, isPartialTtsDiscovery } from "@/services/tldw/tts-catalog-voices"
 import { listCustomVoices, type TldwCustomVoice } from "@/services/tldw/voice-cloning"
 import { useWebUI } from "@/store/webui"
 import { Alert } from "@/components/ui/primitives/Alert"
@@ -330,21 +331,19 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
     [form.values.tldwTtsModel]
   )
 
+  const catalogScope = useTtsCatalogScope(form.values.ttsProvider === "tldw")
   const {
     data: tldwProvidersInfo,
-    isLoading: tldwProvidersLoading,
+    isLoading: providersLoading,
     error: tldwProvidersError,
     refetch: refetchTldwProviders
-  } = useQuery<TldwTtsProvidersInfo | null>({
-    queryKey: ["fetchTldwTtsProviders"],
-    queryFn: () => fetchTtsProviders({ throwOnError: true }),
-    enabled: form.values.ttsProvider === "tldw",
-    retry: false
-  })
+  } = useTtsProvidersCatalog(catalogScope)
+  const tldwProvidersLoading = form.values.ttsProvider === "tldw" && (!catalogScope.ready || providersLoading)
 
   const explicitBackendSupported =
     tldwProvidersInfo?.supports_explicit_backend === true
   const configuredBackend = String(form.values.tldwTtsBackend || "")
+  const awaitingBackendCatalog = Boolean(configuredBackend && !tldwProvidersInfo)
   const selectedBackend = explicitBackendSupported ? configuredBackend : ""
   const selectedBackendCaps = selectedBackend
     ? tldwProvidersInfo?.providers?.[selectedBackend] || null
@@ -353,25 +352,10 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
     form.values.tldwTtsModel
   ]
   const selectedModelVoices = React.useMemo(
-    () =>
-      Array.isArray(selectedModelCaps?.voices)
-        ? selectedModelCaps.voices.filter(
-            (voice): voice is string =>
-              typeof voice === "string" && Boolean(voice)
-          )
-        : [],
+    () => gatewayModelVoiceIds(selectedModelCaps),
     [selectedModelCaps]
   )
-  const selectedModelDefaultVoice =
-    typeof selectedModelCaps?.default_voice === "string"
-      ? selectedModelCaps.default_voice
-      : ""
-  const requiresFreeformVoice = Boolean(
-    selectedBackend &&
-      (!selectedModelCaps ||
-        selectedModelCaps.requires_freeform_voice === true ||
-        (!selectedModelDefaultVoice && selectedModelVoices.length === 0))
-  )
+  const partialDiscovery = isPartialTtsDiscovery(selectedBackendCaps?.discovery)
 
   const tldwBackendOptions = React.useMemo(
     () => [
@@ -404,10 +388,11 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
   } = useQuery<TldwVoice[]>({
     queryKey: [
       "fetchTldwVoices",
+      ...catalogScope.key,
       catalogProvider,
       selectedBackend ? form.values.tldwTtsModel : undefined
     ],
-    queryFn: async () => {
+    queryFn: () => readTtsCatalog(catalogScope.revision, async () => {
       if (catalogProvider) {
         const catalog = await fetchTldwVoiceCatalog(
           selectedBackend
@@ -420,15 +405,17 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
         if (selectedBackend || catalog.length > 0) return catalog
       }
       return fetchTldwVoices({ throwOnError: true })
-    },
-    enabled: form.values.ttsProvider === "tldw",
-    retry: false
+    }),
+    enabled: catalogScope.ready,
+    retry: false,
+    placeholderData: undefined
   })
 
   const { data: customVoices = [] } = useQuery<TldwCustomVoice[]>({
-    queryKey: ["tts-custom-voices"],
-    queryFn: listCustomVoices,
-    enabled: form.values.ttsProvider === "tldw" && !selectedBackend
+    queryKey: ["tts-custom-voices", ...catalogScope.key],
+    queryFn: () => readTtsCatalog(catalogScope.revision, listCustomVoices),
+    enabled: catalogScope.ready && !selectedBackend,
+    placeholderData: undefined
   })
 
   const activeProviderCaps = React.useMemo((): TldwTtsProviderCapabilities | null => {
@@ -486,10 +473,11 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
     error: tldwModelsError,
     refetch: refetchTldwModels
   } = useQuery<TldwTtsModel[]>({
-    queryKey: ["fetchTldwTtsModels", selectedBackend || undefined],
-    queryFn: () => fetchTldwTtsModels(selectedBackend || undefined),
-    enabled: form.values.ttsProvider === "tldw",
-    retry: false
+    queryKey: ["fetchTldwTtsModels", ...catalogScope.key, selectedBackend || undefined],
+    queryFn: () => readTtsCatalog(catalogScope.revision, () => fetchTldwTtsModels(selectedBackend || undefined)),
+    enabled: catalogScope.ready,
+    retry: false,
+    placeholderData: undefined
   })
 
   const displayedTldwModels = selectedBackend
@@ -569,7 +557,7 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
     const pushVoice = (voice: TldwVoice | TldwTtsVoiceInfo, index: number) => {
       const value = voice.voice_id || voice.id || voice.name
       if (!value) return
-      if (customIds.has(value)) return
+      if (!selectedBackend && customIds.has(value)) return
       const label =
         voice.name ||
         voice.voice_id ||
@@ -581,11 +569,7 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
     providerVoices.forEach(pushVoice)
     scopedVoices.forEach(pushVoice)
 
-    if (requiresFreeformVoice) {
-      return []
-    }
-
-    if (options.length > 0) {
+    if (selectedBackend || options.length > 0) {
       return options
     }
 
@@ -596,14 +580,12 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
     catalogProvider,
     form.values.tldwTtsVoice,
     providerVoices,
-    requiresFreeformVoice,
     selectedBackend,
     tldwVoices
   ])
 
   React.useEffect(() => {
-    if (form.values.ttsProvider !== "tldw") return
-    if (requiresFreeformVoice) return
+    if (form.values.ttsProvider !== "tldw" || selectedBackend || awaitingBackendCatalog || tldwProvidersLoading) return
     if (tldwVoiceOptions.length === 0) return
     const current = String(form.values.tldwTtsVoice || "").trim()
     const values = tldwVoiceOptions.map((option) => option.value)
@@ -612,8 +594,10 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
   }, [
     form.values.ttsProvider,
     form.values.tldwTtsVoice,
-    requiresFreeformVoice,
+    awaitingBackendCatalog,
+    selectedBackend,
     setFormFieldValue,
+    tldwProvidersLoading,
     tldwVoiceOptions
   ])
 
@@ -705,7 +689,8 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
     if (
       form.values.ttsProvider !== "tldw" ||
       !explicitBackendSupported ||
-      !selectedBackend
+      !selectedBackend ||
+      partialDiscovery
     ) {
       return
     }
@@ -739,7 +724,7 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
       (voice): voice is string => typeof voice === "string" && Boolean(voice)
     )
     if (
-      modelCaps?.requires_freeform_voice !== true &&
+      !allowsManualGatewayVoice(modelCaps) &&
       allowedVoices.length > 0 &&
       !allowedVoices.includes(form.values.tldwTtsVoice)
     ) {
@@ -753,6 +738,7 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
     form.values.tldwTtsVoice,
     form.values.ttsProvider,
     getBackendDefaults,
+    partialDiscovery,
     selectedBackend,
     setFormFieldValue,
     setFormValues,
@@ -778,10 +764,11 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
   }, [t, tldwModelsError, tldwProvidersError, tldwVoicesError])
 
   const retryTldwCatalog = React.useCallback(() => {
+    if (!catalogScope.ready) return
     void refetchTldwProviders()
     void refetchTldwVoices()
     void refetchTldwModels()
-  }, [refetchTldwModels, refetchTldwProviders, refetchTldwVoices])
+  }, [catalogScope.ready, refetchTldwModels, refetchTldwProviders, refetchTldwVoices])
 
   // Save mutation with loading state
   const { mutate: saveTTSMutation, isPending: isSaving } = useMutation({
@@ -971,13 +958,17 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
     setPreviewState("idle")
   }, [])
 
-  React.useEffect(() => stopPreview, [stopPreview, form.values.ttsProvider])
+  React.useEffect(() => stopPreview, [catalogScope.revision, stopPreview, form.values.ttsProvider])
 
   const handlePreview = React.useCallback(async () => {
     stopPreview()
     setPreviewError("")
 
     const provider = String(form.values.ttsProvider || "").trim().toLowerCase()
+    if (provider === "tldw" && awaitingBackendCatalog) {
+      setPreviewError(t("generalSettings.tts.preview.backendUnavailable", "Load the server catalog before previewing the selected backend."))
+      return
+    }
     const requireField = (value: unknown, messageText: string) => {
       if (String(value || "").trim()) return false
       setPreviewError(messageText)
@@ -1101,12 +1092,14 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
       } else {
         const responseFormat = String(form.values.tldwTtsResponseFormat || "mp3").trim() || "mp3"
         mimeType = formatToMimeType(responseFormat)
-        buffer = await tldwClient.synthesizeSpeech(TTS_PREVIEW_TEXT, {
-          model: String(form.values.tldwTtsModel || "").trim(),
-          voice: String(form.values.tldwTtsVoice || "").trim(),
+        buffer = await runTtsCatalogAction(catalogScope.revision, (signal) => tldwClient.synthesizeSpeech(TTS_PREVIEW_TEXT, {
+          model: selectedBackend ? form.values.tldwTtsModel : String(form.values.tldwTtsModel || "").trim(),
+          voice: selectedBackend ? form.values.tldwTtsVoice : String(form.values.tldwTtsVoice || "").trim(),
+          ...(selectedBackend ? { backend: selectedBackend, requireExplicitBackend: true } : {}),
           responseFormat,
-          speed: Number(form.values.tldwTtsSpeed) || 1,
-          language: String(form.values.tldwTtsLanguage || "").trim() || undefined,
+          ...(!selectedBackend || selectedModelCaps?.supports_speed ? { speed: Number(form.values.tldwTtsSpeed) || 1 } : {}),
+          ...(!selectedBackend || selectedModelCaps?.supports_language
+            ? { language: String(form.values.tldwTtsLanguage || "").trim() || undefined } : {}),
           normalizationOptions: {
             normalize: Boolean(form.values.tldwTtsNormalize),
             unit_normalization: Boolean(form.values.tldwTtsNormalizeUnits),
@@ -1116,8 +1109,8 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
             optional_pluralization_normalization: Boolean(form.values.tldwTtsNormalizePlurals)
           },
           stream: false,
-          signal: controller.signal
-        })
+          signal
+        }), controller.signal)
       }
 
       if (controller.signal.aborted) return
@@ -1143,7 +1136,7 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
       }
       stopPreview()
     }
-  }, [form.values, stopPreview, t])
+  }, [awaitingBackendCatalog, catalogScope.revision, form.values, selectedBackend, selectedModelCaps, stopPreview, t])
 
   if (status === "pending") {
     return <Skeleton active />
@@ -1533,15 +1526,24 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
                   <a href="https://github.com/rmusser01/tldw_server/tree/main/Docs/STT-TTS/" target="_blank" rel="noopener noreferrer" className="text-xs text-text-muted underline">Voice cloning setup guide</a>
                 )}
               </div>
-              {requiresFreeformVoice ? (
-                <Input
-                  id={ids.tldwVoice}
-                  aria-label="tldw TTS voice"
-                  className="w-full mt-4 sm:mt-0 sm:w-[300px]"
-                  placeholder="Enter the required voice ID"
-                  required
-                  {...form.getInputProps("tldwTtsVoice")}
-                />
+              {selectedBackend ? (
+                <div className="w-full sm:w-[300px]">
+                  <GatewayVoiceField
+                    key={JSON.stringify([catalogScope.revision, selectedBackend, form.values.tldwTtsModel])}
+                    id={ids.tldwVoice}
+                    label="tldw TTS voice"
+                    value={form.values.tldwTtsVoice}
+                    onChange={(value) => setFormFieldValue("tldwTtsVoice", value)}
+                    options={tldwVoiceOptions}
+                    allowsManualVoice={allowsManualGatewayVoice(selectedModelCaps)}
+                    loading={tldwVoicesLoading || tldwProvidersLoading}
+                  />
+                  {partialDiscovery && (
+                    <p role="status" className="mt-1 text-xs text-text-subtle">
+                      {t("generalSettings.tts.catalogIncomplete", "Live discovery is incomplete. Your current model and voice are kept.")}
+                    </p>
+                  )}
+                </div>
               ) : (
                 <Select
                   id={ids.tldwVoice}

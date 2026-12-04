@@ -1,8 +1,13 @@
 import React from "react"
 import { describe, expect, it, vi, beforeEach } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { VoicePickerModal, type VoiceSelection } from "../VoicePickerModal"
+import { fetchTtsProviders, type TldwTtsProvidersInfo } from "@/services/tldw/audio-providers"
+
+vi.mock("@/services/recipe-persistence-uncertainty", () => ({
+  resolveRecipePersistenceOwnerView: vi.fn().mockResolvedValue(null)
+}))
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -71,6 +76,8 @@ const gatewayProvidersInfo = {
 describe("VoicePickerModal", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    queryClient.clear()
+    vi.mocked(fetchTtsProviders).mockResolvedValue(null)
     synthesizeSpeechDetailedMock.mockResolvedValue({
       buffer: new ArrayBuffer(100),
       fallbackUsed: false
@@ -222,5 +229,58 @@ describe("VoicePickerModal", () => {
         voice: "narrator"
       })
     )
+  })
+
+  it("uses the selected model's suggestions and ignores unowned gateway recents", async () => {
+    const onSelect = vi.fn()
+    localStorage.setItem("tts-recent-voices", JSON.stringify([
+      { provider: "tldw", backend: "openrouter", voice: "OldAccount", model: "Vendor/Exact" }
+    ]))
+    render(<VoicePickerModal open onClose={vi.fn()} onSelect={onSelect}
+      backend="openrouter" model="Vendor/Exact"
+      providersInfo={{ supports_explicit_backend: true, voices: {}, providers: {
+        openrouter: { display_name: "OpenRouter", models: ["Vendor/Default", "Vendor/Exact"], default_model: "Vendor/Default",
+          model_capabilities: {
+            "Vendor/Default": { suggested_voices: ["WrongModel"], allows_manual_voice: true },
+            "Vendor/Exact": { suggested_voices: ["ExactGuide"], allows_manual_voice: true, formats: ["wav"] }
+          }
+        }
+      } }} />,
+      { wrapper }
+    )
+    expect(screen.queryByText(/OldAccount/)).not.toBeInTheDocument()
+    expect(screen.queryByText("WrongModel")).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole("button", { name: "Preview ExactGuide" }))
+    await waitFor(() => expect(synthesizeSpeechDetailedMock).toHaveBeenCalledWith(
+      expect.any(String), expect.objectContaining({ responseFormat: "wav", backend: "openrouter", model: "Vendor/Exact" })
+    ))
+    fireEvent.click(await screen.findByText("ExactGuide"))
+    expect(onSelect).toHaveBeenCalledWith({ provider: "tldw", backend: "openrouter", model: "Vendor/Exact", voice: "ExactGuide" })
+    expect(localStorage.getItem("tts-recent-voices")).not.toContain("ExactGuide")
+  })
+
+  it("does not display a retired standalone catalog after the account switches", async () => {
+    let resolveA!: (value: TldwTtsProvidersInfo) => void
+    vi.mocked(fetchTtsProviders)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveA = resolve }))
+      .mockResolvedValue({ providers: { kokoro: { models: ["kokoro"] } }, voices: { kokoro: [{ id: "B-Voice" }] } })
+    render(<VoicePickerModal open onClose={vi.fn()} onSelect={vi.fn()} />, { wrapper })
+    await waitFor(() => expect(fetchTtsProviders).toHaveBeenCalledTimes(1))
+
+    act(() => window.dispatchEvent(new Event("tldw:auth-principal-changed")))
+    expect(await screen.findByText("B-Voice")).toBeInTheDocument()
+    await act(async () => resolveA({ providers: { kokoro: { models: ["kokoro"] } }, voices: { kokoro: [{ id: "A-Voice" }] } }))
+    expect(screen.queryByText("A-Voice")).not.toBeInTheDocument()
+  })
+
+  it("aborts a gateway preview when the account changes while it is pending", async () => {
+    synthesizeSpeechDetailedMock.mockImplementationOnce(() => new Promise(() => {}))
+    render(<VoicePickerModal open onClose={vi.fn()} onSelect={vi.fn()} providersInfo={gatewayProvidersInfo} />, { wrapper })
+    fireEvent.click(screen.getByRole("button", { name: "Preview Narrator" }))
+    await waitFor(() => expect(synthesizeSpeechDetailedMock).toHaveBeenCalledTimes(1))
+
+    act(() => window.dispatchEvent(new Event("tldw:auth-principal-changed")))
+
+    expect(synthesizeSpeechDetailedMock.mock.calls[0][1].signal?.aborted).toBe(true)
   })
 })

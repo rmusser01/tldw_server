@@ -57,6 +57,39 @@ describe("fetchTtsProviders", () => {
     })
   })
 
+  it("keeps discovery status and advisory voices separate from configured voices", async () => {
+    mocks.bgRequestClient.mockResolvedValue({
+      supports_explicit_backend: true,
+      providers: {
+        openrouter: {
+          models: ["Vendor/Exact"],
+          discovery: {
+            status: "unavailable", source: "static", stale: false,
+            fetched_at: null, fresh_until: null, stale_until: null, discovered_model_count: null
+          },
+          model_capabilities: {
+            "Vendor/Exact": {
+              voices: ["Default"], requires_freeform_voice: false, allows_manual_voice: true,
+              suggested_voices: ["Guide", "guide", "Guide", "Cafe\u202fFR", " ", 3, "bad\n", "x".repeat(513)],
+              voice_catalog: { source: "openrouter", freshness: "stale", fetched_at: 123, extra: "ignore" }
+            }
+          }
+        }
+      }
+    })
+
+    const provider = (await fetchTtsProviders())?.providers.openrouter
+    expect(provider?.discovery).toEqual({
+      status: "unavailable", source: "static", stale: false,
+      fetched_at: null, fresh_until: null, stale_until: null, discovered_model_count: null
+    })
+    expect(provider?.model_capabilities?.["Vendor/Exact"]).toEqual({
+      voices: ["Default"], requires_freeform_voice: false, allows_manual_voice: true,
+      suggested_voices: ["Guide", "guide", "Cafe\u202fFR"],
+      voice_catalog: { source: "openrouter", freshness: "stale", fetched_at: 123 }
+    })
+  })
+
   it("normalizes malformed provider capability shapes at the API boundary", async () => {
     mocks.bgRequestClient.mockResolvedValue({
       providers: {
