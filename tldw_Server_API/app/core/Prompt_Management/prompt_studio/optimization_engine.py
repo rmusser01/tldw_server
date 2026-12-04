@@ -25,6 +25,7 @@ from ..optimization_model_config import (
     strip_sensitive_optimization_config,
 )
 from . import mcts_optimizer as mcts_optimizer_module
+from .comparison_scores import CaseScores, report_evaluation_failures
 from .evaluation_metrics import EvaluationMetrics
 from .mcts_optimizer import MCTSOptimizer
 from .optimization_strategies import IterativeRefinementOptimizer
@@ -88,6 +89,7 @@ class MIPROOptimizer:
         # Optional context populated by callers (e.g., JobProcessor)
         self.optimization_id: Optional[int] = None
 
+    @report_evaluation_failures
     async def optimize(self, initial_prompt_id: int, test_case_ids: list[int],
                        model_config: dict[str, Any], max_iterations: int = 20,
                        target_metric: MetricType = MetricType.ACCURACY,
@@ -124,6 +126,7 @@ class MIPROOptimizer:
             on_provider_success=on_provider_success,
         )
 
+        initial_score = best_score
         iteration_history = []
         no_improvement_count = 0
 
@@ -199,9 +202,9 @@ class MIPROOptimizer:
         return {
             "initial_prompt_id": initial_prompt_id,
             "optimized_prompt_id": best_prompt_id,
-            "initial_score": iteration_history[0]["score"] if iteration_history else best_score,
+            "initial_score": initial_score,
             "final_score": best_score,
-            "improvement": best_score - (iteration_history[0]["score"] if iteration_history else best_score),
+            "improvement": best_score - initial_score,
             "iterations": len(iteration_history),
             "iteration_history": iteration_history,
             "strategy": "MIPRO"
@@ -408,7 +411,7 @@ Follow these examples for consistency."""
                               on_provider_success: Callable[[], Awaitable[None]] | None = None,
                               ) -> float:
         """Evaluate a prompt and return target metric score."""
-        scores = []
+        scores = CaseScores(prompt_id)
 
         for test_case_id in test_case_ids:
             runner_kwargs = {
@@ -426,13 +429,11 @@ Follow these examples for consistency."""
                 )
             result = await self.test_runner.run_single_test(**runner_kwargs)
 
-            if result.get("success") and "scores" in result:
-                score = result["scores"].get(target_metric.value, 0)
-                scores.append(score)
+            scores.add(test_case_id, result, target_metric.value)
 
-        if not scores and on_provider_success is not None:
+        if not scores.validated and on_provider_success is not None:
             raise ValueError("Optimization requires one validated baseline result")
-        return np.mean(scores) if scores else 0.0
+        return scores.mean
 
     async def _create_prompt_variant(self, base_prompt_id: int,
                                     new_instruction: str) -> int:
@@ -511,6 +512,7 @@ class BootstrapOptimizer:
         self.executor = PromptExecutor(db)
         self.optimization_id: Optional[int] = None
 
+    @report_evaluation_failures
     async def optimize(self, prompt_id: int, test_case_ids: list[int],
                        model_config: dict[str, Any],
                        num_examples: int = 3,
@@ -536,6 +538,7 @@ class BootstrapOptimizer:
 
         # Run initial evaluation to get examples
         test_runs = []
+        original_scores = CaseScores(prompt_id)
         for test_case_id in test_case_ids:
             runner_kwargs = {
                 "prompt_id": prompt_id,
@@ -551,6 +554,7 @@ class BootstrapOptimizer:
                 )
             result = await self.test_runner.run_single_test(**runner_kwargs)
             test_runs.append(result)
+            original_scores.add(test_case_id, result)
 
         # Select best examples
         examples = self._select_examples(test_runs, num_examples, selection_strategy)
@@ -559,7 +563,7 @@ class BootstrapOptimizer:
         new_prompt_id = await self._create_prompt_with_examples(prompt_id, examples)
 
         # Evaluate new prompt
-        new_scores = []
+        new_scores = CaseScores(new_prompt_id)
         for test_case_id in test_case_ids:
             runner_kwargs = {
                 "prompt_id": new_prompt_id,
@@ -575,21 +579,16 @@ class BootstrapOptimizer:
                 )
             result = await self.test_runner.run_single_test(**runner_kwargs)
 
-            if result.get("success") and "scores" in result:
-                new_scores.append(result["scores"].get("aggregate_score", 0))
+            new_scores.add(test_case_id, result)
 
         # Calculate improvement
-        original_scores = [
-            run.get("scores", {}).get("aggregate_score", 0)
-            for run in test_runs if run.get("success")
-        ]
-        if not original_scores and on_provider_success is not None:
+        if not original_scores.validated and on_provider_success is not None:
             raise ValueError("Optimization requires one validated baseline result")
 
-        original_mean = np.mean(original_scores) if original_scores else 0
-        new_mean = np.mean(new_scores) if new_scores else 0
+        original_mean = original_scores.mean
+        new_mean = new_scores.mean
 
-        return {
+        results = {
             "initial_prompt_id": prompt_id,
             "optimized_prompt_id": new_prompt_id,
             "initial_score": original_mean,
@@ -598,6 +597,10 @@ class BootstrapOptimizer:
             "num_examples": len(examples),
             "strategy": "Bootstrap"
         }
+        if new_scores.validated < new_scores.attempted and new_mean < original_mean:
+            results.update(optimized_prompt_id=prompt_id, final_score=original_mean, improvement=0.0)
+            results["final_metrics"] = {"candidate_prompt_id": new_prompt_id, "candidate_score": new_mean}
+        return results
 
     def _select_examples(self, test_runs: list[dict[str, Any]],
                         num_examples: int,

@@ -179,6 +179,12 @@ optimization_result = await engine.optimize(
 print(f"Improvement: {optimization_result['improvement']*100:.1f}%")
 ```
 
+### Comparing optimizer scores
+
+Each selected test case has equal weight. A failed evaluation contributes zero to the comparison. A returned or persisted optimization with failed cases lists their prompt IDs, test case IDs and failure categories in `final_metrics.evaluation_failures`. Hyperparameter trials include their one-based trial number. Strict provider-backed jobs still propagate provider errors.
+
+MCTS retries incomplete rollouts on subsequent evaluations. The hyperparameter optimizer requires a positive iteration count and returns the highest-scoring observation across warm-up and search, with ties resolved by the earliest trial.
+
 ## MCTS Strategy (Canary)
 
 The MCTS-based optimizer (optimizer_type="mcts") explores multi-step prompt sequences with UCT-guided tree search.

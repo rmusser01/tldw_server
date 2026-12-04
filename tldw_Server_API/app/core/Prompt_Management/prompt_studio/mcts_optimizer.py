@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     ProviderCallCredentials,
 )
 
+from .comparison_scores import CaseScores, collect_evaluation_failures, report_evaluation_failures
 from .prompt_decomposer import PromptDecomposer
 from .prompt_executor import PromptExecutor
 from .prompt_quality import PromptQualityScorer
@@ -116,6 +117,7 @@ class MCTSOptimizer:
             )
         return str(optimization.get("status") or "").lower() == "cancelled"
 
+    @report_evaluation_failures
     async def optimize(
         self,
         *,
@@ -895,7 +897,8 @@ class MCTSOptimizer:
             score = cached
         else:
             # DB cache (rollout)
-            db_key = "eval:" + eval_cache_key
+            # Older rollout scores could omit failed cases from the denominator.
+            db_key = "eval:fixed-cases-v1:" + eval_cache_key
             if cache_allowed:
                 try:
                     cached_db = self._db_cache_get(db_key)
@@ -906,25 +909,26 @@ class MCTSOptimizer:
             if cached_db is not None:
                 score = float(cached_db)
             else:
-                if not strict_provider_errors:
-                    score = await self._evaluate_prompt(
-                        prompt_id,
-                        test_case_ids,
-                        model_config,
-                        target_metric,
-                        **provider_call_kwargs,
-                    )
-                else:
-                    score = await self._evaluate_prompt(
-                        prompt_id,
-                        test_case_ids,
-                        model_config,
-                        target_metric,
-                        on_provider_success=on_provider_success,
-                        strict_provider_errors=strict_provider_errors,
-                        **provider_call_kwargs,
-                    )
-                if cache_allowed:
+                with collect_evaluation_failures() as failures:
+                    if not strict_provider_errors:
+                        score = await self._evaluate_prompt(
+                            prompt_id,
+                            test_case_ids,
+                            model_config,
+                            target_metric,
+                            **provider_call_kwargs,
+                        )
+                    else:
+                        score = await self._evaluate_prompt(
+                            prompt_id,
+                            test_case_ids,
+                            model_config,
+                            target_metric,
+                            on_provider_success=on_provider_success,
+                            strict_provider_errors=strict_provider_errors,
+                            **provider_call_kwargs,
+                        )
+                if cache_allowed and not failures:
                     self._eval_cache[eval_cache_key] = score
                     with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
                         self._db_cache_set(db_key, score, ttl_sec=3600)
@@ -1040,7 +1044,7 @@ class MCTSOptimizer:
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
         strict_provider_errors: bool = False,
     ) -> float:
-        scores: list[float] = []
+        scores = CaseScores(prompt_id)
         metric_key = getattr(target_metric, "value", str(target_metric))
         for tc_id in test_case_ids:
             try:
@@ -1065,23 +1069,16 @@ class MCTSOptimizer:
             except _MCTS_NONCRITICAL_EXCEPTIONS as e:
                 if strict_provider_errors:
                     raise
-                # Count timeouts; keep conservative by substring match
                 msg = str(e).lower()
-                if "timeout" in msg or "timed out" in msg:
-                    try:
-                        if hasattr(self, "_counters") and isinstance(self._counters, dict):
-                            self._counters["evaluator_timeouts"] = self._counters.get("evaluator_timeouts", 0) + 1
-                    except _MCTS_NONCRITICAL_EXCEPTIONS:
-                        pass
+                timed_out = isinstance(e, TimeoutError) or "timeout" in msg or "timed out" in msg
+                if timed_out and isinstance(getattr(self, "_counters", None), dict):
+                    self._counters["evaluator_timeouts"] = self._counters.get("evaluator_timeouts", 0) + 1
+                scores.fail(tc_id, "evaluation_timeout" if timed_out else "evaluation_error")
                 continue
-            if result.get("success") and "scores" in result:
-                score = result["scores"].get(metric_key)
-                if score is None:
-                    score = result["scores"].get("aggregate_score", 0.0)
-                scores.append(float(score))
-        if not scores and strict_provider_errors:
+            scores.add(tc_id, result, metric_key, fallback=True)
+        if not scores.validated and strict_provider_errors:
             raise ValueError("Optimization requires one validated baseline result")
-        return sum(scores) / len(scores) if scores else 0.0
+        return scores.mean
 
     async def _rephrase_instruction(self, instruction: str) -> Optional[str]:
         if not instruction:

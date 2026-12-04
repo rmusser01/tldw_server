@@ -410,3 +410,6 @@ async def test_mcts_error_metrics_emit_all_required_labels(monkeypatch, temp_ps_
     assert int(errors["prune_dedup"]) >= 1
     assert int(errors["scorer_failures"]) >= 1
     assert int(errors["evaluator_timeouts"]) >= 1
+    failures = result["final_metrics"]["evaluation_failures"]
+    assert {failure["test_case_id"] for failure in failures} == set(test_ids)
+    assert {failure["reason"] for failure in failures} == {"evaluation_timeout"}
