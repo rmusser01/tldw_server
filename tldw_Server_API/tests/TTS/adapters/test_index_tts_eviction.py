@@ -163,14 +163,21 @@ async def test_registry_speech_after_eviction_reloads_without_failure_backoff(lo
         return b"".join([chunk async for chunk in service.generate_speech(body, fallback=False)])
 
     assert (await speech("first")).startswith(b"RIFF")
+    retained = await registry.get_adapter("index_tts")
     await replace_model(manager)
-    status = registry.get_status_summary()["providers"]["index_tts"]
+    summary = registry.get_status_summary()
+    status = summary["providers"]["index_tts"]
     assert not status["initialized"] and not status["failed"]
+    assert summary["initialized"] == 0
     output = await asyncio.gather(speech("second"), speech("third"))
     assert all(wav.startswith(b"RIFF") for wav in output)
     assert len(engines) == 2
     assert engines[0].calls == ["first"]
     assert sorted(engines[1].calls) == ["second", "third"]
+    # A request can retain its adapter while preparing the TTS request outside the registry.
+    assert (await retained.generate(request("retained"))).audio_data.startswith(b"RIFF")
+    assert len(engines) == 2
+    assert "retained" in engines[1].calls
 
 
 async def test_eviction_before_registration_returns_keeps_adapter_unready(local_models, monkeypatch):
@@ -216,3 +223,30 @@ async def test_retired_callback_cannot_evict_reloaded_engine(local_models, monke
     assert adapter.status is ProviderStatus.AVAILABLE
     assert (await adapter.generate(request("current"))).audio_data.startswith(b"RIFF")
     assert [engine.calls for engine in engines] == [[], ["current"]]
+
+
+async def test_registry_rechecks_memory_and_honours_backoff_after_eviction(local_models, monkeypatch):
+    from tldw_Server_API.app.core.Infrastructure import provider_registry
+    from tldw_Server_API.app.core.TTS import adapter_registry
+
+    configured, manager, engines = local_models
+    registry = adapter_registry.TTSAdapterRegistry(
+        {"index_tts_enabled": True, "adapter_failure_retry_seconds": 60}, include_defaults=False,
+    )
+    registry.register_adapter("index_tts", IndexTTS2Adapter, config_override={"model_dir": str(configured.model_dir)})
+    monkeypatch.setattr(adapter_registry, "get_resource_manager", AsyncMock(return_value=manager))
+    monkeypatch.setattr(IndexTTS2Adapter, "_create_engine", lambda self: configured._create_engine())
+    assert await registry.get_adapter("index_tts") is not None
+    await replace_model(manager)
+
+    # The first readmission is denied by real registry policy and enters its configured backoff.
+    monkeypatch.setattr(manager.memory_monitor, "is_memory_critical", lambda: True)
+    assert await registry.get_adapter("index_tts") is None
+    monkeypatch.setattr(manager.memory_monitor, "is_memory_critical", lambda: False)
+    assert await registry.get_adapter("index_tts") is None
+    assert len(engines) == 1
+    later = provider_registry.time.time() + 61
+    with monkeypatch.context() as clock:
+        clock.setattr(provider_registry.time, "time", lambda: later)
+        assert await registry.get_adapter("index_tts") is not None
+    assert len(engines) == 2
