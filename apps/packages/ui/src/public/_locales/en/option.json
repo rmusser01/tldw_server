@@ -1280,6 +1280,27 @@
   "notesSearch_requestErrors_openStudyPack": {
     "message": "Could not open the study pack."
   },
+  "notesSearch_requestErrors_loadCollections": {
+    "message": "Could not load collections."
+  },
+  "notesSearch_requestErrors_loadCollectionNotes": {
+    "message": "Could not load notes in this collection."
+  },
+  "notesSearch_requestErrors_createCollection": {
+    "message": "Could not create the collection."
+  },
+  "notesSearch_requestErrors_renameCollection": {
+    "message": "Could not rename the collection."
+  },
+  "notesSearch_requestErrors_deleteCollection": {
+    "message": "Could not delete the collection."
+  },
+  "notesSearch_requestErrors_collectionChangeUnconfirmed": {
+    "message": "Could not confirm the collection change."
+  },
+  "notesSearch_requestErrors_collectionRefreshFailed": {
+    "message": "{{confirmation}}. Reload Collections to see the latest changes."
+  },
   "notesSearch_undoTagsRestored_one": {
     "message": "Restored tags on {{count}} note."
   },
@@ -6725,6 +6746,18 @@
   "notesSearch_moodboardCreateAction": {
     "message": "New collection"
   },
+  "notesSearch_moodboardCreateSuccess": {
+    "message": "Created collection \"{{name}}\""
+  },
+  "notesSearch_moodboardRenameSuccess": {
+    "message": "Renamed collection to \"{{name}}\""
+  },
+  "notesSearch_moodboardDeleteSuccess": {
+    "message": "Collection deleted"
+  },
+  "notesSearch_retryCollections": {
+    "message": "Retry loading collections"
+  },
   "notesSearch_moodboardChoosePrompt": {
     "message": "Choose a collection above to see its notes."
   },
@@ -6746,8 +6779,11 @@
   "notesSearch_moodboardAddOpenNoteSuccess": {
     "message": "Added to \"{{name}}\""
   },
+  "notesSearch_moodboardAddOpenNoteAlreadyPresent": {
+    "message": "This note is already in \"{{name}}\""
+  },
   "notesSearch_moodboardAddOpenNoteError": {
-    "message": "Could not add the note to this collection"
+    "message": "Could not add the note to this collection."
   },
   "notesSearch_taskChipLabel": {
     "message": "Tasks {{done}}/{{total}}"

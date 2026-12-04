@@ -31,6 +31,8 @@ const requestRecoveryCopy = {
   chooseLinkableNoteTitle: "Choose a title that can be used in a link and try again.",
   checkRenamedNote: "Reload Notes and check whether the renamed note is still available.",
   checkNoteAvailability: "Reload Notes and check whether this note is still available.",
+  reloadNoteCollections: "Reload Collections before trying again.",
+  reviewNoteCollectionChange: "Reload Collections and check what changed before trying again.",
   allowMicrophone: "Allow microphone access in your browser, then try again.",
   chooseMicrophone: "Connect a microphone or choose another input, then try again.",
   checkMicrophone: "Check the microphone in your device settings, then try again.",
@@ -140,6 +142,29 @@ export const describeWikilinkRewriteError = (error: unknown, summary: string, tr
   const recovery = wikilinkRecoveryByDetail.get(normalizeRawError(details)) ??
     wikilinkRecoveryByDetail.get(normalizeRawError(error)) ?? "reviewWikilinks"
   return formatServerRequestErrorToast(error, summary, translate, recovery, { connectionRecovery: "reviewWikilinks" })
+}
+
+const collectionRefusals = new Set([400, 401, 403, 404, 409, 410, 413, 422, 429])
+
+export const describeNotesCollectionWriteError = (
+  error: unknown,
+  refusedSummary: string,
+  translate: RequestErrorTranslator
+): string => {
+  const { status } = classifyBackendUnreachableError(error)
+  if (collectionRefusals.has(status ?? 0) || isRequestConfigScopeChangedError(error)) {
+    const recovery = status === 404 || status === 409 || status === 410 ? "reloadNoteCollections" : "retry"
+    return formatServerRequestErrorToast(error, refusedSummary, translate, recovery)
+  }
+  return formatServerRequestErrorToast(
+    error,
+    translate("option:notesSearch.requestErrors.collectionChangeUnconfirmed", {
+      defaultValue: "Could not confirm the collection change."
+    }),
+    translate,
+    "reviewNoteCollectionChange",
+    { connectionRecovery: "reviewNoteCollectionChange" }
+  )
 }
 
 export const describeAttachmentCheckError = (error: unknown, translate: RequestErrorTranslator): string =>
