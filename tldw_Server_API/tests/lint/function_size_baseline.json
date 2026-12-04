@@ -79,11 +79,6 @@
     "params": 5,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.chatbooks:import_chatbook": {
-    "lines": 303,
-    "params": 16,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.chunking:process_text_for_chunking_json": {
     "lines": 544,
     "params": 4,
