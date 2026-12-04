@@ -5,6 +5,7 @@ import { Folder, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { shallow } from "zustand/shallow"
 import { useFolderStore, type FolderTreeNode, type FolderOperation } from "@/store/folder"
+import { describeChatFolderCreateRequestError } from "@/utils/server-error-message"
 
 type BulkFolderPickerModalProps = {
   open: boolean
@@ -116,19 +117,23 @@ export const BulkFolderPickerModal: React.FC<BulkFolderPickerModalProps> = ({
   const handleCreateFolder = async () => {
     if (!isCurrent() || !ready || isCreating || !newFolderName.trim()) return
     setIsCreating(true)
+    let failure: unknown
     try {
       const created = await createFolder(newFolderName.trim(), undefined, scopedOperation)
       if (isCurrent() && created) {
         setNewFolderName("")
         setSelectedFolderIds((prev) => [...prev, created.id])
-      } else if (isCurrent()) {
-        message.error(t("sidepanel:folderPicker.createError", "Unable to create the folder. Try again."))
+        return
       }
-    } catch {
-      if (isCurrent()) message.error(t("sidepanel:folderPicker.createError", "Unable to create the folder. Try again."))
+    } catch (error) {
+      failure = error
     } finally {
       if (isCurrent()) setIsCreating(false)
     }
+    if (!isCurrent()) return
+    const feedback = describeChatFolderCreateRequestError(failure, t)
+    message.error(feedback.copy)
+    if (feedback.checkList) void refreshFromServer(scopedOperation)
   }
 
   const handleClose = () => {

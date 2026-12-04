@@ -10,6 +10,7 @@ import { persist, createJSONStorage, type StateStorage } from "zustand/middlewar
 import { useShallow } from "zustand/react/shallow"
 import type { Folder, Keyword, FolderKeywordLink, ConversationKeywordLink } from "@/db/dexie/types"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { db } from "@/db/dexie/schema"
 import {
   fetchFolders,
@@ -695,21 +696,26 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
       createFolder: async (name, parentId, operation) => {
         if (!canUse(operation)) return null
         const result = await apiCreateFolder(name, parentId, optionsFor(operation))
-        if (!canAcceptResult(operation, result.status)) return null
-        if (result.ok && result.data) {
-          const folder = result.data
-          set((state) => ({
-            serverDataScope: operation ?? null,
-            folders: state.folders.some((item) => item.id === folder.id) ? state.folders : [...state.folders, folder],
-            uiPrefs: {
-              ...state.uiPrefs,
-              [folder.id]: { isOpen: true }
-            }
-          }))
-          if (!operation) await db.folders.put(folder)
-          return folder
+        const canPublish = canAcceptResult(operation, result.status)
+        if (!result.ok || !result.data) {
+          if (operation?.isCurrent()) {
+            if (result.status === 412) throw createServicePromptScopeChangedError()
+            throw Object.assign(new Error(result.error || "Folder creation was not acknowledged"), { status: result.status })
+          }
+          return null
         }
-        return null
+        if (!canPublish) return null
+        const folder = result.data
+        set((state) => ({
+          serverDataScope: operation ?? null,
+          folders: state.folders.some((item) => item.id === folder.id) ? state.folders : [...state.folders, folder],
+          uiPrefs: {
+            ...state.uiPrefs,
+            [folder.id]: { isOpen: true }
+          }
+        }))
+        if (!operation) await db.folders.put(folder)
+        return folder
       },
 
       updateFolder: async (id, data) => {

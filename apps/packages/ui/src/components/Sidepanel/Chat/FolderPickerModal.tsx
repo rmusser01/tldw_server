@@ -4,6 +4,7 @@ import type { TreeProps } from "antd"
 import { Folder, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useFolderStore, type FolderOperation } from "@/store/folder"
+import { describeChatFolderCreateRequestError } from "@/utils/server-error-message"
 
 type FolderPickerModalProps = {
   open: boolean
@@ -43,6 +44,9 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
     : undefined, [operation, isCurrent])
   React.useLayoutEffect(() => {
     if (open) lifetimeRef.current = lifetime
+    setIsCreating(false)
+    setIsSaving(false)
+    setNewFolderName("")
     return () => {
       if (lifetimeRef.current === lifetime) lifetimeRef.current = null
       if (scopedOperation) useFolderStore.getState().releaseServerData(scopedOperation)
@@ -67,15 +71,10 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
     ? serverDataScope === scopedOperation && isCurrent() && !isLoading && !error && folderApiAvailable === true
     : !isLoading
 
-  // Refresh folder data when modal opens
+  // Read once per picker lifetime. A scoped refresh resets availability while loading.
   React.useEffect(() => {
-    if (!open) return
-    if (scopedOperation) {
-      if (isCurrent()) void refreshFromServer(scopedOperation)
-    } else if (folderApiAvailable !== false) {
-      refreshFromServer()
-    }
-  }, [open, folderApiAvailable, refreshFromServer, scopedOperation, isCurrent])
+    if (open && isCurrent()) void refreshFromServer(scopedOperation)
+  }, [open, refreshFromServer, scopedOperation, isCurrent])
 
   // Pre-select the folders that already contain this conversation, once their
   // memberships are known.
@@ -126,18 +125,26 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
   }
 
   const handleCreateFolder = async () => {
-    if (!newFolderName.trim() || !ready || !isCurrent()) return
+    if (!newFolderName.trim() || !ready || !isCurrent() || isCreating) return
     setIsCreating(true)
+    let failure: unknown
     try {
       const created = await createFolder(newFolderName.trim(), undefined, scopedOperation)
       if (created && isCurrent()) {
         setNewFolderName("")
         // Auto-select the newly created folder
         setSelectedFolderIds((prev) => [...prev, created.id])
+        return
       }
+    } catch (error) {
+      failure = error
     } finally {
       if (isCurrent()) setIsCreating(false)
     }
+    if (!isCurrent()) return
+    const feedback = describeChatFolderCreateRequestError(failure, t)
+    message.error(feedback.copy)
+    if (feedback.checkList) void refreshFromServer(scopedOperation)
   }
 
   const handleSave = async () => {

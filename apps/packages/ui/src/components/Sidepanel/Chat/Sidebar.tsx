@@ -31,7 +31,7 @@ import { useServerChatHistory, type ServerChatHistoryItem } from "@/hooks/useSer
 import { PageAssistDatabase, watchOnDeviceHistoryChanges } from "@/db/dexie/chat"
 import type { HistoryInfo } from "@/db/dexie/types"
 import type { SidepanelChatOwner } from "@/hooks/useSidepanelChatOwner"
-import { useFolderStore } from "@/store/folder"
+import { useFolderStore, type FolderOperation } from "@/store/folder"
 import { runBulkDelete, useBulkChatOperations } from "@/hooks/useBulkChatOperations"
 import { useStorage } from "@plasmohq/storage/hook"
 import { useChatSurfaceCoordinatorStore } from "@/store/chat-surface-coordinator"
@@ -64,6 +64,12 @@ const clamp = (value: number, min: number, max: number) =>
 
 const BulkFolderPickerModal = React.lazy(() => import("./BulkFolderPickerModal"))
 const BulkTagPickerModal = React.lazy(() => import("./BulkTagPickerModal"))
+
+type TabFolderPicker = {
+  kind: "single" | "bulk"
+  conversationIds: string[]
+  operation: FolderOperation
+}
 
 /** A saved chat that went to Trash from this panel, for its Undo (XP-17). */
 type TrashedTabChat = { chatId: string; label: string }
@@ -469,7 +475,7 @@ export const SidepanelChatSidebar = ({
   )
   offerTabUndoRef.current = offerTabUndo
 
-  const renameTargetIsCurrent = React.useCallback((tab: SidepanelChatTab) =>
+  const tabIsCurrent = React.useCallback((tab: SidepanelChatTab) =>
     mountedRef.current &&
     (!owner || owner.isCurrent()) &&
     tabsRef.current.some((current) => isSameTabConversation(tab, current)), [owner])
@@ -477,14 +483,14 @@ export const SidepanelChatSidebar = ({
   const handleLoadRenameTitle = React.useCallback(
     async (tabId: string): Promise<string | null> => {
       const tab = tabs.find((item) => item.id === tabId)
-      if (!tab || !renameTargetIsCurrent(tab)) return null
+      if (!tab || !tabIsCurrent(tab)) return null
       const title = await readTabConversationTitle(
         tab,
         owner?.isCurrent() ? owner.snapshot.requestScope : undefined
       )
-      return renameTargetIsCurrent(tab) ? title : null
+      return tabIsCurrent(tab) ? title : null
     },
-    [owner, renameTargetIsCurrent, tabs]
+    [owner, tabIsCurrent, tabs]
   )
 
   const handleRename = React.useCallback(
@@ -495,7 +501,7 @@ export const SidepanelChatSidebar = ({
         message.error(unverifiedAccountMessage)
         return false
       }
-      const isCurrent = () => editorIsMounted() && renameTargetIsCurrent(tab)
+      const isCurrent = () => editorIsMounted() && tabIsCurrent(tab)
       try {
         const result = await renameTabConversation(
           tab,
@@ -517,7 +523,7 @@ export const SidepanelChatSidebar = ({
         }
       }
     },
-    [owner, queryClient, renameTab, renameTargetIsCurrent, t, tabs, unverifiedAccountMessage]
+    [owner, queryClient, renameTab, t, tabIsCurrent, tabs, unverifiedAccountMessage]
   )
 
   const handleDeleteTab = React.useCallback(
@@ -595,9 +601,12 @@ export const SidepanelChatSidebar = ({
     [setStatus]
   )
 
-  // Folder picker modal state
-  const [folderPickerOpen, setFolderPickerOpen] = React.useState(false)
-  const [folderPickerTabId, setFolderPickerTabId] = React.useState<string | null>(null)
+  const [folderPicker, setFolderPicker] = React.useState<TabFolderPicker | null>(null)
+  const folderPickerRef = React.useRef<TabFolderPicker | null>(null)
+  const handleFolderPickerClose = React.useCallback(() => {
+    folderPickerRef.current = null
+    setFolderPicker(null)
+  }, [])
 
   const debouncedSearchQuery = useDebounce(searchQuery, 250)
   const normalizedQuery = searchQuery.trim().toLowerCase()
@@ -738,7 +747,8 @@ export const SidepanelChatSidebar = ({
   // Bulk selection state
   const [selectionMode, setSelectionMode] = React.useState(false)
   const [selectedTabIds, setSelectedTabIds] = React.useState<string[]>([])
-  const [bulkFolderPickerOpen, setBulkFolderPickerOpen] = React.useState(false)
+  const selectedTabIdsRef = React.useRef(selectedTabIds)
+  selectedTabIdsRef.current = selectedTabIds
   const [bulkTagPickerOpen, setBulkTagPickerOpen] = React.useState(false)
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = React.useState(false)
   const [isBulkDeleting, setIsBulkDeleting] = React.useState(false)
@@ -754,17 +764,35 @@ export const SidepanelChatSidebar = ({
     shallow
   )
 
-  const handleAddToFolder = React.useCallback((tabId: string) => {
-    const tab = tabs.find((t) => t.id === tabId)
-    if (tab) {
-      setFolderPickerTabId(tab.serverChatId || tab.historyId)
-      setFolderPickerOpen(true)
+  const openFolderPicker = React.useCallback((
+    kind: TabFolderPicker["kind"],
+    targets: SidepanelChatTab[],
+    conversationIds: string[],
+    selectionIsCurrent: () => boolean = () => true
+  ) => {
+    if (!owner?.isCurrent()) {
+      message.error(unverifiedAccountMessage)
+      return
     }
-  }, [tabs])
+    if (!targets.every(tabIsCurrent)) return
+    const picker: TabFolderPicker = {
+      kind,
+      conversationIds,
+      operation: {
+        requestScope: owner.snapshot.requestScope,
+        isCurrent: () => folderPickerRef.current === picker && targets.every(tabIsCurrent) && selectionIsCurrent()
+      }
+    }
+    folderPickerRef.current = picker
+    setFolderPicker(picker)
+  }, [owner, tabIsCurrent, unverifiedAccountMessage])
 
-  const handleFolderPickerClose = React.useCallback(() => {
-    setFolderPickerOpen(false)
-  }, [])
+  const handleAddToFolder = React.useCallback((tabId: string) => {
+    const tab = tabs.find((item) => item.id === tabId)
+    if (!tab) return
+    const chatId = tab.serverChatId || tab.historyId
+    openFolderPicker("single", [tab], chatId ? [chatId] : [])
+  }, [openFolderPicker, tabs])
 
   // CS-09: a tab bound to a server chat exports from the server, so a chat
   // saved only there (most chats since D7) can be exported; a device-only tab
@@ -826,7 +854,7 @@ export const SidepanelChatSidebar = ({
       const isSelected = selectedTabIds.includes(tab.id)
       const row = (
         <div
-          key={JSON.stringify([tab.id, tab.serverChatId, tab.historyId, owner?.ownerKey])}
+          key={tab.id}
           className={classNames(
             "flex items-center justify-between rounded-md",
             itemClass,
@@ -903,7 +931,7 @@ export const SidepanelChatSidebar = ({
 
       return (
         <ConversationContextMenu
-          key={tab.id}
+          key={JSON.stringify([tab.id, tab.serverChatId, tab.historyId, owner?.ownerKey])}
           tab={tab}
           onRename={handleRename}
           loadRenameTitle={handleLoadRenameTitle}
@@ -925,6 +953,7 @@ export const SidepanelChatSidebar = ({
       itemClass,
       selectionMode,
       selectedTabIds,
+      owner?.ownerKey,
       t,
       togglePinned,
       toggleTabSelected,
@@ -1091,6 +1120,16 @@ export const SidepanelChatSidebar = ({
     [selectedTabs]
   )
 
+  const setBulkFolderPickerOpen = React.useCallback((nextOpen: boolean) => {
+    if (!nextOpen) {
+      if (folderPickerRef.current?.kind === "bulk") handleFolderPickerClose()
+      return
+    }
+    const revision = bulkActionRevisionRef.current
+    openFolderPicker("bulk", selectedTabs, selectedConversationIds, () =>
+      selectedTabIdsRef.current === selectedTabIds && revision === bulkActionRevisionRef.current)
+  }, [handleFolderPickerClose, openFolderPicker, selectedConversationIds, selectedTabIds, selectedTabs])
+
   const { openBulkFolderPicker, openBulkTagPicker } =
     useBulkChatOperations({
       selectedConversationIds,
@@ -1099,6 +1138,13 @@ export const SidepanelChatSidebar = ({
       setBulkFolderPickerOpen,
       setBulkTagPickerOpen
     })
+
+  const activeFolderPicker = folderPicker?.operation.isCurrent() ? folderPicker : null
+  React.useLayoutEffect(() => {
+    if (folderPicker && !activeFolderPicker && folderPickerRef.current === folderPicker) {
+      handleFolderPickerClose()
+    }
+  }, [activeFolderPicker, folderPicker, handleFolderPickerClose])
 
   React.useEffect(() => {
     setSelectedTabIds((prev) => {
@@ -1112,11 +1158,11 @@ export const SidepanelChatSidebar = ({
       return unchanged ? prev : next
     })
     if (!selectionMode) {
-      setBulkFolderPickerOpen(false)
+      if (folderPickerRef.current?.kind === "bulk") handleFolderPickerClose()
       setBulkTagPickerOpen(false)
       setBulkDeleteConfirmOpen(false)
     }
-  }, [selectionMode, visibleTabIds])
+  }, [handleFolderPickerClose, selectionMode, visibleTabIds])
 
   const handleSelectAllVisible = React.useCallback(() => {
     retireBulkAction()
@@ -1139,10 +1185,6 @@ export const SidepanelChatSidebar = ({
     }
     void handleBulkDelete(initiator)
   }
-
-  const handleBulkFolderPickerClose = React.useCallback(() => {
-    setBulkFolderPickerOpen(false)
-  }, [])
 
   const handleBulkTagPickerClose = React.useCallback(() => {
     setBulkTagPickerOpen(false)
@@ -1605,19 +1647,26 @@ export const SidepanelChatSidebar = ({
         <ModeToggle />
       </div>
 
-      <FolderPickerModal
-        open={folderPickerOpen}
-        onClose={handleFolderPickerClose}
-        conversationId={folderPickerTabId}
-      />
+      {activeFolderPicker?.kind === "single" && (
+        <FolderPickerModal
+          open
+          onClose={handleFolderPickerClose}
+          conversationId={activeFolderPicker.conversationIds[0] ?? null}
+          operation={activeFolderPicker.operation}
+        />
+      )}
 
       <React.Suspense fallback={null}>
-        {bulkFolderPickerOpen && (
+        {activeFolderPicker?.kind === "bulk" && (
           <BulkFolderPickerModal
-            open={bulkFolderPickerOpen}
-            conversationIds={selectedConversationIds}
-            onClose={handleBulkFolderPickerClose}
-            onSuccess={clearSelection}
+            open
+            conversationIds={activeFolderPicker.conversationIds}
+            operation={activeFolderPicker.operation}
+            onClose={handleFolderPickerClose}
+            onSuccess={() => {
+              handleFolderPickerClose()
+              clearSelection()
+            }}
           />
         )}
         {bulkTagPickerOpen && (
