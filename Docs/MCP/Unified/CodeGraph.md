@@ -140,6 +140,8 @@ Foreground runs are bounded by file count, total bytes, per-file size, and wall-
 
 A `partial` run retains the last recorded graph for paths it could not inspect and for languages with missing parsers. The counters report skipped work, and the error summary lists filesystem failures. An incomplete directory scan defers deletion until a successful scan. A binary or oversized source appears in `codegraph.files` with status `binary` or `too_large` and zero symbols. A later sync indexes it again when it becomes eligible.
 
+For JavaScript and TypeScript, CodeGraph uses the nearest `tsconfig.json` or `jsconfig.json` inside the workspace to resolve import aliases. Both support comments and trailing commas. Each index or sync discovers project settings afresh. A malformed config produces a file-level diagnostic for sources that use it, and other projects continue indexing.
+
 ## Jobs-Backed Indexing
 
 Use `mode: "job"` or `mode: "background"` when indexing should be queued through the core Jobs system:
