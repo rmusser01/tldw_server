@@ -298,6 +298,193 @@ async def test_async_worker_binds_recipe_services_to_durable_owner(
         assert opened == []
 
 
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def snapshot_db(request, tmp_path):
+    if request.param == "sqlite":
+        yield EvaluationsDatabase(str(tmp_path / "snapshot.db"))
+        return
+
+    from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
+
+    backend = PostgreSQLBackend(request.getfixturevalue("pg_database_config"))
+    try:
+        yield EvaluationsDatabase(None, backend=backend)
+    finally:
+        backend.get_pool().close_all()
+
+
+def _snapshot_samples():
+    return [
+        {"input": "first", "expected": "A", "sample_id": "one"},
+        {"input": "draft", "synthetic_eval": {"review_state": "draft", "promotion_state": "promoted"}},
+        {"input": "pending", "metadata": {"synthetic_eval": {"review_state": "approved"}}},
+        {
+            "input": "second",
+            "expected": "B",
+            "sample_id": "two",
+            "metadata": {"synthetic_eval": {"review_state": "approved", "promotion_state": "promoted"}},
+        },
+    ]
+
+
+def test_queued_snapshot_matches_inline_after_source_changes_and_retry(snapshot_db, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_service import RecipeRunNotFoundError
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    db = snapshot_db
+    owner = "42"
+    service = RecipeRunsService(db=db, user_id=owner)
+    other = RecipeRunsService(db=db, user_id="73")
+    rows = _snapshot_samples()
+    dataset_id = db.create_dataset("source", rows, created_by=owner)
+    launch = {"recipe_id": "summarization_quality", "run_config": _run_config()}
+    with pytest.raises(ValueError, match="not found"):
+        other.create_run(**launch, dataset_id=dataset_id)
+    persisted = service.create_run(**launch, dataset_id=dataset_id)
+    inline = service.create_run(**launch, dataset=rows)
+    assert persisted.dataset_content_hash == inline.dataset_content_hash
+    assert persisted.metadata["inline_dataset"] is None
+    with pytest.raises(RecipeRunNotFoundError):
+        other.get_run(persisted.run_id)
+
+    jobs = JobManager(tmp_path / "jobs.db", backend="sqlite")
+
+    def enqueue(run):
+        job_id = enqueue_recipe_run(run, owner_user_id=owner, job_manager=jobs)
+        return jobs.get_job(int(job_id), owner_user_id=owner)
+
+    queued = enqueue(persisted)
+    queued_inline = enqueue(inline)
+    assert set(queued["payload"]) == {"run_id", "recipe_id", "owner_user_id"}
+    # The dataset API has no edit endpoint. Exercise a persisted source revision
+    # directly before the first attempt, then delete it before the retry.
+    with db.get_connection() as conn:
+        conn.cursor().execute(
+            "UPDATE datasets SET samples = ?, sample_count = 1 WHERE id = ?",
+            ('[{"input":"later revision","expected":"changed"}]', dataset_id),
+        )
+        conn.commit()
+    assert db.get_dataset(dataset_id, created_by=owner)["samples"][0]["input"] == "later revision"
+    calls = []
+
+    def generate(*, source_text, **kwargs):
+        calls.append(source_text)
+        if len(calls) == 1:
+            raise TimeoutError("temporary generation failure")
+        return "summary"
+
+    monkeypatch.setattr(worker, "_generate_summary_for_candidate", generate)
+    monkeypatch.setattr(worker, "_score_summary_with_geval", lambda **kwargs: {"metrics": {"relevance": 4}})
+    with pytest.raises(RecipeRunJobError) as retry:
+        handle_recipe_run_job(queued, db=db)
+    assert retry.value.retryable
+    assert db.get_recipe_run(persisted.run_id).status is RunStatus.PENDING
+    assert db.delete_dataset(dataset_id, created_by=owner)
+    for job in (queued, queued_inline):
+        assert handle_recipe_run_job(job, db=db)["status"] == "completed"
+        record = service.get_run(job["payload"]["run_id"])
+        results = record.metadata["candidate_results"][0]["sample_results"]
+        assert [row["sample_id"] for row in results] == ["one", "two"]
+    assert calls == ["first", "first", "second", "first", "second"]
+
+
+@pytest.mark.parametrize("legacy_state", ["unchanged", "stale", "hashless", "foreign"])
+def test_historical_id_only_run_checks_approved_content_before_generation(tmp_path, monkeypatch, legacy_state):
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+    from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import build_dataset_content_hash
+
+    db, _, owner = _service(tmp_path)
+    rows = _snapshot_samples()
+    dataset_id = db.create_dataset("source", rows, created_by="another" if legacy_state == "foreign" else owner)
+    digest = build_dataset_content_hash([rows[0], rows[-1]])
+    if legacy_state == "stale":
+        digest = build_dataset_content_hash([rows[-1], rows[0]])
+    run_id = db.create_recipe_run(
+        recipe_id="summarization_quality",
+        recipe_version="1",
+        dataset_snapshot_ref=f"{dataset_id}@v1",
+        dataset_content_hash=None if legacy_state == "hashless" else digest,
+        metadata={
+            "owner_user_id": owner,
+            "dataset_id": dataset_id,
+            "run_config": _run_config(),
+            "dataset_mode": "labeled",
+        },
+    )
+    job = {"owner_user_id": owner, "payload": {"recipe_id": "summarization_quality", "run_id": run_id}}
+    calls = []
+    monkeypatch.setattr(
+        worker, "_generate_summary_for_candidate", lambda source_text, **kwargs: calls.append(source_text) or "summary"
+    )
+    monkeypatch.setattr(worker, "_score_summary_with_geval", lambda **kwargs: {"metrics": {"relevance": 4}})
+    if legacy_state == "unchanged":
+        assert handle_recipe_run_job(job, db=db)["status"] == "completed"
+        assert calls == ["first", "second"]
+    else:
+        with pytest.raises(RecipeRunJobError) as failure:
+            handle_recipe_run_job(job, db=db)
+        assert not failure.value.retryable
+        assert not calls
+        assert db.get_recipe_run(run_id).status is RunStatus.FAILED
+
+
+def test_enqueue_failure_keeps_validated_embedding_query_batch(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import mark_recipe_run_enqueue_failure
+
+    db, service, owner = _service(tmp_path)
+    samples = _embeddings_dataset()
+    draft = {**samples[0], "query_id": "draft", "synthetic_eval": {"review_state": "draft"}}
+    dataset_id = db.create_dataset("source", [samples[0], draft, samples[1]], created_by=owner)
+    run = service.create_run("embeddings_model_selection", dataset_id=dataset_id, run_config=_embeddings_run_config())
+    mark_recipe_run_enqueue_failure(service, run)
+    assert db.delete_dataset(dataset_id, created_by=owner)
+    seen = []
+
+    def inspect_config(*, name, config, created_by):
+        seen.extend(query["text"] for query in config["queries"])
+        raise TimeoutError("A/B store temporarily unavailable")
+
+    monkeypatch.setattr(db, "create_abtest", inspect_config)
+    job = {"owner_user_id": owner, "payload": {"recipe_id": run.recipe_id, "run_id": run.run_id}}
+    with pytest.raises(RecipeRunJobError, match="A/B store temporarily unavailable"):
+        worker.handle_recipe_run_job(job, db=db)
+    assert seen == [sample["input"] for sample in samples]
+    assert db.get_recipe_run(run.run_id).status is RunStatus.PENDING
+
+
+def test_recipe_metadata_update_preserves_captured_rows(snapshot_db):
+    db = snapshot_db
+    owner = "42"
+    service = RecipeRunsService(db=db, user_id=owner)
+    rows = _snapshot_samples()
+    dataset_id = db.create_dataset("source", rows, created_by=owner)
+    run = service.create_run("summarization_quality", dataset_id=dataset_id, run_config=_run_config())
+    assert db.update_recipe_run(run.run_id, metadata={**run.metadata, "audit": "recorded"})
+    stored = db.get_recipe_run(run.run_id)
+    assert stored.metadata["audit"] == "recorded"
+    assert stored.metadata["inline_dataset"] == [rows[0], rows[-1]]
+
+
+def test_captured_inline_rows_survive_native_numeric_round_trip(snapshot_db, monkeypatch):
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+
+    db = snapshot_db
+    owner = "42"
+    service = RecipeRunsService(db=db, user_id=owner)
+    rows = [{"input": "original", "expected": "answer", "metadata": {"large_score": 1e20, "offset": -0.0}}]
+    run = service.create_run("summarization_quality", dataset=rows, run_config=_run_config())
+    job = {"owner_user_id": owner, "payload": {"recipe_id": run.recipe_id, "run_id": run.run_id}}
+    calls = []
+    monkeypatch.setattr(
+        worker, "_generate_summary_for_candidate", lambda source_text, **kw: calls.append(source_text) or "summary"
+    )
+    monkeypatch.setattr(worker, "_score_summary_with_geval", lambda **kw: {"metrics": {"relevance": 4}})
+    assert handle_recipe_run_job(job, db=db)["status"] == "completed"
+    assert calls == ["original"]
+
+
 def test_explicit_recipe_owner_must_agree_with_durable_owner():
     job = {
         "owner_user_id": "42",
@@ -1446,190 +1633,3 @@ async def test_start_recipe_run_jobs_worker_forwards_caller_owned_stop_event(mon
 
     stop_event.set()
     await asyncio.wait_for(task, timeout=1)
-
-
-@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
-def snapshot_db(request, tmp_path):
-    if request.param == "sqlite":
-        yield EvaluationsDatabase(str(tmp_path / "snapshot.db"))
-        return
-
-    from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
-
-    backend = PostgreSQLBackend(request.getfixturevalue("pg_database_config"))
-    try:
-        yield EvaluationsDatabase(None, backend=backend)
-    finally:
-        backend.get_pool().close_all()
-
-
-def _snapshot_samples():
-    return [
-        {"input": "first", "expected": "A", "sample_id": "one"},
-        {"input": "draft", "synthetic_eval": {"review_state": "draft", "promotion_state": "promoted"}},
-        {"input": "pending", "metadata": {"synthetic_eval": {"review_state": "approved"}}},
-        {
-            "input": "second",
-            "expected": "B",
-            "sample_id": "two",
-            "metadata": {"synthetic_eval": {"review_state": "approved", "promotion_state": "promoted"}},
-        },
-    ]
-
-
-def test_queued_snapshot_matches_inline_after_source_changes_and_retry(snapshot_db, tmp_path, monkeypatch):
-    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
-    from tldw_Server_API.app.core.Evaluations.recipe_runs_service import RecipeRunNotFoundError
-    from tldw_Server_API.app.core.Jobs.manager import JobManager
-
-    db = snapshot_db
-    owner = "42"
-    service = RecipeRunsService(db=db, user_id=owner)
-    other = RecipeRunsService(db=db, user_id="73")
-    rows = _snapshot_samples()
-    dataset_id = db.create_dataset("source", rows, created_by=owner)
-    launch = {"recipe_id": "summarization_quality", "run_config": _run_config()}
-    with pytest.raises(ValueError, match="not found"):
-        other.create_run(**launch, dataset_id=dataset_id)
-    persisted = service.create_run(**launch, dataset_id=dataset_id)
-    inline = service.create_run(**launch, dataset=rows)
-    assert persisted.dataset_content_hash == inline.dataset_content_hash
-    assert persisted.metadata["inline_dataset"] is None
-    with pytest.raises(RecipeRunNotFoundError):
-        other.get_run(persisted.run_id)
-
-    jobs = JobManager(tmp_path / "jobs.db", backend="sqlite")
-
-    def enqueue(run):
-        job_id = enqueue_recipe_run(run, owner_user_id=owner, job_manager=jobs)
-        return jobs.get_job(int(job_id), owner_user_id=owner)
-
-    queued = enqueue(persisted)
-    queued_inline = enqueue(inline)
-    assert set(queued["payload"]) == {"run_id", "recipe_id", "owner_user_id"}
-    # The dataset API has no edit endpoint. Exercise a persisted source revision
-    # directly before the first attempt, then delete it before the retry.
-    with db.get_connection() as conn:
-        conn.cursor().execute(
-            "UPDATE datasets SET samples = ?, sample_count = 1 WHERE id = ?",
-            ('[{"input":"later revision","expected":"changed"}]', dataset_id),
-        )
-        conn.commit()
-    assert db.get_dataset(dataset_id, created_by=owner)["samples"][0]["input"] == "later revision"
-    calls = []
-
-    def generate(*, source_text, **kwargs):
-        calls.append(source_text)
-        if len(calls) == 1:
-            raise TimeoutError("temporary generation failure")
-        return "summary"
-
-    monkeypatch.setattr(worker, "_generate_summary_for_candidate", generate)
-    monkeypatch.setattr(worker, "_score_summary_with_geval", lambda **kwargs: {"metrics": {"relevance": 4}})
-    with pytest.raises(RecipeRunJobError) as retry:
-        handle_recipe_run_job(queued, db=db)
-    assert retry.value.retryable
-    assert db.get_recipe_run(persisted.run_id).status is RunStatus.PENDING
-    assert db.delete_dataset(dataset_id, created_by=owner)
-    for job in (queued, queued_inline):
-        assert handle_recipe_run_job(job, db=db)["status"] == "completed"
-        record = service.get_run(job["payload"]["run_id"])
-        results = record.metadata["candidate_results"][0]["sample_results"]
-        assert [row["sample_id"] for row in results] == ["one", "two"]
-    assert calls == ["first", "first", "second", "first", "second"]
-
-
-@pytest.mark.parametrize("legacy_state", ["unchanged", "stale", "hashless", "foreign"])
-def test_historical_id_only_run_checks_approved_content_before_generation(tmp_path, monkeypatch, legacy_state):
-    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
-    from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import build_dataset_content_hash
-
-    db, _, owner = _service(tmp_path)
-    rows = _snapshot_samples()
-    dataset_id = db.create_dataset("source", rows, created_by="another" if legacy_state == "foreign" else owner)
-    digest = build_dataset_content_hash([rows[0], rows[-1]])
-    if legacy_state == "stale":
-        digest = build_dataset_content_hash([rows[-1], rows[0]])
-    run_id = db.create_recipe_run(
-        recipe_id="summarization_quality",
-        recipe_version="1",
-        dataset_snapshot_ref=f"{dataset_id}@v1",
-        dataset_content_hash=None if legacy_state == "hashless" else digest,
-        metadata={
-            "owner_user_id": owner,
-            "dataset_id": dataset_id,
-            "run_config": _run_config(),
-            "dataset_mode": "labeled",
-        },
-    )
-    job = {"owner_user_id": owner, "payload": {"recipe_id": "summarization_quality", "run_id": run_id}}
-    calls = []
-    monkeypatch.setattr(
-        worker, "_generate_summary_for_candidate", lambda source_text, **kwargs: calls.append(source_text) or "summary"
-    )
-    monkeypatch.setattr(worker, "_score_summary_with_geval", lambda **kwargs: {"metrics": {"relevance": 4}})
-    if legacy_state == "unchanged":
-        assert handle_recipe_run_job(job, db=db)["status"] == "completed"
-        assert calls == ["first", "second"]
-    else:
-        with pytest.raises(RecipeRunJobError) as failure:
-            handle_recipe_run_job(job, db=db)
-        assert not failure.value.retryable
-        assert not calls
-        assert db.get_recipe_run(run_id).status is RunStatus.FAILED
-
-
-def test_enqueue_failure_keeps_validated_embedding_query_batch(tmp_path, monkeypatch):
-    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
-    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import mark_recipe_run_enqueue_failure
-
-    db, service, owner = _service(tmp_path)
-    samples = _embeddings_dataset()
-    draft = {**samples[0], "query_id": "draft", "synthetic_eval": {"review_state": "draft"}}
-    dataset_id = db.create_dataset("source", [samples[0], draft, samples[1]], created_by=owner)
-    run = service.create_run("embeddings_model_selection", dataset_id=dataset_id, run_config=_embeddings_run_config())
-    mark_recipe_run_enqueue_failure(service, run)
-    assert db.delete_dataset(dataset_id, created_by=owner)
-    seen = []
-
-    def inspect_config(*, name, config, created_by):
-        seen.extend(query["text"] for query in config["queries"])
-        raise TimeoutError("A/B store temporarily unavailable")
-
-    monkeypatch.setattr(db, "create_abtest", inspect_config)
-    job = {"owner_user_id": owner, "payload": {"recipe_id": run.recipe_id, "run_id": run.run_id}}
-    with pytest.raises(RecipeRunJobError, match="A/B store temporarily unavailable"):
-        worker.handle_recipe_run_job(job, db=db)
-    assert seen == [sample["input"] for sample in samples]
-    assert db.get_recipe_run(run.run_id).status is RunStatus.PENDING
-
-
-def test_recipe_metadata_update_preserves_captured_rows(snapshot_db):
-    db = snapshot_db
-    owner = "42"
-    service = RecipeRunsService(db=db, user_id=owner)
-    rows = _snapshot_samples()
-    dataset_id = db.create_dataset("source", rows, created_by=owner)
-    run = service.create_run("summarization_quality", dataset_id=dataset_id, run_config=_run_config())
-    assert db.update_recipe_run(run.run_id, metadata={**run.metadata, "audit": "recorded"})
-    stored = db.get_recipe_run(run.run_id)
-    assert stored.metadata["audit"] == "recorded"
-    assert stored.metadata["inline_dataset"] == [rows[0], rows[-1]]
-
-
-def test_captured_inline_rows_survive_native_numeric_round_trip(snapshot_db, monkeypatch):
-    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
-
-    db = snapshot_db
-    owner = "42"
-    service = RecipeRunsService(db=db, user_id=owner)
-    rows = [{"input": "original", "expected": "answer", "metadata": {"large_score": 1e20, "offset": -0.0}}]
-    run = service.create_run("summarization_quality", dataset=rows, run_config=_run_config())
-    job = {"owner_user_id": owner, "payload": {"recipe_id": run.recipe_id, "run_id": run.run_id}}
-    calls = []
-    monkeypatch.setattr(
-        worker, "_generate_summary_for_candidate", lambda source_text, **kw: calls.append(source_text) or "summary"
-    )
-    monkeypatch.setattr(worker, "_score_summary_with_geval", lambda **kw: {"metrics": {"relevance": 4}})
-    assert handle_recipe_run_job(job, db=db)["status"] == "completed"
-    assert calls == ["original"]
