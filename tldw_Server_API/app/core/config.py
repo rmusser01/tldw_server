@@ -151,6 +151,13 @@ def _env_or_config_value(
     return str(resolved.value).strip() if resolved.source == "env" else resolved.value
 
 
+def _unquote_ini_token(value: str) -> str:
+    """Accept a matching pair of literal quotes around a legacy provider token."""
+    if len(value) >= 2 and value[0] in {"'", '"'} and value[-1] == value[0]:
+        return value[1:-1]
+    return value
+
+
 def _first_config_option_value(
     config_parser_object: configparser.ConfigParser,
     section: str,
@@ -1766,7 +1773,7 @@ def load_settings():
                         ),
                         "CLAIMS_EMBED_MODEL_ID": (
                             _env.get("CLAIMS_EMBED_MODEL_ID") if _env.get("CLAIMS_EMBED_MODEL_ID") is not None else (
-                                _cp.get('Claims', 'CLAIMS_EMBED_MODEL_ID', fallback='') if _cp else ''
+                                _unquote_ini_token(_cp.get('Claims', 'CLAIMS_EMBED_MODEL_ID', fallback='')) if _cp else ''
                             )
                         ),
                         "CLAIMS_CLUSTER_METHOD": (
@@ -4772,7 +4779,9 @@ def _build_and_log_configs(
         google_ui_language = config_parser_object.get('Search-Engines', 'google_ui_language', fallback='en')
         google_limit_search_results_to_language = config_parser_object.get('Search-Engines', 'google_limit_search_results_to_language', fallback='')
         google_default_search_results = config_parser_object.get('Search-Engines', 'google_default_search_results', fallback='10')
-        google_safe_search = config_parser_object.get('Search-Engines', 'google_safe_search', fallback='active')
+        google_safe_search = _unquote_ini_token(
+            config_parser_object.get('Search-Engines', 'google_safe_search', fallback='active')
+        )
         google_enable_site_search = config_parser_object.get('Search-Engines', 'google_enable_site_search', fallback='0')
         google_site_search_include = config_parser_object.get('Search-Engines', 'google_site_search_include', fallback='')
         google_site_search_exclude = config_parser_object.get('Search-Engines', 'google_site_search_exclude', fallback='')
