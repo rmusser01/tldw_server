@@ -279,7 +279,8 @@ class RecipeRunsService:
             ]
             if launch_errors:
                 joined = "; ".join(launch_errors)
-                raise ValueError(f"Run config validation failed: {joined}")
+                error_type = getattr(recipe, "launch_validation_error_type", ValueError)
+                raise error_type(f"Run config validation failed: {joined}")
         validation_metadata = {
             key: value
             for key, value in validation.items()
