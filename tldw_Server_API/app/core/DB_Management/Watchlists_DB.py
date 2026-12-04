@@ -65,6 +65,7 @@ from tldw_Server_API.app.core.Watchlists.briefing_delivery_state import (
     aggregate_delivery_stage,
     aggregate_delivery_status,
 )
+from tldw_Server_API.app.core.exceptions import WatchlistSourceConflictError
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError as _DatabaseError, UniqueConstraintError
 from .backends.factory import DatabaseBackendFactory
@@ -214,6 +215,7 @@ class SourceRow:
     tags: list[str]
     was_created: bool = False
     last_success_at: str | None = None
+    was_attached: bool = False
 
 
 @dataclass
@@ -1843,12 +1845,31 @@ class WatchlistsDatabase:
         )
         return self.get_watchlist(watchlist_id)
 
-    def add_source_to_watchlist(self, watchlist_id: int, source_id: int) -> None:
+    def add_source_to_watchlist(
+        self, watchlist_id: int, source_id: int, *, expected_source: SourceRow | None = None
+    ) -> bool:
+        """Attach a source and report whether this call inserted the membership."""
         self.get_watchlist(watchlist_id)
-        self.get_source(source_id)
         now = _utcnow_iso()
+        if expected_source is not None:
+            result = self.backend.execute(
+                """
+                INSERT INTO watchlist_sources (watchlist_id, source_id, created_at)
+                SELECT ?, id, ? FROM sources
+                WHERE id = ? AND user_id = ? AND url = ? AND source_type = ?
+                ON CONFLICT(watchlist_id, source_id) DO NOTHING
+                """,
+                (watchlist_id, now, source_id, self.user_id, expected_source.url, expected_source.source_type),
+            )
+            if result.rowcount == 0:
+                current = self.get_source_by_url(expected_source.url)
+                if current is None or current.id != source_id or current.source_type != expected_source.source_type:
+                    raise WatchlistSourceConflictError("The source URL or type changed. Reload the source and try again.")
+            return result.rowcount > 0
+
+        self.get_source(source_id)
         try:
-            self.backend.execute(
+            result = self.backend.execute(
                 """
                 INSERT INTO watchlist_sources (watchlist_id, source_id, created_at)
                 VALUES (?, ?, ?)
@@ -1857,7 +1878,7 @@ class WatchlistsDatabase:
                 (watchlist_id, source_id, now),
             )
         except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-            self.backend.execute(
+            result = self.backend.execute(
                 """
                 INSERT INTO watchlist_sources (watchlist_id, source_id, created_at)
                 SELECT ?, ?, ?
@@ -1867,6 +1888,16 @@ class WatchlistsDatabase:
                 """,
                 (watchlist_id, source_id, now, watchlist_id, source_id),
             )
+        return result.rowcount > 0
+
+    def detach_source_from_watchlist(self, watchlist_id: int, source_id: int) -> None:
+        """Remove this watchlist's membership for a source owned by the same user."""
+        self.get_watchlist(watchlist_id)
+        self.get_source(source_id)
+        self.backend.execute(
+            "DELETE FROM watchlist_sources WHERE watchlist_id = ? AND source_id = ?",
+            (watchlist_id, source_id),
+        )
 
     def list_watchlist_sources(
         self,
@@ -2152,10 +2183,12 @@ class WatchlistsDatabase:
             # Look up existing source for idempotency
             try:
                 row = self.backend.execute(
-                    "SELECT id FROM sources WHERE user_id = ? AND url = ?",
+                    "SELECT id, source_type FROM sources WHERE user_id = ? AND url = ?",
                     (self.user_id, url),
                 ).first
                 if row and row.get("id") is not None:
+                    if row["source_type"] != source_type:
+                        raise WatchlistSourceConflictError()
                     sid = int(row.get("id"))
                 else:
                     raise
@@ -2190,9 +2223,10 @@ class WatchlistsDatabase:
                         (sid, gid, sid, gid),
                     )
         target_watchlist_id = int(watchlist_id) if watchlist_id is not None else int(self.ensure_default_watchlist().id)
-        self.add_source_to_watchlist(target_watchlist_id, sid)
+        was_attached = self.add_source_to_watchlist(target_watchlist_id, sid)
         row = self.get_source(sid)
         row.was_created = created_new
+        row.was_attached = was_attached
         return row
 
     def get_source_by_url(self, url: str) -> SourceRow | None:
@@ -2374,7 +2408,10 @@ class WatchlistsDatabase:
             out.append(SourceRow(tags=tags_map.get(sid, []), **r))  # type: ignore[arg-type]
         return out, total
 
-    def update_source(self, source_id: int, patch: dict[str, Any]) -> SourceRow:
+    def update_source(
+        self, source_id: int, patch: dict[str, Any], *, expected_source: SourceRow | None = None
+    ) -> SourceRow:
+        """Apply a patch, optionally requiring the URL and type used for feed validation."""
         if not patch:
             return self.get_source(source_id)
         fields = []
@@ -2395,10 +2432,16 @@ class WatchlistsDatabase:
             fields.append("updated_at = ?")
             params.append(_utcnow_iso())
             params.extend([source_id, self.user_id])
-            self.backend.execute(
-                f"UPDATE sources SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
+            where = "id = ? AND user_id = ?"
+            if expected_source is not None:
+                where += " AND url = ? AND source_type = ?"
+                params.extend((expected_source.url, expected_source.source_type))
+            result = self.backend.execute(
+                f"UPDATE sources SET {', '.join(fields)} WHERE {where}",  # nosec B608
                 tuple(params),
             )
+            if expected_source is not None and result.rowcount == 0:
+                raise WatchlistSourceConflictError("The source URL or type changed. Reload the source and try again.")
         # tags/group updates handled via separate helpers
         return self.get_source(source_id)
 

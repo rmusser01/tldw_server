@@ -61,6 +61,7 @@ import type {
   WatchlistStatus,
   WatchlistTab
 } from "@/types/watchlists"
+import { getWizardSourceLink, type RecordCreatedSource } from "./OverviewTab/pipeline-wizard-sources"
 import {
   WatchlistSetupWizard,
   type WatchlistSetupCompleteResult
@@ -611,7 +612,8 @@ const WatchlistsPage: React.FC = () => {
 
   const createSetupSources = useCallback(async (
     watchlistId: number,
-    sources: WatchlistSourceCreate[]
+    sources: WatchlistSourceCreate[],
+    recordCreated: RecordCreatedSource
   ): Promise<number[]> => {
     const scopedSources = sources.map((source) => ({
       ...source,
@@ -621,6 +623,7 @@ const WatchlistsPage: React.FC = () => {
     if (scopedSources.length === 0) return []
     if (scopedSources.length === 1) {
       const created = await createWatchlistSource(scopedSources[0])
+      recordCreated(0, created.id, getWizardSourceLink(created))
       return [created.id]
     }
 
@@ -629,8 +632,18 @@ const WatchlistsPage: React.FC = () => {
       .filter((item) => item.status === "created" && typeof item.id === "number")
       .map((item) => item.id as number)
 
+    response.items.forEach((item, index) => {
+      if (item.status === "created" && typeof item.id === "number") {
+        recordCreated(index, item.id, getWizardSourceLink(item))
+      }
+    })
     if (createdIds.length !== scopedSources.length) {
-      throw new Error(t("watchlists:setupWizard.errors.sources", "Failed to create all Watchlist sources"))
+      const rejected = response.items.find((item) => item.status === "error")
+      throw new Error(
+        rejected?.error
+          ? `${rejected.url} — ${rejected.error}`
+          : t("watchlists:setupWizard.errors.sources", "Failed to create all Watchlist sources")
+      )
     }
 
     return createdIds

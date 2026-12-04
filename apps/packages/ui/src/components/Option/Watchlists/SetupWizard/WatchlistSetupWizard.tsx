@@ -29,7 +29,11 @@ import {
   type PipelineWizardSourceBinding,
   type PipelineWizardDraft
 } from "../OverviewTab/pipeline-wizard-state"
-import { syncPipelineWizardSources, testPipelineWizardSources } from "../OverviewTab/pipeline-wizard-sources"
+import {
+  syncPipelineWizardSources,
+  testPipelineWizardSources,
+  type RecordCreatedSource
+} from "../OverviewTab/pipeline-wizard-sources"
 import {
   toPipelineJobCreatePayload,
   toPipelineTestJobCreatePayload
@@ -55,7 +59,11 @@ export interface WatchlistSetupWizardProps {
   sources?: WatchlistSource[]
   onCancel: () => void
   onCreateWatchlist: (payload: WatchlistCreate) => Promise<WatchlistContainer>
-  onCreateSources: (watchlistId: number, sources: WatchlistSourceCreate[]) => Promise<number[]>
+  onCreateSources: (
+    watchlistId: number,
+    sources: WatchlistSourceCreate[],
+    recordCreated: RecordCreatedSource
+  ) => Promise<number[]>
   onUpdateSource: (sourceId: number, source: WatchlistSourceUpdate) => Promise<WatchlistSource>
   onCreateJob: (watchlistId: number, job: WatchlistJobCreate) => Promise<WatchlistJob>
   onUpdateJob: (jobId: number, job: WatchlistJobCreate | { active: true }) => Promise<WatchlistJob>
@@ -174,8 +182,9 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
       watchlistId: watchlist.id,
       sessionKey: watchlist.id,
       binding: sourceBindingRef.current,
-      create: (payloads) => onCreateSources(watchlist.id, payloads),
-      update: onUpdateSource
+      create: (payloads, recordCreated) => onCreateSources(watchlist.id, payloads, recordCreated),
+      update: onUpdateSource,
+      savePartial: (partial) => { sourceBindingRef.current = partial }
     })
     sourceBindingRef.current = binding
     assertCurrentAccount(testOptions?.signal)

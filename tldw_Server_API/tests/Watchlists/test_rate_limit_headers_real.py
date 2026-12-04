@@ -11,6 +11,7 @@ pytestmark = pytest.mark.integration
 
 SCRIPT = r"""
 import os
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -29,7 +30,8 @@ app.add_middleware(RGSimpleMiddleware)
 app.include_router(wl.router, prefix=f"{API_V1_PREFIX}")
 app.dependency_overrides[get_request_user] = _override_user
 
-with TestClient(app) as c:
+publisher = AsyncMock(return_value=(b"<rss><channel/></rss>", "application/rss+xml"))
+with patch("tldw_Server_API.app.core.Watchlists.feed_validation._read_feed_document", publisher), TestClient(app) as c:
     token = uuid4().hex[:10]
     # Minimal OPML import; expect rate-limit headers from middleware/decorator
     opml = (

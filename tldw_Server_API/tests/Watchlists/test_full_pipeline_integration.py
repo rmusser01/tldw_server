@@ -180,11 +180,6 @@ def test_opml_import_and_export(client_with_user: TestClient):
     assert "gamma.example.com" in export_resp.text
 
 
-@pytest.mark.xfail(
-    reason="DatabaseError (UNIQUE constraint) not in _WATCHLISTS_NONCRITICAL_EXCEPTIONS — "
-    "re-import should return 200 with skipped=1 but currently raises unhandled error",
-    strict=False,
-)
 def test_opml_reimport_skips_duplicates(client_with_user: TestClient):
     """Re-importing same OPML should skip duplicates gracefully.
 
