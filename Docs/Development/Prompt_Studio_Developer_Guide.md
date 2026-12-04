@@ -30,6 +30,8 @@ Core tables (simplified; see migrations/DDL in `PromptStudioDatabase`):
 
 Common columns: `id`, `uuid`, timestamps, soft-delete flags, `client_id` for audit trail.
 
+SQLite full-text search indexes active projects, prompts, and test cases. The first open of a legacy database with FTS enabled rebuilds all three indexes from the stored records in one write transaction. Allow time for this on large stores. Setting `SKIP_PROMPT_STUDIO_FTS=true` defers installation or repair until a subsequent open with FTS enabled.
+
 ### DDL Snippets
 
 Prompts table (versioned):
