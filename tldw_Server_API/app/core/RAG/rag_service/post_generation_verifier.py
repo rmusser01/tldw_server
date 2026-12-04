@@ -529,20 +529,7 @@ class PostGenerationVerifier:
         outcome.claims = claims_payload
         outcome.summary = summary_payload
 
-        # Record metrics for unsupported and total claims
-        try:
-            from tldw_Server_API.app.core.Claims_Extraction.monitoring import record_postcheck_metrics
-            record_postcheck_metrics(total, unsupported)
-        except Exception:  # noqa: BLE001 - metrics best-effort
-            logger.debug("Post-generation verifier metrics recording failed")
-
-        if total > 0 and is_routable_claims_owner_id_text(user_id):
-            try:
-                from tldw_Server_API.app.core.Claims_Extraction.monitoring import record_workspace_postcheck
-
-                await asyncio.to_thread(record_workspace_postcheck, user_id, int(time.time()), total, unsupported)
-            except Exception:  # noqa: BLE001 - monitoring failures must not invalidate the verification
-                logger.warning("Could not persist workspace verification counts")
+        await _record_postcheck_telemetry(user_id, total, unsupported)
 
         # Decide if we should attempt a repair
         if ratio <= self._threshold or self._max_retries <= 0:
@@ -794,6 +781,24 @@ class PostGenerationVerifier:
             observe_histogram("rag_postcheck_duration_seconds", time.time() - start_ts, labels={"outcome": "unfixed"})
 
         return outcome
+
+
+async def _record_postcheck_telemetry(user_id: str | None, total: int, unsupported: int) -> None:
+    """Record post-check metrics and persist per-workspace verification counts."""
+    try:
+        from tldw_Server_API.app.core.Claims_Extraction.monitoring import record_postcheck_metrics
+
+        record_postcheck_metrics(total, unsupported)
+    except Exception:  # noqa: BLE001 - metrics best-effort
+        logger.debug("Post-generation verifier metrics recording failed")
+
+    if total > 0 and is_routable_claims_owner_id_text(user_id):
+        try:
+            from tldw_Server_API.app.core.Claims_Extraction.monitoring import record_workspace_postcheck
+
+            await asyncio.to_thread(record_workspace_postcheck, user_id, int(time.time()), total, unsupported)
+        except Exception:  # noqa: BLE001 - monitoring failures must not invalidate the verification
+            logger.warning("Could not persist workspace verification counts")
 
 
 async def _maybe_await(value):  # pragma: no cover - trivial helper

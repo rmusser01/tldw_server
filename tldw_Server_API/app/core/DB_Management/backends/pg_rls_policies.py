@@ -611,6 +611,21 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
     """Build owner policies safe to replay before study and Media tables exist."""
     stmts: list[str] = []
 
+    # Workspace verification counts stay owner-only, even for app admins.
+    stmts.append("""
+        DO $claims_verification_counts_rls$
+        BEGIN
+          IF to_regclass('claims_verification_counts') IS NULL THEN RETURN; END IF;
+          ALTER TABLE claims_verification_counts ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE claims_verification_counts FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS claims_verification_counts_owner ON claims_verification_counts;
+          CREATE POLICY claims_verification_counts_owner ON claims_verification_counts FOR ALL
+            USING (owner_user_id = NULLIF(current_setting('app.current_user_id', true), ''))
+            WITH CHECK (owner_user_id = NULLIF(current_setting('app.current_user_id', true), ''));
+        END
+        $claims_verification_counts_rls$;
+    """.strip())
+
     # Version migrations replay this set before post-migration study tables exist.
     study_owner = "client_id = current_setting('app.current_user_id', true)"
     for table in (

@@ -1658,6 +1658,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_response_format_contracts.py
               tldw_Server_API/tests/Claims/test_claims_review_*.py
+              tldw_Server_API/tests/Claims/test_workspace_verification_ratios.py
           - name: product-claims-service
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_cancellation_and_timeout.py
@@ -3427,6 +3428,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_response_format_contracts.py
               tldw_Server_API/tests/Claims/test_claims_review_*.py
+              tldw_Server_API/tests/Claims/test_workspace_verification_ratios.py
           - name: product-claims-service
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_cancellation_and_timeout.py
@@ -5002,6 +5004,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_response_format_contracts.py
               tldw_Server_API/tests/Claims/test_claims_review_*.py
+              tldw_Server_API/tests/Claims/test_workspace_verification_ratios.py
           - name: product-claims-service
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_cancellation_and_timeout.py
@@ -6481,6 +6484,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_response_format_contracts.py
               tldw_Server_API/tests/Claims/test_claims_review_*.py
+              tldw_Server_API/tests/Claims/test_workspace_verification_ratios.py
           - name: product-claims-service
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_cancellation_and_timeout.py
@@ -7951,6 +7955,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_response_format_contracts.py
               tldw_Server_API/tests/Claims/test_claims_review_*.py
+              tldw_Server_API/tests/Claims/test_workspace_verification_ratios.py
           - name: product-claims-service
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_cancellation_and_timeout.py
