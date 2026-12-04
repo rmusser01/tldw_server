@@ -9,6 +9,7 @@ labels:
 references:
 - https://github.com/rmusser01/tldw_server/issues/3132
 - https://github.com/rmusser01/tldw_server/pull/3735
+- https://github.com/rmusser01/tldw_server/pull/4333
 ---
 
 ## Description
@@ -28,6 +29,7 @@ The required workflow contract fails on dev and in #3735, the copy-lint PR for #
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The fix keeps the repository’s existing required RAG gate and its explicit test registry. It adds an existing integration test to the two inventories governed by TASK-13950.24. Plan: IMPLEMENTATION_PLAN_rag_retrieval_owner_ci_gate.md.
 Reproduced the missing-file contract on origin/dev 9eb144821c. Registered the existing owner regression in the Python gate inventory, the required workflow command, and the workflow JUnit verification list. 304 relevant workflow contract, path classifier, and owner regression tests passed with CI pytest settings. The JUnit module matching found all 10 owner cases with no failures or skips. Bandit and git diff --check passed. Independently reproduced the existing Embeddings shard inventory assertion, which reads unchanged .github/workflows/ci.yml and expects test_dedup_banding.py in a full-suite shard.
+Draft PR #4333. Trial merges succeeded with #3735, #4332, and #4240, and both workflow lists retained the registered owner regression in the trial trees.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
