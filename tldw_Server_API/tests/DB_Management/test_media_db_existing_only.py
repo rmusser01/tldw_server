@@ -1,10 +1,12 @@
 """Behavioral coverage for noncreating Media DB sessions."""
 
+import os
 import sqlite3
 from configparser import ConfigParser
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -24,7 +26,10 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     managed_media_database,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
-from tldw_Server_API.app.core.DB_Management.media_db.runtime import backend_resolution
+from tldw_Server_API.app.core.DB_Management.media_db.runtime import (
+    backend_resolution,
+    bootstrap_lifecycle_ops,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.factory import (
     MediaDbRuntimeConfig,
 )
@@ -273,7 +278,14 @@ def test_existing_only_malformed_database_fails_eagerly_without_schema_repairs(t
     assert pools[-1].get_stats()["closed"]
 
 
-@pytest.mark.parametrize("filename", ["spaces in name.db", "query?and#fragment.db"])
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "spaces in name.db",
+        "percent%and#fragment.db",
+        *(["query?and#fragment.db"] if os.name != "nt" else []),
+    ],
+)
 def test_existing_only_sqlite_uri_escapes_filename(tmp_path, filename):
     path = tmp_path / filename
     path.touch()
@@ -287,15 +299,95 @@ def test_existing_only_queries_cannot_recreate_a_deleted_database(tmp_path, meth
     path = tmp_path / "media.db"
     path.touch()
     with managed_media_database("42", db_path=str(path), existing_only=True) as db:
+        pool = db.backend.get_pool()
+        owned = pool.get_connection()
+        pool.clear_thread_local_connection()
+        assert not pool.get_stats()["closed"]
+        assert pool.get_stats()["active_connections"] == 0
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            owned.execute("SELECT 1")
         path.unlink()
-        try:
-            if method == "execute_query":
-                db.execute_query("SELECT 1")
-            else:
-                db.execute_many("CREATE TABLE forbidden (value TEXT)", [()])
-        except (sqlite3.Error, media_db_api.DatabaseError):
-            pass
+        with patch.object(pool, "_create_connection", wraps=pool._create_connection) as reopen:
+            try:
+                if method == "execute_query":
+                    db.execute_query("SELECT 1")
+                else:
+                    db.execute_many("CREATE TABLE forbidden (value TEXT)", [()])
+            except (sqlite3.Error, media_db_api.DatabaseError):
+                pass
+            assert reopen.call_count == 1
+        assert pool.db_path == path.as_uri() + "?mode=rw"
+        assert not pool.get_stats()["closed"]
         assert not path.exists()
+
+
+@pytest.mark.parametrize("method", ["execute_query", "execute_many"])
+def test_deleted_database_fixture_observes_a_real_reopen(tmp_path, monkeypatch, method):
+    opens = []
+    original = SQLiteConnectionPool._create_connection
+
+    def record_open(pool):
+        opens.append(pool)
+        return original(pool)
+
+    monkeypatch.setattr(SQLiteConnectionPool, "_create_connection", record_open)
+    test_existing_only_queries_cannot_recreate_a_deleted_database(tmp_path, method)
+    assert len(opens) == 2
+    assert opens[0] is opens[1]
+
+
+@pytest.mark.parametrize("method", ["execute_query", "execute_many"])
+@pytest.mark.parametrize("fault", ["leave_checkout_open", "retire_pool", "allow_creation"])
+def test_deleted_database_fixture_rejects_false_greens(tmp_path, monkeypatch, method, fault):
+    if fault == "leave_checkout_open":
+        monkeypatch.setattr(SQLiteConnectionPool, "clear_thread_local_connection", lambda _pool: None)
+    elif fault == "retire_pool":
+        monkeypatch.setattr(SQLiteConnectionPool, "clear_thread_local_connection", lambda pool: pool.close_all())
+    else:
+        original = SQLiteConnectionPool._create_connection
+
+        def creating_open(pool):
+            uri = pool.db_path
+            pool.db_path = uri.replace("?mode=rw", "?mode=rwc")
+            try:
+                return original(pool)
+            finally:
+                pool.db_path = uri
+
+        monkeypatch.setattr(SQLiteConnectionPool, "_create_connection", creating_open)
+
+    with pytest.raises(AssertionError):
+        test_existing_only_queries_cannot_recreate_a_deleted_database(tmp_path, method)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        PurePosixPath("/owned/query?and#fragment%.db"),
+        PureWindowsPath("C:/owned/query?and#fragment%.db"),
+    ],
+)
+def test_existing_only_question_mark_uri_producer_does_not_open_a_physical_filename(monkeypatch, path):
+    configs = []
+    connection = SimpleNamespace(execute=lambda _sql: SimpleNamespace(fetchone=lambda: None))
+    pool = SimpleNamespace(get_connection=lambda: connection)
+
+    def capture_backend(config):
+        configs.append(config)
+        return SimpleNamespace(get_pool=lambda: pool)
+
+    monkeypatch.setattr(bootstrap_lifecycle_ops, "SQLiteBackend", capture_backend)
+    db = SimpleNamespace(
+        is_memory_db=False,
+        db_path=SimpleNamespace(stat=lambda: None, as_uri=path.as_uri),
+        execute_query=lambda *_args, **_kwargs: None,
+        execute_many=lambda *_args, **_kwargs: None,
+    )
+    bootstrap_lifecycle_ops._open_existing_sqlite_database(db)
+
+    assert len(configs) == 1
+    assert configs[0].sqlite_path == path.as_uri() + "?mode=rw"
+    assert "query%3Fand%23fragment%25.db?mode=rw" in configs[0].sqlite_path
 
 
 @pytest.mark.parametrize("method", ["connect", "get_pool"])
