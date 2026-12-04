@@ -519,8 +519,16 @@ class _InventoryWalk:
                             self.warnings.append(f"{self.label} inventory scan reached the traversal limit.")
                             break
                         self.remaining -= 1
-                        if entry.is_dir():
-                            if not entry.is_symlink():
+                        try:
+                            is_dir = entry.is_dir()
+                        except OSError:
+                            is_dir = False
+                        if is_dir:
+                            try:
+                                is_symlink = entry.is_symlink()
+                            except OSError:
+                                is_symlink = True
+                            if not is_symlink:
                                 children.append(Path(entry.path))
                         elif entry.name.lower().endswith(".gguf"):
                             files.append(Path(entry.path))
