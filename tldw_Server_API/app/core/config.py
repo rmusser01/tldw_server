@@ -5809,9 +5809,15 @@ class _LazyMapping(MutableMapping[str, Any]):
         global default_api_endpoint
         data = self._data
         while data is None:
+            # Capture generation under the publication lock so a cold reader
+            # cannot observe a bumped generation before cache invalidation finishes.
+            with _LOAD_AND_LOG_LOCK:
+                published = self._data
+                if published is not None:
+                    return published
+                generation = _other_threads_config_generation()
             # Load outside the publication lock: loaders can import other modules,
             # read another proxy, or refresh the underlying configuration.
-            generation = _other_threads_config_generation()
             data = self._loader()
             if data is None:
                 data = {}
