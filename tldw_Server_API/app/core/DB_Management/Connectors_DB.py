@@ -186,6 +186,7 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
                 sync_mode TEXT NOT NULL DEFAULT 'manual',
                 cursor TEXT,
                 cursor_kind TEXT,
+                bootstrap_cursor TEXT,
                 last_bootstrap_at TIMESTAMP NULL,
                 last_sync_started_at TIMESTAMP NULL,
                 last_sync_succeeded_at TIMESTAMP NULL,
@@ -208,6 +209,7 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
             ADD COLUMN IF NOT EXISTS webhook_metadata JSONB
             """
         )
+        await db.execute("ALTER TABLE external_source_sync_state ADD COLUMN IF NOT EXISTS bootstrap_cursor TEXT")
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS external_item_events (
@@ -357,6 +359,7 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
                 sync_mode TEXT NOT NULL DEFAULT 'manual',
                 cursor TEXT,
                 cursor_kind TEXT,
+                bootstrap_cursor TEXT,
                 last_bootstrap_at TEXT,
                 last_sync_started_at TEXT,
                 last_sync_succeeded_at TEXT,
@@ -379,6 +382,7 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
             "webhook_metadata",
             "webhook_metadata TEXT",
         )
+        await _ensure_sqlite_column(db, "external_source_sync_state", "bootstrap_cursor", "bootstrap_cursor TEXT")
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS external_item_events (
