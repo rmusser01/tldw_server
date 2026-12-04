@@ -267,7 +267,7 @@ class ImprovedWorker:
                     if success:
                         self.metrics.tasks_processed += 1
                         self._consecutive_errors = 0  # Reset error counter
-                    else:
+                    elif success is False:
                         self.metrics.tasks_failed += 1
                         self._consecutive_errors += 1
 
@@ -313,7 +313,7 @@ class ImprovedWorker:
             logger.error(f"Failed to dequeue task: {e}")
             return None
 
-    async def _process_task_safely(self, task: Task) -> bool:
+    async def _process_task_safely(self, task: Task) -> Optional[bool]:
         """
         Process task with comprehensive error handling and resource cleanup.
 
@@ -321,18 +321,19 @@ class ImprovedWorker:
             task: Task to process
 
         Returns:
-            True if successful
+            True for accepted success, False for accepted failure, None if no outcome was recorded.
         """
         logger.info(f"Worker {self.worker_id} processing task {task.id}")
 
         lease_task = None
+        lease_id = task.lease_id
         start_time = asyncio.get_event_loop().time()
 
         try:
             # Start lease renewal
             lease_service = LeaseService(self.backend, self.config.lease_duration_seconds)
             lease_task = await lease_service.auto_renew(
-                task.id, task.lease_id, self.config.lease_renewal_interval
+                task.id, lease_id, self.config.lease_renewal_interval
             )
             await self.resource_tracker.register_lease(task.id, lease_task)
 
@@ -354,15 +355,18 @@ class ImprovedWorker:
                 # Check if we're stopping
                 if self._stop_event.is_set():
                     logger.info(f"Worker stopping, not acknowledging task {task.id}")
-                    return False
+                    return None
 
                 # Acknowledge success
-                await self.backend.ack(
+                accepted = await self.backend.ack(
                     task.id,
                     result,
-                    lease_id=task.lease_id,
+                    lease_id=lease_id,
                     worker_id=self.worker_id,
                 )
+
+                if not accepted:
+                    return None
 
                 # Update metrics
                 processing_time = asyncio.get_event_loop().time() - start_time
@@ -378,19 +382,21 @@ class ImprovedWorker:
                 return True
 
             except asyncio.TimeoutError:
-                self.metrics.tasks_timeout += 1
                 error = f"Task timeout after {timeout} seconds"
                 logger.error(f"Task {task.id} failed: {error}")
 
                 # Don't acknowledge if we're stopping
                 if not self._stop_event.is_set():
-                    await self.backend.nack(
+                    accepted = await self.backend.nack(
                         task.id,
                         error,
-                        lease_id=task.lease_id,
+                        lease_id=lease_id,
                         worker_id=self.worker_id,
                     )
-                return False
+                    if accepted:
+                        self.metrics.tasks_timeout += 1
+                        return False
+                return None
 
         except asyncio.CancelledError:
             # Worker is being stopped, don't acknowledge
@@ -404,16 +410,17 @@ class ImprovedWorker:
             # Don't acknowledge if we're stopping
             if not self._stop_event.is_set():
                 try:
-                    await self.backend.nack(
+                    accepted = await self.backend.nack(
                         task.id,
                         error,
-                        lease_id=task.lease_id,
+                        lease_id=lease_id,
                         worker_id=self.worker_id,
                     )
+                    return False if accepted else None
                 except Exception as nack_error:
                     logger.error(f"Failed to nack task {task.id}: {nack_error}")
 
-            return False
+            return None
 
         finally:
             # Always clean up lease
@@ -430,24 +437,25 @@ class ImprovedWorker:
 
     async def _force_stop_current_task(self) -> None:
         """Force stop the current task"""
-        if not self.current_task:
+        task = self.current_task
+        if not task:
             return
 
-        logger.warning(f"Force stopping task {self.current_task.id}")
+        logger.warning(f"Force stopping task {task.id}")
 
         try:
             await self.backend.nack(
-                self.current_task.id,
+                task.id,
                 "Worker stopped before task completion",
                 retry=True,
-                lease_id=self.current_task.lease_id,
+                lease_id=task.lease_id,
                 worker_id=self.worker_id,
             )
         except Exception as e:
-            logger.error(f"Failed to release task {self.current_task.id}: {e}")
+            logger.error(f"Failed to release task {task.id}: {e}")
 
         # Clean up lease if exists
-        await self.resource_tracker.unregister_lease(self.current_task.id)
+        await self.resource_tracker.unregister_lease(task.id)
 
         self.current_task = None
 
