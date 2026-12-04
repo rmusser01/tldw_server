@@ -1,5 +1,6 @@
 import { classifyBackendUnreachableError } from "@/services/backend-unreachable"
 import type { DictationErrorClass } from "@/hooks/useDictationStrategy"
+import { getStructuredApiErrorCode } from "@/services/tldw/api-error"
 import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import type { VoiceConversationRuntimeError } from "@/services/tldw/voice-conversation"
 import { formatErrorMessage } from "@/utils/format-error-message"
@@ -26,6 +27,10 @@ const requestRecoveryCopy = {
   reviewFollowUpResearch: "Check linked research runs before starting another.",
   reviewUndo: "Check what was restored before trying again.",
   chatRestoreSyncUnavailable: "Chat restore is unavailable while synchronization is active on this server.",
+  reviewChatRemoval: "Refresh Chat history and check Trash before trying again.",
+  chatTrashSyncUnavailable: "This chat cannot be moved to Trash with its current synchronization settings.",
+  chatTrashSyncNotApplied: "The server accepted the move to Trash. Chat history could not be updated. Refresh Chat history and Trash before trying again.",
+  chatDeleteSyncUnavailable: "Permanent deletion is unavailable while chat synchronization is active on this server.",
   reviewWikilinks: "Check the renamed note and its links before trying again.",
   wikilinksAlreadyResolve: "The note still has this title, so links to it already resolve.",
   chooseUniqueNoteTitle: "Another note has the same title. Choose a unique title and try again.",
@@ -133,15 +138,45 @@ export const describeUndoRequestError = (
   summary = translate("common:requestError.undoUnconfirmed", { defaultValue: "Could not confirm the undo." })
 ): string => formatServerRequestErrorToast(error, summary, translate, "reviewUndo", { connectionRecovery: "reviewUndo" })
 
-const getChatRestoreRecovery = (error: unknown): RequestRecovery | "chatVersionChanged" => {
+const chatHistoryRecoveryByCode = new Map<string, RequestRecovery>([
+  ["sync_v2_chat_restore_not_supported", "chatRestoreSyncUnavailable"],
+  ["sync_v2_chat_hard_delete_not_supported", "chatDeleteSyncUnavailable"],
+  ["sync_server_frontend_client_private_disabled", "chatTrashSyncUnavailable"],
+  ["sync_server_origin_materialization_failed", "chatTrashSyncNotApplied"]
+])
+const chatHistorySyncRecoveries = new Set(chatHistoryRecoveryByCode.values())
+
+const getChatHistoryRecovery = (
+  error: unknown,
+  fallback: "reviewUndo" | "reviewChatRemoval"
+): RequestRecovery | "chatVersionChanged" => {
   if (isRequestConfigScopeChangedError(error)) return "scopeChanged"
+  const code = getStructuredApiErrorCode(error)
+  const syncRecovery = code && chatHistoryRecoveryByCode.get(code)
+  if (syncRecovery) return syncRecovery
   const { status } = classifyBackendUnreachableError(error)
-  if (status === 409) return "chatVersionChanged"
-  const request = error as { details?: { detail?: { error_code?: unknown } } } | null
-  if (status === 400 && request?.details?.detail?.error_code === "sync_v2_chat_restore_not_supported") {
-    return "chatRestoreSyncUnavailable"
+  if (status === 409 && code !== "sync_server_origin_idempotency_conflict") return "chatVersionChanged"
+  return getRequestRecovery(error, fallback, fallback)
+}
+
+const describeChatHistoryRequestErrors = (
+  errors: readonly unknown[],
+  translate: RequestErrorTranslator,
+  summary: string,
+  fallback: "reviewUndo" | "reviewChatRemoval"
+): string => {
+  const [first, ...others] = errors
+  const firstRecovery = getChatHistoryRecovery(first, fallback)
+  const recovery = others.every((error) => getChatHistoryRecovery(error, fallback) === firstRecovery)
+    ? firstRecovery
+    : fallback
+  if (recovery === "chatVersionChanged") {
+    return translate("common:chatChangedRetryFailed", {
+      defaultValue: "This chat changed on the server. Refresh and try again."
+    })
   }
-  return getRequestRecovery(error, "reviewUndo", "reviewUndo")
+  const guidance = translateRequestRecovery(recovery, translate)
+  return chatHistorySyncRecoveries.has(recovery) ? guidance : `${summary} ${guidance}`
 }
 
 export const describeChatRestoreRequestErrors = (
@@ -149,18 +184,6 @@ export const describeChatRestoreRequestErrors = (
   translate: RequestErrorTranslator,
   { title, undo = false }: { title?: string; undo?: boolean } = {}
 ): string => {
-  const [first, ...others] = errors
-  const firstRecovery = getChatRestoreRecovery(first)
-  const recovery = others.every((error) => getChatRestoreRecovery(error) === firstRecovery)
-    ? firstRecovery
-    : "reviewUndo"
-  if (recovery === "chatVersionChanged") {
-    return translate("common:chatChangedRetryFailed", {
-      defaultValue: "This chat changed on the server. Refresh and try again."
-    })
-  }
-  if (recovery === "chatRestoreSyncUnavailable") return translateRequestRecovery(recovery, translate)
-
   const name = title?.trim()
   const summary = name ? translate("common:chatSidebar.undoNamedUnconfirmed", {
     defaultValue: 'Could not confirm the restore of "{{title}}".',
@@ -168,7 +191,25 @@ export const describeChatRestoreRequestErrors = (
   }) : undo
     ? translate("common:requestError.undoUnconfirmed", { defaultValue: "Could not confirm the undo." })
     : translate("common:requestError.chatRestoreUnconfirmed", { defaultValue: "Could not confirm the chat restore." })
-  return `${summary} ${translateRequestRecovery(recovery, translate)}`
+  return describeChatHistoryRequestErrors(errors, translate, summary, "reviewUndo")
+}
+
+export const describeChatDeleteRequestErrors = (
+  errors: readonly unknown[],
+  translate: RequestErrorTranslator,
+  { title, permanent = false }: { title?: string; permanent?: boolean } = {}
+): string => {
+  const name = title?.trim()
+  const summary = permanent
+    ? (name ? translate("common:requestError.chatNamedDeleteUnconfirmed", {
+      defaultValue: 'Could not confirm whether "{{title}}" was permanently deleted.',
+      title: name
+    }) : translate("common:requestError.chatDeleteUnconfirmed", { defaultValue: "Could not confirm permanent deletion." }))
+    : (name ? translate("common:requestError.chatNamedTrashUnconfirmed", {
+      defaultValue: 'Could not confirm whether "{{title}}" moved to Trash.',
+      title: name
+    }) : translate("common:requestError.chatTrashUnconfirmed", { defaultValue: "Could not confirm the move to Trash." }))
+  return describeChatHistoryRequestErrors(errors, translate, summary, "reviewChatRemoval")
 }
 
 // Older servers send these fixed wikilink refusals as plain HTTP details.

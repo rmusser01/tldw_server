@@ -309,7 +309,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
   })
 
   it("uses the verified request scope for bulk Trash and retains failed server tabs", async () => {
-    io.deleteChat.mockRejectedValue(new Error("Trash unavailable"))
+    io.deleteChat.mockRejectedValue(Object.assign(new Error("private refusal detail"), { status: 403 }))
     const props = renderSidebar()
     const dialog = await openBulkDialog()
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
@@ -325,6 +325,9 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
       })
     )
     expect(screen.getByText("1 selected")).toBeInTheDocument()
+    expect(io.messageError).toHaveBeenCalledWith(
+      "Could not confirm the move to Trash. Your account does not have permission for this action."
+    )
   })
 
   it.each(["server", "local"])(
@@ -695,7 +698,9 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     const props = renderSidebar()
     await chooseTabMenuItem("Quarterly plan", "Move to Trash")
 
-    await waitFor(() => expect(io.messageError).toHaveBeenCalled())
+    await waitFor(() => expect(io.messageError).toHaveBeenCalledWith(
+      'Could not confirm whether "Quarterly plan" moved to Trash. Refresh Chat history and check Trash before trying again.'
+    ))
     expect(props.onCloseTab).not.toHaveBeenCalled()
     expect(io.removeServerChatMirror).not.toHaveBeenCalled()
     expect(screen.queryByTestId("sidepanel-chat-undo-undo")).not.toBeInTheDocument()

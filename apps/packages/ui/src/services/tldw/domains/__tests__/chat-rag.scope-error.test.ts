@@ -85,6 +85,57 @@ describe("chat RAG scoped errors", () => {
       path: expect.stringContaining("expected_version=5")
     }))
   })
+
+  it.each([
+    createServicePromptScopeChangedError(),
+    Object.assign(new Error("private Sync detail"), {
+      status: 409,
+      details: { detail: { error_code: "sync_server_frontend_client_private_disabled" } }
+    }),
+    Object.assign(new Error("private Sync detail"), {
+      status: 409,
+      details: { detail: { error_code: "sync_server_origin_idempotency_conflict" } }
+    })
+  ])("preserves a Delete scope or Sync refusal without a version lookup %#", async (refusal) => {
+    const getLatestChatVersion = vi.fn().mockRejectedValue(new Error("unexpected version lookup"))
+    const client = {
+      getLatestChatVersion,
+      isVersionConflictError: chatRagMethods.isVersionConflictError
+    } as unknown as TldwApiClientCore
+    const requestScope = { config: { serverUrl: "https://server.test", authMode: "multi-user" as const }, userId: "alice" }
+    mocks.bgRequest.mockRejectedValueOnce(refusal)
+
+    await expect(chatRagMethods.deleteChat.call(client, "chat", {
+      expectedVersion: 4,
+      requestScope,
+      scope: { type: "global" }
+    })).rejects.toBe(refusal)
+    expect(getLatestChatVersion).not.toHaveBeenCalled()
+    expect(mocks.bgRequest).toHaveBeenCalledOnce()
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      headers: expect.objectContaining({ "X-TLDW-Expected-User-ID": "alice" }),
+      path: expect.stringContaining("expected_version=4")
+    }))
+  })
+
+  it("preserves the permanent Delete version retry for a real conflict", async () => {
+    const getLatestChatVersion = vi.fn().mockResolvedValue(5)
+    const client = {
+      getLatestChatVersion,
+      isVersionConflictError: chatRagMethods.isVersionConflictError
+    } as unknown as TldwApiClientCore
+    mocks.bgRequest
+      .mockRejectedValueOnce(Object.assign(new Error("version conflict"), { status: 409 }))
+      .mockResolvedValueOnce(undefined)
+
+    await expect(chatRagMethods.deleteChat.call(client, "chat", {
+      expectedVersion: 4, hardDelete: true
+    })).resolves.toBeUndefined()
+    expect(getLatestChatVersion).toHaveBeenCalledOnce()
+    expect(mocks.bgRequest).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: expect.stringMatching(/expected_version=5.*hard_delete=true/)
+    }))
+  })
 })
 it.each(["getChat", "getChatSettings", "updateChatSettings"] as const)("forwards scoped credentials, workspace and cancellation for %s", async method => {
   mocks.bgRequest.mockReset().mockResolvedValue({id: "child", conversation_id: "child", settings: {}})
