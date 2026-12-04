@@ -131,6 +131,7 @@ class WebClipperService:
         note_title = self._resolve_note_title(request)
         note_id = self._note_id_for_clip(request.clip_id, existing_document)
         coordinator = active_coordinator(self.db, user_id=self.user_id)
+        replay = None
         try:
             if coordinator is not None:
                 request_fingerprint = self._active_sync_request_fingerprint(
@@ -271,7 +272,7 @@ class WebClipperService:
             )
 
         note_id = str(persisted_note["id"])
-        note_summary = self._build_note_summary(self._require_note(note_id))
+        note_summary = self._build_note_summary(persisted_note)
 
         if coordinator is None:
             self._sync_keywords(note_id, request.note.keywords, warnings)
@@ -289,8 +290,7 @@ class WebClipperService:
             try:
                 workspace_placement = self._ensure_workspace_placement(
                     request=request,
-                    note_summary=note_summary,
-                    note_content=note_content,
+                    request_note_version=note_summary.version if replay is None else None,
                 )
             except (CharactersRAGDBError, ConflictError, InputError, BackendDatabaseError) as exc:
                 warnings.append(f"Workspace placement failed: {exc}")
@@ -1000,57 +1000,17 @@ class WebClipperService:
         self,
         *,
         request: WebClipperSaveRequest,
-        note_summary: WebClipperSavedNote,
-        note_content: str,
+        request_note_version: int | None,
     ) -> WebClipperWorkspacePlacement:
         if request.workspace is None:
             raise InputError("workspace payload is required for workspace saves.")  # noqa: TRY003
-        existing_rows = self.db.workspace_store.list_note_clipper_workspace_placements(request.clip_id)
-        for row in existing_rows:
-            if str(row.get("workspace_id")) == request.workspace.workspace_id:
-                workspace_note_id = row.get("workspace_note_id")
-                if workspace_note_id is None:
-                    raise CharactersRAGDBError("Workspace placement is missing a workspace note id.")  # noqa: TRY003
-                self._sync_workspace_note(
-                    workspace_id=request.workspace.workspace_id,
-                    workspace_note_id=int(workspace_note_id),
-                    title=note_summary.title,
-                    content=note_content,
-                    keywords=request.note.keywords,
-                )
-                self.db.workspace_store.upsert_note_clipper_workspace_placement(
-                    clip_id=request.clip_id,
-                    workspace_id=request.workspace.workspace_id,
-                    workspace_note_id=workspace_note_id,
-                    source_note_id=note_summary.id,
-                    source_note_version=note_summary.version,
-                )
-                return self._placement_response_from_row(
-                    self.db.workspace_store.list_note_clipper_workspace_placements(request.clip_id)[0]
-                    if len(existing_rows) == 1
-                    else next(
-                        placement
-                        for placement in self.db.workspace_store.list_note_clipper_workspace_placements(request.clip_id)
-                        if str(placement.get("workspace_id")) == request.workspace.workspace_id
-                    )
-                )
-
-        workspace_note = self.db.workspace_store.add_workspace_note(
-            request.workspace.workspace_id,
-            {
-                "title": note_summary.title,
-                "content": note_content,
-                "keywords": request.note.keywords,
-            },
-        )
-        placement_row = self.db.workspace_store.upsert_note_clipper_workspace_placement(
+        row = self.db.workspace_store.save_note_clipper_workspace_placement(
             clip_id=request.clip_id,
             workspace_id=request.workspace.workspace_id,
-            workspace_note_id=int(workspace_note["id"]),
-            source_note_id=note_summary.id,
-            source_note_version=note_summary.version,
+            request_note_version=request_note_version,
+            keywords=request.note.keywords,
         )
-        return self._placement_response_from_row(placement_row)
+        return self._placement_response_from_row(row)
 
     def _ensure_workspace_source(
         self,
@@ -1159,44 +1119,6 @@ class WebClipperService:
             self.workspace_source_job_enqueuer(workspace_id, source)
         except Exception as exc:
             raise CharactersRAGDBError("Workspace source job enqueue failed.") from exc  # noqa: TRY003
-
-    def _sync_workspace_note(
-        self,
-        *,
-        workspace_id: str,
-        workspace_note_id: int,
-        title: str,
-        content: str,
-        keywords: list[str],
-    ) -> None:
-        workspace_note = self.db.execute_query(
-            "SELECT * FROM workspace_notes WHERE workspace_id = ? AND id = ? AND deleted = ?",
-            (workspace_id, workspace_note_id, self._active_deleted_value()),
-        ).fetchone()
-        if workspace_note is None:
-            raise ConflictError(
-                f"Workspace note '{workspace_note_id}' not found.",
-                entity="workspace_notes",
-                entity_id=str(workspace_note_id),
-            )
-
-        desired_keywords_json = json.dumps(keywords)
-        updates: dict[str, Any] = {}
-        if str(workspace_note["title"] or "") != title:
-            updates["title"] = title
-        if str(workspace_note["content"] or "") != content:
-            updates["content"] = content
-        if str(workspace_note["keywords_json"] or "[]") != desired_keywords_json:
-            updates["keywords_json"] = desired_keywords_json
-        if not updates:
-            return
-
-        self.db.workspace_store.update_workspace_note(
-            workspace_id,
-            workspace_note_id,
-            updates,
-            expected_version=int(workspace_note["version"]),
-        )
 
     def _derive_save_status(
         self,
