@@ -4,7 +4,10 @@ Analytics database schema and management for server-side QA metrics.
 
 This module handles the creation and management of the Analytics database
 for storing anonymized metrics and quality assurance data across both
-SQLite and PostgreSQL backends.
+SQLite and PostgreSQL backends. The search dashboard counts each structured
+search or monitored SEARCH event once. The separate performance event remains
+available to its existing consumers. Event retention uses the same UTC cutoff
+as the older analytics tables and keeps records exactly on that boundary.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import json
 import threading
 from configparser import ConfigParser
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +96,16 @@ class AnalyticsDatabase:
         "document_performance",
         "feedback_analytics",
         "analytics_events",
+    )
+
+    # Compare historic SQLite ISO and SQL timestamps as Unix seconds plus the
+    # original fraction. Passing only whole seconds to SQLite's clock functions
+    # avoids their millisecond rounding at the retention boundary.
+    _SQLITE_TIMESTAMP_US = (
+        "(CASE WHEN timestamp GLOB '[0-9][0-9][0-9][0-9]-*' THEN "
+        "CAST(strftime('%s', substr(timestamp, 1, 19) || "
+        "ltrim(substr(timestamp, 20), '.0123456789')) AS INTEGER) * 1000000 + "
+        "CAST(round(CAST('0' || substr(timestamp, 20) AS REAL) * 1000000) AS INTEGER) END)"
     )
 
     _SCHEMA_SQLITE = """
@@ -220,7 +233,7 @@ class AnalyticsDatabase:
         query_hash TEXT,
         metrics TEXT
     );
-    """
+    """ + f"CREATE INDEX IF NOT EXISTS idx_events_time ON analytics_events({_SQLITE_TIMESTAMP_US});"
 
     _SCHEMA_POSTGRES = """
     CREATE TABLE IF NOT EXISTS search_analytics (
@@ -347,6 +360,25 @@ class AnalyticsDatabase:
         query_hash TEXT,
         metrics TEXT
     );
+
+    CREATE INDEX IF NOT EXISTS idx_events_time ON analytics_events(timestamp);
+
+    -- This application-owned decoder works on PostgreSQL 14 and later. Leave
+    -- an existing function intact when a runtime role reopens a provisioned DB.
+    DO $install$
+    BEGIN
+        IF to_regprocedure('tldw_rag_search_metrics(text)') IS NULL THEN
+            CREATE FUNCTION tldw_rag_search_metrics(value TEXT) RETURNS JSONB
+            LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $decode$
+            BEGIN
+                RETURN value::jsonb;
+            EXCEPTION WHEN data_exception OR program_limit_exceeded THEN
+                RETURN NULL;
+            END;
+            $decode$;
+        END IF;
+    END;
+    $install$;
     """
 
     _INDEX_STATEMENTS: tuple[str, ...] = (
@@ -732,6 +764,16 @@ class AnalyticsDatabase:
                     metrics = json.dumps(metrics)
 
                 timestamp = event_data.get("timestamp")
+                if isinstance(timestamp, str):
+                    try:
+                        parsed = datetime.fromisoformat(timestamp)
+                    except ValueError:
+                        parsed = None
+                else:
+                    parsed = timestamp
+                if isinstance(parsed, datetime) and parsed.utcoffset() is not None:
+                    # PostgreSQL's timestamp column otherwise discards the offset.
+                    timestamp = parsed.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
                 raw_params: tuple[Any, ...]
                 if timestamp:
                     raw_query = """
@@ -867,36 +909,62 @@ class AnalyticsDatabase:
         except Exception as exc:  # noqa: BLE001 - analytics should not break request flow
             logger.error("Failed to record feature usage: {}", exc)
 
+    def _timestamp_window(self, threshold: datetime) -> tuple[str, int | datetime]:
+        """Return the indexed UTC timestamp expression and a matching bound."""
+        if self.backend_type != BackendType.SQLITE:
+            return "timestamp", threshold
+        elapsed = threshold - datetime(1970, 1, 1)
+        return self._SQLITE_TIMESTAMP_US, elapsed // timedelta(microseconds=1)
+
+    def _search_stats(self, conn, threshold: datetime) -> dict[str, Any]:
+        """Count the two existing search producers, reading only SEARCH journal records."""
+        event_time, event_cutoff = self._timestamp_window(threshold)
+        if self.backend_type == BackendType.SQLITE:
+            payload = "CASE WHEN json_valid(metrics) THEN metrics END"
+            latency = ("CASE WHEN json_type(payload, '$.latency_ms') IN ('integer', 'real') "
+                       "THEN json_extract(payload, '$.latency_ms') END")
+            results = ("CASE WHEN json_type(payload, '$.results_count') IN ('integer', 'real') "
+                       "THEN json_extract(payload, '$.results_count') END")
+            hit = "json_type(payload, '$.cache_hit') = 'true'"
+        else:
+            payload = "tldw_rag_search_metrics(metrics)"
+            latency = ("CASE WHEN jsonb_typeof(payload->'latency_ms') = 'number' "
+                       "THEN (payload->>'latency_ms')::numeric END")
+            results = ("CASE WHEN jsonb_typeof(payload->'results_count') = 'number' "
+                       "THEN (payload->>'results_count')::numeric END")
+            hit = "(payload->'cache_hit') = 'true'::jsonb"
+        query = f"""
+            WITH events AS (
+                SELECT {payload} AS payload FROM analytics_events
+                 WHERE event_type = 'search' AND {event_time} > ?
+            ), samples AS (
+                SELECT {latency} AS latency, {results} AS result_count, {hit} AS hit FROM events
+            ), searches AS (
+                SELECT response_time_ms, results_count, cache_hit, error_occurred
+                  FROM search_analytics WHERE timestamp >= ? AND {event_time} > ?
+                UNION ALL
+                SELECT CASE WHEN latency BETWEEN 0 AND 1.7976931348623157e308 THEN latency END,
+                       CASE WHEN result_count BETWEEN 0 AND 1.7976931348623157e308 THEN result_count END,
+                       hit, FALSE FROM samples
+            )
+            SELECT COUNT(*) AS total_searches, AVG(response_time_ms) AS avg_response_time,
+                   AVG(results_count) AS avg_results,
+                   COALESCE(AVG(CASE WHEN cache_hit THEN 100.0 ELSE 0 END), 0) AS cache_hit_rate,
+                   COALESCE(AVG(CASE WHEN error_occurred THEN 100.0 ELSE 0 END), 0) AS error_rate
+              FROM searches
+            """  # nosec B608 - fixed backend expressions; values are bound.
+        # The cheap lower bound lets legacy rows use their ordinary timestamp index;
+        # the exact check also understands historic SQLite ISO strings and UTC offsets.
+        first_day = (threshold - timedelta(days=1)).date().isoformat()
+        return self._fetchone(conn, query, (event_cutoff, first_day, event_cutoff)) or {}
+
     def get_analytics_summary(self, days: int = 7) -> dict[str, Any]:
         try:
             with self._lock:
                 threshold = datetime.utcnow() - timedelta(days=days)
                 threshold_iso = threshold.isoformat()
                 with self.transaction() as conn:
-                    search_stats = self._fetchone(
-                        conn,
-                        """
-                        SELECT
-                            COUNT(*) AS total_searches,
-                            AVG(response_time_ms) AS avg_response_time,
-                            AVG(results_count) AS avg_results,
-                            CASE WHEN COUNT(*) = 0 THEN 0
-                                 ELSE SUM(CASE WHEN cache_hit THEN 1 ELSE 0 END) * 100.0 / COUNT(*)
-                            END AS cache_hit_rate,
-                            CASE WHEN COUNT(*) = 0 THEN 0
-                                 ELSE SUM(CASE WHEN error_occurred THEN 1 ELSE 0 END) * 100.0 / COUNT(*)
-                            END AS error_rate
-                          FROM search_analytics
-                         WHERE timestamp > ?
-                        """,
-                        (threshold_iso,),
-                    ) or {
-                        'total_searches': 0,
-                        'avg_response_time': 0,
-                        'avg_results': 0,
-                        'cache_hit_rate': 0,
-                        'error_rate': 0,
-                    }
+                    search_stats = self._search_stats(conn, threshold)
 
                     doc_stats = self._fetchone(
                         conn,
@@ -970,7 +1038,9 @@ class AnalyticsDatabase:
     def cleanup_old_data(self, days_to_keep: int = 90) -> int:
         try:
             threshold = datetime.utcnow() - timedelta(days=days_to_keep)
-            threshold_iso = threshold.isoformat()
+            timestamp, cutoff = self._timestamp_window(threshold)
+            # A raw date bound can use existing indexes on the older analytics tables.
+            last_day = (threshold + timedelta(days=2)).date().isoformat()
             total_deleted = 0
 
             with self.transaction() as conn:
@@ -983,11 +1053,12 @@ class AnalyticsDatabase:
                     'system_performance',
                     'feature_usage',
                     'ab_testing',
+                    'analytics_events',
                 ):
                     cursor = self._execute(
                         conn,
-                        f"DELETE FROM {table} WHERE timestamp < ?",  # nosec B608
-                        (threshold_iso,),
+                        f"DELETE FROM {table} WHERE timestamp < ? AND {timestamp} < ?",  # nosec B608 - fixed identifiers
+                        (last_day, cutoff),
                     )
                     total_deleted += cursor.rowcount or 0
 
