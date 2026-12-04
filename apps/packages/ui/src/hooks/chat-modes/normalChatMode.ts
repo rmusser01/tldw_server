@@ -1501,7 +1501,9 @@ const captureNormalHistoryTurn = async (
                 : {})
             } : {}),
             ...(failure ? { failure_reason: `${failure.summary} ${failure.hint}` } : {}),
-            ...(failure?.recoveryAction === "open-model-selector"
+            ...(failure?.provider ? { failure_provider: failure.provider } : {}),
+            ...(failure?.recoveryAction === "open-model-selector" ||
+            failure?.recoveryAction === "open-model-settings"
               ? { failure_action: failure.recoveryAction }
               : {}),
             ...(data.stoppedBeforeReply ? { stopped_before_reply: true as const } : {})
