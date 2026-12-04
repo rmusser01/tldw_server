@@ -78,6 +78,7 @@
 - Concurrency & Performance:
   - Import/sync jobs are queued through Jobs with source-scoped fencing and idempotent reservation
   - Pagination and cursor-based delta sync are used for large sources
+  - During import, the worker compares the strongest marker available on both copies of an item. It checks content hash first, then provider version, then modification time. A difference triggers ingestion. First-seen items and items with no comparable markers are ingested.
 - Error Handling:
   - Consistent HTTP 4xx/5xx; policy evaluation yields 403 with reason; token refresh envelope helpers covered by tests
   - The worker imports PDF text after the parser reports success or a warning with a text result. A completed blank PDF is valid. Extraction errors retain the previous revision and cursor so the failed file can be retried.
