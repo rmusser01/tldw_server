@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecipeRunRecord,
     RecommendationSlot,
 )
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import expand_recipe_metadata
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
     build_dataset_content_hash,
     build_dataset_snapshot_ref,
@@ -627,7 +628,7 @@ class RecipeRunsService:
         metadata = dict(record.metadata or {})
         metadata.pop("run_config_internal", None)
         metadata.pop(RUN_CONFIG_ENCRYPTED_METADATA_KEY, None)
-        return record.model_copy(update={"metadata": metadata})
+        return record.model_copy(update={"metadata": expand_recipe_metadata(record.recipe_id, metadata)})
 
     def _run_config_contains_sensitive_value(self, value: Any, *, key_name: str | None = None) -> bool:
         if key_name:

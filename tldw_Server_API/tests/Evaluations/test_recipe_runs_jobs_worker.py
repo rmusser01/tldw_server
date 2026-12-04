@@ -1349,7 +1349,8 @@ def test_handle_recipe_run_job_executes_embeddings_recipe_and_persists_child_art
     assert refreshed.child_run_ids == ["arm-1"]
     assert refreshed.metadata["abtest"]["test_id"] == "abtest-child-1"
     assert refreshed.metadata["candidate_results"]
-    assert refreshed.metadata["recipe_report_inputs"]["candidate_results"]
+    assert "candidate_results" not in refreshed.metadata["recipe_report_inputs"]
+    assert service.get_run(record.run_id).metadata["recipe_report_inputs"]["candidate_results"] == refreshed.metadata["candidate_results"]
     assert refreshed.metadata["recipe_report"]["best_overall"]["candidate_id"] == "arm-1"
     assert refreshed.metadata["jobs"]["worker_state"] == "completed"
     assert refreshed.recommendation_slots["best_overall"].candidate_run_id == "arm-1"
