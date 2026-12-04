@@ -1,5 +1,6 @@
 # llm_providers.py
 import asyncio
+import configparser
 import hashlib
 import json
 import os
@@ -896,6 +897,7 @@ def get_configured_providers(
             provider_overrides, credential_store_available = {}, False
         runtime_context = _build_runtime_context(config_parser)
         providers = []
+        warnings: list[str] = []
 
         # Check if we have the required sections or env-only custom OpenAI config
         has_env_custom_openai = any(
@@ -1210,6 +1212,12 @@ def get_configured_providers(
             if not section_exists:
                 continue
 
+            try:
+                generation_metadata = configured_provider_generation_metadata(config_parser, section_name, provider_name)
+            except (ValueError, configparser.Error):
+                warnings.append(f"Invalid generation settings for {provider_name}.")
+                continue
+
             # Check if provider is configured
             is_configured = False
             endpoint_url: Optional[str] = None
@@ -1472,7 +1480,7 @@ def get_configured_providers(
                     ):
                         provider_data['endpoint'] = config_parser.get(section_name, endpoint_field, fallback='')
 
-            provider_data.update(configured_provider_generation_metadata(config_parser, section_name, provider_name))
+            provider_data.update(generation_metadata)
 
             # Centralized capability diagnostics
             try:
@@ -1518,8 +1526,17 @@ def get_configured_providers(
         listing: dict[str, Any] = {
             'providers': providers,
             'default_provider': default_api,
-            'total_configured': len(providers)
+            'total_configured': sum(
+                1 for provider in providers
+                if provider['is_configured'] and provider['readiness_reason_code'] != 'provider_disabled'
+            ),
         }
+        if warnings:
+            listing['warnings'] = warnings
+            if not listing['total_configured']:
+                # Retain the existing sanitized error when there is no usable configured provider.
+                listing['providers'] = []
+                listing['error'] = 'No configured provider has valid generation settings.'
         if commercial_listings is None:
             listing['error'] = 'Provider credential store is unavailable.'
         return listing
@@ -1903,9 +1920,10 @@ async def get_llm_providers(
 
     Returns:
         Dictionary containing:
-        - providers: List of provider configurations
+        - providers: Catalog entries, including providers that still need credentials or an endpoint
         - default_provider: The default provider name
-        - total_configured: Number of configured providers
+        - total_configured: Number of configured providers that the administrator has not disabled
+        - warnings: Providers omitted because their generation settings are invalid, when applicable
 
     A signed-in user's listing puts each provider the user's own key serves on that key (TASK-15583).
     """
@@ -1939,16 +1957,12 @@ async def get_llm_providers(
             # Best-effort; omit diagnostics_ui on failure
             pass
 
-        if result['total_configured'] == 0:
+        if result['total_configured'] == 0 and 'error' not in result:
             logger.warning("No LLM providers are configured")
-            return {
-                'providers': [],
-                'default_provider': None,
-                'total_configured': 0,
-                'message': 'No LLM providers are configured. Please check your config.txt file.'
-            }
-
-        logger.info(f"Found {result['total_configured']} configured LLM providers")
+            result.setdefault('message', 'No LLM providers are configured. Please check your config.txt file.')
+            result['default_provider'] = None
+        elif result['total_configured']:
+            logger.info(f"Found {result['total_configured']} configured LLM providers")
         return result
 
     except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS as e:
