@@ -1160,7 +1160,8 @@ _LEXICAL_TOKEN = regex.compile(r"[\p{L}\p{N}](?:(?!\b)[\p{L}\p{M}\p{N}])*", rege
 def _tokenize(value: str) -> set[str]:
     if value.isascii():
         return set(re.findall(r"[a-z0-9]+", value.lower()))
-    normalized = unicodedata.normalize("NFC", value.casefold())
+    # Folding can change combining classes, so canonicalize on both sides of it.
+    normalized = unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
     return set(_LEXICAL_TOKEN.findall(normalized))
 
 

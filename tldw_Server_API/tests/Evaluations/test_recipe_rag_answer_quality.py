@@ -573,6 +573,7 @@ def test_live_retrieval_request_does_not_bypass_service_access_checks() -> None:
         ("!!!", "!!!", 0.0),
         ("", "東京", 0.0),
         ("café", "cafe\u0301", 1.0),
+        ("ᾴ", "α\u0345\u0301", 1.0),
     ],
 )
 def test_worker_lexical_evidence_in_rubric_pairwise_and_report(mode, answer, evidence, expected_overlap, monkeypatch):
