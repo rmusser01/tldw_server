@@ -10,7 +10,7 @@ from tldw_Server_API.app.core.TTS.adapters.index_tts_adapter import IndexTTS2Ada
 from tldw_Server_API.tests.TTS.adapters.test_index_tts_adapter import _make_wav_bytes
 
 
-@pytest.mark.integration
+@pytest.mark.unit
 def test_speech_api_index_references_and_encoder_errors(monkeypatch, bypass_api_limits):
     from fastapi.testclient import TestClient
 
@@ -29,7 +29,7 @@ def test_speech_api_index_references_and_encoder_errors(monkeypatch, bypass_api_
     async def scoped_credentials(*, current_user, **kwargs):
         return current_user.id, None, None
 
-    monkeypatch.setattr(audio_tts, "_resolve_tts_byok", scoped_credentials)
+    monkeypatch.setattr("tldw_Server_API.app.core.Audio.tts_service._resolve_tts_byok", scoped_credentials)
     monkeypatch.setitem(app.dependency_overrides, audio_tts.get_tts_service, lambda: service)
     monkeypatch.setitem(app.dependency_overrides, audio_tts.try_get_media_db_for_user, lambda: None)
     user = User(id=101, username="speaker")
