@@ -527,6 +527,9 @@ def test_continue_export_rejects_invalid_pages_before_dispatch(continuations):
         )
 
     assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert isinstance(detail, list) and detail
+    assert any("continuations" in err.get("loc", ()) for err in detail)
     service.continue_chatbook_export.assert_not_awaited()
 
 
