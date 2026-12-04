@@ -10,6 +10,34 @@
 
 **Spec:** `Docs/superpowers/specs/2026-08-23-persona-ambient-companion-transparent-video-design.md`
 
+**Execution:** TASK-15058.1, refreshed 2026-12-04 against `dev` `b57e7aa8d5ef66c5ff7fb846c03559a43d5d9fa0` after Stage 1 merged in PR #2817.
+
+**ADR check:** ADR required: yes. [ADR-121](../../ADR/121-persona-video-packs-require-reviewed-raster-fallback.md) records the renderer and fallback boundary. ADR-003, ADR-018, ADR-020, ADR-080 and ADR-094 govern Jobs, endpoint claims and admission, user storage, ChaCha checkout ownership and publication fencing.
+
+## Delivery Stages
+
+| Stage | Deliverable | Verification | Status |
+| --- | --- | --- | --- |
+| 1 | Native manifest, review and database compatibility | Strict fallback, asset traversal, migration and activation tests | In progress |
+| 2 | Authenticated fallback-first playback and bounded local media processing | Browser adapter tests and real FFmpeg alpha smoke | Not started |
+| 3 | Creator, private staging and conversion Jobs | Owner scope, preview fencing, publication replay and cleanup tests | Not started |
+| 4 | Declarative dsh-pet review import, Chatbook projection and qualification | Archive bounds, raster compatibility and end-to-end tests | Not started |
+
+## Current dev integration
+
+- Append SQLite `86→87` and PostgreSQL `92→93` for the native contract, then SQLite `87→88` and PostgreSQL `93→94` for conversion storage. Use `chacha/migrations/{sqlite_steps,postgres_steps}.py`, their registries, and `chacha/schema_sql.py` as applicable. Commit both SQLite and PostgreSQL changes with each release unit. Verify both fresh and upgrade paths, inbound pack foreign keys, indexes, existing review and activation data, and PostgreSQL owner policies. Keep historical DDL version semantics intact.
+- Use the existing shared UI package for WebUI and extension. Route playback through `personaVisualRenderers.tsx`, `SpriteFrameRenderer.tsx`, and the authenticated asset service with a media-specific cap. A browser session’s alpha result is independent of server conversion capability.
+- Reuse the Persona Visual Jobs worker/registration and `@owns_chacha_checkouts` for each non-HTTP DB unit. Apply the current exclusive resource and domain replay receipt pattern to output publication. Verify concrete claims and route-map coverage for every new endpoint. Refresh generated OpenAPI artifacts from the canonical exporter and the CI dependencies after the API stabilizes.
+- Use the current shared environment for tests with this worktree first on `PYTHONPATH`; use the platform temp root and the official fixture for PostgreSQL. Preserve the original Stage 1 source and tests as a regression gate.
+
+## Review Focus
+
+- Migrating a raster pack already in use preserves its assets, review and activation on both databases. Task 1 owns the lineage regression.
+- A reduced-motion toggle while a candidate video is loading preserves the still and releases candidate bytes. Task 2 owns the transition regression.
+- A failed or oversized local decode leaves no playable asset and reaps the child process. Task 3 owns the real media and cancellation smoke.
+- A lost Job response after a successful publication returns the same immutable inactive revision on retry. Task 4 owns the durable replay and source retention regressions.
+- Exporting a fallback shared by all nine built-in states yields one reachable asset and the exact strict sprite manifest. Task 7 owns the compatibility regression.
+
 ## Global Constraints
 
 - Complete and release the Stage 1 plan first; Stage 2 must use its engine, preference, generation, review, activation, and authenticated-asset interfaces unchanged unless renewed design review approves an interface change.
@@ -38,20 +66,20 @@
 - Modify: `tldw_Server_API/app/core/Persona/visual_manifest_assets.py`
 - Modify: `tldw_Server_API/app/core/Persona/visual_renderer_capabilities.py`
 - Modify: `tldw_Server_API/app/api/v1/schemas/persona.py`
-- Create: `tldw_Server_API/tests/DB_Management/test_chacha_migration_v53_persona_video.py`
-- Create: `tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v53_persona_video.py`
+- Create: `tldw_Server_API/tests/DB_Management/test_chacha_migration_v87_persona_video.py`
+- Create: `tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v93_persona_video.py`
 - Create: `tldw_Server_API/tests/Persona/test_persona_visual_video.py`
 - Modify: `tldw_Server_API/tests/Persona/test_persona_visual_manifest_assets.py`
 - Modify: `tldw_Server_API/tests/Persona/test_persona_visuals_core.py`
 
 **Interfaces:**
 - Consumes: Stage 1 `normalize_companion_behavior`, strict `sprite_frames` v1 validator, review fingerprint, asset metadata, and immutable activation.
-- Produces: schema version 53 constraints for renderer `video_clips` and asset role `video_clip`; `validate_video_clips_manifest(manifest, assets) -> PersonaVisualValidationResult`; `collect_video_manifest_asset_ids(manifest) -> set[str]`; `remap_video_manifest_assets(manifest, asset_id_map) -> dict[str, Any]`; `resolve_video_fallback_manifest(manifest) -> dict[str, Any]`; renderer-specific dispatch; TypeScript/Pydantic video manifest shapes.
+- Produces: SQLite v87 and PostgreSQL v93 constraints for renderer `video_clips` and asset role `video_clip`; `validate_video_clips_manifest(manifest, assets) -> PersonaVisualValidationResult`; `collect_video_manifest_asset_ids(manifest) -> set[str]`; `remap_video_manifest_assets(manifest, asset_id_map) -> dict[str, Any]`; `resolve_video_fallback_manifest(manifest) -> dict[str, Any]`; renderer-specific dispatch; TypeScript/Pydantic video manifest shapes.
 
 - [ ] **Step 1: Write SQLite/PostgreSQL migration constraint tests**
 
 ```python
-def test_v53_allows_video_renderer_and_video_asset(migrated_db, persona_id):
+def test_v87_allows_video_renderer_and_video_asset(migrated_db, persona_id):
     pack_id = insert_pack(migrated_db, persona_id=persona_id, renderer_type="video_clips")
     insert_asset(
         migrated_db,
@@ -62,7 +90,7 @@ def test_v53_allows_video_renderer_and_video_asset(migrated_db, persona_id):
     )
 
 
-def test_v53_still_rejects_unknown_renderer(migrated_db, persona_id):
+def test_v87_still_rejects_unknown_renderer(migrated_db, persona_id):
     with pytest.raises(Exception):
         insert_pack(migrated_db, persona_id=persona_id, renderer_type="executable_pet")
 ```
@@ -71,13 +99,13 @@ Repeat against the established PostgreSQL migration fixture and assert existing 
 
 - [ ] **Step 2: Run migration tests red**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/DB_Management/test_chacha_migration_v53_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v53_persona_video.py -v`
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/DB_Management/test_chacha_migration_v87_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v93_persona_video.py -v`
 
-Expected: FAIL because schema 53 and constraints are absent.
+Expected: FAIL because the new schema revisions and constraints are absent.
 
-- [ ] **Step 3: Implement migration 52→53 for both engines**
+- [ ] **Step 3: Append SQLite 86→87 and PostgreSQL 92→93**
 
-Rebuild the constrained SQLite tables using the repository's copy/rename pattern and alter equivalent PostgreSQL constraints. Preserve indexes, foreign keys, rows, `companion_behavior_json`, reviews, and active-pack uniqueness. Add only `video_clips` and `video_clip`; set `_CURRENT_SCHEMA_VERSION = 53`.
+Rebuild the constrained SQLite tables using the repository's copy/rename pattern and alter equivalent PostgreSQL constraints. Preserve indexes, foreign keys, rows, `companion_behavior_json`, reviews, and active-pack uniqueness. Add only `video_clips` and `video_clip`; set `_CURRENT_SCHEMA_VERSION = 87` and `_POSTGRES_SCHEMA_VERSION = 93`.
 
 - [ ] **Step 4: Write exact video-manifest validation tests**
 
@@ -127,14 +155,14 @@ Register `video_clips` v1 with `video_clip` plus raster roles, bounded totals, r
 
 - [ ] **Step 7: Run contract and migration suites**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/DB_Management/test_chacha_migration_v53_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v53_persona_video.py tldw_Server_API/tests/Persona/test_persona_visual_video.py tldw_Server_API/tests/Persona/test_persona_visual_manifest_assets.py tldw_Server_API/tests/Persona/test_persona_visuals_core.py -v`
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/DB_Management/test_chacha_migration_v87_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v93_persona_video.py tldw_Server_API/tests/Persona/test_persona_visual_video.py tldw_Server_API/tests/Persona/test_persona_visual_manifest_assets.py tldw_Server_API/tests/Persona/test_persona_visuals_core.py -v`
 
 Expected: PASS, with only the established PostgreSQL environment skip when unavailable.
 
 - [ ] **Step 8: Commit the contract**
 
 ```bash
-git add tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py tldw_Server_API/app/core/DB_Management/chacha/persona_state_store.py tldw_Server_API/app/core/Persona/visual_video.py tldw_Server_API/app/core/Persona/visuals.py tldw_Server_API/app/core/Persona/visual_manifest_assets.py tldw_Server_API/app/core/Persona/visual_renderer_capabilities.py tldw_Server_API/app/api/v1/schemas/persona.py tldw_Server_API/tests/DB_Management/test_chacha_migration_v53_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v53_persona_video.py tldw_Server_API/tests/Persona/test_persona_visual_video.py tldw_Server_API/tests/Persona/test_persona_visual_manifest_assets.py tldw_Server_API/tests/Persona/test_persona_visuals_core.py
+git add tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py tldw_Server_API/app/core/DB_Management/chacha/persona_state_store.py tldw_Server_API/app/core/Persona/visual_video.py tldw_Server_API/app/core/Persona/visuals.py tldw_Server_API/app/core/Persona/visual_manifest_assets.py tldw_Server_API/app/core/Persona/visual_renderer_capabilities.py tldw_Server_API/app/api/v1/schemas/persona.py tldw_Server_API/tests/DB_Management/test_chacha_migration_v87_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v93_persona_video.py tldw_Server_API/tests/Persona/test_persona_visual_video.py tldw_Server_API/tests/Persona/test_persona_visual_manifest_assets.py tldw_Server_API/tests/Persona/test_persona_visuals_core.py
 git commit -m "feat(persona): add video clips visual contract"
 ```
 
@@ -378,15 +406,15 @@ git commit -m "feat(persona): add bounded transparent video conversion"
 - Modify: `tldw_Server_API/app/api/v1/schemas/persona.py`
 - Modify: `tldw_Server_API/app/api/v1/endpoints/persona.py`
 - Create: `tldw_Server_API/tests/Persona/test_persona_visual_conversion_db.py`
-- Create: `tldw_Server_API/tests/DB_Management/test_chacha_migration_v54_persona_visual_conversion.py`
-- Create: `tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v54_persona_visual_conversion.py`
+- Create: `tldw_Server_API/tests/DB_Management/test_chacha_migration_v88_persona_visual_conversion.py`
+- Create: `tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v94_persona_visual_conversion.py`
 - Create: `tldw_Server_API/tests/Persona/test_persona_visual_conversion_worker.py`
 - Modify: `tldw_Server_API/tests/Persona/test_persona_visual_jobs.py`
 - Modify: `tldw_Server_API/tests/Persona/test_persona_visuals_api.py`
 
 **Interfaces:**
 - Consumes: Tasks 1–3 contracts, Stage 1 review/publication APIs, existing Jobs WorkerSDK and user database/storage roots.
-- Produces: schema version 54 user-owned conversion source/preview records; Job types `persona_visual_analyze_source`, `persona_visual_preview_conversion`, `persona_visual_convert_publish`; capability/source/analyze/preview/submit/status/cancel/retry routes; durable inactive pack plus review; cleanup/expiry lifecycle.
+- Produces: SQLite v88 and PostgreSQL v94 user-owned conversion source/preview records; Job types `persona_visual_analyze_source`, `persona_visual_preview_conversion`, `persona_visual_convert_publish`; capability/source/analyze/preview/submit/status/cancel/retry routes; durable inactive pack plus review; cleanup/expiry lifecycle.
 
 - [ ] **Step 1: Write repository and API lifecycle tests**
 
@@ -417,13 +445,13 @@ Use a fake converter and Job repo to prove idempotency key contains source check
 
 - [ ] **Step 3: Run lifecycle tests red**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/DB_Management/test_chacha_migration_v54_persona_visual_conversion.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v54_persona_visual_conversion.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_db.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_worker.py tldw_Server_API/tests/Persona/test_persona_visual_jobs.py tldw_Server_API/tests/Persona/test_persona_visuals_api.py -v`
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/DB_Management/test_chacha_migration_v88_persona_visual_conversion.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v94_persona_visual_conversion.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_db.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_worker.py tldw_Server_API/tests/Persona/test_persona_visual_jobs.py tldw_Server_API/tests/Persona/test_persona_visuals_api.py -v`
 
 Expected: FAIL because persistence, Job types, worker, and routes are absent.
 
 - [ ] **Step 4: Add conversion persistence and Job payloads**
 
-Add migration 53→54 for both SQLite and PostgreSQL. Store `source_id`, owner/persona, storage key, checksum, bytes/MIME, retention flag, status, expiry, and timestamps. Store preview generation, normalized controls/proposal JSON, confidence/manual confirmation, preview asset IDs, and status. Implement the repository through the existing backend abstraction rather than the SQLite-only portability table bootstrap, register both migrations, and set `_CURRENT_SCHEMA_VERSION = 54`.
+Append SQLite 87→88 and PostgreSQL 93→94 in the current migration modules. Store `source_id`, owner/persona, storage key, checksum, bytes/MIME, retention flag, status, expiry, and timestamps. Store preview generation, normalized controls/proposal JSON, confidence/manual confirmation, preview asset IDs, and status. Implement the repository through the existing backend abstraction rather than the SQLite-only portability table bootstrap, register both migrations, and set `_CURRENT_SCHEMA_VERSION = 88` and `_POSTGRES_SCHEMA_VERSION = 94`.
 
 ```python
 PERSONA_VISUAL_CONVERT_PUBLISH_JOB_TYPE = "persona_visual_convert_publish"
@@ -484,14 +512,14 @@ Cancellation checks run before/after each probe, subprocess, asset write, and tr
 
 - [ ] **Step 7: Run lifecycle suite**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/DB_Management/test_chacha_migration_v54_persona_visual_conversion.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v54_persona_visual_conversion.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_db.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_worker.py tldw_Server_API/tests/Persona/test_persona_visual_jobs.py tldw_Server_API/tests/Persona/test_persona_visuals_api.py -v`
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/DB_Management/test_chacha_migration_v88_persona_visual_conversion.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v94_persona_visual_conversion.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_db.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_worker.py tldw_Server_API/tests/Persona/test_persona_visual_jobs.py tldw_Server_API/tests/Persona/test_persona_visuals_api.py -v`
 
 Expected: PASS.
 
 - [ ] **Step 8: Commit Job lifecycle**
 
 ```bash
-git add tldw_Server_API/app/core/DB_Management/PersonaVisualConversion_DB.py tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py tldw_Server_API/app/core/Persona/visual_jobs.py tldw_Server_API/app/core/Persona/visual_conversion_worker.py tldw_Server_API/app/core/Persona/visual_jobs_worker.py tldw_Server_API/app/api/v1/schemas/persona.py tldw_Server_API/app/api/v1/endpoints/persona.py tldw_Server_API/tests/DB_Management/test_chacha_migration_v54_persona_visual_conversion.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v54_persona_visual_conversion.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_db.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_worker.py tldw_Server_API/tests/Persona/test_persona_visual_jobs.py tldw_Server_API/tests/Persona/test_persona_visuals_api.py
+git add tldw_Server_API/app/core/DB_Management/PersonaVisualConversion_DB.py tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py tldw_Server_API/app/core/Persona/visual_jobs.py tldw_Server_API/app/core/Persona/visual_conversion_worker.py tldw_Server_API/app/core/Persona/visual_jobs_worker.py tldw_Server_API/app/api/v1/schemas/persona.py tldw_Server_API/app/api/v1/endpoints/persona.py tldw_Server_API/tests/DB_Management/test_chacha_migration_v88_persona_visual_conversion.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v94_persona_visual_conversion.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_db.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_worker.py tldw_Server_API/tests/Persona/test_persona_visual_jobs.py tldw_Server_API/tests/Persona/test_persona_visuals_api.py
 git commit -m "feat(persona): add reviewed video conversion jobs"
 ```
 
@@ -775,7 +803,7 @@ Document FFmpeg/libvpx capability blockers, controls/bounds, default deletion/re
 
 Backend:
 
-`source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Persona/test_persona_visual_video.py tldw_Server_API/tests/Persona/test_persona_visual_media.py tldw_Server_API/tests/Persona/test_persona_visual_conversion.py tldw_Server_API/tests/Persona/test_persona_visual_subprocess.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_db.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_worker.py tldw_Server_API/tests/Persona/test_persona_visual_safe_archive.py tldw_Server_API/tests/Persona/test_persona_visual_dsh_pet.py tldw_Server_API/tests/Persona/test_persona_visual_chatbook_export.py tldw_Server_API/tests/Persona/test_persona_visual_portability_worker.py tldw_Server_API/tests/Persona/test_persona_visuals_api.py tldw_Server_API/tests/DB_Management/test_chacha_migration_v53_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v53_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_migration_v54_persona_visual_conversion.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v54_persona_visual_conversion.py -v`
+`source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Persona/test_persona_visual_video.py tldw_Server_API/tests/Persona/test_persona_visual_media.py tldw_Server_API/tests/Persona/test_persona_visual_conversion.py tldw_Server_API/tests/Persona/test_persona_visual_subprocess.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_db.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_worker.py tldw_Server_API/tests/Persona/test_persona_visual_safe_archive.py tldw_Server_API/tests/Persona/test_persona_visual_dsh_pet.py tldw_Server_API/tests/Persona/test_persona_visual_chatbook_export.py tldw_Server_API/tests/Persona/test_persona_visual_portability_worker.py tldw_Server_API/tests/Persona/test_persona_visuals_api.py tldw_Server_API/tests/DB_Management/test_chacha_migration_v87_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v93_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_migration_v88_persona_visual_conversion.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v94_persona_visual_conversion.py -v`
 
 Frontend:
 
