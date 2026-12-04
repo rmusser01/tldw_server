@@ -77,3 +77,42 @@ def test_every_preface_word_is_covered_within_the_size_limit(word_count, max_siz
     assert {word for chunk in opening for word in chunk.text.split()} == set(words)
     assert all(0 < chunk.metadata.word_count <= max_size for chunk in opening)
     assert all(text[c.metadata.start_char : c.metadata.end_char] == c.text for c in opening)
+
+
+@pytest.mark.parametrize("prefix", ["", "\n\n  ", "Title\n\nAuthor's preface."])
+@pytest.mark.parametrize("with_metadata", [False, True])
+def test_markdown_heading_prefix_attaches_to_chapters(prefix, with_metadata):
+    chapters = ["## Chapter I\n\nFirst chapter.", "## Chapter II\n\nSecond chapter."]
+    text = "\n\n".join(([prefix] if prefix else []) + chapters)
+    expected = ([prefix.strip()] if prefix.strip() else []) + chapters
+    strategy = EbookChapterChunkingStrategy()
+
+    if not with_metadata:
+        assert strategy.chunk(text) == expected
+        return
+    chunks = strategy.chunk_with_metadata(text)
+    assert [chunk.text for chunk in chunks] == expected
+    assert all(text[c.metadata.start_char : c.metadata.end_char] == c.text for c in chunks)
+    expected_chapters = [
+        *([(0, "Front matter")] if prefix.strip() else []),
+        (1, "Chapter I"),
+        (2, "Chapter II"),
+    ]
+    assert [
+        (c.metadata.options["chapter_number"], c.metadata.options["chapter_title"]) for c in chunks
+    ] == expected_chapters
+
+
+def test_markdown_heading_custom_pattern_without_front_matter():
+    text = "  ## Page 1\n\nAlpha body.\n\n\t### Page 2\n\nBeta body."
+    strategy = EbookChapterChunkingStrategy()
+    expected = ["## Page 1\n\nAlpha body.", "### Page 2\n\nBeta body."]
+
+    assert strategy.chunk(text, custom_chapter_pattern=r"Page\s+\d+") == expected
+    chunks = strategy.chunk_with_metadata(text, custom_chapter_pattern=r"Page\s+\d+")
+    assert [chunk.text for chunk in chunks] == expected
+    assert [(c.metadata.options["chapter_number"], c.metadata.options["chapter_title"]) for c in chunks] == [
+        (1, "Page 1"),
+        (2, "Page 2"),
+    ]
+    assert all(text[c.metadata.start_char : c.metadata.end_char] == c.text for c in chunks)
