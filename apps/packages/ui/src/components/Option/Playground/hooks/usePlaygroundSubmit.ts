@@ -35,6 +35,7 @@ import {
   documentProcessingSelectionKey,
   prepareChatDocumentAttachmentsForSend
 } from "@/services/chat-document-processing"
+import { documentProcessingRecoveryHint, documentProcessingStatusLabel } from "@/components/Common/Playground/document-processing-labels"
 import type {
   DocumentProcessingTurnMetadata,
   UploadedFile
@@ -712,17 +713,12 @@ export function usePlaygroundSubmit(deps: UsePlaygroundSubmitDeps) {
             )
           }
           notificationApi.error({
-            message: t(
-              "playground:documentProcessing.sendBlockedTitle",
-              "Document processing blocked"
-            ),
-            description:
-              firstBlockedOrFailed?.processingBlockedReason ||
-              firstBlockedOrFailed?.processingError ||
-              t(
-                "playground:documentProcessing.sendBlockedBody",
-                "Resolve the document processing issue before sending."
-              )
+            message: documentProcessingStatusLabel("blocked", t),
+            description: documentProcessingRecoveryHint(
+              firstBlockedOrFailed?.processingRecoveryActions ?? preparedDocuments.recoveryActions,
+              t,
+              preparedDocuments.turnMetadata.status
+            )
           })
           return
         }

@@ -92,8 +92,8 @@ const makeForm = (message = "summarize") => ({
   reset: vi.fn()
 })
 
-const t = (_key: string, fallback?: any) =>
-  typeof fallback === "string" ? fallback : _key
+const t = (_key: string, fallback?: unknown, options?: Record<string, unknown>) =>
+  typeof fallback === "string" ? fallback.replace("{{mode}}", String(options?.mode ?? "")) : _key
 
 const requestScope = { config: { serverUrl: "https://outer-command.example", authMode: "single-user" as const }, userId: 1 }
 const historySelection = { getCurrent: () => ({ status: "idle", owner: null, view: null }), fence: () => () => true,
@@ -502,7 +502,7 @@ describe("Playground document processing submit", () => {
   it("blocks send and keeps attachments when document preparation is blocked", async () => {
     const blockedFile = makeFile({
       processingStatus: "blocked",
-      processingBlockedReason: "Document text is too large"
+      processingBlockedReason: "GET /api/v1/media/private-file"
     })
     prepareChatDocumentAttachmentsForSend.mockResolvedValue({
       contextFiles: [],
@@ -547,7 +547,10 @@ describe("Playground document processing submit", () => {
     expect(sendMessage).not.toHaveBeenCalled()
     expect(form.reset).not.toHaveBeenCalled()
     expect(clearUploadedFiles).not.toHaveBeenCalled()
-    expect(notificationApi.error).toHaveBeenCalled()
+    await waitFor(() => expect(notificationApi.error).toHaveBeenCalledWith({
+      message: "Document processing blocked",
+      description: "Choose Ingest to library for the attachment, then try sending again."
+    }))
   })
 
   it("updates the reserved document-processing turn when preparation is blocked", async () => {

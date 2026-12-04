@@ -452,6 +452,24 @@
   "documentProcessing_queuedRequestHelp": {
     "message": "Review the attached document in the composer before running this request again."
   },
+  "documentProcessing_waitBeforeSend": {
+    "message": "Wait for the document to finish processing before sending."
+  },
+  "documentProcessing_switchModeBeforeSend": {
+    "message": "Choose {{mode}} for the attachment, then try sending again."
+  },
+  "documentProcessing_retryBeforeSend": {
+    "message": "Retry preparing the document or remove it before sending."
+  },
+  "documentProcessing_reviewBeforeSend": {
+    "message": "Review the attachment options or remove the document before sending."
+  },
+  "documentProcessing_fileCouldNotBePrepared": {
+    "message": "Could not prepare this document."
+  },
+  "documentProcessing_fileNeedsReview": {
+    "message": "Review this document before sending."
+  },
   "documentProcessing_failed": {
     "message": "Document processing failed"
   },
