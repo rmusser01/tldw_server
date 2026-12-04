@@ -6,7 +6,7 @@ import type { VoiceConversationRuntimeError } from "@/services/tldw/voice-conver
 import { formatErrorMessage } from "@/utils/format-error-message"
 
 const MAX_ERROR_LENGTH = 220
-type RequestErrorTranslator = (key: string, options: { defaultValue: string; count?: number; title?: string }) => string
+type RequestErrorTranslator = (key: string, options: { defaultValue: string; count?: number; title?: string; saved?: number; total?: number }) => string
 
 const requestRecoveryCopy = {
   signInAgain: "Sign in again or check your API key in Settings.",
@@ -35,6 +35,8 @@ const requestRecoveryCopy = {
   reviewShareLinks: "Refresh the share links and check what changed before trying again.",
   reviewChatFolderCreate: "Check the folder list before trying again.",
   reviewChatFolderOpen: "Check whether the chat is still in History.",
+  reviewChatFolderChanges: "Check the selected chats' folders before trying again.",
+  reviewChatTagChanges: "Check the tags on the selected chats before trying again.",
   reviewWikilinks: "Check the renamed note and its links before trying again.",
   wikilinksAlreadyResolve: "The note still has this title, so links to it already resolve.",
   chooseUniqueNoteTitle: "Another note has the same title. Choose a unique title and try again.",
@@ -290,6 +292,32 @@ export const describeChatFolderCreateRequestError = (error: unknown, translate: 
   })
   return { copy: `${summary} ${translateRequestRecovery(recovery, translate)}`, checkList: recovery === "reviewChatFolderCreate" }
 }
+
+export const describeChatOrganizationRequestErrors = (
+  errors: readonly unknown[],
+  translate: RequestErrorTranslator,
+  kind: "folders" | "tags",
+  { saved, total }: { saved: number; total: number }
+) => {
+  const check = kind === "folders" ? "reviewChatFolderChanges" : "reviewChatTagChanges"
+  const recoveries = errors
+    .flatMap((error) => error instanceof AggregateError ? error.errors as unknown[] : [error])
+    .map((error) => getRequestRecovery(error, check, check))
+  const [first, ...remaining] = recoveries
+  const guidance = recoveries.includes("scopeChanged") ? "scopeChanged"
+    : first && remaining.every((recovery) => recovery === first) ? first : check
+  const summary = kind === "folders"
+    ? saved > 0
+      ? translate("common:requestError.chatFolderChangesPartial", { defaultValue: "Saved {{saved}} of {{total}} folder changes.", saved, total })
+      : translate("common:requestError.chatFolderChangesUnconfirmed", { defaultValue: "Could not confirm the folder changes." })
+    : saved > 0
+      ? translate("common:requestError.chatTagChangesPartial", { defaultValue: "Applied {{saved}} of {{total}} tag changes.", saved, total })
+      : translate("common:requestError.chatTagChangesUnconfirmed", { defaultValue: "Could not confirm the tag updates." })
+  return { copy: `${summary} ${translateRequestRecovery(guidance, translate)}`, checkList: guidance === check }
+}
+
+export const getOrganizationRequestFailures = (results: readonly PromiseSettledResult<boolean | object | null>[]): unknown[] =>
+  results.flatMap((result) => result.status === "rejected" ? [result.reason] : result.value ? [] : [undefined])
 
 // Older servers send these fixed wikilink refusals as plain HTTP details.
 const wikilinkRecoveryByDetail = new Map<string, RequestRecovery>([

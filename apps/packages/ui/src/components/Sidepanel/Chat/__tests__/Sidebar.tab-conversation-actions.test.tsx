@@ -115,6 +115,10 @@ vi.mock("../BulkFolderPickerModal", () => ({
   default: ({ open, conversationIds, operation }: { open: boolean; conversationIds: string[]; operation?: { requestScope: { userId: number }; isCurrent: () => boolean } }) =>
     open ? <div data-testid="bulk-folder-picker-target" data-account={operation?.requestScope.userId} data-current={operation?.isCurrent()}>{conversationIds.join(",")}</div> : null
 }))
+vi.mock("../BulkTagPickerModal", () => ({
+  default: ({ open, conversationIds, operation }: { open: boolean; conversationIds: string[]; operation?: { requestScope: { userId: number }; isCurrent: () => boolean } }) =>
+    open ? <div data-testid="bulk-tag-picker-target" data-account={operation?.requestScope.userId} data-current={operation?.isCurrent()}>{conversationIds.join(",")}</div> : null
+}))
 vi.mock("@/hooks/useConnectionState", () => ({
   useConnectionState: () => ({ isConnected: true })
 }))
@@ -835,19 +839,22 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     expect(screen.queryByTestId("folder-picker-target")).not.toBeInTheDocument()
   })
 
-  it("opens the bulk folder picker for just the verified saved chats in the selection", async () => {
+  it.each([
+    ["Add to folders", "bulk-folder-picker-target"],
+    ["Add tags", "bulk-tag-picker-target"]
+  ])("opens %s for just the verified saved chats in the selection", async (action, pickerId) => {
     io.folderApiAvailable = true
     renderSidebar()
     fireEvent.click(screen.getByRole("button", { name: "Select chats" }))
     fireEvent.click(screen.getByRole("button", { name: "Select all" }))
-    fireEvent.click(screen.getByRole("button", { name: "Add to folders" }))
+    fireEvent.click(screen.getByRole("button", { name: action }))
 
-    const picker = await screen.findByTestId("bulk-folder-picker-target")
+    const picker = await screen.findByTestId(pickerId)
     expect(picker).toHaveTextContent("chat-1")
     expect(picker).toHaveAttribute("data-account", "1")
     expect(picker).toHaveAttribute("data-current", "true")
     fireEvent.click(screen.getByRole("button", { name: "Exit selection" }))
-    expect(screen.queryByTestId("bulk-folder-picker-target")).not.toBeInTheDocument()
+    expect(screen.queryByTestId(pickerId)).not.toBeInTheDocument()
   })
 
   it("renames a local-only conversation's saved history and its tab", async () => {

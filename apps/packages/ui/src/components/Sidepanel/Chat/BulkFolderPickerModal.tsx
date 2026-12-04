@@ -5,7 +5,8 @@ import { Folder, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { shallow } from "zustand/shallow"
 import { useFolderStore, type FolderTreeNode, type FolderOperation } from "@/store/folder"
-import { describeChatFolderCreateRequestError } from "@/utils/server-error-message"
+import { describeChatFolderCreateRequestError, describeChatOrganizationRequestErrors, getOrganizationRequestFailures } from "@/utils/server-error-message"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 type BulkFolderPickerModalProps = {
   open: boolean
@@ -146,58 +147,36 @@ export const BulkFolderPickerModal: React.FC<BulkFolderPickerModalProps> = ({
     if (!isCurrent() || !ready || isSaving) return
     if (conversationIds.length === 0 || selectedFolderIds.length === 0) return
     setIsSaving(true)
+    const tasks = conversationIds.flatMap((conversationId) => selectedFolderIds.map((folderId) => ({ conversationId, folderId })))
+    const results: PromiseSettledResult<boolean>[] = []
     try {
-      const tasks = conversationIds.flatMap((conversationId) =>
-        selectedFolderIds.map((folderId) => ({
-          conversationId,
-          folderId
-        }))
-      )
-      const results: PromiseSettledResult<{
-        ok: boolean
-        conversationId: string
-        folderId: number
-      }>[] = []
       // Limit concurrent requests to avoid large bursts on bulk apply.
       const maxConcurrentRequests = 12
 
       for (let i = 0; i < tasks.length; i += maxConcurrentRequests) {
         if (!isCurrent()) return
-        const chunk = tasks.slice(i, i + maxConcurrentRequests).map(async (task) => {
-          if (!isCurrent()) return { ok: false, conversationId: task.conversationId, folderId: task.folderId }
-          const ok = await addConversationToFolder(
-            task.conversationId,
-            task.folderId,
-            scopedOperation
-          )
-          return { ok, conversationId: task.conversationId, folderId: task.folderId }
+        const chunk = tasks.slice(i, i + maxConcurrentRequests).map(async ({ conversationId, folderId }) => {
+          if (!isCurrent()) return false
+          return addConversationToFolder(conversationId, folderId, scopedOperation)
         })
-        results.push(...(await Promise.allSettled(chunk)))
+        const settled = await Promise.allSettled(chunk)
+        results.push(...settled)
+        if (settled.some((result) => result.status === "rejected" && isRequestConfigScopeChangedError(result.reason))) break
       }
-      const failures = results.filter(
-        (result) => result.status === "fulfilled" && !result.value.ok
-      ).length +
-        results.filter((result) => result.status === "rejected").length
-
-      if (!isCurrent()) return
-      if (failures > 0) {
-        message.error(
-          t("sidepanel:multiSelect.folderApplyPartialError", "Some chats could not be added to folders. Your selection is kept so you can try again.")
-        )
-        return
-      } else {
-        message.success(
-          t("sidepanel:multiSelect.folderApplySuccess", "Folders applied to selected chats.")
-        )
-      }
-
-      onSuccess?.()
-      if (isCurrent()) handleClose()
-    } catch {
-      if (isCurrent()) message.error(t("sidepanel:multiSelect.folderApplyPartialError", "Some chats could not be added to folders. Your selection is kept so you can try again."))
     } finally {
       if (isCurrent()) setIsSaving(false)
     }
+    if (!isCurrent()) return
+    const failures = getOrganizationRequestFailures(results)
+    if (failures.length > 0) {
+      const feedback = describeChatOrganizationRequestErrors(failures, t, "folders", { saved: results.length - failures.length, total: tasks.length })
+      message.error(feedback.copy)
+      if (feedback.checkList) void refreshFromServer(scopedOperation)
+      return
+    }
+    message.success(t("sidepanel:multiSelect.folderApplySuccess", "Folders applied to selected chats."))
+    onSuccess?.()
+    if (isCurrent()) handleClose()
   }
 
   const renderContent = () => {

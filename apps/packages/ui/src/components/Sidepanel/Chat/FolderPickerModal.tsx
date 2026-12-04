@@ -4,7 +4,8 @@ import type { TreeProps } from "antd"
 import { Folder, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useFolderStore, type FolderOperation } from "@/store/folder"
-import { describeChatFolderCreateRequestError } from "@/utils/server-error-message"
+import { describeChatFolderCreateRequestError, describeChatOrganizationRequestErrors } from "@/utils/server-error-message"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 type FolderPickerModalProps = {
   open: boolean
@@ -78,16 +79,16 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
 
   // Pre-select the folders that already contain this conversation, once their
   // memberships are known.
-  const preselectedFor = React.useRef<string | null>(null)
+  const preselectedFor = React.useRef<typeof lifetime | null>(null)
   React.useEffect(() => {
     if (!open) {
       preselectedFor.current = null
       return
     }
-    if (!conversationId || !ready || preselectedFor.current === conversationId) return
-    preselectedFor.current = conversationId
+    if (!conversationId || !ready || preselectedFor.current === lifetime) return
+    preselectedFor.current = lifetime
     setSelectedFolderIds(getFoldersForConversation(conversationId).map((f) => f.id))
-  }, [open, conversationId, ready, getFoldersForConversation])
+  }, [open, conversationId, ready, getFoldersForConversation, lifetime])
 
   const folderTree = React.useMemo(() => {
     return getFolderTree()
@@ -154,27 +155,28 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
       const existingFolders = getFoldersForConversation(conversationId)
       const existingIds = new Set(existingFolders.map((f) => f.id))
       const selectedSet = new Set(selectedFolderIds)
-      let failed = false
-
-      // Remove from folders that are no longer selected
-      for (const folder of existingFolders) {
-        if (!selectedSet.has(folder.id)) {
-          if (!isCurrent()) return
-          if (!(await removeConversationFromFolder(conversationId, folder.id, scopedOperation))) failed = true
-        }
-      }
-
-      // Add to newly selected folders
-      for (const folderId of selectedFolderIds) {
-        if (!existingIds.has(folderId)) {
-          if (!isCurrent()) return
-          if (!(await addConversationToFolder(conversationId, folderId, scopedOperation))) failed = true
+      const changes = [
+        ...existingFolders.filter(({ id }) => !selectedSet.has(id)).map(({ id }) => ({ id, apply: removeConversationFromFolder })),
+        ...selectedFolderIds.filter((id) => !existingIds.has(id)).map((id) => ({ id, apply: addConversationToFolder }))
+      ]
+      const failures: unknown[] = []
+      let saved = 0
+      for (const { id, apply } of changes) {
+        if (!isCurrent()) return
+        try {
+          if (await apply(conversationId, id, scopedOperation)) saved++
+          else failures.push(undefined)
+        } catch (error) {
+          failures.push(error)
+          if (isRequestConfigScopeChangedError(error)) break
         }
       }
 
       if (!isCurrent()) return
-      if (failed) {
-        message.error(t("sidepanel:folderPicker.saveError", "Some folder changes couldn't be saved. Try again."))
+      if (failures.length > 0) {
+        const feedback = describeChatOrganizationRequestErrors(failures, t, "folders", { saved, total: changes.length })
+        message.error(feedback.copy)
+        if (feedback.checkList) void refreshFromServer(scopedOperation)
         return
       }
       onSuccess?.()

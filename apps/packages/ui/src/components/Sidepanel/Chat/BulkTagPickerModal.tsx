@@ -3,6 +3,8 @@ import { Modal, Empty, Spin, Select, Button, message } from "antd"
 import { useTranslation } from "react-i18next"
 import { shallow } from "zustand/shallow"
 import { useFolderStore, type FolderOperation } from "@/store/folder"
+import { describeChatOrganizationRequestErrors, getOrganizationRequestFailures } from "@/utils/server-error-message"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 type BulkTagPickerModalProps = {
   open: boolean
@@ -107,54 +109,38 @@ export const BulkTagPickerModal: React.FC<BulkTagPickerModalProps> = ({
     if (conversationIds.length === 0) return
 
     setIsSaving(true)
+    let failures: unknown[] = []
+    let saved = 0
     try {
-      const keywords = await Promise.all(
-        uniqueTags.map((tag) => ensureKeyword(tag, scopedOperation))
-      )
+      const keywords = await Promise.allSettled(uniqueTags.map(async (tag) => ensureKeyword(tag, scopedOperation)))
       if (!isCurrent()) return
-      const keywordIds = keywords
-        .filter(Boolean)
-        .map((keyword) => keyword!.id)
-
-      if (keywordIds.length === 0) {
-        message.error(
-          t("sidepanel:multiSelect.tagsApplyError", "Unable to create tags.")
+      failures = getOrganizationRequestFailures(keywords)
+      if (!failures.some(isRequestConfigScopeChangedError)) {
+        const keywordIds = keywords.flatMap((result) => result.status === "fulfilled" && result.value ? [result.value.id] : [])
+        const tasks = conversationIds.flatMap((conversationId) =>
+          keywordIds.map(async (keywordId) => {
+            if (!isCurrent()) return false
+            return addKeywordToConversation(conversationId, keywordId, scopedOperation)
+          })
         )
-        return
+        const results = await Promise.allSettled(tasks)
+        const failedLinks = getOrganizationRequestFailures(results)
+        failures.push(...failedLinks)
+        saved = results.length - failedLinks.length
       }
-
-      const tasks = conversationIds.flatMap((conversationId) =>
-        keywordIds.map(async (keywordId) => {
-          if (!isCurrent()) return { ok: false, conversationId, keywordId }
-          const ok = await addKeywordToConversation(conversationId, keywordId, scopedOperation)
-          return { ok, conversationId, keywordId }
-        })
-      )
-      const results = await Promise.allSettled(tasks)
-      const failures = (keywords.length - keywordIds.length) + results.filter(
-        (result) => result.status === "fulfilled" && !result.value.ok
-      ).length +
-        results.filter((result) => result.status === "rejected").length
-
-      if (!isCurrent()) return
-      if (failures > 0) {
-        message.error(
-          t("sidepanel:multiSelect.tagsApplyPartialError", "Some tags could not be created or applied. Your selection is kept so you can try again.")
-        )
-        return
-      } else {
-        message.success(
-          t("sidepanel:multiSelect.tagsApplySuccess", "Tags applied to selected chats.")
-        )
-      }
-
-      onSuccess?.()
-      if (isCurrent()) handleClose()
-    } catch {
-      if (isCurrent()) message.error(t("sidepanel:multiSelect.tagsApplyPartialError", "Some tags could not be created or applied. Your selection is kept so you can try again."))
     } finally {
       if (isCurrent()) setIsSaving(false)
     }
+    if (!isCurrent()) return
+    if (failures.length > 0) {
+      const feedback = describeChatOrganizationRequestErrors(failures, t, "tags", { saved, total: conversationIds.length * uniqueTags.length })
+      message.error(feedback.copy)
+      if (feedback.checkList) void refreshFromServer(scopedOperation)
+      return
+    }
+    message.success(t("sidepanel:multiSelect.tagsApplySuccess", "Tags applied to selected chats."))
+    onSuccess?.()
+    if (isCurrent()) handleClose()
   }
 
   const renderContent = () => {
