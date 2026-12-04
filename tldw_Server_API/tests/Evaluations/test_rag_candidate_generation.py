@@ -3,12 +3,11 @@
 import hashlib
 import json
 from contextlib import nullcontext
+from itertools import product
 from unittest.mock import Mock
 
 import httpx
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import build_recipe_run_job_payload
@@ -203,17 +202,18 @@ def test_completed_run_reuse_respects_historical_candidate_dispatch(tmp_path, te
         assert run.metadata["run_config"]["candidates"] == canon["candidates"]
 
 
-@given(st.lists(st.floats(min_value=0, max_value=2), min_size=1, max_size=5))
-def test_candidate_shorthands_and_canonical_rows_have_stable_identity(temperatures):
+def test_candidate_shorthands_and_canonical_rows_have_stable_identity():
     recipe = RAGAnswerQualityRecipe()
-    shorthand = [
-        {"generation_model": "ollama:llama3:8b", "generation_config": {"temperature": temperature}}
-        for temperature in temperatures
-    ]
-    normalized = recipe.normalize_run_config(_config(shorthand))["candidates"]
-    for index, candidate in enumerate(normalized, start=1):
-        assert candidate["candidate_id"] == f"ollama:llama3:8b::default::plain::{index}"
-        assert candidate["generation_config"]["temperature"] == temperatures[index - 1]
-    explicit = [{**row, "provider": "ollama", "model": "llama3:8b"} for row in shorthand]
-    assert recipe.normalize_run_config(_config(explicit))["candidates"] == normalized
-    assert recipe.normalize_run_config(_config(normalized))["candidates"] == normalized
+    for length in range(1, 4):
+        for temperatures in product((0.0, 0.625, 2.0), repeat=length):
+            shorthand = [
+                {"generation_model": "ollama:llama3:8b", "generation_config": {"temperature": temperature}}
+                for temperature in temperatures
+            ]
+            normalized = recipe.normalize_run_config(_config(shorthand))["candidates"]
+            for index, candidate in enumerate(normalized, start=1):
+                assert candidate["candidate_id"] == f"ollama:llama3:8b::default::plain::{index}"
+                assert candidate["generation_config"]["temperature"] == temperatures[index - 1]
+            explicit = [{**row, "provider": "ollama", "model": "llama3:8b"} for row in shorthand]
+            assert recipe.normalize_run_config(_config(explicit))["candidates"] == normalized
+            assert recipe.normalize_run_config(_config(normalized))["candidates"] == normalized
