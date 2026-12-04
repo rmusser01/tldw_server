@@ -99,7 +99,7 @@ Keep route changes as thin delegates to the focused service.
 
 | Stage | Tasks | Success Criteria | Status |
 | --- | --- | --- | --- |
-| 1: Real Runtime Feasibility | 1-2 | One actual pinned profile proves isolation, cross-process control, bootstrap/capture/barrier and child-only teardown | Blocked: TASK-16031 and integrated real proof pending |
+| 1: Real Runtime Feasibility | 1-2 | One actual pinned profile proves isolation, cross-process control, bootstrap/capture/barrier and child-only teardown | Complete (Stage 1 proof passed on pinned Linux arm64 Landlock candidate; Stage 2 not started) |
 | 2: Durable Lifecycle And Capacity | 3-4 | Migrations, fences, receipts, finite storage/runtime reservations and safe GC survive races/restarts | Not Started |
 | 3: Prompt Capture And Macro Execution | 5-6 | Linked ingress is idempotent; ACP attempts genuinely execute and finalize without unsafe retries | Not Started |
 | 4: Governed Restore And Reads | 7-8 | Reopen converges; auth/expiry guards all linked content; generic forks deny | Not Started |
@@ -115,7 +115,7 @@ shared schema/lifecycle files.
 **Goal:** Prove the bounded runtime/control/isolation path before broad product work.
 **Tests:** Profile invalidation, denied RPC/process/egress attempts, separate Jobs/
 API processes, stream-only text, bootstrap, owner loss and scoped stop.
-**Status:** Blocked at Task 2. Task 1 offline prerequisite is complete.
+**Status:** Complete (Task 1 and Task 2 passed; Stage 1 stop gate respected, Stage 2 not started).
 
 ### Task 1: Pin A Candidate And Add Offline Eligibility
 
@@ -262,7 +262,7 @@ runtime ownership or retention rules governed by [ADR-136](../../ADR/136-chat-ma
   close/lookup responses and explicit event/barrier injection. Inject it through
   the same transport interface; it cannot supply real proof evidence.
 
-- [ ] **Step 1: Add red duplicate-event/barrier and process routing tests.**
+- [x] **Step 1: Add red duplicate-event/barrier and process routing tests.**
 
 ```python
 from tldw_Server_API.app.core.Agent_Client_Protocol.linked_capture import OrderedTurnCapture
@@ -279,14 +279,14 @@ Separate OS process tests cover forged/expired delegation, another owner/session
 stale epoch, bounded-frame overflow, owner loss and attach without create/initialize.
 Recorder and browser consumers do not compete for a destructive queue.
 
-- [ ] **Step 2: Run red transport tests.**
+- [x] **Step 2: Run red transport tests.**
 
 ```bash
 source .venv/bin/activate
 python -m pytest tldw_Server_API/tests/Agent_Client_Protocol/test_acp_owner_transport.py -q
 ```
 
-- [ ] **Step 3: Implement one bounded measured topology and restriction hooks.**
+- [x] **Step 3: Implement one bounded measured topology and restriction hooks.**
 
 Reuse authenticated bidirectional control if the chosen adapter already has it.
 Otherwise the first bounded candidate is a same-host worker-owned Unix-domain
@@ -329,7 +329,7 @@ denied filesystem/search/git/terminal requests and agent bypass attempts, not mo
 obedience. Interactive new turns use current normal ACP policy. Require a real
 owner-side end-of-turn barrier; an empty queue or prompt result is not a barrier.
 
-- [ ] **Step 4: Run the actual cross-process proof and impacted Go tests.**
+- [x] **Step 4: Run the actual cross-process proof and impacted Go tests.**
 
 Add smoke options `--macro-runtime-proof` and `--evidence-output`, invoking this
 task's proof function. Run in the project venv:
@@ -346,7 +346,7 @@ create/API attach, permission control, capture without UI, bootstrap once, scope
 cancel/close/resource teardown, owner loss/stale epochs and usable parent.
 Unavailable prerequisites are BLOCKED, not skips converted to PASS.
 
-- [ ] **Step 5: Review, security-check, commit and STOP at the proof gate.**
+- [x] **Step 5: Review, security-check, commit and STOP at the proof gate.**
 
 Run scoped Ruff/Bandit, gofmt/tests where touched and diff checks. Commit:
 `feat(acp): prove scoped macro runtime owner control (TASK-13379)`.
@@ -354,17 +354,21 @@ Record exact profile/versions/fingerprint and all nine measured checks. At least
 one real profile must pass before Stage 2. If not, document failure and split/review
 the bounded prerequisite; do not broaden infrastructure or call zero profiles done.
 
-2026-12-04 checkpoint: the prompt-only Go runner passed local builds, tests,
-and a real held-stream cancellation preflight. It does not provide OS-level
-process isolation. The pinned candidate did not initialize under the attempted
-enforced launches; [TASK-16031](../../../backlog/tasks/task-16031%20-%20Qualify-enforced-process-isolation-for-the-Chat-Macros-ACP-proof.md)
-tracks that prerequisite. The certification command must remain nonzero until
-a single configuration passes all nine checks. The separate Jobs worker
-smoke completed an actual OpenCode text turn and verified exact container
-absence, but did not attach a real authenticated API process or certify
-any check. See the
+2026-12-04 Stage 1 completion (commit `70acc1830f`): `TASK-16031` qualified the
+pinned Linux arm64 Landlock candidate (`opencode 1.19.6`, `tldw-agent-acp 0.1.0`,
+`docker_linux_arm64_landlock`, Landlock ABI 8 + `--network none`, 16/16 negative
+and positive canaries verified). The integrated Jobs + AuthNZ API proof
+(`acp_certification_smoke.py --agent-profile opencode --macro-runtime-proof --run`)
+exited `0` with `stage1_verified`, `launch_fingerprint`
+`a9629447739eda0a2b0c08dd7a7e56b13f1d20b41e16fc06473262dbe7a5af27`, all nine
+required checks `true`, and all 42 direct observations `true`. Independent
+review and verification passed (558 Python tests, Go tests/vet/local build,
+Ruff, Bandit 0 findings, and clean `git diff --check`). ADR check: no new ADR
+required; [ADR-136](../../ADR/136-chat-macros-acp-history-only-restore.md)
+governs. Hard stop respected: no production profile/route enabled and Stage 2
+is Not Started. See the
 [runtime proof record](../../Development/CHAT_MACROS_ACP_RUNTIME_PROOF_TASK_13379.md)
-for measured results and remaining Jobs/API proof work.
+for exact digests and measured results.
 
 ## Stage 2: Durable Lifecycle And Capacity
 

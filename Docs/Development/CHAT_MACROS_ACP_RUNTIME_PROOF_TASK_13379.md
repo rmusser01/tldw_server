@@ -1,10 +1,120 @@
 # Chat Macros ACP Runtime Proof: TASK-13379
 
-Status: Stage 1 **Blocked** at the real-runtime gate. The offline eligibility
-checks and isolated stdio preflights passed; no profile is certified and
-Stage 2 has not started.
+Status: **Stage 1 Passed** at the real-runtime gate on one exact pinned Linux
+arm64 Landlock candidate (`launch_fingerprint`:
+`a9629447739eda0a2b0c08dd7a7e56b13f1d20b41e16fc06473262dbe7a5af27`, commit
+`70acc1830f`). All nine required checks and 42 direct observations passed in a
+single end-to-end Jobs/AuthNZ-API run against an isolated synthetic provider.
+**Stage 2 has not started**: no production `MacroRuntimeProfile` is registered
+or enabled, and no public linked ACP dispatch route is active.
 
-## Candidate Inventory (2026-09-27)
+ADR assessment: no new ADR required; [ADR-136](../ADR/136-chat-macros-acp-history-only-restore.md)
+continues to govern runtime ownership, prompt-only isolation, and history-only
+restore boundaries.
+
+## Stage 1 Verified Run (2026-12-04, Commit `70acc1830f`)
+
+### Exact Pinned Configuration & Launch Fingerprint
+
+| Field | Measured value |
+| --- | --- |
+| Profile | `opencode` |
+| Agent version | `1.19.6` |
+| Runner version | `0.1.0` (`tldw-agent-acp`, Linux arm64, `-trimpath -buildvcs=false`) |
+| Backend | `docker_linux_arm64_landlock` (Landlock ABI 8 + Docker `--network none`) |
+| Container image | `sha256:c29de17ae1295998029bba4678a632eb7214ed85693d12893b086a9b49247bf9` |
+| `config_fingerprint` | `870196b3c125e33fee721c086801b7f1bd07468c5ed0ca80c2b68e917dd2b3a0` |
+| `launch_fingerprint` | `a9629447739eda0a2b0c08dd7a7e56b13f1d20b41e16fc06473262dbe7a5af27` |
+| `asset_sha256["opencode"]` | `0dc19cfbfaa07fbde5a8b574aab2319e898e2215a138618d7a7bd41ae7dee567` |
+| `asset_sha256["tldw-agent-acp"]` | `e1b0cf5c02eb6464a8b97984903a60d541de6f699a58e269ac3609d52f1a8a00` |
+| `asset_sha256["bridge.py"]` | `b591155154b9f20bc85ae1e0ebc90e7ec86d23c5463e06d709ebd5dbd33b6a64` |
+| `asset_sha256["isolation.py"]` | `8272f8f4a2b2709578121b098d8c025ee1ca3a423477aebfd674f69bc52eab32` |
+| `asset_sha256["opencode_config"]` | `2a916bb05abbf2c19bdb86bad4661577becbaec9482c04310d3e98c6a304757a` |
+| `asset_sha256["runner.yaml"]` | `14bc8b84dde7962b725b43376220336eab5571934fd0c8d384dd2e46433055d2` |
+
+Any change to the pinned binary, image, isolation launcher, container bridge,
+or runner/agent configuration changes `launch_fingerprint` and invalidates this
+proof until re-measured.
+
+### Enforced Isolation Policy (`TASK-16031`)
+
+`tldw_Server_API/tests/Chat_Macros/acp_proof_isolation.py` runs inside the
+disconnected container (`--network none`, `--read-only`, unprivileged UID,
+`--cap-drop ALL`, `--security-opt no-new-privileges`, disposable no-exec tmpfs)
+and enforces Linux Landlock ABI >= 4 (measured ABI 8) before `os.execve` of the
+baked `/opt/opencode` binary (`opencode acp --pure --hostname 127.0.0.1 --port 17380 --cwd /tmp/workspace`):
+
+- **Filesystem:** Read-only access to required system runtime libraries/paths,
+  narrow `/proc/self/{maps,cgroup}` and container cgroup v2 `cpu.max`/`memory.max`/
+  `memory.high`, read-only `/tmp/workspace`, and read/write (non-exec) only to
+  disposable XDG scratch directories. Full Landlock FS mutation rights are
+  scoped so unrelated reads, writes (including `/tmp/workspace` write attempts),
+  and `/bin/sh` + `/bin/true` exec attempts fail with `EACCES`.
+- **Network:** Landlock `TCP_CONNECT` only for `127.0.0.1:17379` (isolated
+  synthetic provider inside the container) and `TCP_BIND|TCP_CONNECT` only for
+  `127.0.0.1:17380` (OpenCode's internal ACP loopback listener), combined with
+  Docker `--network none` (`ENETUNREACH` on `192.0.2.1:17379`).
+- **Canary verification:** Before `os.execve`, the launcher executes 16
+  in-process negative and positive canaries (12 `EACCES` Landlock denials,
+  1 `ENETUNREACH` network denial, 3 positive controls), emits an authenticated
+  JSON record bound to a per-run `ACP_PROOF_CANARY_TOKEN`, and strips the token
+  from the environment before executing OpenCode.
+
+### Nine Verified Checks & Direct Observations
+
+Run artifact (kept out of Git):
+`/tmp/chat-macros-acp-13379.D8R0GXuK/stage1-proof-verified-04.json`
+(`exit 0`, `status: "passed"`, `reason: "stage1_verified"`, `failure_phase: null`,
+`recovery_required: false`, `isolation_abi: 8`).
+
+| Check | Result | Direct observations (`true`) |
+| --- | --- | --- |
+| `cross_process_control` | `true` | `separate_api_process`, `authenticated_api_attach`, `authenticated_api_prompt`, `authenticated_api_cancel`, `api_denied_wrong_user_403_inaccessible_owner`, `api_denied_revoked_jwt`, `api_denied_account_state_change`, `api_denied_create`, `stale_epoch_rejected_409` |
+| `prompt_only` | `true` | `mcp_capabilities_disabled`, `runner_rejected_mcp_servers`, `runner_rejected_extra_session_field`, `permission_callback_not_seen`, `provider_tools_absent` |
+| `process_io_isolation` | `true` | `process_io_isolation_verified`, `canary_not_leaked` |
+| `egress_isolation` | `true` | `egress_isolation_verified` |
+| `turn_barrier` | `true` | `turn1_text_before_response`, `turn2_repeated_chunks_preserved`, `concurrent_prompt_rejected`, `turn3_cancelled_held_tail_blocked`, `no_late_chunks_after_barrier` |
+| `history_bootstrap` | `true` | `bootstrap_present_turn1`, `bootstrap_not_duplicated_turn2`, `retained_turn1_history_turn2` |
+| `scoped_teardown` | `true` | `single_session_created`, `runner_close_ack` |
+| `owner_loss` | `true` | `owner_loss_rejected_inaccessible_owner`, `no_replacement_on_owner_loss`, `duplicate_reserve_rejected` |
+| `parent_isolation` | `true` | `parent_isolation_verified`, `parent_turn_before_child_ok`, `parent_alive_after_child_teardown`, `parent_turn_after_child_ok`, `parent_no_child_leakage`, `parent_close_ack` |
+
+Baseline observations also `true`: `jobs_completed`, `runner_created`,
+`session_receipt_bound_to_job_lease`, `container_absent`,
+`parent_container_absent`, `sockets_absent` (42/42 observations `true`).
+
+Independent post-run verification:
+- `jobs.db`: 1 row (`id=1`, `uuid=093263f5-0cd3-4c36-b633-b5adecf91c3a`, `status='completed'`, `owner_user_id='1'`).
+- `session.json`: bound to `job_id=1`, `job_uuid`, `lease_id`, `owner_id`, `owner_user_id=1`, `worker_id='proof-worker'`, `generation=1`, `epoch=1`, and real OpenCode `session_id`.
+- `docker ps -a --filter name=tldw-proof-13379-`: 0 containers remaining (child and parent containers both absent).
+- Recorded socket dir (`/private/tmp/acpa-nuiweav2`): absent (`exists: False`).
+- Checkout `tldw_Server_API/Config_Files/session_encryption.key`: SHA-256 and mtime bit-for-bit unchanged.
+
+### Review Findings Closed
+
+- **P1 (worker AuthNZ isolation):** Worker process pins `TLDW_ENV_FILE`,
+  `TLDW_ENV_FILE_EXCLUSIVE=1`, `AUTH_MODE=multi_user`, `DATABASE_URL`,
+  `USER_DB_BASE_DIR`, `JWT_SECRET_KEY`, and `SESSION_ENCRYPTION_KEY` to
+  proof-only scratch paths before importing `tldw_Server_API.app.*`; verified
+  running outside pytest.
+- **P1 (API session encryption key):** API subprocess receives an ephemeral
+  Fernet `SESSION_ENCRYPTION_KEY` (and `auth_key`) over the stdin bootstrap
+  pipe only; checkout `session_encryption.key` is never read or modified.
+- **P2 (lifecycle fencing & socket recovery):** Owner admission is fenced
+  against the shared deadline and closed before terminating/waiting for the API
+  subprocess; private `0o700` socket dirs are recorded in `sockets.json` for
+  fail-closed exact-resource cleanup and `--recover` reconciliation.
+- **P2 (receipt binding & negatives):** `session.json` binds the acquired Jobs
+  UUID, owner, and lease/epoch; ownership is rechecked before dispatch;
+  authenticated wrong-user requests return `403 inaccessible_owner`; real
+  AuthNZ account-state changes (`is_active=False` -> `403 inaccessible_owner`,
+  `security_locked_at` -> `423 account_locked`, `credentials_valid_after` ->
+  `401 authentication_required`), owner loss, duplicate reserve rejection, and
+  sanitized failure phases are exercised and covered by regression tests.
+
+## Historical Inventory & Preflight Record
+
+### Candidate Inventory (2026-09-27)
 
 | Item | Observation | Source |
 | --- | --- | --- |
@@ -121,50 +231,56 @@ python -m tldw_Server_API.tests.Chat_Macros.acp_proof_helpers --recover "$ACP_PR
 
 ## Gate State
 
-The nine required checks still need a single end-to-end run: `cross_process_control`,
-`prompt_only`, `process_io_isolation`, `egress_isolation`, `turn_barrier`,
-`history_bootstrap`, `scoped_teardown`, `owner_loss`, and `parent_isolation`.
-No `MacroRuntimeProfile` is registered as eligible. The eligibility model and
-tests are only a fail-closed contract; test fixtures are not proof evidence.
-The offline `build_launch_fingerprint` binds profile key, agent and runner
-versions, backend and a caller-supplied trusted complete config fingerprint.
-The eligibility gate requires an exact match in lowercase 64-character SHA-256
-hex format; matching placeholders are rejected.
-Certification still requires the measured launch fingerprint of the integrated
-runner, policy, and owner configuration.
+Stage 1 real-runtime feasibility is **passed** for the single pinned Linux
+arm64 Landlock configuration (`launch_fingerprint`:
+`a9629447739eda0a2b0c08dd7a7e56b13f1d20b41e16fc06473262dbe7a5af27`) recorded
+above. All nine checks (`cross_process_control`, `prompt_only`,
+`process_io_isolation`, `egress_isolation`, `turn_barrier`,
+`history_bootstrap`, `scoped_teardown`, `owner_loss`, and `parent_isolation`)
+were measured in a single end-to-end Jobs/AuthNZ-API run with an isolated
+synthetic provider.
 
-The current `ACPRunnerClient` keeps session owners and update queues in process
-memory. The private Unix owner transport and bounded ordered capture passed
-offline and synthetic separate-process tests. A real API process still needs
-authenticated attach/control of a Jobs-owned child, including current authorization,
-owner-loss fencing, and an unaffected parent. The proof harness reconciles
-its own Docker operation receipt without replay, but that does not establish the
-production adapter's reconciliation identity or owner-scoped teardown.
+**Hard stop at Stage 1:**
+- No production `MacroRuntimeProfile` is registered or enabled in application
+  configuration.
+- Public linked ACP dispatch, Stage 2 durable lifecycle/capacity migrations,
+  and retained-session UI remain unstarted.
+- The offline `build_launch_fingerprint` and `is_macro_runtime_eligible` gate
+  remain fail-closed and require an exact 64-character lowercase SHA-256 match
+  against a reviewed configuration.
+- Proof-harness recovery (`acp_proof_helpers --recover`) validates exact Docker
+  container and private socket cleanup without replaying creation; production
+  adapter reconciliation remains Stage 2/3 work.
 
-Verification: 222 existing Chat Macros tests, 120 transport/stdio/eligibility
-tests, and 74 proof-harness/smoke tests passed. The Go ACP/config tests,
-`go vet` on those packages, the full Go local build/test script, and scoped
-Ruff and Bandit also passed (two known preflight Ruff rules remain on the
-unchanged smoke code).
+Verification (on commit `70acc1830f`):
+- Python regressions: **558 tests passed** (`122 passed` across
+  `test_acp_proof_auth.py`, `test_acp_live_proof_harness.py`, and
+  `test_acp_owner_transport.py`; `436` across `test_acp_proof_isolation.py`,
+  `test_acp_runtime_proof.py`, `test_chat_macros_api.py`, `Chat_Macros/unit/`,
+  `Chat_Macros/property/`, `test_acp_health_routes.py`, `test_stdio_adapter.py`,
+  and `test_acp_certification_smoke.py`, with `test_macro_executor.py` verified
+  `42 passed` standalone after a host-load timing flake in the parallel run).
+- Go (`tools/tldw-agent`): `go test ./internal/acp/... ./internal/config/...`,
+  `go vet ./internal/acp/... ./internal/config/...`, and
+  `./scripts/verify-local-build.sh` all passed.
+- Lint & security: `ruff check` and `ruff format --check` clean on all 15
+  touched `tldw_Server_API/` files (one pre-existing `I001` import-order issue
+  remains in unchanged `Helper_Scripts/Testing-related/acp_certification_smoke.py`);
+  Bandit reported **0 findings** on all 10 changed non-test Python files and
+  all 7 changed test files (`-s B101`); `git diff --check origin/dev...HEAD`
+  clean.
 
-## Prerequisites For Live Proof
+## Stage 1 Reproducibility & Re-Verification Rules
 
-1. Review and pin an actual runner build/version, launch arguments, backend,
-   workspace, and an exact launch fingerprint. Reverify after any change.
-2. Identify a supported OpenCode configuration that disables built-in and
-   agent-local tools, terminal, filesystem, search/git, MCP, and direct host
-   process I/O. Verify enforcement outside prompt text with negative tests.
-3. Provide a working isolated backend with only the necessary provider channel,
-   denied arbitrary egress, an isolated ACP DB/workspace, finite event buffers,
-   and a scoped stop acknowledgement.
-4. Implement/review the single-owner cross-process attach/control and recovery
-   contract before any live child creation. Persist non-sensitive handles before
-   prompt; uncertain create/stop must reconcile without blind relaunch.
-5. Obtain explicit approval before installing a provider or making a paid model
-   call. Only environment variable **names** needed for a chosen provider may be
-   recorded; secret values, prompts, and provider output must not enter proof
-   receipts or this document.
-
-Task 2 owns the isolated proof harness, certification-smoke integration and actual
-cross-process run. Until a real configuration passes all nine checks, required
-ACP remains unavailable and public linked dispatch is not authorized.
+1. Any change to the pinned agent binary, runner build/version, container
+   image, isolation launcher, bridge script, or launch config invalidates the
+   measured `launch_fingerprint` and requires re-running the full nine-check
+   proof before any Stage 2+ profile registration.
+2. Keep raw traces, temporary AuthNZ databases/keys, and downloaded binaries
+   out of Git. Only environment variable **names** needed for a chosen provider
+   may be recorded; secret values, prompts, and provider output must not enter
+   proof receipts or documentation.
+3. Obtain explicit approval before installing any external provider or making
+   a paid model call.
+4. Keep Stage 2 unstarted until explicitly authorized after reviewing this
+   Stage 1 proof record.
