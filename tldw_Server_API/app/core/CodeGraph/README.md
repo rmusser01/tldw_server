@@ -24,6 +24,8 @@ CodeGraph indexes trusted workspace source trees into a local code graph for MCP
 - Resolve search, node lookup, callers, callees, impact, and source context requests.
 - Offload long-running index and sync work to Jobs workers when requested.
 
+An index or sync reuses the stored graph for files whose content, parser version, and import bindings still match. The run reports these files in `files_unchanged`. An index with `force=true` rebuilds every eligible file in the requested scope. Existing databases populate their per-file records on the first sync after upgrade.
+
 ## Module Map
 
 - `config.py`: `CodeGraphSettings` and operational bounds.
@@ -69,6 +71,8 @@ CodeGraph indexes trusted workspace source trees into a local code graph for MCP
 - Parser availability is optional. Contributor changes should preserve degraded language support reporting rather than treating absent tree-sitter packages as fatal.
 
 ### Extension Checklist
+
+When an extractor change affects persisted nodes, edges, or references, bump `EXTRACTION_VERSION` in `incremental.py` so the next sync rebuilds graphs produced by the previous implementation.
 
 - New language support: update `language_registry.py`, add or extend an extractor under `extractors/`, and add extractor plus indexer tests.
 - New graph query: update `resolver.py`, repository read helpers, MCP tool schema/handler, and `tests/CodeGraph/`.
