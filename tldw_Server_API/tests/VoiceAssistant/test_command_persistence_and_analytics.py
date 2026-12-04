@@ -1,0 +1,184 @@
+"""Voice command, persisted session and analytics regression tests."""
+
+import asyncio
+import threading
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from tldw_Server_API.app.api.v1.endpoints import voice_assistant
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.VoiceAssistant import db_helpers
+from tldw_Server_API.app.core.VoiceAssistant.intent_parser import IntentParser
+from tldw_Server_API.app.core.VoiceAssistant.registry import VoiceCommandRegistry
+from tldw_Server_API.app.core.VoiceAssistant.router import VoiceCommandRouter
+from tldw_Server_API.app.core.VoiceAssistant.schemas import ActionResult, ActionType, VoiceCommand
+from tldw_Server_API.app.core.VoiceAssistant.session import VoiceSessionManager
+from tldw_Server_API.tests.VoiceAssistant.test_ws_integration import DummyWebSocket
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+PREFIX = "/api/v1/voice"
+
+
+@pytest.fixture
+async def voice(tmp_path, monkeypatch):
+    db = CharactersRAGDB(tmp_path / "voice.db", client_id="1")
+    sessions = VoiceSessionManager()
+    registry = VoiceCommandRegistry()
+    router = VoiceCommandRouter(
+        registry=registry, session_manager=sessions, parser=IntentParser(registry, llm_enabled=False),
+    )
+    monkeypatch.setattr(voice_assistant._VoiceAssistant, "get_voice_command_router", lambda: router)
+    monkeypatch.setattr(voice_assistant._VoiceAssistant, "get_voice_command_registry", lambda: registry)
+    action = AsyncMock(return_value=ActionResult(success=True, action_type=ActionType.LLM_CHAT, response_text="done"))
+    monkeypatch.setattr(router, "_execute_llm_chat", action)
+    app = FastAPI()
+    app.include_router(voice_assistant.router, prefix=PREFIX)
+    app.dependency_overrides[voice_assistant.get_request_user] = lambda: User(id=1, username="voice")
+    app.dependency_overrides[voice_assistant.get_chacha_db_for_user] = lambda: db
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            yield client, db, router
+    finally:
+        await sessions.stop()
+        db.close_all_connections()
+
+
+async def command(client, text):
+    response = await client.post(f"{PREFIX}/command", json={"text": text, "include_tts": False})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def register(db, command_id, *, confirm=False):
+    db_helpers.save_voice_command(db, VoiceCommand(
+        id=command_id, name=command_id, user_id=1, phrases=[command_id],
+        action_type=ActionType.LLM_CHAT, action_config={}, requires_confirmation=confirm,
+    ))
+
+
+async def test_fallbacks_contribute_to_usage_without_occupying_a_rank(voice):
+    client, db, _ = voice
+    assert (await command(client, "cobalt sky"))["success"]
+    response = await client.get(f"{PREFIX}/analytics")
+    assert response.status_code == 200, response.text
+    assert response.json()["total_commands_processed"] == 1
+    assert response.json()["top_commands"] == []
+
+    for command_id in ("zebra", "amber"):
+        register(db, command_id)
+        assert (await command(client, command_id))["success"]
+    data = (await client.get(f"{PREFIX}/analytics")).json()
+    assert data["total_commands_processed"] == 3
+    assert sum(day["total_commands"] for day in data["usage_by_day"]) == 3
+    assert [(row["command_id"], row["total_invocations"]) for row in data["top_commands"]] == [("amber", 1), ("zebra", 1)]
+    for resolution, expected in (("planner_fallback", 1), ("direct_command", 2)):
+        assert db_helpers.get_voice_resolution_stats(db, user_id=1, resolution_type=resolution)["total_invocations"] == expected
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_analytics_append_failure_preserves_completed_turn(voice, monkeypatch, confirm):
+    client, db, _ = voice
+    register(db, "turquoise", confirm=confirm)
+    monkeypatch.setattr(db_helpers, "record_voice_command_event", Mock(side_effect=RuntimeError("metrics unavailable")))
+    result = await command(client, "turquoise")
+    assert result["success"]
+    stored = db_helpers.get_voice_session(db, result["session_id"])
+    assert stored.get_context_messages() == [
+        {"role": "user", "content": "turquoise"},
+        {"role": "assistant", "content": result["action_result"]["response_text"]},
+    ]
+    assert stored.last_action_result["success"] is True
+    assert (stored.pending_intent.command_id if stored.pending_intent else None) == ("turquoise" if confirm else None)
+    info = (await client.get(f"{PREFIX}/sessions/{result['session_id']}")).json()
+    assert (info["state"], info["turn_count"]) == ("awaiting_confirmation" if confirm else "idle", 2)
+
+
+async def test_cancelled_request_finishes_queued_session_and_analytics_writes(voice, monkeypatch):
+    client, db, _ = voice
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), threading.Event()
+    original_save = db_helpers.save_voice_session
+    committed = []
+
+    def blocked_save(db, session):
+        if session.conversation_history:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            committed.append(session.session_id)
+        return original_save(db, session)
+
+    monkeypatch.setattr(db_helpers, "save_voice_session", blocked_save)
+    request = asyncio.create_task(command(client, "cobalt sky"))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        request.cancel()
+    finally:
+        release.set()
+        outcome, = await asyncio.gather(request, return_exceptions=True)
+    assert isinstance(outcome, asyncio.CancelledError)
+    session_id, = committed
+    assert len(db_helpers.get_voice_session(db, session_id).conversation_history) == 2
+    assert db_helpers.get_voice_analytics_summary_stats(db, user_id=1)["total_commands"] == 1
+
+
+@pytest.mark.parametrize("failure", ["registry", "persistence"])
+async def test_websocket_acknowledges_session_storage_separately_from_registry_refresh(voice, monkeypatch, failure):
+    _, db, router = voice
+    monkeypatch.setattr(voice_assistant._VoiceAssistant, "get_voice_session_manager", lambda: router.session_manager)
+    monkeypatch.setattr(voice_assistant._ChaCha_Notes_DB_Deps, "get_chacha_db_for_user_id", AsyncMock(return_value=db))
+    monkeypatch.setattr(voice_assistant, "_authenticate_websocket", AsyncMock(return_value=1))
+    if failure == "registry":
+        monkeypatch.setattr(router.registry, "load_defaults", Mock(side_effect=RuntimeError("bad defaults")))
+    else:
+        monkeypatch.setattr(voice_assistant, "save_voice_session", Mock(side_effect=OSError("private database path")))
+    socket = DummyWebSocket([{"type": "config"}])
+
+    await voice_assistant.websocket_voice_assistant(socket)
+
+    ack, = (frame for frame in socket.sent_json if frame["type"] == "auth_ok")
+    assert any(frame["type"] == "config_ack" for frame in socket.sent_json)
+    stored = db_helpers.get_voice_session(db, ack["session_id"])
+    if failure == "registry":
+        assert stored and stored.user_id == 1
+        assert ack.get("session_persisted", True)
+    else:
+        assert stored is None
+        assert ack["session_persisted"] is False
+
+
+async def test_registry_failure_preserves_new_session_before_action(voice, monkeypatch):
+    client, db, router = voice
+    monkeypatch.setattr(router.registry, "load_user_commands", Mock(side_effect=RuntimeError("registry unavailable")))
+    persisted_at_action = []
+
+    async def act(intent, session):
+        persisted_at_action.append(db_helpers.get_voice_session(db, session.session_id))
+        return ActionResult(success=True, action_type=ActionType.LLM_CHAT, response_text="done")
+
+    monkeypatch.setattr(router, "_execute_llm_chat", act)
+    result = await command(client, "cobalt sky")
+    assert result["success"]
+    assert persisted_at_action[0] and persisted_at_action[0].session_id == result["session_id"]
+    assert (await client.get(f"{PREFIX}/sessions/{result['session_id']}")).json()["turn_count"] == 2
+
+
+@pytest.mark.parametrize("fail_at", ["creation", "after_action"])
+async def test_session_write_failure_is_distinct_from_an_optional_event_failure(voice, monkeypatch, fail_at):
+    client, _, router = voice
+    original_save = db_helpers.save_voice_session
+
+    def fail_save(db, session):
+        if bool(session.conversation_history) == (fail_at == "after_action"):
+            raise OSError("internal database path")
+        return original_save(db, session)
+
+    monkeypatch.setattr(db_helpers, "save_voice_session", fail_save)
+    result = await command(client, "cobalt sky")
+    assert result["success"] is False
+    assert "session" in result["action_result"]["response_text"].lower()
+    assert "internal database path" not in result["action_result"]["response_text"]
+    assert router._execute_llm_chat.await_count == (1 if fail_at == "after_action" else 0)

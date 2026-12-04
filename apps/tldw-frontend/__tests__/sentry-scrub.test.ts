@@ -24,13 +24,39 @@ describe("scrubTokens", () => {
     expect(data.url).toBe("/auth/magic-link?token=abc")
   })
 
+  it("redacts a value stored under a token key", () => {
+    expect(scrubTokens({ query: { token: "abc" }, access_token: "keep", extra: [{ token: 42 }] })).toEqual({
+      query: { token: "[redacted]" }, access_token: "keep", extra: [{ token: "[redacted]" }]
+    })
+  })
+
+  it("redacts a token in a JSON string, in a list of pairs and in other letter cases", () => {
+    expect(scrubTokens({
+      body: '{"token":"abc","new_password":"x"}',
+      query_string: [["token", "abc"], ["x", "1"]],
+      url: "/auth/magic-link?Token=abc&TOKEN=def"
+    })).toEqual({
+      body: '{"token":"[redacted]","new_password":"x"}',
+      query_string: [["token", "[redacted]"], ["x", "1"]],
+      url: "/auth/magic-link?Token=[redacted]&TOKEN=[redacted]"
+    })
+    expect(scrubTokens('{"access_token":"keep","accessToken":"keep"}')).toBe(
+      '{"access_token":"keep","accessToken":"keep"}'
+    )
+  })
+
   it("does not touch access_token or similar names", () => {
     expect(scrubTokens("access_token=keep")).toBe("access_token=keep")
   })
 
-  it("the client config passes the scrub to Sentry", async () => {
+  it.each([
+    ["client", () => import("../sentry.client.config")],
+    ["server", () => import("../sentry.server.config")],
+    ["edge", () => import("../sentry.edge.config")]
+  ])("the %s config passes the scrub to Sentry", async (_name, load) => {
+    vi.mocked(init).mockClear()
     vi.stubEnv("NEXT_PUBLIC_SENTRY_DSN", "https://k@example.com/1")
-    await import("../sentry.client.config")
+    await load()
     expect(init).toHaveBeenCalledWith(expect.objectContaining({
       beforeSend: scrubTokens, beforeSendTransaction: scrubTokens, beforeBreadcrumb: scrubTokens }))
   })

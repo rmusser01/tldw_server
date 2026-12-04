@@ -433,6 +433,8 @@ def _build_standard_request_bundle(
     prompts_db: Optional[PromptsDatabase] = None,
 ) -> ResolvedRequestBundle:
     """Resolve a standard request once and attach endpoint-owned pipeline resources."""
+    if current_user is not None or request.strategy == "agentic":
+        request = _copy_rag_request_with_updates(request, {"user_id": _authenticated_retrieval_owner(current_user)})
     return rag_transport.build_standard_request_bundle(
         request=request,
         current_user=current_user,
@@ -755,6 +757,14 @@ def _resolve_implicit_feedback_user_id(
     return fallback_raw or None
 
 
+def _authenticated_retrieval_owner(current_user: Optional[User]) -> str:
+    """Use the principal which supplied both per-user database handles."""
+    owner = _resolve_implicit_feedback_user_id(None, current_user)
+    if not owner:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="A retrieval owner is required")
+    return owner
+
+
 def _resolve_kanban_db_path(current_user: Optional[User], request_user_id: Optional[str] = None) -> Optional[str]:
     """Resolve the Kanban DB path for the active user context."""
     user_id: Optional[Any] = None
@@ -882,6 +892,7 @@ async def rag_ablate(
     media_db: Any = Depends(get_media_db_for_user),
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user)
 ):
+    owner = _authenticated_retrieval_owner(current_user)
     if request.with_answer:
         # Usage quotas (LLM usage accounting spec §4a): answer generation is checked before any work.
         await enforce_llm_quota(getattr(current_user, "id", None))
@@ -919,7 +930,9 @@ async def rag_ablate(
 
         runs = []
 
-        r1 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(**common, enable_reranking=False))
+        r1 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
+            **common, user_id=owner, enable_reranking=False,
+        ))
         runs.append({
             "label": "baseline",
             "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r1)),
@@ -927,6 +940,7 @@ async def rag_ablate(
 
         r2 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
             **common,
+            user_id=owner,
             enable_reranking=True,
             reranking_strategy=request.reranking_strategy,
         ))
@@ -935,6 +949,22 @@ async def rag_ablate(
             "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r2)),
         })
 
+        agentic_request = ResolvedRAGRequest(
+            query=request.query,
+            strategy="agentic",
+            payload={
+                "query": request.query,
+                "sources": common["sources"],
+                "search_mode": request.search_mode,
+                "top_k": request.top_k,
+                "min_score": 0.0,
+                "index_namespace": None,
+            },
+            index_namespace=None,
+            rag_profile=None,
+            user_id=owner,
+            feedback_user_id=owner,
+        )
         a_cfg = AgenticConfig(
             top_k_docs=request.agentic_top_k_docs,
             window_chars=request.agentic_window_chars,
@@ -947,6 +977,7 @@ async def rag_ablate(
         )
         r3 = await _agentic_chunker.agentic_rag_pipeline(
             **common,
+            resolved_request=agentic_request,
             agentic=a_cfg,
             enable_citations=False,
         )
@@ -968,6 +999,7 @@ async def rag_ablate(
         )
         r4 = await _agentic_chunker.agentic_rag_pipeline(
             **common,
+            resolved_request=agentic_request,
             agentic=a_cfg_strict,
             enable_citations=False,
         )
@@ -2454,6 +2486,7 @@ async def advanced_search_endpoint(
     """
     Advanced search with common features enabled.
     """
+    owner = _authenticated_retrieval_owner(current_user)
     if with_answer:
         # Usage quotas (LLM usage accounting spec §4a): answer generation is checked before any work. Its only
         # LLM call is the answer, on the default provider (advanced_search turns on no other LLM stage).
@@ -2483,6 +2516,7 @@ async def advanced_search_endpoint(
         # Set up database paths
         db_paths = {
             "media_db_path": media_db.db_path if media_db else None,
+            "notes_db_path": chacha_db.db_path if chacha_db else None,
             "character_db_path": chacha_db.db_path if chacha_db else None,
             "kanban_db_path": _resolve_kanban_db_path(current_user),
         }
@@ -2490,6 +2524,7 @@ async def advanced_search_endpoint(
         # Use the advanced_search wrapper
         result = await advanced_search(
             query=query,
+            user_id=owner,
             with_citations=with_citations,
             with_answer=with_answer,
             media_db=media_db,

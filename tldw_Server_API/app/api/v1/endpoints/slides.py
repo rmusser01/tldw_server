@@ -2749,6 +2749,7 @@ async def generate_from_rag(
         raise HTTPException(status_code=500, detail="user_unavailable") from exc
     rag_result = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
         query=query,
+        user_id=str(user_id),
         top_k=request.top_k or 8,
         sources=["media_db", "notes", "chats"],
         media_db_path=str(DatabasePaths.get_media_db_path(user_id)),

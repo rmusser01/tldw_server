@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import re
 import time
 from collections.abc import Iterator
@@ -216,6 +217,18 @@ def _document_ids_from_provenance(
 
 def _normalize_fts_level(level: str | None) -> Literal["media", "chunk"]:
     return "chunk" if str(level).lower() == "chunk" else "media"
+
+
+def _agentic_cache_key(
+    owner: str | None, index_namespace: str | None, query: str, docs: list[Document]
+) -> str:
+    def hashable_doc(doc: Document) -> str:
+        metadata = doc.metadata or {}
+        created = str(metadata.get("created_at") or metadata.get("ingestion_date") or "")
+        return f"{doc.id}|{created}|{len(doc.content or '')}"
+
+    key_raw = json.dumps([owner, index_namespace, query.strip().lower(), sorted(map(hashable_doc, docs))])
+    return hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
 
 
 # Compatibility re-exports for callers and tests that still import the old names
@@ -490,14 +503,12 @@ async def agentic_rag_pipeline(
             logger.debug("Agentic VLM late chunking skipped")
 
     # 3) Cache key
-    def _hashable_doc(d: Document) -> str:
-        md = d.metadata or {}
-        created = str(md.get("created_at") or md.get("ingestion_date") or "")
-        length = str(len(d.content or ""))
-        return f"{d.id}|{created}|{length}"
-
-    key_raw = "|".join([effective_query.strip().lower()] + sorted(_hashable_doc(d) for d in docs[: cfg.top_k_docs]))
-    cache_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
+    cache_key = _agentic_cache_key(
+        resolved_request.user_id,
+        effective_index_namespace,
+        effective_query,
+        docs[: cfg.top_k_docs],
+    )
     agentic_embedding_metadata: dict[str, Any] = {}
     use_ephemeral_cache = not (
         credential_runtime is not None

@@ -12,6 +12,7 @@ const confirmMock = vi.hoisted(() => vi.fn());
 const privilegedActionMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
+const toastInfoMock = vi.hoisted(() => vi.fn());
 
 const permissionUser = vi.hoisted(() => ({
   id: 1,
@@ -65,6 +66,7 @@ vi.mock('@/components/ui/toast', () => ({
   useToast: () => ({
     success: toastSuccessMock,
     error: toastErrorMock,
+    info: toastInfoMock,
   }),
 }));
 
@@ -114,6 +116,7 @@ vi.mock('@/lib/api-client', () => ({
     updateUser: vi.fn(),
     createUser: vi.fn(),
     resetUserPassword: vi.fn(),
+    securityUnlockUser: vi.fn(),
     setUserMfaRequirement: vi.fn(),
     getUserMfaStatus: vi.fn(),
     inviteUser: vi.fn(),
@@ -149,6 +152,7 @@ beforeEach(() => {
   });
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
+  toastInfoMock.mockClear();
 
   apiMock.getUsers.mockResolvedValue([
     makeUser({ id: 1, username: 'Alice', email: 'alice@example.com', role: 'admin', is_active: true, is_verified: true, mfa_enabled: true }),
@@ -208,6 +212,7 @@ beforeEach(() => {
   apiMock.updateUser.mockResolvedValue({});
   apiMock.createUser.mockResolvedValue({});
   apiMock.resetUserPassword.mockResolvedValue({});
+  apiMock.securityUnlockUser.mockResolvedValue({ unlocked: true });
   apiMock.setUserMfaRequirement.mockResolvedValue({});
   apiMock.getUserMfaStatus.mockResolvedValue({ enabled: false });
   apiMock.getInvitations.mockResolvedValue({
@@ -268,11 +273,11 @@ describe('UsersPage', () => {
     render(<UsersPage />);
 
     await screen.findByText('Organization Invitations');
+    expect(await screen.findByText('pending@example.com')).toBeInTheDocument();
     expect(screen.getByTestId('invitation-total-sent').textContent).toContain('3');
     expect(screen.getByTestId('invitation-total-accepted').textContent).toContain('1');
     expect(screen.getByTestId('invitation-conversion-rate').textContent).toContain('33.3%');
 
-    expect(screen.getByText('pending@example.com')).toBeInTheDocument();
     expect(screen.getByText('accepted@example.com')).toBeInTheDocument();
     expect(screen.getByText('expired@example.com')).toBeInTheDocument();
     expect(screen.getByText('sent')).toBeInTheDocument();
@@ -298,11 +303,21 @@ describe('UsersPage', () => {
     expect(deleteButton).toBeDisabled();
   });
 
-  it('does not show the dormant badge for users who have never logged in', async () => {
+  it('shows the dormant badge for missing and stale logins, but not recent logins', async () => {
+    apiMock.getUsers.mockResolvedValue([
+      makeUser({ id: 1, username: 'Alice', last_login: new Date().toISOString() }),
+      makeUser({ id: 2, uuid: 'user-2', username: 'Bob', last_login: null }),
+      makeUser({ id: 3, uuid: 'user-3', username: 'Carol', last_login: '2024-01-01T00:00:00Z' }),
+    ]);
     render(<UsersPage />);
 
-    await screen.findByText('Bob');
-    expect(screen.queryAllByText('Dormant')).toHaveLength(0);
+    const never = (await screen.findByRole('checkbox', { name: /select user bob/i })).closest('tr')!;
+    const recent = screen.getByRole('checkbox', { name: /select user alice/i }).closest('tr')!;
+    const stale = screen.getByRole('checkbox', { name: /select user carol/i }).closest('tr')!;
+    expect(within(never).getByText('Never')).toBeInTheDocument();
+    expect(within(never).getByText('Dormant')).toBeInTheDocument();
+    expect(within(stale).getByText('Dormant')).toBeInTheDocument();
+    expect(within(recent).queryByText('Dormant')).not.toBeInTheDocument();
   });
 
   it('sends combined search and filter params to user API', async () => {
@@ -603,6 +618,86 @@ describe('UsersPage', () => {
 
     await waitFor(() => {
       expect(apiMock.resendInvitation).toHaveBeenCalledWith('inv-click');
+    });
+  });
+
+  describe('a locked account (TASK-15699)', () => {
+    const withDana = () =>
+      apiMock.getUsers.mockResolvedValue([
+        makeUser({ id: 2, uuid: 'user-2', username: 'Bob', email: 'bob@example.com', role: 'user' }),
+        makeUser({
+          id: 4, uuid: 'user-4', username: 'Dana', email: 'dana@example.com', role: 'user',
+          security_locked_at: '2026-11-28T10:00:00Z',
+        }),
+      ]);
+    const rowOf = async (name: string) => (await screen.findByText(name)).closest('tr') as HTMLElement;
+
+    it('shows Locked and Unlock only on a locked account', async () => {
+      withDana();
+      render(<UsersPage />);
+
+      const dana = within(await rowOf('Dana'));
+      expect(dana.getByText('Locked')).toBeInTheDocument();
+      expect(dana.getByLabelText('Unlock account')).toBeInTheDocument();
+      const bob = within(await rowOf('Bob'));
+      expect(bob.queryByText('Locked')).toBeNull();
+      expect(bob.queryByLabelText('Unlock account')).toBeNull();
+    });
+
+    it('unlocks a locked account through the privileged-action dialog', async () => {
+      const user = userEvent.setup();
+      withDana();
+      render(<UsersPage />);
+
+      await user.click(within(await rowOf('Dana')).getByLabelText('Unlock account'));
+
+      await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Account unlocked', 'Dana is no longer locked.'));
+      expect(privilegedActionMock).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Unlock Account', confirmText: 'Unlock' }),
+      );
+      expect(apiMock.securityUnlockUser).toHaveBeenCalledWith('4', {
+        reason: 'Customer requested this change',
+        admin_password: 'AdminPass123!',
+      });
+      await waitFor(() => expect(apiMock.getUsers).toHaveBeenCalledTimes(2));
+    });
+
+    it('says the account was not locked when the server answers unlocked: false', async () => {
+      const user = userEvent.setup();
+      withDana();
+      apiMock.securityUnlockUser.mockResolvedValue({ unlocked: false });
+      render(<UsersPage />);
+
+      await user.click(within(await rowOf('Dana')).getByLabelText('Unlock account'));
+
+      await waitFor(() => expect(toastInfoMock).toHaveBeenCalledWith('Not locked', 'This account was not locked.'));
+      expect(toastSuccessMock).not.toHaveBeenCalled();
+      await waitFor(() => expect(apiMock.getUsers).toHaveBeenCalledTimes(2));
+    });
+
+    it('shows the refusal and keeps the list when the unlock fails', async () => {
+      const user = userEvent.setup();
+      withDana();
+      apiMock.securityUnlockUser.mockRejectedValue(new Error('Reauthentication failed'));
+      render(<UsersPage />);
+
+      await user.click(within(await rowOf('Dana')).getByLabelText('Unlock account'));
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Unlock failed', 'Reauthentication failed'));
+      expect(apiMock.getUsers).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends nothing when the dialog is cancelled', async () => {
+      const user = userEvent.setup();
+      withDana();
+      privilegedActionMock.mockResolvedValueOnce(null);
+      render(<UsersPage />);
+
+      await user.click(within(await rowOf('Dana')).getByLabelText('Unlock account'));
+
+      await waitFor(() => expect(privilegedActionMock).toHaveBeenCalledTimes(1));
+      expect(apiMock.securityUnlockUser).not.toHaveBeenCalled();
+      expect(apiMock.getUsers).toHaveBeenCalledTimes(1);
     });
   });
 });

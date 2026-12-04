@@ -26,7 +26,7 @@ import tempfile
 import time
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -52,6 +52,7 @@ from .audio_stream_protocol import (
 from .ws_control_protocol import WSControlProtocolConfig, WSControlSession
 
 # Import existing implementations
+from .stt_execution_contract import is_transcription_error_message as _canonical_stt_error
 from .Audio_Transcription_Nemo import (
     load_canary_model,
     load_parakeet_model,
@@ -400,11 +401,9 @@ def _is_transcription_error_message(text: str) -> bool:
     lib_mod = sys.modules.get(
         "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib"
     )
-    if lib_mod is None:
-        return False
     _impl = getattr(lib_mod, "is_transcription_error_message", None)
     if not callable(_impl):
-        return False
+        return _canonical_stt_error(text)
     try:
         return bool(_impl(text))
     except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
@@ -503,6 +502,12 @@ try:  # pragma: no cover - optional integration path
                 dict: A transcription result object (partial or final) when available, or `None` if no transcription is produced.
             """
             return await self._core.process_audio_chunk(audio_data)  # type: ignore
+
+        def iter_audio_frames(self, audio_data: bytes) -> AsyncIterator[dict[str, Any]]:
+            return self._core.iter_audio_frames(audio_data)
+
+        async def flush(self) -> Optional[dict[str, Any]]:
+            return await self._core.flush()
 
         def get_full_transcript(self) -> str:
             """
@@ -2565,6 +2570,18 @@ class Qwen3ASRStreamingTranscriber(BaseStreamingTranscriber):
             return ""
 
 
+async def _iter_audio_frames(transcriber, audio: bytes) -> AsyncIterator[dict[str, Any]]:
+    """Publish multiple ready windows when the backend supports them."""
+    frames = getattr(transcriber, "iter_audio_frames", None)
+    if frames is None:
+        result = await transcriber.process_audio_chunk(audio)
+        if result:
+            yield result
+    else:
+        async for result in frames(audio):
+            yield result
+
+
 class UnifiedStreamingTranscriber:
     """
     Factory and unified interface for streaming transcribers.
@@ -2606,6 +2623,16 @@ class UnifiedStreamingTranscriber:
         if not self.transcriber:
             raise RuntimeError("Transcriber not initialized")
         return await self.transcriber.process_audio_chunk(audio_data)
+
+    def iter_audio_frames(self, audio: bytes) -> AsyncIterator[dict[str, Any]]:
+        if not self.transcriber:
+            raise RuntimeError("Transcriber not initialized")
+        return _iter_audio_frames(self.transcriber, audio)
+
+    async def flush(self) -> Optional[dict[str, Any]]:
+        """Finalize pending audio for backends that provide a commit hook."""
+        flush = getattr(self.transcriber, "flush", None)
+        return await flush() if flush else None
 
     def get_full_transcript(self) -> str:
         """Get complete transcript."""
@@ -2674,6 +2701,24 @@ def _audio_protocol_frame_for_config(
     protocol_frame.setdefault("sample_rate", sample_rate or 16000)
     protocol_frame.setdefault("channels", 1)
     return protocol_frame
+
+
+def _observe_unified_final_latency(
+    config: Optional[UnifiedStreamingConfig], final_emit_at: float, eos_detected_at: float
+) -> None:
+    try:
+        from tldw_Server_API.app.core.Metrics import get_metrics_registry
+
+        reg = get_metrics_registry()
+        model = getattr(config, "model", None) or "parakeet"
+        variant = getattr(config, "model_variant", None) or "standard"
+        reg.observe(
+            "stt_final_latency_seconds",
+            max(0.0, final_emit_at - eos_detected_at),
+            labels={"model": str(model), "variant": str(variant), "endpoint": "audio_unified_ws"},
+        )
+    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+        pass
 
 
 async def handle_unified_websocket(
@@ -3150,7 +3195,7 @@ async def handle_unified_websocket(
 
         # Do not send a ready status frame to minimize protocol chatter
 
-        async def _emit_full_transcript(commit_received_at: Optional[float], *, auto_commit: bool = False) -> None:
+        async def _emit_full_transcript(commit_received_at: Optional[float], *, auto_commit: bool = False) -> bool:
             """
             Emit the full transcript and related artifacts, mirroring the manual commit path.
 
@@ -3160,7 +3205,12 @@ async def handle_unified_websocket(
             """
             nonlocal transcript_dirty, full_transcript_emitted
             if transcriber is None:
-                return
+                return True
+            flush = getattr(transcriber, "flush", None)
+            if flush:
+                final = await flush()
+                if final and not await _publish_transcription(final):
+                    return False
             full_transcript = transcriber.get_full_transcript()
             _final_emit_at = time.time()
             _eos_detected_at = _final_emit_at
@@ -3173,20 +3223,7 @@ async def handle_unified_websocket(
             transcript_diarization_status = diarization_status
             transcript_diarization_details = copy.deepcopy(diarization_details)
             diarization_followup_frames: list[dict[str, Any]] = []
-            # Record STT finalization latency metric (commit → final emit)
-            try:
-                from tldw_Server_API.app.core.Metrics import get_metrics_registry
-                reg = get_metrics_registry()
-                # Determine model/variant labels when available
-                _model = getattr(config, "model", None) or "parakeet"
-                _variant = getattr(config, "model_variant", None) or "standard"
-                reg.observe(
-                    "stt_final_latency_seconds",
-                    max(0.0, _final_emit_at - _eos_detected_at),
-                    labels={"model": str(_model), "variant": str(_variant), "endpoint": "audio_unified_ws"},
-                )
-            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
-                pass
+            _observe_unified_final_latency(config, _final_emit_at, _eos_detected_at)
             if insights_engine:
                 try:
                     await insights_engine.on_commit(full_transcript)
@@ -3280,17 +3317,21 @@ async def handle_unified_websocket(
             transcript_dirty = False
             for frame in diarization_followup_frames:
                 await stream.send_json(frame)
+            return True
 
         async def _process_audio_chunk(audio_bytes: bytes) -> bool:
             nonlocal transcript_dirty
             if transcriber is None:
                 return True
 
-            result = await transcriber.process_audio_chunk(audio_bytes)
             transcript_dirty = True
-            if not result:
-                return True
+            async for result in _iter_audio_frames(transcriber, audio_bytes):
+                if not await _publish_transcription(result):
+                    return False
+            return True
 
+        async def _publish_transcription(result: dict[str, Any]) -> bool:
+            """Send one decoded segment through the shared persistence and WebSocket path."""
             # Detect STT error sentinels so they do not leak as user text.
             text_field = result.get("text")
             if isinstance(text_field, str) and _is_transcription_error_message(text_field):
@@ -3400,11 +3441,11 @@ async def handle_unified_websocket(
                             turn_detector = None
                     if not await _process_audio_chunk(audio_bytes):
                         return
-                    if auto_commit_triggered:
-                        await _emit_full_transcript(
-                            commit_received_at=getattr(turn_detector, "last_trigger_at", None),
-                            auto_commit=True,
-                        )
+                    if auto_commit_triggered and not await _emit_full_transcript(
+                        commit_received_at=getattr(turn_detector, "last_trigger_at", None),
+                        auto_commit=True,
+                    ):
+                        return
 
                 elif data.get("type") in {"control", "commit", "reset", "stop"}:
                     decision = control_session.handle_frame(data)
@@ -3441,7 +3482,8 @@ async def handle_unified_websocket(
 
                     if decision.should_emit_full_transcript:
                         if transcript_dirty or not full_transcript_emitted:
-                            await _emit_full_transcript(time.time(), auto_commit=False)
+                            if not await _emit_full_transcript(time.time(), auto_commit=False):
+                                return
 
                     if decision.should_close:
                         paused_audio_chunks.clear()

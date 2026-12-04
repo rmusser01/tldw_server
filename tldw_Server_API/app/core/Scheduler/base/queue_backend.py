@@ -95,7 +95,7 @@ class QueueBackend(ABC):
         Args:
             task_id: ID of completed task
             result: Task execution result
-            lease_id: Optional lease identifier that must still own the task
+            lease_id: Lease ID returned by dequeue_atomic. An omitted or stale ID returns False.
             worker_id: Optional worker identifier that must still own the task
 
         Returns:
@@ -120,7 +120,7 @@ class QueueBackend(ABC):
             task_id: ID of failed task
             error: Error message
             retry: Whether to retry the task
-            lease_id: Optional lease identifier that must still own the task
+            lease_id: Lease ID returned by dequeue_atomic. An omitted or stale ID returns False.
             worker_id: Optional worker identifier that must still own the task
 
         Returns:

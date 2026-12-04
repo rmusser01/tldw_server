@@ -10,13 +10,14 @@ Provides CRUD operations and query methods for:
 
 import json
 import importlib.util
+import collections.abc
 import os
 import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Literal, NotRequired, Optional, TypedDict
 
 from loguru import logger
 
@@ -33,6 +34,7 @@ from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
     DatabaseBackend,
+    DatabaseError,
     QueryResult,
 )
 from tldw_Server_API.app.core.DB_Management.backends.query_utils import (
@@ -265,6 +267,332 @@ def to_unix_timestamp(value: Any, *, fallback_now: bool = False) -> Optional[int
     # Unknown type
     logger.debug(f"Unsupported timestamp type: {type(value)} value={value!r}")
     return _utc_now_epoch() if fallback_now else None
+
+
+class ABTestCleanupResult(TypedDict):
+    collections_deleted: int
+    abtests_deleted: int
+    receipt: NotRequired[Literal["replay", "conflict"]]
+
+
+_POSTGRES_SCHEMA_DDL = """
+        CREATE TABLE IF NOT EXISTS evaluations (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT,
+            eval_type TEXT NOT NULL,
+            eval_spec JSONB NOT NULL,
+            dataset_id TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            created_by TEXT,
+            metadata JSONB,
+            deleted_at TIMESTAMPTZ NULL
+        );
+        CREATE TABLE IF NOT EXISTS evaluation_runs (
+            id TEXT PRIMARY KEY,
+            eval_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            target_model TEXT,
+            config JSONB,
+            progress JSONB,
+            results JSONB,
+            error_message TEXT,
+            started_at TIMESTAMPTZ,
+            completed_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            webhook_url TEXT,
+            usage JSONB,
+            FOREIGN KEY (eval_id) REFERENCES evaluations(id)
+        );
+        CREATE TABLE IF NOT EXISTS datasets (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT,
+            samples JSONB NOT NULL,
+            sample_count INTEGER,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            created_by TEXT,
+            metadata JSONB
+        );
+        CREATE TABLE IF NOT EXISTS evaluation_recipe_runs (
+            run_id TEXT PRIMARY KEY,
+            recipe_id TEXT NOT NULL,
+            recipe_version TEXT NOT NULL,
+            status TEXT NOT NULL,
+            review_state TEXT NOT NULL DEFAULT 'not_required',
+            dataset_snapshot_ref TEXT,
+            dataset_content_hash TEXT,
+            confidence_summary_json JSONB,
+            recommendation_slots_json JSONB,
+            metadata_json JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS evaluation_recipe_run_children (
+            parent_run_id TEXT NOT NULL,
+            child_run_id TEXT NOT NULL,
+            child_order INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            PRIMARY KEY (parent_run_id, child_run_id),
+            FOREIGN KEY (parent_run_id) REFERENCES evaluation_recipe_runs(run_id)
+        );
+        CREATE TABLE IF NOT EXISTS synthetic_eval_draft_samples (
+            sample_id TEXT PRIMARY KEY,
+            recipe_kind TEXT NOT NULL,
+            provenance TEXT NOT NULL,
+            review_state TEXT NOT NULL DEFAULT 'draft',
+            sample_payload_json JSONB NOT NULL,
+            sample_metadata_json JSONB,
+            source_kind TEXT,
+            created_by TEXT,
+            review_summary_json JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS synthetic_eval_review_actions (
+            action_id TEXT PRIMARY KEY,
+            sample_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            reviewer_id TEXT,
+            notes TEXT,
+            action_payload_json JSONB,
+            resulting_review_state TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            FOREIGN KEY (sample_id) REFERENCES synthetic_eval_draft_samples(sample_id)
+        );
+        CREATE TABLE IF NOT EXISTS synthetic_eval_promotions (
+            promotion_id TEXT PRIMARY KEY,
+            sample_id TEXT NOT NULL,
+            dataset_id TEXT,
+            dataset_snapshot_ref TEXT,
+            promoted_by TEXT,
+            promotion_reason TEXT,
+            promotion_metadata_json JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            FOREIGN KEY (sample_id) REFERENCES synthetic_eval_draft_samples(sample_id)
+        );
+        -- Unified evaluations table (enabled by default on PostgreSQL)
+        CREATE TABLE IF NOT EXISTS evaluations_unified (
+            id TEXT PRIMARY KEY,
+            evaluation_id TEXT UNIQUE,
+            name TEXT NOT NULL,
+            evaluation_type TEXT NOT NULL,
+            input_data JSONB,
+            results JSONB,
+            status TEXT DEFAULT 'completed',
+            user_id TEXT,
+            metadata JSONB,
+            embedding_provider TEXT,
+            embedding_model TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            completed_at TIMESTAMPTZ,
+            eval_spec JSONB
+        );
+        -- Upgrade existing unified tables as well as newly created ones. SQLite v5
+        -- allows null inputs/status and stores a separate internal ID for chains.
+        ALTER TABLE evaluations_unified
+            ALTER COLUMN input_data DROP NOT NULL,
+            ALTER COLUMN status DROP NOT NULL,
+            ADD COLUMN IF NOT EXISTS description TEXT,
+            ADD COLUMN IF NOT EXISTS error_message TEXT,
+            ADD COLUMN IF NOT EXISTS progress DOUBLE PRECISION DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS created_by TEXT,
+            ADD COLUMN IF NOT EXISTS api_key_hash TEXT,
+            ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW(),
+            ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS dataset_id TEXT REFERENCES datasets(id),
+            ADD COLUMN IF NOT EXISTS run_id TEXT,
+            ADD COLUMN IF NOT EXISTS parent_evaluation_id TEXT CONSTRAINT unified_parent_fk
+                REFERENCES evaluations_unified(id) DEFERRABLE INITIALLY IMMEDIATE,
+            ADD COLUMN IF NOT EXISTS target_model TEXT,
+            ADD COLUMN IF NOT EXISTS evaluator_model TEXT,
+            ADD COLUMN IF NOT EXISTS token_count INTEGER DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS estimated_cost DOUBLE PRECISION DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS processing_time_seconds DOUBLE PRECISION,
+            ADD COLUMN IF NOT EXISTS webhook_url TEXT,
+            ADD COLUMN IF NOT EXISTS webhook_secret TEXT,
+            ADD COLUMN IF NOT EXISTS webhook_events JSONB,
+            ADD COLUMN IF NOT EXISTS rate_limit_tier TEXT DEFAULT 'free',
+            ADD COLUMN IF NOT EXISTS tags JSONB,
+            ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1;
+
+        CREATE TABLE IF NOT EXISTS user_rate_limits (
+            user_id TEXT PRIMARY KEY,
+            tier TEXT NOT NULL DEFAULT 'free',
+            evaluations_per_minute INTEGER DEFAULT 10,
+            batch_evaluations_per_minute INTEGER DEFAULT 2,
+            evaluations_per_day INTEGER DEFAULT 100,
+            total_tokens_per_day INTEGER DEFAULT 100000,
+            burst_size INTEGER DEFAULT 5,
+            max_cost_per_day DOUBLE PRECISION DEFAULT 10,
+            max_cost_per_month DOUBLE PRECISION DEFAULT 100,
+            custom_limits JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            expires_at TIMESTAMPTZ,
+            notes TEXT
+        );
+        CREATE TABLE IF NOT EXISTS internal_evaluations (
+            evaluation_id TEXT PRIMARY KEY,
+            evaluation_type TEXT NOT NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            input_data JSONB,
+            results JSONB,
+            metadata JSONB,
+            user_id TEXT,
+            status TEXT DEFAULT 'pending',
+            completed_at TIMESTAMPTZ,
+            embedding_provider TEXT,
+            embedding_model TEXT
+        );
+        CREATE TABLE IF NOT EXISTS pipeline_presets (
+            name TEXT PRIMARY KEY,
+            config JSONB NOT NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            user_id TEXT
+        );
+        CREATE TABLE IF NOT EXISTS ephemeral_collections (
+            collection_name TEXT PRIMARY KEY,
+            namespace TEXT,
+            run_id TEXT,
+            ttl_seconds INTEGER DEFAULT 86400,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            deleted_at TIMESTAMPTZ
+        );
+        CREATE TABLE IF NOT EXISTS webhook_registrations (
+            id BIGSERIAL PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            url TEXT NOT NULL,
+            secret TEXT NOT NULL,
+            events TEXT NOT NULL,
+            active BOOLEAN DEFAULT TRUE,
+            retry_count INTEGER DEFAULT 3,
+            timeout_seconds INTEGER DEFAULT 30,
+            total_deliveries INTEGER DEFAULT 0,
+            successful_deliveries INTEGER DEFAULT 0,
+            failed_deliveries INTEGER DEFAULT 0,
+            last_delivery_at TIMESTAMPTZ,
+            last_error TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            webhook_id TEXT
+        );
+        ALTER TABLE webhook_registrations ADD COLUMN IF NOT EXISTS webhook_id TEXT;
+        CREATE TABLE IF NOT EXISTS webhook_deliveries (
+            id BIGSERIAL PRIMARY KEY,
+            webhook_id BIGINT NOT NULL REFERENCES webhook_registrations(id),
+            -- The webhook manager can deliver events for runs outside the unified table.
+            evaluation_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            signature TEXT NOT NULL,
+            status_code INTEGER,
+            response_body TEXT,
+            response_time_ms INTEGER,
+            delivered BOOLEAN DEFAULT FALSE,
+            retry_count INTEGER DEFAULT 0,
+            error_message TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            delivered_at TIMESTAMPTZ,
+            next_retry_at TIMESTAMPTZ
+        );
+        CREATE INDEX IF NOT EXISTS idx_unified_eval_parent ON evaluations_unified(parent_evaluation_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_webhook ON webhook_deliveries(webhook_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_eval ON webhook_deliveries(evaluation_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_retry ON webhook_deliveries(next_retry_at);
+        CREATE TABLE IF NOT EXISTS embedding_abtests (
+            test_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            created_by TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            status TEXT NOT NULL DEFAULT 'pending',
+            config_json JSONB NOT NULL,
+            stats_json JSONB,
+            notes TEXT
+        );
+        CREATE TABLE IF NOT EXISTS embedding_abtest_arms (
+            arm_id TEXT PRIMARY KEY,
+            test_id TEXT NOT NULL,
+            arm_index INTEGER NOT NULL,
+            provider TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            dimensions INTEGER,
+            collection_hash TEXT,
+            pipeline_hash TEXT,
+            collection_name TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            stats_json JSONB,
+            metadata_json JSONB,
+            FOREIGN KEY (test_id) REFERENCES embedding_abtests(test_id)
+        );
+        CREATE TABLE IF NOT EXISTS embedding_abtest_queries (
+            query_id TEXT PRIMARY KEY,
+            test_id TEXT NOT NULL,
+            text TEXT NOT NULL,
+            ground_truth_ids JSONB,
+            metadata_json JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            FOREIGN KEY (test_id) REFERENCES embedding_abtests(test_id)
+        );
+        CREATE TABLE IF NOT EXISTS embedding_abtest_results (
+            result_id TEXT PRIMARY KEY,
+            test_id TEXT NOT NULL,
+            arm_id TEXT NOT NULL,
+            query_id TEXT NOT NULL,
+            ranked_ids JSONB NOT NULL,
+            scores JSONB,
+            metrics_json JSONB,
+            latency_ms DOUBLE PRECISION,
+            ranked_distances JSONB,
+            ranked_metadatas JSONB,
+            ranked_documents JSONB,
+            rerank_scores JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            FOREIGN KEY (test_id) REFERENCES embedding_abtests(test_id),
+            FOREIGN KEY (arm_id) REFERENCES embedding_abtest_arms(arm_id),
+            FOREIGN KEY (query_id) REFERENCES embedding_abtest_queries(query_id)
+        );
+        ALTER TABLE embedding_abtest_queries
+            ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+        -- Indexes
+        CREATE INDEX IF NOT EXISTS idx_evals_created ON evaluations(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_runs_eval ON evaluation_runs(eval_id);
+        CREATE INDEX IF NOT EXISTS idx_runs_status ON evaluation_runs(status);
+        CREATE INDEX IF NOT EXISTS idx_datasets_created ON datasets(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_eval_recipe_runs_recipe_id ON evaluation_recipe_runs(recipe_id);
+        CREATE INDEX IF NOT EXISTS idx_eval_recipe_runs_status ON evaluation_recipe_runs(status);
+        CREATE INDEX IF NOT EXISTS idx_eval_recipe_runs_created_at ON evaluation_recipe_runs(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_eval_recipe_children_parent ON evaluation_recipe_run_children(parent_run_id);
+        CREATE INDEX IF NOT EXISTS idx_eval_recipe_children_child ON evaluation_recipe_run_children(child_run_id);
+        CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_recipe ON synthetic_eval_draft_samples(recipe_kind);
+        CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_provenance ON synthetic_eval_draft_samples(provenance);
+        CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_review_state ON synthetic_eval_draft_samples(review_state);
+        CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_created_at ON synthetic_eval_draft_samples(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_synth_eval_actions_sample_created ON synthetic_eval_review_actions(sample_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_sample_created ON synthetic_eval_promotions(sample_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_dataset ON synthetic_eval_promotions(dataset_id);
+        CREATE INDEX IF NOT EXISTS idx_evals_unified_created ON evaluations_unified(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_evals_unified_status ON evaluations_unified(status);
+        CREATE INDEX IF NOT EXISTS idx_evals_unified_type ON evaluations_unified(evaluation_type);
+        CREATE INDEX IF NOT EXISTS idx_internal_evals_type ON internal_evaluations(evaluation_type);
+        CREATE INDEX IF NOT EXISTS idx_internal_evals_user ON internal_evaluations(user_id);
+        CREATE INDEX IF NOT EXISTS idx_webhook_registrations_active ON webhook_registrations(active);
+        CREATE INDEX IF NOT EXISTS idx_pipeline_presets_updated ON pipeline_presets(updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_ephemeral_created ON ephemeral_collections(created_at DESC);
+
+        -- Idempotency mapping table (generic, scoped by user and entity type)
+        CREATE TABLE IF NOT EXISTS idempotency_keys (
+            user_id TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            PRIMARY KEY(user_id, entity_type, idempotency_key)
+        );
+        """
 
 
 class EvaluationsDatabase:
@@ -753,258 +1081,13 @@ class EvaluationsDatabase:
         """Provision PostgreSQL tables and indexes to mirror SQLite schema."""
         if self.backend is None:
             raise RuntimeError("Evaluations backend is not configured")
-        ddl = """
-        CREATE TABLE IF NOT EXISTS evaluations (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            description TEXT,
-            eval_type TEXT NOT NULL,
-            eval_spec JSONB NOT NULL,
-            dataset_id TEXT,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            updated_at TIMESTAMPTZ DEFAULT NOW(),
-            created_by TEXT,
-            metadata JSONB,
-            deleted_at TIMESTAMPTZ NULL
-        );
-        CREATE TABLE IF NOT EXISTS evaluation_runs (
-            id TEXT PRIMARY KEY,
-            eval_id TEXT NOT NULL,
-            status TEXT NOT NULL,
-            target_model TEXT,
-            config JSONB,
-            progress JSONB,
-            results JSONB,
-            error_message TEXT,
-            started_at TIMESTAMPTZ,
-            completed_at TIMESTAMPTZ,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            webhook_url TEXT,
-            usage JSONB,
-            FOREIGN KEY (eval_id) REFERENCES evaluations(id)
-        );
-        CREATE TABLE IF NOT EXISTS datasets (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            description TEXT,
-            samples JSONB NOT NULL,
-            sample_count INTEGER,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            created_by TEXT,
-            metadata JSONB
-        );
-        CREATE TABLE IF NOT EXISTS evaluation_recipe_runs (
-            run_id TEXT PRIMARY KEY,
-            recipe_id TEXT NOT NULL,
-            recipe_version TEXT NOT NULL,
-            status TEXT NOT NULL,
-            review_state TEXT NOT NULL DEFAULT 'not_required',
-            dataset_snapshot_ref TEXT,
-            dataset_content_hash TEXT,
-            confidence_summary_json JSONB,
-            recommendation_slots_json JSONB,
-            metadata_json JSONB,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            updated_at TIMESTAMPTZ DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS evaluation_recipe_run_children (
-            parent_run_id TEXT NOT NULL,
-            child_run_id TEXT NOT NULL,
-            child_order INTEGER NOT NULL DEFAULT 0,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            PRIMARY KEY (parent_run_id, child_run_id),
-            FOREIGN KEY (parent_run_id) REFERENCES evaluation_recipe_runs(run_id)
-        );
-        CREATE TABLE IF NOT EXISTS synthetic_eval_draft_samples (
-            sample_id TEXT PRIMARY KEY,
-            recipe_kind TEXT NOT NULL,
-            provenance TEXT NOT NULL,
-            review_state TEXT NOT NULL DEFAULT 'draft',
-            sample_payload_json JSONB NOT NULL,
-            sample_metadata_json JSONB,
-            source_kind TEXT,
-            created_by TEXT,
-            review_summary_json JSONB,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            updated_at TIMESTAMPTZ DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS synthetic_eval_review_actions (
-            action_id TEXT PRIMARY KEY,
-            sample_id TEXT NOT NULL,
-            action TEXT NOT NULL,
-            reviewer_id TEXT,
-            notes TEXT,
-            action_payload_json JSONB,
-            resulting_review_state TEXT,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            FOREIGN KEY (sample_id) REFERENCES synthetic_eval_draft_samples(sample_id)
-        );
-        CREATE TABLE IF NOT EXISTS synthetic_eval_promotions (
-            promotion_id TEXT PRIMARY KEY,
-            sample_id TEXT NOT NULL,
-            dataset_id TEXT,
-            dataset_snapshot_ref TEXT,
-            promoted_by TEXT,
-            promotion_reason TEXT,
-            promotion_metadata_json JSONB,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            FOREIGN KEY (sample_id) REFERENCES synthetic_eval_draft_samples(sample_id)
-        );
-        -- Unified evaluations table (enabled by default on PostgreSQL)
-        CREATE TABLE IF NOT EXISTS evaluations_unified (
-            id TEXT PRIMARY KEY,
-            evaluation_id TEXT UNIQUE,
-            name TEXT NOT NULL,
-            evaluation_type TEXT NOT NULL,
-            input_data JSONB NOT NULL,
-            results JSONB,
-            status TEXT NOT NULL DEFAULT 'completed',
-            user_id TEXT,
-            metadata JSONB,
-            embedding_provider TEXT,
-            embedding_model TEXT,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            completed_at TIMESTAMPTZ,
-            eval_spec JSONB
-        );
-        CREATE TABLE IF NOT EXISTS internal_evaluations (
-            evaluation_id TEXT PRIMARY KEY,
-            evaluation_type TEXT NOT NULL,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            input_data JSONB,
-            results JSONB,
-            metadata JSONB,
-            user_id TEXT,
-            status TEXT DEFAULT 'pending',
-            completed_at TIMESTAMPTZ,
-            embedding_provider TEXT,
-            embedding_model TEXT
-        );
-        CREATE TABLE IF NOT EXISTS pipeline_presets (
-            name TEXT PRIMARY KEY,
-            config JSONB NOT NULL,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            updated_at TIMESTAMPTZ DEFAULT NOW(),
-            user_id TEXT
-        );
-        CREATE TABLE IF NOT EXISTS ephemeral_collections (
-            collection_name TEXT PRIMARY KEY,
-            namespace TEXT,
-            run_id TEXT,
-            ttl_seconds INTEGER DEFAULT 86400,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            deleted_at TIMESTAMPTZ
-        );
-        CREATE TABLE IF NOT EXISTS webhook_registrations (
-            id BIGSERIAL PRIMARY KEY,
-            user_id TEXT NOT NULL,
-            url TEXT NOT NULL,
-            secret TEXT NOT NULL,
-            events TEXT NOT NULL,
-            active BOOLEAN DEFAULT TRUE,
-            retry_count INTEGER DEFAULT 3,
-            timeout_seconds INTEGER DEFAULT 30,
-            total_deliveries INTEGER DEFAULT 0,
-            successful_deliveries INTEGER DEFAULT 0,
-            failed_deliveries INTEGER DEFAULT 0,
-            last_delivery_at TIMESTAMPTZ,
-            last_error TEXT,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            updated_at TIMESTAMPTZ DEFAULT NOW(),
-            webhook_id TEXT
-        );
-        CREATE TABLE IF NOT EXISTS embedding_abtests (
-            test_id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            created_by TEXT,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            status TEXT NOT NULL DEFAULT 'pending',
-            config_json JSONB NOT NULL,
-            stats_json JSONB,
-            notes TEXT
-        );
-        CREATE TABLE IF NOT EXISTS embedding_abtest_arms (
-            arm_id TEXT PRIMARY KEY,
-            test_id TEXT NOT NULL,
-            arm_index INTEGER NOT NULL,
-            provider TEXT NOT NULL,
-            model_id TEXT NOT NULL,
-            dimensions INTEGER,
-            collection_hash TEXT,
-            pipeline_hash TEXT,
-            collection_name TEXT,
-            status TEXT NOT NULL DEFAULT 'pending',
-            stats_json JSONB,
-            metadata_json JSONB,
-            FOREIGN KEY (test_id) REFERENCES embedding_abtests(test_id)
-        );
-        CREATE TABLE IF NOT EXISTS embedding_abtest_queries (
-            query_id TEXT PRIMARY KEY,
-            test_id TEXT NOT NULL,
-            text TEXT NOT NULL,
-            ground_truth_ids JSONB,
-            metadata_json JSONB,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            FOREIGN KEY (test_id) REFERENCES embedding_abtests(test_id)
-        );
-        CREATE TABLE IF NOT EXISTS embedding_abtest_results (
-            result_id TEXT PRIMARY KEY,
-            test_id TEXT NOT NULL,
-            arm_id TEXT NOT NULL,
-            query_id TEXT NOT NULL,
-            ranked_ids JSONB NOT NULL,
-            scores JSONB,
-            metrics_json JSONB,
-            latency_ms DOUBLE PRECISION,
-            ranked_distances JSONB,
-            ranked_metadatas JSONB,
-            ranked_documents JSONB,
-            rerank_scores JSONB,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            FOREIGN KEY (test_id) REFERENCES embedding_abtests(test_id),
-            FOREIGN KEY (arm_id) REFERENCES embedding_abtest_arms(arm_id),
-            FOREIGN KEY (query_id) REFERENCES embedding_abtest_queries(query_id)
-        );
-        ALTER TABLE embedding_abtest_queries
-            ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
-        -- Indexes
-        CREATE INDEX IF NOT EXISTS idx_evals_created ON evaluations(created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_runs_eval ON evaluation_runs(eval_id);
-        CREATE INDEX IF NOT EXISTS idx_runs_status ON evaluation_runs(status);
-        CREATE INDEX IF NOT EXISTS idx_datasets_created ON datasets(created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_eval_recipe_runs_recipe_id ON evaluation_recipe_runs(recipe_id);
-        CREATE INDEX IF NOT EXISTS idx_eval_recipe_runs_status ON evaluation_recipe_runs(status);
-        CREATE INDEX IF NOT EXISTS idx_eval_recipe_runs_created_at ON evaluation_recipe_runs(created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_eval_recipe_children_parent ON evaluation_recipe_run_children(parent_run_id);
-        CREATE INDEX IF NOT EXISTS idx_eval_recipe_children_child ON evaluation_recipe_run_children(child_run_id);
-        CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_recipe ON synthetic_eval_draft_samples(recipe_kind);
-        CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_provenance ON synthetic_eval_draft_samples(provenance);
-        CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_review_state ON synthetic_eval_draft_samples(review_state);
-        CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_created_at ON synthetic_eval_draft_samples(created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_synth_eval_actions_sample_created ON synthetic_eval_review_actions(sample_id, created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_sample_created ON synthetic_eval_promotions(sample_id, created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_dataset ON synthetic_eval_promotions(dataset_id);
-        CREATE INDEX IF NOT EXISTS idx_evals_unified_created ON evaluations_unified(created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_evals_unified_status ON evaluations_unified(status);
-        CREATE INDEX IF NOT EXISTS idx_evals_unified_type ON evaluations_unified(evaluation_type);
-        CREATE INDEX IF NOT EXISTS idx_internal_evals_type ON internal_evaluations(evaluation_type);
-        CREATE INDEX IF NOT EXISTS idx_internal_evals_user ON internal_evaluations(user_id);
-        CREATE INDEX IF NOT EXISTS idx_webhook_registrations_active ON webhook_registrations(active);
-        CREATE INDEX IF NOT EXISTS idx_pipeline_presets_updated ON pipeline_presets(updated_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_ephemeral_created ON ephemeral_collections(created_at DESC);
-
-        -- Idempotency mapping table (generic, scoped by user and entity type)
-        CREATE TABLE IF NOT EXISTS idempotency_keys (
-            user_id TEXT NOT NULL,
-            entity_type TEXT NOT NULL,
-            idempotency_key TEXT NOT NULL,
-            entity_id TEXT NOT NULL,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            PRIMARY KEY(user_id, entity_type, idempotency_key)
-        );
-        """
         with self.backend.transaction() as conn:
-            self.backend.create_tables(ddl, connection=conn)
+            self.create_postgres_schema(self.backend, conn)
+
+    @staticmethod
+    def create_postgres_schema(backend: DatabaseBackend, connection: Any) -> None:
+        """Create or upgrade evaluation-owned tables in the caller's transaction."""
+        backend.create_tables(_POSTGRES_SCHEMA_DDL, connection=connection)
 
     def _apply_migrations(self):
         """Apply database migrations including the unified schema."""
@@ -1353,6 +1436,116 @@ class EvaluationsDatabase:
             conn.commit()
         return arm_id
 
+    @contextmanager
+    def _abtest_collection_transaction(self, owner: str | None):
+        """Serialize reference changes for this actor, including final Chroma deletion."""
+        with self.get_connection() as conn:
+            if self.backend_type == BackendType.SQLITE:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    yield conn
+            else:
+                with self.backend.transaction(conn._conn):
+                    # The facade accepts both the numeric and historical user_ form.
+                    scope = (owner or "").removeprefix("user_")
+                    conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtext('embedding_abtest_arms'), hashtext(?))",
+                        (scope,),
+                    )
+                    yield conn
+
+    def _other_abtest_collection_ref(self, conn, name: str, arm_id: str, owner: str | None) -> bool:
+        query = """SELECT 1 FROM embedding_abtest_arms a JOIN embedding_abtests t ON t.test_id = a.test_id
+                   WHERE a.collection_name = ? AND a.arm_id <> ?"""
+        params = [name, arm_id]
+        if owner:
+            query, params = self._append_user_filter(query, params, "t.created_by", owner)
+        else:
+            query += " AND COALESCE(t.created_by, '') = ''"
+        return conn.execute(query, params).fetchone() is not None
+
+    def _abtest_collection_owner(self, test_id: str, created_by: str | None):
+        with self.get_connection() as conn:
+            query, params = self._append_user_filter(
+                "SELECT created_by FROM embedding_abtests WHERE test_id = ?",
+                [test_id],
+                "created_by",
+                created_by,
+            )
+            return conn.execute(query, params).fetchone()
+
+    def release_abtest_collections(
+        self,
+        test_id: str,
+        *,
+        owner: str | None,
+        delete_history: bool,
+        delete_idempotency: bool,
+        remove_collection: collections.abc.Callable[[str], bool],
+        delete_key: str | None = None,
+    ) -> ABTestCleanupResult:
+        """Release live references atomically with respect to acquisition and other removals."""
+        counts: ABTestCleanupResult = {"collections_deleted": 0, "abtests_deleted": 0}
+        if delete_key and (not owner or not delete_history or not delete_idempotency):
+            raise ValueError("A delete receipt requires an owner and history deletion")
+        actor = owner
+        if actor is None:
+            test = self._abtest_collection_owner(test_id, None)
+            if not test:
+                return counts
+            actor = test["created_by"]
+        scope_query, params = self._append_user_filter(
+            "SELECT created_by FROM embedding_abtests WHERE test_id = ?", [test_id], "created_by", owner
+        )
+        # Commit a successful physical release before attempting another arm. The
+        # pending mapping binds its key across releases and survives interruption.
+        while True:
+            with self._abtest_collection_transaction(actor) as conn:
+                mapping = None
+                if delete_key:
+                    mapping = conn.execute(
+                        """SELECT entity_type, entity_id FROM idempotency_keys
+                           WHERE user_id = ? AND idempotency_key = ?
+                             AND entity_type IN ('emb_abtest_delete', 'emb_abtest_delete_pending')
+                           ORDER BY entity_type LIMIT 1""",
+                        (owner, delete_key),
+                    ).fetchone()
+                    if mapping and mapping["entity_id"] != test_id:
+                        counts["receipt"] = "conflict"
+                        return counts
+                    if mapping and mapping["entity_type"] == "emb_abtest_delete":
+                        counts["receipt"] = "replay"
+                        return counts
+                test = conn.execute(scope_query, params).fetchone()
+                if not test:
+                    return counts
+                arm = conn.execute(
+                    "SELECT arm_id, collection_name FROM embedding_abtest_arms "
+                    "WHERE test_id = ? AND collection_name IS NOT NULL ORDER BY arm_index LIMIT 1",
+                    (test_id,),
+                ).fetchone()
+                if arm is None:
+                    if delete_history:
+                        counts["abtests_deleted"] = self._delete_abtest_rows(
+                            conn, test_id, delete_idempotency, test["created_by"]
+                        )
+                        if conn.execute(scope_query, params).fetchone():
+                            raise DatabaseError("A/B test history was not deleted")
+                        if delete_key:
+                            self._insert_abtest_delete_mapping(conn, owner, delete_key, test_id, "emb_abtest_delete")
+                    return counts
+                if delete_key and not mapping:
+                    self._insert_abtest_delete_mapping(conn, owner, delete_key, test_id, "emb_abtest_delete_pending")
+                name, arm_id = arm["collection_name"], arm["arm_id"]
+                released = conn.execute(
+                    "UPDATE embedding_abtest_arms SET collection_name = NULL WHERE arm_id = ? AND collection_name = ?",
+                    (arm_id, name),
+                )
+                if released.rowcount != 1:
+                    raise DatabaseError("A/B arm reference was not released")
+                if name and not self._other_abtest_collection_ref(conn, name, arm_id, actor):
+                    counts["collections_deleted"] += int(remove_collection(name))
+
     def insert_abtest_queries(self, test_id: str, queries: list[dict[str, Any]]) -> list[str]:
         if self._abtest_store:
             return self._abtest_store.insert_abtest_queries(test_id, queries)
@@ -1583,99 +1776,29 @@ class EvaluationsDatabase:
 
     def delete_abtest(self, test_id: str, *, delete_idempotency: bool = True, created_by: Optional[str] = None) -> int:
         """Delete an embeddings A/B test and related rows."""
-        if self._abtest_store:
-            deleted = int(self._abtest_store.delete_abtest(test_id, created_by=created_by) or 0)
-            if delete_idempotency:
-                try:
-                    with self.get_connection() as conn:
-                        cursor = conn.cursor()
-                        cursor.execute(
-                            """
-                            DELETE FROM idempotency_keys
-                            WHERE entity_type LIKE ? AND (entity_id = ? OR entity_id LIKE ?)
-                            """,
-                            ("emb_abtest%", test_id, f"{test_id}:%"),
-                        )
-                        deleted += int(cursor.rowcount or 0)
-                        with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
-                            conn.commit()
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    pass
-            return deleted
-        deleted = 0
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            try:
-                if created_by:
-                    query = (
-                        "DELETE FROM embedding_abtest_results "
-                        "WHERE test_id = ? AND EXISTS (SELECT 1 FROM embedding_abtests t WHERE t.test_id = ?"
-                    )
-                    params: list[Any] = [test_id, test_id]
-                    query, params = self._append_user_filter(query, params, "t.created_by", created_by)
-                    query += ")"
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtest_results WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                if created_by:
-                    query = (
-                        "DELETE FROM embedding_abtest_queries "
-                        "WHERE test_id = ? AND EXISTS (SELECT 1 FROM embedding_abtests t WHERE t.test_id = ?"
-                    )
-                    params: list[Any] = [test_id, test_id]
-                    query, params = self._append_user_filter(query, params, "t.created_by", created_by)
-                    query += ")"
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                if created_by:
-                    query = (
-                        "DELETE FROM embedding_abtest_arms "
-                        "WHERE test_id = ? AND EXISTS (SELECT 1 FROM embedding_abtests t WHERE t.test_id = ?"
-                    )
-                    params: list[Any] = [test_id, test_id]
-                    query, params = self._append_user_filter(query, params, "t.created_by", created_by)
-                    query += ")"
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtest_arms WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                if created_by:
-                    query = "DELETE FROM embedding_abtests WHERE test_id = ?"
-                    params: list[Any] = [test_id]
-                    query, params = self._append_user_filter(query, params, "created_by", created_by)
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtests WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            if delete_idempotency:
-                try:
-                    cursor.execute(
-                        """
-                        DELETE FROM idempotency_keys
-                        WHERE entity_type LIKE ? AND (entity_id = ? OR entity_id LIKE ?)
-                        """,
-                        ("emb_abtest%", test_id, f"{test_id}:%"),
-                    )
-                    deleted += int(cursor.rowcount or 0)
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    pass
-            with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
-                conn.commit()
-        return int(deleted)
+        test = self._abtest_collection_owner(test_id, created_by)
+        if not test:
+            return 0
+        with self._abtest_collection_transaction(test["created_by"]) as conn:
+            return self._delete_abtest_rows(conn, test_id, delete_idempotency, test["created_by"])
+
+    def _delete_abtest_rows(self, conn, test_id: str, delete_idempotency: bool, owner: str | None) -> int:
+        """Delete children first for historic foreign keys without ON DELETE CASCADE."""
+        children = conn.execute("DELETE FROM embedding_abtest_results WHERE test_id = ?", (test_id,)).rowcount
+        children += conn.execute("DELETE FROM embedding_abtest_queries WHERE test_id = ?", (test_id,)).rowcount
+        children += conn.execute("DELETE FROM embedding_abtest_arms WHERE test_id = ?", (test_id,)).rowcount
+        deleted = conn.execute("DELETE FROM embedding_abtests WHERE test_id = ?", (test_id,)).rowcount
+        if delete_idempotency and deleted:
+            query = """DELETE FROM idempotency_keys WHERE entity_type LIKE ?
+                       AND (entity_id = ? OR substr(entity_id, 1, ?) = ?)"""
+            prefix = f"{test_id}:"
+            params = ["emb_abtest%", test_id, len(prefix), prefix]
+            if owner:
+                query, params = self._append_user_filter(query, params, "user_id", owner)
+            else:
+                query += " AND user_id = ''"
+            deleted += conn.execute(query, params).rowcount
+        return deleted if self._abtest_store else deleted + children
 
     # ============= Idempotency Helpers =============
 
@@ -1734,6 +1857,16 @@ class EvaluationsDatabase:
             except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
                 # Best-effort; safe to ignore failures
                 pass
+
+    @staticmethod
+    def _insert_abtest_delete_mapping(conn, owner: str, key: str, test_id: str, entity_type: str) -> None:
+        inserted = conn.execute(
+            """INSERT INTO idempotency_keys (user_id, entity_type, idempotency_key, entity_id)
+               VALUES (?, ?, ?, ?)""",
+            (owner, entity_type, key, test_id),
+        )
+        if inserted.rowcount != 1:
+            raise DatabaseError("A/B test delete receipt was not recorded")
 
     def update_idempotency_entity(
         self,
@@ -1829,7 +1962,7 @@ class EvaluationsDatabase:
                 )
             row = cursor.fetchone()
             if row:
-                return self._row_to_recipe_run_record(row)
+                return self._row_to_recipe_run_record(cursor, row)
         return None
 
     def cleanup_idempotency_keys(self, ttl_hours: int = 72) -> int:
@@ -2335,7 +2468,7 @@ class EvaluationsDatabase:
             cursor.execute("SELECT * FROM evaluation_recipe_runs WHERE run_id = ?", (run_id,))
             row = cursor.fetchone()
             if row:
-                return self._row_to_recipe_run_record(row)
+                return self._row_to_recipe_run_record(cursor, row)
         return None
 
     def update_recipe_run(
@@ -2412,24 +2545,28 @@ class EvaluationsDatabase:
         """List child run ids for a parent recipe run."""
 
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT child_run_id
-                FROM evaluation_recipe_run_children
-                WHERE parent_run_id = ?
-                ORDER BY child_order ASC, created_at ASC
-                """,
-                (parent_run_id,),
-            )
-            rows = cursor.fetchall()
-            result: list[str] = []
-            for row in rows:
-                if isinstance(row, dict):
-                    result.append(str(row["child_run_id"]))
-                else:
-                    result.append(str(row[0]))
-            return result
+            return self._read_recipe_run_children(conn.cursor(), parent_run_id)
+
+    @staticmethod
+    def _read_recipe_run_children(cursor: Any, parent_run_id: str) -> list[str]:
+        """Read ordered children using the caller's checkout."""
+        cursor.execute(
+            """
+            SELECT child_run_id
+            FROM evaluation_recipe_run_children
+            WHERE parent_run_id = ?
+            ORDER BY child_order ASC, created_at ASC
+            """,
+            (parent_run_id,),
+        )
+        rows = cursor.fetchall()
+        result: list[str] = []
+        for row in rows:
+            if isinstance(row, dict):
+                result.append(str(row["child_run_id"]))
+            else:
+                result.append(str(row[0]))
+        return result
 
     def set_recipe_run_children(self, parent_run_id: str, child_run_ids: list[str]) -> None:
         """Replace the child run ids for a parent recipe run."""
@@ -2532,11 +2669,11 @@ class EvaluationsDatabase:
         except ValueError:
             return datetime.now(timezone.utc)
 
-    def _row_to_recipe_run_record(self, row: Any) -> RecipeRunRecord:
+    def _row_to_recipe_run_record(self, cursor: Any, row: Any) -> RecipeRunRecord:
         confidence_summary = self._json_maybe(row["confidence_summary_json"], default=None)
         recommendation_slots = self._json_maybe(row["recommendation_slots_json"], default={}) or {}
         metadata = self._json_maybe(row["metadata_json"], default={}) or {}
-        child_run_ids = self.list_recipe_run_children(str(row["run_id"]))
+        child_run_ids = self._read_recipe_run_children(cursor, str(row["run_id"]))
 
         payload = {
             "run_id": row["run_id"],

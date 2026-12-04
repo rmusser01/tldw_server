@@ -14,11 +14,14 @@ from loguru import logger
 
 from tldw_Server_API.app.core.config import legacy_get as _legacy_get
 from tldw_Server_API.app.core.testing import env_flag_enabled as _env_flag_enabled
+from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.services.lifecycle_worker_session import WorkerLifecycleSession
 from tldw_Server_API.app.services.lifecycle_worker_specs import (
     WorkerLifecycleContext,
     WorkerSpec,
 )
 from tldw_Server_API.app.services.lifecycle_worker_startup_adapters import (
+    run_start_stop_service_until_stop,
     run_started_task_until_stop,
 )
 from tldw_Server_API.app.services.lifecycle_workers import ManagedWorker, ShutdownPhase
@@ -59,6 +62,14 @@ def provide_auxiliary_worker_specs(
             task_name="claims_review_metrics_scheduler",
             enabled=_claims_review_metrics_scheduler_enabled,
             starter=_start_claims_review_metrics_scheduler_service,
+        ),
+        WorkerSpec(
+            name="personalization_consolidation",
+            task_name="personalization_consolidation_loop",
+            category="auxiliary",
+            phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+            enabled=lambda context: _personalization_consolidation_enabled(context.settings),
+            factory=_run_personalization_consolidation,
         ),
     )
 
@@ -271,13 +282,43 @@ async def _cancel_unregistered_task(task: Any, *, timeout: float = 1.0) -> None:
         logger.debug(f"Auxiliary scheduler raised during startup rollback: {exc}")
 
 
+def _personalization_consolidation_enabled(app_settings: Mapping[str, Any]) -> bool:
+    enabled = _legacy_get("PERSONALIZATION_ENABLED", app_settings.get("PERSONALIZATION_ENABLED", True))
+    return is_truthy(str(enabled)) and not _env_flag_enabled("DISABLE_PERSONALIZATION_CONSOLIDATION")
+
+
+async def _run_personalization_consolidation(context: WorkerLifecycleContext, stop_event: asyncio.Event) -> None:
+    lifespan = context.consolidation_lifespan if context is not None else None
+    if lifespan is not None and (not await lifespan.wait_for_startup() or stop_event.is_set()):
+        return
+    service = _get_consolidation_service()
+    task = await service.start(exclusive=True)
+    try:
+        await stop_event.wait()
+    finally:
+        # The engine bounds its worker-phase wait, not the life of an admitted write.
+        await service.stop(task)
+
+
+async def drain_owned_personalization_consolidation(session: WorkerLifecycleSession | None) -> None:
+    """Join this lifespan's worker, even if the bounded worker phase returned early."""
+    if session is None:
+        return
+    handle = session.handles_by_name.get("personalization_consolidation")
+    if handle is None or handle.task is None:
+        return
+    from tldw_Server_API.app.services.personalization_consolidation import finish_consolidation_shutdown
+
+    if handle.stop_event is not None:
+        handle.stop_event.set()
+    (result,) = await finish_consolidation_shutdown(handle.task)
+    if isinstance(result, Exception):
+        logger.warning("Personalization consolidation cleanup failed: {}", type(result).__name__)
+
+
 async def _start_personalization_consolidation(app_settings: Mapping[str, Any]) -> None:
     try:
-        personalization_enabled = bool(
-            _legacy_get("PERSONALIZATION_ENABLED", app_settings.get("PERSONALIZATION_ENABLED", True))
-        )
-        skip_consolidation = _env_flag_enabled("DISABLE_PERSONALIZATION_CONSOLIDATION")
-        if not personalization_enabled or skip_consolidation:
+        if not _personalization_consolidation_enabled(app_settings):
             logger.info("Personalization consolidation disabled (flag or env)")
             return
         consolidation_service = _get_consolidation_service()

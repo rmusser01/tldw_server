@@ -139,6 +139,21 @@ for exact coverage and recovery limits.
 ADR assessment: no new support policy or migration architecture is introduced;
 this records executed coverage within the existing migration boundary above.
 
+## Migration lock ownership
+
+File-backed Media and AuthNZ schema upgrades use a native file lock unless
+Redis is configured. Keep the lock file in place. The operating system
+releases the lock when the owning process exits. A configured Redis contender
+waits for the Redis owner and fails on timeout. Local fallback is available
+only when a caller explicitly allows it during Redis setup.
+
+The Redis lease lasts five minutes and renews at one-third of that interval
+while schema work runs. The runners confirm the owning token before each
+version and before recording success. A failed renewal, expired key, or
+replacement token makes the current run fail. Check the database's version
+and migration history before retrying. Earlier committed versions and any
+writes explicitly committed by a legacy migration callback can remain.
+
 ## Temporary document upload handoffs
 
 Short-lived document handoffs use

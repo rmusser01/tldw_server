@@ -10,7 +10,9 @@ caller decides what a missing timestamp means.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import AfterValidator
 
 
 def utc_now_iso() -> str:
@@ -36,3 +38,8 @@ def parse_iso_utc(value: Any) -> datetime | None:
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
+
+
+# A response field that always leaves as aware UTC, so JSON carries the zone ("...Z"). A stored time without a
+# zone is taken as UTC, as parse_iso_utc documents.
+UtcDatetime = Annotated[datetime, AfterValidator(parse_iso_utc)]

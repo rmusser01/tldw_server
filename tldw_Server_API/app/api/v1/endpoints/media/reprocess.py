@@ -237,8 +237,12 @@ async def reprocess_media_item(
         unimplemented = unimplemented_provider_message(provider_name, model_name)
         if unimplemented:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=unimplemented)
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import _refuse_admin_denied_provider
+
+        _refuse_admin_denied_provider(provider_name, model_name)
 
     chunks_created: int | None = None
+    normalized_chunks = None
     if payload.perform_chunking:
         chunk_request = SimpleNamespace(**payload.model_dump())
         chunk_request.media_type = media_item.get("type")
@@ -289,34 +293,21 @@ async def reprocess_media_item(
             ) from exc
 
         normalized_chunks = _normalize_chunks(raw_chunks)
-        try:
-            db.clear_unvectorized_chunks(media_id)
-        except (InputError, ConflictError, DatabaseError) as exc:
-            raise map_db_error_to_http(exc, default_detail="Failed to update media chunks") from exc
-        if normalized_chunks:
-            try:
-                db.process_unvectorized_chunks(media_id, normalized_chunks)
-            except (InputError, ConflictError, DatabaseError) as exc:
-                raise map_db_error_to_http(exc, default_detail="Failed to update media chunks") from exc
         chunks_created = len(normalized_chunks)
 
-        try:
-            db.update_media_reprocess_state(
-                media_id,
-                chunking_status="completed",
-                reset_vector_processing=bool(payload.generate_embeddings),
-            )
-        except (InputError, ConflictError, DatabaseError) as exc:
-            raise map_db_error_to_http(exc, default_detail="Failed to update media reprocess state") from exc
-    elif payload.generate_embeddings:
-        try:
-            db.update_media_reprocess_state(
-                media_id,
-                chunking_status=None,
-                reset_vector_processing=True,
-            )
-        except (InputError, ConflictError, DatabaseError) as exc:
-            raise map_db_error_to_http(exc, default_detail="Failed to update media reprocess state") from exc
+    try:
+        db.update_media_reprocess_state(
+            media_id,
+            chunking_status="completed" if payload.perform_chunking else None,
+            reset_vector_processing=payload.generate_embeddings,
+            source_revision=(media_item["uuid"], media_item["version"]),
+            replacement_chunks=normalized_chunks,
+        )
+    except (InputError, ConflictError, DatabaseError) as exc:
+        detail = (
+            "Failed to update media chunks" if payload.perform_chunking else "Failed to update media reprocess state"
+        )
+        raise map_db_error_to_http(exc, default_detail=detail) from exc
 
     cache_namespaces: list[str] = []
     try:

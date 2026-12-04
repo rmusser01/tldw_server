@@ -192,6 +192,25 @@ async def test_unprovisioned_billing_returns_not_available(billing_api) -> None:
         assert response.status_code == 404, (route, response.text)
 
 
+@pytest.mark.parametrize("route", ["overview", "subscriptions", "events"])
+async def test_admin_billing_reuses_the_schema_checked_repository(billing_api, monkeypatch, route) -> None:
+    from tldw_Server_API.app.core.AuthNZ.repos import billing_repo
+
+    client, _conn = billing_api
+    repositories = []
+
+    def record_repository(*args, **kwargs):
+        repo = AuthnzBillingRepo(*args, **kwargs)
+        repositories.append(repo)
+        return repo
+
+    monkeypatch.setattr(billing_repo, "AuthnzBillingRepo", record_repository)
+    response = await client.get(f"/api/v1/admin/billing/{route}")
+
+    assert response.status_code == 200, response.text
+    assert len(repositories) == 1
+
+
 @pytest.mark.parametrize("billing_api", [False], indirect=True, ids=["public-schema"])
 async def test_unprovisioned_billing_checks_the_admin_role_first(billing_api) -> None:
     client, _conn = billing_api

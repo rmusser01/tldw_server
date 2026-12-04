@@ -32,6 +32,13 @@ def _refuse_unimplemented_provider(provider: str) -> None:
         raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=message)
 
 
+def _refuse_admin_denied_provider(provider: str, model: Optional[str]) -> None:
+    # Imported here so provider_runtime stays out of this module's import (TASK-13950.28).
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import _refuse_admin_denied_provider as refuse
+
+    refuse(provider, model)
+
+
 router = APIRouter(prefix="/media", tags=["media-embeddings"])
 
 MAX_MEDIA_EMBEDDING_JOBS_OFFSET = 10_000
@@ -214,6 +221,7 @@ async def generate_embeddings(
         request.embedding_provider,
     )
     _refuse_unimplemented_provider(embedding_provider)
+    _refuse_admin_denied_provider(embedding_provider, embedding_model)
 
     try:
         # Generate embeddings in per-user collection
@@ -305,6 +313,7 @@ async def generate_embeddings_batch(
         request.embedding_provider,
     )
     _refuse_unimplemented_provider(embedding_provider)
+    _refuse_admin_denied_provider(embedding_provider, embedding_model)
 
     user_id = resolve_user_id_for_request(
         current_user,
@@ -402,6 +411,7 @@ async def search_embeddings(
         request.embedding_provider,
     )
     _refuse_unimplemented_provider(embedding_provider)
+    _refuse_admin_denied_provider(embedding_provider, embedding_model)
 
     try:
         from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async

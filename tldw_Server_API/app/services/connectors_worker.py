@@ -556,26 +556,33 @@ def _file_sync_skip_reason(
     return None
 
 
-async def _convert_document_bytes_to_text(*, raw: bytes, name: str, effective_mime: str) -> str:
-    content_text = ""
+class _ConnectorPDFConversionError(ValueError):
+    """A PDF could not supply text for this import attempt."""
+
+
+async def _convert_document_bytes_to_text(raw: bytes, name: str, effective_mime: str) -> str:
+    """Return extracted text, preserving a completed empty document and raising on failure."""
+    is_pdf = effective_mime == "application/pdf" or (not effective_mime and name.lower().endswith(".pdf"))
+    if not is_pdf:
+        return raw.decode("utf-8", errors="replace") if raw else ""
+
     try:
-        if effective_mime == "application/pdf" or (not effective_mime and name.lower().endswith(".pdf")):
-            try:
-                from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
 
-                res = await asyncio.to_thread(process_pdf, file_input=raw, filename=name, parser="docling")
-            except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
-                from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
-
-                res = await asyncio.to_thread(process_pdf, file_input=raw, filename=name, parser="pymupdf4llm")
-            if isinstance(res, dict):
-                content_text = (res.get("content") or "").strip()
-        else:
-            if raw:
-                content_text = raw.decode("utf-8", errors="replace")
+        result = await asyncio.to_thread(
+            process_pdf, file_input=raw, filename=name, parser="docling", perform_chunking=False,
+        )
     except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("content conversion failed for {}: {}", name, exc)
-    return content_text
+        raise _ConnectorPDFConversionError("PDF text extraction failed") from exc
+
+    if (
+        not isinstance(result, dict)
+        or result.get("status") not in ("Success", "Warning")
+        or result.get("error")
+        or not isinstance(result.get("content"), str)
+    ):
+        raise _ConnectorPDFConversionError("PDF text extraction failed")
+    return result["content"].strip()
 
 
 async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None:
@@ -596,7 +603,7 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
             logger.info("Stopping connectors worker on shutdown signal")
             return
         try:
-            job = jm.acquire_next_job(domain=DOMAIN, queue="default", lease_seconds=120, worker_id=worker_id)
+            job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=120, worker_id=worker_id)
             if not job:
                 await asyncio.sleep(poll_sleep)
                 continue
@@ -665,7 +672,10 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                                 outcome="failure",
                                 error=str(_e),
                             )
-                jm.fail_job(jid, error=str(_e), retryable=False, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id)
+                jm.fail_job(
+                    jid, error=str(_e), retryable=isinstance(_e, _ConnectorPDFConversionError),
+                    worker_id=worker_id, lease_id=lease_id, completion_token=lease_id,
+                )
         except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
             await asyncio.sleep(poll_sleep)
 
@@ -1311,6 +1321,9 @@ async def _process_import_job(
                         )
                     if reconcile_result.action:
                         processed += 1
+                except _ConnectorPDFConversionError:
+                    # Keep this page's cursor and the last good binding available for retry.
+                    raise
                 except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
                     failed += 1
                     logger.warning(
@@ -1386,9 +1399,6 @@ async def _process_import_job(
                 exc,
             )
         return None, existing_kind
-
-    def _supports_connector_sync_storage(db: Any) -> bool:
-        return callable(getattr(db, "execute", None))
 
     async def _mark_file_binding_degraded(*, binding: dict[str, Any] | None, change, error: Exception) -> bool:
         if not binding or binding.get("id") is None:
@@ -1527,7 +1537,7 @@ async def _process_import_job(
             bootstrap_file_sync_scan = provider in FILE_SYNC_PROVIDERS
             if bootstrap_file_sync_scan:
                 async with pool.transaction() as db:
-                    bootstrap_sync_storage_enabled = _supports_connector_sync_storage(db)
+                    bootstrap_sync_storage_enabled = callable(getattr(db, "execute", None))
                     if bootstrap_sync_storage_enabled:
                         await upsert_source_sync_state(
                             db,

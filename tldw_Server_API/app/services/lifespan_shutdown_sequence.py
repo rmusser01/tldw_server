@@ -148,6 +148,7 @@ async def run_lifespan_shutdown_sequence(
 
     await run_shutdown_post_worker_non_worker_cleanup(
         guard_exceptions=startup_guard_exceptions,
+        personalization_lifecycle_owned=worker_lifecycle_session is not None,
     )
 
     from tldw_Server_API.app.services.shutdown_final_cleanup_tail import (

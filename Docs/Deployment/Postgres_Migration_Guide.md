@@ -10,13 +10,13 @@ engine conversion.
 
 ## Prerequisites
 
-- Back up all SQLite databases (`<USER_DB_BASE_DIR>/<user_id>/<content-db>.db`, `Databases/workflows.db`, `<USER_DB_BASE_DIR>/<user_id>/ChaChaNotes.db`, `Databases/Analytics.db`). If you have multiple users, repeat for each `<user_id>`.
+- Back up each user's content and ChaChaNotes databases, the configured workflows database, and `Databases/Analytics.db`.
 - Install PostgreSQL and ensure the target database is accessible (local host or remote).
 - Install the Python dependency `psycopg` (listed under pyproject extras, e.g., `.[multiplayer]`). For convenience use the binary extra:
   - pip install "psycopg[binary]"
-- Prepare the target PostgreSQL schemas in maintenance before copying data and keep the API offline
-  during the copy. Run the ChaChaNotes schema upgrade as its owner, not as the restricted runtime
-  role, as described below.
+- Stop the API and workers that write to the source or target. Prepare the target PostgreSQL
+  schemas in maintenance. Run the ChaChaNotes schema upgrade as its owner, not as the restricted
+  runtime role, as described below.
 - Prepare Media separately using the application's `DB_Manager.create_media_database` initializer
   with the PostgreSQL content configuration pointed at the target and the Media schema owner.
   Verify the Media tables and constraints exist before copying. The policy installer below does
@@ -25,7 +25,14 @@ engine conversion.
 `USER_DB_BASE_DIR` is defined in `tldw_Server_API.app.core.config` (defaults to `Databases/user_databases/` under the project root). Override via environment variable or `Config_Files/config.txt` as needed.
 Replace `<content-db>.db` with your configured per-user content DB filename in the examples below.
 
-### ChaChaNotes schema 92 with a separate runtime role
+### ChaChaNotes schema 93 with a separate runtime role
+
+PostgreSQL schema 93 and SQLite schema 87 reconcile the previously released Chat catalogs,
+including those with the insertion-order ledger and those with Document Workspace links. The
+upgrade preserves existing history, receipts, and links; it does not backfill insertion order
+for older messages. Keep a verified pre-upgrade backup. To roll back, restore it into a separate
+target rather than reopening the upgraded database with an older binary. See
+[Database Migrations](../Database_Migrations.md#chat-and-document-workspace-catalog-upgrade).
 
 With the API offline, run the repository's PostgreSQL policy installer
 (`python -m Helper_Scripts.DB-Related.pg_apply_rls_policies --apply`) using the
@@ -36,7 +43,7 @@ existing Media claims publication tables. Check the configured target first:
 `DATABASE_URL` takes precedence over the individual database settings for this
 command. Do not depend on per-user API warm-up to upgrade the schema. Confirm
 `SELECT version FROM db_schema_version WHERE schema_name = 'rag_char_chat_schema';`
-returns 92 in the ChaChaNotes schema before proceeding.
+returns 93 in the ChaChaNotes schema before proceeding.
 
 If the API connects as a separate role, the owner must grant that existing role
 access to the new message insertion-order ledger and its owned sequence. Use the
@@ -51,10 +58,11 @@ GRANT USAGE ON SEQUENCE message_insertion_order_sequence_seq TO content_runtime;
 ```
 
 Grant only the `SELECT` permissions for a read-only role. Writers must also retain their existing
-permission to select and lock their conversation rows. The ledger's forced
-owner-scoped row policies remain enabled. Do not grant access to `PUBLIC` or
-give the runtime role schema ownership. Check a Chat write as the runtime role
-before restoring traffic.
+permission to select and lock their conversation rows. If Document Workspace is enabled, verify
+that the runtime can read and write its own rows in `document_chat_links`. Keep forced row-level
+security enabled on both tables. Do not grant access to `PUBLIC`, migration version writes to
+the runtime role, or schema ownership to the runtime role. Check a Chat write as the runtime
+role before restoring traffic.
 
 ## Step 1 - Prepare connection details
 
@@ -76,6 +84,8 @@ export PGPASSWORD='<migration password>'
 
 ## Step 2 - Run the migration utility
 
+### Media copy
+
 For the Media-only copy, pass the source file as `--content-sqlite`. Do not
 pass `--chacha-sqlite` for a standard installation: the generic importer
 rejects cyclic table dependencies such as the references between
@@ -83,8 +93,9 @@ conversations and messages. If the importer rejects the Media source schema,
 stop and retain the source. Do not remove tables or constraints to force it.
 
 The example imports one source into a dedicated target. Do not repeat it for
-multiple users against the same target: without a tenant-scoped import procedure,
-the next copy can delete rows loaded by the previous one.
+multiple users against the same target: the next copy can delete rows loaded
+by the previous one. The CLI's `--user-id` filter only scopes tables with a
+`user_id` column; it is not a complete multi-tenant import procedure.
 
 ```bash
 user_path="${USER_DB_BASE_DIR:?set the source DB directory}/${MIGRATION_USER_ID:?set the source user ID}"
@@ -106,19 +117,34 @@ python -m tldw_Server_API.app.core.DB_Management.migration_tools \
   --batch-size 500
 ```
 
-The script performs the following actions for each supplied database:
+The generic importer discovers SQLite tables, copies rows in dependency order, and synchronizes
+PostgreSQL sequences. Use `--skip-table <table_name>` to omit auxiliary tables such as large logs.
+Keep the schema-version tables excluded: source SQLite versions are not PostgreSQL migration
+receipts. Keep the target's migration records and verify its schema versions again after copying.
 
-1. Reads table definitions from SQLite, respecting foreign-key dependencies.
-2. Deletes existing rows in PostgreSQL (in dependency order) so the migration is idempotent.
-3. Copies data in batches using the backend abstraction layer.
-4. Resyncs sequences so future inserts continue from the correct IDs.
-5. Emits a row-count summary for each migrated table (including workflow definitions, runs, steps,
-   events, and artifacts) so you can compare the SQLite and Postgres totals at a glance.
+### Optional all-owner workflow copy
 
-Use `--skip-table <table_name>` to omit auxiliary tables (for example, to skip large log tables).
-Keep the schema-version tables excluded: source SQLite versions are not
-PostgreSQL migration receipts. Keep the target's existing migration records
-and verify the PostgreSQL versions again after the copy.
+Set `WORKFLOWS_SQLITE` to the source file containing the workflow history for every owner you
+intend to keep. Check `[Database] workflows_path` in the source installation. Its default is
+`<USER_DB_BASE_DIR>/<single-user-id>/workflows/workflows.db`. Run this import once. Each import
+replaces workflow records for all owners, so multiple per-user workflow files cannot be merged
+by running this command successively.
+The CLI rejects `--user-id` together with `--workflows-sqlite` before writing to any destination,
+including other databases selected in the same command.
+
+```bash
+python -m tldw_Server_API.app.core.DB_Management.migration_tools \
+  --workflows-sqlite "${WORKFLOWS_SQLITE:?set WORKFLOWS_SQLITE to the verified workflow source}" \
+  --pg-host "$PGHOST" --pg-port "$PGPORT" --pg-database "$PGDATABASE" \
+  --pg-user "$PGUSER" --pg-password "$PGPASSWORD"
+```
+
+The workflow importer reads one SQLite snapshot and checks the required source tables before
+replacing definitions, runs, step runs, events, and artifacts in one PostgreSQL transaction.
+It locks the destination tables against concurrent writers during the replacement. A failed copy
+rolls back the replacement. A successful copy reports the definition and run counts.
+Existing destination step attempts and research waits can be removed by cascading deletes during
+a successful replacement. Keep the original databases if you need that history.
 
 ## Step 3 - Validate the migration
 
@@ -128,17 +154,15 @@ and verify the PostgreSQL versions again after the copy.
   -- Run in psql
   SELECT COUNT(*) FROM media;
   SELECT COUNT(*) FROM claims;
+  -- Only if you imported workflows:
   SELECT COUNT(*) FROM workflow_runs;
-  SELECT COUNT(*) FROM workflow_steps;
+  SELECT COUNT(*) FROM workflow_step_runs;
   ```
 
   ```bash
-  for user_id in $(ls -1 "$USER_DB_BASE_DIR"); do
-    [ -d "$USER_DB_BASE_DIR/$user_id" ] || continue
-    echo "User $user_id:"
-    sqlite3 "${USER_DB_BASE_DIR}/${user_id}/${CONTENT_DB_NAME}" 'SELECT COUNT(*) FROM media;'
-  done
-  sqlite3 Databases/workflows.db 'SELECT COUNT(*) FROM workflow_runs;'
+  sqlite3 "$content_db" 'SELECT COUNT(*) FROM media;'
+  # Only if you imported workflows:
+  sqlite3 "$WORKFLOWS_SQLITE" 'SELECT COUNT(*) FROM workflow_runs;'
   ```
 
 - Before cutover, verify representative migrated records and their owners
@@ -207,13 +231,31 @@ required content and its owner-scoped access are verified on the new backend.
 
 - **Foreign-key errors during copy** - verify the target tables and constraints
   were created during maintenance before copying.
-- **Sequence mismatch** - rerun the migration with `--batch-size 1` for the affected database to
-  recompute the sequence state, or run the generated `SELECT setval(...)` statements manually.
+- **Sequence mismatch** - the generic importer synchronizes sequences during the copy. After a
+  workflow import with explicit IDs, check the PostgreSQL sequences for `workflows.id` and
+  `workflow_events.event_id` against the imported maxima before resuming writes.
 - **Large datasets** - increase `--batch-size` (default 500) to improve throughput, or run per
   database to isolate issues.
 - **Workflow runtime lag** - confirm the connection pool overrides above are applied and check
   `pg_stat_activity` for sessions waiting on locks. Enable the stress suite with reduced batch size
   (set `TLDW_WORKFLOW_STRESS_BATCH=25`) to reproduce issues under controlled load.
+
+## Migrating evaluations
+
+Run the CLI with `--evaluations-sqlite /path/to/evaluations.db` and the PostgreSQL connection
+options above. Supply one complete source for the destination tables. Each run replaces the
+selected evaluation tables, so running it once per user against a shared destination would
+replace the preceding user's import. The CLI rejects `--user-id` with evaluations because
+runs, datasets, and other evaluation tables have no ownership column that scopes every row.
+
+The migration copies one SQLite snapshot, including unified parent links, soft-delete timestamps,
+rate-limit settings, and webhook delivery history. Internally generated v5 rows that lack a
+storage ID use their existing public evaluation ID. The SQLite schema-version ledger stays in
+the source. Unknown tables, columns, or newer ledger versions produce a diagnostic, and a
+failed import rolls back changes to the destination. Optional SQLite-only service tables
+such as `rate_limit_tracking` and `daily_usage` must be retained separately if present.
+Use `--skip-table` to explicitly omit a table and leave its destination rows in place.
+A referenced row must still be available to satisfy destination constraints.
 
 ## Next steps
 

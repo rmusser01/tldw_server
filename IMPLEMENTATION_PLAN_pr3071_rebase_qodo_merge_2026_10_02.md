@@ -5303,9 +5303,10 @@ clean up until broader owning and native acceptance actually qualify.
   parents are `e5291067dd` and `c67eebfaaf`. GitHub independently
   matched tree `a37f610318781e20cfb2e440b909169b292268cf` and the original
   human summary. The PR is still open and unarmed.
-- [ ] Check the real new-head Required Checks run `46962877992` and
-  trusted audit `46962872907`. Both normal events created jobs; they
-  are queued without a runner at this observation, not passed.
+- [x] Verified Required Checks run `46962877992` and its actual
+  aggregate `143817291570` completed successfully on `fb24859531`.
+  Trusted audit `46962872907` and the separate trusted status also
+  passed on that head only.
 - ADR required: no. The merge adopts existing accepted dev changes and
   introduces no new durable decision. Preserve ADR-059 task tracking and
   ADR-063 queue operation.
@@ -5344,8 +5345,178 @@ selections, independent review, and normal preflight.
 - [x] Independent review of all three exact fixture changes found no
   actionable P1/P2. No new ESLint findings. Normal preflight passed over
   690 tracked paths without changing source.
-- [ ] Review, qualify, and verify the final head on GitHub.
-- The existing required CI and trusted audit are still queued on
-  `fb24859531`. Do not supersede active runs or arm the PR before native
-  acceptance.
+- [x] Qualified the combined UI and moderation scope: 508 passes across
+  39 files. Both type checks, WebUI and Chrome extension production
+  builds, token checks and unchanged WebUI budgets passed. No artifact
+  was served or loaded in a browser.
+- [x] Adopted current `dev` at `fe964be96f`, changing only one
+  other-owned Backlog record relative to the qualified tree. All
+  31,131 other Git entries remained exact; the retained tests and builds
+  are source-composed, not re-executed for that documentation change.
+  Normal preflight passed on 694 tracked paths. Published
+  `fb24859531..5661547207` by normal fast-forward; verified the GitHub
+  tree, both parents and the unchanged human summary.
+- [x] Verified Required Checks `46987954760`, actual aggregate
+  `143886507866`, trusted audit `46987951689`, and the trusted status
+  on `5661547207`. All selected owning jobs passed; skipped jobs and
+  native acceptance are not covered. This is historical after a successor
+  is published.
 - ADR required: no. These fixtures do not change a durable architecture rule.
+
+## Stage 84: Resolve the ten current-dev conflicts
+**Goal**: Normally integrate the exact current dev tip into the existing PR
+without dropping either parent's behavior or changing protected check policy.
+**Success Criteria**: The chat, Watchlists, scheduler, migration guide,
+OpenAPI contract and lint baselines retain their owning guarantees. At
+publication, verify the exact current head, dev and merge queue independently
+and use normal hooks, without rewriting history. Verify exact-successor hosted
+CI and the trusted license; native acceptance is still necessary for landing.
+**Tests**: Focused provider-free chat ownership/streaming and runtime
+regressions, Watchlists and scheduler lease/cancellation tests, both migration
+paths if changed, canonical OpenAPI export and ratchets, affected frontend
+tests/types/build/budgets, independent review, and normal preflight.
+**Status**: In Progress
+
+- [x] Independently verified PR `5661547207`, dev `5ebc34b408`, queue
+  mode `on`, and the exact ten conflicts. The incoming set contains
+  589 paths, not only the conflicted files.
+- [x] Resolve the ten conflicts; the verified `4a4fffc621` merge has the
+  same 30 conflict stages and preserves all 45 intervening dev paths.
+- [ ] Qualify the final union, review and publish it without bypasses.
+- [ ] Verify actual new-head CI, trusted license and applicable native
+  acceptance before normal landing and owned cleanup.
+- ADR required: no new durable rule expected. Retain ADR-059 tracking,
+  ADR-063 merge-queue operation, ADR-067/075 accounting, and the existing
+  official OpenAPI artifact workflow. Reassess if a resolution would
+  change one of these decisions.
+- Keep ADR-021 worker lifecycle ownership and shutdown phases. The
+  consolidation worker uses the already-available Starlette thread-pool
+  helper so work still runs after a host closes the default executor.
+- Official isolated PostgreSQL: 16 migration and non-owner runtime cases
+  passed on the earlier source-bound union; both legacy upgrade paths
+  passed. SQLite, scheduler, Watchlists, and contract scope: 38 passed.
+- The normal export for `4a4fffc621` is byte-identical to the prior
+  candidate contract. Retain the six function-size and one singleton
+  ratchet failures independently reproduced on untouched dev; no ceiling
+  was raised or gate changed.
+- Reproduced and corrected chat estimator ordering, the inspector's
+  missing state registry import, and the same-loop consolidation fault.
+  FastAPI 0.165 still passes positional logger arguments; the temporary
+  OpenTelemetry API bound excludes its incompatible 1.46 release and
+  does not disable telemetry. The clean matched runtime passed one
+  selected chat request; final runtime and frontend selections are separate.
+- The source-bound final Chat selection passed all 107 cases. The
+  incoming runtime selection was 91 passed and one failed: AuthNZ
+  initialization preceded entry to the Research snapshot fixture. The
+  whole 20-test Research file passed separately after prewarming normal
+  AuthNZ dependencies while keeping the snapshot store cold.
+- The matched browser-free frontend checks passed 1,183 shared UI and
+  80 WebUI tests. Production WebUI and Chrome artifacts, type, token,
+  and unchanged bundle checks passed without being served. The raw
+  Node 26 Admin results are retained separately from the Node 20 run:
+  25 focused tests passed. The Admin test changes preserve the documented
+  dormant indicator and wait for real loaded invitation rows before
+  asserting totals.
+- Dev subsequently advanced through `29556c3942` and `6115697339`.
+  These 20 further paths include PostgreSQL Jobs bootstrap and shared
+  SQLite schema execution; neither the current preflight nor earlier
+  migration results qualify them. No publishing the older snapshot as
+  current or combining the new database code without scoped verification.
+- The last independent ref/API refresh also observed `d78ce00757`,
+  which adds a sentence chunking change. Incoming Jobs review identified
+  a stale retry-index test patch target; its owning PostgreSQL scope
+  remains unqualified. The verified current published head is still
+  `5661547207`, with its own Required Checks and trusted license success.
+- Added bounded capacity and drain tests for the companion thread pool.
+  Shutdown cancels work still waiting for capacity and leaves already
+  dispatched work under the existing drain behavior. No queue, CI, or
+  native acceptance policy was changed.
+- Publication hold: the direct stop tests pass, but the actual bounded
+  adapter plus final executor cleanup can return before an admitted
+  consolidation write finishes. Review and the finite held-worker
+  observation reproduce that gap. The observation used a simulated
+  worker effect, not a real database write. Bind and test resource drain
+  at the app cleanup boundary before committing or publishing this
+  candidate. The latest independently read dev `c6b188de46` contains the
+  newer migration changes and additional chunking changes, unqualified
+  against this PR. No native action, push, merge, or cleanup occurred.
+
+## Stage 85: Join admitted consolidation at final cleanup
+**Goal**: Preserve bounded worker stop and prevent admitted Companion
+consolidation from outliving final app cleanup.
+**Tests**: Exercise held periodic and manual work across startup failure,
+task cancellation, same-loop replacement, and final cleanup. Recheck both
+official isolated PostgreSQL upgrade paths against the integrated candidate.
+**Status**: In Progress
+
+- [x] Confirmed the gap between the worker's bounded stop wait and the final
+  default-executor join; the admitted work uses AnyIO, not that executor.
+- [x] Replace the global singleton drain with lifespan-owned admission and
+  completion. Failed or cancelled startup cannot admit periodic work;
+  an interrupted admin request cannot detach an already admitted write.
+  The existing worker-phase timeout is unchanged.
+- [x] Exercise both isolated PostgreSQL chat upgrade paths on the frozen
+  `87ddfbbc31` merge candidate. The full selection passed 16 tests with
+  no skips: both catalog shapes, rollback and reopen, and non-owner
+  runtime isolation. The earlier timeout and fixture-startup error
+  remain separate failures, not relabelled.
+- [ ] Integrate current dev, qualify source, and publish by normal push.
+- [ ] Verify current-head required CI and the trusted license. Do not arm
+  or land before native acceptance as well.
+- The final lifecycle selection passed 35 tests; the authorization
+  fixture independently verifies 401/403 and forwarding the exact
+  lifespan owner. Independent review found the stale authorization
+  assertion; its correction keeps the mounted route's checks.
+- The ten resolutions are preserved on `87ddfbbc31`. The scheduler
+  keeps owner verification before validating cron and time zone; the
+  canonical OpenAPI change is only the admin operation description.
+  Twelve inherited test files were assigned to existing shards without
+  changing exclusions, matrix policies, or deadlines.
+- Publication remains held. The separate opted-in Jobs PostgreSQL run
+  reported a concurrency failure, a migration setup error, and then
+  timed out during AuthNZ fixture startup before emitting a full
+  report. The function-size and getter ratchets still fail at the same
+  dev-owned files and ceilings; neither was changed to pass. Dev moved
+  through `0ed0e67b42` (evaluation migration) and `366a52319b` (new
+  embeddings changes). These newer inputs have not been qualified in
+  this merge snapshot. The published PR stays `5661547207`.
+- ADR required: no. `Docs/ADR/021-services-lifecycle-startup-and-shutdown.md`
+  governs existing worker ownership and staged resource cleanup.
+  The final join covers admitted I/O rather than treating an asyncio
+  cancellation as a completed write; it does not change the worker
+  phase limit or promise to interrupt native filesystem I/O.
+
+## Stage 86: Qualify Jobs PostgreSQL and backend ratchets
+**Goal**: Qualify the existing PR on current `dev` without weakening
+database coverage, code ceilings, or merge checks.
+**Tests**: Reproduce the named Jobs failures in the official isolated
+fixture; verify the core migration and retry-index scenarios, both chat
+upgrade paths, route contracts, unchanged ceilings, canonical OpenAPI
+and shard assignments, then exact-head hosted checks if published.
+**Status**: In Progress
+
+- [x] Keep the qualified local snapshot intact and normally stage the new
+  `a8c45c4be4` merge. Retain 32 approved resolved paths; regenerate the
+  remaining OpenAPI fingerprint from the actual source.
+- [x] Confirm the existing-table startup and forward-column migration
+  tests pass independently against a ready named fixture without
+  production changes. The old aggregate failure remains evidence.
+- [x] Scope the retry-index fallback to the schema-only Jobs suite. The
+  fixture-ownership regression first exposed the unwanted AuthNZ
+  startup. Keep the Jobs and integration markers, both real sessions,
+  the original budget and assertions, and add a fixture-ownership check.
+- [x] Correct the function and getter ratchet violations without raising
+  any ceiling. Preserve the schema literals and transaction ownership,
+  retrieval tenant, HTTP read budget, and sanitized billing failures.
+- [ ] Complete final local qualification and the normal union preflight.
+- [ ] Recheck current dev and exact PR head, publish normally only after
+  local qualification, and verify hosted required CI and trusted license.
+  Native acceptance must pass before arming or merging.
+- One local Billing run fell back to the default localhost cluster. Its
+  official fixture used a random disposable database, but the run is
+  excluded from qualification. Billing PostgreSQL is verified only
+  against the explicitly named isolated container.
+- ADR required: no. Existing Jobs and database ownership
+  (ADR-003, ADR-020, ADR-094), lifecycle (ADR-021), and merge queue
+  (ADR-063) are unchanged. This is fixture isolation and structural
+  cleanup, not changed API, security, persistence, or gate policy.

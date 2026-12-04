@@ -258,7 +258,8 @@ class RequestBatcher:
         if task is None or task.done():
             if task is not None and task.done():
                 try:
-                    reason = "cancelled" if task.cancelled() else f"finished (error={task.exception()})"
+                    prior = None if task.cancelled() else task.exception()
+                    reason = "cancelled" if task.cancelled() else f"finished (error={type(prior).__name__})"
                 except _BATCHER_NONCRITICAL_EXCEPTIONS:
                     reason = "finished"
                 logger.debug(f"Restarting processing task for queue {self._queue_label(queue_key)}: previous task {reason}.")
@@ -307,7 +308,10 @@ class RequestBatcher:
                 logger.debug(f"Processing task for queue {queue_key} cancelled; shutting down.")
                 raise
             except _BATCHER_NONCRITICAL_EXCEPTIONS as e:
-                logger.error(f"Error processing batch queue {queue_key}: {e}")
+                # The exception text can carry request input or a key: log its type only.
+                logger.error(
+                    "Embeddings batch queue failed queue={} error_type={}", self._queue_label(queue_key), type(e).__name__
+                )
                 # Don't crash the processing task
                 await asyncio.sleep(0.1)
 
@@ -447,7 +451,14 @@ class RequestBatcher:
             )
 
         except _BATCHER_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error processing batch: {e}")
+            # The exception text can carry request input or a key: log its type only.
+            logger.error(
+                "Embeddings batch failed provider={} model={} size={} error_type={}",
+                provider,
+                model,
+                len(batch),
+                type(e).__name__,
+            )
 
             # Set error for all requests
             for req in batch:
@@ -549,7 +560,7 @@ class RequestBatcher:
                 "Async provider resolution failed for provider '{provider}' (model '{model}'): {error}; falling back to executor path.",
                 provider=provider,
                 model=model,
-                error=last_provider_error,
+                error=type(last_provider_error).__name__,
             )
 
         return await loop.run_in_executor(None, _invoke_sync_default)
@@ -710,7 +721,7 @@ class RequestBatcher:
             return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
         except _BATCHER_FINGERPRINT_EXCEPTIONS as exc:
             with contextlib.suppress(_BATCHER_NONCRITICAL_EXCEPTIONS):
-                logger.debug(f"Falling back to identity fingerprint for config override due to: {exc}")
+                logger.debug(f"Falling back to identity fingerprint for config override due to: {type(exc).__name__}")
             return f"cfg_fallback:{id(config)}"
 
     def _queue_key(

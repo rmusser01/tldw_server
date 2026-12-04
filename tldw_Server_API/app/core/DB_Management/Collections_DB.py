@@ -57,7 +57,7 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 
-from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError
+from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, UniqueConstraintError
 from .backends.factory import (
     DatabaseBackendFactory,
     is_factory_managed_backend,
@@ -651,7 +651,7 @@ def _pin_collections_public_operation(method):
 
 def _decorate_collections_public_operations(cls: type[CollectionsDatabase]) -> type[CollectionsDatabase]:
     for name, attribute in list(vars(cls).items()):
-        if name.startswith("_") or name in {"ensure_schema", "transaction"}:
+        if name.startswith("_") or name in {"ensure_schema", "transaction", "notification_snooze_snapshot", "reminder_transaction"}:
             continue
         if isinstance(attribute, (classmethod, staticmethod, property, type)):
             continue
@@ -673,6 +673,16 @@ _COLLECTIONS_REQUIRED_TABLES = (
     "quick_ingest_plan_sources",
     "quick_ingest_plan_attempts",
 )
+
+# These indexes also mark the completed historical column upgrades on an in-place SQLite restore.
+_COLLECTIONS_MIGRATED_INDEXES = {
+    "idx_file_artifacts_export_status": ("file_artifacts", "export_status"),
+    "idx_file_artifacts_retention_until": ("file_artifacts", "retention_until"),
+    "idx_file_artifacts_deleted_at": ("file_artifacts", "deleted_at"),
+    "idx_file_artifacts_export_expires_at": ("file_artifacts", "export_expires_at"),
+    "idx_content_items_job": ("content_items", "job_id"),
+    "idx_content_items_run": ("content_items", "run_id"),
+}
 
 
 # Required readable columns and uniqueness after canonical owner backfills.
@@ -953,8 +963,6 @@ POSTGRES_CONTENT_DDL = """
             CREATE UNIQUE INDEX IF NOT EXISTS ux_content_items_user_hash ON content_items(user_id, content_hash) WHERE content_hash IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_content_items_user_updated ON content_items(user_id, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_content_items_user_domain ON content_items(user_id, domain);
-            CREATE INDEX IF NOT EXISTS idx_content_items_job ON content_items(job_id);
-            CREATE INDEX IF NOT EXISTS idx_content_items_run ON content_items(run_id);
 
             CREATE TABLE IF NOT EXISTS media_collections (
                 id BIGSERIAL PRIMARY KEY,
@@ -1106,8 +1114,6 @@ SQLITE_CONTENT_DDL = """
             CREATE UNIQUE INDEX IF NOT EXISTS ux_content_items_user_hash ON content_items(user_id, content_hash) WHERE content_hash IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_content_items_user_updated ON content_items(user_id, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_content_items_user_domain ON content_items(user_id, domain);
-            CREATE INDEX IF NOT EXISTS idx_content_items_job ON content_items(job_id);
-            CREATE INDEX IF NOT EXISTS idx_content_items_run ON content_items(run_id);
 
             CREATE TABLE IF NOT EXISTS media_collections (
                 id INTEGER PRIMARY KEY,
@@ -1430,15 +1436,15 @@ class CollectionsDatabase:
         logs them and rebuilds.
         """
         rows = self._backend.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?, ?, ?)",
-            _COLLECTIONS_REQUIRED_TABLES,
+            "SELECT name FROM sqlite_master WHERE (type='table' AND name IN (?, ?, ?, ?, ?, ?, ?, ?)) "
+            "OR (type='index' AND name IN (?, ?, ?, ?, ?, ?))",
+            (*_COLLECTIONS_REQUIRED_TABLES, *_COLLECTIONS_MIGRATED_INDEXES),
         )
         # QueryResult yields dict rows, so the column has to be named:
         # row[0] raises KeyError, which ensure_once() swallows as "absent"
         # and then replays the whole schema on every single call.
         found = {row["name"] for row in rows}
-        return found.issuperset(_COLLECTIONS_REQUIRED_TABLES)
+        return found.issuperset(_COLLECTIONS_REQUIRED_TABLES) and found.issuperset(_COLLECTIONS_MIGRATED_INDEXES)
 
     def _ensure_schema_and_tag_identity(self) -> None:
         self.ensure_schema()
@@ -1997,10 +2003,6 @@ class CollectionsDatabase:
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_user ON file_artifacts(user_id);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_user_type ON file_artifacts(user_id, file_type);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_created ON file_artifacts(created_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_export_status ON file_artifacts(export_status);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_retention_until ON file_artifacts(retention_until);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_deleted_at ON file_artifacts(deleted_at);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_export_expires_at ON file_artifacts(export_expires_at);
 
             CREATE TABLE IF NOT EXISTS audiobook_projects (
                 id BIGSERIAL PRIMARY KEY,
@@ -2406,10 +2408,6 @@ class CollectionsDatabase:
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_user ON file_artifacts(user_id);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_user_type ON file_artifacts(user_id, file_type);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_created ON file_artifacts(created_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_export_status ON file_artifacts(export_status);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_retention_until ON file_artifacts(retention_until);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_deleted_at ON file_artifacts(deleted_at);
-            CREATE INDEX IF NOT EXISTS idx_file_artifacts_export_expires_at ON file_artifacts(export_expires_at);
 
             CREATE TABLE IF NOT EXISTS audiobook_projects (
                 id INTEGER PRIMARY KEY,
@@ -2955,13 +2953,14 @@ class CollectionsDatabase:
             except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Collections FTS unavailable: {e}")
                 fts_available = False
-        # Backfill columns for prior installs if table existed
+        # Use the same ID width as a newly created content table on each backend.
+        id_type = "BIGINT" if self.backend.backend_type == BackendType.POSTGRESQL else "INTEGER"
         _backfill_columns: dict[str, str] = {
             "origin_type": "TEXT",
-            "origin_id": "INTEGER",
-            "job_id": "INTEGER",
-            "run_id": "INTEGER",
-            "source_id": "INTEGER",
+            "origin_id": id_type,
+            "job_id": id_type,
+            "run_id": id_type,
+            "source_id": id_type,
             "read_at": "TEXT",
             "notes": "TEXT",
         }
@@ -2975,6 +2974,13 @@ class CollectionsDatabase:
                     logger.debug("collections backfill: content_items.{} already exists or skipped", column)
                 else:
                     raise
+        # Older tables can predate these columns. Build the same indexes for fresh and upgraded installs.
+        self.backend.create_tables(
+            "\n".join(
+                f"CREATE INDEX IF NOT EXISTS {name} ON {table}({column});"
+                for name, (table, column) in _COLLECTIONS_MIGRATED_INDEXES.items()
+            )
+        )
         # Backfill user_notifications columns
         notif_columns: set[str] = set()
         if self.backend.table_exists("user_notifications"):
@@ -3294,15 +3300,28 @@ class CollectionsDatabase:
 
     def _replace_item_tags(self, item_id: int, tag_ids: Iterable[int]) -> None:
         self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,))
-        for tag_id in tag_ids or []:
-            try:
+        resolved = list(dict.fromkeys(tag_ids or []))
+        if not resolved:
+            return
+        try:
+            for chunk_start in range(0, len(resolved), 400):
+                chunk = resolved[chunk_start:chunk_start + 400]
+                values_sql = ",".join("(?, ?)" for _ in chunk)
                 self.backend.execute(
-                    "INSERT INTO content_item_tags (item_id, tag_id) VALUES (?, ?)",
-                    (item_id, tag_id),
+                    f"INSERT INTO content_item_tags (item_id, tag_id) VALUES {values_sql} ON CONFLICT DO NOTHING",  # nosec B608 - placeholders only; values bound
+                    tuple(param for tag_id in chunk for param in (item_id, tag_id)),
                 )
-            except DatabaseError:
-                # Ignore unique violations (already linked)
-                continue
+        except (UniqueConstraintError, DatabaseError):
+            # Ignore unique violations (already linked); fall back to per-row
+            # inserts with the old skip semantics for any conflict.
+            for tag_id in resolved:
+                try:
+                    self.backend.execute(
+                        "INSERT INTO content_item_tags (item_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                        (item_id, tag_id),
+                    )
+                except DatabaseError:
+                    continue
 
     def _fetch_tags_for_item_ids(
         self,
@@ -5523,11 +5542,13 @@ class CollectionsDatabase:
         return HighlightRow(**row)
 
     def update_highlight(self, highlight_id: int, patch: dict[str, Any]) -> HighlightRow:
-        if not patch:
-            return self.get_highlight(highlight_id)
-        fields = []
-        params: list[Any] = []
-        for key in (
+        """Apply a patch and return the current highlight to existing storage callers."""
+        row, _ = self.update_highlight_with_change(highlight_id, patch)
+        return row
+
+    def update_highlight_with_change(self, highlight_id: int, patch: dict[str, Any]) -> tuple[HighlightRow, bool]:
+        """Return the owned row and whether this patch changed it, for activity capture."""
+        writable = (
             "quote",
             "start_offset",
             "end_offset",
@@ -5538,18 +5559,24 @@ class CollectionsDatabase:
             "context_before",
             "context_after",
             "state",
-        ):
-            if key in patch and patch[key] is not None:
-                fields.append(f"{key} = ?")
-                params.append(patch[key])
-        if not fields:
-            return self.get_highlight(highlight_id)
-        params.extend([highlight_id, self.user_id])
-        q = f"UPDATE reading_highlights SET {', '.join(fields)} WHERE id = ? AND user_id = ?"  # nosec B608
-        res = self.backend.execute(q, tuple(params))
-        if res.rowcount <= 0:
-            raise KeyError("highlight_not_found")
-        return self.get_highlight(highlight_id)
+        )
+        keys = [key for key in writable if key in patch and (patch[key] is not None or key in ("color", "note"))]
+        if keys:
+            backend = self.backend
+            # SQLite's null-safe comparison works on versions predating IS DISTINCT FROM.
+            distinct = "IS NOT" if backend.backend_type == BackendType.SQLITE else "IS DISTINCT FROM"
+            assignments = ", ".join(f"{key} = ?" for key in keys)
+            differences = " OR ".join(f"{key} {distinct} ?" for key in keys)
+            values = tuple(patch[key] for key in keys)
+            query = (
+                f"UPDATE reading_highlights SET {assignments} WHERE id = ? AND user_id = ? AND ({differences}) "  # nosec B608 -- fixed column and operator allowlists.
+                "RETURNING id, user_id, item_id, quote, start_offset, end_offset, color, note, created_at, "
+                "anchor_strategy, content_hash_ref, context_before, context_after, state"
+            )
+            updated = backend.execute(query, (*values, highlight_id, self.user_id, *values)).first
+            if updated:
+                return HighlightRow(**updated), True
+        return self.get_highlight(highlight_id), False
 
     def delete_highlight(self, highlight_id: int) -> bool:
         q = "DELETE FROM reading_highlights WHERE id = ? AND user_id = ?"
@@ -7816,6 +7843,32 @@ class CollectionsDatabase:
     # ------------------------
     # Reminder tasks API
     # ------------------------
+    @contextlib.contextmanager
+    def notification_snooze_snapshot(self) -> Generator[Any, None, None]:
+        """Read explicit and historical ownership on one backend and snapshot."""
+        with self._operation_backend_pin(), self._read_snapshot() as connection:
+            yield connection
+
+    @contextlib.contextmanager
+    def reminder_transaction(
+        self, *, connection: Any = None, changing_snooze: bool = False
+    ) -> Generator[Any, None, None]:
+        """Coordinate task changes with snooze ownership, reusing an enclosing reminder transaction."""
+        if connection is not None:
+            yield connection
+            return
+        with self.transaction() as connection:
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                # Task edits and deliveries may run together. A snooze change needs
+                # the entire owner's set of candidates to stay stable during matching.
+                query = (
+                    "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))"
+                    if changing_snooze
+                    else "SELECT pg_advisory_xact_lock_shared(hashtextextended(?, 0))"
+                )
+                self.backend.execute(query, (f"notification-snooze:{self.user_id}",), connection=connection)
+            yield connection
+
     def _reminder_task_row_from_db(self, row: dict[str, Any]) -> ReminderTaskRow:
         return ReminderTaskRow(
             id=str(row.get("id")),
@@ -7852,6 +7905,7 @@ class CollectionsDatabase:
         link_id: str | None = None,
         link_url: str | None = None,
         tenant_id: str = "default",
+        connection: Any = None,
     ) -> str:
         now = _utcnow_iso()
         task_id = uuid4().hex
@@ -7882,31 +7936,36 @@ class CollectionsDatabase:
             now,
             now,
         )
-        self._execute_insert(q, params)
+        with self.reminder_transaction(connection=connection) as conn:
+            self._execute_insert(q, params, connection=conn)
         return task_id
 
-    def get_reminder_task(self, task_id: str) -> ReminderTaskRow:
+    def get_reminder_task(self, task_id: str, *, connection: Any = None, for_update: bool = False) -> ReminderTaskRow:
+        query = "SELECT * FROM reminder_tasks WHERE id = ? AND user_id = ?"
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
         row = self.backend.execute(
-            "SELECT * FROM reminder_tasks WHERE id = ? AND user_id = ?",
+            query,
             (task_id, self.user_id),
+            connection=connection,
         ).first
         if not row:
             raise KeyError("reminder_task_not_found")
         return self._reminder_task_row_from_db(row)
 
-    def list_reminder_tasks(self, *, include_disabled: bool = True) -> list[ReminderTaskRow]:
+    def list_reminder_tasks(self, *, include_disabled: bool = True, connection: Any = None) -> list[ReminderTaskRow]:
         params: list[Any] = [self.user_id]
         where = "user_id = ?"
         if not include_disabled:
             where += " AND enabled = ?"
             params.append(self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL))
         q = f"SELECT * FROM reminder_tasks WHERE {where} ORDER BY created_at DESC"  # nosec B608
-        rows = self.backend.execute(q, tuple(params)).rows
+        rows = self.backend.execute(q, tuple(params), connection=connection).rows
         return [self._reminder_task_row_from_db(row) for row in rows]
 
-    def update_reminder_task(self, task_id: str, patch: dict[str, Any]) -> ReminderTaskRow:
+    def update_reminder_task(self, task_id: str, patch: dict[str, Any], *, connection: Any = None) -> ReminderTaskRow:
         if not patch:
-            return self.get_reminder_task(task_id)
+            return self.get_reminder_task(task_id, connection=connection)
         fields: list[str] = []
         params: list[Any] = []
         for key in (
@@ -7938,17 +7997,20 @@ class CollectionsDatabase:
         params.append(_utcnow_iso())
         params.extend([task_id, self.user_id])
         q = f"UPDATE reminder_tasks SET {', '.join(fields)} WHERE id = ? AND user_id = ?"  # nosec B608
-        res = self.backend.execute(q, tuple(params))
-        if res.rowcount <= 0:
-            raise KeyError("reminder_task_not_found")
-        return self.get_reminder_task(task_id)
+        with self.reminder_transaction(connection=connection) as conn:
+            res = self.backend.execute(q, tuple(params), connection=conn)
+            if res.rowcount <= 0:
+                raise KeyError("reminder_task_not_found")
+            return self.get_reminder_task(task_id, connection=conn)
 
-    def delete_reminder_task(self, task_id: str) -> bool:
-        res = self.backend.execute(
-            "DELETE FROM reminder_tasks WHERE id = ? AND user_id = ?",
-            (task_id, self.user_id),
-        )
-        return bool(res.rowcount and res.rowcount > 0)
+    def delete_reminder_task(self, task_id: str, *, connection: Any = None) -> bool:
+        with self.reminder_transaction(connection=connection) as conn:
+            res = self.backend.execute(
+                "DELETE FROM reminder_tasks WHERE id = ? AND user_id = ?",
+                (task_id, self.user_id),
+                connection=conn,
+            )
+            return bool(res.rowcount and res.rowcount > 0)
 
     def try_claim_reminder_task_slot(
         self,
@@ -8016,6 +8078,7 @@ class CollectionsDatabase:
         error: str | None = None,
         started_at: str | None = None,
         completed_at: str | None = None,
+        connection: Any = None,
     ) -> ReminderTaskRunRow:
         now = _utcnow_iso()
         q = (
@@ -8038,13 +8101,19 @@ class CollectionsDatabase:
             started_at,
             completed_at,
         )
-        self.backend.execute(q, params)
-        return self.get_reminder_task_run_by_slot(task_id=task_id, run_slot_key=run_slot_key)
+        self.backend.execute(q, params, connection=connection)
+        return self.get_reminder_task_run_by_slot(task_id=task_id, run_slot_key=run_slot_key, connection=connection)
 
-    def get_reminder_task_run_by_slot(self, *, task_id: str, run_slot_key: str) -> ReminderTaskRunRow:
+    def get_reminder_task_run_by_slot(
+        self, *, task_id: str, run_slot_key: str, connection: Any = None
+    ) -> ReminderTaskRunRow:
+        query = "SELECT * FROM reminder_task_runs WHERE task_id = ? AND user_id = ? AND run_slot_key = ?"
+        if connection is not None and self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
         row = self.backend.execute(
-            "SELECT * FROM reminder_task_runs WHERE task_id = ? AND user_id = ? AND run_slot_key = ?",
+            query,
             (task_id, self.user_id, run_slot_key),
+            connection=connection,
         ).first
         if not row:
             raise KeyError("reminder_task_run_not_found")
@@ -8057,17 +8126,19 @@ class CollectionsDatabase:
         status: str,
         error: str | None = None,
         completed_at: str | None = None,
+        connection: Any = None,
     ) -> ReminderTaskRunRow:
         q = (
             "UPDATE reminder_task_runs SET status = ?, error = ?, completed_at = ? "
             "WHERE id = ? AND user_id = ?"
         )
-        res = self.backend.execute(q, (status, error, completed_at, run_id, self.user_id))
+        res = self.backend.execute(q, (status, error, completed_at, run_id, self.user_id), connection=connection)
         if res.rowcount <= 0:
             raise KeyError("reminder_task_run_not_found")
         row = self.backend.execute(
             "SELECT * FROM reminder_task_runs WHERE id = ? AND user_id = ?",
             (run_id, self.user_id),
+            connection=connection,
         ).first
         if not row:
             raise KeyError("reminder_task_run_not_found")
@@ -8120,6 +8191,7 @@ class CollectionsDatabase:
         link_url: str | None = None,
         dedupe_key: str | None = None,
         retention_until: str | None = None,
+        connection: Any = None,
     ) -> UserNotificationRow:
         now = _utcnow_iso()
         q = (
@@ -8152,29 +8224,26 @@ class CollectionsDatabase:
             "pending",
             None,
         )
-        insert_error: DatabaseError | None = None
-        try:
-            res = self._execute_insert(q, params)
-        except DatabaseError as exc:
-            if not dedupe_key:
-                raise
-            insert_error = exc
-            res = None
-        new_id = self._extract_lastrowid(res) if res is not None else None
-        if (insert_error is not None or not new_id) and dedupe_key:
+        if dedupe_key:
+            q += " ON CONFLICT(user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING"
+        res = self._execute_insert(q, params, connection=connection)
+        # SQLite carries its last inserted ID across an ignored insert.
+        if dedupe_key and res.rowcount == 0:
             existing = self.backend.execute(
-                "SELECT * FROM user_notifications WHERE user_id = ? AND dedupe_key = ? ORDER BY id DESC LIMIT 1",
+                "SELECT * FROM user_notifications WHERE user_id = ? AND dedupe_key = ?",
                 (self.user_id, dedupe_key),
+                connection=connection,
             ).first
             if existing:
                 return self._notification_row_from_db(existing)
-        if insert_error is not None:
-            raise insert_error
+            raise DatabaseError("Failed to locate duplicate user notification")
+        new_id = self._extract_lastrowid(res)
         if not new_id:
             raise DatabaseError("Failed to create user notification")
         row = self.backend.execute(
             "SELECT * FROM user_notifications WHERE id = ? AND user_id = ?",
             (new_id, self.user_id),
+            connection=connection,
         ).first
         if not row:
             raise KeyError("user_notification_not_found")
@@ -8214,7 +8283,7 @@ class CollectionsDatabase:
         if kind is not None:
             where += " AND kind = ?"
             params.append(kind)
-        q = f"SELECT * FROM user_notifications WHERE {where} ORDER BY created_at DESC LIMIT ? OFFSET ?"  # nosec B608
+        q = f"SELECT * FROM user_notifications WHERE {where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"  # nosec B608
         params.extend([limit, offset])
         rows = self.backend.execute(q, tuple(params)).rows
         return [self._notification_row_from_db(row) for row in rows]
@@ -8254,8 +8323,11 @@ class CollectionsDatabase:
     def list_user_notifications_by_snooze_task_ids(
         self,
         task_ids: Iterable[str],
+        *,
+        include_undismissed: bool = False,
+        connection: Any = None,
     ) -> list[UserNotificationRow]:
-        """Return dismissed notifications linked to the supplied snooze task IDs."""
+        """Return linked notifications, including incomplete snoozes when requested."""
         normalized_ids = sorted({str(task_id).strip() for task_id in task_ids if str(task_id).strip()})
         if not normalized_ids:
             return []
@@ -8268,26 +8340,30 @@ class CollectionsDatabase:
             rows = self.backend.execute(
                 (
                     "SELECT * FROM user_notifications "
-                    f"WHERE user_id = ? AND dismissed_at IS NOT NULL AND snooze_task_id IN ({placeholders}) "  # nosec B608
+                    f"WHERE user_id = ? AND (? OR dismissed_at IS NOT NULL) AND snooze_task_id IN ({placeholders}) "  # nosec B608
                     "ORDER BY created_at DESC"
                 ),
-                (self.user_id, *chunk),
+                (self.user_id, include_undismissed, *chunk),
+                connection=connection,
             ).rows
             all_rows.extend(rows)
 
         all_rows.sort(key=lambda row: (str(row.get("created_at") or ""), int(row.get("id") or 0)), reverse=True)
         return [self._notification_row_from_db(row) for row in all_rows]
 
-    def list_user_notification_snooze_task_ids(self) -> list[str]:
-        """Return distinct non-empty snooze task IDs referenced by dismissed notifications."""
+    def list_user_notification_snooze_task_ids(
+        self, *, include_undismissed: bool = False, connection: Any = None
+    ) -> list[str]:
+        """Return explicit task links, optionally including historical incomplete snoozes."""
         rows = self.backend.execute(
             (
                 "SELECT DISTINCT snooze_task_id FROM user_notifications "
-                "WHERE user_id = ? AND dismissed_at IS NOT NULL "
+                "WHERE user_id = ? AND (? OR dismissed_at IS NOT NULL) "
                 "AND snooze_task_id IS NOT NULL AND snooze_task_id != '' "
                 "ORDER BY snooze_task_id"
             ),
-            (self.user_id,),
+            (self.user_id, include_undismissed),
+            connection=connection,
         ).rows
         return [str(row.get("snooze_task_id") or "") for row in rows if row.get("snooze_task_id")]
 
@@ -8296,15 +8372,17 @@ class CollectionsDatabase:
         *,
         limit: int = 100,
         offset: int = 0,
+        connection: Any = None,
     ) -> list[UserNotificationRow]:
         """Return dismissed legacy notifications that predate explicit snooze links."""
         rows = self.backend.execute(
             (
                 "SELECT * FROM user_notifications "
                 "WHERE user_id = ? AND dismissed_at IS NOT NULL AND snooze_task_id IS NULL "
-                "ORDER BY created_at DESC LIMIT ? OFFSET ?"
+                "ORDER BY dismissed_at, id LIMIT ? OFFSET ?"
             ),
             (self.user_id, limit, offset),
+            connection=connection,
         ).rows
         return [self._notification_row_from_db(row) for row in rows]
 
@@ -8377,10 +8455,14 @@ class CollectionsDatabase:
             return None
         return int(raw_id)
 
-    def get_user_notification(self, notification_id: int) -> UserNotificationRow:
+    def get_user_notification(self, notification_id: int, *, connection: Any = None, for_update: bool = False) -> UserNotificationRow:
+        query = "SELECT * FROM user_notifications WHERE id = ? AND user_id = ?"
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
         row = self.backend.execute(
-            "SELECT * FROM user_notifications WHERE id = ? AND user_id = ?",
+            query,
             (notification_id, self.user_id),
+            connection=connection,
         ).first
         if not row:
             raise KeyError("user_notification_not_found")
@@ -8417,12 +8499,20 @@ class CollectionsDatabase:
         res = self.backend.execute(q, (_utcnow_iso(), notification_id, self.user_id))
         return bool(res.rowcount and res.rowcount > 0)
 
-    def set_user_notification_snooze_task(self, notification_id: int, task_id: str | None) -> bool:
-        res = self.backend.execute(
-            "UPDATE user_notifications SET snooze_task_id = ? WHERE id = ? AND user_id = ?",
-            (task_id, notification_id, self.user_id),
-        )
-        return bool(res.rowcount and res.rowcount > 0)
+    def set_user_notification_snooze_task(
+        self, notification_id: int, task_id: str | None, *, dismiss: bool = False, connection: Any = None
+    ) -> bool:
+        if dismiss:
+            query = (
+                "UPDATE user_notifications SET snooze_task_id = ?, "
+                "dismissed_at = COALESCE(dismissed_at, ?) WHERE id = ? AND user_id = ?"
+            )
+            params = (task_id, _utcnow_iso(), notification_id, self.user_id)
+        else:
+            query = "UPDATE user_notifications SET snooze_task_id = ? WHERE id = ? AND user_id = ?"
+            params = (task_id, notification_id, self.user_id)
+        result = self.backend.execute(query, params, connection=connection)
+        return result.rowcount > 0
 
     def delete_user_notifications_by_link(
         self,
@@ -8559,10 +8649,11 @@ class CollectionsDatabase:
             updated_at=str(row.get("updated_at") or ""),
         )
 
-    def get_notification_preferences(self) -> NotificationPreferencesRow:
+    def get_notification_preferences(self, *, connection: Any = None) -> NotificationPreferencesRow:
         row = self.backend.execute(
             "SELECT * FROM notification_preferences WHERE user_id = ?",
             (self.user_id,),
+            connection=connection,
         ).first
         if row:
             return self._notification_preferences_row_from_db(row)

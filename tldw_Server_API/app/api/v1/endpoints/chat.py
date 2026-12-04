@@ -165,7 +165,7 @@ from tldw_Server_API.app.core.Chat.chat_helpers import (
 from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics
 from tldw_Server_API.app.core.Chat.chat_service import (
     build_call_params_from_request,
-    estimate_tokens_from_json,
+    estimate_tokens_from_json,  # noqa: F401 - read by tests and the completion modules
     execute_streaming_call,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     perform_chat_api_call,
     resolve_model_context_window,
@@ -2888,10 +2888,12 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
     message.content = prepare_analysis_text(message.content, text)
     state.analyzed_source_sha256 = media_source_sha256(text)
     state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
+    media_estimated_tokens = estimate_tokens_from_json(state.request_json)
+    state._estimated_request_tokens = media_estimated_tokens
     context_window = resolve_model_context_window(state.selected_provider, state.selected_model)
     completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
     if isinstance(context_window, int) and context_window > 0 and (
-        estimate_tokens_from_json(state.request_json) + completion_cap > context_window
+        media_estimated_tokens + completion_cap > context_window
     ):
         raise HTTPException(413, detail={
             "code": "media_analysis_context_too_large",
@@ -3149,14 +3151,8 @@ async def create_chat_completion(
             # Slash command handling: compute, moderate, then optionally inject
             await _completion_admission.admit_chat_completion_request(state, _CHAT_COMPLETION_DEPS)
 
-            # Durable persistence envelopes never reach the provider and must
-            # not count citation excerpts a second time against inference quotas.
-            try:
-                _estimated_request_tokens = (
-                    estimate_tokens_from_json(state.request_json) if state.request_json else 1000
-                )
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                _estimated_request_tokens = 1000
+            # Reuse admission's estimate, which excludes persistence-only envelopes.
+            _estimated_request_tokens = state._estimated_request_tokens
 
             # Billing: LLM token enforcement via context manager (tracks actual usage). A request whose
             # provider runs on the user's own key is neither checked nor counted as plan usage (ADR-083),
@@ -5015,27 +5011,27 @@ async def get_chat_analytics(
                 detail=f"Date range exceeds maximum of {ANALYTICS_MAX_RANGE_DAYS} days",
             )
 
-        rows = db.search_conversations(
-            None,
+        # SQL GROUP BY aggregation (TASK-13516): the endpoint no longer
+        # materializes every conversation row in the range; bucketing keys
+        # mirror the previous Python implementation exactly.
+        grouped_rows = db.count_conversations_grouped(
             client_id=str(current_user.id),
             start_date=start_dt.isoformat(),
             end_date=end_dt.isoformat(),
-            date_field="last_modified",
+            group_expr=bucket_granularity,
         )
 
         buckets: dict[tuple[datetime, str | None, str], int] = {}
-        for row in rows:
-            dt = _coerce_datetime(row.get("last_modified")) or _coerce_datetime(row.get("created_at"))
-            if not dt:
-                continue
-            if dt < start_dt or dt > end_dt:
-                continue
-            bucket_date = (dt - timedelta(days=dt.weekday())).date() if bucket_granularity == "week" else dt.date()
-            bucket_start = datetime.combine(bucket_date, datetime.min.time(), tzinfo=timezone.utc)
+        for row in grouped_rows:
+            bucket_start = datetime.combine(
+                date.fromisoformat(str(row.get("bucket_date"))),
+                datetime.min.time(),
+                tzinfo=timezone.utc,
+            )
             state_val = row.get("state") or "in-progress"
             topic_val = row.get("topic_label")
             key = (bucket_start, topic_val, state_val)
-            buckets[key] = buckets.get(key, 0) + 1
+            buckets[key] = buckets.get(key, 0) + int(row.get("cnt") or 0)
 
         sorted_keys = sorted(
             buckets.keys(),

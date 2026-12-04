@@ -117,6 +117,17 @@ Request:
 
 Response: updated ReadingItem.
 
+## Editing annotations
+
+Both annotation endpoints accept partial edits. An omitted field keeps its stored value. An empty object returns the existing annotation.
+
+| Endpoint | Fields that accept `null` to clear | Fields that keep their value on `null` | Read back |
+| --- | --- | --- | --- |
+| `PATCH /api/v1/reading/highlights/{id}` | `note`, `color` | `state` | `GET /api/v1/reading/items/{item_id}/highlights` |
+| `PUT /api/v1/media/{media_id}/annotations/{annotation_id}` | `note` | `text`, `color` | `GET /api/v1/media/{media_id}/annotations` |
+
+For example, `{"note": null}` clears the note while preserving the highlight text and color. On the reading endpoint, a request that changes a stored value can create a companion activity event for an opted-in user. An empty or unchanged edit creates no event.
+
 ## Delete
 
 `DELETE /api/v1/reading/items/{id}`

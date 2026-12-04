@@ -845,6 +845,36 @@ class NoteStore:
                 note["studio"] = self._build_note_studio_summary(studio_document)
         return note
 
+    def get_notes_by_ids(
+        self,
+        note_ids: list[str],
+        include_deleted: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Fetch many notes in one batched query, preserving request order.
+
+        Mirrors ``get_note_by_id`` row shape and owner/deleted filtering.
+        Missing IDs are skipped. An empty id list returns ``[]`` without
+        querying.
+        """
+        if not note_ids:
+            return []
+        notes_by_id: dict[str, dict[str, Any]] = {}
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "")
+        deleted_value = False if self._ctx.backend_type == BackendType.POSTGRESQL else 0
+        for chunk_start in range(0, len(note_ids), 500):
+            chunk = [str(nid) for nid in note_ids[chunk_start:chunk_start + 500]]
+            placeholders = ",".join("?" * len(chunk))
+            query = f"SELECT * FROM notes WHERE id IN ({placeholders}){owner_clause}"  # nosec B608 - placeholders only; values bound
+            params: list[Any] = [*chunk, *owner_params]
+            if not include_deleted:
+                query += " AND deleted = ?"
+                params.append(deleted_value)
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
+            for row in cursor.fetchall():
+                note = dict(row)
+                notes_by_id[str(note.get("id"))] = note
+        return [notes_by_id[str(nid)] for nid in note_ids if str(nid) in notes_by_id]
+
     @staticmethod
     def _serialize_note_studio_json_field(value: dict[str, Any] | None, field_name: str, *, required: bool) -> str | None:
         if value is None:

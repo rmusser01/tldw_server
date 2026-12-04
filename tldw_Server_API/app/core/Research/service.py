@@ -84,9 +84,7 @@ class ResearchService:
         self._job_manager = job_manager
 
     def _db_for_user(self, owner_user_id: str) -> ResearchSessionsDB:
-        if self._research_db_path is not None:
-            return ResearchSessionsDB(self._research_db_path)
-        return ResearchSessionsDB(DatabasePaths.get_research_sessions_db_path(owner_user_id))
+        return ResearchSessionsDB.for_user(owner_user_id, db_path=self._research_db_path)
 
     def _outputs_dir_for_user(self, owner_user_id: str) -> Path:
         if self._outputs_dir is not None:

@@ -116,7 +116,14 @@ _FTS = (
 )
 
 
-_OWNER_ENSURED_INDEXES = {
+_DATA_TABLE_LIVE_INDEXES = {
+    "ux_data_table_columns_table_column_live",
+    "ux_data_table_columns_table_position_live",
+    "ux_data_table_rows_table_index_live",
+    "ux_data_table_rows_table_row_live",
+}
+
+_OWNER_ENSURED_INDEXES = _DATA_TABLE_LIVE_INDEXES | {
     "idx_annotations_media_user",
     "idx_audio_presets_user_kind_default",
     "idx_audio_presets_user_kind_favorite",
@@ -159,8 +166,10 @@ _OWNER_ENSURED_INDEXES = {
     "idx_content_items_run",
     "idx_content_items_user_domain",
     "idx_content_items_user_updated",
+    "idx_data_table_columns_table_column",
     "idx_data_table_columns_table_position",
     "idx_data_table_rows_table_index",
+    "idx_data_table_rows_table_row",
     "idx_data_table_sources_table",
     "idx_data_tables_deleted",
     "idx_data_tables_status",
@@ -199,15 +208,13 @@ _OWNER_ENSURED_INDEXES = {
     "ux_audio_presets_user_kind_name_active",
     "ux_content_items_user_canonical",
     "ux_content_items_user_hash",
-    "ux_data_table_columns_table_column",
-    "ux_data_table_columns_table_position_live",
-    "ux_data_table_rows_table_index_live",
-    "ux_data_table_rows_table_row",
     "ux_output_templates_user_name",
 }
-_OWNER_OBSOLETE_INDEXES = {
+_OBSOLETE_DATA_TABLE_INDEXES = {
+    "ux_data_table_columns_table_column",
     "ux_data_table_columns_table_position_active",
     "ux_data_table_rows_table_index_active",
+    "ux_data_table_rows_table_row",
 }
 
 
@@ -316,6 +323,7 @@ def validate_postgres_runtime_schema(db: Any, conn: Any) -> None:
     if writable_version:
         raise SchemaError("PostgreSQL runtime migration-version authority is unsafe")
     validate_postgres_schema_catalog(db, conn)
+    _require_reconciled_indexes(db.backend, conn, _DATA_TABLE_LIVE_INDEXES)
 
 
 def validate_postgres_schema_catalog(db: Any, conn: Any) -> None:
@@ -465,17 +473,22 @@ def validate_postgres_schema_catalog(db: Any, conn: Any) -> None:
             raise SchemaError(f"PostgreSQL runtime content helper catalog drifted for {signature}")
 
 
-def validate_postgres_owner_reopen(db: Any, conn: Any) -> None:
-    """Keep mandatory owner repairs observable before skipping reconciliation."""
-    backend = db.backend
+def _require_reconciled_indexes(backend: Any, conn: Any, required: set[str]) -> None:
+    """Require the current index names and reject retired Data Tables constraints."""
     rows = backend.execute(
         "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
         "WHERE n.nspname=current_schema() AND c.relkind IN ('i','I') AND c.relname=ANY(%s)",
-        (sorted(_OWNER_ENSURED_INDEXES | _OWNER_OBSOLETE_INDEXES),),
+        (sorted(required | _OBSOLETE_DATA_TABLE_INDEXES),),
         connection=conn,
     ).rows
-    if {row["relname"] for row in rows} != _OWNER_ENSURED_INDEXES:
+    if {row["relname"] for row in rows} != required:
         raise SchemaError("PostgreSQL indexes require schema-owner reconciliation")
+
+
+def validate_postgres_owner_reopen(db: Any, conn: Any) -> None:
+    """Keep mandatory owner repairs observable before skipping reconciliation."""
+    backend = db.backend
+    _require_reconciled_indexes(backend, conn, _OWNER_ENSURED_INDEXES)
     pending = backend.execute(
         "SELECT EXISTS(SELECT 1 FROM claims WHERE review_status IS NULL OR review_version IS NULL) "
         "OR EXISTS(SELECT 1 FROM data_tables WHERE client_id IS NULL OR client_id='' OR last_modified IS NULL)",
