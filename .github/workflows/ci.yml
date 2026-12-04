@@ -693,7 +693,7 @@ jobs:
               tldw_Server_API/tests/Quizzes
           - name: gap-verified-9
             paths: >-
-              tldw_Server_API/tests/Docs              tldw_Server_API/tests/performance
+              tldw_Server_API/tests/Docs              tldw_Server_API/tests/performance tldw_Server_API/tests/perf
           - name: writing-manuscript-api
             paths: >-
               tldw_Server_API/tests/Writing/test_manuscript_endpoint_integration.py
@@ -1156,6 +1156,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -1248,6 +1249,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_unified_features_endpoint.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
@@ -1464,6 +1466,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_messages_tool_calls_exposure.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
           - name: chat-character-legacy-files
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_file_mime_detection.py
@@ -1477,6 +1480,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives_and_new_endpoint.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
@@ -1816,6 +1820,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py
@@ -2459,7 +2464,7 @@ jobs:
               tldw_Server_API/tests/Quizzes
           - name: gap-verified-9
             paths: >-
-              tldw_Server_API/tests/Docs              tldw_Server_API/tests/performance
+              tldw_Server_API/tests/Docs              tldw_Server_API/tests/performance tldw_Server_API/tests/perf
           - name: writing-manuscript-api
             paths: >-
               tldw_Server_API/tests/Writing/test_manuscript_endpoint_integration.py
@@ -2923,6 +2928,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -3015,6 +3021,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_unified_features_endpoint.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
@@ -3232,6 +3239,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
           - name: chat-character-legacy-files
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_file_mime_detection.py
@@ -3245,6 +3253,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives_and_new_endpoint.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
@@ -3583,6 +3592,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py
@@ -4498,6 +4508,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -4590,6 +4601,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_unified_features_endpoint.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
@@ -4807,6 +4819,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
           - name: chat-character-legacy-files
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_file_mime_detection.py
@@ -4820,6 +4833,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives_and_new_endpoint.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
@@ -5152,6 +5166,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py
@@ -5977,6 +5992,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -6069,6 +6085,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_unified_features_endpoint.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
@@ -6286,6 +6303,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
           - name: chat-character-legacy-files
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_file_mime_detection.py
@@ -6299,6 +6317,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives_and_new_endpoint.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
@@ -6631,6 +6650,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py
@@ -7447,6 +7467,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -7539,6 +7560,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_unified_features_endpoint.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
@@ -7756,6 +7778,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
           - name: chat-character-legacy-files
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_file_mime_detection.py
@@ -7769,6 +7792,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives_and_new_endpoint.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
@@ -8101,6 +8125,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py

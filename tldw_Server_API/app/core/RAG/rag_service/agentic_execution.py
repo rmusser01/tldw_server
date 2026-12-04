@@ -749,9 +749,10 @@ async def tool_loop(
     provider_embeddings_allowed = True
     if getattr(cfg, "agentic_use_provider_embeddings_within", False):
         try:
-            from tldw_Server_API.app.core.config import load_comprehensive_config
+            # The app's [Embeddings] settings, built into the shape the embedding helpers read (as HyDE does).
+            from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import get_embedding_config
 
-            loaded_config = load_comprehensive_config() or {}
+            loaded_config = get_embedding_config()
             embedding_provider = _embedding_provider_from_config(
                 loaded_config,
                 getattr(cfg, "agentic_provider_embedding_model_id", None),
@@ -793,6 +794,7 @@ async def tool_loop(
             ByokResolutionError,
             AttributeError,
             ConnectionError,
+            ImportError,
             OSError,
             RuntimeError,
             TimeoutError,

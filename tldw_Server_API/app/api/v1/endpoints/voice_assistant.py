@@ -77,10 +77,8 @@ from tldw_Server_API.app.core.TTS.tts_exceptions import TTSError
 from tldw_Server_API.app.core.TTS.tts_request_resolution import (
     resolve_tts_request_defaults,
 )
-from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
-    resolve_ws_principal_first_frame,
-    resolve_ws_principal_or_deprecated_query,
-)
+import tldw_Server_API.app.core.AuthNZ.websocket_principal as _websocket_principal
+from tldw_Server_API.app.core.AuthNZ.websocket_principal import resolve_ws_principal_or_deprecated_query
 from tldw_Server_API.app.core.VoiceAssistant import (
     ActionType,
     VoiceCommand,
@@ -96,7 +94,6 @@ from tldw_Server_API.app.core.VoiceAssistant import (
     get_voice_top_commands,
     get_voice_usage_by_day,
     save_voice_command,
-    save_voice_session,
 )
 from tldw_Server_API.app.core.VoiceAssistant import (
     delete_voice_command as delete_voice_command_db,
@@ -172,7 +169,7 @@ async def _authenticate_websocket(websocket: WebSocket) -> int:
     read. Raises ``WebSocketException`` as the resolver does, and 4401 for a service token, which owns
     no voice session.
     """
-    principal = await resolve_ws_principal_first_frame(
+    principal = await _websocket_principal.resolve_ws_principal_first_frame(
         websocket,
         required_scope="read",
         # ``?token=`` only, the one query channel voice ever read; never the shim's ``?api_key=``.
@@ -1023,7 +1020,7 @@ async def websocket_voice_assistant(websocket: WebSocket):
             db = await _ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id(user_id, client_id="voice_assistant")
             # Sockets own their ChaCha checkouts outside the HTTP middleware.
             await asyncio.to_thread(
-                chacha_operation(independent=True)(save_voice_session), db, session.model_copy(deep=True)
+                chacha_operation(independent=True)(_VoiceAssistant.save_voice_session), db, session.model_copy(deep=True)
             )
         except Exception:  # noqa: BLE001 - a full pool or a DB error degrades the session, not the socket
             logger.warning("Voice assistant DB init failed")
