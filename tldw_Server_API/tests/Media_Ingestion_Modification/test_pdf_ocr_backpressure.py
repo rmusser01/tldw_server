@@ -4,7 +4,6 @@ import asyncio
 import json
 from threading import Event, get_ident
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from weakref import ref
 
 import httpx
@@ -122,31 +121,50 @@ def test_provider_failure_drops_images_without_rendering_the_rest(pages):
     assert all(image() is None for image in pages.images)
 
 
-@pytest.mark.asyncio
-async def test_multipart_evaluation_allows_a_text_request_while_ocr_is_blocked(monkeypatch, pages):
+@pytest.fixture
+def evaluation_app(monkeypatch, tmp_path):
     from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified as endpoints
-    from tldw_Server_API.app.core.Evaluations.unified_evaluation_service import UnifiedEvaluationService
+    from tldw_Server_API.app.core.Evaluations import (
+        unified_evaluation_service,
+        user_rate_limiter,
+    )
 
-    backend = PausedOCR()
-    monkeypatch.setattr(registry, "get_backend", lambda _: backend)
-    monkeypatch.setattr(endpoints, "_estimate_tokens_from_texts", lambda *_: 1)
-    service = object.__new__(UnifiedEvaluationService)
-    monkeypatch.setattr(service, "get_ocr_evaluator", OCREvaluator)
-    monkeypatch.setattr(service, "_store_evaluation_result", AsyncMock(return_value="test-evaluation"))
+    monkeypatch.delenv("EVALUATIONS_TEST_DB_PATH", raising=False)
+    db_path = str(tmp_path / "evals.db")
+    service = unified_evaluation_service.UnifiedEvaluationService(
+        db_path=db_path,
+        enable_webhooks=False,
+        enable_caching=False,
+    )
+    limiter = user_rate_limiter.UserRateLimiter(db_path=db_path)
     monkeypatch.setattr(
-        endpoints._unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda _: service
+        unified_evaluation_service,
+        "get_unified_evaluation_service_for_user",
+        lambda _: service,
     )
-    limiter = SimpleNamespace(
-        check_rate_limit=AsyncMock(return_value=(True, {})), get_usage_summary=AsyncMock(return_value={})
+    monkeypatch.setattr(
+        user_rate_limiter,
+        "get_user_rate_limiter_for_user",
+        lambda _: limiter,
     )
-    monkeypatch.setattr(endpoints._user_rate_limiter, "get_user_rate_limiter_for_user", lambda _: limiter)
     app = FastAPI()
     app.include_router(endpoints.router, prefix="/api/v1")
     app.dependency_overrides[endpoints.get_eval_request_user] = lambda: SimpleNamespace(id=1)
     app.dependency_overrides[endpoints.verify_api_key] = lambda: "1"
     app.dependency_overrides[endpoints.check_evaluation_rate_limit] = lambda: None
+    return app
 
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+
+@pytest.mark.asyncio
+async def test_multipart_evaluation_allows_a_text_request_while_ocr_is_blocked(
+    monkeypatch, pages, evaluation_app
+):
+    backend = PausedOCR()
+    monkeypatch.setattr(registry, "get_backend", lambda _: backend)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=evaluation_app), base_url="http://test"
+    ) as client:
         expected = [f"scan {i}" for i in range(1, 25)]
         task = asyncio.create_task(
             client.post(
