@@ -1268,10 +1268,12 @@ export function ServerChatList({
       await runChatExport({
         chatId: chat.id,
         t,
-        isCurrent: action.isCurrent,
+        requestScope: action.requestScope,
+        isCurrent: action.isViewCurrent,
         run: () => exportServerChat(chat.id, format, {
           title: chat.title,
-          requestScope: action.requestScope
+          requestScope: action.requestScope,
+          isCurrent: action.isViewCurrent
         })
       })
     },

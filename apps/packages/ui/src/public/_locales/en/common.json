@@ -872,11 +872,23 @@
   "requestError_reviewChatFolderCreate": {
     "message": "Check the folder list before trying again."
   },
-  "requestError_reviewChatFolderOpen": {
+  "requestError_checkChatAvailability": {
     "message": "Check whether the chat is still in History."
   },
   "requestError_chatFolderOpenFailed": {
     "message": "Could not open this chat."
+  },
+  "requestError_chatExportFailed": {
+    "message": "Could not export this chat."
+  },
+  "requestError_chatExportAccountUnverified": {
+    "message": "Could not verify the active account. Try exporting again."
+  },
+  "requestError_chatExportDeviceReadFailed": {
+    "message": "Could not read this chat on this device. Check device history and try again."
+  },
+  "requestError_chatExportDownloadFailed": {
+    "message": "Could not start the download. Check your browser download settings and try again."
   },
   "requestError_chatFolderCreateUnconfirmed": {
     "message": "Could not confirm that the folder was created."
@@ -2737,9 +2749,6 @@
   },
   "chatSidebar_exportSuccess": {
     "message": "Chat exported."
-  },
-  "chatSidebar_exportFailed": {
-    "message": "Couldn't export this chat. Try again."
   },
   "chatSidebar_exporting": {
     "message": "Exporting chat…"

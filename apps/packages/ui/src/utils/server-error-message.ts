@@ -34,7 +34,7 @@ const requestRecoveryCopy = {
   reviewChatMetadata: "Refresh Chat history and check the saved chat before trying again.",
   reviewShareLinks: "Refresh the share links and check what changed before trying again.",
   reviewChatFolderCreate: "Check the folder list before trying again.",
-  reviewChatFolderOpen: "Check whether the chat is still in History.",
+  checkChatAvailability: "Check whether the chat is still in History.",
   reviewChatFolderChanges: "Check the selected chats' folders before trying again.",
   reviewChatTagChanges: "Check the tags on the selected chats before trying again.",
   reviewWikilinks: "Check the renamed note and its links before trying again.",
@@ -278,11 +278,18 @@ export const describeChatShareLinkRequestError = (
   return formatServerRequestErrorToast(error, summary, translate, "reviewShareLinks", { connectionRecovery: "reviewShareLinks" })
 }
 
+export const describeChatExportRequestError = (error: unknown, translate: RequestErrorTranslator): string => {
+  const { status } = classifyBackendUnreachableError(error)
+  return formatServerRequestErrorToast(error, translate("common:requestError.chatExportFailed", {
+    defaultValue: "Could not export this chat."
+  }), translate, status === 404 || status === 410 ? "checkChatAvailability" : "retry")
+}
+
 export const describeChatFolderOpenRequestError = (error: unknown, translate: RequestErrorTranslator): string => {
   const { status } = classifyBackendUnreachableError(error)
   return formatServerRequestErrorToast(error, translate("common:requestError.chatFolderOpenFailed", {
     defaultValue: "Could not open this chat."
-  }), translate, status === 404 || status === 410 ? "reviewChatFolderOpen" : "retry")
+  }), translate, status === 404 || status === 410 ? "checkChatAvailability" : "retry")
 }
 
 export const describeChatFolderCreateRequestError = (error: unknown, translate: RequestErrorTranslator) => {

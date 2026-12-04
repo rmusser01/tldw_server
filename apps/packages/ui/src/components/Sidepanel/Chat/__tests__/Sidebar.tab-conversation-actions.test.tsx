@@ -936,7 +936,8 @@ describe("side-panel tab menu: visible button and server export (CS-09)", () => 
     await waitFor(() =>
       expect(io.exportServerChat).toHaveBeenCalledWith("chat-1", "markdown", {
         title: "Quarterly plan",
-        requestScope: owner.snapshot.requestScope
+        requestScope: owner.snapshot.requestScope,
+        isCurrent: expect.any(Function)
       })
     )
     await waitFor(() => expect(io.messageSuccess).toHaveBeenCalledWith(expect.objectContaining({ content: "Chat exported." })))
@@ -949,7 +950,43 @@ describe("side-panel tab menu: visible button and server export (CS-09)", () => 
     fireEvent.contextMenu(screen.getByRole("button", { name: "Quarterly plan" }))
     fireEvent.mouseEnter(await screen.findByRole("menuitem", { name: /^Export/ }))
     fireEvent.click(await screen.findByRole("menuitem", { name: "Export as JSON" }))
-    await waitFor(() => expect(io.messageError).toHaveBeenCalledWith(expect.objectContaining({ content: "Couldn't export this chat. Try again." })))
+    await waitFor(() => expect(io.messageError).toHaveBeenCalledWith(expect.objectContaining({ content: "Could not export this chat. Try again." })))
     expect(io.exportServerChat).toHaveBeenCalledWith("chat-1", "json", expect.any(Object))
+  })
+
+  it("does not export a server tab without a verified account", async () => {
+    renderSidebar({ owner: undefined })
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Quarterly plan" }))
+    fireEvent.mouseEnter(await screen.findByRole("menuitem", { name: /^Export/ }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export as JSON" }))
+    expect(io.exportServerChat).not.toHaveBeenCalled()
+    expect(io.messageError).toHaveBeenCalledWith("Could not verify the active account. Try exporting again.")
+  })
+
+  it("retires an export when the same tab is rebound and returned", async () => {
+    let finish!: () => void
+    io.exportServerChat.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve }))
+    const { client, view, ...props } = renderSidebar()
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Quarterly plan" }))
+    fireEvent.mouseEnter(await screen.findByRole("menuitem", { name: /^Export/ }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export as JSON" }))
+    const { isCurrent } = io.exportServerChat.mock.calls[0][2]
+    try {
+      expect(isCurrent()).toBe(true)
+      view.rerender(
+        <QueryClientProvider client={client}>
+          <SidepanelChatSidebar {...props} tabs={[{ ...serverTab, serverChatId: "chat-2", historyId: "mirror-2" }, localTab]} />
+        </QueryClientProvider>
+      )
+      view.rerender(
+        <QueryClientProvider client={client}>
+          <SidepanelChatSidebar {...props} />
+        </QueryClientProvider>
+      )
+      expect(isCurrent()).toBe(false)
+    } finally {
+      await act(async () => finish())
+    }
+    expect(io.messageSuccess).not.toHaveBeenCalled()
   })
 })

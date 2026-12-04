@@ -5,6 +5,7 @@ vi.mock("antd", () => ({ message: antdMessage }))
 
 import { runChatExport } from "../chat-export-action"
 import { ChatExportTooLargeError } from "@/services/chat-transcript-export"
+import { ChatTranscriptDownloadError } from "@/utils/chat-transcript"
 
 const t = (_key: string, fallback: string) => fallback
 
@@ -38,8 +39,51 @@ describe("runChatExport (CS-09 review)", () => {
     expect(content).not.toMatch(/Try again/)
   })
 
-  it("says an ordinary failure can be tried again, including a device export that reports false", async () => {
+  it("does not block another account from exporting a chat with the same ID", async () => {
+    const config = { serverUrl: "https://chat.test", authMode: "multi-user" as const }
+    let release!: () => void
+    const first = runChatExport({
+      chatId: "chat-1", t, requestScope: { config, userId: "first" },
+      run: () => new Promise<void>((resolve) => { release = resolve })
+    })
+    const run = vi.fn(async () => {})
+    try {
+      await runChatExport({ chatId: "chat-1", t, requestScope: { config, userId: "second" }, run })
+      expect(run).toHaveBeenCalledOnce()
+      expect(antdMessage.loading.mock.calls[0][0].key).not.toBe(antdMessage.loading.mock.calls[1][0].key)
+    } finally {
+      release()
+      await first
+    }
+  })
+
+  it.each([
+    [401, "Sign in again or check your API key in Settings."],
+    [404, "Check whether the chat is still in History."],
+    [429, "Wait a moment and try again."],
+    [503, "Try again."]
+  ])("shows shared recovery for a refused transcript read (%s)", async (status, hint) => {
+    await runChatExport({ chatId: "chat-1", t, run: async () => { throw { status, message: "internal details" } } })
+    expect(antdMessage.error).toHaveBeenCalledWith(expect.objectContaining({ content: `Could not export this chat. ${hint}` }))
+  })
+
+  it("suggests checking device history when its copy cannot be read", async () => {
     await runChatExport({ chatId: "chat-1", t, run: async () => false })
-    expect(antdMessage.error).toHaveBeenCalledWith(expect.objectContaining({ content: "Couldn't export this chat. Try again." }))
+    expect(antdMessage.error).toHaveBeenCalledWith(expect.objectContaining({
+      content: "Could not read this chat on this device. Check device history and try again."
+    }))
+  })
+
+  it("suggests checking browser settings after a download handoff failure", async () => {
+    await runChatExport({ chatId: "chat-1", t, run: async () => { throw new ChatTranscriptDownloadError() } })
+    expect(antdMessage.error).toHaveBeenCalledWith(expect.objectContaining({
+      content: "Could not start the download. Check your browser download settings and try again."
+    }))
+  })
+
+  it("dismisses progress when the export is canceled", async () => {
+    await runChatExport({ chatId: "chat-1", t, run: async () => { throw new DOMException("Canceled", "AbortError") } })
+    expect(antdMessage.destroy).toHaveBeenCalledWith("chat-export:chat-1")
+    expect(antdMessage.error).not.toHaveBeenCalled()
   })
 })
