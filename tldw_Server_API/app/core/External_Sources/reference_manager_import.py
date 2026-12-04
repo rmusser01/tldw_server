@@ -9,6 +9,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.media_db import repositories
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_document_version,
     get_media_by_hash,
@@ -17,6 +18,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
     update_version_safe_metadata_in_transaction,
 )
+from tldw_Server_API.app.core.exceptions import ReferenceImportError
 from tldw_Server_API.app.core.External_Sources.connectors_service import (
     get_reference_item_binding,
     upsert_reference_item_binding,
@@ -30,7 +32,6 @@ from tldw_Server_API.app.core.External_Sources.reference_manager_types import (
     ReferenceAttachmentCandidate,
 )
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
-from tldw_Server_API.app.core.exceptions import ReferenceImportError
 
 _REFERENCE_CANONICAL_FIELDS = (
     "provider",
@@ -147,12 +148,12 @@ def _select_best_attachment(
 def _load_safe_metadata(raw_value: Any) -> dict[str, Any]:
     if isinstance(raw_value, dict):
         return dict(raw_value)
-    raw_text = str(raw_value or "").strip()
+    raw_text = raw_value if isinstance(raw_value, (str, bytes)) else ""
     if not raw_text:
         return {}
     try:
         parsed = json.loads(raw_text)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return {}
     return dict(parsed) if isinstance(parsed, dict) else {}
 
@@ -215,14 +216,9 @@ def _find_metadata_fingerprint_match(
         authors=item.authors,
         year=item.year,
     )
-    if not fingerprint or not str(item.title or "").strip():
+    if not fingerprint:
         return None
-    rows, _total = media_db.search_by_safe_metadata(
-        text_query=str(item.title or "").strip(),
-        per_page=25,
-        group_by_media=True,
-    )
-    for row in rows:
+    for row in repositories.MediaLookupRepository(media_db).reference_metadata_candidates():
         if _metadata_fingerprint_candidate(row) == fingerprint:
             return {"media_id": row.get("media_id")}
     return None
@@ -231,14 +227,8 @@ def _find_metadata_fingerprint_match(
 def _find_doi_match(media_db: Any, item: NormalizedReferenceItem) -> dict[str, Any] | None:
     if not item.doi:
         return None
-    rows, _total = media_db.search_by_safe_metadata(
-        filters=[{"field": "doi", "op": "eq", "value": item.doi}],
-        per_page=1,
-        group_by_media=True,
-    )
-    if not rows:
-        return None
-    return {"media_id": rows[0].get("media_id")}
+    media_id = repositories.MediaLookupRepository(media_db).reference_id_by_doi(item.doi)
+    return {"media_id": media_id} if media_id is not None else None
 
 
 def _find_file_hash_match(media_db: Any, content_hash: str | None) -> dict[str, Any] | None:
@@ -359,8 +349,8 @@ async def _resolve_reference_item_match(
         item,
         same_provider_item=same_provider_item,
         doi_match=doi_match,
-        hash_match=_find_file_hash_match(media_db, content_hash),
-        metadata_match=_find_metadata_fingerprint_match(media_db, item),
+        hash_match=lambda: _find_file_hash_match(media_db, content_hash),
+        metadata_match=lambda: _find_metadata_fingerprint_match(media_db, item),
     )
     return match.reason, match.media_id
 
