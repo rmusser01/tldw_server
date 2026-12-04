@@ -18,10 +18,11 @@ import pytest
 from fastapi import HTTPException, UploadFile
 
 from tldw_Server_API.app.api.v1.endpoints import ingestion_sources as endpoint
+from tldw_Server_API.app.core.AuthNZ import database as auth_database
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
-from tldw_Server_API.app.core.Ingestion_Sources import archive_snapshot, service
+from tldw_Server_API.app.core.Ingestion_Sources import archive_snapshot, jobs, service
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -47,8 +48,8 @@ async def archive_source(tmp_path, monkeypatch):
         source = await service.create_source(
             db, user_id=1, payload={"source_type": "archive_snapshot", "sink_type": "notes"}
         )
-    monkeypatch.setattr(endpoint._database, "get_db_pool", AsyncMock(return_value=pool))
-    monkeypatch.setattr(endpoint._jobs, "enqueue_ingestion_source_job", lambda **kwargs: {"id": "job"})
+    monkeypatch.setattr(auth_database, "get_db_pool", AsyncMock(return_value=pool))
+    monkeypatch.setattr(jobs, "enqueue_ingestion_source_job", lambda **kwargs: {"id": "job"})
     try:
         yield pool, source["id"], storage, scratch
     finally:
@@ -81,7 +82,7 @@ async def test_cancelled_upload_preserves_only_committed_artifacts(archive_sourc
         await asyncio.Future()
 
     if boundary == "read":
-        monkeypatch.setattr(upload, "read", pause)
+        target, attr, replacement = upload, "read", pause
     elif boundary == "inspection":
         inspect_file = endpoint.inspect_archive_candidate_file
 
@@ -90,9 +91,9 @@ async def test_cancelled_upload_preserves_only_committed_artifacts(archive_sourc
             assert release.wait(5)
             return inspect_file(**kwargs)
 
-        monkeypatch.setattr(endpoint, "inspect_archive_candidate_file", inspect)
+        target, attr, replacement = endpoint, "inspect_archive_candidate_file", inspect
     elif boundary == "insert":
-        monkeypatch.setattr(archive_snapshot, "create_source_artifact", pause)
+        target, attr, replacement = archive_snapshot, "create_source_artifact", pause
     else:
         original_transaction = pool.transaction
         transactions = 0
@@ -107,7 +108,9 @@ async def test_cancelled_upload_preserves_only_committed_artifacts(archive_sourc
                 marker.set()
                 await asyncio.to_thread(release.wait, 5)
 
-        monkeypatch.setattr(pool, "transaction", transaction)
+        target, attr, replacement = pool, "transaction", transaction
+
+    monkeypatch.setattr(target, attr, replacement)
 
     task = asyncio.create_task(endpoint.upload_ingestion_source_archive(source_id, upload, SimpleNamespace(id=1)))
     try:
