@@ -20,16 +20,10 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_dataset as dataset_fields
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
-
-from .rag_answer_quality_dataset import (
-    sample_contexts as _extract_contexts,
-)
-from .rag_answer_quality_dataset import (
-    sample_prompt as _extract_query,
-)
 
 _DEFAULT_WEIGHTS = {
     "grounding": 0.4,
@@ -919,6 +913,14 @@ def _resolve_candidate_id(
     if index is not None:
         return f"{base}::{prompt_variant}::{formatting_mode}::{index}"
     return f"{base}::{prompt_variant}::{formatting_mode}"
+
+
+def _extract_query(sample: Mapping[str, Any]) -> str:
+    return dataset_fields.sample_prompt(sample)
+
+
+def _extract_contexts(sample: Mapping[str, Any]) -> list[dict[str, str]]:
+    return dataset_fields.sample_contexts(sample)
 
 
 def _resolve_fixed_contexts(
