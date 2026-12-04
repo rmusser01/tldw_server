@@ -6,8 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.endpoints import llamacpp as api
-from tldw_Server_API.app.core.Local_LLM import llamacpp_inventory_service, llamacpp_process_runner
+from tldw_Server_API.app.core.Local_LLM import http_utils, llamacpp_inventory_service, llamacpp_process_runner
 from tldw_Server_API.app.core.Local_LLM.llamacpp_profile_store import JsonLlamaCppProfileStore
 from tldw_Server_API.app.core.Local_LLM.llamacpp_runtime_models import LlamaCppRuntime
 from tldw_Server_API.app.core.Local_LLM.llamacpp_supervisor_service import LlamaCppSupervisor
@@ -16,7 +15,7 @@ from tldw_Server_API.tests.LLM_Local.test_llamacpp_process_runner import FakePro
 from tldw_Server_API.tests.LLM_Local.test_llamacpp_supervisor_service import _llamacpp_parser
 
 BASE = "/api/v1/llamacpp"
-pytestmark = pytest.mark.integration
+pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize("target", ["handler", "manager"])
@@ -67,7 +66,7 @@ def test_managed_metrics_track_the_serving_runtime_and_preserve_legacy_totals(tm
     ]))
     monkeypatch.setattr(llamacpp_process_runner, "wait_for_http_ready", AsyncMock(side_effect=[True, False]))
     outbound = AsyncMock(side_effect=[{"choices": []}, ValueError("bad response")])
-    monkeypatch.setattr(api.http_utils, "request_json", outbound)
+    monkeypatch.setattr(http_utils, "request_json", outbound)
     old = {"starts": 3, "stops": 2, "inference_count": 7, "readiness_count": 3, "extension": "retained"}
     async def legacy_inference(**kwargs):
         old["inference_count"] += 1
@@ -119,7 +118,7 @@ def test_empty_input_keeps_inference_error_without_an_upstream_request(tmp_path,
     handler = LlamaCppHandler(config, {})
     handler._active_server_process = FakeProcess(123)
     outbound = AsyncMock()
-    monkeypatch.setattr(api.http_utils, "request_json", outbound)
+    monkeypatch.setattr(http_utils, "request_json", outbound)
     manager = SimpleNamespace(logger=_Logger(), llamacpp=handler)
     if target == "manager":
         manager.llamacpp = None
@@ -133,4 +132,8 @@ def test_empty_input_keeps_inference_error_without_an_upstream_request(tmp_path,
     with TestClient(_make_app_with_manager(manager)) as client:
         response = client.post(f"{BASE}/inference", json={"messages": []})
     assert response.status_code == 503
+    assert response.json()["detail"] == (
+        "Managed llama.cpp backend is not configured. (backend unavailable) "
+        "Enable [LlamaCpp] enabled=true in Config_Files/config.txt and restart the server."
+    )
     outbound.assert_not_awaited()
