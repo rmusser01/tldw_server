@@ -361,105 +361,6 @@ class UserFeedbackStore:
             chacha_db: ChaChaNotes database instance
         """
         self.db = chacha_db
-        self._init_schema()
-
-    def _init_schema(self):
-        """Ensure feedback tables exist in ChaChaNotes_DB."""
-        statements_sqlite = (
-            """
-            CREATE TABLE IF NOT EXISTS conversation_feedback (
-                id TEXT PRIMARY KEY,
-                conversation_id TEXT NOT NULL,
-                message_id TEXT,
-                query TEXT,
-                document_ids TEXT,
-                chunk_ids TEXT,
-                relevance_score INTEGER CHECK(relevance_score BETWEEN 1 AND 5),
-                helpful INTEGER,
-                issues TEXT,
-                user_notes TEXT,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (conversation_id) REFERENCES conversations(id)
-            )
-            """,
-            "CREATE INDEX IF NOT EXISTS idx_feedback_conv ON conversation_feedback(conversation_id)",
-            "CREATE INDEX IF NOT EXISTS idx_feedback_created ON conversation_feedback(created_at)",
-            """
-            CREATE TABLE IF NOT EXISTS feedback_idempotency (
-                dedupe_key TEXT PRIMARY KEY,
-                feedback_id TEXT,
-                issues TEXT NOT NULL DEFAULT '[]',
-                user_notes TEXT,
-                pending INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-            """,
-            "CREATE INDEX IF NOT EXISTS idx_feedback_idempotency_created ON feedback_idempotency(created_at)",
-        )
-
-        statements_postgres = (
-            """
-            CREATE TABLE IF NOT EXISTS conversation_feedback (
-                id TEXT PRIMARY KEY,
-                conversation_id TEXT NOT NULL,
-                message_id TEXT,
-                query TEXT,
-                document_ids TEXT,
-                chunk_ids TEXT,
-                relevance_score INTEGER CHECK(relevance_score BETWEEN 1 AND 5),
-                helpful BOOLEAN,
-                issues TEXT,
-                user_notes TEXT,
-                created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-                CONSTRAINT fk_conversation
-                    FOREIGN KEY (conversation_id)
-                    REFERENCES conversations(id)
-                    ON DELETE CASCADE
-            )
-            """,
-            "CREATE INDEX IF NOT EXISTS idx_feedback_conv ON conversation_feedback(conversation_id)",
-            "CREATE INDEX IF NOT EXISTS idx_feedback_created ON conversation_feedback(created_at)",
-            """
-            CREATE TABLE IF NOT EXISTS feedback_idempotency (
-                dedupe_key TEXT PRIMARY KEY,
-                feedback_id TEXT,
-                issues TEXT NOT NULL DEFAULT '[]',
-                user_notes TEXT,
-                pending BOOLEAN NOT NULL DEFAULT TRUE,
-                created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-            )
-            """,
-            "CREATE INDEX IF NOT EXISTS idx_feedback_idempotency_created ON feedback_idempotency(created_at)",
-        )
-
-        statements = statements_sqlite if self.db.backend_type == BackendType.SQLITE else statements_postgres
-
-        try:
-            with self.db.transaction() as conn:
-                for statement in statements:
-                    conn.execute(statement)
-                self._ensure_issues_column(conn)
-        except (BackendDatabaseError, CharactersRAGDBError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
-            logger.error("Failed to initialize feedback schema")
-
-    def _ensure_issues_column(self, conn: Any) -> None:
-        """Backfill `issues` on pre-existing schemas created before this field existed."""
-        if self.db.backend_type == BackendType.POSTGRESQL:
-            conn.execute(
-                "ALTER TABLE conversation_feedback "
-                "ADD COLUMN IF NOT EXISTS issues TEXT"
-            )
-            return
-
-        try:
-            conn.execute("ALTER TABLE conversation_feedback ADD COLUMN issues TEXT")
-        except Exception as exc:  # noqa: BLE001 - backend adapters expose varied DB exceptions
-            message = str(exc).lower()
-            if "duplicate column name" in message or "already exists" in message:
-                return
-            raise
 
     async def add_feedback(
         self,
@@ -869,7 +770,9 @@ class UnifiedFeedbackSystem:
         self,
         analytics_db_path: str = DEFAULT_ANALYTICS_DB_PATH,
         chacha_db = None,
-        enable_analytics: bool = True
+        enable_analytics: bool = True,
+        *,
+        user_feedback_store: Optional[UserFeedbackStore] = None,
     ):
         """
         Initialize unified feedback system.
@@ -878,6 +781,7 @@ class UnifiedFeedbackSystem:
             analytics_db_path: Path to analytics database
             chacha_db: ChaChaNotes database instance
             enable_analytics: Whether to enable server-side analytics
+            user_feedback_store: Existing request store for explicit feedback
         """
         self.enable_analytics = enable_analytics
 
@@ -886,10 +790,9 @@ class UnifiedFeedbackSystem:
         else:
             self.analytics = None
 
-        if chacha_db:
-            self.user_feedback: Optional[UserFeedbackStore] = UserFeedbackStore(chacha_db)
-        else:
-            self.user_feedback = None
+        self.user_feedback = user_feedback_store
+        if self.user_feedback is None and chacha_db:
+            self.user_feedback = UserFeedbackStore(chacha_db)
 
         # Performance tracking
         self._performance_buffer: deque[dict[str, Any]] = deque(maxlen=100)

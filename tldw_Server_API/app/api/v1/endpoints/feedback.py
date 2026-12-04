@@ -63,17 +63,12 @@ def _merge_issues(existing: list[str], incoming: list[str]) -> list[str]:
     return merged
 
 
-def _get_feedback_store(db: CharactersRAGDB) -> UserFeedbackStore:
-    return UserFeedbackStore(db)
-
-
 async def _reserve_idempotency_record(
-    db: CharactersRAGDB,
+    store: UserFeedbackStore,
     key: str,
     issues: list[str],
     user_notes: str | None,
 ) -> tuple[bool, _IdempotencyRecord]:
-    store = _get_feedback_store(db)
     reserved, record = await store.claim_idempotency(
         key,
         issues,
@@ -89,13 +84,12 @@ async def _reserve_idempotency_record(
 
 
 async def _finalize_idempotency_record(
-    db: CharactersRAGDB,
+    store: UserFeedbackStore,
     key: str,
     feedback_id: str | None,
     fallback_issues: list[str],
     fallback_user_notes: str | None,
 ) -> tuple[list[str], str | None, bool]:
-    store = _get_feedback_store(db)
     return await store.finalize_idempotency(
         key,
         feedback_id,
@@ -104,18 +98,16 @@ async def _finalize_idempotency_record(
     )
 
 
-async def _clear_idempotency_record(db: CharactersRAGDB, key: str) -> None:
-    store = _get_feedback_store(db)
+async def _clear_idempotency_record(store: UserFeedbackStore, key: str) -> None:
     await store.clear_idempotency(key)
 
 
 async def _update_idempotency_record(
-    db: CharactersRAGDB,
+    store: UserFeedbackStore,
     key: str,
     issues: list[str],
     user_notes: str | None,
 ) -> None:
-    store = _get_feedback_store(db)
     await store.update_idempotency(key, issues, user_notes)
 
 
@@ -224,31 +216,30 @@ async def submit_explicit_feedback(
         chunk_ids=chunk_ids,
     )
 
-    reserved, existing = await _reserve_idempotency_record(db, dedupe_key, issues, payload.user_notes)
+    store = UserFeedbackStore(db)
+    reserved, existing = await _reserve_idempotency_record(store, dedupe_key, issues, payload.user_notes)
     if not reserved:
         if issues or payload.user_notes is not None:
             merged_issues = _merge_issues(existing.issues, issues)
             updated_notes = existing.user_notes if payload.user_notes is None else payload.user_notes
             if existing.feedback_id and not existing.pending:
-                collector = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
-                if collector.user_feedback:
-                    try:
-                        await collector.user_feedback.merge_feedback_update(
-                            existing.feedback_id,
-                            issues=merged_issues or None,
-                            user_notes=updated_notes,
-                        )
-                    except (CharactersRAGDBError, HTTPException, ValueError) as e:
-                        logger.exception("Failed to merge feedback update")
-                        raise HTTPException(
-                            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                            detail="merge_feedback_update_failed",
-                        ) from e
-            await _update_idempotency_record(db, dedupe_key, merged_issues, updated_notes)
+                try:
+                    await store.merge_feedback_update(
+                        existing.feedback_id,
+                        issues=merged_issues or None,
+                        user_notes=updated_notes,
+                    )
+                except (CharactersRAGDBError, HTTPException, ValueError) as e:
+                    logger.exception("Failed to merge feedback update")
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail="merge_feedback_update_failed",
+                    ) from e
+            await _update_idempotency_record(store, dedupe_key, merged_issues, updated_notes)
         return ExplicitFeedbackResponse(ok=True, feedback_id=existing.feedback_id)
 
-    collector = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
     try:
+        collector = _analytics_system.UnifiedFeedbackSystem(chacha_db=db, user_feedback_store=store)
         result = await collector.submit_feedback(
             conversation_id=resolved_conversation_id or "",
             query=resolved_query,
@@ -264,10 +255,10 @@ async def submit_explicit_feedback(
             message_id=payload.message_id,
         )
     except (HTTPException, ValueError, RuntimeError):
-        await _clear_idempotency_record(db, dedupe_key)
+        await _clear_idempotency_record(store, dedupe_key)
         raise
     except Exception as exc:
-        await _clear_idempotency_record(db, dedupe_key)
+        await _clear_idempotency_record(store, dedupe_key)
         logger.exception("Unexpected error in submit_feedback")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -279,11 +270,11 @@ async def submit_explicit_feedback(
 
     feedback_id = result.get("feedback_id")
     if resolved_conversation_id and not feedback_id:
-        await _clear_idempotency_record(db, dedupe_key)
+        await _clear_idempotency_record(store, dedupe_key)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Could not record feedback")
 
     final_issues, final_user_notes, has_pending_merge = await _finalize_idempotency_record(
-        db,
+        store,
         dedupe_key,
         feedback_id,
         issues,
@@ -292,9 +283,9 @@ async def submit_explicit_feedback(
 
     # If duplicates arrived while the record was pending, merge those updates now
     # so the persisted row reflects the final idempotent payload.
-    if feedback_id and has_pending_merge and collector.user_feedback:
+    if feedback_id and has_pending_merge:
         try:
-            await collector.user_feedback.merge_feedback_update(
+            await store.merge_feedback_update(
                 feedback_id,
                 issues=final_issues or None,
                 user_notes=final_user_notes,
