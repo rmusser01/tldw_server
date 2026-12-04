@@ -144,7 +144,7 @@ def events():
             ("chat/ci-rowan-facts.json", True),
             ("chat/ci-rowan-facts.json", True),
             ("chat/ci-rowan-price-rewrite.json", False),
-            ("chat/ci-rowan-price.json", False),
+            ("chat/ci-rowan-price.json", True),
             ("chat/ci-biology-cards.json", False),
         ]
     ]
@@ -153,6 +153,92 @@ def events():
 def test_actual_provider_operations_are_required():
     counts = driver().validate_provider_events(events())
     assert counts["chat/ci-biology-cards.json"] == 1
+
+
+def test_source_backed_streaming_price_answer_is_admitted(tmp_path, monkeypatch):
+    """The unchanged QA follow-up streams its price answer through the real matcher."""
+    requests = configured_requests()
+    requests[3][1]["stream"] = True
+    module, observed = observe_actual_configuration(tmp_path, monkeypatch, requests)
+    assert observed[3]["response"] == "chat/ci-rowan-price.json"
+    assert observed[3]["stream"] is True
+    assert module.validate_provider_events(observed)["chat/ci-rowan-price.json"] == 1
+
+
+def test_source_backed_modes_also_admit_nonstreaming_support_judgments():
+    """Claims support judgments retain their distinct nonstreaming adapter contract."""
+    value = events() + [
+        {
+            "endpoint": "chat_completions",
+            "model": "gpt-4.1-mini",
+            "response": "chat/ci-biology-supported.json",
+            "stream": False,
+        }
+        for _ in range(5)
+    ]
+    assert driver().validate_provider_events(value) == {
+        "chat/ci-rowan-facts.json": 2,
+        "chat/ci-rowan-price-rewrite.json": 1,
+        "chat/ci-rowan-price.json": 1,
+        "chat/ci-biology-cards.json": 1,
+        "chat/ci-biology-supported.json": 5,
+    }
+
+
+@pytest.mark.parametrize(
+    "response,expected",
+    [
+        ("chat/ci-rowan-facts.json", True),
+        ("chat/ci-rowan-price-rewrite.json", False),
+        ("chat/ci-rowan-price.json", True),
+        ("chat/ci-biology-cards.json", False),
+        ("chat/ci-biology-supported.json", False),
+    ],
+)
+@pytest.mark.parametrize("defect", ["opposite", None, "true", 1, 0, {}, []])
+def test_each_source_backed_operation_refuses_wrong_or_malformed_modes(response, expected, defect):
+    """Each operation has one boolean mode, including optional support judgments."""
+    value = events() + [
+        {
+            "endpoint": "chat_completions",
+            "model": "gpt-4.1-mini",
+            "response": "chat/ci-biology-supported.json",
+            "stream": False,
+        }
+    ]
+    receipt = next(event for event in value if event["response"] == response)
+    receipt["stream"] = not expected if defect == "opposite" else defect
+    with pytest.raises(ValueError, match="stream"):
+        driver().validate_provider_events(value)
+
+
+def test_per_operation_modes_are_retained_before_refusal_without_private_values():
+    """Closed counters identify wrong modes without publishing raw event fields."""
+    module = driver()
+    value = events()
+    value[3]["stream"] = False
+    with pytest.raises(ValueError, match="stream"):
+        module.audit_provider_events(value)
+    assert module.STATE["providerHistogram"]["chatStreams"] == {
+        "chat/ci-rowan-facts.json": {"streaming": 2},
+        "chat/ci-rowan-price-rewrite.json": {"nonStreaming": 1},
+        "chat/ci-rowan-price.json": {"nonStreaming": 1},
+        "chat/ci-biology-cards.json": {"nonStreaming": 1},
+    }
+    assert module.STATE["providerHistogram"]["factsStreams"] == {"streaming": 2}
+    assert "providerOperations" not in module.STATE
+    histogram = module.provider_histogram(
+        [
+            {
+                "endpoint": "chat_completions",
+                "model": "private-model",
+                "response": "private-response",
+                "stream": {"private-mode": "private-value"},
+            }
+        ]
+    )
+    assert histogram["chatStreams"] == {"unowned": {"invalid": 1}}
+    assert "private-" not in json.dumps(histogram)
 
 
 @pytest.mark.parametrize(
@@ -207,7 +293,7 @@ def configured_requests():
             "chat_completions",
             {
                 "model": "gpt-4.1-mini",
-                "stream": False,
+                "stream": True,
                 "messages": [
                     {"role": "user", "content": "Rowan Observatory What is the ticket price at Rowan Observatory"},
                 ],

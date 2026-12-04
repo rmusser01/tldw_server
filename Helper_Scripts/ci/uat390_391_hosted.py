@@ -42,13 +42,14 @@ CASES = {
     ),
 }
 STATE: dict = {"qualified": False, "phases": []}
-CHAT_RESPONSES = {
-    "chat/ci-rowan-facts.json",
-    "chat/ci-rowan-price-rewrite.json",
-    "chat/ci-rowan-price.json",
-    "chat/ci-biology-cards.json",
-    "chat/ci-biology-supported.json",
+CHAT_STREAM_MODES = {
+    "chat/ci-rowan-facts.json": True,
+    "chat/ci-rowan-price-rewrite.json": False,
+    "chat/ci-rowan-price.json": True,
+    "chat/ci-biology-cards.json": False,
+    "chat/ci-biology-supported.json": False,
 }
+CHAT_RESPONSES = set(CHAT_STREAM_MODES)
 DIAGNOSTIC_PHASES = {
     "source-admission",
     "official-provision",
@@ -145,7 +146,7 @@ def validate_report(report: dict, frontend: Path) -> list[dict]:
 
 def provider_histogram(events: list[dict]) -> dict:
     """Publish closed counters, never request/model text or an unknown response path."""
-    chat, embeddings, facts_streams = Counter(), Counter(), Counter()
+    chat, embeddings, chat_streams = Counter(), Counter(), {}
     unknown = errors = foreign_models = 0
     for event in events:
         endpoint, response = event.get("endpoint"), event.get("response")
@@ -154,9 +155,9 @@ def provider_histogram(events: list[dict]) -> dict:
             label = response if isinstance(response, str) and response in CHAT_RESPONSES else "unowned"
             chat[label] += 1
             foreign_models += event.get("model") != MODEL
-            if response == "chat/ci-rowan-facts.json":
-                stream = event.get("stream")
-                facts_streams["streaming" if stream is True else "nonStreaming" if stream is False else "invalid"] += 1
+            stream = event.get("stream")
+            mode = "streaming" if stream is True else "nonStreaming" if stream is False else "invalid"
+            chat_streams.setdefault(label, Counter())[mode] += 1
         elif endpoint == "embeddings":
             embeddings["configuredDefault" if response == "embeddings/default.json" else "unowned"] += 1
         else:
@@ -164,7 +165,8 @@ def provider_histogram(events: list[dict]) -> dict:
     return {
         "chat": dict(chat),
         "embeddings": dict(embeddings),
-        "factsStreams": dict(facts_streams),
+        "factsStreams": dict(chat_streams.get("chat/ci-rowan-facts.json", {})),
+        "chatStreams": {label: dict(modes) for label, modes in chat_streams.items()},
         "unknown": unknown,
         "errors": errors,
         "foreignChatModels": foreign_models,
@@ -192,11 +194,11 @@ def validate_provider_events(events: list[dict]) -> dict:
     }
     if any(counts[name] != count for name, count in expected.items()):
         raise ValueError("Missing or duplicated owned provider operations")
-    facts = [e for e in chat if e["response"] == "chat/ci-rowan-facts.json"]
-    if any(e.get("stream") is not True for e in facts):
-        raise ValueError("Missing actual streaming QA or Chat provider dispatch")
-    if any(e.get("stream") is not False for e in chat if e["response"] != "chat/ci-rowan-facts.json"):
-        raise ValueError("Unexpected streaming fixture chat operation")
+    for event in chat:
+        if event.get("stream") is not CHAT_STREAM_MODES[event["response"]]:
+            if event["response"] == "chat/ci-rowan-facts.json":
+                raise ValueError("Missing actual streaming QA or Chat provider dispatch")
+            raise ValueError("Unexpected fixture chat stream mode")
     return dict(counts)
 
 
