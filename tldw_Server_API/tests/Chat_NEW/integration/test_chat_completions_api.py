@@ -1101,13 +1101,12 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
     monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
     monkeypatch.setenv("CHAT_COMMAND_INJECTION_MODE", "system")
     monkeypatch.setattr(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True)
-    monkeypatch.setattr(chat_endpoint, "_should_enforce_strict_model_selection", lambda: False)
+    monkeypatch.setenv("CHAT_ENFORCE_STRICT_MODEL_SELECTION", "0")
     monkeypatch.setattr(completion_execution, "execute_chat_completion", execute_without_fallback)
-    monkeypatch.setattr(chat_endpoint, "get_media_db_for_user", media_db)
-    monkeypatch.setattr(chat_endpoint, "read_saved_media_text", lambda _db, media_id, **_kwargs: text if media_id == 42 else "")
-    monkeypatch.setattr(chat_endpoint, "resolve_model_context_window", lambda *_args: window)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.DB_Deps.get_media_db_for_user", media_db)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.media_analysis.read_saved_media_text", lambda _db, media_id, **_kwargs: text if media_id == 42 else "")
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.resolve_model_context_window", lambda *_args: window)
     monkeypatch.setattr(chat_service, "perform_chat_api_call", call_provider)
-    monkeypatch.setattr(chat_endpoint, "perform_chat_api_call", call_provider)
 
     response = test_client.post(
         "/api/v1/chat/completions/media/42",
@@ -1160,11 +1159,12 @@ def test_saved_media_analysis_resolves_the_default_model_once(
         return {"choices": [{"message": {"role": "assistant", "content": "analysis"}}]}
 
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-    monkeypatch.setattr(chat_endpoint, "get_media_db_for_user", media_db)
-    monkeypatch.setattr(chat_endpoint, "read_saved_media_text", lambda *_args, **_kwargs: "saved text")
-    monkeypatch.setattr(chat_endpoint, "_get_default_model_for_provider_name", default_model)
-    monkeypatch.setattr(chat_endpoint, "resolve_model_context_window", context_window)
-    monkeypatch.setattr(chat_endpoint, "perform_chat_api_call", call_provider)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.DB_Deps.get_media_db_for_user", media_db)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.media_analysis.read_saved_media_text", lambda *_args, **_kwargs: "saved text")
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.get_override_default_model", default_model
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.resolve_model_context_window", context_window)
     monkeypatch.setattr(chat_service, "perform_chat_api_call", call_provider)
 
     response = test_client.post(
