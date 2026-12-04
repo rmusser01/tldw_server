@@ -244,15 +244,20 @@ def test_workspace_migration_chunk_rejects_missing_undeclared_and_finalized(work
     receipt = {"sha256": _CHUNK_HASH, "byte_count": 64}
     missing = workspace_client.put(f"{route}/chunks/chunk-1", json=receipt)
     assert missing.status_code == 409, missing.text
+    assert missing.json().get("detail")
     _create_session(workspace_client)
     undeclared = workspace_client.put(f"{route}/chunks/unknown", json=receipt)
     assert undeclared.status_code == 409, undeclared.text
+    assert undeclared.json().get("detail")
     accepted = workspace_client.put(f"{route}/chunks/chunk-1", json=receipt)
     assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["id"] == "chunk-1"
     finalized = workspace_client.post(f"{route}/finalize", json={"manifest_hash": _MANIFEST_HASH})
     assert finalized.status_code == 200, finalized.text
+    assert finalized.json()["status"] == "finalized"
     replay = workspace_client.put(f"{route}/chunks/chunk-1", json=receipt)
     assert replay.status_code == 409, replay.text
+    assert replay.json().get("detail")
 
 
 @pytest.mark.integration
@@ -261,17 +266,23 @@ def test_workspace_migration_standalone_selects_opt_into_read_scope(db, monkeypa
     store = db.workspace_store
     store.upsert_workspace_migration_session(payload)
     execute = db.execute_query
+    scoped = []
     unscoped = []
 
     def record_scope(query, *args, **kwargs):
-        if "FROM workspace_migration_" in query and not kwargs.get("read_only"):
-            unscoped.append(query)
+        if "FROM workspace_migration_" in query:
+            (scoped if kwargs.get("read_only") else unscoped).append(query)
         return execute(query, *args, **kwargs)
 
     monkeypatch.setattr(db, "execute_query", record_scope)
-    store.list_workspace_migration_sessions()
-    store.upsert_workspace_migration_session(payload)
-    store.add_workspace_migration_chunk("mig-1", "chunk-1", {"sha256": _CHUNK_HASH, "byte_count": 64})
+    sessions = store.list_workspace_migration_sessions()
+    upserted, created = store.upsert_workspace_migration_session(payload)
+    chunk = store.add_workspace_migration_chunk("mig-1", "chunk-1", {"sha256": _CHUNK_HASH, "byte_count": 64})
+    assert [row["id"] for row in sessions] == ["mig-1"]
+    assert upserted["id"] == "mig-1"
+    assert created is False
+    assert chunk["id"] == "chunk-1"
+    assert scoped
     assert unscoped == []
 
 
