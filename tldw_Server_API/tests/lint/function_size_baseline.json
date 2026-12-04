@@ -344,11 +344,6 @@
     "params": 1,
     "reason": null
   },
-  "tldw_Server_API.app.core.DB_Management.Personalization_DB:PersonalizationDB._ensure_schema": {
-    "lines": 339,
-    "params": 1,
-    "reason": null
-  },
   "tldw_Server_API.app.core.DB_Management.VisualIdentity_DB:VisualIdentityRepository.activate_draft_as_version": {
     "lines": 390,
     "params": 9,
