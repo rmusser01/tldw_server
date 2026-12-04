@@ -1515,6 +1515,23 @@ class StreamingResponseHandler:
                 break
             yield f": heartbeat {datetime.now(timezone.utc).isoformat()}\n\n"
 
+    def _build_done_payload(self) -> dict[str, Any]:
+        """Build the post-save completion chunk without duplicating an upstream finish_reason."""
+        done_payload = {
+            "id": f"chatcmpl-{datetime.now(timezone.utc).timestamp()}",
+            "object": "chat.completion.chunk",
+            "created": int(datetime.now(timezone.utc).timestamp()),
+            "model": self.model_name,
+            # Preserve the saved message ID without sending a second finish reason.
+            "choices": [{
+                "delta": {},
+                "finish_reason": None if self.valid_finish_received else "stop",
+                "index": 0,
+            }],
+        }
+        self._attach_stream_metadata(done_payload)
+        return done_payload
+
     async def safe_stream_generator(
         self,
         stream: Union[Iterator, AsyncIterator],
@@ -2242,20 +2259,7 @@ class StreamingResponseHandler:
 
                 # Send completion marker(s) after save so metadata includes IDs.
                 if not self.is_cancelled and not self.error_occurred:
-                    done_payload = {
-                        "id": f"chatcmpl-{datetime.now(timezone.utc).timestamp()}",
-                        "object": "chat.completion.chunk",
-                        "created": int(datetime.now(timezone.utc).timestamp()),
-                        "model": self.model_name,
-                        # Preserve the saved message ID without sending a second finish reason.
-                        "choices": [{
-                            "delta": {},
-                            "finish_reason": None if self.valid_finish_received else "stop",
-                            "index": 0,
-                        }],
-                    }
-                    self._attach_stream_metadata(done_payload)
-                    yield sse_data(done_payload)
+                    yield sse_data(self._build_done_payload())
 
                 if not self.is_cancelled and finalize_callback and self.error_occurred:
                     try:
