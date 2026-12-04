@@ -20,15 +20,16 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
-from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality_dataset import (
-    sample_contexts as _extract_contexts,
-)
-from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality_dataset import (
-    sample_prompt as _extract_query,
-)
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
+
+from .rag_answer_quality_dataset import (
+    sample_contexts as _extract_contexts,
+)
+from .rag_answer_quality_dataset import (
+    sample_prompt as _extract_query,
+)
 
 _DEFAULT_WEIGHTS = {
     "grounding": 0.4,
