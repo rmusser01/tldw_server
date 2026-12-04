@@ -70,8 +70,8 @@ governs server-owned presets. No existing ADR is superseded.
 
 ## Task 1: Stage 1 — Discover OpenRouter voices and preserve admin overlays
 
-**Status** In progress (TASK-13140.2). Start with the backend contract and
-preserve the UI wiring as the next separately verifiable slice.
+**Status** In progress (TASK-13140.2). Backend catalog and compatibility
+projection implemented. UI normalization, scoped queries, and controls are next.
 
 **Goal and success criteria** One official OpenRouter model refresh exposes
 advisory voice choices for authorized models without changing existing voice
@@ -110,7 +110,7 @@ An optional `model_capabilities[model].voice_catalog` carries
 Preserve the gateway `discovery` object (status plus cache timestamps) in normalized
 UI data. Task 3 uses it to decide whether a missing model can be reconciled.
 
-- [ ] **Add failing tests.** Extend the existing `FakeClock` and
+- [x] **Add failing backend tests.** Extend the existing `FakeClock` and
   `afetch_json` fixture with an official OpenRouter spec. For the primary case,
   use `{"data": [{"id": "vendor/tts", "supported_voices": ["Guide", "guide", "Guide"]}]}`.
   Assert `result.model_metadata["vendor/tts"].voices == ("Guide", "guide")`.
@@ -124,8 +124,8 @@ UI data. Task 3 uses it to decide whether a missing model can be reconciled.
   For a configured default, assert legacy `voices` still contains it while
   suggestions never gain the default. Assert an explicitly empty overlay hides
   suggestions without disabling manual voice entry.
-- [ ] **Verify RED.** The catalog type lacks metadata and the gateway voices
-  endpoint currently contains configured voices only.
+- [x] **Verify RED.** The new tests failed on the missing metadata and
+  manual-voice flag, and on the lack of distinction between omitted and empty lists.
 
   ```bash
   source .venv/bin/activate
@@ -134,7 +134,7 @@ UI data. Task 3 uses it to decide whether a missing model can be reconciled.
     tldw_Server_API/tests/TTS_NEW/integration/test_tts_gateway_endpoints.py
   ```
 
-- [ ] **Extend the snapshot and config projection.** Parse one immutable
+- [x] **Extend the snapshot and config projection.** Parse one immutable
   discovered model record per accepted ID and retain the first exact duplicate.
   Reuse the current LRU entry and authorization filter to expose only allowed
   records. Gate metadata on `spec.backend_id == "openrouter"`, the

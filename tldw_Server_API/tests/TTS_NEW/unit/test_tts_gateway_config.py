@@ -43,6 +43,23 @@ def _gateway(**overrides):
 
 
 @pytest.mark.unit
+def test_explicit_empty_voice_overlay_survives_typed_and_yaml_round_trip():
+    model = "Vendor/Expressive-TTS"
+    points = [({}, None), ({"voices": []}, ())]
+    generations = set()
+    for overlay, expected in points:
+        raw = {"gateways": {"company": _gateway(model_overrides={model: overlay})}}
+        typed = TTSConfig.model_validate(raw)
+        round_trip = TTSConfig.model_validate(yaml.safe_load(yaml.safe_dump(typed.model_dump(mode="json"))))
+        spec = normalize_gateway_specs(round_trip.providers, round_trip.gateways)["gateway:company"]
+
+        assert spec.model_overrides[model].voices == expected
+        generations.add(spec.config_generation)
+
+    assert len(generations) == 2
+
+
+@pytest.mark.unit
 def test_checked_in_tts_gateway_examples_parse_without_environment_keys():
     config_path = (
         Path(__file__).resolve().parents[3]

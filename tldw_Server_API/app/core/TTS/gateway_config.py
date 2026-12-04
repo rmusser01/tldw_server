@@ -147,7 +147,7 @@ class ModelOverlay(_FrozenModel):
     """Per-model fields applied after gateway capability defaults."""
 
     default_voice: str | None = None
-    voices: tuple[str, ...] = ()
+    voices: tuple[str, ...] | None = None
     formats: tuple[str, ...] | None = None
     supports_speed: bool | None = None
     supports_language: bool | None = None
