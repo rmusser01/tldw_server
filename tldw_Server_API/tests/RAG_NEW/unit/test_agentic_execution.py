@@ -77,7 +77,6 @@ def _configure_agentic_provider_embedding_test(
     monkeypatch: pytest.MonkeyPatch,
     create_embeddings_batch: Any,
 ) -> tuple[Document, AgenticConfig]:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     embedding_settings = {
@@ -87,9 +86,9 @@ def _configure_agentic_provider_embedding_test(
         },
     }
     monkeypatch.setattr(
-        core_config,
-        "load_comprehensive_config",
-        lambda: {"EMBEDDING_CONFIG": embedding_settings},
+        Embeddings_Create,
+        "get_embedding_config",
+        lambda: {"embedding_config": embedding_settings},
     )
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", create_embeddings_batch)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
@@ -240,7 +239,6 @@ def test_build_agentic_execution_context_derives_effective_payload_and_config() 
 async def test_tool_loop_uses_runtime_credentials_for_hosted_provider_embeddings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     runtime = _CredentialRuntime("openai")
@@ -262,9 +260,9 @@ async def test_tool_loop_uses_runtime_credentials_for_hosted_provider_embeddings
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(
-        core_config,
-        "load_comprehensive_config",
-        lambda: {"EMBEDDING_CONFIG": embedding_settings},
+        Embeddings_Create,
+        "get_embedding_config",
+        lambda: {"embedding_config": embedding_settings},
     )
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
@@ -450,7 +448,6 @@ async def test_failed_explicit_agentic_runtime_cannot_poison_another_runtime(
 async def test_tool_loop_provider_embedding_latency_consumes_time_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     now = 0.0
@@ -479,9 +476,9 @@ async def test_tool_loop_provider_embedding_latency_consumes_time_budget(
         lambda toolbox: {"search_within": search_within},
     )
     monkeypatch.setattr(
-        core_config,
-        "load_comprehensive_config",
-        lambda: {"EMBEDDING_CONFIG": embedding_settings},
+        Embeddings_Create,
+        "get_embedding_config",
+        lambda: {"embedding_config": embedding_settings},
     )
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
@@ -508,10 +505,49 @@ async def test_tool_loop_provider_embedding_latency_consumes_time_budget(
 
 
 @pytest.mark.asyncio
+async def test_provider_embeddings_reach_the_provider_with_the_real_embedding_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No config-loader stub: the app's own [Embeddings] settings select the provider model (TASK-16026)."""
+    from tldw_Server_API.app.core.config import settings
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+
+    monkeypatch.setitem(
+        settings,
+        "EMBEDDING_CONFIG",
+        {"embedding_provider": "huggingface", "embedding_model": "BAAI/bge-small-en-v1.5"},
+    )
+    calls: list[dict[str, Any]] = []
+
+    def fake_create(texts, app_config, model_id_override=None, **kwargs):
+        calls.append({"texts": texts, "app_config": app_config})
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    agentic_execution._INTRA_DOC_VEC_CACHE.clear()
+    stage_metadata: dict[str, Any] = {}
+
+    await agentic_execution.tool_loop(
+        [Document(id="real-settings", content="alpha\n\nbeta", source=DataSource.MEDIA_DB, metadata={})],
+        "alpha",
+        AgenticConfig(
+            top_k_docs=1,
+            max_tool_calls=1,
+            enable_metrics=False,
+            agentic_use_provider_embeddings_within=True,
+        ),
+        stage_metadata=stage_metadata,
+    )
+
+    assert [call["texts"] for call in calls] == [["alpha", "alpha", "beta"]]
+    assert calls[0]["app_config"]["embedding_config"]["default_model_id"] == "huggingface:BAAI/bge-small-en-v1.5"
+    assert stage_metadata == {}
+
+
+@pytest.mark.asyncio
 async def test_tool_loop_local_huggingface_embeddings_do_not_resolve_credentials(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     runtime = _CredentialRuntime("openai")
@@ -528,9 +564,9 @@ async def test_tool_loop_local_huggingface_embeddings_do_not_resolve_credentials
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(
-        core_config,
-        "load_comprehensive_config",
-        lambda: {"EMBEDDING_CONFIG": embedding_settings},
+        Embeddings_Create,
+        "get_embedding_config",
+        lambda: {"embedding_config": embedding_settings},
     )
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
@@ -560,7 +596,6 @@ async def test_tool_loop_runtime_remote_local_uses_exact_selected_deployment(
     monkeypatch: pytest.MonkeyPatch,
     provider_name: str,
 ) -> None:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     runtime = _CredentialRuntime("openai")
@@ -581,9 +616,9 @@ async def test_tool_loop_runtime_remote_local_uses_exact_selected_deployment(
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(
-        core_config,
-        "load_comprehensive_config",
-        lambda: {"EMBEDDING_CONFIG": embedding_settings},
+        Embeddings_Create,
+        "get_embedding_config",
+        lambda: {"embedding_config": embedding_settings},
     )
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
@@ -617,7 +652,6 @@ async def test_tool_loop_runtime_remote_local_uses_exact_selected_deployment(
 async def test_agentic_provider_vector_cache_identity_includes_authorized_endpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     calls: list[str] = []
@@ -633,9 +667,9 @@ async def test_agentic_provider_vector_cache_identity_includes_authorized_endpoi
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(
-        core_config,
-        "load_comprehensive_config",
-        lambda: {"EMBEDDING_CONFIG": embedding_settings},
+        Embeddings_Create,
+        "get_embedding_config",
+        lambda: {"embedding_config": embedding_settings},
     )
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
@@ -669,7 +703,6 @@ async def test_agentic_provider_vector_cache_identity_includes_authorized_endpoi
 async def test_tool_loop_uses_one_scrubbed_embedding_config_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     secret_values = {
@@ -682,7 +715,7 @@ async def test_tool_loop_uses_one_scrubbed_embedding_config_snapshot(
         [
             {
                 "openai_api": {"api_key": "server-openai-key"},
-                "EMBEDDING_CONFIG": {
+                "embedding_config": {
                     "default_model_id": "openai:model-a",
                     "models": {
                         "openai:model-a": {
@@ -695,7 +728,7 @@ async def test_tool_loop_uses_one_scrubbed_embedding_config_snapshot(
                 },
             },
             {
-                "EMBEDDING_CONFIG": {
+                "embedding_config": {
                     "default_model_id": "local_api:changed-model",
                     "models": {
                         "local_api:changed-model": {
@@ -721,7 +754,7 @@ async def test_tool_loop_uses_one_scrubbed_embedding_config_snapshot(
         captured.update(app_config=app_config, model_id=model_id_override, kwargs=kwargs)
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(core_config, "load_comprehensive_config", load_config)
+    monkeypatch.setattr(Embeddings_Create, "get_embedding_config", load_config)
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
 
@@ -751,7 +784,6 @@ async def test_tool_loop_uses_one_scrubbed_embedding_config_snapshot(
 async def test_agentic_provider_vector_cache_identity_includes_config_selected_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     current = {"model_id": "openai:model-a"}
@@ -760,7 +792,7 @@ async def test_agentic_provider_vector_cache_identity_includes_config_selected_m
     def load_config():
         model_id = current["model_id"]
         return {
-            "EMBEDDING_CONFIG": {
+            "embedding_config": {
                 "default_model_id": model_id,
                 "models": {model_id: {"provider": "openai", "model_name_or_path": model_id}},
             }
@@ -770,7 +802,7 @@ async def test_agentic_provider_vector_cache_identity_includes_config_selected_m
         dispatched_models.append(app_config["embedding_config"]["default_model_id"])
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(core_config, "load_comprehensive_config", load_config)
+    monkeypatch.setattr(Embeddings_Create, "get_embedding_config", load_config)
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     cfg = AgenticConfig(
@@ -794,7 +826,6 @@ async def test_agentic_provider_vector_cache_identity_includes_config_selected_m
 async def test_legacy_local_api_vector_cache_identity_includes_configured_endpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     current = {"endpoint": "https://local-a.example/embeddings"}
@@ -802,7 +833,7 @@ async def test_legacy_local_api_vector_cache_identity_includes_configured_endpoi
 
     def load_config():
         return {
-            "EMBEDDING_CONFIG": {
+            "embedding_config": {
                 "default_model_id": "local_api:model-a",
                 "models": {
                     "local_api:model-a": {
@@ -819,7 +850,7 @@ async def test_legacy_local_api_vector_cache_identity_includes_configured_endpoi
         dispatched_endpoints.append(model["api_url"])
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(core_config, "load_comprehensive_config", load_config)
+    monkeypatch.setattr(Embeddings_Create, "get_embedding_config", load_config)
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     cfg = AgenticConfig(
@@ -844,7 +875,6 @@ async def test_legacy_local_api_vector_cache_identity_includes_configured_endpoi
 async def test_toolbox_disables_provider_embeddings_after_first_document_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.Embeddings import async_embeddings
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
@@ -860,9 +890,9 @@ async def test_toolbox_disables_provider_embeddings_after_first_document_failure
         raise async_embeddings.EmbeddingProviderError("openai", code="provider_failure")
 
     monkeypatch.setattr(
-        core_config,
-        "load_comprehensive_config",
-        lambda: {"EMBEDDING_CONFIG": embedding_settings},
+        Embeddings_Create,
+        "get_embedding_config",
+        lambda: {"embedding_config": embedding_settings},
     )
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fail_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
@@ -898,7 +928,6 @@ async def test_toolbox_disables_provider_embeddings_after_first_document_failure
 async def test_tool_loop_does_not_start_planner_after_embedding_setup_exhausts_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     now = 0.0
@@ -924,9 +953,9 @@ async def test_tool_loop_does_not_start_planner_after_embedding_setup_exhausts_b
     monkeypatch.setattr(agentic_execution, "_now", lambda: now)
     monkeypatch.setattr(agentic_execution, "AnswerGenerator", Planner)
     monkeypatch.setattr(
-        core_config,
-        "load_comprehensive_config",
-        lambda: {"EMBEDDING_CONFIG": embedding_settings},
+        Embeddings_Create,
+        "get_embedding_config",
+        lambda: {"embedding_config": embedding_settings},
     )
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
