@@ -74,7 +74,8 @@ def test_large_single_speaker_cluster_only_normalizes_once(monkeypatch):
     vectors[:, 0] = 1
     labels = _service()._cluster_speakers(vectors)
     assert calls == [vectors.shape]
-    np.testing.assert_array_equal(labels, np.zeros(len(vectors), dtype=int))
+    assert labels.shape == (len(vectors),)
+    assert np.array_equal(labels, np.zeros(len(vectors), dtype=int))
 
 
 def _exhaustive(turns, transcript):
