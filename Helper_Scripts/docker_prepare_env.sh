@@ -28,20 +28,39 @@ else
   source_file=/dev/null
 fi
 
-read_var() {
-  awk -v key="$1" '
-    {
-      line = $0
-      sub(/^[[:space:]]*(export[[:space:]]+)?/, "", line)
-      if (line !~ "^" key "[[:space:]]*=") next
-      sub(/^[^=]*=[[:space:]]*/, "", line)
-      sub(/[[:space:]]+$/, "", line)
-      quote = substr(line, 1, 1)
-      if ((quote == "\"" || quote == "\047") && substr(line, length(line), 1) == quote)
-        line = substr(line, 2, length(line) - 2)
-      value = line
+# Split only a managed assignment. Keep the original prefix and suffix so
+# replacing a placeholder preserves quoting, spacing and any operator comment.
+parse_assignment='
+  function parse_assignment(line,    rest, n) {
+    if (!match(line, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z_0-9]*[[:space:]]*=[[:space:]]*/)) return 0
+    prefix = substr(line, 1, RLENGTH)
+    rest = substr(line, RLENGTH + 1)
+    name = prefix
+    sub(/^[[:space:]]*(export[[:space:]]+)?/, "", name)
+    sub(/[[:space:]]*=.*/, "", name)
+    suffix = ""
+    if (match(rest, /^"([^"\\]|\\.)*"|^\047([^\047\\]|\\.)*\047/)) {
+      n = RLENGTH
+      if (substr(rest, n + 1) ~ /^[[:space:]]*(#.*)?$/) {
+        prefix = prefix substr(rest, 1, 1)
+        value = substr(rest, 2, n - 2)
+        suffix = substr(rest, n)
+        return 1
+      }
     }
-    END { print value }
+    value = rest
+    if (match(rest, /[[:space:]]+#.*$|[[:space:]]+$/)) {
+      value = substr(rest, 1, RSTART - 1)
+      suffix = substr(rest, RSTART)
+    }
+    return 1
+  }
+'
+
+read_var() {
+  awk -v key="$1" "$parse_assignment"'
+    parse_assignment($0) && name == key { found = value }
+    END { print found }
   ' "$source_file"
 }
 
@@ -111,7 +130,7 @@ if [[ -n "$auth_mode" && -n "$database_url" && -z "$replace_key" ]]; then
   cat "$source_file" > "$stage"
 else
   # Pass any generated secret over stdin, keeping it out of process arguments.
-  printf '%s\n' "$replace_key" | awk -v auth="${auth_mode:+present}" -v db="${database_url:+present}" '
+  printf '%s\n' "$replace_key" | awk -v auth="${auth_mode:+present}" -v db="${database_url:+present}" "$parse_assignment"'
     BEGIN {
       getline generated
       if (!auth) updates["AUTH_MODE"] = "single_user"
@@ -119,10 +138,7 @@ else
       if (generated != "") updates["SINGLE_USER_API_KEY"] = generated
     }
     {
-      key = $0
-      sub(/^[[:space:]]*(export[[:space:]]+)?/, "", key)
-      sub(/[[:space:]]*=.*/, "", key)
-      if (index($0, "=") && key in updates) { print key "=" updates[key]; seen[key] = 1 }
+      if (parse_assignment($0) && name in updates) { print prefix updates[name] suffix; seen[name] = 1 }
       else print
     }
     END { for (key in updates) if (!(key in seen)) print key "=" updates[key] }
