@@ -15,6 +15,7 @@ from starlette.requests import Request
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints import llamacpp as lp
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.core.Local_LLM import llamacpp_config_service
 
 
 def _admin_principal() -> AuthPrincipal:
@@ -158,7 +159,7 @@ def test_llamacpp_config_reports_saved_active_and_restart_required(monkeypatch):
     app = _make_app_with_manager(_ManagerWithoutHandler())
 
     monkeypatch.setattr(
-        lp.llamacpp_config_service,
+        llamacpp_config_service,
         "get_config_state",
         lambda llm_manager: {
             "saved_config": {
@@ -501,6 +502,7 @@ def test_llamacpp_config_put_explicit_null_clears_nullable_integer_through_setup
 @pytest.mark.unit
 def test_llamacpp_config_schema_rejects_boolean_null_clears():
     from pydantic import ValidationError
+
     from tldw_Server_API.app.api.v1.schemas.llamacpp_admin_schemas import LlamaCppConfigUpdateRequest
 
     # Boolean fields are not semantically clearable: they are concrete feature
@@ -763,7 +765,7 @@ def test_llamacpp_validate_reports_missing_binary_without_leaking_path(tmp_path:
 def test_llamacpp_existing_management_api_compatibility_after_admin_facade(monkeypatch):
     app = _make_app_with_manager(_ExistingManagementManager())
     monkeypatch.setattr(
-        lp.llamacpp_config_service,
+        llamacpp_config_service,
         "get_config_state",
         lambda llm_manager: {
             "saved_config": {"enabled": False, "allowed_paths": []},

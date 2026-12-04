@@ -18,6 +18,7 @@ from fastapi import (
 )
 from loguru import logger
 
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.media_request_models import (
@@ -35,7 +36,6 @@ from tldw_Server_API.app.api.v1.utils.media_analysis import media_source_sha256,
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     check_media_exists,
     get_active_document_version_uuid,
-    get_document_version,
     get_full_media_details_rich,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
@@ -48,7 +48,6 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write
 )
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
-import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 
 router = APIRouter(tags=["Media Versioning"])
 
@@ -209,7 +208,7 @@ async def get_version(
         include_content,
     )
     try:
-        version_dict = get_document_version(
+        version_dict = _api.get_document_version(
             db,
             media_id=media_id,
             version_number=version_number,
@@ -676,7 +675,7 @@ async def patch_metadata(
                 detail=str(exc),
             ) from exc
 
-        latest = get_document_version(
+        latest = _api.get_document_version(
             db,
             media_id=media_id,
             version_number=None,
@@ -787,7 +786,7 @@ async def put_version_metadata(
                 detail=str(exc),
             ) from exc
 
-        version_dict = get_document_version(
+        version_dict = _api.get_document_version(
             db,
             media_id=media_id,
             version_number=version_number,
@@ -890,7 +889,7 @@ async def create_or_update_version_advanced(
                     detail=str(exc),
                 ) from exc
 
-        latest = get_document_version(
+        latest = _api.get_document_version(
             db,
             media_id=media_id,
             version_number=None,

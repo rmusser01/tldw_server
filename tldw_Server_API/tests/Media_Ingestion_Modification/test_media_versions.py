@@ -2,29 +2,36 @@
 # Description: This file contains tests for the media versioning endpoints.
 #
 # Imports
-from collections.abc import Iterator
 import sys
 import time
 import uuid
+from collections.abc import Iterator
 from unittest.mock import MagicMock
+
 import pytest
+from fastapi import status  # Use status codes from fastapi
+
 #
 # Third-party Libraries
 from fastapi.testclient import TestClient
-from fastapi import status # Use status codes from fastapi
+
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.endpoints.media import versions as media_versions_endpoint
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+
 #
 # Local Imports
 # --- Use Main App Instance ---
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.api.v1.endpoints.media import versions as media_versions_endpoint
-from tldw_Server_API.app.main import app as fastapi_app_instance, app
+from tldw_Server_API.app.core.DB_Management.media_db import api as media_api
+
 # Import specific DB functions used directly in tests/fixtures
-from tldw_Server_API.app.core.DB_Management.media_db.native_class import (
-    MediaDatabase
-)
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.main import app
+from tldw_Server_API.app.main import app as fastapi_app_instance
+
 # Import the utility for temporary DB if it's defined elsewhere
 from tldw_Server_API.tests.test_utils import temp_db
+
 #
 #######################################################################################################################
 #
@@ -726,7 +733,7 @@ class TestMediaVersionEndpoints:
             raise RuntimeError("metadata patch leaked /private/tmp/media.db token=secret-patch-token")
 
         monkeypatch.setattr(
-            media_versions_endpoint,
+            media_api,
             "get_document_version",
             _raise_leaky_failure,
             raising=True,
@@ -754,7 +761,7 @@ class TestMediaVersionEndpoints:
             raise RuntimeError("version metadata leaked /private/tmp/version.db token=secret-put-token")
 
         monkeypatch.setattr(
-            media_versions_endpoint,
+            media_api,
             "get_document_version",
             _raise_leaky_failure,
             raising=True,

@@ -1,5 +1,9 @@
+from types import FunctionType, SimpleNamespace
+
 import pytest
-from httpx import AsyncClient, ASGITransport
+from httpx import ASGITransport, AsyncClient
+
+from tldw_Server_API.app.core import http_client
 
 
 class _FakeResp:
@@ -23,10 +27,46 @@ class _FakeSession:
         return _FakeResp(self._content)
 
 
+def _patch_pdf_client(monkeypatch: pytest.MonkeyPatch, content: bytes) -> None:
+    """Keep PDF transfers fake while checking the production creator's timeout."""
+
+    def create_client(**kwargs):
+        assert kwargs == {"timeout": 30}
+        return _FakeSession(content)
+
+    monkeypatch.setattr(http_client, "create_client", create_client)
+
+
+def test_paper_session_uses_canonical_creator_without_a_captured_client():
+    from tldw_Server_API.app.api.v1.endpoints import paper_search
+
+    calls = []
+    client = SimpleNamespace(headers={})
+
+    def create_client(**kwargs):
+        calls.append(kwargs)
+        return client
+
+    def captured_creator(**_kwargs):
+        raise AssertionError("obsolete captured creator must not be used")
+
+    # Isolate the real helper's globals so neither implementation can open a client.
+    factory = FunctionType(
+        paper_search._http_session.__code__,
+        {
+            **paper_search._http_session.__globals__,
+            "_create_http_client": captured_creator,
+            "_http_client": SimpleNamespace(create_client=create_client),
+        },
+    )
+    assert factory() is client
+    assert calls == [{"timeout": 30}]
+    assert client.headers == {"Accept-Encoding": "gzip, deflate"}
+
+
 @pytest.mark.asyncio
 async def test_arxiv_ingest_success(monkeypatch, paper_search_app):
     from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-    import tldw_Server_API.app.api.v1.endpoints.paper_search as paper_search
 
     class _FakeDB:
         def __init__(self):
@@ -58,7 +98,7 @@ async def test_arxiv_ingest_success(monkeypatch, paper_search_app):
     monkeypatch.setattr(_Arxiv, "fetch_arxiv_pdf_url", lambda paper_id: None)
 
     # Fake session returns a PDF
-    monkeypatch.setattr(paper_search, "_http_session", lambda: _FakeSession(b"%PDF-1.5\n..."))
+    _patch_pdf_client(monkeypatch, b"%PDF-1.5\n...")
 
     async def _fake_process_pdf_task(**kwargs):
         return {"status": "Success", "content": "arxiv text", "summary": "s", "metadata": {"keywords": ["x"]}}
@@ -83,7 +123,6 @@ async def test_arxiv_ingest_success(monkeypatch, paper_search_app):
 @pytest.mark.asyncio
 async def test_s2_ingest_success(monkeypatch, paper_search_app):
     from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-    import tldw_Server_API.app.api.v1.endpoints.paper_search as paper_search
 
     class _FakeDB:
         def __init__(self):
@@ -110,7 +149,7 @@ async def test_s2_ingest_success(monkeypatch, paper_search_app):
         }, None
 
     monkeypatch.setattr(_S2, "get_paper_details_semantic_scholar", _fake_s2_details)
-    monkeypatch.setattr(paper_search, "_http_session", lambda: _FakeSession(b"%PDF-1.5\n..."))
+    _patch_pdf_client(monkeypatch, b"%PDF-1.5\n...")
 
     async def _fake_process_pdf_task(**kwargs):
         return {"status": "Success", "content": "s2 text", "summary": "s"}
@@ -138,7 +177,6 @@ async def test_ingest_by_doi_uses_media_repository_for_media_db_sessions(
     paper_search_app,
 ):
     from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-    import tldw_Server_API.app.api.v1.endpoints.paper_search as paper_search
     from tldw_Server_API.app.core.Third_Party import Unpaywall as _Unpaywall
 
     class _MediaDb:
@@ -165,7 +203,7 @@ async def test_ingest_by_doi_uses_media_repository_for_media_db_sessions(
 
     monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.get_media_repository", lambda db: fake_repo, raising=False)
     monkeypatch.setattr(_Unpaywall, "resolve_oa_pdf", lambda doi: ("https://example.com/oa.pdf", None))
-    monkeypatch.setattr(paper_search, "_http_session", lambda: _FakeSession(b"%PDF-1.5\n..."))
+    _patch_pdf_client(monkeypatch, b"%PDF-1.5\n...")
 
     import tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib as _PDF
 

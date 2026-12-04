@@ -4672,6 +4672,127 @@ async def apost(
                 await ac.aclose()
 
 
+def _sync_response_hop(
+    *,
+    sc: httpx.Client,
+    target_url: str,
+    url: str,
+    headers: dict[str, str] | None,
+    cookies: dict[str, str] | None,
+    cert_pinning: dict[str, set[str]] | None,
+    configured_endpoint: ConfiguredEndpointScope | None,
+    dns_pin_cache: dict[str, tuple[str, ...]],
+    sensitive_observability: bool,
+    deadline: float | None,
+    request_slot: Callable[[], AbstractContextManager[None]] | None,
+    request_io: Callable[..., httpx.Response],
+    request_kwargs: dict[str, Any],
+) -> tuple[httpx.Response | None, str]:
+    """Dispatch one validated hop with unchanged pin, slot and error boundaries."""
+    req_headers = _inject_trace_headers(headers)
+    req_headers = _strip_sensitive_headers_for_cross_origin(req_headers, original_url=url, target_url=target_url)
+    req_cookies = _cookies_for_hop(cookies, original_url=url, target_url=target_url)
+    # Parity with simple fetch: drop 'zstd' from Accept-Encoding for httpx
+    with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
+        req_headers = _sanitize_accept_encoding_for_backend(req_headers, "httpx")
+    try:
+        # Optional cert pinning per host
+        try:
+            pins_map = cert_pinning or _get_client_cert_pins(sc)
+            if pins_map:
+                u = httpx.URL(target_url)
+                if u.scheme.lower() == "https":
+                    host = (u.host or "").lower()
+                    pins = _pins_for_host(pins_map, host)
+                    if pins:
+                        _check_cert_pinning(
+                            host,
+                            int(u.port or 443),
+                            pins,
+                            TLS_MIN_VERSION,
+                            configured_endpoint=configured_endpoint,
+                            accepted_resolved_ips=_accepted_ips_for_url(dns_pin_cache, target_url),
+                            sensitive_observability=sensitive_observability,
+                            **({"deadline": deadline} if deadline is not None else {}),
+                        )
+        except (EgressPolicyError, NetworkError):
+            raise
+        except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as e:
+            return None, e.__class__.__name__
+        with request_slot() if request_slot is not None else nullcontext():
+            r = request_io(
+                client=sc,
+                url=target_url,
+                headers=req_headers,
+                cookies=req_cookies,
+                accepted_resolved_ips=_accepted_ips_for_url(
+                    dns_pin_cache,
+                    target_url,
+                ),
+                **request_kwargs,
+            )
+        return r, "ok"  # noqa: TRY300
+    except (EgressPolicyError, NetworkError):
+        raise
+    except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
+        # Classify DNS resolution errors explicitly so that retry logic
+        # can treat them as permanent failures.
+        try:
+            if _is_dns_resolution_error(e):
+                return None, "DNSResolutionError"
+        except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
+            pass
+        return None, e.__class__.__name__
+
+
+def _observe_sync_response_success(
+    *,
+    resp: httpx.Response,
+    method: str,
+    cur_url: str,
+    observability_url: str,
+    sensitive_observability: bool,
+    tm: Any,
+    t0: float,
+    attempt: int,
+    sleep_s: float,
+) -> None:
+    """Record successful response metrics, trace status and privacy-safe logging."""
+    response_observability_url = observability_url
+    try:
+        response_url = _get_response_url(resp, cur_url)
+        response_observability_url = observability_url if sensitive_observability else response_url
+        get_metrics_registry().increment(
+            "http_client_requests_total",
+            1,
+            labels=_http_metric_labels(
+                method,
+                response_url,
+                status_code=int(resp.status_code),
+            ),
+        )
+        get_metrics_registry().observe(
+            "http_client_request_duration_seconds",
+            time.time() - t0,
+            labels=_http_metric_labels(
+                method,
+                response_url,
+            ),
+        )
+    except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
+        pass
+    with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
+        tm.set_attributes({"http.status_code": int(resp.status_code)})
+    _log_outbound_request(
+        method=method,
+        url=response_observability_url,
+        status_code=int(resp.status_code),
+        start_time=t0,
+        attempt=attempt,
+        last_retry_delay_s=sleep_s,
+    )
+
+
 @_with_sensitive_http_log_context
 def _fetch_httpx_response(
     *,
@@ -4716,9 +4837,7 @@ def _fetch_httpx_response(
             raise ValueError("deadline must be a finite monotonic timestamp")
         if client is not None or max_response_bytes is None:
             raise ValueError("deadline requires max_response_bytes and an owned client")
-    sensitive_observability = _effective_sensitive_observability(
-        sensitive_observability
-    )
+    sensitive_observability = _effective_sensitive_observability(sensitive_observability)
     retry = retry or RetryPolicy()
     _validate_retry_files_seekable(files, retry)
     dns_pin_cache: dict[str, tuple[str, ...]] = {}
@@ -4739,17 +4858,23 @@ def _fetch_httpx_response(
     method_upper = str(method).upper()
     _head_disable_h2_tried = False
     _head_get_range_tried = False
-    response_limit_kwargs: dict[str, Any] = (
-        {"max_response_bytes": max_response_bytes}
-        if max_response_bytes is not None
-        else {}
-    )
+    request_kwargs: dict[str, Any] = {
+        "method": method_upper,
+        "params": params,
+        "json": json,
+        "data": data,
+        "files": files,
+        "timeout": timeout,
+        "follow_redirects": False,
+    }
+    if max_response_bytes is not None:
+        request_kwargs["max_response_bytes"] = max_response_bytes
     request_io: Callable[..., httpx.Response] = _httpx_request_io
     if on_response_chunk is not None:
-        response_limit_kwargs["on_response_chunk"] = on_response_chunk
+        request_kwargs["on_response_chunk"] = on_response_chunk
     if deadline is not None:
         request_io = _httpx_request_with_deadline
-        response_limit_kwargs.update(deadline=deadline, proxies=proxies)
+        request_kwargs.update(deadline=deadline, proxies=proxies)
 
     def _retry_sleep(delay: float) -> None:
         deadline_limited = False
@@ -4762,73 +4887,6 @@ def _fetch_httpx_response(
         time.sleep(delay)
         if deadline_limited or (deadline is not None and time.monotonic() >= deadline):
             raise NetworkError("TimeoutError")
-
-    def _do_once(sc: httpx.Client, target_url: str) -> tuple[httpx.Response | None, str]:
-        req_headers = _inject_trace_headers(headers)
-        req_headers = _strip_sensitive_headers_for_cross_origin(
-            req_headers, original_url=url, target_url=target_url
-        )
-        req_cookies = _cookies_for_hop(cookies, original_url=url, target_url=target_url)
-        # Parity with simple fetch: drop 'zstd' from Accept-Encoding for httpx
-        with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
-            req_headers = _sanitize_accept_encoding_for_backend(req_headers, "httpx")
-        try:
-            # Optional cert pinning per host
-            try:
-                pins_map = cert_pinning or _get_client_cert_pins(sc)
-                if pins_map:
-                    u = httpx.URL(target_url)
-                    if u.scheme.lower() == "https":
-                        host = (u.host or "").lower()
-                        pins = _pins_for_host(pins_map, host)
-                        if pins:
-                            _check_cert_pinning(
-                                host,
-                                int(u.port or 443),
-                                pins,
-                                TLS_MIN_VERSION,
-                                configured_endpoint=configured_endpoint,
-                                accepted_resolved_ips=_accepted_ips_for_url(
-                                    dns_pin_cache, target_url
-                                ),
-                                sensitive_observability=sensitive_observability,
-                                **({"deadline": deadline} if deadline is not None else {}),
-                            )
-            except (EgressPolicyError, NetworkError):
-                raise
-            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as e:
-                return None, e.__class__.__name__
-            with request_slot() if request_slot is not None else nullcontext():
-                r = request_io(
-                    client=sc,
-                    method=method_upper,
-                    url=target_url,
-                    headers=req_headers,
-                    cookies=req_cookies,
-                    params=params,
-                    json=json,
-                    data=data,
-                    files=files,
-                    timeout=timeout,
-                    follow_redirects=False,
-                    accepted_resolved_ips=_accepted_ips_for_url(
-                        dns_pin_cache,
-                        target_url,
-                    ),
-                    **response_limit_kwargs,
-                )
-            return r, "ok"  # noqa: TRY300
-        except (EgressPolicyError, NetworkError):
-            raise
-        except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
-            # Classify DNS resolution errors explicitly so that retry logic
-            # can treat them as permanent failures.
-            try:
-                if _is_dns_resolution_error(e):
-                    return None, "DNSResolutionError"
-            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                pass
-            return None, e.__class__.__name__
 
     need_close = False
     sc = client
@@ -4856,7 +4914,21 @@ def _fetch_httpx_response(
                         sensitive_observability=sensitive_observability,
                         **({"deadline": deadline} if deadline is not None else {}),
                     )
-                    resp, reason = _do_once(sc, cur_url)
+                    resp, reason = _sync_response_hop(
+                        sc=sc,
+                        target_url=cur_url,
+                        url=url,
+                        headers=headers,
+                        cookies=cookies,
+                        cert_pinning=cert_pinning,
+                        configured_endpoint=configured_endpoint,
+                        dns_pin_cache=dns_pin_cache,
+                        sensitive_observability=sensitive_observability,
+                        deadline=deadline,
+                        request_slot=request_slot,
+                        request_io=request_io,
+                        request_kwargs=request_kwargs,
+                    )
                     if resp is None:
                         if method_upper == "HEAD":
                             if not _head_disable_h2_tried:
@@ -4901,23 +4973,17 @@ def _fetch_httpx_response(
                                         _head_fb_to = float(os.getenv("HTTP_HEAD_RANGE_FALLBACK_TIMEOUT", "5"))
                                     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
                                         _head_fb_to = 5.0
+                                    fallback_kwargs = {**request_kwargs, "method": "GET", "timeout": _head_fb_to}
                                     r2 = request_io(
                                         client=sc,
-                                        method="GET",
                                         url=cur_url,
                                         headers=req_headers,
                                         cookies=_cookies_for_hop(cookies, original_url=url, target_url=cur_url),
-                                        params=params,
-                                        json=json,
-                                        data=data,
-                                        files=files,
-                                        timeout=_head_fb_to,
-                                        follow_redirects=False,
                                         accepted_resolved_ips=_accepted_ips_for_url(
                                             dns_pin_cache,
                                             cur_url,
                                         ),
-                                        **response_limit_kwargs,
+                                        **fallback_kwargs,
                                     )
                                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                         tm.set_attributes({"http.status_code": int(r2.status_code)})
@@ -4974,44 +5040,16 @@ def _fetch_httpx_response(
                         cur_url = next_url
                         continue
                     if resp.status_code < 400:
-                        response_observability_url = observability_url
-                        try:
-                            response_url = _get_response_url(resp, cur_url)
-                            response_observability_url = (
-                                observability_url
-                                if sensitive_observability
-                                else response_url
-                            )
-                            get_metrics_registry().increment(
-                                "http_client_requests_total",
-                                1,
-                                labels=_http_metric_labels(
-                                    method,
-                                    response_url,
-                                    status_code=int(
-                                        resp.status_code
-                                    ),
-                                ),
-                            )
-                            get_metrics_registry().observe(
-                                "http_client_request_duration_seconds",
-                                time.time() - t0,
-                                labels=_http_metric_labels(
-                                    method,
-                                    response_url,
-                                ),
-                            )
-                        except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                            pass
-                        with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
-                            tm.set_attributes({"http.status_code": int(resp.status_code)})
-                        _log_outbound_request(
+                        _observe_sync_response_success(
+                            resp=resp,
                             method=method,
-                            url=response_observability_url,
-                            status_code=int(resp.status_code),
-                            start_time=t0,
+                            cur_url=cur_url,
+                            observability_url=observability_url,
+                            sensitive_observability=sensitive_observability,
+                            tm=tm,
+                            t0=t0,
                             attempt=attempt,
-                            last_retry_delay_s=sleep_s,
+                            sleep_s=sleep_s,
                         )
                         return resp
                     should, rsn = _should_retry(method, resp.status_code, None, retry)
