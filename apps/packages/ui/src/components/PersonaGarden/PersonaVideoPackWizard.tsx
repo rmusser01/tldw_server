@@ -7,10 +7,13 @@ import {
   cancelPersonaVideoJob,
   getPersonaVideoCreatorCapability,
   getPersonaVideoJob,
+  isPersonaVideoJobActive as isActiveJob,
+  isPersonaVideoJobRetryable as isRetryableJob,
   previewPersonaVideoSource,
   publishPersonaVideoPack,
   retryPersonaVideoJob,
   stagePersonaVideoSource,
+  waitForPersonaVideoJobPoll,
   type PersonaVideoAnalysisResult,
   type PersonaVideoConversionControls,
   type PersonaVideoConversionJob,
@@ -37,30 +40,10 @@ type CreatorProps = {
 
 const sourceAccept = ".webm,.mp4,.mov,.zip,.tgz,.tar.gz"
 const sourceExtension = /\.(?:webm|mp4|mov|zip|tgz|tar\.gz)$/i
-const pollIntervalMs = 750
-const activeStatuses = new Set(["queued", "processing", "running"])
-const isActiveJob = (job: PersonaVideoConversionJob | null) =>
-  Boolean(job && activeStatuses.has(job.status))
-const isRetryableJob = (job: PersonaVideoConversionJob | null) =>
-  Boolean(job && ["failed", "cancelled", "quarantined"].includes(job.status))
-
 const useCreatorCopy = () => {
   const { t } = useTranslation("sidepanel")
   return (key: string, defaultValue: string, values?: Record<string, string | number>) =>
     t("personaGarden.visuals.videoCreator." + key, { defaultValue, ...values })
-}
-
-function waitForJobPoll(signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const finish = () => {
-      window.clearTimeout(timer)
-      signal.removeEventListener("abort", finish)
-      resolve()
-    }
-    const timer = window.setTimeout(finish, pollIntervalMs)
-    signal.addEventListener("abort", finish, { once: true })
-    if (signal.aborted) finish()
-  })
 }
 
 type NumericControl = Exclude<keyof PersonaVideoConversionControls, "key_color">
@@ -333,7 +316,7 @@ function PersonaVideoPackWizard({ personaId, onOpenDraft, isOpen }: CreatorProps
         }
         setJob(snapshot)
         if (!isActiveJob(snapshot)) break
-        await waitForJobPoll(signal)
+        await waitForPersonaVideoJobPoll(signal)
         if (signal.aborted) return
         snapshot = await getPersonaVideoJob(personaId, jobId, signal)
       }
@@ -449,9 +432,6 @@ function PersonaVideoPackWizard({ personaId, onOpenDraft, isOpen }: CreatorProps
     refresh: copy("progress.refresh", "Checking job status…")
   }
   const activeRequest = request ?? (activeJob ? job?.operation : undefined)
-  const jobError = job?.error_code && [
-    "source_expired", "preview_expired", "invalid_transparency", "empty_visible_bounds"
-  ].includes(job.error_code) ? job.error_code : null
   const knownJobErrors: Record<string, string> = {
     source_expired: copy("job.sourceExpired", "The staged source expired. Choose the file again."),
     preview_expired: copy("job.previewExpired", "The preview expired. Create a new preview to continue."),
@@ -462,6 +442,10 @@ function PersonaVideoPackWizard({ personaId, onOpenDraft, isOpen }: CreatorProps
     video_operation_timeout: copy("job.timedOut", "The conversion timed out. Try a shorter clip or smaller archive."),
     empty_visible_bounds: copy("job.emptyVisibleBounds", "The preview has no visible subject. Adjust the key color or crop.")
   }
+  const jobError = job?.error_code
+  const jobErrorMessage = jobError && Object.hasOwn(knownJobErrors, jobError)
+    ? knownJobErrors[jobError]
+    : null
   const mediaCopy = (media: PersonaVideoConversionMedia) =>
     copy("mediaSummary", "{{width}} × {{height}} · {{duration}} s", {
       width: media.width,
@@ -585,8 +569,7 @@ function PersonaVideoPackWizard({ personaId, onOpenDraft, isOpen }: CreatorProps
           <p role="status">
             {activeRequest ? progress[activeRequest] : job?.status === "cancelled"
               ? copy("job.cancelled", "Job cancelled.")
-              : jobError ? knownJobErrors[jobError]
-                : copy("job.failed", "Conversion failed. Retry the job or adjust the source settings.")}
+              : jobErrorMessage ?? copy("job.failed", "Conversion failed. Retry the job or adjust the source settings.")}
           </p>
           {activeJob ? (
             <>

@@ -4,6 +4,7 @@ import hashlib
 import io
 import uuid
 from collections.abc import Callable
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 from types import MappingProxyType
@@ -311,6 +312,7 @@ class PersonaVisualService:
         expected_version: int,
         verified_video_checksums: set[str] | None = None,
         cancelled: Callable[[], bool] | None = None,
+        ensure_live_attempt: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Validate an inactive pack and bind a review to its exact fingerprint."""
         pack = self._db.get_persona_visual_pack_for_user(pack_id=pack_id, user_id=user_id)
@@ -335,13 +337,20 @@ class PersonaVisualService:
             pack=pack, assets=assets, user_id=user_id,
             verified_video_checksums=verified_video_checksums, cancelled=cancelled,
         )
-        return self._db.create_persona_visual_pack_review(
-            pack_id=pack_id,
-            user_id=user_id,
-            reviewer_user_id=reviewer_user_id,
-            fingerprint=fingerprint,
-            expected_pack_version=int(expected_version),
-        )
+        review_transaction = self._db.transaction() if ensure_live_attempt is not None else nullcontext()
+        with review_transaction:
+            if ensure_live_attempt is not None:
+                ensure_live_attempt()
+            review = self._db.create_persona_visual_pack_review(
+                pack_id=pack_id,
+                user_id=user_id,
+                reviewer_user_id=reviewer_user_id,
+                fingerprint=fingerprint,
+                expected_pack_version=int(expected_version),
+            )
+            if ensure_live_attempt is not None:
+                ensure_live_attempt()
+        return review
 
     def fork_pack_revision(
         self,

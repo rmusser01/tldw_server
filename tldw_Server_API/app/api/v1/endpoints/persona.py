@@ -279,6 +279,7 @@ from tldw_Server_API.app.core.Persona.visual_conversion_worker import (
     enqueue_video_expiry,
     enqueue_video_operation,
     preview_asset_path,
+    require_video_review_pack,
     stage_video_source,
 )
 from tldw_Server_API.app.core.Persona.visual_generation_recipes import (
@@ -1879,6 +1880,7 @@ def _persona_visual_service_error_to_http(exc: PersonaVisualServiceError) -> HTT
         "candidate_status_conflict",
         "activation_conflict",
         "review_conflict",
+        "use_video_review_job",
         "stale_review",
         "fork_conflict",
     }:
@@ -3577,6 +3579,13 @@ def _video_job_response(job: dict[str, Any], persona_id: str) -> PersonaVideoJob
             "dsh_pet_clip_requires_key_color": "dsh_pet_clip_requires_key_color",
             "conversion_source_expired": "video_source_expired",
             "video_operation_timeout": "video_operation_timeout",
+            "pack_not_found": "pack_not_found",
+            "review_conflict": "review_conflict",
+            "invalid_manifest": "invalid_manifest",
+            "invalid_static_coverage": "invalid_static_coverage",
+            "invalid_video_assets": "invalid_video_assets",
+            "source_asset_missing": "source_asset_missing",
+            "asset_checksum_mismatch": "asset_checksum_mismatch",
         }.get(str(job.get("error_message") or job.get("last_error") or ""), "video_operation_failed")
     return PersonaVideoJobResponse(
         job_id=job["id"], status=state, operation=operation, result=result,
@@ -3584,15 +3593,33 @@ def _video_job_response(job: dict[str, Any], persona_id: str) -> PersonaVideoJob
     )
 
 
-def _video_creator_blockers() -> list[str]:
+def _video_creator_blockers(*, check_tools: bool = True) -> list[str]:
     if os.getenv("PERSONA_VISUAL_PORTABILITY_WORKER_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
         return ["enable_persona_visual_portability_worker"]
-    return visual_conversion_blockers()
+    return visual_conversion_blockers() if check_tools else []
 
 
-def _require_video_creator() -> None:
-    if blockers := _video_creator_blockers():
+def _require_video_creator(*, check_tools: bool = True) -> None:
+    if blockers := _video_creator_blockers(check_tools=check_tools):
         raise HTTPException(503, detail={"code": "video_creator_unavailable", "blockers": blockers})
+
+
+def _create_video_job(
+    jobs: JobManager, target: dict[str, Any], operation: str, settings: dict[str, Any], *, retry_of: str | None,
+) -> PersonaVideoJobResponse:
+    _require_video_creator(check_tools=operation != "review")
+    try:
+        job = enqueue_video_operation(jobs, target, operation, settings, retry_of=retry_of)
+    except ValueError as exc:
+        code = str(exc)
+        if code == "jobs_owner_scope_active_limit_exceeded":
+            raise HTTPException(409, "video_operation_in_progress") from exc
+        if code == "jobs_owner_scope_admission_limit_exceeded":
+            raise HTTPException(429, "video_operation_rate_limited") from exc
+        raise HTTPException(503, "video_operation_unavailable") from exc
+    if job is None:
+        raise HTTPException(503, "video_operation_unavailable")
+    return _video_job_response(job, target["persona_id"])
 
 
 def _start_video_job(
@@ -3612,19 +3639,28 @@ def _start_video_job(
         return _video_job_response(existing, persona_id)
     if existing_only:
         raise HTTPException(404, "video_source_not_found")
-    _require_video_creator()
+    return _create_video_job(jobs, source, operation, settings, retry_of=retry_of)
+
+
+def _start_video_review_job(
+    db: CharactersRAGDB, jobs: JobManager, persona_id: str, pack_id: str, owner: str,
+    expected_version: int, *, retry_of: str | None = None,
+) -> PersonaVideoJobResponse:
+    scope = {"pack_id": pack_id, "persona_id": persona_id, "user_id": owner}
     try:
-        job = enqueue_video_operation(jobs, source, operation, settings, retry_of=retry_of)
-    except ValueError as exc:
-        code = str(exc)
-        if code == "jobs_owner_scope_active_limit_exceeded":
-            raise HTTPException(409, "video_operation_in_progress") from exc
-        if code == "jobs_owner_scope_admission_limit_exceeded":
-            raise HTTPException(429, "video_operation_rate_limited") from exc
-        raise HTTPException(503, "video_operation_unavailable") from exc
-    if job is None:
-        raise HTTPException(404, "video_source_not_found")
-    return _video_job_response(job, persona_id)
+        pack = require_video_review_pack(db, **scope, expected_version=expected_version)
+        review = db.get_persona_visual_pack_current_review(**scope)
+        settings = {"expected_version": expected_version}
+        existing = enqueue_video_operation(jobs, pack, "review", settings, retry_of=retry_of, existing_only=True)
+        if existing is not None:
+            return _video_job_response(existing, persona_id)
+        if review is not None and retry_of is None:
+            raise PersonaVisualServiceError("review_conflict", "This Persona visual pack revision already has a review.")
+        return _create_video_job(jobs, pack, "review", settings, retry_of=retry_of)
+    except PersonaVisualServiceError as exc:
+        raise _persona_visual_service_error_to_http(exc) from exc
+    except (InputError, ConflictError, CharactersRAGDBError) as exc:
+        raise _to_http_exception(exc, action="queue Persona video review") from exc
 
 
 @router.get("/visuals/video-capability", response_model=PersonaVideoCapabilityResponse,
@@ -3775,9 +3811,16 @@ async def retry_persona_video_job(
     job = await _run_persona_db_call(_owned_video_job, jobs, persona_id, job_id, owner)
     if job["status"] not in VIDEO_RETRYABLE_STATUSES:
         raise HTTPException(409, "video_job_not_retryable")
+    operation = _VIDEO_OPERATIONS[job["job_type"]]
+    payload = job["payload"]
+    if operation == "review":
+        return await _run_persona_db_call(
+            _start_video_review_job, db, jobs, persona_id, payload["pack_id"], owner,
+            payload["settings"]["expected_version"], retry_of=job["uuid"],
+        )
     return await _run_persona_db_call(
-        _start_video_job, db, jobs, persona_id, job["payload"]["source_id"], owner,
-        _VIDEO_OPERATIONS[job["job_type"]], job["payload"]["settings"], retry_of=job["uuid"],
+        _start_video_job, db, jobs, persona_id, payload["source_id"], owner,
+        operation, payload["settings"], retry_of=job["uuid"],
     )
 
 
@@ -4121,6 +4164,27 @@ async def get_persona_visual_asset_content(
 
 
 @router.post(
+    "/profiles/{persona_id}/visual-packs/{pack_id}/video-review-jobs",
+    response_model=PersonaVideoJobResponse,
+    tags=["persona"],
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(check_rate_limit)],
+)
+async def start_persona_video_review_job(
+    persona_id: str,
+    pack_id: str,
+    payload: PersonaVisualPackReviewRequest,
+    user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    jobs: JobManager = Depends(get_persona_visual_job_manager),
+) -> PersonaVideoJobResponse:
+    """Queue validation of an exact inactive video pack revision owned by the caller."""
+    return await _run_persona_db_call(
+        _start_video_review_job, db, jobs, persona_id, pack_id, _video_owner(user), payload.expected_version,
+    )
+
+
+@router.post(
     "/profiles/{persona_id}/visual-packs/{pack_id}/reviews",
     response_model=PersonaVisualPackResponse,
     tags=["persona"],
@@ -4154,6 +4218,8 @@ async def review_persona_visual_pack(
         )
         if pack is None:
             raise HTTPException(status_code=404, detail="Persona visual pack not found")
+        if pack["renderer_type"] == "video_clips":
+            raise PersonaVisualServiceError("use_video_review_job", "Queue a video review for this pack revision.")
         review = await _run_persona_db_call(
             visual_service.review_pack,
             pack_id=pack_id,

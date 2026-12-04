@@ -18,8 +18,10 @@ from tldw_Server_API.app.core.Persona.visual_starter_fixtures import (
     DEFAULT_PERSONA_VISUAL_STARTER_PACK_IDS,
     LEGACY_PERSONA_VISUAL_STARTER_PACK_ID,
 )
+from tldw_Server_API.tests.Persona import test_persona_visual_conversion
 
 pytestmark = pytest.mark.unit
+green_clip = test_persona_visual_conversion.green_clip
 
 fastapi_app = FastAPI()
 fastapi_app.include_router(persona_ep.router, prefix="/api/v1/persona")
@@ -300,6 +302,161 @@ def test_video_publish_http_replay_survives_default_cleanup(
         if retry_publish:
             assert client.post(retry_path).json() == replay.json()
         assert client.post(f"{base}/{source_id}/jobs", json={**request, "title": "Other"}).status_code == 404
+
+
+@pytest.fixture()
+def video_review_pack(green_clip: Path, persona_db: CharactersRAGDB, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Prepare an editable video revision and an isolated real Jobs lane."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.app.core.Persona.visual_media import VisualConversionControls, convert_visual_source
+    from tldw_Server_API.app.core.Persona.visual_service import PersonaVisualService
+
+    video, still = tmp_path / "verified.webm", tmp_path / "still.png"
+    convert_visual_source(green_clip, video, still, VisualConversionControls())
+    monkeypatch.setattr(
+        persona_ep, "visual_conversion_blockers", lambda: pytest.fail("review admission probed media tools"),
+    )
+    monkeypatch.setenv("PERSONA_VISUAL_PORTABILITY_WORKER_ENABLED", "1")
+    jobs = JobManager(db_path=tmp_path / "video-review-jobs.sqlite")
+    fastapi_app.dependency_overrides[persona_ep.get_persona_visual_job_manager] = lambda: jobs
+    persona_id = persona_db.create_persona_profile({"user_id": "1", "name": "Video reviewer"})
+    pack = persona_db.create_persona_visual_pack(
+        persona_id=persona_id, user_id="1", title="Imported video", renderer_type="video_clips",
+    )
+    scope = {"persona_id": persona_id, "user_id": "1", "pack_id": pack["id"]}
+    service = PersonaVisualService(persona_db)
+    clip = service.create_video_asset_from_file(**scope, source=video)
+    raster = service.create_asset_from_upload(
+        **scope, content=still.read_bytes(), mime_type="image/png", original_filename="still.png",
+    )
+    manifest = {
+        "renderer_type": "video_clips", "manifest_version": 1,
+        "states": {"idle": {"animation_id": "idle"}},
+        "animations": {"idle": {"asset_id": clip["id"], "loop": True, "alignment": {"baseline": 0.9}}},
+        "fallback_manifest": _valid_manifest(raster["id"]),
+    }
+    pack = persona_db.update_persona_visual_pack_manifest(**scope, manifest=manifest, expected_version=pack["version"])
+    return scope, pack, jobs
+
+
+def test_video_review_job_replays_and_reviews_the_exact_owned_revision(persona_db, video_review_pack) -> None:
+    from tldw_Server_API.app.core.Persona.visual_conversion_worker import execute_video_job
+    from tldw_Server_API.app.core.Persona.visual_jobs import PERSONA_VISUALS_DOMAIN, persona_visual_portability_queue
+
+    scope, pack, jobs = video_review_pack
+    base = f"/api/v1/persona/profiles/{scope['persona_id']}"
+    review_url = f"{base}/visual-packs/{pack['id']}/video-review-jobs"
+    request = {"expected_version": pack["version"]}
+
+    def acquire(job_id):
+        job = jobs.acquire_next_job(
+            domain=PERSONA_VISUALS_DOMAIN, queue=persona_visual_portability_queue(),
+            lease_seconds=60, worker_id="test-video-review",
+        )
+        assert job["id"] == job_id
+        return job
+
+    with _client_for_user(1, persona_db) as client:
+        submitted = client.post(review_url, json=request)
+        assert submitted.status_code == 202, submitted.text
+        assert submitted.json()["operation"] == "review"
+        assert client.post(review_url, json=request).json() == submitted.json()
+        assert persona_db.get_persona_visual_pack_current_review(**scope) is None
+        sync = client.post(f"{base}/visual-packs/{pack['id']}/reviews", json=request)
+        assert sync.status_code == 409 and sync.json()["detail"]["code"] == "use_video_review_job"
+
+        first = acquire(submitted.json()["job_id"])
+        assert jobs.fail_job(
+            first["id"], expected_uuid=first["uuid"], worker_id=first["worker_id"], lease_id=first["lease_id"],
+            error="video_operation_timeout", retryable=False,
+        )
+        retry_url = f"{base}/visual-conversions/jobs/{first['id']}/retry"
+        retry = client.post(retry_url)
+        assert retry.status_code == 202, retry.text
+        assert retry.json()["job_id"] != first["id"]
+        assert client.post(retry_url).json() == retry.json()
+        assert client.post(review_url, json=request).json() == retry.json()
+
+        job = acquire(retry.json()["job_id"])
+        result = execute_video_job(persona_db, jobs, job)
+        assert execute_video_job(persona_db, jobs, job) == result
+        review = persona_db.get_persona_visual_pack_current_review(**scope)
+        assert result == {
+            "pack_id": pack["id"], "review_id": review["id"],
+            "fingerprint": review["fingerprint"], "version": pack["version"],
+        }
+        assert jobs.complete_job(
+            job["id"], result=result, expected_uuid=job["uuid"], worker_id=job["worker_id"], lease_id=job["lease_id"],
+        )
+        job_url = f"{base}/visual-conversions/jobs/{job['id']}"
+        completed = client.get(job_url)
+        assert completed.json() == {
+            "job_id": job["id"], "status": "completed", "operation": "review", "result": result, "error_code": None,
+        }
+        assert client.post(review_url, json=request).json() == completed.json()
+
+    with _client_for_user(2, persona_db) as foreign:
+        assert foreign.get(job_url).status_code == 404
+        assert foreign.post(review_url, json=request).status_code == 404
+
+
+@pytest.mark.parametrize("interruption", ["stale_revision", "newer_review_during_lookup", "cancel_at_write"])
+def test_video_review_job_fences_stale_or_cancelled_work(
+    persona_db, video_review_pack, monkeypatch: pytest.MonkeyPatch, interruption: str,
+) -> None:
+    from tldw_Server_API.app.core.Persona.visual_conversion_worker import execute_video_job
+    from tldw_Server_API.app.core.Persona.visual_jobs import PERSONA_VISUALS_DOMAIN, persona_visual_portability_queue
+    from tldw_Server_API.app.core.Persona.visual_service import PersonaVisualService
+
+    scope, pack, jobs = video_review_pack
+    base = f"/api/v1/persona/profiles/{scope['persona_id']}"
+    review_url = f"{base}/visual-packs/{pack['id']}/video-review-jobs"
+    request = {"expected_version": pack["version"]}
+    with _client_for_user(1, persona_db) as client:
+        submitted = client.post(review_url, json=request)
+        assert submitted.status_code == 202, submitted.text
+        job = jobs.acquire_next_job(
+            domain=PERSONA_VISUALS_DOMAIN, queue=persona_visual_portability_queue(),
+            lease_seconds=60, worker_id="test-video-review",
+        )
+        assert job["id"] == submitted.json()["job_id"]
+        review_lookup = persona_db.get_persona_visual_pack_current_review
+        error = "review_conflict"
+        if interruption == "stale_revision":
+            persona_db.update_persona_visual_pack_manifest(
+                **scope, manifest=pack["manifest"], expected_version=pack["version"],
+            )
+            assert client.post(review_url, json=request).status_code == 409
+        elif interruption == "newer_review_during_lookup":
+            def review_newer_revision(**kwargs):
+                newer = persona_db.update_persona_visual_pack_manifest(
+                    **scope, manifest=pack["manifest"], expected_version=pack["version"],
+                )
+                PersonaVisualService(persona_db).review_pack(
+                    pack_id=pack["id"], user_id=scope["user_id"], reviewer_user_id=scope["user_id"],
+                    expected_version=newer["version"],
+                )
+                return review_lookup(**kwargs)
+
+            monkeypatch.setattr(persona_db, "get_persona_visual_pack_current_review", review_newer_revision)
+        else:
+            create_review = persona_db.create_persona_visual_pack_review
+
+            def cancel_after_insert(**kwargs):
+                review = create_review(**kwargs)
+                assert jobs.cancel_job(job["id"], expected_uuid=job["uuid"])
+                return review
+
+            monkeypatch.setattr(persona_db, "create_persona_visual_pack_review", cancel_after_insert)
+            error = "video_job_inactive"
+
+        with pytest.raises(ValueError, match=error):
+            execute_video_job(persona_db, jobs, job)
+        review = review_lookup(**scope)
+        if interruption == "newer_review_during_lookup":
+            assert review is not None and review["pack_version"] > pack["version"]
+        else:
+            assert review is None
 
 
 def test_persona_visual_renderer_capabilities_respect_persona_feature_flag(

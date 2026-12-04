@@ -34,6 +34,7 @@ import {
   getPersonaVisualGenerationReadiness,
   getPersonaVisualImportCommitStatus,
   getPersonaVisualImportPreview,
+  getPersonaVisualPack,
   getPersonaVisualPackExportJob,
   listPersonaVisualStarterPacks,
   listPersonaVisualLibraryItems,
@@ -52,7 +53,7 @@ import {
   uploadPersonaVisualAsset,
   usePersonaVisualLibraryItem as copyPersonaVisualLibraryItem
 } from "@/services/persona-visuals"
-import type { PersonaVideoPublishResult } from "@/services/persona-video-conversions"
+import { reviewPersonaVideoPack, type PersonaVideoPublishResult } from "@/services/persona-video-conversions"
 import { PERSONA_VISUAL_BUILTIN_STATES, PERSONA_VISUAL_PACK_ACTIVATED_EVENT } from "@/types/persona-visuals"
 import type {
   PersonaVisualAnimation,
@@ -107,6 +108,7 @@ import {
   VisualBuddySetupChoiceCard
 } from "./VisualBuddySetupChoiceCard"
 import { BuddyGuidedBuilder } from "./BuddyGuidedBuilder"
+import { PersonaVideoPackReview } from "./PersonaVideoPackReview"
 import { PersonaVideoPackCreator } from "./PersonaVideoPackWizard"
 import { VisualPackReusePanel } from "./VisualPackReusePanel"
 import {
@@ -1239,6 +1241,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
   const [uploading, setUploading] = React.useState(false)
   const [activating, setActivating] = React.useState(false)
   const [reviewingRevision, setReviewingRevision] = React.useState(false)
+  const [confirmedVideoReview, setConfirmedVideoReview] = React.useState<string | null>(null)
   const [deactivating, setDeactivating] = React.useState(false)
   const [candidates, setCandidates] = React.useState<PersonaVisualCandidate[]>([])
   const [candidatesLoading, setCandidatesLoading] = React.useState(false)
@@ -1265,6 +1268,8 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
   const libraryPanelRef = React.useRef<HTMLElement | null>(null)
   const jobsReviewSectionRef = React.useRef<HTMLElement | null>(null)
   const generationReadinessRef = React.useRef<HTMLDivElement | null>(null)
+  const videoReviewSectionRef = React.useRef<HTMLElement | null>(null)
+  const videoReviewRequestRef = React.useRef<AbortController | null>(null)
   const activationControlsRef = React.useRef<HTMLDivElement | null>(null)
   const generationReadinessRequestIdRef = React.useRef(0)
   const duplicateTargetsRequestIdRef = React.useRef(0)
@@ -1313,11 +1318,22 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
   )
   const selectedIsVideo = selectedPack?.renderer_type === "video_clips"
   const selectedVideoManifest = videoManifestFor(selectedPack)
+  const videoReviewRevision = selectedVideoManifest && selectedPack
+    ? JSON.stringify([selectedPack.persona_id, selectedPack.id, selectedPack.version])
+    : null
+  const videoReviewConfirmed = Boolean(videoReviewRevision && confirmedVideoReview === videoReviewRevision)
   const loadedPackId = selectedPack?.id
   const loadedPackVersion = selectedPack?.version
   const loadedManifest = selectedIsVideo ? selectedVideoManifest?.fallback_manifest : selectedPack?.manifest
   const loadedManifestRef = React.useRef(loadedManifest)
   loadedManifestRef.current = loadedManifest
+  React.useEffect(() => {
+    if (videoReviewRequestRef.current?.signal.aborted) {
+      videoReviewRequestRef.current = null
+      setReviewingRevision(false)
+    }
+    return () => videoReviewRequestRef.current?.abort()
+  }, [isActive, selectedPersonaId, loadedPackId])
   const activePack = React.useMemo(
     () => visiblePacks.find((pack) => pack.id === activePackId) ?? null,
     [activePackId, visiblePacks]
@@ -1909,7 +1925,16 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
     duplicateTargetSelectRef.current?.focus()
   }, [])
 
+  const focusVideoReview = React.useCallback(() => {
+    if (advancedSectionRef.current) advancedSectionRef.current.open = true
+    focusPersonaVisualSection(videoReviewSectionRef.current)
+  }, [])
+
   const focusActivationControls = React.useCallback(() => {
+    if (videoReviewSectionRef.current && !hasCurrentReview && !videoReviewConfirmed) {
+      focusVideoReview()
+      return
+    }
     if (advancedSectionRef.current) advancedSectionRef.current.open = true
     activationControlsRef.current?.scrollIntoView?.({ block: "center" })
     const activateButton = activationControlsRef.current?.querySelector<
@@ -1920,7 +1945,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
       return
     }
     focusPersonaVisualSection(activationControlsRef.current)
-  }, [])
+  }, [focusVideoReview, hasCurrentReview, videoReviewConfirmed])
 
   const focusManagementAttentionTarget = React.useCallback(
     (row: PersonaVisualManagementAttentionRow) => {
@@ -2545,33 +2570,49 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
 
   const handleReviewRevision = async () => {
     if (!selectedPersonaId || !selectedPack || validationErrors.length) return
+    if (selectedIsVideo && !videoReviewConfirmed) return
     const targetPersonaId = selectedPersonaId
     const targetPackId = selectedPack.id
+    const expectedVersion = selectedPack.version
+    const videoRequest = selectedIsVideo ? new AbortController() : null
+    if (videoRequest) {
+      videoReviewRequestRef.current?.abort()
+      videoReviewRequestRef.current = videoRequest
+    }
+    const isCurrentReview = () =>
+      selectedPersonaIdRef.current === targetPersonaId &&
+      selectedPackIdRef.current === targetPackId &&
+      !videoRequest?.signal.aborted
     setReviewingRevision(true)
     setError(null)
     try {
-      const reviewed = await reviewPersonaVisualPack(targetPersonaId, targetPackId, {
-        expected_version: selectedPack.version
-      })
-      if (
-        selectedPersonaIdRef.current !== targetPersonaId ||
-        selectedPackIdRef.current !== targetPackId
-      ) return
+      const receipt = videoRequest && await reviewPersonaVideoPack(
+        targetPersonaId, targetPackId, expectedVersion, videoRequest.signal
+      )
+      if (!isCurrentReview()) return
+      const reviewed = videoRequest
+        ? await getPersonaVisualPack(targetPersonaId, targetPackId, videoRequest.signal)
+        : await reviewPersonaVisualPack(targetPersonaId, targetPackId, { expected_version: expectedVersion })
+      if (!isCurrentReview()) return
       setPacks((current) => mergePack(current, reviewed))
       selectPackId(reviewed.id)
+      if (receipt && (reviewed.version !== receipt.version || reviewed.review?.fingerprint !== receipt.fingerprint)) {
+        throw new PersonaVisualApiError("Video revision changed", { detail: "review_conflict" })
+      }
       setStatusMessage("Revision reviewed. It is ready to activate.")
     } catch (reviewError) {
-      if (
-        selectedPersonaIdRef.current === targetPersonaId &&
-        selectedPackIdRef.current === targetPackId
-      ) {
-        setError(reviewError instanceof Error ? reviewError.message : "Failed to review revision.")
+      if (isCurrentReview()) {
+        if (reviewError instanceof PersonaVisualApiError && reviewError.detail === "review_conflict") {
+          setError(t("sidepanel:personaGarden.visuals.videoReview.stale", {
+            defaultValue: "The pack changed. Refresh it and review the current revision."
+          }))
+        } else {
+          setError(reviewError instanceof Error ? reviewError.message : "Failed to review revision.")
+        }
       }
     } finally {
-      if (
-        selectedPersonaIdRef.current === targetPersonaId &&
-        selectedPackIdRef.current === targetPackId
-      ) setReviewingRevision(false)
+      if (isCurrentReview()) setReviewingRevision(false)
+      if (videoReviewRequestRef.current === videoRequest) videoReviewRequestRef.current = null
     }
   }
 
@@ -3130,6 +3171,8 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
     !("pack_id" in importCommitJob) ||
     !importCommitJob.pack_id ||
     selectedPack?.id === importCommitJob.pack_id
+  const completedVideoImportIsSelected = selectedVideoManifest &&
+    importCommitJob?.status === "completed" && importCommitJobPackIsSelected
   const importPreviewWarnings = fullImportPreview
     ? [
         ...(fullImportPreview.validation_warnings || []),
@@ -3662,7 +3705,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
           importPreviewPanel={importPreviewPanel}
           draftManifest={selectedPack && !selectedIsVideo ? draftManifest : null}
           assetsById={assetsById}
-          importPreview={fullImportPreview}
+          importPreview={completedVideoImportIsSelected ? null : fullImportPreview}
           activationBlockers={validationErrors}
           savingManifest={saving}
           onCopyStarterPack={(starterPackId) =>
@@ -3941,6 +3984,11 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
             ) : null}
             <span className="font-medium text-text">{selectedPack.title}</span>
             <span className="text-text-muted">{`v${selectedPack.version ?? 1}`}</span>
+            {selectedVideoManifest && !hasCurrentReview ? (
+              <Button size="small" onClick={focusVideoReview}>
+                {t("sidepanel:personaGarden.visuals.videoReview.open", { defaultValue: "Open video review" })}
+              </Button>
+            ) : null}
             <Button
               data-testid="persona-visual-library-save-button"
               size="small"
@@ -4717,6 +4765,16 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
           </section>
           </> : null}
 
+          {isActive && selectedVideoManifest && videoReviewRevision ? (
+            <PersonaVideoPackReview key={videoReviewRevision} pack={selectedPack} manifest={selectedVideoManifest}
+              sectionRef={videoReviewSectionRef}
+              confirmation={!hasCurrentReview && selectedPack.status !== "active" ? {
+                checked: videoReviewConfirmed,
+                disabled: reviewingRevision || validationErrors.length > 0,
+                onChange: (checked) => setConfirmedVideoReview(checked ? videoReviewRevision : null)
+              } : undefined} />
+          ) : null}
+
           <section
             data-testid="persona-visual-section-validation-activation"
             className="rounded-lg border border-border bg-surface p-3"
@@ -4727,9 +4785,18 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
                 <VisualWorkspaceSectionHeading
                   title="Validation and activation"
                   description={selectedIsVideo
-                    ? "Activate this reviewed video revision when ready."
+                    ? t("sidepanel:personaGarden.visuals.videoReview.activation", {
+                        defaultValue: "Review the video revision before activating it."
+                      })
                     : "Save manifest changes and explicitly activate only valid packs."}
                 />
+                {selectedIsVideo && reviewingRevision ? (
+                  <p role="status" className="mt-1 text-xs text-text-muted">
+                    {t("sidepanel:personaGarden.visuals.videoReview.validating", {
+                      defaultValue: "Validating clips and recording the revision review…"
+                    })}
+                  </p>
+                ) : null}
                 {validationErrors.length ? (
                   <div
                     data-testid="persona-visual-validation-errors"
@@ -4775,7 +4842,8 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
                   disabled={
                     validationErrors.length > 0 ||
                     selectedPack?.status === "active" ||
-                    hasCurrentReview
+                    hasCurrentReview ||
+                    (selectedIsVideo && !videoReviewConfirmed)
                   }
                   loading={reviewingRevision}
                   onClick={() => void handleReviewRevision()}

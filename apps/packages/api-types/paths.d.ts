@@ -1355,6 +1355,7 @@ export type ApiPath =
   | "/api/v1/persona/profiles/{persona_id}/visual-packs/{pack_id}/library"
   | "/api/v1/persona/profiles/{persona_id}/visual-packs/{pack_id}/manifest"
   | "/api/v1/persona/profiles/{persona_id}/visual-packs/{pack_id}/reviews"
+  | "/api/v1/persona/profiles/{persona_id}/visual-packs/{pack_id}/video-review-jobs"
   | "/api/v1/persona/profiles/{persona_id}/voice-analytics"
   | "/api/v1/persona/profiles/{persona_id}/voice-analytics/live-sessions/{session_id}"
   | "/api/v1/persona/profiles/{persona_id}/voice-commands"

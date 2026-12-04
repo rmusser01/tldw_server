@@ -247,6 +247,25 @@ describe("Persona video creator", () => {
     }))
   })
 
+  it.each([
+    ["invalid_video_canvas", "Adjust the crop or scale to fit within 1024 pixels per side."],
+    ["dsh_pet_clip_requires_key_color", "Enter the background key color for the opaque archive clips and preview again."],
+    ["video_source_expired", "The staged source expired. Choose the file again."],
+    ["video_operation_timeout", "The conversion timed out. Try a shorter clip or smaller archive."],
+    ["__proto__", "Conversion failed. Retry the job or adjust the source settings."]
+  ])("shows the recovery message for a failed conversion job with code %s", async (errorCode, message) => {
+    respond((path) => path === sourcePath + "/previews"
+      ? ok({ ...job(2, "preview", null, "failed"), error_code: errorCode })
+      : undefined)
+
+    await openWizard()
+    upload()
+    fireEvent.click(await screen.findByRole("button", { name: "Create preview" }))
+
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Retry job" })).toBeEnabled()
+  })
+
   it("reviews archive proposals without adding editable conversion controls", async () => {
     respond((path) => {
       if (path === profile + "/sources") return ok({ ...source, source_kind: "dsh_pet" })

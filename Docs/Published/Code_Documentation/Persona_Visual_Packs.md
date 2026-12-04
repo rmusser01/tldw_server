@@ -100,6 +100,18 @@ playback of a reviewed pack uses the browser's own alpha capability.
 4. Confirm the preview and save. The worker saves an inactive, reviewed
    revision. Open it and select **Activate** to switch the live Buddy.
 
+For an imported native video revision, select **Open video review** to inspect
+the fallback for each state and play a mapped clip on demand. After confirming
+the preview, select **Review revision**. The owner-scoped Jobs worker checks
+the clips and records the review for that exact revision. Select **Activate**
+once the review completes. A browser with limited alpha support can use the
+raster previews for review.
+
+API clients can start a video revision review with
+`POST /api/v1/persona/profiles/{persona_id}/visual-packs/{pack_id}/video-review-jobs`
+and `expected_version`. Read the returned Job through
+`GET /api/v1/persona/profiles/{persona_id}/visual-conversions/jobs/{job_id}`.
+
 Local video sources are limited to 64 MiB, 10 seconds, 60 fps, and 2,073,600
 pixels per frame. Output is silent VP9-alpha WebM, up to 64 MiB per clip,
 1024 pixels per side, 30 fps, and 300 frames. The server decodes representative

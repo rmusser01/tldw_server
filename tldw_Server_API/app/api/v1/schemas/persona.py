@@ -134,7 +134,7 @@ class PersonaVideoPublishRequest(PersonaVideoPreviewRequest):
 class PersonaVideoJobResponse(BaseModel):
     job_id: int
     status: str
-    operation: Literal["analyze", "preview", "publish"]
+    operation: Literal["analyze", "preview", "publish", "review"]
     result: dict[str, Any] | None = None
     error_code: str | None = None
 

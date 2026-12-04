@@ -15,7 +15,7 @@ from time import monotonic, sleep
 from typing import Any, BinaryIO
 from uuid import uuid4
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, InputError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.PersonaVisualConversion_DB import (
     PERSONA_VIDEO_SOURCE_TTL_SECONDS,
@@ -39,7 +39,7 @@ from tldw_Server_API.app.core.Persona.visual_portability.dsh_pet import (
     materialize_dsh_pet_media,
 )
 from tldw_Server_API.app.core.Persona.visual_portability.fingerprints import sha256_file
-from tldw_Server_API.app.core.Persona.visual_service import PersonaVisualService
+from tldw_Server_API.app.core.Persona.visual_service import PersonaVisualService, PersonaVisualServiceError
 from tldw_Server_API.app.core.Persona.visual_video import MAX_VISUAL_VIDEO_BYTES, MAX_VISUAL_VIDEO_DIMENSION
 from tldw_Server_API.app.core.Persona.visuals import VISUAL_STATE_IDS
 
@@ -47,6 +47,7 @@ VIDEO_JOB_TYPES = {
     "analyze": "persona_visual_analyze_source",
     "preview": "persona_visual_preview_conversion",
     "publish": "persona_visual_convert_publish",
+    "review": "persona_visual_review_video_pack",
 }
 VIDEO_EXPIRY_JOB_TYPE = "persona_visual_expire_video_source"
 VIDEO_RETRYABLE_STATUSES = frozenset({"failed", "cancelled", "quarantined"})
@@ -156,7 +157,7 @@ def enqueue_video_expiry(jobs: JobManager, source: dict[str, Any], *, preview_ke
 
 def enqueue_video_operation(
     jobs: JobManager,
-    source: dict[str, Any],
+    target: dict[str, Any],
     operation: str,
     settings: dict[str, Any],
     *,
@@ -164,16 +165,19 @@ def enqueue_video_operation(
     existing_only: bool = False,
 ) -> dict[str, Any] | None:
     """Apply owner-scoped limits and reuse equal submissions for each operation."""
-    canonical = {"operation": operation, "checksum": source["checksum"], **settings}
+    target_field = "pack_id" if operation == "review" else "source_id"
+    canonical = {"operation": operation, **settings}
+    if target_field == "source_id":
+        canonical["checksum"] = target["checksum"]
     # The owning preview Job ID is public. Its staging key may expire independently.
     request_key = (
         f"retry:{retry_of}"
         if retry_of is not None
         else settings_fingerprint({key: value for key, value in canonical.items() if key != "preview_key"})
     )
-    owner = source["user_id"]
+    owner = target["user_id"]
     job_type = VIDEO_JOB_TYPES[operation]
-    key_prefix = f"persona-video:{source['id']}:"
+    key_prefix = f"persona-video:{target['id']}:"
     idempotency_key = key_prefix + request_key
     queue = persona_visual_portability_queue()
     with jobs.scoped_rls_context(is_admin=False, domain_allowlist=PERSONA_VISUALS_DOMAIN, owner_user_id=owner):
@@ -203,15 +207,15 @@ def enqueue_video_operation(
             max_retries=1,
             payload={
                 "user_id": owner,
-                "persona_id": source["persona_id"],
-                "source_id": source["id"],
+                "persona_id": target["persona_id"],
+                target_field: target["id"],
                 "settings": canonical,
             },
             idempotency_key=idempotency_key,
             owner_scope_admission=OwnerScopeAdmissionPolicy(
                 active_statuses=("queued", "processing"),
                 active_limit=1,
-                admission_limit={"analyze": 20, "preview": 30, "publish": 8}[operation],
+                admission_limit={"analyze": 20, "preview": 30, "publish": 8, "review": 8}[operation],
                 created_after=datetime.now(timezone.utc) - timedelta(hours=1),
             ),
         )
@@ -389,33 +393,86 @@ def _publication_intent(settings: dict[str, Any]) -> str:
     )
 
 
+def require_video_review_pack(
+    db: CharactersRAGDB, *, persona_id: str, user_id: str, pack_id: str, expected_version: int,
+) -> dict[str, Any]:
+    """Require the exact owned inactive video revision at admission and execution."""
+    pack = db.get_persona_visual_pack(pack_id=pack_id, persona_id=persona_id, user_id=user_id)
+    if pack is None:
+        raise PersonaVisualServiceError("pack_not_found", "Persona visual pack not found for user.")
+    if pack["version"] != expected_version:
+        raise PersonaVisualServiceError("review_conflict", "Persona visual pack version changed before review.")
+    if pack["renderer_type"] != "video_clips" or pack["status"] not in {"draft", "review"}:
+        raise PersonaVisualServiceError("review_conflict", "An inactive video revision is required for review.")
+    return pack
+
+
+def _run_video_review_job(
+    db: CharactersRAGDB, payload: dict[str, Any], cancelled: Callable[..., bool],
+) -> dict[str, Any]:
+    expected_version = payload["settings"]["expected_version"]
+    if type(expected_version) is not int or expected_version < 1:
+        raise ValueError("invalid_video_job_binding")
+    scope = {key: payload[key] for key in ("pack_id", "persona_id", "user_id")}
+
+    def ensure_live_attempt() -> None:
+        if cancelled(fresh=True):
+            raise ValueError("video_job_inactive")
+
+    try:
+        require_video_review_pack(db, **scope, expected_version=expected_version)
+        review = db.get_persona_visual_pack_current_review(**scope)
+        if review is None:
+            review = PersonaVisualService(db).review_pack(
+                pack_id=scope["pack_id"], user_id=scope["user_id"], reviewer_user_id=scope["user_id"],
+                expected_version=expected_version, cancelled=cancelled, ensure_live_attempt=ensure_live_attempt,
+            )
+        else:
+            # A previous attempt may have committed the review before acknowledging the Job.
+            if review["pack_version"] != expected_version:
+                raise ValueError("review_conflict")
+            ensure_live_attempt()
+    except PersonaVisualServiceError as exc:
+        raise ValueError(exc.code) from exc
+    except (ConflictError, InputError) as exc:
+        raise ValueError("review_conflict") from exc
+    return {
+        "pack_id": scope["pack_id"], "review_id": review["id"],
+        "fingerprint": review["fingerprint"], "version": review["pack_version"],
+    }
+
+
 def execute_video_job(db: CharactersRAGDB, jobs: JobManager, job: dict[str, Any]) -> dict[str, Any]:
     """Run a leased owner operation in the worker's bounded media lane."""
     payload = job["payload"]
+    owner = payload["user_id"]
+    if job.get("owner_user_id") != owner:
+        raise ValueError("invalid_video_job_binding")
     store = PersonaVideoStore(db)
-    source = store.get_source(
-        payload["source_id"],
-        persona_id=payload["persona_id"],
-        user_id=payload["user_id"],
-        include_inactive=True,
-    )
-    if source is None or job.get("owner_user_id") != source["user_id"]:
-        raise ValueError("conversion_source_not_found")
-    if job["job_type"] == VIDEO_EXPIRY_JOB_TYPE:
-        preview_key = payload.get("preview_key")
-        if preview_key is None:
-            clean_video_source(store, source, expired_only=True)
-        else:
-            root = video_stage_directory(source["user_id"], source["id"])
-            try:
-                with _lock_video_stage(root, lambda: False):
-                    _discard_staged_preview(root, preview_key)
-            except FileNotFoundError:
-                pass
-        return {}
+    source = None
+    if job["job_type"] != VIDEO_JOB_TYPES["review"]:
+        source = store.get_source(
+            payload["source_id"], persona_id=payload["persona_id"], user_id=owner, include_inactive=True,
+        )
+        if source is None:
+            raise ValueError("conversion_source_not_found")
+        if job["job_type"] == VIDEO_EXPIRY_JOB_TYPE:
+            preview_key = payload.get("preview_key")
+            if preview_key is None:
+                clean_video_source(store, source, expired_only=True)
+            else:
+                root = video_stage_directory(owner, source["id"])
+                try:
+                    with _lock_video_stage(root, lambda: False):
+                        _discard_staged_preview(root, preview_key)
+                except FileNotFoundError:
+                    pass
+            return {}
     settings = payload["settings"]
     operation = settings["operation"]
-    if VIDEO_JOB_TYPES.get(operation) != job["job_type"] or settings["checksum"] != source["checksum"]:
+    if VIDEO_JOB_TYPES.get(operation) != job["job_type"] or (
+        source is not None and settings["checksum"] != source["checksum"]
+    ):
         raise ValueError("invalid_video_job_binding")
     proof_until = 0.0
     permitted = False
@@ -427,17 +484,19 @@ def execute_video_job(db: CharactersRAGDB, jobs: JobManager, job: dict[str, Any]
         if tick >= deadline:
             raise ValueError("video_operation_timeout")
         if fresh or tick >= proof_until:
-            permitted = _has_attempt(jobs, job, source["user_id"])
+            permitted = _has_attempt(jobs, job, owner)
             proof_until = tick + 0.4
         return not permitted
 
     with jobs.scoped_rls_context(
         is_admin=False,
         domain_allowlist=PERSONA_VISUALS_DOMAIN,
-        owner_user_id=source["user_id"],
+        owner_user_id=owner,
     ):
         if cancelled(fresh=True):
             raise ValueError("video_job_inactive")
+        if source is None:
+            return _run_video_review_job(db, payload, cancelled)
         intent = _publication_intent(settings) if operation == "publish" else ""
         if intent:
             prior = store.get_publication(source=source, intent=intent, authority_uuid=source["id"])

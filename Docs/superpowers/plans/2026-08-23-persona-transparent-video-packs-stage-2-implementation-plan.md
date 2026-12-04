@@ -125,3 +125,37 @@ activatable inactive pack with nine state mappings and one asset.
   changed-path ESLint, and Git diff checks passed. Bandit reported zero
   findings across 27 production files. The OpenAPI export matches the
   committed fingerprint and all 2174 client paths.
+
+## PR #4392 review follow-up
+
+Qodo reported that the workspace ran out of credits. The Superpowers
+independent review found gaps in publish retry replay, native import review,
+activation latency, raster action completion, clip alignment, and conversion
+failure messages. The requester waived the human-written Change summary for
+this PR.
+
+An explicit retry now has a stable identity linked to the unsuccessful Job.
+An exact publish replay finds the current attempt even after staging cleanup.
+A failed clip can complete through an authored raster action, while an action
+with only an implicit idle raster reports failure. Video and raster use the
+same centered dock bounds.
+
+Imported revisions show the fallback for each state and preview selected
+clips on demand. The manual review runs in the existing owner-scoped Jobs
+worker. Activation rechecks stored bytes against the exact durable review
+fingerprint and uses the existing versioned write. ADR-003 governs the Job
+integration and proposed ADR-121 governs the media and activation boundary.
+
+The focused backend review and conversion run passed 49 tests, including
+ownership, retry lineage, replay, revision conflicts, and cancellation
+rollback. A 32-clip in-process HTTP smoke test returned 202 in 0.35 seconds.
+The leased worker took 11.7 seconds to validate the media and the status
+endpoint returned the exact revision receipt. The activation verification
+also rejected changed clip bytes and kept the previous pack active. Chromium
+measured equal raster and video bounds before and after playback. The
+OpenAPI export now matches 2175 paths and 3367 schemas.
+
+All 217 focused Buddy, Persona Garden, and client tests passed with the
+existing timeout after the concurrent typecheck finished. Both WebUI
+typechecks, the published guide byte comparison, strict MkDocs, and the
+scoped Bandit scan passed.

@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto"
 import React from "react"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import * as personaVideoPlayback from "@/components/Common/PersonaBuddy/personaVideoPlayback"
 import { asPersonaVisualCustomStateId, PERSONA_VISUAL_BUILTIN_STATES } from "@/types/persona-visuals"
 
 const mocks = vi.hoisted(() => ({
@@ -240,6 +242,65 @@ const makeVisualPack = (
   version: 3
 })
 
+const visualPacksPath = "/api/v1/persona/profiles/persona-1/visual-packs"
+const importedVideoPackPath = `${visualPacksPath}/imported-video`
+const importedVideoAssetPath = (id: string) => `${importedVideoPackPath}/assets/${id}/content`
+
+const makeImportedVideoPack = () => {
+  const rasterBytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+  const videoBytes = Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3)
+  const assetResponses = new Map<string, ArrayBuffer>()
+  const asset = (id: string, video = false) => {
+    const url = importedVideoAssetPath(id)
+    const bytes = video ? videoBytes : rasterBytes
+    assetResponses.set(url, bytes.buffer)
+    return {
+      ...visualAssets[0], id, url,
+      pack_id: "imported-video",
+      asset_role: video ? "video_clip" : "still_pose",
+      original_filename: `${id}.${video ? "webm" : "png"}`,
+      mime_type: video ? "video/webm" : "image/png",
+      duration_ms: video ? 1400 : null,
+      byte_size: bytes.byteLength,
+      checksum_sha256: createHash("sha256").update(bytes).digest("hex")
+    }
+  }
+  const pack = {
+    ...makeVisualPack({ id: "imported-video", title: "Imported native video" }),
+    version: 1,
+    manifest_version: 1,
+    renderer_type: "video_clips",
+    provenance: "imported",
+    review: null,
+    companion_behavior: {
+      schema_version: 1,
+      entries: [{ state: "reaction.click.wave", trigger: "click", category: "reaction" }]
+    },
+    manifest: {
+      manifest_version: 1,
+      renderer_type: "video_clips",
+      states: { idle: { animation_id: "rest" }, "reaction.click.wave": { animation_id: "wave" } },
+      animations: {
+        rest: { asset_id: "rest-clip", loop: true, alignment: { baseline: 0.92 } },
+        wave: { asset_id: "greeting-clip", loop: false, alignment: { baseline: 0.92 } }
+      },
+      fallback_manifest: {
+        manifest_version: 1,
+        renderer_type: "sprite_frames",
+        states: Object.fromEntries(PERSONA_VISUAL_BUILTIN_STATES.map((state) => [state, { animation_id: `fallback-${state}` }])),
+        animations: Object.fromEntries(PERSONA_VISUAL_BUILTIN_STATES.map((state) => [
+          `fallback-${state}`, { frames: [{ asset_id: `still-${state}` }], frame_rate: 1, loop: false }
+        ]))
+      }
+    },
+    assets: [
+      ...PERSONA_VISUAL_BUILTIN_STATES.map((state) => asset(`still-${state}`)),
+      asset("rest-clip", true), asset("greeting-clip", true)
+    ]
+  }
+  return { pack, assetResponses }
+}
+
 describe("VisualPackEditor", () => {
   beforeEach(() => {
     vi.restoreAllMocks()
@@ -362,6 +423,158 @@ describe("VisualPackEditor", () => {
     await waitFor(() => expect(screen.getByTestId("persona-visual-export-status")).toHaveTextContent("pending"))
     const fallbackExport = mocks.fetchWithAuth.mock.calls.find(([path]) => path.endsWith("/new-video/export"))
     expect(parseJsonBody(fallbackExport?.[1]?.body)).toEqual({ chatbook_fallback: true })
+  })
+
+  it("previews native import fallbacks and a selected clip before reviewing and activating the draft", async () => {
+    const { pack, assetResponses } = makeImportedVideoPack()
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) =>
+      blob.type === "video/webm" ? "blob:review-clip" : "blob:review-raster")
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined)
+    vi.spyOn(personaVideoPlayback, "probePersonaVideoAlpha").mockResolvedValue(true)
+    vi.spyOn(personaVideoPlayback, "waitForPersonaVideoFrame").mockResolvedValue(undefined)
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+    const archivePreview = {
+      preview_id: "native-preview", job_id: "native-preview-job", operation: "import_preview",
+      target_persona_id: "persona-1", status: "queued", stage: "queued"
+    }
+    const commit = {
+      job_id: "native-import-job", operation: "import_commit", target_persona_id: "persona-1",
+      preview_id: archivePreview.preview_id, status: "queued", stage: "queued"
+    }
+    const fingerprint = "a".repeat(64)
+    const reviewed = {
+      ...pack, status: "review", review: { id: "native-review", pack_version: 1, fingerprint }
+    }
+    const reviewJobStart = `${importedVideoPackPath}/video-review-jobs`
+    const reviewJobPath = "/api/v1/persona/profiles/persona-1/visual-conversions/jobs/41"
+    let imported = false
+
+    mocks.fetchWithAuth.mockImplementation((path: string, init?: { method?: string }) => {
+      const bytes = assetResponses.get(path)
+      if (bytes) return okBinaryResponse(bytes)
+      if (path === visualPacksPath) return okResponse({ packs: imported ? [pack] : [], active_pack: null })
+      if (path === `${visualPacksPath}/import-previews`) return okResponse(archivePreview)
+      if (path === `${visualPacksPath}/import-previews/native-preview`) {
+        return okResponse({
+          ...archivePreview, status: "completed", stage: "completed",
+          schema_version: "persona_visual_pack.v1", archive_sha256: "archive-sha",
+          canonical_payload_fingerprint: "archive-fingerprint",
+          bundle_summary: { pack_title: pack.title, renderer_type: "video_clips", asset_count: 11 },
+          proposed_plan: { target_mode: "create_new" }, validation_warnings: [], required_choices: [], conflicts: []
+        })
+      }
+      if (path === `${visualPacksPath}/import-previews/native-preview/commit`) return okResponse(commit)
+      if (path === `${visualPacksPath}/imports/native-import-job`) {
+        imported = true
+        return okResponse({ ...commit, status: "completed", stage: "completed", pack_id: pack.id })
+      }
+      if (path === reviewJobStart) return okResponse({ job_id: 41, operation: "review", status: "queued" })
+      if (path === reviewJobPath) {
+        return okResponse({ job_id: 41, operation: "review", status: "completed",
+          result: { pack_id: pack.id, review_id: reviewed.review.id, fingerprint, version: 1 } })
+      }
+      if (path === importedVideoPackPath) return okResponse(reviewed)
+      if (path === `${importedVideoPackPath}/activate`) return okResponse({ ...reviewed, status: "active" })
+      return mockVisualPackBackgroundGet(path, init?.method || "GET") ?? okResponse([])
+    })
+
+    render(<VisualPackEditor selectedPersonaId="persona-1" selectedPersonaName="Garden Helper" isActive />)
+    fireEvent.change(await selectNativeImportSource(), {
+      target: { files: [new File(["archive"], "native.tldw-persona-vpack", { type: "application/octet-stream" })] }
+    })
+    fireEvent.click(screen.getByTestId("persona-visual-import-preview-button"))
+    fireEvent.click(await screen.findByTestId("persona-visual-import-preview-refresh-button"))
+    const commitButton = await screen.findByTestId("persona-visual-import-commit-button")
+    await waitFor(() => expect(commitButton).toBeEnabled())
+    fireEvent.click(commitButton)
+    await waitFor(() => expect(screen.getByTestId("persona-visual-import-commit-refresh-button")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("persona-visual-import-commit-refresh-button"))
+    await waitFor(() => expect(screen.getByTestId("persona-visual-pack-select")).toHaveValue(pack.id))
+
+    const reviewSection = await screen.findByRole("region", { name: "Video and fallback review" })
+    fireEvent.click(screen.getByRole("button", { name: "Open video review" }))
+    expect(reviewSection).toHaveFocus()
+    const reviewPanel = within(reviewSection)
+    expect(await reviewPanel.findByRole("img", { name: "Visual preview" })).toHaveAttribute("src", "blob:review-raster")
+    const statePicker = reviewPanel.getByRole("combobox", { name: "State to preview" })
+    const builtInStates = ["idle", "wake_armed", "listening", "thinking", "speaking", "tool_running", "approval_needed", "error", "offline"]
+    expect(reviewPanel.getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual([
+      ...builtInStates, "reaction.click.wave"
+    ])
+    for (const state of builtInStates) {
+      fireEvent.change(statePicker, { target: { value: state } })
+      await waitFor(() => expect(reviewPanel.getByRole("img", { name: "Visual preview" })).toHaveAttribute("data-visual-state", state))
+      expect(mocks.fetchWithAuth).toHaveBeenCalledWith(importedVideoAssetPath(`still-${state}`), expect.objectContaining({
+        responseType: "arrayBuffer", maxResponseBytes: 8
+      }))
+    }
+    fireEvent.change(statePicker, { target: { value: "reaction.click.wave" } })
+    expect(reviewPanel.getByText("greeting-clip.webm")).toBeVisible()
+    expect(reviewPanel.getByText("fallback-idle")).toBeVisible()
+    await waitFor(() => expect(reviewPanel.getByRole("img", { name: "Visual preview" })).toHaveAttribute("data-visual-state", "reaction.click.wave"))
+    expect(mocks.fetchWithAuth.mock.calls.some(([path]) => path.endsWith("-clip/content"))).toBe(false)
+
+    const review = screen.getByTestId("persona-visual-review-button")
+    const activate = screen.getByTestId("persona-visual-activate-button")
+    expect(review).toBeDisabled()
+    expect(activate).toBeDisabled()
+    fireEvent.click(reviewPanel.getByRole("button", { name: "Play video preview" }))
+    const video = await reviewPanel.findByTestId("persona-buddy-video")
+    await waitFor(() => expect(video).toHaveAttribute("aria-hidden", "false"))
+    expect(video).toHaveAttribute("src", "blob:review-clip")
+    expect(video).not.toHaveAttribute("loop")
+    expect(mocks.fetchWithAuth).toHaveBeenCalledWith(importedVideoAssetPath("greeting-clip"), expect.objectContaining({
+      responseType: "arrayBuffer", maxResponseBytes: 4
+    }))
+    expect(mocks.fetchWithAuth.mock.calls.some(([path]) => path === importedVideoAssetPath("rest-clip"))).toBe(false)
+    fireEvent.ended(video)
+    await waitFor(() => expect(video).not.toBeInTheDocument())
+
+    fireEvent.click(reviewPanel.getByRole("checkbox", { name: "I reviewed the fallback states and available video clips." }))
+    fireEvent.click(review)
+    await waitFor(() => expect(mocks.fetchWithAuth).toHaveBeenCalledWith(reviewJobStart, expect.objectContaining({ method: "POST" })))
+    expect(activate).toBeDisabled()
+    await waitFor(() => expect(activate).toBeEnabled())
+    expect(parseJsonBody(mocks.fetchWithAuth.mock.calls.find(([path]) => path === reviewJobStart)?.[1]?.body)).toEqual({
+      expected_version: 1
+    })
+    expect(mocks.fetchWithAuth).toHaveBeenCalledWith(reviewJobPath, expect.objectContaining({ method: "GET" }))
+    expect(mocks.fetchWithAuth.mock.calls.some(([path]) => path === `${importedVideoPackPath}/reviews`)).toBe(false)
+    expect(mocks.fetchWithAuth.mock.calls.some(([path]) => path === `${importedVideoPackPath}/activate`)).toBe(false)
+    fireEvent.click(activate)
+    await waitFor(() => expect(screen.getByTestId("persona-visual-pack-status")).toHaveTextContent("active"))
+    expect(parseJsonBody(mocks.fetchWithAuth.mock.calls.find(([path]) => path === `${importedVideoPackPath}/activate`)?.[1]?.body)).toEqual({
+      expected_version: 1, reviewed_fingerprint: fingerprint
+    })
+  })
+
+  it("allows native draft review with the raster fallback when the browser cannot present alpha video", async () => {
+    const { pack, assetResponses } = makeImportedVideoPack()
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:review-supported-raster")
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined)
+    vi.spyOn(personaVideoPlayback, "probePersonaVideoAlpha").mockResolvedValue(false)
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+    mocks.fetchWithAuth.mockImplementation((path: string, init?: { method?: string }) => {
+      const bytes = assetResponses.get(path)
+      if (bytes) return okBinaryResponse(bytes)
+      if (path === visualPacksPath) return okResponse({ packs: [pack], active_pack: null })
+      return mockVisualPackBackgroundGet(path, init?.method || "GET") ?? okResponse([])
+    })
+
+    render(<VisualPackEditor selectedPersonaId="persona-1" selectedPersonaName="Garden Helper" isActive />)
+    const reviewPanel = within(await screen.findByRole("region", { name: "Video and fallback review" }))
+    expect(await reviewPanel.findByRole("img", { name: "Visual preview" })).toHaveAttribute("src", "blob:review-supported-raster")
+    fireEvent.click(reviewPanel.getByRole("button", { name: "Play video preview" }))
+    expect(await reviewPanel.findByText("Video preview is unavailable. You can review the raster fallbacks.")).toBeVisible()
+    expect(reviewPanel.getByRole("img", { name: "Visual preview" })).toHaveAttribute("src", "blob:review-supported-raster")
+    expect(mocks.fetchWithAuth.mock.calls.some(([path]) => path.endsWith("-clip/content"))).toBe(false)
+
+    fireEvent.click(reviewPanel.getByRole("checkbox", { name: "I reviewed the fallback states and available video clips." }))
+    expect(screen.getByTestId("persona-visual-review-button")).toBeEnabled()
+    expect(screen.getByTestId("persona-visual-activate-button")).toBeDisabled()
   })
 
   it("retries a failed bundled catalog without replacing the active Buddy", async () => {

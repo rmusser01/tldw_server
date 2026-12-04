@@ -304,9 +304,10 @@ export async function getPersonaVisualRendererCapabilities(): Promise<
 
 export async function getPersonaVisualPack(
   personaId: string,
-  packId: string
+  packId: string,
+  signal?: AbortSignal
 ): Promise<PersonaVisualPack> {
-  return fetchPersonaVisualJson<PersonaVisualPack>(packPath(personaId, packId))
+  return fetchPersonaVisualJson<PersonaVisualPack>(packPath(personaId, packId), { signal })
 }
 
 export async function createPersonaVisualPack(

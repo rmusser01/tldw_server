@@ -1,5 +1,5 @@
 import { PERSONA_VIDEO_MAX_BYTES, PersonaVisualAssetError } from "@/services/persona-visual-assets"
-import { fetchPersonaVisualJson } from "@/services/persona-visuals"
+import { fetchPersonaVisualJson, PersonaVisualApiError } from "@/services/persona-visuals"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { PathOrUrl } from "@/services/tldw/openapi-guard"
 
@@ -99,6 +99,34 @@ export type PersonaVideoConversionJob = {
   }
 }[PersonaVideoConversionOperation]
 
+type PersonaVideoReviewJob = {
+  job_id: number
+  status: string
+  operation: "review"
+  result?: PersonaVideoPublishResult | null
+  error_code?: string | null
+}
+
+const activeJobStatuses = new Set(["queued", "processing", "running"])
+const retryableJobStatuses = new Set(["failed", "cancelled", "quarantined"])
+export const isPersonaVideoJobActive = (job: { status: string } | null) =>
+  Boolean(job && activeJobStatuses.has(job.status))
+export const isPersonaVideoJobRetryable = (job: { status: string } | null) =>
+  Boolean(job && retryableJobStatuses.has(job.status))
+
+export function waitForPersonaVideoJobPoll(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      window.clearTimeout(timer)
+      signal.removeEventListener("abort", finish)
+      resolve()
+    }
+    const timer = window.setTimeout(finish, 750)
+    signal.addEventListener("abort", finish, { once: true })
+    if (signal.aborted) finish()
+  })
+}
+
 type PreviewParameters = {
   controls: PersonaVideoConversionControls
   generation: number
@@ -188,6 +216,38 @@ export function retryPersonaVideoJob(personaId: string, jobId: number, signal: A
     method: "POST",
     signal
   })
+}
+
+export async function reviewPersonaVideoPack(
+  personaId: string, packId: string, expectedVersion: number, signal: AbortSignal
+): Promise<PersonaVideoPublishResult> {
+  const reviewPath = `/api/v1/persona/profiles/${encodeURIComponent(personaId)}/visual-packs/${encodeURIComponent(packId)}/video-review-jobs`
+  const requireReviewJob = (job: PersonaVideoReviewJob, expectedJobId = job?.job_id) => {
+    if (job?.operation !== "review" || job.job_id !== expectedJobId || !Number.isSafeInteger(job.job_id) || job.job_id < 1) {
+      throw new PersonaVisualApiError("Invalid video review Job")
+    }
+    return job
+  }
+  let job = requireReviewJob(await fetchPersonaVisualJson<PersonaVideoReviewJob>(reviewPath, {
+    method: "POST", body: { expected_version: expectedVersion }, signal
+  }))
+  if (isPersonaVideoJobRetryable(job)) {
+    signal.throwIfAborted()
+    job = requireReviewJob(await fetchPersonaVisualJson<PersonaVideoReviewJob>(jobPath(personaId, job.job_id) + "/retry", {
+      method: "POST", signal
+    }))
+  }
+  const jobId = job.job_id
+  while (isPersonaVideoJobActive(job)) {
+    await waitForPersonaVideoJobPoll(signal)
+    signal.throwIfAborted()
+    job = requireReviewJob(await fetchPersonaVisualJson<PersonaVideoReviewJob>(jobPath(personaId, jobId), { signal }), jobId)
+  }
+  const result = job.result
+  if (job.status !== "completed" || result?.pack_id !== packId || result.version !== expectedVersion) {
+    throw new PersonaVisualApiError("Video review failed", { detail: job.error_code })
+  }
+  return result
 }
 
 const PREVIEW_PNG_MAX_BYTES = 16 * 1024 * 1024
