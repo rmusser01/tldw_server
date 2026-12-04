@@ -1922,7 +1922,9 @@ async def run_proof_worker(root: Path, *, on_session: SessionProbe | None = None
             code = str(exc) if str(exc) in ALLOWED_WORKER_REASONS else "runtime_probe_failed"
             state.record_failure(code)
             fallback_reason = code
-        except (OSError, ValueError, TimeoutError):
+        except TimeoutError:
+            fallback_reason = "worker_timeout"
+        except (OSError, ValueError):
             fallback_reason = "worker_prerequisite_failed"
         except Exception:  # noqa: BLE001 - never persist raw callback/DB/transport errors.
             fallback_reason = "runtime_probe_failed"

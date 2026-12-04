@@ -572,7 +572,7 @@ def run_bridge(
     tmp_root: Path = CONTAINER_TMP,
     provider_address: tuple[str, int] = PROVIDER_ADDRESS,
     turn3_hold_timeout: float = _TURN3_HOLD_TIMEOUT_SEC,
-    runner_timeout: float = 110.0,
+    runner_timeout: float = 200.0,
 ) -> int:
     """Run the container-side bridge: verify OpenCode, host loopback provider, and proxy stdio."""
     bridge_token = os.environ.pop(BRIDGE_TOKEN_ENV, "")

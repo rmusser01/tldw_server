@@ -525,7 +525,8 @@ async def test_account_deactivation_denies_api_ingress_and_existing_delegation(t
         for token in (access, probe.issue_access()):
             with pytest.raises(ProbeRequestError) as rejected:
                 await probe.request("lookup", operation_id="inactive-api", access_token=token)
-            assert rejected.value.status_code in {401, 403}
+            assert rejected.value.status_code == 403
+            assert rejected.value.code == "inaccessible_owner"
 
         with pytest.raises(LinkedACPError, match="inaccessible_owner"):
             await transport.request(original)
@@ -626,7 +627,8 @@ async def test_credentials_valid_after_denies_stale_access_and_delegation_while_
 
 
 @pytest.mark.asyncio
-async def test_api_probe_enforces_shared_deadline_and_fences_before_dispatch(tmp_path):
+async def test_api_probe_enforces_shared_deadline_and_fences_before_dispatch(tmp_path, monkeypatch):
+    from tldw_Server_API.tests.Chat_Macros import acp_proof_auth
     from tldw_Server_API.tests.Chat_Macros.acp_proof_auth import ProbeRequestError, api_probe
 
     loop = asyncio.get_running_loop()
@@ -650,14 +652,14 @@ async def test_api_probe_enforces_shared_deadline_and_fences_before_dispatch(tmp
     dispatched = []
     owner_checks = []
     delay_until_expired = False
-    deadline = loop.time() + 14.0
+    offset = [0.0]
+    monkeypatch.setattr(acp_proof_auth, "_loop_now", lambda lp: lp.time() + offset[0])
+    deadline = loop.time() + 60.0
 
     async def current_owner(user_id, command):
         owner_checks.append(command.operation_id)
         if delay_until_expired:
-            remaining = deadline - loop.time()
-            if remaining > 0:
-                await asyncio.sleep(remaining + 0.05)
+            offset[0] += 61.0
         return True
 
     async def dispatch(command):
@@ -920,3 +922,112 @@ async def test_socket_receipt_records_private_dir_and_recovers_orphaned_sockets(
             bad_dir.rmdir()
         if wrong_prefix_dir.exists():
             wrong_prefix_dir.rmdir()
+
+
+def test_write_socket_receipt_closes_fd_when_fchmod_or_fdopen_fails(tmp_path, monkeypatch):
+    from tldw_Server_API.tests.Chat_Macros import acp_proof_auth
+
+    opened_fds: list[int] = []
+    closed_fds: list[int] = []
+    temp_paths: list[Path] = []
+    orig_mkstemp = acp_proof_auth.tempfile.mkstemp
+    orig_close = acp_proof_auth.os.close
+
+    def tracked_mkstemp(*args, **kwargs):
+        fd, name = orig_mkstemp(*args, **kwargs)
+        opened_fds.append(fd)
+        temp_paths.append(Path(name))
+        return fd, name
+
+    def tracked_close(fd: int) -> None:
+        closed_fds.append(fd)
+        orig_close(fd)
+
+    monkeypatch.setattr(acp_proof_auth.tempfile, "mkstemp", tracked_mkstemp)
+    monkeypatch.setattr(acp_proof_auth.os, "close", tracked_close)
+
+    try:
+
+        def fail_fchmod(_fd: int, _mode: int) -> None:
+            raise OSError("synthetic fchmod failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(acp_proof_auth.os, "fchmod", fail_fchmod)
+            with pytest.raises(OSError, match="synthetic fchmod failure"):
+                acp_proof_auth._write_socket_receipt(tmp_path / "receipt.json", tmp_path / "acpa-sock")
+
+        assert len(opened_fds) == 1
+        assert opened_fds[0] in closed_fds
+        assert not temp_paths[0].exists()
+
+        def fail_fdopen(*_args, **_kwargs):
+            raise OSError("synthetic fdopen failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(acp_proof_auth.os, "fdopen", fail_fdopen)
+            with pytest.raises(OSError, match="synthetic fdopen failure"):
+                acp_proof_auth._write_socket_receipt(tmp_path / "receipt.json", tmp_path / "acpa-sock")
+
+        assert len(opened_fds) == 2
+        assert opened_fds[1] in closed_fds
+        assert not temp_paths[1].exists()
+    finally:
+        for fd in opened_fds:
+            if fd not in closed_fds:
+                orig_close(fd)
+
+
+def test_cleanup_recorded_sockets_closes_fd_on_validation_or_fstat_error(tmp_path, monkeypatch):
+    from tldw_Server_API.tests.Chat_Macros import acp_proof_auth
+
+    opened_fds: list[int] = []
+    closed_fds: list[int] = []
+    orig_open = acp_proof_auth.os.open
+    orig_close = acp_proof_auth.os.close
+
+    def tracked_open(*args, **kwargs):
+        fd = orig_open(*args, **kwargs)
+        opened_fds.append(fd)
+        return fd
+
+    def tracked_close(fd: int) -> None:
+        closed_fds.append(fd)
+        orig_close(fd)
+
+    monkeypatch.setattr(acp_proof_auth.os, "open", tracked_open)
+    monkeypatch.setattr(acp_proof_auth.os, "close", tracked_close)
+
+    try:
+        dir_receipt = tmp_path / "dir-receipt"
+        dir_receipt.mkdir()
+        with pytest.raises(RuntimeError, match="socket_cleanup_unverified"):
+            acp_proof_auth.cleanup_recorded_sockets(dir_receipt)
+        assert len(opened_fds) == 1
+        assert opened_fds[0] in closed_fds
+
+        file_receipt = tmp_path / "receipt.json"
+        file_receipt.write_text("{}", encoding="ascii")
+
+        def fail_fstat(_fd: int):
+            raise OSError("synthetic fstat failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(acp_proof_auth.os, "fstat", fail_fstat)
+            with pytest.raises(RuntimeError, match="socket_cleanup_unverified"):
+                acp_proof_auth.cleanup_recorded_sockets(file_receipt)
+        assert len(opened_fds) == 2
+        assert opened_fds[1] in closed_fds
+
+        def fail_fdopen(*_args, **_kwargs):
+            raise OSError("synthetic fdopen failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(acp_proof_auth.os, "fdopen", fail_fdopen)
+            with pytest.raises(RuntimeError, match="socket_cleanup_unverified"):
+                acp_proof_auth.cleanup_recorded_sockets(file_receipt)
+        assert len(opened_fds) == 3
+        assert opened_fds[2] in closed_fds
+    finally:
+        for fd in opened_fds:
+            if fd not in closed_fds:
+                orig_close(fd)

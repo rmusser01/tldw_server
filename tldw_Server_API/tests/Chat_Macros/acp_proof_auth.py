@@ -147,8 +147,14 @@ def _write_socket_receipt(receipt_path: Path, socket_dir: Path) -> None:
         raise RuntimeError("socket_receipt_invalid")
     fd, tmp_name = tempfile.mkstemp(prefix=".socket-receipt-", dir=receipt_path.parent)
     try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="ascii") as handle:
+        try:
+            os.fchmod(fd, 0o600)
+            handle = os.fdopen(fd, "w", encoding="ascii")
+        except BaseException:
+            with suppress(OSError):
+                os.close(fd)
+            raise
+        with handle:
             handle.write(
                 json.dumps({"socket_dir": str(socket_dir), "sockets": ["api", "owner"]}, sort_keys=True) + "\n"
             )
@@ -234,10 +240,16 @@ def cleanup_recorded_sockets(receipt_path: Path) -> bool:
     except OSError:
         raise RuntimeError("socket_cleanup_unverified") from None
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            raise RuntimeError("socket_cleanup_unverified")
-        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise RuntimeError("socket_cleanup_unverified")
+            handle = os.fdopen(fd, "r", encoding="utf-8")
+        except BaseException:
+            with suppress(OSError):
+                os.close(fd)
+            raise
+        with handle:
             raw = handle.read(4097)
     except OSError:
         raise RuntimeError("socket_cleanup_unverified") from None
@@ -282,10 +294,14 @@ def _check_scope(command: OwnerCommand, scope: dict[str, str | int]) -> None:
         raise LinkedACPError("unsupported_owner_command")
 
 
+def _loop_now(loop: asyncio.AbstractEventLoop) -> float:
+    return loop.time()
+
+
 def _remaining_deadline(deadline: float | None, loop: asyncio.AbstractEventLoop) -> float | None:
     if deadline is None:
         return None
-    remaining = deadline - loop.time()
+    remaining = deadline - _loop_now(loop)
     if remaining <= 0:
         raise TimeoutError
     return remaining
@@ -498,7 +514,7 @@ async def api_probe(
                 def _check_gate() -> None:
                     if fenced:
                         raise LinkedACPError("inaccessible_owner")
-                    if deadline is not None and loop.time() >= deadline:
+                    if deadline is not None and _loop_now(loop) >= deadline:
                         raise LinkedACPError("owner_timeout")
 
                 async def verify(command: OwnerCommand) -> bool:

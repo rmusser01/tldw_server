@@ -6,6 +6,7 @@ import ast
 import asyncio
 import hashlib
 import http.client
+import inspect
 import io
 import json
 import os
@@ -2146,3 +2147,31 @@ def test_docker_run_uses_pinned_timeout_and_cli_hints_without_leaking_host_env(t
     }
     assert "HOST_DOCKER_ENV_SHOULD_DROP" not in captured["env"]
     assert "DOCKER_CONTEXT" not in captured["env"]
+
+
+def test_bridge_runner_timeout_exceeds_worker_run_timeout():
+    h = _harness()
+    b = _bridge()
+    default_timeout = inspect.signature(b.run_bridge).parameters["runner_timeout"].default
+    assert default_timeout > h.WORKER_RUN_TIMEOUT_SECONDS
+    assert default_timeout < h.WORKER_PROCESS_TIMEOUT_SECONDS
+
+
+async def test_worker_timeout_error_records_worker_timeout_reason(tmp_path, monkeypatch):
+    h = _harness()
+    _install_minimal_parent_child_doubles(tmp_path, monkeypatch)
+
+    async def slow_child(_root, _docker, _jm, _acq, _state):
+        await asyncio.sleep(1.0)
+
+    monkeypatch.setattr(h, "WORKER_RUN_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(h, "_run_child_live_proof", slow_child)
+
+    await h.run_proof_worker(tmp_path)
+
+    worker_result = json.loads((tmp_path / "worker-result.json").read_text(encoding="utf-8"))
+    assert worker_result["status"] == "blocked"
+    assert worker_result["reason"] == "worker_timeout"
+    assert worker_result["failure_phase"] is None
+    assert worker_result["recovery_required"] is False
+    assert worker_result["observations"]["jobs_completed"] is False
