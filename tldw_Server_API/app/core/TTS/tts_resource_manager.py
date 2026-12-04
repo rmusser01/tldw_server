@@ -3,6 +3,7 @@
 #
 # Imports
 import asyncio
+import concurrent.futures
 import gc
 import os
 import sys
@@ -10,7 +11,6 @@ import threading
 import time
 import weakref
 from collections import OrderedDict
-from concurrent.futures import Future
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from enum import Enum
@@ -1133,7 +1133,7 @@ _resource_manager: Optional[TTSResourceManager] = None
 # Keep ownership through partial startup or shutdown so cleanup can be retried.
 _manager_shutdown: Optional[tuple[TTSResourceManager, asyncio.AbstractEventLoop]] = None
 _manager_state_lock = threading.Lock()
-_manager_transition: Optional[Future[None]] = None
+_manager_transition: Optional[concurrent.futures.Future[None]] = None
 
 
 @asynccontextmanager
@@ -1144,7 +1144,7 @@ async def _manager_lifecycle():
         with _manager_state_lock:
             previous = _manager_transition
             if previous is None:
-                transition = _manager_transition = Future()
+                transition = _manager_transition = concurrent.futures.Future()
                 break
         # Each caller waits in its own loop. Cancelling a waiter must not cancel the transition.
         await asyncio.shield(asyncio.wrap_future(previous))
