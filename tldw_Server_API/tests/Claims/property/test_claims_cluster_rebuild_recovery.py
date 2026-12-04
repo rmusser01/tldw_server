@@ -1,5 +1,6 @@
 """Generated real-store replay and interleaved generation qualification."""
 
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +10,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Claims_Extraction.claims_cluster_rebuild import calculate_claim_cluster_rebuild
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.media_db.claims_cluster_rebuild_types import ClusterPublicationIdentity
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
@@ -25,11 +28,14 @@ pytestmark = pytest.mark.integration
 @given(st.permutations(range(1, 6)), st.sets(st.integers(1, 5)), st.lists(st.integers(1, 5), max_size=10))
 def test_interleaved_generations_and_duplicate_replays_preserve_latest_output(order, skips, duplicates):
     """A missing fence or replay receipt would change stored IDs/head here."""
-    with TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as env:
+    with TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as env, ExitStack() as resources:
         env.delenv("JOBS_DB_URL", raising=False)
         env.setenv("JOBS_DB_PATH", str(Path(directory) / "observer.db"))
         manager = JobManager(Path(directory) / "jobs.db")
-        db = MediaDatabase(db_path=Path(directory) / "Media_DB_v2.db", client_id="42")
+        path = Path(directory) / "Media_DB_v2.db"
+        backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path)))
+        resources.callback(backend.get_pool().close_all)
+        db = MediaDatabase(db_path=path, client_id="42", backend=backend)
         try:
             seed(db, text="A fact")
             with scoped_context(user_id=42, is_admin=False):
@@ -94,11 +100,14 @@ def test_interleaved_generations_and_duplicate_replays_preserve_latest_output(or
 def test_failed_bounded_rebuild_leaves_prior_receipt_and_output_intact(text_size, excess):
     from tldw_Server_API.app.core.DB_Management.media_db.claims_cluster_rebuild_types import ClusterRebuildStorageError
 
-    with TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as env:
+    with TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as env, ExitStack() as resources:
         env.delenv("JOBS_DB_URL", raising=False)
         env.setenv("JOBS_DB_PATH", str(Path(directory) / "observer.db"))
         manager = JobManager(Path(directory) / "jobs.db")
-        db = MediaDatabase(db_path=Path(directory) / "Media_DB_v2.db", client_id="42")
+        path = Path(directory) / "Media_DB_v2.db"
+        backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path)))
+        resources.callback(backend.get_pool().close_all)
+        db = MediaDatabase(db_path=path, client_id="42", backend=backend)
         try:
             seed(db, text="x" * (text_size + excess))
             with scoped_context(user_id=42, is_admin=False):

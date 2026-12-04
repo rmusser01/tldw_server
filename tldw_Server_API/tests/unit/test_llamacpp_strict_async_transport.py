@@ -345,6 +345,7 @@ async def test_raw_route_disconnect_retires_runtime_operation_monitor_and_real_s
         org_ids=[],
         team_ids=[],
     )
+    before = set(asyncio.all_tasks())
     async with upstream(hold=True) as (url, received, closed, payloads):
         config = {"llama_api": {"api_ip": url}}
         monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot", lambda: config)
@@ -416,7 +417,6 @@ async def test_raw_route_disconnect_retires_runtime_operation_monitor_and_real_s
             "server": ("test", 80),
             "client": ("127.0.0.1", 1),
         }
-        before = set(asyncio.all_tasks())
         task = asyncio.create_task(app(scope, messages.get, send))
         try:
             if not disconnect_before_inference:
@@ -431,8 +431,8 @@ async def test_raw_route_disconnect_retires_runtime_operation_monitor_and_real_s
                 review.list_items()["items"],
             ) == ([499], 0 if disconnect_before_inference else 1, [])
             assert len(runtimes) == 1 and runtimes[0]._closed  # nosec B101 -- Pytest checks classification, authority or resource retirement.
-            assert not [t for t in set(asyncio.all_tasks()) - before if not t.done()]  # nosec B101 -- Pytest checks classification, authority or resource retirement.
         finally:
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+    assert not [t for t in set(asyncio.all_tasks()) - before if not t.done()]  # nosec B101 -- Pytest checks classification, authority or resource retirement.

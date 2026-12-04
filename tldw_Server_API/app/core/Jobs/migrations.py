@@ -1384,8 +1384,10 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
     with contextlib.suppress(_JOBS_PATH_EXCEPTIONS):
         db_path.parent.mkdir(parents=True, exist_ok=True)
     archive_locator_verified = False
+    conn = None
     try:
-        with sqlite3.connect(db_path) as conn:
+        conn = sqlite3.connect(db_path)
+        with conn:
             # SQLite tuning for better concurrency
             try:
                 configure_sqlite_connection(
@@ -1539,4 +1541,7 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
         logger.warning("Failed to ensure Jobs schema ({})", type(e).__name__)
         if not archive_locator_verified:
             raise
+    finally:
+        if conn is not None:
+            conn.close()
     return db_path

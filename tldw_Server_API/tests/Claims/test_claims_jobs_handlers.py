@@ -5,6 +5,7 @@ import threading
 from configparser import ConfigParser
 from contextlib import contextmanager
 from datetime import date
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -889,8 +890,46 @@ async def test_review_metrics_handler_uses_captured_window_and_scoped_thread_ses
     if postgres:
         assert "db_path" not in open_kwargs
     else:
-        assert open_kwargs["db_path"].endswith("/42/Media_DB_v2.db")
+        assert Path(open_kwargs["db_path"]).parts[-2:] == ("42", "Media_DB_v2.db")
     assert events[1][3] == {"db": db, "owner_user_id": "42", "start_date": date(2026, 9, 6), "end_date": date(2026, 9, 7)}
+
+
+@pytest.mark.parametrize("path_type", [PurePosixPath, PureWindowsPath], ids=["posix", "windows"])
+@pytest.mark.parametrize(
+    "owner,filename,accepted",
+    [("42", "Media_DB_v2.db", True), ("142", "Media_DB_v2.db", False), ("42", "Other.db", False)],
+)
+@pytest.mark.parametrize(
+    "written,expected",
+    [
+        (3, {"outcome": "ok", "groups_written": 3}),
+        (0, {"outcome": "skipped", "reason": "no_activity", "groups_written": 0}),
+    ],
+)
+async def test_review_metrics_path_verdict_preserves_owner_and_filename(
+    monkeypatch,
+    path_type,
+    owner,
+    filename,
+    accepted,
+    written,
+    expected,
+):
+    """Execute the actual scoped handler test body under both pure path flavours."""
+    monkeypatch.setitem(globals(), "Path", path_type)
+    monkeypatch.setattr(
+        claims_job_handlers.DatabasePaths, "resolve_user_base_directory", lambda _owner: path_type("/owned") / owner
+    )
+    monkeypatch.setattr(claims_job_handlers.DatabasePaths, "MEDIA_DB_NAME", filename)
+    if accepted:
+        await test_review_metrics_handler_uses_captured_window_and_scoped_thread_session(
+            monkeypatch, False, written, expected
+        )
+    else:
+        with pytest.raises(AssertionError):
+            await test_review_metrics_handler_uses_captured_window_and_scoped_thread_session(
+                monkeypatch, False, written, expected
+            )
 
 
 @pytest.mark.parametrize("postgres", [False, True])

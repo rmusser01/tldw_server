@@ -1320,6 +1320,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_identity.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
               tldw_Server_API/tests/RAG_NEW/unit/test_source*.py
@@ -1633,11 +1634,13 @@ jobs:
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
+              tldw_Server_API/tests/Claims/test_chroma_existing_uri.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
               tldw_Server_API/tests/Claims/test_claims_alerts_*.py
               tldw_Server_API/tests/Claims/test_claims_alignment.py
               tldw_Server_API/tests/Claims/property/test_claims_analytics_export_state_properties.py
               tldw_Server_API/tests/Claims/property/test_claim_cluster_publication_order.py
+              tldw_Server_API/tests/Claims/property/test_claim_property_media_lifetime.py
               tldw_Server_API/tests/Claims/property/test_claims_cluster_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
@@ -3093,6 +3096,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_identity.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
               tldw_Server_API/tests/RAG_NEW/unit/test_source*.py
@@ -3408,11 +3412,13 @@ jobs:
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
+              tldw_Server_API/tests/Claims/test_chroma_existing_uri.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
               tldw_Server_API/tests/Claims/test_claims_alerts_*.py
               tldw_Server_API/tests/Claims/test_claims_alignment.py
               tldw_Server_API/tests/Claims/property/test_claims_analytics_export_state_properties.py
               tldw_Server_API/tests/Claims/property/test_claim_cluster_publication_order.py
+              tldw_Server_API/tests/Claims/property/test_claim_property_media_lifetime.py
               tldw_Server_API/tests/Claims/property/test_claims_cluster_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
@@ -4674,6 +4680,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_identity.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
               tldw_Server_API/tests/RAG_NEW/unit/test_source*.py
@@ -4989,11 +4996,13 @@ jobs:
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
+              tldw_Server_API/tests/Claims/test_chroma_existing_uri.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
               tldw_Server_API/tests/Claims/test_claims_alerts_*.py
               tldw_Server_API/tests/Claims/test_claims_alignment.py
               tldw_Server_API/tests/Claims/property/test_claims_analytics_export_state_properties.py
               tldw_Server_API/tests/Claims/property/test_claim_cluster_publication_order.py
+              tldw_Server_API/tests/Claims/property/test_claim_property_media_lifetime.py
               tldw_Server_API/tests/Claims/property/test_claims_cluster_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
@@ -6159,6 +6168,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_identity.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
               tldw_Server_API/tests/RAG_NEW/unit/test_source*.py
@@ -6474,11 +6484,13 @@ jobs:
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
+              tldw_Server_API/tests/Claims/test_chroma_existing_uri.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
               tldw_Server_API/tests/Claims/test_claims_alerts_*.py
               tldw_Server_API/tests/Claims/test_claims_alignment.py
               tldw_Server_API/tests/Claims/property/test_claims_analytics_export_state_properties.py
               tldw_Server_API/tests/Claims/property/test_claim_cluster_publication_order.py
+              tldw_Server_API/tests/Claims/property/test_claim_property_media_lifetime.py
               tldw_Server_API/tests/Claims/property/test_claims_cluster_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
@@ -7635,6 +7647,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_identity.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
               tldw_Server_API/tests/RAG_NEW/unit/test_source*.py
@@ -7950,11 +7963,13 @@ jobs:
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
+              tldw_Server_API/tests/Claims/test_chroma_existing_uri.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
               tldw_Server_API/tests/Claims/test_claims_alerts_*.py
               tldw_Server_API/tests/Claims/test_claims_alignment.py
               tldw_Server_API/tests/Claims/property/test_claims_analytics_export_state_properties.py
               tldw_Server_API/tests/Claims/property/test_claim_cluster_publication_order.py
+              tldw_Server_API/tests/Claims/property/test_claim_property_media_lifetime.py
               tldw_Server_API/tests/Claims/property/test_claims_cluster_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
