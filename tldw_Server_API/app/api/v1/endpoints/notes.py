@@ -1643,14 +1643,15 @@ def _fallback_title_from_filename(file_name: str | None) -> str | None:
     return stem[:255] if stem else None
 
 
-def _extract_json_note_rows(payload: Any) -> list[dict[str, Any]]:
+def _extract_json_note_rows(payload: Any) -> list[Any]:
+    """Keep every source row so the importer can report failures by position."""
     if isinstance(payload, list):
-        return [item for item in payload if isinstance(item, dict)]
+        return payload
     if isinstance(payload, dict):
         for key in ("notes", "data", "items", "results"):
             candidate = payload.get(key)
             if isinstance(candidate, list):
-                return [item for item in candidate if isinstance(item, dict)]
+                return candidate
         if any(key in payload for key in ("title", "content", "id", "metadata", "keywords")):
             return [payload]
     raise InputError(  # noqa: TRY003
@@ -1658,7 +1659,9 @@ def _extract_json_note_rows(payload: Any) -> list[dict[str, Any]]:
     )
 
 
-def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None = None) -> dict[str, Any]:
+def _normalize_import_note_row(row: object, fallback_title: str | None = None) -> dict[str, Any]:
+    if not isinstance(row, dict):
+        raise InputError("A note row must be a JSON object.")  # noqa: TRY003
     raw_id = row.get("id")
     note_id = str(raw_id).strip() if raw_id is not None else None
     if note_id == "":
@@ -3756,6 +3759,7 @@ async def export_notes_post_csv(
     "/import",
     response_model=NotesImportResponse,
     summary="Import notes from JSON or Markdown",
+    description="JSON row counts include invalid entries. Per-file validation errors use one-based row positions, and valid siblings can still be imported.",
     tags=["notes"],
 )
 async def import_notes(
