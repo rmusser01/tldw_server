@@ -7,12 +7,12 @@ tracking, tags, and export.
 """
 
 import asyncio
-import re
 from typing import Any
 
 from loguru import logger
 
 from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from ....Flashcards.cloze import validate_cloze_front
 from ....Utils.keyword_identity import dedupe_keywords
 from ..base import BaseModule, create_tool_definition
 from ..disk_space import get_free_disk_space_gb
@@ -329,7 +329,7 @@ class FlashcardsModule(BaseModule):
                 raise ValueError("back must be 1..10000 chars")
             model_type = arguments.get("model_type", "basic")
             if model_type == "cloze":
-                self._validate_cloze_front(front)
+                validate_cloze_front("cloze", front)
         elif tool_name == "flashcards.create_bulk":
             cards = arguments.get("cards")
             if not isinstance(cards, list) or not (1 <= len(cards) <= 100):
@@ -344,7 +344,7 @@ class FlashcardsModule(BaseModule):
                 if not isinstance(back, str) or not (1 <= len(back) <= 10000):
                     raise ValueError(f"card[{i}].back must be 1..10000 chars")
                 if card.get("model_type") == "cloze":
-                    self._validate_cloze_front(front)
+                    validate_cloze_front("cloze", front)
         elif tool_name == "flashcards.update":
             card_uuid = arguments.get("card_uuid")
             if not isinstance(card_uuid, str) or not card_uuid.strip():
@@ -359,7 +359,7 @@ class FlashcardsModule(BaseModule):
             if "model_type" in updates and updates["model_type"] == "cloze":
                 front = updates.get("front")
                 if front:
-                    self._validate_cloze_front(front)
+                    validate_cloze_front("cloze", front)
         elif tool_name == "flashcards.delete":
             card_uuid = arguments.get("card_uuid")
             if not isinstance(card_uuid, str) or not card_uuid.strip():
@@ -388,11 +388,6 @@ class FlashcardsModule(BaseModule):
             fmt = arguments.get("format", "csv")
             if fmt not in {"csv", "tsv", "apkg"}:
                 raise ValueError("format must be csv, tsv, or apkg")
-
-    def _validate_cloze_front(self, front: str) -> None:
-        """Validate cloze deletion format: must contain {{cN::...}} pattern."""
-        if not re.search(r'\{\{c\d+::', front):
-            raise ValueError("Cloze card front must contain {{cN::...}} pattern (e.g., {{c1::answer}})")
 
     def _validate_tags(self, tags: Any) -> None:
         if not isinstance(tags, list):
@@ -482,18 +477,19 @@ class FlashcardsModule(BaseModule):
         db = self._open_db(context)
         try:
             workspace_id = self._workspace_id_from_context(context)
-            decks = db.flashcard_store.list_decks(
+            decks, total = db.flashcard_store.list_decks_with_total(
                 limit=limit,
                 offset=offset,
                 include_deleted=include_deleted,
                 workspace_id=workspace_id,
                 include_workspace_items=True,
             )
+            page_end = offset + len(decks)
             return {
                 "decks": decks,
-                "total": len(decks),
-                "has_more": len(decks) >= limit,
-                "next_offset": offset + len(decks) if len(decks) >= limit else None,
+                "total": total,
+                "has_more": page_end < total,
+                "next_offset": page_end if page_end < total else None,
             }
         finally:
             try:

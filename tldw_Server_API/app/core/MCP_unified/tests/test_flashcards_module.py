@@ -33,13 +33,13 @@ class FakeFlashcardsDB:
         }
         return deck_id
 
-    def list_decks(self, limit=100, offset=0, include_deleted=False, workspace_id=None, include_workspace_items=False):
+    def list_decks_with_total(self, limit=100, offset=0, include_deleted=False, workspace_id=None, include_workspace_items=False):
         decks = list(self.decks.values())
         if workspace_id is not None:
             decks = [deck for deck in decks if deck.get("workspace_id") == workspace_id]
         elif not include_workspace_items:
             decks = [deck for deck in decks if deck.get("workspace_id") is None]
-        return decks[offset: offset + limit]
+        return decks[offset: offset + limit], len(decks)
 
     def get_deck(self, deck_id: int):
         return self.decks.get(deck_id)
