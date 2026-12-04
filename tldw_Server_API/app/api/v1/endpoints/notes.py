@@ -1659,9 +1659,7 @@ def _extract_json_note_rows(payload: Any) -> list[Any]:
     )
 
 
-def _normalize_import_note_row(row: object, fallback_title: str | None = None) -> dict[str, Any]:
-    if not isinstance(row, dict):
-        raise InputError("A note row must be a JSON object.")  # noqa: TRY003
+def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None = None) -> dict[str, Any]:
     raw_id = row.get("id")
     note_id = str(raw_id).strip() if raw_id is not None else None
     if note_id == "":
@@ -3821,6 +3819,8 @@ async def import_notes(
                     file_result.detected_notes = len(raw_rows)
                     for row_index, row in enumerate(raw_rows, start=1):
                         try:
+                            if not isinstance(row, dict):
+                                raise InputError("A note row must be a JSON object.")  # noqa: TRY003
                             parsed_notes.append(_normalize_import_note_row(row, fallback_title=fallback_title))
                         except _NOTES_NONCRITICAL_EXCEPTIONS as row_err:
                             file_result.failed_count += 1
