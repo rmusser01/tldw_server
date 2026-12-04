@@ -7,7 +7,7 @@ import json
 import sqlite3
 from contextlib import ExitStack, closing
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -95,6 +95,28 @@ def reader(monkeypatch):
     return state
 
 
+def _pdf_storage_stub(content: bytes):
+    async def exists(_path):
+        return True
+
+    async def get_size(_path):
+        return len(content)
+
+    async def retrieve(_path):
+        return io.BytesIO(content)
+
+    return SimpleNamespace(exists=exists, get_size=get_size, retrieve=retrieve)
+
+
+def _count_calls(fn):
+    def wrapped(*args, **kwargs):
+        wrapped.call_count += 1
+        return fn(*args, **kwargs)
+
+    wrapped.call_count = 0
+    return wrapped
+
+
 @pytest.mark.asyncio
 async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, reader, monkeypatch):
     db, ident = database("pdf", media_type="pdf", content="0123456789" * 100)
@@ -114,13 +136,9 @@ async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, read
         (ident, str(uuid4()), db.client_id),
         commit=True,
     )
-    storage = SimpleNamespace(
-        exists=AsyncMock(return_value=True),
-        get_size=AsyncMock(return_value=len(content)),
-        retrieve=AsyncMock(side_effect=lambda path: io.BytesIO(content)),
-    )
+    storage = _pdf_storage_stub(content)
     monkeypatch.setattr(navigation._Storage, "get_storage_backend", lambda: storage)
-    parse = Mock(wraps=navigation._extract_pdf_outline)
+    parse = _count_calls(navigation._extract_pdf_outline)
     monkeypatch.setattr(navigation, "_extract_pdf_outline", parse)
     base = f"/api/v1/media/{ident}/navigation"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
