@@ -886,8 +886,8 @@
   },
   "tldw_Server_API.app.core.http_client:_fetch_httpx_response": {
     "lines": 376,
-    "params": 19,
-    "reason": "TASK-15430 controller-approved measured security-observer growth: 373/18 -> 376/19; forwards parent transfer accounting into synchronous httpx response chunks."
+    "params": 20,
+    "reason": "73812d9fc2: request_slot paces each attempt inside the retry loop (TASK-15721.2571)"
   },
   "tldw_Server_API.app.core.http_client:fetch": {
     "lines": 435,
