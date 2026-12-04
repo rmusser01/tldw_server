@@ -16,7 +16,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from loguru import logger
 
 import tldw_Server_API.app.core.LLM_Calls.adapter_registry as llm_adapter_registry
-from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import users_own_key_credentials
 from tldw_Server_API.app.core.Chat.provider_manager import get_provider_manager
 from tldw_Server_API.app.core.config_llm_providers import (
     ALL_SUPPORTED_PROVIDER_NAMES_LIST,
@@ -87,6 +86,7 @@ from tldw_Server_API.app.core.Security.egress import (
     URLPolicyResult,
 )
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
 import tldw_Server_API.app.core.Image_Generation.listing as _listing
 import tldw_Server_API.app.core.LLM_Calls.provider_model_inventory as _provider_model_inventory
 import tldw_Server_API.app.core.LLM_Calls.provider_readiness as __provider_readiness
@@ -885,6 +885,43 @@ def _unavailable_provider_listing() -> dict[str, Any]:
     }
 
 
+def _finalize_provider_listing(
+    config_parser: configparser.ConfigParser,
+    providers: list[dict[str, Any]],
+    warnings: list[str],
+    invalid_configured_providers: set[str],
+    *,
+    commercial_listings_available: bool,
+) -> dict[str, Any]:
+    """Assemble the final provider catalog payload from collected provider entries."""
+    default_api = 'openai'
+    if config_parser.has_section('API') and config_parser.has_option('API', 'default_api'):
+        default_api = config_parser.get('API', 'default_api', fallback='openai')
+
+    listing: dict[str, Any] = {
+        'providers': providers,
+        'default_provider': (
+            None if _normalize_catalog_provider_for_chat(default_api) in invalid_configured_providers else default_api
+        ),
+        'total_configured': sum(
+            1 for provider in providers
+            if provider['is_configured'] and provider['readiness_reason_code'] != 'provider_disabled'
+        ),
+    }
+    if warnings:
+        listing['warnings'] = warnings
+        if invalid_configured_providers and not any(
+            provider['is_configured'] or provider['readiness_reason_code'] == 'provider_disabled'
+            for provider in providers
+        ):
+            # Retain the existing sanitized error when there is no usable configured provider.
+            listing['providers'] = []
+            listing['error'] = 'No configured provider has valid generation settings.'
+    if not commercial_listings_available:
+        listing['error'] = 'Provider credential store is unavailable.'
+    return listing
+
+
 def get_configured_providers(
     include_deprecated: bool = False,
     refresh_openrouter: bool = False,
@@ -1525,35 +1562,14 @@ def get_configured_providers(
 
             providers.append(provider_data)
 
-        # Get the default provider from config
-        default_api = 'openai'
-        if config_parser.has_section('API') and config_parser.has_option('API', 'default_api'):
-            default_api = config_parser.get('API', 'default_api', fallback='openai')
-
         # Strict policy: do not pull models from other sections.
-
-        listing: dict[str, Any] = {
-            'providers': providers,
-            'default_provider': (
-                None if _normalize_catalog_provider_for_chat(default_api) in invalid_configured_providers else default_api
-            ),
-            'total_configured': sum(
-                1 for provider in providers
-                if provider['is_configured'] and provider['readiness_reason_code'] != 'provider_disabled'
-            ),
-        }
-        if warnings:
-            listing['warnings'] = warnings
-            if invalid_configured_providers and not any(
-                provider['is_configured'] or provider['readiness_reason_code'] == 'provider_disabled'
-                for provider in providers
-            ):
-                # Retain the existing sanitized error when there is no usable configured provider.
-                listing['providers'] = []
-                listing['error'] = 'No configured provider has valid generation settings.'
-        if commercial_listings is None:
-            listing['error'] = 'Provider credential store is unavailable.'
-        return listing
+        return _finalize_provider_listing(
+            config_parser,
+            providers,
+            warnings,
+            invalid_configured_providers,
+            commercial_listings_available=commercial_listings is not None,
+        )
 
     except ByokResolutionError:
         logger.error("Provider credential store is unavailable")
@@ -1906,7 +1922,7 @@ async def _build_users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
                 disabled = True  # a store outage lists nothing on a user's key; the server's listing handles it
             if disabled:
                 continue  # a disabled provider's stored key is never touched (a lookup can refresh an OAuth token)
-            handle = await users_own_key_credentials(user_id, provider, policy=False)
+            handle = await _usage_quota_deps.users_own_key_credentials(user_id, provider, policy=False)
             if handle is not None:
                 own_keys[provider] = handle
     listing = await get_configured_providers_async(**options, own_keys=own_keys)

@@ -8,6 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
 from tldw_Server_API.app.api.v1.endpoints import llm_providers
 from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
 from tldw_Server_API.tests.LLM_Adapters.unit.test_llm_providers_optional_metadata import (
@@ -124,7 +125,7 @@ def test_unavailable_policy_snapshot_fails_closed(catalog, monkeypatch: pytest.M
     overrides.set_llm_provider_overrides_cache_for_tests({}, healthy=False)
     monkeypatch.setattr(overrides, "_schedule_override_recovery", lambda: None)
     lookup = AsyncMock()
-    monkeypatch.setattr(llm_providers, "users_own_key_credentials", lookup)
+    monkeypatch.setattr(usage_quota_deps, "users_own_key_credentials", lookup)
 
     response = client.get(route)
     assert response.status_code == 200
