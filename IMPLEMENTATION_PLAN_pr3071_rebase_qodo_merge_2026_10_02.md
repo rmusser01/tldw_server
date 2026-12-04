@@ -5508,14 +5508,49 @@ and shard assignments, then exact-head hosted checks if published.
 - [x] Correct the function and getter ratchet violations without raising
   any ceiling. Preserve the schema literals and transaction ownership,
   retrieval tenant, HTTP read budget, and sanitized billing failures.
-- [ ] Complete final local qualification and the normal union preflight.
-- [ ] Recheck current dev and exact PR head, publish normally only after
-  local qualification, and verify hosted required CI and trusted license.
-  Native acceptance must pass before arming or merging.
+- [x] Complete final local qualification and the normal union preflight:
+  36 named PostgreSQL cases, 25 backend ratchet cases on the merge
+  commit, canonical OpenAPI, and 1,289 paths through normal preflight.
+- [x] Recheck exact PR and dev heads and publish the qualified commit
+  `397127c1a4` as a normal fast-forward on PR #3071.
+- [ ] Verify required CI and the trusted license status on that exact
+  head. The audit failed before creating a job, as did the other recent
+  runs of the same workflow. No logs or job annotations were available;
+  the cause is not proven. The workflow and policy implementation are
+  unchanged. Do not cancel, dispatch or reset the required checks.
+- [ ] Verify native acceptance before arming or merging. Leave the PR
+  open and unarmed while checks or acceptance are unqualified.
 - One local Billing run fell back to the default localhost cluster. Its
   official fixture used a random disposable database, but the run is
   excluded from qualification. Billing PostgreSQL is verified only
   against the explicitly named isolated container.
+
+## Stage 87: Repair required RAG routing and diagnose trusted audit
+**Goal**: Exercise the RAG ownership regression in its required job and
+restore the trusted license result through the existing protected path.
+**Tests**: Hosted-equivalent workflow contracts, the selected RAG
+ownership test and license policy tests, and exact-head hosted readback.
+**Status**: In Progress
+
+- [x] Reproduce the one missing RAG registration in the existing
+  contract. Backend test execution itself passed on the failed head.
+- [x] Add the existing test to the classifier inventory, the pytest
+  command, and the report validator. No test is excluded or rewritten.
+- [x] Qualify the scoped correction locally: 442 hosted-equivalent
+  workflow and backlog contracts and 10 retrieval-owner cases passed.
+- [ ] Publish only through normal review and preflight; verify CI and
+  trusted license on the actual resulting head.
+- [x] Identify the trusted audit failure. The GitHub run annotation
+  confirms the default public-repository Actions event policy rejects
+  `pull_request_target` before any job starts. Neither trusted code nor
+  the license verdict ran. Queue-only audit dispatches are a different
+  event and remain functional.
+- [ ] Restore the normal audit trigger through a separately authorized
+  policy scoped to the audited workflow, or verify an authorized
+  default-branch replacement. Do not fabricate a verdict, manually
+  dispatch a required CI gate, or arm the PR to obtain a license result.
+- ADR required: no. Registration preserves the existing CI workflow
+  and merge-queue policy in ADR-063.
 - ADR required: no. Existing Jobs and database ownership
   (ADR-003, ADR-020, ADR-094), lifecycle (ADR-021), and merge queue
   (ADR-063) are unchanged. This is fixture isolation and structural
