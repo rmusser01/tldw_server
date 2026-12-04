@@ -877,6 +877,14 @@ def _resolve_commercial_listings(
         return None
 
 
+def _unavailable_provider_listing() -> dict[str, Any]:
+    """Report a credential store failure without exposing unverified providers."""
+    return {
+        'providers': [], 'default_provider': None, 'total_configured': 0,
+        'error': 'Provider credential store is unavailable.',
+    }
+
+
 def get_configured_providers(
     include_deprecated: bool = False,
     refresh_openrouter: bool = False,
@@ -898,6 +906,7 @@ def get_configured_providers(
         runtime_context = _build_runtime_context(config_parser)
         providers = []
         warnings: list[str] = []
+        invalid_configured_providers: set[str] = set()
 
         # Check if we have the required sections or env-only custom OpenAI config
         has_env_custom_openai = any(
@@ -1212,12 +1221,6 @@ def get_configured_providers(
             if not section_exists:
                 continue
 
-            try:
-                generation_metadata = configured_provider_generation_metadata(config_parser, section_name, provider_name)
-            except (ValueError, configparser.Error):
-                warnings.append(f"Invalid generation settings for {provider_name}.")
-                continue
-
             # Check if provider is configured
             is_configured = False
             endpoint_url: Optional[str] = None
@@ -1480,7 +1483,13 @@ def get_configured_providers(
                     ):
                         provider_data['endpoint'] = config_parser.get(section_name, endpoint_field, fallback='')
 
-            provider_data.update(generation_metadata)
+            try:
+                provider_data.update(configured_provider_generation_metadata(config_parser, section_name, provider_name))
+            except (ValueError, configparser.Error):
+                warnings.append(f"Invalid generation settings for {provider_name}.")
+                if provider_data['is_configured'] and provider_data['readiness_reason_code'] != 'provider_disabled':
+                    invalid_configured_providers.add(_normalize_catalog_provider_for_chat(provider_name))
+                    continue
 
             # Centralized capability diagnostics
             try:
@@ -1525,7 +1534,9 @@ def get_configured_providers(
 
         listing: dict[str, Any] = {
             'providers': providers,
-            'default_provider': default_api,
+            'default_provider': (
+                None if _normalize_catalog_provider_for_chat(default_api) in invalid_configured_providers else default_api
+            ),
             'total_configured': sum(
                 1 for provider in providers
                 if provider['is_configured'] and provider['readiness_reason_code'] != 'provider_disabled'
@@ -1533,7 +1544,10 @@ def get_configured_providers(
         }
         if warnings:
             listing['warnings'] = warnings
-            if not listing['total_configured']:
+            if invalid_configured_providers and not any(
+                provider['is_configured'] or provider['readiness_reason_code'] == 'provider_disabled'
+                for provider in providers
+            ):
                 # Retain the existing sanitized error when there is no usable configured provider.
                 listing['providers'] = []
                 listing['error'] = 'No configured provider has valid generation settings.'
@@ -1543,12 +1557,7 @@ def get_configured_providers(
 
     except ByokResolutionError:
         logger.error("Provider credential store is unavailable")
-        return {
-            'providers': [],
-            'default_provider': 'openai',
-            'total_configured': 0,
-            'error': 'Provider credential store is unavailable.',
-        }
+        return _unavailable_provider_listing()
     except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
         logger.error("Error getting configured providers")
         return {
@@ -1864,6 +1873,16 @@ def _own_key_entry(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
+    """Return only providers whose current credential policy could be resolved."""
+    try:
+        return await _build_users_listing(user_id, **options)
+    except ByokResolutionError as exc:
+        if exc.code != "credential_store_unavailable":
+            raise
+        return _unavailable_provider_listing()
+
+
+async def _build_users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
     """The provider listing for one requester, with the admin provider override applied (TASK-15583).
 
     Each commercial provider the user's own stored key serves (``users_own_key_credentials``: BYOK on, the provider
@@ -1921,7 +1940,7 @@ async def get_llm_providers(
         - providers: Catalog entries, including providers that still need credentials or an endpoint
         - default_provider: The default provider name
         - total_configured: Number of configured providers that the administrator has not disabled
-        - warnings: Providers omitted because their generation settings are invalid, when applicable
+        - warnings: Provider-specific problems with optional generation settings, when applicable
 
     A signed-in user's listing puts each provider the user's own key serves on that key (TASK-15583).
     """
@@ -1955,11 +1974,12 @@ async def get_llm_providers(
             # Best-effort; omit diagnostics_ui on failure
             pass
 
-        if result['total_configured'] == 0 and 'error' not in result:
-            logger.warning("No LLM providers are configured")
-            result.setdefault('message', 'No LLM providers are configured. Please check your config.txt file.')
+        if result['total_configured'] == 0:
             result['default_provider'] = None
-        elif result['total_configured']:
+            if 'error' not in result:
+                logger.warning("No LLM providers are configured")
+                result.setdefault('message', 'No LLM providers are configured. Please check your config.txt file.')
+        else:
             logger.info(f"Found {result['total_configured']} configured LLM providers")
         return result
 
@@ -2098,7 +2118,8 @@ async def get_models_metadata(
             flattened.append(entry)
         return {
             'models': flattened,
-            'total': len(flattened)
+            'total': len(flattened),
+            **{key: result[key] for key in ('error', 'warnings') if key in result},
         }
     except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error getting models metadata")
