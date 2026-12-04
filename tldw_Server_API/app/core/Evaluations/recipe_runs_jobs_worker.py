@@ -30,7 +30,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.core.Evaluations.recipe_evidence import compact_recipe_metadata
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import run_abtest_full
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution import (
@@ -1169,7 +1169,7 @@ def handle_recipe_run_job(
         }
 
     # Legacy interrupted runs can have durable evidence only in their report arguments.
-    running_metadata = compact_recipe_metadata(record.metadata)
+    running_metadata = dict(recover_recipe_evidence(record.recipe_id, record.metadata))
     record = record.model_copy(update={"metadata": running_metadata})
     running_metadata["jobs"] = {
         "job_id": job_id,

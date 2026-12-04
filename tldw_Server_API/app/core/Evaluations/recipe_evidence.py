@@ -1,58 +1,92 @@
-"""Structural sharing between persisted recipe evidence and public report arguments."""
+"""Share recipe evidence on disk while retaining the exact public metadata shape."""
 
 from typing import Any
 
-# The cached persona report exposes its target list under a different name.
-_TARGETS_REFERENCE = {"$ref": "#/robustness_results"}
-
-# Report argument names and their canonical locations in recipe-run metadata.
-_EVIDENCE_KEYS = (
-    ("candidate_results", "candidate_results"),
-    ("target_results", "robustness_results"),
-    ("trace_artifacts", "trace_artifacts"),
-)
+# Only entries actually omitted by this writer are restored by the reader.
+_SHARED_LISTS = "_recipe_shared_lists_v1"
+_REPORT_INPUTS = "recipe_report_inputs"
+_CANDIDATE = ("candidate_results", "candidate_results")
+_PERSONA = (("target_results", "robustness_results"), ("trace_artifacts", "trace_artifacts"))
+_SECTIONS = {
+    _REPORT_INPUTS: (_CANDIDATE, *_PERSONA),
+    "recipe_report": (("target_results", "robustness_results"),),
+}
+_CANDIDATE_RECIPES = {
+    "embeddings_model_selection",
+    "summarization_quality",
+    "rag_retrieval_tuning",
+    "rag_answer_quality",
+}
 
 
 def compact_recipe_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
-    """Keep shared evidence once on disk, preserving differing historical values."""
+    """Record exact aliases for duplicate lists; never discard differing or unpaired fields."""
+    if _SHARED_LISTS in metadata:
+        return metadata
     compact = dict(metadata)
-    inputs = compact.get("recipe_report_inputs")
-    if isinstance(inputs, dict):
-        arguments = dict(inputs)
-        for argument, key in _EVIDENCE_KEYS:
-            if argument not in arguments:
-                continue
-            evidence = arguments[argument]
-            canonical = compact.setdefault(key, evidence)
-            if canonical is evidence or canonical == evidence:
-                del arguments[argument]
-        compact["recipe_report_inputs"] = arguments
-
-    # Persona reports also expose the original per-target case evidence.
-    report = compact.get("recipe_report")
-    if isinstance(report, dict) and "target_results" in report and "robustness_results" in compact:
-        if report["target_results"] == compact["robustness_results"]:
-            compact["recipe_report"] = {**report, "target_results": _TARGETS_REFERENCE}
+    refs = {}
+    for section, fields in _SECTIONS.items():
+        original = metadata.get(section)
+        if not isinstance(original, dict):
+            continue
+        shared = []
+        for argument, key in fields:
+            nested = original.get(argument)
+            canonical = metadata.get(key)
+            if (
+                isinstance(nested, list)
+                and isinstance(canonical, list)
+                and (nested is canonical or nested == canonical)
+            ):
+                shared.append(argument)
+        if shared:
+            compact[section] = {key: value for key, value in original.items() if key not in shared}
+            refs[section] = shared
+    if refs:
+        compact[_SHARED_LISTS] = refs
     return compact
 
 
-def expand_recipe_metadata(recipe_id: str, metadata: dict[str, Any]) -> dict[str, Any]:
-    """Expose the public layout using references to already-deserialized lists."""
+def expand_recipe_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Resolve only the aliases the writer recorded, including for direct repository readers."""
+    references = metadata.get(_SHARED_LISTS)
+    if not isinstance(references, dict):
+        return metadata
     public = dict(metadata)
-    inputs = public.get("recipe_report_inputs")
-    if isinstance(inputs, dict):
-        arguments = dict(inputs)
-        fields = _EVIDENCE_KEYS[1:] if recipe_id == "persona_dialogue_tree_robustness" else _EVIDENCE_KEYS[:1]
+    resolved = False
+    for section, fields in _SECTIONS.items():
+        names = references.get(section)
+        source = public.get(section)
+        if not isinstance(names, list) or not isinstance(source, dict):
+            continue
+        restored = dict(source)
         for argument, key in fields:
-            if key in public:
-                arguments.setdefault(argument, public[key])
-        public["recipe_report_inputs"] = arguments
-
-    report = public.get("recipe_report")
-    if (
-        isinstance(report, dict)
-        and report.get("target_results") == _TARGETS_REFERENCE
-        and "robustness_results" in public
-    ):
-        public["recipe_report"] = {**report, "target_results": public["robustness_results"]}
+            if argument in names and argument not in source and isinstance(public.get(key), list):
+                restored[argument] = public[key]
+                resolved = True
+        public[section] = restored
+    if resolved:
+        public.pop(_SHARED_LISTS)
     return public
+
+
+def recover_recipe_evidence(recipe_id: str, metadata: dict[str, Any]) -> dict[str, Any]:
+    """Recover interrupted built-in runs that saved evidence in only one location."""
+    inputs = metadata.get(_REPORT_INPUTS)
+    if not isinstance(inputs, dict):
+        return metadata
+    if recipe_id == "persona_dialogue_tree_robustness":
+        fields = _PERSONA
+    elif recipe_id in _CANDIDATE_RECIPES:
+        fields = (_CANDIDATE,)
+    else:
+        return metadata
+    recovered = dict(metadata)
+    arguments = dict(inputs)
+    for argument, key in fields:
+        if isinstance(inputs.get(argument), list):
+            recovered.setdefault(key, inputs[argument])
+        if isinstance(metadata.get(key), list):
+            arguments.setdefault(argument, metadata[key])
+    recovered[_REPORT_INPUTS] = arguments
+    return recovered
