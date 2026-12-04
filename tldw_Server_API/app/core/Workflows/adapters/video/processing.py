@@ -74,10 +74,6 @@ async def run_video_trim_adapter(config: dict[str, Any], context: dict[str, Any]
     except (AdapterError, OSError, RuntimeError, TypeError, ValueError):
         return {"error": "input_path_error", "trimmed": False}
 
-    start = ffmpeg_time(config, "start", "0")
-    end = ffmpeg_time(config, "end")
-    duration = ffmpeg_time(config, "duration")
-
     step_run_id = str(context.get("step_run_id") or f"video_trim_{int(time.time() * 1000)}")
     art_dir = resolve_artifacts_dir(step_run_id)
     art_dir.mkdir(parents=True, exist_ok=True)
@@ -88,6 +84,9 @@ async def run_video_trim_adapter(config: dict[str, Any], context: dict[str, Any]
     output_path = str(art_dir / f"trimmed_{name}")
 
     try:
+        start = ffmpeg_time(config, "start", "0")
+        end = ffmpeg_time(config, "end")
+        duration = ffmpeg_time(config, "duration")
         cmd = ["ffmpeg", "-y", "-i", str(resolved_input), "-ss", str(start)]
         if end:
             cmd.extend(["-to", str(end)])
@@ -272,7 +271,6 @@ async def run_video_thumbnail_adapter(config: dict[str, Any], context: dict[str,
     except (AdapterError, OSError, RuntimeError, TypeError, ValueError):
         return {"error": "input_path_error", "generated": False}
 
-    timestamp = ffmpeg_time(config, "timestamp", "00:00:05")
     width = int(config.get("width") or 320)
     height = int(config.get("height") or -1)
 
@@ -285,6 +283,7 @@ async def run_video_thumbnail_adapter(config: dict[str, Any], context: dict[str,
     output_path = str(art_dir / f"thumbnail_{resolved_input.stem}.{fmt}")
 
     try:
+        timestamp = ffmpeg_time(config, "timestamp", "00:00:05")
         if config.get("timestamp_percent") is not None and config.get("timestamp_ms") is None:
             probe = await run_checked_async(
                 ["ffprobe", "-v", "error", "-show_entries", "format=duration",
@@ -365,7 +364,7 @@ async def run_video_extract_frames_adapter(config: dict[str, Any], context: dict
         for key, option in (("start", "-ss"), ("end", "-to")):
             value = ffmpeg_time(config, key)
             if value is not None:
-                cmd.extend([option, value])
+                cmd.extend([option, str(value)])
         cmd.extend([
             "-vf", f"fps={fps}",
             "-frames:v", str(max_frames),

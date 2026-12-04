@@ -269,9 +269,18 @@ async def run_subtitle_burn_adapter(config: dict[str, Any], context: dict[str, A
         # Escape path for ffmpeg filter
         sub_path_escaped = str(resolved_subtitle).replace(":", r"\:").replace("'", r"\'")
 
-        margin_v = config.get("margin_v")
-        if margin_v is None:
+        raw_margin_v = config.get("margin_v")
+        if raw_margin_v is None:
             margin_v = 10 if position == "bottom" else 50
+        else:
+            if isinstance(raw_margin_v, bool):
+                return {"error": "invalid_margin_v", "burned": False}
+            try:
+                margin_v = int(raw_margin_v)
+            except (TypeError, ValueError):
+                return {"error": "invalid_margin_v", "burned": False}
+            if margin_v < 0:
+                return {"error": "invalid_margin_v", "burned": False}
         alignment = {"bottom": 2, "center": 5, "top": 8}[position]
         force_style = f"FontSize={font_size},MarginV={margin_v},Alignment={alignment}"
         font = config.get("font_name")
