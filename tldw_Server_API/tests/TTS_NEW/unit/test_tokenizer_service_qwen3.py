@@ -207,3 +207,37 @@ def test_load_qwen3_tokenizer_maps_rope_compat_error(monkeypatch):
 
     with pytest.raises(RuntimeError, match="KeyError: 'default' while setting rope"):
         tokenizer_service._load_qwen3_tokenizer("Qwen/Tokenizer", allow_download=False)
+
+
+@pytest.mark.asyncio
+async def test_inference_capacity_remains_bounded_through_cancellation():
+    import asyncio
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(request_id):
+        assert request_id == "capacity-check"
+        entered.set()
+        assert release.wait(10)
+
+    def submit(call):
+        return asyncio.create_task(tokenizer_service.run_tokenizer_work(call, request_id="capacity-check"))
+
+    first = submit(slow)
+    queued = []
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        first.cancel()
+        queued = [submit(lambda _request_id: 42) for _ in range(3)]
+        await asyncio.sleep(0)
+        with pytest.raises(HTTPException) as exc:
+            await submit(lambda _request_id: 99)
+        assert exc.value.status_code == 503
+        assert exc.value.detail["request_id"] == "capacity-check"
+    finally:
+        release.set()
+        await asyncio.gather(first, *queued, return_exceptions=True)
+    assert first.cancelled()
+    assert [job.result() for job in queued] == [42, 42, 42]
+    assert await submit(lambda _request_id: 1) == 1
