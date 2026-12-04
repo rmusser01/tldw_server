@@ -2435,31 +2435,19 @@ class EvaluationsDatabase:
         )
         metadata_payload = self._json_dump_mapping(metadata) if metadata is not None else None
 
-        # Run metadata can be replaced from a public view that omits a stored
-        # dataset's rows. Preserve the original array atomically on every write.
-        if metadata is None:
-            metadata_update = "?"
-        elif self.backend_type == BackendType.POSTGRESQL:
-            metadata_update = """?::jsonb || CASE
-                WHEN jsonb_typeof(metadata_json -> 'inline_dataset') = 'array'
-                THEN jsonb_build_object('inline_dataset', metadata_json -> 'inline_dataset')
-                ELSE '{}'::jsonb END"""
-        else:
-            metadata_update = """json_patch(?, CASE
-                WHEN json_valid(metadata_json) AND json_type(metadata_json, '$.inline_dataset') = 'array'
-                THEN json_object('inline_dataset', json_extract(metadata_json, '$.inline_dataset'))
-                ELSE '{}' END)"""
-
+        metadata_update, metadata_params = self._recipe_metadata_replacement(
+            metadata_payload, (("inline_dataset", "array"),)
+        )
         update_sql = """
-        UPDATE evaluation_recipe_runs
-        SET
-            status = COALESCE(?, status),
-            review_state = COALESCE(?, review_state),
-            confidence_summary_json = COALESCE(?, confidence_summary_json),
-            recommendation_slots_json = COALESCE(?, recommendation_slots_json),
-            metadata_json = COALESCE({metadata_update}, metadata_json),
-            updated_at = CURRENT_TIMESTAMP
-        WHERE run_id = ?
+            UPDATE evaluation_recipe_runs
+            SET
+                status = COALESCE(?, status),
+                review_state = COALESCE(?, review_state),
+                confidence_summary_json = COALESCE(?, confidence_summary_json),
+                recommendation_slots_json = COALESCE(?, recommendation_slots_json),
+                metadata_json = COALESCE({metadata_update}, metadata_json),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE run_id = ?
         """
         with self.get_connection() as conn:
             cursor = conn.cursor()
@@ -2471,7 +2459,7 @@ class EvaluationsDatabase:
                         review_value,
                         confidence_payload,
                         recommendation_payload,
-                        metadata_payload,
+                        *metadata_params,
                         run_id,
                     ),
                 )
@@ -2583,6 +2571,32 @@ class EvaluationsDatabase:
         else:
             payload = value
         return json.dumps(payload, sort_keys=True)
+
+    def _recipe_metadata_replacement(
+        self,
+        payload: str | None,
+        fields: tuple[tuple[str, str], ...] = (),
+    ) -> tuple[str, list[str | None]]:
+        """Build one atomic replacement that retains selected typed fields from the stored row."""
+        expression = "?"
+        params = [payload]
+        if payload is None:
+            return expression, params
+        for key, kind in fields:
+            if self.backend_type == BackendType.POSTGRESQL:
+                expression = f"""({expression})::jsonb || CASE
+                    WHEN jsonb_typeof(metadata_json -> CAST(? AS text)) = ?
+                    THEN jsonb_build_object(CAST(? AS text), metadata_json -> CAST(? AS text))
+                    ELSE '{{}}'::jsonb END"""
+                params.extend((key, kind, key, key))
+            else:
+                # The NULL path leaves the replacement alone when the stored field is absent.
+                stored = "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END"
+                expression = f"""json_set({expression},
+                    CASE WHEN json_type({stored}, ?) = ? THEN ? END, json_extract({stored}, ?))"""
+                path = f"$.{key}"
+                params.extend((path, kind, path, path))
+        return expression, params
 
     def _json_dump_mapping(self, value: Optional[dict[str, Any]]) -> Optional[str]:
         if value is None:
