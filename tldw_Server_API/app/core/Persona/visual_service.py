@@ -279,7 +279,15 @@ class PersonaVisualService:
             persona_id=persona_id,
             user_id=user_id,
         )
-        fingerprint = self._validate_and_fingerprint(pack=pack, assets=assets, user_id=user_id)
+        current_review = None
+        if pack["renderer_type"] == "video_clips":
+            current_review = self._db.get_persona_visual_pack_current_review(
+                pack_id=pack_id, persona_id=persona_id, user_id=user_id,
+            )
+        fingerprint = self._validate_and_fingerprint(
+            pack=pack, assets=assets, user_id=user_id,
+            verified_review_fingerprint=current_review["fingerprint"] if current_review else None,
+        )
         if fingerprint != str(reviewed_fingerprint or ""):
             raise PersonaVisualServiceError(
                 "stale_review",
@@ -931,6 +939,7 @@ class PersonaVisualService:
         pack: dict[str, Any],
         assets: list[dict[str, Any]],
         user_id: str,
+        verified_review_fingerprint: str | None = None,
         verified_video_checksums: set[str] | None = None,
         cancelled: Callable[[], bool] | None = None,
     ) -> str:
@@ -1010,6 +1019,16 @@ class PersonaVisualService:
                 sum(int(asset["byte_size"]) for asset in reachable_assets) > MAX_VISUAL_VIDEO_PACK_BYTES
             ):
                 raise PersonaVisualServiceError("invalid_video_assets", "Invalid video pack asset inventory.")
+        normalized_pack = {
+            **pack,
+            "manifest": reviewed_manifest,
+            "manifest_version": reviewed_manifest["manifest_version"],
+            "companion_behavior": behavior,
+        }
+        fingerprint = build_persona_visual_pack_fingerprint(normalized_pack, reachable_assets)
+        if fingerprint == verified_review_fingerprint:
+            # A matching durable review proves the clip format. Probe still checks the stored bytes.
+            verified_video_checksums = {str(assets_by_id[asset_id]["checksum_sha256"]) for asset_id in video_ids}
         enriched = self._probe_reachable_assets(
             reachable_assets, user_id=user_id, video_ids=video_ids,
             verified_video_checksums=verified_video_checksums or set(), cancelled=cancelled or (lambda: False),
@@ -1024,13 +1043,7 @@ class PersonaVisualService:
                 "Persona visual pack lacks one-frame PNG coverage for every built-in state.",
                 details={"pack_id": str(pack["id"]), "errors": list(static_validation.errors)},
             )
-        normalized_pack = {
-            **pack,
-            "manifest": manifest_validation.manifest,
-            "manifest_version": manifest_validation.manifest["manifest_version"],
-            "companion_behavior": behavior,
-        }
-        return build_persona_visual_pack_fingerprint(normalized_pack, reachable_assets)
+        return fingerprint
 
     def _probe_reachable_assets(
         self,

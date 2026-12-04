@@ -133,13 +133,13 @@ def test_invalid_conversion_controls_fail_before_encoding(options: dict) -> None
         visual_media.VisualConversionControls(**options)
 
 
-def test_stored_video_requires_reviewed_raster_and_activates_by_fingerprint(
+def test_reviewed_video_activation_reuses_media_validation_and_rechecks_bytes(
     green_clip: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The normal pack review and activation paths accept verified local video."""
-    from tldw_Server_API.app.core.Persona import visual_media
+    """An exact review avoids repeat decoding without trusting changed clips."""
+    from tldw_Server_API.app.core.Persona import visual_media, visual_service
     from tldw_Server_API.app.core.Persona.visuals import VISUAL_STATE_IDS
 
     monkeypatch.setattr(DatabasePaths, "get_user_persona_visuals_dir", lambda _: tmp_path / "assets")
@@ -202,13 +202,44 @@ def test_stored_video_requires_reviewed_raster_and_activates_by_fingerprint(
             reviewer_user_id="owner",
             expected_version=updated["version"],
         )
-        result = service.activate_pack(
-            pack_id=pack["id"],
-            persona_id=persona,
-            user_id="owner",
-            expected_version=updated["version"],
-            reviewed_fingerprint=review["fingerprint"],
+        previous = db.create_persona_visual_pack(persona_id=persona, user_id="owner", title="Prior sprite")
+        previous_png = service.create_asset_from_upload(
+            persona_id=persona, user_id="owner", pack_id=previous["id"],
+            content=still.read_bytes(), mime_type="image/png", original_filename="still.png",
         )
+        previous = db.update_persona_visual_pack_manifest(
+            pack_id=previous["id"], persona_id=persona, user_id="owner", expected_version=previous["version"],
+            manifest={
+                **manifest["fallback_manifest"],
+                "animations": {"still": {"frames": [{"asset_id": previous_png["id"]}]}},
+            },
+        )
+        previous_review = service.review_pack(
+            pack_id=previous["id"], user_id="owner", reviewer_user_id="owner", expected_version=previous["version"],
+        )
+        service.activate_pack(
+            pack_id=previous["id"], persona_id=persona, user_id="owner", expected_version=previous["version"],
+            reviewed_fingerprint=previous_review["fingerprint"],
+        )
+        monkeypatch.setattr(
+            visual_service, "validate_persona_video_output",
+            lambda *args, **kwargs: pytest.fail("activation decoded a durably reviewed video clip"),
+        )
+        activation = {
+            "pack_id": pack["id"], "persona_id": persona, "user_id": "owner",
+            "expected_version": updated["version"], "reviewed_fingerprint": review["fingerprint"],
+        }
+        stored_clip = Path(asset["storage_path"])
+        clip_bytes = stored_clip.read_bytes()
+        stored_clip.write_bytes(bytes([clip_bytes[0] ^ 1]) + clip_bytes[1:])
+        with pytest.raises(PersonaVisualServiceError) as corrupted:
+            service.activate_pack(**activation)
+        assert corrupted.value.code == "asset_checksum_mismatch"
+        active = db.get_active_persona_visual_pack(persona_id=persona, user_id="owner")
+        assert active is not None and active["id"] == previous["id"]
+
+        stored_clip.write_bytes(clip_bytes)
+        result = service.activate_pack(**activation)
         assert result["status"] == "active"
     finally:
         db.close_connection()
