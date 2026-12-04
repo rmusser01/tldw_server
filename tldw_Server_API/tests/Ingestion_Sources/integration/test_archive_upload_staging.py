@@ -341,3 +341,37 @@ async def test_cancellation_waits_for_cross_device_copy_before_discarding_files(
     async with pool.transaction() as db:
         assert not await service.list_source_artifacts(db, source_id=source_id)
     assert not (_files(storage) | _files(scratch))
+
+
+async def test_cancel_during_upload_close_discards_stage_without_waiting_for_client(tmp_path, monkeypatch):
+    closing = asyncio.Event()
+    release = asyncio.Event()
+
+    class PausedClose(UploadFile):
+        async def close(self):
+            await super().close()
+            closing.set()
+            await release.wait()
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    upload = PausedClose(io.BytesIO(b"upload"), filename="test.zip")
+    task = asyncio.create_task(
+        endpoint._stream_archive_upload_to_temp_file(upload, filename="test.zip", directory=tmp_path)
+    )
+    await asyncio.wait_for(closing.wait(), 3)
+    task.cancel()
+    try:
+        done, _ = await asyncio.wait({task}, timeout=1)
+        assert done, "caller-owned upload close blocked cancellation"
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not _files(tmp_path)
+
+
+async def test_direct_upload_staging_keeps_default_temp_directory_compatibility(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    result = await endpoint._stream_archive_upload_to_temp_file(UploadFile(io.BytesIO(b"upload")), filename="test.zip")
+    path = result["temp_path"]
+    assert path.parent == tmp_path and path.read_bytes() == b"upload"
