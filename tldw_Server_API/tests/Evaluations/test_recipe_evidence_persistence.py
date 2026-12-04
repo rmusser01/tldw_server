@@ -85,6 +85,7 @@ def test_retry_reuses_durable_rag_evidence_and_report_context(tmp_path, monkeypa
             "sample_results": [
                 {
                     "judgment_status": "ok",
+                    "reference_comparison": {"status": "ok", "metrics": {"consistency": 4}},
                     "metrics": {"consistency": 4},
                     "rubric": {"grounding": 1, "answer_relevance": 1, "format_style": 1, "abstention_behavior": 1},
                 }
@@ -325,3 +326,17 @@ def test_mixed_recipe_arguments_round_trip_through_direct_and_public_readers(tmp
     assert db.get_recipe_run(run_id).metadata == metadata
     raw = _raw_metadata(db, run_id)
     assert raw.count(targets[0]["data"]) == raw.count(candidates[0]["data"]) == raw.count(traces[0]["unrelated"]) == 1
+
+
+@pytest.mark.parametrize(("top", "nested"), [(True, 1), (1, 1.0), (-0.0, 0.0)])
+def test_python_equal_but_distinct_json_values_remain_distinct(tmp_path, top, nested):
+    db, service, _ = _service(tmp_path)
+    metadata = {
+        "candidate_results": [{"metrics": [top]}],
+        "recipe_report_inputs": {"candidate_results": [{"metrics": [nested]}]},
+    }
+    run_id = db.create_recipe_run(
+        recipe_id="custom", recipe_version="1", dataset_content_hash="hash", metadata=metadata
+    )
+    for record in (db.get_recipe_run(run_id), service.get_run(run_id)):
+        assert json.dumps(record.metadata, sort_keys=True) == json.dumps(metadata, sort_keys=True)
