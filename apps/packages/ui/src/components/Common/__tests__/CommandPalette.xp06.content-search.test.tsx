@@ -17,10 +17,12 @@ import {
   type CommandPaletteContentProvider
 } from "../CommandPalette"
 import { COMMAND_PALETTE_CONTENT_DEBOUNCE_MS } from "../command-palette-content"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, defaultValue?: string) => defaultValue ?? key
+    t: (key: string, options?: string | { defaultValue: string }) =>
+      (typeof options === "string" ? options : options?.defaultValue) ?? key
   })
 }))
 
@@ -250,16 +252,99 @@ describe("CommandPalette chats and notes (XP-06)", () => {
 
   it("says the search failed instead of finding nothing", async () => {
     const input = await renderPalette([
-      { id: "notes", search: async () => Promise.reject(new Error("offline")) }
+      { id: "notes", search: async () => Promise.reject(new TypeError("Failed to fetch")) }
     ])
 
     fireEvent.change(input, { target: { value: "zzz-only-content" } })
 
     expect(
-      await screen.findByText("Chats and notes could not be searched.", undefined, {
+      await screen.findByText("Could not search notes. Check the server connection and try again.", undefined, {
         timeout: COMMAND_PALETTE_CONTENT_DEBOUNCE_MS + 1000
       })
     ).toBeInTheDocument()
     expect(screen.queryByText("No results found")).not.toBeInTheDocument()
+  })
+
+  it("keeps a Notes result selectable when the Chat search is refused", async () => {
+    const openNote = vi.fn()
+    const input = await renderPalette([
+      { id: "chats", search: vi.fn().mockRejectedValue(Object.assign(new Error("Private chat diagnostics"), { status: 403 })) },
+      { id: "notes", search: async () => [item("note", "n1", openNote)] }
+    ])
+    fireEvent.change(input, { target: { value: "zzz-only-content" } })
+
+    expect(await screen.findByText("Could not search chats. Your account does not have permission for this action.")).toBeInTheDocument()
+    expect(screen.queryByText(/Private chat diagnostics/)).not.toBeInTheDocument()
+    const [note] = groupItems("Notes")
+    expect(note).toHaveAttribute("aria-selected", "true")
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(openNote).toHaveBeenCalledOnce()
+  })
+
+  it("shares one recovery message when both searches reach the same limit", async () => {
+    const limitError = Object.assign(new Error("Private limit details"), { status: 429 })
+    const input = await renderPalette([
+      { id: "chats", search: vi.fn().mockRejectedValue(limitError) },
+      { id: "notes", search: vi.fn().mockRejectedValue(limitError) }
+    ])
+    fireEvent.change(input, { target: { value: "zzz-only-content" } })
+
+    expect(await screen.findByText("Chats and notes could not be searched. Wait a moment and try again.")).toBeInTheDocument()
+    expect(screen.queryByText(/Private limit details/)).not.toBeInTheDocument()
+  })
+
+  it("reports distinct recovery when Chats and Notes fail for different reasons", async () => {
+    const input = await renderPalette([
+      { id: "chats", search: vi.fn().mockRejectedValue(createServicePromptScopeChangedError("Private chat scope")) },
+      { id: "notes", search: vi.fn().mockRejectedValue(Object.assign(new Error("Private note diagnostics"), { status: 429 })) }
+    ])
+    fireEvent.change(input, { target: { value: "zzz-only-content" } })
+
+    expect(await screen.findByText("Could not search chats. The active server or account changed. Reopen the page and try again. Could not search notes. Wait a moment and try again.")).toBeInTheDocument()
+    expect(screen.queryByText(/Private chat scope|Private note diagnostics/)).not.toBeInTheDocument()
+  })
+
+  it("waits for a fresh response when returning to an earlier query", async () => {
+    const latest = deferred<CommandItem[]>()
+    const notes = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error("Prior failure"), { status: 429 }))
+      .mockReturnValue(latest.promise)
+    const input = await renderPalette([{ id: "notes", search: notes }])
+    fireEvent.change(input, { target: { value: "zzz-original" } })
+    expect(await screen.findByText("Could not search notes. Wait a moment and try again.")).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: "zzz-different" } })
+    fireEvent.change(input, { target: { value: "zzz-original" } })
+    expect(screen.queryByText(/Could not search notes/)).not.toBeInTheDocument()
+    expect(screen.getByText("Searching chats and notes…")).toBeInTheDocument()
+    await waitFor(() => expect(notes).toHaveBeenCalledTimes(2))
+    await act(async () => latest.resolve([item("note", "fresh")]))
+    expect(screen.getByText("Note fresh")).toBeInTheDocument()
+  })
+
+  it("hides earlier results for the same query when the provider changes", async () => {
+    const oldNote = vi.fn()
+    const latest = deferred<CommandItem[]>()
+    const view = render(
+      <MemoryRouter>
+        <CommandPalette contentProviders={[{ id: "notes", search: async () => [item("note", "old", oldNote)] }]} />
+      </MemoryRouter>
+    )
+    window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
+    await screen.findByRole("dialog")
+    const input = screen.getByRole("textbox", { name: "Search commands" })
+    fireEvent.change(input, { target: { value: "zzz-only-content" } })
+    expect(await screen.findByText("Note old")).toBeInTheDocument()
+
+    view.rerender(
+      <MemoryRouter>
+        <CommandPalette contentProviders={[{ id: "notes", search: () => latest.promise }]} />
+      </MemoryRouter>
+    )
+    expect(screen.queryByText("Note old")).not.toBeInTheDocument()
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(oldNote).not.toHaveBeenCalled()
+    await act(async () => latest.resolve([item("note", "fresh")]))
+    expect(await screen.findByText("Note fresh")).toBeInTheDocument()
   })
 })
