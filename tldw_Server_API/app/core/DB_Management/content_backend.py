@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseConfig,
 )
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
 
 _DEFAULT_SQLITE_PATH = ""
 _DEFAULT_BACKUP_PATH = "./tldw_DB_Backups/"
@@ -200,7 +201,10 @@ def _close_backend_pool(backend: DatabaseBackend | None) -> None:
 
 def _retire_backend_pool(backend: DatabaseBackend | None) -> None:
     """Close a superseded backend only after active references release it."""
-    if backend is None:
+    # The native PostgreSQL wrapper owns its delegate even if a retained
+    # borrower first opens it after rotation. Only custom backends need the
+    # cache to arrange their pool shutdown.
+    if backend is None or isinstance(backend, PostgreSQLBackend):
         return
 
     backend_id = id(backend)

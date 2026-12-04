@@ -13,8 +13,10 @@ core dependencies:
 import contextlib
 import os
 import time
+import weakref
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager, suppress
+from threading import Lock
 from types import ModuleType
 from typing import Any, Optional, Union
 
@@ -164,6 +166,12 @@ def _reset_pooled_connection(conn: Any) -> None:
         )
 
 
+def _close_native_pool(pool: "_psycopg_pool.ConnectionPool[psycopg.Connection[Any]]") -> None:
+    """Release the psycopg pool without retaining its wrapper or backend."""
+    with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+        pool.close()
+
+
 class PostgreSQLConnectionPool(ConnectionPool):
     """PostgreSQL connection pool backed by psycopg_pool.
 
@@ -182,7 +190,6 @@ class PostgreSQLConnectionPool(ConnectionPool):
             raise DatabaseError("psycopg-pool is not installed. Install with: pip install psycopg-pool")
 
         self.config = config
-        self._closed = False
         self._dsn = config.postgres_connection_string()
         # Create a psycopg_pool.ConnectionPool with sane production defaults
         max_size, timeout = config.postgres_pool_limits()
@@ -205,6 +212,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
             self._pool = psycopg_pool.ConnectionPool(
                 self._dsn, min_size=1, max_size=max_size, timeout=timeout, open=True
             )
+        self._close_pool = weakref.finalize(self, _close_native_pool, self._pool)
         pool_class = type(self._pool)
         logger.info(
             "PostgreSQL connection pool active: {}.{}",
@@ -213,7 +221,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
         )
 
     def get_connection(self) -> Any:
-        if self._closed:
+        if not self._close_pool.alive:
             raise DatabaseError("Connection pool is closed")
         conn = self._pool.getconn()
         if hasattr(conn, 'row_factory'):
@@ -227,7 +235,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
         return conn
 
     def return_connection(self, connection: Any) -> None:
-        if self._closed or connection is None:
+        if not self._close_pool.alive or connection is None:
             with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 connection.close()
             return
@@ -293,12 +301,10 @@ class PostgreSQLConnectionPool(ConnectionPool):
             self.return_connection(conn)
 
     def close_all(self) -> None:
-        self._closed = True
-        with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
-            self._pool.close()
+        self._close_pool()
 
     def get_stats(self) -> dict[str, Any]:
-        return {"closed": self._closed, "backend": "postgresql"}
+        return {"closed": not self._close_pool.alive, "backend": "postgresql"}
 
 
 class PostgreSQLBackend(DatabaseBackend):
@@ -306,6 +312,7 @@ class PostgreSQLBackend(DatabaseBackend):
 
     def __init__(self, config: DatabaseConfig):
         super().__init__(config)
+        self._pool_lock = Lock()
         self._managed_tx_depths: dict[int, int] = {}
         # Track FTS table names to source tables/columns for Postgres.
         self._fts_table_map: dict[str, dict[str, str]] = {}
@@ -451,7 +458,8 @@ class PostgreSQLBackend(DatabaseBackend):
             ).warning("PostgreSQL snapshot scope setup failed")
             raise DatabaseError("PostgreSQL scope verification failed") from None
 
-    def _apply_scope_settings(self, connection: Any) -> None:
+    @staticmethod
+    def _apply_scope_settings(connection: Any) -> None:
         """Apply scope-related GUC settings for row-level security.
 
         Avoid rolling back active transactions unless necessary; if setting
@@ -796,12 +804,7 @@ class PostgreSQLBackend(DatabaseBackend):
     @contextmanager
     def transaction(self, connection: Optional[Any] = None) -> Generator[Any, None, None]:
         """PostgreSQL transaction context manager."""
-        if connection:
-            conn = connection
-            owns_connection = False
-        else:
-            conn = self.get_pool().get_connection()
-            owns_connection = True
+        conn, pool = self._borrow_connection(connection)
 
         primary_failure: BaseException | None = None
 
@@ -839,9 +842,9 @@ class PostgreSQLBackend(DatabaseBackend):
                     ) from None
         finally:
             self._tx_depth_dec(conn)
-            if owns_connection:
+            if pool is not None:
                 try:
-                    self.get_pool().return_connection(conn)
+                    pool.return_connection(conn)
                 except BaseException as cleanup_exc:  # noqa: BLE001
                     if primary_failure is not None:
                         logger.bind(
@@ -859,12 +862,19 @@ class PostgreSQLBackend(DatabaseBackend):
 
     def get_pool(self) -> ConnectionPool:
         """Get or create the connection pool."""
-        if self._pool is None:
-            pool = PostgreSQLConnectionPool(self.config)
-            # Propagate scope configuration helper so the pool can refresh session state.
-            pool._apply_scope_settings = self._apply_scope_settings
-            self._pool = pool
-        return self._pool
+        with self._pool_lock:
+            if self._pool is None:
+                pool = PostgreSQLConnectionPool(self.config)
+                pool._apply_scope_settings = self._apply_scope_settings
+                self._pool = pool
+            return self._pool
+
+    def _borrow_connection(self, connection: Any | None) -> tuple[Any, ConnectionPool | None]:
+        """Keep an internally acquired checkout paired with the pool that issued it."""
+        if connection is not None:
+            return connection, None
+        pool = self.get_pool()
+        return pool.get_connection(), pool
 
     def _prepare_query(
         self,
@@ -906,12 +916,7 @@ class PostgreSQLBackend(DatabaseBackend):
         constraint_failure = False
         contention_failure = False
         authorization_failure = False
-        if connection:
-            conn = connection
-            external_conn = True
-        else:
-            conn = self.get_pool().get_connection()
-            external_conn = False
+        conn, pool = self._borrow_connection(connection)
 
         try:
             cursor = conn.cursor()
@@ -945,7 +950,7 @@ class PostgreSQLBackend(DatabaseBackend):
                 result_rows = []
 
             managed_depth = self._tx_depth(conn)
-            if managed_depth == 0 and not external_conn:
+            if managed_depth == 0 and pool is not None:
                 if is_write:
                     conn.commit()
                 else:
@@ -993,7 +998,7 @@ class PostgreSQLBackend(DatabaseBackend):
             # caller cannot tell a tenant boundary from a syntax error, because
             # the driver message is redacted and the cause is not chained.
             authorization_failure = _sqlstate == "42501"
-            if not external_conn:
+            if pool is not None:
                 try:
                     conn.rollback()
                 except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as rollback_exc:  # noqa: BLE001
@@ -1008,8 +1013,8 @@ class PostgreSQLBackend(DatabaseBackend):
                 "PostgreSQL query execution failed"
             )
         finally:
-            if not external_conn:
-                self.get_pool().return_connection(conn)
+            if pool is not None:
+                pool.return_connection(conn)
 
         if saved_view_name_failure:
             raise SavedViewNameUniqueConstraintError("PostgreSQL query execution failed")
@@ -1035,12 +1040,7 @@ class PostgreSQLBackend(DatabaseBackend):
         """Execute a query multiple times with different parameters."""
         start_time = time.time()
 
-        if connection:
-            conn = connection
-            external_conn = True
-        else:
-            conn = self.get_pool().get_connection()
-            external_conn = False
+        conn, pool = self._borrow_connection(connection)
 
         try:
             cursor = conn.cursor()
@@ -1060,7 +1060,7 @@ class PostgreSQLBackend(DatabaseBackend):
             is_write = self._is_write_command(command_tag, normalized_query)
 
             managed_depth = self._tx_depth(conn)
-            if managed_depth == 0 and not external_conn:
+            if managed_depth == 0 and pool is not None:
                 if is_write:
                     conn.commit()
                 else:
@@ -1083,7 +1083,7 @@ class PostgreSQLBackend(DatabaseBackend):
             )
 
         except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as e:
-            if not external_conn:
+            if pool is not None:
                 try:
                     conn.rollback()
                 except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as rollback_exc:  # noqa: BLE001
@@ -1095,8 +1095,8 @@ class PostgreSQLBackend(DatabaseBackend):
             )
             raise DatabaseError("PostgreSQL batch execution failed") from None
         finally:
-            if not external_conn:
-                self.get_pool().return_connection(conn)
+            if pool is not None:
+                pool.return_connection(conn)
 
     def create_tables(self, schema: str, connection: Optional[Any] = None) -> None:
         """Create tables from a schema definition."""
@@ -1104,28 +1104,23 @@ class PostgreSQLBackend(DatabaseBackend):
         # Split safely to handle dollar-quoted bodies.
         statements = split_sql_statements(schema)
 
-        if connection:
-            conn = connection
-            external_conn = True
-        else:
-            conn = self.get_pool().get_connection()
-            external_conn = False
+        conn, pool = self._borrow_connection(connection)
 
         try:
             cursor = conn.cursor()
             for statement in statements:
                 if statement:
                     cursor.execute(statement)
-            if not external_conn:
+            if pool is not None:
                 conn.commit()
         except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as e:
-            if not external_conn:
+            if pool is not None:
                 conn.rollback()
             logger.error(f"Schema creation failed: {e}")
             raise DatabaseError(f"Failed to create schema: {e}") from e
         finally:
-            if not external_conn:
-                self.get_pool().return_connection(conn)
+            if pool is not None:
+                pool.return_connection(conn)
 
     def table_exists(self, table_name: str, connection: Optional[Any] = None) -> bool:
         """Check if a table exists."""
@@ -1184,12 +1179,7 @@ class PostgreSQLBackend(DatabaseBackend):
         """
         self.features.require("full_text_search")
 
-        if connection:
-            conn = connection
-            external_conn = True
-        else:
-            conn = self.get_pool().get_connection()
-            external_conn = False
+        conn, pool = self._borrow_connection(connection)
 
         try:
             cursor = conn.cursor()
@@ -1260,17 +1250,17 @@ class PostgreSQLBackend(DatabaseBackend):
             # Record the mapping for fts_search when table_name != source_table.
             self.register_fts_table(table_name, source_table)
 
-            if not external_conn:
+            if pool is not None:
                 conn.commit()
 
         except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as e:
-            if not external_conn:
+            if pool is not None:
                 conn.rollback()
             logger.error(f"FTS setup failed: {e}")
             raise DatabaseError(f"Failed to create FTS: {e}") from e
         finally:
-            if not external_conn:
-                self.get_pool().return_connection(conn)
+            if pool is not None:
+                pool.return_connection(conn)
 
     def register_fts_table(self, table_name: str, source_table: str) -> None:
         """Bind an existing FTS alias on this backend without rebuilding its schema."""
@@ -1345,8 +1335,7 @@ class PostgreSQLBackend(DatabaseBackend):
         """
         if not PSYCOPG2_AVAILABLE:
             raise DatabaseError("psycopg not available; cannot ensure synonyms support")
-        external_conn = connection is not None
-        conn = connection or self.get_pool().get_connection()
+        conn, pool = self._borrow_connection(connection)
         try:
             cursor = conn.cursor()
             cursor.execute(
@@ -1382,19 +1371,19 @@ class PostgreSQLBackend(DatabaseBackend):
                 $$ LANGUAGE plpgsql IMMUTABLE;
                 """
             )
-            if not external_conn:
+            if pool is not None:
                 conn.commit()
         except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as exc:
             try:
-                if not external_conn:
+                if pool is not None:
                     conn.rollback()
             except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
                 pass
             logger.error(f"Failed to ensure FTS synonyms support: {exc}")
             raise DatabaseError(f"Failed to ensure FTS synonyms support: {exc}") from exc
         finally:
-            if not external_conn:
-                self.get_pool().return_connection(conn)
+            if pool is not None:
+                pool.return_connection(conn)
 
     def update_fts_index(
         self,
@@ -1475,12 +1464,7 @@ class PostgreSQLBackend(DatabaseBackend):
         """Export data from a table."""
         query = f"SELECT * FROM {self.escape_identifier(table_name)}"  # nosec B608
 
-        if connection:
-            conn = connection
-            external_conn = True
-        else:
-            conn = self.get_pool().get_connection()
-            external_conn = False
+        conn, pool = self._borrow_connection(connection)
 
         try:
             cursor = conn.cursor()
@@ -1489,8 +1473,8 @@ class PostgreSQLBackend(DatabaseBackend):
             for row in cursor:
                 yield dict(row)
         finally:
-            if not external_conn:
-                self.get_pool().return_connection(conn)
+            if pool is not None:
+                pool.return_connection(conn)
 
     def import_data(
         self,
