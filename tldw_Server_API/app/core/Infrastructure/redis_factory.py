@@ -817,7 +817,8 @@ class InMemoryAsyncRedis:
             for event, (loop, streams) in list(self._stream_waiters.items()):
                 if name in streams:
                     del self._stream_waiters[event]
-                    loop.call_soon_threadsafe(event.set)
+                    with contextlib.suppress(RuntimeError):
+                        loop.call_soon_threadsafe(event.set)
             return entry_id
 
     async def xrange(self, name: str, *args, **kwargs):
