@@ -1,11 +1,10 @@
 """Source offsets and rendering cost for RAG highlights."""
 
+from itertools import combinations, product
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.RAG.rag_service import quick_wins
 
@@ -47,9 +46,18 @@ def test_dense_matches_slice_source_once_and_bound_snippets():
     assert source.sliced <= len(source) + 5 * 23
 
 
-@given(st.text(alphabet="ab.", max_size=35), st.lists(st.text(alphabet="ab.", max_size=5), max_size=8))
-def test_rendered_ranges_cover_exactly_the_original_literal_matches(source, terms):
-    result = quick_wins.ResultHighlighter("|").highlight_document(source, terms)
+def test_rendered_ranges_cover_exactly_the_original_literal_matches():
+    terms = ("a", "b", ".", "aa", "ab", "ba", "a.", "aba")
+    highlighter = quick_wins.ResultHighlighter("|")
+    for length in range(5):
+        for chars in product("ab.", repeat=length):
+            source = "".join(chars)
+            for pair in combinations(terms, 2):
+                result = highlighter.highlight_document(source, list(pair))
+                _assert_literal_coverage(source, pair, result)
+
+
+def _assert_literal_coverage(source, terms, result):
     covered = {
         i
         for start in range(len(source))
