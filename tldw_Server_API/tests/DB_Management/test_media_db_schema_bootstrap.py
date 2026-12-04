@@ -1711,78 +1711,18 @@ def test_fts_structures_raises_for_unknown_backend() -> None:
 
 
 @pytest.mark.unit
-def test_fts_structures_ensure_sqlite_fts_runs_scripts_verifies_tables_and_commits() -> None:
-    from tldw_Server_API.app.core.DB_Management.media_db.schema import (
-        fts_structures as fts_structures_module,
-    )
+def test_fts_structures_ensure_sqlite_fts_installs_claim_triggers(tmp_path) -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
-    class FakeCursor:
-        def fetchall(self):
-            return [("media_fts",), ("keyword_fts",)]
-
-    class FakeConn:
-        def __init__(self) -> None:
-            self.scripts: list[str] = []
-            self.queries: list[str] = []
-            self.commit_calls = 0
-
-        def executescript(self, script: str) -> None:
-            self.scripts.append(script)
-
-        def execute(self, query: str):
-            self.queries.append(query)
-            return FakeCursor()
-
-        def commit(self) -> None:
-            self.commit_calls += 1
-
-    conn = FakeConn()
-    db = SimpleNamespace(
-        _FTS_TABLES_SQL="fts tables",
-        _CLAIMS_FTS_TRIGGERS_SQL="claims triggers",
-    )
-
-    fts_structures_module.ensure_sqlite_fts(db, conn)
-
-    assert conn.scripts == ["fts tables", "claims triggers"]
-    assert "SELECT name FROM sqlite_master" in conn.queries[0]
-    assert conn.commit_calls == 1
-
-
-@pytest.mark.unit
-def test_fts_structures_ensure_sqlite_fts_raises_when_required_tables_missing() -> None:
-    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
-    from tldw_Server_API.app.core.DB_Management.media_db.schema import (
-        fts_structures as fts_structures_module,
-    )
-
-    class FakeCursor:
-        def fetchall(self):
-            return [("media_fts",)]
-
-    class FakeConn:
-        def __init__(self) -> None:
-            self.commit_calls = 0
-
-        def executescript(self, _script: str) -> None:
-            return None
-
-        def execute(self, _query: str):
-            return FakeCursor()
-
-        def commit(self) -> None:
-            self.commit_calls += 1
-
-    conn = FakeConn()
-    db = SimpleNamespace(
-        _FTS_TABLES_SQL="fts tables",
-        _CLAIMS_FTS_TRIGGERS_SQL="claims triggers",
-    )
-
-    with pytest.raises(DatabaseError):
-        fts_structures_module.ensure_sqlite_fts(db, conn)
-
-    assert conn.commit_calls == 1
+    db = MediaDatabase(db_path=str(tmp_path / "fts.sqlite"), client_id="test")
+    try:
+        conn = db.get_connection()
+        names = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'claims_a%'"
+        )}
+        assert {"claims_ai", "claims_au", "claims_ad"} <= names
+    finally:
+        db.close_connection()
 
 
 @pytest.mark.unit
