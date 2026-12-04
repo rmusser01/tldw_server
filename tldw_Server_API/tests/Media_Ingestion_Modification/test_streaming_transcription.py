@@ -23,6 +23,47 @@ except Exception:
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture
+def isolated_streaming_vad(monkeypatch):
+    """Keep the real enabled detector without allowing external model access."""
+    from configparser import ConfigParser
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (
+        Audio_Streaming_Unified as unified,
+    )
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (
+        VAD_Lib as vlib,
+    )
+
+    config = ConfigParser()
+    config["Diarization"] = {"vad_backend": "silero_hub"}
+    monkeypatch.setattr(unified, "load_comprehensive_config", lambda: config)
+    forbidden_attempts = []
+
+    def forbid_model_access(*_args, **_kwargs):
+        forbidden_attempts.append("model/cache access")
+        raise AssertionError("Streaming fixture attempted external model/cache access")
+
+    for name in (
+        "_torch_available",
+        "_lazy_import_torch",
+        "_repo_root_with_models",
+        "_find_local_silero_repo",
+    ):
+        monkeypatch.setattr(vlib, name, forbid_model_access)
+    monkeypatch.setattr(unified, "_get_torch_module", forbid_model_access)
+    monkeypatch.setattr(vlib, "_silero_vad_model", None)
+    monkeypatch.setattr(vlib, "_silero_vad_utils", None)
+    monkeypatch.setattr(vlib, "_silero_vad_error", None)
+    loader = Mock(return_value=(None, None))
+    monkeypatch.setattr(vlib, "_lazy_import_silero_vad", loader)
+
+    yield loader
+
+    # The detector deliberately catches initialization failures; attempts stay fatal.
+    assert not forbidden_attempts, "Streaming fixture crossed its model/cache boundary"
+
+
 class _UnifiedDummyWebSocket:
     """
     Minimal websocket stub implementing the unified receive_text/send_json interface.
@@ -285,7 +326,7 @@ class TestStreamingTranscription:
         assert is_speech_speech == True
 
     @pytest.mark.asyncio
-    async def test_websocket_handler(self):
+    async def test_websocket_handler(self, isolated_streaming_vad):
         """Test WebSocket connection handler."""
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Parakeet import (
             handle_websocket_transcription
@@ -299,10 +340,11 @@ class TestStreamingTranscription:
             json.dumps({'type': 'stop'})
         ]
         ws = _UnifiedDummyWebSocket(messages)
+        transcriber_type = unified.ParakeetStreamingTranscriber
 
         with patch.object(unified, "_ParakeetCoreAdapter", None):
             with patch.object(unified, 'ParakeetStreamingTranscriber') as mock_transcriber_class:
-                mock_transcriber = AsyncMock()
+                mock_transcriber = MagicMock(spec=transcriber_type)
                 mock_transcriber.initialize = MagicMock()
                 mock_transcriber.process_audio_chunk = AsyncMock(return_value={
                     'type': 'transcription',
@@ -319,6 +361,27 @@ class TestStreamingTranscription:
                 assert ws.sent
                 assert mock_transcriber.initialize.called
                 assert mock_transcriber.process_audio_chunk.called
+                expected_audio = (
+                    np.array([30049, 26980, 25455, 30056, 27502], dtype=np.float32)
+                    / 32768.0
+                )
+                mock_transcriber.process_audio_chunk.assert_awaited_once_with(
+                    expected_audio.tobytes()
+                )
+                assert any(
+                    frame.get("type") == "transcription"
+                    and frame.get("text") == "Test"
+                    and frame.get("is_final") is True
+                    for frame in ws.sent
+                )
+                assert any(
+                    frame.get("type") == "full_transcript"
+                    and frame.get("text") == "Final transcription"
+                    and frame.get("vad_status") == "fail_open"
+                    for frame in ws.sent
+                )
+                assert mock_transcriber_class.call_args.args[0].enable_vad is True
+                isolated_streaming_vad.assert_called_once_with()
 
     @pytest.mark.asyncio
     async def test_streaming_with_buffer_accumulation(self):
@@ -483,7 +546,7 @@ class TestStreamingErrorScenarios:
         assert transcriber_large is not None
 
     @pytest.mark.asyncio
-    async def test_websocket_disconnection(self):
+    async def test_websocket_disconnection(self, isolated_streaming_vad):
         """Test handling of WebSocket disconnection during streaming."""
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Parakeet import (
             handle_websocket_transcription
@@ -496,11 +559,12 @@ class TestStreamingErrorScenarios:
             [json.dumps({'type': 'config', 'model': 'parakeet', 'sample_rate': 16000})],
             empty_exception=WebSocketDisconnect()
         )
+        transcriber_type = unified.ParakeetStreamingTranscriber
 
         # Should handle gracefully without raising
         with patch.object(unified, "_ParakeetCoreAdapter", None):
             with patch.object(unified, 'ParakeetStreamingTranscriber') as mock_transcriber_class:
-                mock_transcriber = AsyncMock()
+                mock_transcriber = MagicMock(spec=transcriber_type)
                 mock_transcriber.initialize = MagicMock()
                 mock_transcriber.process_audio_chunk = AsyncMock(return_value=None)
                 mock_transcriber.get_full_transcript = MagicMock(return_value="")
@@ -626,7 +690,9 @@ class TestStreamingIntegration:
         assert len(transcriptions) > 0
 
     @pytest.mark.asyncio
-    async def test_websocket_server_integration(self, monkeypatch):
+    async def test_websocket_server_integration(
+        self, monkeypatch, isolated_streaming_vad
+    ):
         """Exercise the unified websocket handler with a stubbed Parakeet engine."""
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified import (
             handle_unified_websocket,
@@ -678,7 +744,9 @@ class TestStreamingIntegration:
         assert any(m.get("type") == "transcription" for m in ws.sent)
 
     @pytest.mark.asyncio
-    async def test_ws_transcription_error_sentinel_maps_to_error_frame(self, monkeypatch):
+    async def test_ws_transcription_error_sentinel_maps_to_error_frame(
+        self, monkeypatch, isolated_streaming_vad
+    ):
         """Ensure STT error sentinel strings are converted into structured error frames on the unified WS."""
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified import (
             handle_unified_websocket,
