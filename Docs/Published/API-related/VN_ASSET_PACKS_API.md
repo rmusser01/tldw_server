@@ -192,6 +192,23 @@ unacknowledged client keys. Accepted generation batches now store a versioned
 recipe; recovery after a crash between output persistence and job completion
 remains tracked in issue #2021.
 
+Supply `slot_ids` and `variant_count` at the top level of the Start request.
+Either key inside `options` returns HTTP 422. Other options are accepted.
+
+Start, Retry, and direct uploads share the pack item limit. Each accepted
+variant occupies one place before its worker starts. A completed image keeps
+one place. Cancellation and terminal failure release unused places. A request
+that would exceed the limit returns HTTP 400. Replaying an accepted request
+with its idempotency key reuses the existing reservation.
+
+For historical batches that lack a saved recipe, the first safe fanout records
+slot IDs and counts using the persisted controls, recorded totals, owned slots,
+and any existing child jobs. Later fanout reuses those pairs. Conflicting
+evidence stops dispatch. Edits made before this first recovery can be
+indistinguishable when they preserve the recorded totals and no child job
+identifies the original slot. After a partial enqueue, a recoverable legacy
+batch retains places for dispatched work and reacquires the rest before replay.
+
 Start generation:
 
 ```bash
