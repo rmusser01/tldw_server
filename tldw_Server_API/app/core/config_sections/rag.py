@@ -137,3 +137,37 @@ def resolve_grader_settings(
         settings[provider_key] = provider
         settings[model_key] = None if model.source == "config" and changed_provider else model.value
     return settings
+
+
+def resolve_rag_llm_settings(
+    parser: ConfigParserLike,
+    env: Mapping[str, str],
+    default_api: str,
+) -> dict[str, str | None]:
+    """Expose default and per-grader RAG LLM settings, preserving model/provider provenance across env overrides."""
+    configured_rag_provider = parser.get("RAG", "default_llm_provider", fallback=None)
+    resolved_rag_provider = resolve_default_llm_provider(parser, env=env)
+    rag_default_llm_provider = resolved_rag_provider.value
+    resolved_rag_model = resolve_default_llm_model(parser, env=env)
+    rag_default_llm_model = resolved_rag_model.value
+    file_default_provider = str(configured_rag_provider or "").strip() or default_api
+    effective_default_provider = str(rag_default_llm_provider or "").strip() or default_api
+    if (
+        resolved_rag_provider.source == "env"
+        and resolved_rag_model.source != "env"
+        and canonical_provider_name(file_default_provider)
+        != canonical_provider_name(rag_default_llm_provider)
+    ):
+        # Preserve model/provider provenance before environment merging loses it.
+        # Generation resolves the selected provider's own configured model.
+        rag_default_llm_model = None
+    return {
+        "RAG_DEFAULT_LLM_PROVIDER": rag_default_llm_provider,
+        "RAG_DEFAULT_LLM_MODEL": rag_default_llm_model,
+        **resolve_grader_settings(
+            parser,
+            env,
+            file_default_provider,
+            effective_default_provider,
+        ),
+    }
