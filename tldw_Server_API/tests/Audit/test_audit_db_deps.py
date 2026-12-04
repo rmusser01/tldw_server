@@ -503,15 +503,16 @@ async def test_optional_audit_service_routes_system_id_to_default(monkeypatch):
 class _SettingsReads:
     """Records the settings keys shutdown reads; raises when reading is forbidden."""
 
-    def __init__(self, *, forbid: bool) -> None:
+    def __init__(self, *, forbid: bool, value=None) -> None:
         self.keys: list[str] = []
         self.forbid = forbid
+        self.value = value
 
     def get(self, key, default=None):
         self.keys.append(key)
         if self.forbid:
             raise AssertionError("settings must not be read")
-        return default
+        return default if self.value is None else self.value
 
 
 @pytest.mark.asyncio
@@ -541,3 +542,18 @@ async def test_shutdown_with_a_cached_service_reads_the_timeout_once(monkeypatch
     assert (summary.requested, summary.stopped) == (1, 1)
     assert service.stopped
     assert reads.keys == ["AUDIT_SHUTDOWN_TIMEOUT_SECONDS"]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_with_only_a_pending_scheduled_stop_reads_the_timeout_and_drains(monkeypatch):
+    reads = _SettingsReads(forbid=False, value="0.05")
+    pending: concurrent.futures.Future = concurrent.futures.Future()
+    monkeypatch.setattr(deps, "settings", reads)
+    monkeypatch.setattr(deps, "_scheduled_stop_futures", {pending})
+    monkeypatch.setattr(deps, "_all_loop_states", lambda: [deps._LoopState(cache={}, loop=asyncio.get_running_loop())])
+
+    summary = await deps.shutdown_all_audit_services(raise_on_error=False)
+
+    assert reads.keys == ["AUDIT_SHUTDOWN_TIMEOUT_SECONDS"]
+    assert (summary.requested, summary.timeout_count) == (0, 1)
+    assert "drain timed out after 0.05s" in summary.errors[0]
