@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
 )
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import compact_recipe_metadata
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
@@ -2521,7 +2522,7 @@ class EvaluationsDatabase:
                         dataset_content_hash,
                         self._json_dump_value(confidence_summary),
                         self._json_dump_mapping(recommendation_slots_payload),
-                        self._json_dump_mapping(metadata or {}),
+                        self._json_dump_mapping(compact_recipe_metadata(metadata or {})),
                     ),
                 )
                 if child_run_ids is not None:
@@ -2615,7 +2616,7 @@ class EvaluationsDatabase:
             if recommendation_slots is not None
             else None
         )
-        metadata_payload = self._json_dump_mapping(metadata) if metadata is not None else None
+        metadata_payload = self._json_dump_mapping(compact_recipe_metadata(metadata)) if metadata is not None else None
 
         metadata_update, metadata_params = self._recipe_metadata_replacement(metadata_payload)
         update_sql = """

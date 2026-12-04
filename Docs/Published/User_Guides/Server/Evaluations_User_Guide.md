@@ -369,6 +369,17 @@ while True:
 
 ## Interpreting Results
 
+### Recipe evidence and summarization timing
+
+Recipe run and report responses include candidate results and the evidence used
+to build the report. The database stores a single copy of shared sample and trace
+collections. The API restores the report arguments when it reads the run.
+
+For new summarization samples, `latency_ms` measures candidate generation and
+breaks ties between equally scored summaries. `total_latency_ms` includes
+generation and judging. Older samples retain their recorded `latency_ms`, which
+included judging, and have no separate total.
+
 ### Understanding Metrics
 ```python
 # Get results
