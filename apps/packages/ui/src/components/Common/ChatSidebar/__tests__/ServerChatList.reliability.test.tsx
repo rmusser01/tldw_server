@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { useChatSurfaceCoordinatorStore } from "@/store/chat-surface-coordinator"
 
 const historyState = vi.hoisted(() => ({
@@ -60,13 +61,13 @@ vi.mock("react-i18next", () => ({
       _key: string,
       defaultValueOrOptions?:
         | string
-        | { defaultValue?: string; id?: string; title?: string }
+        | { defaultValue?: string; id?: string; title?: string; restored?: number; total?: number; count?: number }
     ) =>
       typeof defaultValueOrOptions === "string"
         ? defaultValueOrOptions
         : (defaultValueOrOptions?.defaultValue || _key).replace(
-            /{{(id|title)}}/g,
-            (_match, key: "id" | "title") => defaultValueOrOptions?.[key] || ""
+            /{{(id|title|restored|total|count)}}/g,
+            (_match, key: "id" | "title" | "restored" | "total" | "count") => String(defaultValueOrOptions?.[key] ?? "")
           )
   })
 }))
@@ -81,9 +82,9 @@ vi.mock("@tanstack/react-query", () => ({
   })
 }))
 
-vi.mock("antd", () => ({
+vi.mock("antd", async (importOriginal) => ({
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Dropdown: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  Dropdown: (await importOriginal<typeof import("antd")>()).Dropdown,
   Empty: ({ description }: { description?: React.ReactNode }) => (
     <div>{description}</div>
   ),
@@ -250,6 +251,167 @@ const createChat = (
   createdAtMs: Date.parse("2026-03-08T00:00:00.000Z"),
   updatedAtMs: Date.parse("2026-03-08T00:01:00.000Z"),
   ...overrides
+})
+
+describe("Chat Trash Restore", () => {
+  const first = createChat({ id: "chat-1", title: "First chat" })
+  const second = createChat({ id: "chat-2", title: "Second chat", version: 7 })
+  const third = createChat({ id: "chat-3", title: "Third chat" })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.realRow = true
+    mocks.chatTypeFilter = "trash"
+    mocks.deleteChat.mockReset().mockResolvedValue(undefined)
+    mocks.restoreChat.mockReset().mockResolvedValue(undefined)
+    mocks.removeMirror.mockReset().mockResolvedValue(true)
+    storeState.value.serverChatId = null
+    historyState.value = {
+      data: [first, second],
+      total: 2,
+      status: "success",
+      isLoading: false,
+      sidebarRefreshState: "ready",
+      hasUsableData: true,
+      isShowingStaleData: false,
+      isServerPagedResult: true,
+      isFetching: false,
+      refetch: vi.fn()
+    }
+  })
+
+  const chooseRowAction = async (title: string, action: string) => {
+    fireEvent.click(screen.getByRole("button", { name: `More actions: ${title}` }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: action }))
+  }
+
+  it.each([
+    {
+      cause: "an account change",
+      error: createServicePromptScopeChangedError("private expected version detail"),
+      expected: 'Could not confirm the restore of "First chat". The active server or account changed. Reopen the page and try again.'
+    },
+    {
+      cause: "insufficient permission",
+      error: Object.assign(new Error("private permission detail"), { status: 403 }),
+      expected: 'Could not confirm the restore of "First chat". Your account does not have permission for this action.'
+    },
+    {
+      cause: "a version conflict",
+      error: Object.assign(new Error("private conflict detail"), { status: 409 }),
+      expected: "This chat changed on the server. Refresh and try again."
+    },
+    {
+      cause: "active synchronization",
+      error: Object.assign(new Error("private sync detail"), {
+        status: 400,
+        details: { detail: { error_code: "sync_v2_chat_restore_not_supported" } }
+      }),
+      expected: "Chat restore is unavailable while synchronization is active on this server."
+    }
+  ])("explains a single Restore refused due to $cause", async ({ error, expected }) => {
+    mocks.restoreChat.mockRejectedValueOnce(error)
+    render(<ServerChatList searchQuery="needle" />)
+
+    await chooseRowAction("First chat", "Restore")
+
+    await waitFor(() => expect(antdMessage.error).toHaveBeenCalledWith(expected))
+    expect(mocks.restoreChat).toHaveBeenCalledWith(first.id, {
+      requestScope: expect.objectContaining({ userId: "A" }),
+      scope: { type: "global" },
+      expectedVersion: 4
+    })
+    expect(antdMessage.success).not.toHaveBeenCalled()
+  })
+
+  it("keeps the visible unconfirmed chat selected through the partial Restore refresh", async () => {
+    mocks.restoreChat.mockResolvedValueOnce(first).mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    const view = render(<ServerChatList searchQuery="needle" selectionMode />)
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }))
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }))
+    await waitFor(() => expect(mocks.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["serverChatHistory"] }))
+
+    historyState.value.isFetching = true
+    view.rerender(<ServerChatList searchQuery="needle" selectionMode />)
+    expect(screen.getByRole("button", { name: "Restore" })).toBeDisabled()
+
+    historyState.value = { ...historyState.value, data: [{ ...second, version: 8 }], total: 1, isFetching: false }
+    view.rerender(<ServerChatList searchQuery="needle" selectionMode />)
+
+    expect(screen.getByRole("checkbox", { name: /Second chat/ })).toBeChecked()
+    expect(antdMessage.warning).toHaveBeenCalledWith('Restored 1 of 2 chats. Could not confirm the restore of "Second chat". Check what was restored before trying again.')
+    mocks.restoreChat.mockClear()
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }))
+    await waitFor(() => expect(mocks.restoreChat).toHaveBeenCalledTimes(1))
+    expect(mocks.restoreChat).toHaveBeenCalledWith(second.id, expect.objectContaining({ expectedVersion: 8 }))
+  })
+
+  it("preserves newer selection edits when an in-flight bulk Restore settles", async () => {
+    historyState.value = { ...historyState.value, data: [first, second, third], total: 3 }
+    let refuse!: (error: Error) => void
+    mocks.restoreChat.mockResolvedValueOnce(first).mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { refuse = reject })
+    )
+    render(<ServerChatList searchQuery="needle" selectionMode />)
+    fireEvent.click(screen.getByRole("checkbox", { name: /First chat/ }))
+    fireEvent.click(screen.getByRole("checkbox", { name: /Second chat/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }))
+    await waitFor(() => expect(mocks.restoreChat).toHaveBeenCalledTimes(2))
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /Second chat/ }))
+    fireEvent.click(screen.getByRole("checkbox", { name: /Third chat/ }))
+    await act(async () => refuse(new TypeError("Failed to fetch")))
+
+    expect(screen.getByRole("checkbox", { name: /First chat/ })).not.toBeChecked()
+    expect(screen.getByRole("checkbox", { name: /Second chat/ })).not.toBeChecked()
+    expect(screen.getByRole("checkbox", { name: /Third chat/ })).toBeChecked()
+  })
+
+  const moveBothToTrash = async () => {
+    mocks.chatTypeFilter = "all"
+    const view = render(<ServerChatList searchQuery="needle" selectionMode />)
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }))
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }))
+    const banner = await screen.findByTestId("server-chat-undo")
+    await waitFor(() => expect(banner).toHaveTextContent("Moved 2 chats to Trash."))
+
+    mocks.chatTypeFilter = "trash"
+    view.rerender(<ServerChatList searchQuery="needle" />)
+    return banner
+  }
+
+  it("removes a directly restored chat from the existing bulk Undo offer", async () => {
+    const banner = await moveBothToTrash()
+    await chooseRowAction("First chat", "Restore")
+
+    await waitFor(() => expect(banner).toHaveTextContent("Restored 1 of 2 chats."))
+    mocks.restoreChat.mockClear()
+    fireEvent.click(within(banner).getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(banner).toHaveTextContent("Chats restored."))
+    expect(mocks.restoreChat.mock.calls.map(([id]) => id)).toEqual([second.id])
+  })
+
+  it("settles the remaining offer when a held Undo overlaps a direct Restore", async () => {
+    storeState.value.serverChatId = first.id
+    const banner = await moveBothToTrash()
+    let confirmDirect!: (chat: typeof first) => void
+    let confirmUndo!: (chat: typeof second) => void
+    mocks.restoreChat
+      .mockImplementationOnce(() => new Promise((resolve) => { confirmDirect = resolve }))
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(() => new Promise((resolve) => { confirmUndo = resolve }))
+
+    await chooseRowAction("First chat", "Restore")
+    fireEvent.click(within(banner).getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(mocks.restoreChat).toHaveBeenCalledTimes(3))
+    await act(async () => confirmDirect(first))
+    expect(banner).toHaveTextContent("Restored 1 of 2 chats.")
+
+    await act(async () => confirmUndo(second))
+
+    expect(within(banner).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
+    expect(mocks.selectServerChat).not.toHaveBeenCalled()
+  })
 })
 
 describe("ServerChatList reliability states", () => {

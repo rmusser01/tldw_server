@@ -569,6 +569,9 @@
   "serverChats": {
     "message": "Server chats"
   },
+  "chatChangedRetryFailed": {
+    "message": "This chat changed on the server. Refresh and try again."
+  },
   "serverChatLoadError": {
     "message": "Failed to load server chat. Check your connection and try again."
   },
@@ -784,6 +787,12 @@
   },
   "requestError_reviewUndo": {
     "message": "Check what was restored before trying again."
+  },
+  "requestError_chatRestoreUnconfirmed": {
+    "message": "Could not confirm the chat restore."
+  },
+  "requestError_chatRestoreSyncUnavailable": {
+    "message": "Chat restore is unavailable while synchronization is active on this server."
   },
   "requestError_reviewWikilinks": {
     "message": "Check the renamed note and its links before trying again."

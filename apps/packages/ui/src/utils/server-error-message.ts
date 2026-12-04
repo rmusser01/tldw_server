@@ -25,6 +25,7 @@ const requestRecoveryCopy = {
   reviewChatSave: "Check your chat history before trying again.",
   reviewFollowUpResearch: "Check linked research runs before starting another.",
   reviewUndo: "Check what was restored before trying again.",
+  chatRestoreSyncUnavailable: "Chat restore is unavailable while synchronization is active on this server.",
   reviewWikilinks: "Check the renamed note and its links before trying again.",
   wikilinksAlreadyResolve: "The note still has this title, so links to it already resolve.",
   chooseUniqueNoteTitle: "Another note has the same title. Choose a unique title and try again.",
@@ -132,21 +133,42 @@ export const describeUndoRequestError = (
   summary = translate("common:requestError.undoUnconfirmed", { defaultValue: "Could not confirm the undo." })
 ): string => formatServerRequestErrorToast(error, summary, translate, "reviewUndo", { connectionRecovery: "reviewUndo" })
 
-export const describeBatchUndoRequestError = (
+const getChatRestoreRecovery = (error: unknown): RequestRecovery | "chatVersionChanged" => {
+  if (isRequestConfigScopeChangedError(error)) return "scopeChanged"
+  const { status } = classifyBackendUnreachableError(error)
+  if (status === 409) return "chatVersionChanged"
+  const request = error as { details?: { detail?: { error_code?: unknown } } } | null
+  if (status === 400 && request?.details?.detail?.error_code === "sync_v2_chat_restore_not_supported") {
+    return "chatRestoreSyncUnavailable"
+  }
+  return getRequestRecovery(error, "reviewUndo", "reviewUndo")
+}
+
+export const describeChatRestoreRequestErrors = (
   errors: readonly unknown[],
   translate: RequestErrorTranslator,
-  remainingTitle?: string
+  { title, undo = false }: { title?: string; undo?: boolean } = {}
 ): string => {
   const [first, ...others] = errors
-  const title = remainingTitle?.trim()
-  const summary = title ? translate("common:chatSidebar.undoNamedUnconfirmed", {
+  const firstRecovery = getChatRestoreRecovery(first)
+  const recovery = others.every((error) => getChatRestoreRecovery(error) === firstRecovery)
+    ? firstRecovery
+    : "reviewUndo"
+  if (recovery === "chatVersionChanged") {
+    return translate("common:chatChangedRetryFailed", {
+      defaultValue: "This chat changed on the server. Refresh and try again."
+    })
+  }
+  if (recovery === "chatRestoreSyncUnavailable") return translateRequestRecovery(recovery, translate)
+
+  const name = title?.trim()
+  const summary = name ? translate("common:chatSidebar.undoNamedUnconfirmed", {
     defaultValue: 'Could not confirm the restore of "{{title}}".',
-    title
-  }) : undefined
-  const guidance = describeUndoRequestError(first, translate, summary)
-  return others.every((error) => describeUndoRequestError(error, translate, summary) === guidance)
-    ? guidance
-    : describeUndoRequestError(undefined, translate, summary)
+    title: name
+  }) : undo
+    ? translate("common:requestError.undoUnconfirmed", { defaultValue: "Could not confirm the undo." })
+    : translate("common:requestError.chatRestoreUnconfirmed", { defaultValue: "Could not confirm the chat restore." })
+  return `${summary} ${translateRequestRecovery(recovery, translate)}`
 }
 
 // Older servers send these fixed wikilink refusals as plain HTTP details.

@@ -2,27 +2,34 @@ import { describe, expect, it } from "vitest"
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
   buildServerLogHint,
-  describeBatchUndoRequestError,
+  describeChatRestoreRequestErrors,
   describeClipPlaybackError,
   extractServerCorrelationId,
   formatServerRequestErrorToast,
   sanitizeServerErrorMessage
 } from "../server-error-message"
 
-describe("describeBatchUndoRequestError", () => {
+describe("describeChatRestoreRequestErrors", () => {
   const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
 
   it("keeps the shared sign-in guidance when several restores were refused for the same reason", () => {
     const errors = [{ status: 401, message: "first response" }, { status: 401, message: "second response" }]
-    expect(describeBatchUndoRequestError(errors, translate)).toBe(
+    expect(describeChatRestoreRequestErrors(errors, translate, { undo: true })).toBe(
       "Could not confirm the undo. Sign in again or check your API key in Settings."
     )
   })
 
   it("asks the user to check the outcome when the failures have different recovery steps", () => {
     const errors = [{ status: 401 }, new TypeError("Failed to fetch")]
-    expect(describeBatchUndoRequestError(errors, translate)).toBe(
+    expect(describeChatRestoreRequestErrors(errors, translate, { undo: true })).toBe(
       "Could not confirm the undo. Check what was restored before trying again."
+    )
+  })
+
+  it("uses Restore wording when mixed failures came from Trash", () => {
+    const errors = [{ status: 409, message: "private response" }, new TypeError("Failed to fetch")]
+    expect(describeChatRestoreRequestErrors(errors, translate)).toBe(
+      "Could not confirm the chat restore. Check what was restored before trying again."
     )
   })
 })
