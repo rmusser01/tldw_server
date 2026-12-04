@@ -288,3 +288,105 @@ def test_rag_batch_checkpoint_records_errors(client_with_overrides, monkeypatch,
     assert bad_entry is not None
     assert bad_entry.get("status") == "error"
     assert bad_entry.get("errors") == ["batch_query_failed"]
+
+
+@pytest.mark.parametrize(
+    ("action", "expected_status"),
+    [("soft_block", 402), ("hard_block", 429), ("warn", 200), ("no_organization", 403)],
+)
+def test_batch_billing_decision_precedes_query_execution(client_with_overrides, monkeypatch, action, expected_status):
+    """The real billing check charges the batch size and its HTTP decision reaches the caller."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.API_Deps import billing_deps
+    from tldw_Server_API.app.core.Billing.enforcement import EnforcementAction, LimitCategory, LimitCheckResult
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+
+    async def check_limit(org_id, category, *, requested_units):
+        assert (org_id, category, requested_units) == (7, LimitCategory.RAG_QUERIES_DAY, 2)
+        return LimitCheckResult(
+            category.value, EnforcementAction(action), 9, 10, 90, message="Plan limit", retry_after=75
+        )
+
+    monkeypatch.setattr(billing_deps, "billing_checks_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        billing_deps, "_resolve_org_id", AsyncMock(return_value=None if action == "no_organization" else 7)
+    )
+    monkeypatch.setattr(billing_deps, "_allow_orgless_billing_access", lambda: False)
+    monkeypatch.setattr(billing_deps.get_billing_enforcer(), "check_limit", check_limit)
+
+    calls = []
+
+    async def query_pipeline(query, **kwargs):
+        calls.append(query)
+        return unified_pipeline.UnifiedSearchResult(documents=[], query=query, errors=[])
+
+    monkeypatch.setattr(unified_pipeline, "unified_rag_pipeline", query_pipeline)
+    response = client_with_overrides.post("/api/v1/rag/batch", json={"queries": ["alpha", "beta"]})
+
+    assert response.status_code == expected_status, response.text
+    assert sorted(calls) == (["alpha", "beta"] if expected_status == 200 else [])
+    body = response.json()
+    if expected_status == 403:
+        assert body["detail"] == "An active organization context is required for billing enforcement"
+        return
+    assert response.headers.get("X-Billing-Limit") == "10"
+    assert response.headers.get("X-Billing-Usage") == "9"
+    if expected_status == 200:
+        assert response.headers["X-Billing-Warning"] == "Plan limit"
+        assert (body["total_queries"], body["successful"], body["failed"]) == (2, 2, 0)
+        assert [row["query"] for row in body["results"]] == ["alpha", "beta"]
+    else:
+        assert response.headers["Retry-After"] == "75"
+        assert body["detail"] == {
+            "error": "limit_exceeded",
+            "category": "rag_queries_day",
+            "current": 9,
+            "limit": 10,
+            "message": "Plan limit",
+            "upgrade_url": "/billing/plans",
+        }
+
+
+@pytest.mark.parametrize("backend_error", ["http", "runtime"])
+def test_batch_execution_fault_is_sanitized(client_with_overrides, monkeypatch, backend_error):
+    """A backend error after admission cannot impersonate a public billing or authorization decision."""
+    from fastapi import HTTPException
+    from loguru import logger
+
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+
+    private = "private-provider-diagnostic-2622"
+    messages = []
+    sink = logger.add(
+        lambda message: messages.append(str(message)), filter=lambda record: record["name"].endswith("rag_unified")
+    )
+
+    async def fail_batch(**kwargs):
+        if backend_error == "http":
+            raise HTTPException(status_code=403, detail=private, headers={"X-Provider-Diagnostic": private})
+        raise RuntimeError(private)
+
+    monkeypatch.setattr(unified_pipeline, "unified_batch_pipeline", fail_batch)
+    try:
+        response = client_with_overrides.post("/api/v1/rag/batch", json={"queries": ["alpha"]})
+    finally:
+        logger.remove(sink)
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Batch search failed due to an internal error."
+    assert "X-Provider-Diagnostic" not in response.headers
+    assert all(private not in message for message in messages)
+
+
+def test_invalid_batch_is_rejected_before_admission(client_with_overrides, monkeypatch):
+    """FastAPI retains the field-specific validation response for an empty query list."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.API_Deps import billing_deps
+
+    billing = AsyncMock()
+    monkeypatch.setattr(billing_deps, "billing_checks_active", billing)
+    response = client_with_overrides.post("/api/v1/rag/batch", json={"queries": []})
+    assert response.status_code == 422
+    assert any(error["loc"][-1] == "queries" for error in response.json()["detail"])
+    billing.assert_not_awaited()
