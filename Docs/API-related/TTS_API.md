@@ -56,9 +56,21 @@ GET /api/v1/audio/tts/providers/{backend}/model-info
 GET /api/v1/audio/voices/catalog?provider={backend}&model={exact-model-id}
 ```
 
-The `model` query is exact-cased and filters the gateway voice catalog. An empty
-voice list can be valid; `requires_freeform_voice` tells the client when the
-administrator has not configured a finite list.
+The `model` query is exact-cased and filters the configured gateway voice catalog.
+Legacy `voices`, `default_voice`, and `requires_freeform_voice` still describe
+configured options. An empty voice list can be valid.
+
+Gateway model capabilities can also include `suggested_voices` (exact upstream
+IDs), `voice_catalog` (`source`, `freshness`, and `fetched_at` in Unix seconds or
+null), and `allows_manual_voice`. OpenRouter suggestions appear only for admitted
+models when the built-in official speech-filtered catalog is used and no voice
+list is configured. They do not change synthesis authorization or the response
+from `/voices/catalog`. A nonempty configured list excludes manual voices;
+`voices: []` suppresses suggestions but allows manual entry.
+
+Inspect `discovery.status` before treating missing models as a removal. A
+successful HTTP response can include only configured models when discovery is
+`unavailable`; `stale` metadata is the last successful snapshot, not a new result.
 
 For explicit gateway synthesis, successful responses include:
 

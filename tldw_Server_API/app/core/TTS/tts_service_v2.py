@@ -1598,15 +1598,34 @@ class TTSServiceV2:
     def _serialize_gateway_provider(cls, spec: Any, result: Any | None) -> dict[str, Any]:
         """Serialize configured gateway capabilities without authority or secrets."""
         models = list(result.models) if result is not None else cls._static_gateway_models(spec)
+        model_metadata = getattr(result, "model_metadata", {})
+        discovery_status = getattr(result, "discovery_status", "unavailable")
+        fetched_at = getattr(result, "fetched_at", None)
         model_capabilities: dict[str, dict[str, Any]] = {}
         public_formats = {audio_format.value for audio_format in AudioFormat}
         for model in models:
             capabilities = spec.capabilities_for_model(model)
             overlay = spec.model_overrides.get(model)
-            voices = list(getattr(overlay, "voices", ()) or ())
+            configured_voices = overlay.voices if overlay is not None else None
+            voices = list(configured_voices or ())
             default_voice = spec.default_voice_for_model(model)
             if default_voice and default_voice not in voices:
                 voices.insert(0, default_voice)
+            metadata = model_metadata.get(model)
+            suggested_voices = (
+                list(metadata.voices or ())
+                if configured_voices is None and metadata is not None
+                else []
+            )
+            if suggested_voices:
+                voice_catalog = {"source": "openrouter", "freshness": discovery_status, "fetched_at": fetched_at}
+            else:
+                has_configured_voices = configured_voices is not None or bool(voices)
+                voice_catalog = {
+                    "source": "configuration" if has_configured_voices else "unavailable",
+                    "freshness": "configured" if has_configured_voices else "unavailable",
+                    "fetched_at": None,
+                }
             native_formats = [
                 fmt for fmt in capabilities.formats if fmt in public_formats
             ]
@@ -1642,6 +1661,9 @@ class TTSServiceV2:
                 "default_voice": default_voice,
                 "voices": voices,
                 "requires_freeform_voice": not bool(voices or default_voice),
+                "suggested_voices": suggested_voices,
+                "allows_manual_voice": not bool(configured_voices),
+                "voice_catalog": voice_catalog,
             }
         fallback_targets = list(dict.fromkeys(target.backend for target in spec.fallback.targets))
         return {
@@ -1653,10 +1675,10 @@ class TTSServiceV2:
                 bool(model_info["voices"]) for model_info in model_capabilities.values()
             ),
             "discovery": {
-                "status": getattr(result, "discovery_status", "unavailable"),
+                "status": discovery_status,
                 "source": getattr(result, "source", "static"),
                 "stale": bool(getattr(result, "stale", False)),
-                "fetched_at": getattr(result, "fetched_at", None),
+                "fetched_at": fetched_at,
                 "fresh_until": getattr(result, "fresh_until", None),
                 "stale_until": getattr(result, "stale_until", None),
                 "discovered_model_count": getattr(result, "discovered_model_count", None),

@@ -81,6 +81,19 @@ an overlay:
 - Discovery uses fresh and bounded-stale credential-scoped caches. Startup
   performs no discovery request and does not depend on upstream availability.
 
+For the built-in OpenRouter speech-filtered catalog, omit a model overlay's
+`voices` to expose any available upstream voice suggestions. A nonempty list
+limits allowed voice IDs for that model. An explicit `voices: []` hides upstream
+suggestions and leaves manual entry available. The configured default remains
+separate. Named gateways and custom discovery destinations use configured voice
+metadata only.
+
+Set the gateway's native formats to those the upstream accepts for the chosen
+model. The [OpenRouter speech models catalog](https://openrouter.ai/docs/guides/overview/multimodal/tts#model-discovery)
+can help check published native formats; some models accept PCM or WAV and do
+not return MP3. Its public capabilities do not override tldw configuration or
+cover private and BYOK-only routes.
+
 #### URL and request authority
 
 Only an administrator can configure `base_url`, `speech_path`, `models_path`,

@@ -79,6 +79,109 @@ def _spec(
     return normalize_gateway_specs({}, {slug: gateway})[f"gateway:{slug}"]
 
 
+def _openrouter_spec(**overrides):
+    raw = {
+        "enabled": True,
+        "api_key": "admin-secret",
+        "default_model": "configured/default",
+        "default_voice": "ConfiguredVoice",
+        "allow_discovered_models": overrides.get("allowed_models") is None,
+        "discovery": {"ttl_seconds": 10, "stale_ttl_seconds": 30},
+        **overrides,
+    }
+    return normalize_gateway_specs({"openrouter": raw}, {})["openrouter"]
+
+
+async def test_openrouter_catalog_keeps_exact_suggestions_for_authorized_models_only(monkeypatch):
+    async def fetch(**_kwargs):
+        return {"data": [
+            {"id": "vendor/tts", "supported_voices": ["Guide", "guide", "Guide", "Guide\u202fFR"]},
+            {"id": "vendor/tts", "supported_voices": ["SecondRow"]},
+            {"id": "vendor/denied", "supported_voices": ["Other"]},
+        ]}
+
+    monkeypatch.setattr(catalog_module, "afetch_json", fetch)
+    result = await GatewayCatalog().get(
+        _openrouter_spec(allowed_models=["vendor/tts", "configured/default"]),
+        credential_scope_token="scope",
+        api_key="key",
+    )
+
+    assert result.models == ("vendor/tts", "configured/default")
+    assert {key: item.voices for key, item in result.model_metadata.items()} == {
+        "vendor/tts": ("Guide", "guide", "Guide\u202fFR"),
+    }
+
+
+@pytest.mark.parametrize("unknown", [None, "Guide", [4], [" "], ["Guide\n"], ["x" * 513], ["Guide"] * 1001])
+async def test_unusable_voice_metadata_does_not_discard_an_admitted_model(monkeypatch, unknown):
+    async def fetch(**_kwargs):
+        return {"data": [{"id": "vendor/tts", "supported_voices": unknown}]}
+
+    monkeypatch.setattr(catalog_module, "afetch_json", fetch)
+    result = await GatewayCatalog().get(
+        _openrouter_spec(), credential_scope_token="scope", api_key="key",
+    )
+
+    assert result.models == ("vendor/tts", "configured/default")
+    assert "vendor/tts" not in result.model_metadata
+
+
+@pytest.mark.parametrize("source", ["named", "alternate_origin", "alternate_path", "alternate_query"])
+async def test_nonofficial_model_catalogs_keep_ids_without_openrouter_voice_metadata(monkeypatch, source):
+    async def fetch(**_kwargs):
+        return {"data": [{"id": "vendor/tts", "supported_voices": ["Guide"]}]}
+
+    monkeypatch.setattr(catalog_module, "afetch_json", fetch)
+    spec = {
+        "named": replace(_spec(), base_url="https://openrouter.ai/api/v1/",
+                         discovery_query=(("output_modalities", "speech"),)),
+        "alternate_origin": _openrouter_spec(base_url="https://private.example/v1/"),
+        "alternate_path": _openrouter_spec(discovery={"models_path": "providers/models"}),
+        "alternate_query": _openrouter_spec(discovery={"query": {"output_modalities": "audio"}}),
+    }[source]
+    result = await GatewayCatalog().get(spec, credential_scope_token="scope", api_key="key")
+
+    assert "vendor/tts" in result.models
+    assert not result.model_metadata
+
+
+async def test_openrouter_suggestions_follow_stale_deadline_and_scope(monkeypatch):
+    failing = False
+
+    async def fetch(**kwargs):
+        if failing:
+            raise NetworkError("catalog unavailable")
+        voice = "OldVoice" if kwargs["headers"]["Authorization"] == "Bearer first" else "NewVoice"
+        return {"data": [{"id": "vendor/tts", "supported_voices": [voice]}]}
+
+    monkeypatch.setattr(catalog_module, "afetch_json", fetch)
+    clock = FakeClock()
+    catalog = GatewayCatalog(clock=clock)
+    spec = _openrouter_spec()
+    first = await catalog.get(spec, credential_scope_token="old", api_key="first")
+    rotated = await catalog.get(spec, credential_scope_token="rotated", api_key="second")
+
+    failing = True
+    clock.advance(11)
+    stale = await catalog.get(spec, credential_scope_token="old", api_key="first")
+    changed_config = await catalog.get(
+        _openrouter_spec(display_name="Other configuration"),
+        credential_scope_token="old",
+        api_key="first",
+    )
+    clock.advance(20)
+    expired = await catalog.get(spec, credential_scope_token="old", api_key="first")
+
+    assert first.model_metadata["vendor/tts"].voices == ("OldVoice",)
+    assert rotated.model_metadata["vendor/tts"].voices == ("NewVoice",)
+    assert stale.discovery_status == "stale"
+    assert stale.model_metadata == first.model_metadata
+    assert not changed_config.model_metadata
+    assert expired.discovery_status == "unavailable"
+    assert not expired.model_metadata
+
+
 @pytest.mark.asyncio
 async def test_fresh_hit_uses_one_safe_bounded_discovery_request(monkeypatch):
     calls: list[dict[str, Any]] = []
