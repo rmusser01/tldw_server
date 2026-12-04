@@ -1530,7 +1530,8 @@ def format(
         try:
             summary = format_utils.maybe_format(git_utils.changed_or_untracked_files(base), dry_run=dry_run)
         except subprocess.CalledProcessError as exc:
-            summary.error = f"git status exited {exc.returncode}: {os.fsdecode(exc.stderr or b'').strip()}"
+            detail = (exc.stderr or b"").decode("utf-8", errors="replace").strip()
+            summary.error = f"git status exited {exc.returncode}: {detail}".rstrip(": ")
         except OSError as exc:
             summary.error = str(exc)
     else:
