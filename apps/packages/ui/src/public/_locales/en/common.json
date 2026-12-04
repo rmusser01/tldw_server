@@ -2492,6 +2492,9 @@
   "chatSidebar_undoPartialRestored": {
     "message": "Restored {{restored}} of {{total}} chats."
   },
+  "chatSidebar_undoNamedUnconfirmed": {
+    "message": "Could not confirm the restore of \"{{title}}\"."
+  },
   "chatSidebar_stillInTrashNamed": {
     "message": "\"{{title}}\" is still in Trash."
   },

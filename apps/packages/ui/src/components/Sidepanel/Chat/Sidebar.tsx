@@ -44,6 +44,7 @@ import { runChatExport } from "@/components/Common/chat-export-action"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { ConversationMenuButton } from "./ConversationMenuButton"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
+import { describeBatchUndoRequestError, UndoOutcomeError } from "@/utils/server-error-message"
 import {
   moveServerChatToTrash,
   readTabConversationTitle,
@@ -65,6 +66,10 @@ const BulkTagPickerModal = React.lazy(() => import("./BulkTagPickerModal"))
 
 /** A saved chat that went to Trash from this panel, for its Undo (XP-17). */
 type TrashedTabChat = { chatId: string; label: string }
+type TabUndoOptions = {
+  partial?: { restored: number; total: number; recovery: string }
+  initiator?: Element | null
+}
 
 type SidebarGroup = {
   label: string
@@ -370,26 +375,35 @@ export const SidepanelChatSidebar = ({
   )
 
   const showTabUndo = tabUndo.show
+  const currentTabUndo = tabUndo.current
   const offerTabUndoRef = React.useRef<
-    (chats: TrashedTabChat[], options?: { partial?: { restored: number; total: number }; initiator?: Element | null }) => void
+    (chats: TrashedTabChat[], options?: TabUndoOptions) => void
   >(() => undefined)
 
   // Undo for Move to Trash, single or bulk: restores the chats and reopens
   // their tabs. When only some come back, the offer is replaced by one for
   // the rest (XP-17).
   const restoreTrashedChats = React.useCallback(
-    async (chats: TrashedTabChat[]): Promise<UndoOutcome> => {
+    async (chats: TrashedTabChat[], partial?: TabUndoOptions["partial"]): Promise<UndoOutcome> => {
+      const offer = currentTabUndo()
+      if (!offer) return false
       if (!owner?.isCurrent()) {
-        message.error(unverifiedAccountMessage)
+        dismissTabUndo()
         return false
       }
       const results = await Promise.allSettled(
         chats.map((chat) => restoreServerChatFromTrash(chat.chatId, owner.snapshot.requestScope))
       )
+      if (!mountedRef.current) return false
+      if (!owner.isCurrent()) {
+        if (currentTabUndo() === offer) dismissTabUndo()
+        return false
+      }
       const remaining = chats.filter((_chat, index) => results[index]?.status !== "fulfilled")
-      if (remaining.length < chats.length)
+      const restoredCount = chats.length - remaining.length
+      if (restoredCount > 0)
         void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
-      if (!owner.isCurrent() || !mountedRef.current) return false
+      if (currentTabUndo() !== offer) return false
       results.forEach((result, index) => {
         if (result.status !== "fulfilled") return
         const chat = chats[index]
@@ -402,25 +416,27 @@ export const SidepanelChatSidebar = ({
           createdAtMs: Number.isNaN(createdAtMs) ? Date.now() : createdAtMs
         })
       })
+      const total = partial?.total ?? chats.length
       if (remaining.length === 0)
-        return chats.length === 1
+        return total === 1
           ? t("common:chatRestored", "Chat restored.")
           : t("sidepanel:multiSelect.restoreSuccess", "Chats restored.")
-      console.error("[sidepanel] Failed to restore chat from Trash", results)
-      message.error(t("common:restoreChatError", "Failed to restore chat."))
-      if (remaining.length === chats.length) return false
+      const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : [])
+      const remainingTitle = remaining.length === 1 && total > 1 ? remaining[0].label : undefined
+      const recovery = describeBatchUndoRequestError(errors, t, remainingTitle)
+      if (restoredCount === 0) throw new UndoOutcomeError(recovery)
       offerTabUndoRef.current(remaining, {
-        partial: { restored: chats.length - remaining.length, total: chats.length }
+        partial: { restored: (partial?.restored ?? 0) + restoredCount, total, recovery }
       })
       return undefined
     },
-    [owner, queryClient, t, unverifiedAccountMessage]
+    [currentTabUndo, dismissTabUndo, owner, queryClient, t]
   )
 
   const offerTabUndo = React.useCallback(
     (
       chats: TrashedTabChat[],
-      options: { partial?: { restored: number; total: number }; initiator?: Element | null } = {}
+      { partial, initiator }: TabUndoOptions = {}
     ) => {
       const count = chats.length
       const label = chats[0]?.label?.trim()
@@ -431,28 +447,21 @@ export const SidepanelChatSidebar = ({
             defaultValue: count === 1 ? "Moved {{count}} chat to Trash." : "Moved {{count}} chats to Trash.",
             count
           }).replace("{{count}}", String(count))
-      const offerMessage = options.partial
-        ? [
-            t("common:chatSidebar.undoPartialRestored", {
-              defaultValue: "Restored {{restored}} of {{total}} chats.",
-              restored: options.partial.restored,
-              total: options.partial.total
-            })
-              .replace("{{restored}}", String(options.partial.restored))
-              .replace("{{total}}", String(options.partial.total)),
-            named
-              ? t("common:chatSidebar.stillInTrashNamed", { defaultValue: '"{{title}}" is still in Trash.', title: label })
-              : t("common:chatSidebar.stillInTrash", {
-                  defaultValue: count === 1 ? "{{count}} chat is still in Trash." : "{{count}} chats are still in Trash.",
-                  count
-                }).replace("{{count}}", String(count))
-          ].join(" ")
+      const offerMessage = partial
+        ? t("common:chatSidebar.undoPartialRestored", {
+            defaultValue: "Restored {{restored}} of {{total}} chats.",
+            restored: partial.restored,
+            total: partial.total
+          })
+            .replace("{{restored}}", String(partial.restored))
+            .replace("{{total}}", String(partial.total))
         : movedText
       showTabUndo({
         key: chats.map((chat) => chat.chatId).join(","),
         message: offerMessage,
-        initiator: options.initiator,
-        onUndo: () => restoreTrashedChats(chats)
+        recoveryMessage: partial?.recovery,
+        initiator,
+        onUndo: () => restoreTrashedChats(chats, partial)
       })
     },
     [restoreTrashedChats, showTabUndo, t]

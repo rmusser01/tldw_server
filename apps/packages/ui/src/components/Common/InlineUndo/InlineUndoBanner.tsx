@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 
 import { cn } from "@/libs/utils"
 import { focusRing } from "@/styles/tokens/focus"
+import { UndoOutcomeError } from "@/utils/server-error-message"
 import type { InlineUndoController } from "./useInlineUndo"
 
 type InlineUndoBannerProps = {
@@ -50,7 +51,7 @@ export const InlineUndoBanner: React.FC<InlineUndoBannerProps> = ({
   const pendingRef = React.useRef<number | null>(null)
   const [pendingId, setPendingId] = React.useState<number | null>(null)
   const [announcement, setAnnouncement] = React.useState("")
-  const [failedId, setFailedId] = React.useState<number | null>(null)
+  const [failure, setFailure] = React.useState<{ id: number; message: string } | null>(null)
   const returnFocusRequestedRef = React.useRef(false)
   const offerId = offer?.id ?? null
   const initiatorRef = React.useRef<Element | null | undefined>(null)
@@ -94,23 +95,27 @@ export const InlineUndoBanner: React.FC<InlineUndoBannerProps> = ({
   }, [dismiss])
 
   const runUndo = async () => {
-    if (!offer || pendingRef.current === offer.id) return
+    if (!offer || current()?.id !== offer.id || pendingRef.current === offer.id) return
     const { id, onUndo, restoredMessage } = offer
     pendingRef.current = id
     setPendingId(id)
-    setFailedId((current) => (current === id ? null : current))
+    setFailure(null)
     let outcome: Awaited<ReturnType<typeof onUndo>> = false
+    let recovery: string | undefined
     try {
       outcome = await onUndo()
-    } catch {
-      outcome = false
+    } catch (error) {
+      if (error instanceof UndoOutcomeError) recovery = error.message
     }
     if (pendingRef.current === id) pendingRef.current = null
     setPendingId((current) => (current === id ? null : current))
     // A newer offer, or the host's own follow-up offer, owns the banner now.
     if (current()?.id !== id) return
     if (outcome === false) {
-      setFailedId(id)
+      setFailure({
+        id,
+        message: recovery ?? t("common:undo.failed", { defaultValue: "Couldn't restore. Try again." })
+      })
       return
     }
     setAnnouncement(
@@ -128,7 +133,9 @@ export const InlineUndoBanner: React.FC<InlineUndoBannerProps> = ({
   }
 
   const pending = offer != null && pendingId === offer.id
-  const failed = offer != null && failedId === offer.id
+  const recovery = offer && !pending
+    ? (failure?.id === offer.id ? failure.message : offer.recoveryMessage)
+    : undefined
 
   return (
     <div
@@ -154,13 +161,8 @@ export const InlineUndoBanner: React.FC<InlineUndoBannerProps> = ({
         {offer ? (
           <span key={offer.id}>
             {offer.message}
-            {failed && (
-              <>
-                {" "}
-                <span className="font-medium text-danger">
-                  {t("common:undo.failed", { defaultValue: "Couldn't restore. Try again." })}
-                </span>
-              </>
+            {recovery && (
+              <span className="font-medium text-danger">{" "}{recovery}</span>
             )}
           </span>
         ) : (
@@ -171,7 +173,7 @@ export const InlineUndoBanner: React.FC<InlineUndoBannerProps> = ({
         <>
           {/* Undo's description: a quiet copy, so the live message isn't read twice. */}
           <span id={descriptionId} hidden>
-            {offer.message}
+            {recovery ? `${offer.message} ${recovery}` : offer.message}
           </span>
           <button
             ref={undoButtonRef}

@@ -774,6 +774,7 @@
     "movedChatsToTrash_one": "Moved {{count}} chat to Trash.",
     "movedChatsToTrash_other": "Moved {{count}} chats to Trash.",
     "undoPartialRestored": "Restored {{restored}} of {{total}} chats.",
+    "undoNamedUnconfirmed": "Could not confirm the restore of \"{{title}}\".",
     "stillInTrashNamed": "\"{{title}}\" is still in Trash.",
     "stillInTrash_one": "{{count}} chat is still in Trash.",
     "stillInTrash_other": "{{count}} chats are still in Trash.",

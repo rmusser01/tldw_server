@@ -52,6 +52,7 @@ import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { CHAT_RECENCY_GROUP_LABELS, groupChatsByRecency } from "./chat-history-groups"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
 import { removeLocalCopyOfServerChat } from "@/components/Sidepanel/Chat/tab-conversation-actions"
+import { describeBatchUndoRequestError, UndoOutcomeError } from "@/utils/server-error-message"
 
 const FolderPickerModal = React.lazy(
   () => import("@/components/Sidepanel/Chat/FolderPickerModal")
@@ -75,7 +76,7 @@ type TrashUndoTarget = {
   reopenChatId?: string | null
   initiator?: Element | null
   /** Set when an earlier Undo restored only part of the offer. */
-  partial?: { restored: number; total: number }
+  partial?: { restored: number; total: number; recovery: string }
 }
 
 interface ServerChatListProps {
@@ -943,6 +944,7 @@ export function ServerChatList({
     []
   )
   const showTrashUndo = trashUndo.show
+  const currentTrashUndo = trashUndo.current
   const offerTrashUndoRef = React.useRef<(target: TrashUndoTarget) => void>(() => undefined)
 
   // Undo right after Move to Trash restores the chats with the account that
@@ -951,6 +953,12 @@ export function ServerChatList({
   const undoMoveToTrash = React.useCallback(
     async (target: TrashUndoTarget): Promise<UndoOutcome> => {
       const { chats, action, pinnedIds, reopenChatId } = target
+      const offer = currentTrashUndo()
+      if (!offer) return false
+      if (!accountStillCurrent(action)) {
+        dismissTrashUndo()
+        return false
+      }
       const results = await Promise.allSettled(
         chats.map((chat) =>
           tldwClient.restoreChat(chat.id, {
@@ -959,53 +967,49 @@ export function ServerChatList({
           })
         )
       )
-      if (!accountStillCurrent(action)) return false
+      if (!accountStillCurrent(action)) {
+        if (currentTrashUndo() === offer) dismissTrashUndo()
+        return false
+      }
       const restored = chats.filter((_chat, index) => results[index]?.status === "fulfilled")
       const remaining = chats.filter((_chat, index) => results[index]?.status !== "fulfilled")
+      if (restored.length > 0)
+        void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
+      if (currentTrashUndo() !== offer) return false
       const repinned = restored.map((chat) => chat.id).filter((id) => pinnedIds.has(id))
       if (repinned.length > 0)
         setPinnedChatIds((prev) => [
           ...(prev || []),
           ...repinned.filter((id) => !(prev || []).includes(id))
         ])
-      if (restored.length > 0)
-        queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
       // Reopen the chat that was open when it went to Trash, unless another
       // saved chat has been opened since.
       const reopen = restored.find((chat) => chat.id === reopenChatId)
       const openNow = useStoreMessageOption.getState().serverChatId
       if (reopen && (openNow == null || openNow === reopen.id)) selectServerChat(reopen)
+      const total = target.partial?.total ?? chats.length
       if (remaining.length === 0) {
         const restoredText =
-          chats.length === 1
+          total === 1
             ? t("common:chatRestored", { defaultValue: "Chat restored." })
             : t("sidepanel:multiSelect.restoreSuccess", { defaultValue: "Chats restored." })
         message.success(restoredText)
         return restoredText
       }
-      const failure = results.find(
-        (result): result is PromiseRejectedResult => result.status === "rejected"
-      )
-      console.error("[ServerChatList] Failed to undo move to trash", {
-        error: failure?.reason,
-        chatIds: remaining.map((chat) => chat.id)
-      })
-      message.error(
-        resolveChatMutationErrorMessage(
-          failure?.reason,
-          "common:restoreChatError",
-          "Failed to restore chat."
-        )
-      )
-      if (restored.length === 0) return false
+      const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : [])
+      const remainingTitle = remaining.length === 1 && total > 1 ? remaining[0].title : undefined
+      const recovery = errors.every(isDictionaryVersionConflictError)
+        ? getChatVersionConflictMessage()
+        : describeBatchUndoRequestError(errors, t, remainingTitle)
+      if (restored.length === 0) throw new UndoOutcomeError(recovery)
       offerTrashUndoRef.current({
         ...target,
         chats: remaining,
-        partial: { restored: restored.length, total: chats.length }
+        partial: { restored: (target.partial?.restored ?? 0) + restored.length, total, recovery }
       })
       return undefined
     },
-    [accountStillCurrent, queryClient, resolveChatMutationErrorMessage, selectServerChat, setPinnedChatIds, t]
+    [accountStillCurrent, currentTrashUndo, dismissTrashUndo, getChatVersionConflictMessage, queryClient, selectServerChat, setPinnedChatIds, t]
   )
 
   const offerTrashUndo = React.useCallback(
@@ -1015,24 +1019,13 @@ export function ServerChatList({
       const title = chats[0]?.title?.trim()
       let offerMessage: string
       if (partial) {
-        const restoredText = t("common:chatSidebar.undoPartialRestored", {
+        offerMessage = t("common:chatSidebar.undoPartialRestored", {
           defaultValue: "Restored {{restored}} of {{total}} chats.",
           restored: partial.restored,
           total: partial.total
         })
           .replace("{{restored}}", String(partial.restored))
           .replace("{{total}}", String(partial.total))
-        const remainingText =
-          count === 1 && title
-            ? t("common:chatSidebar.stillInTrashNamed", {
-                defaultValue: '"{{title}}" is still in Trash.',
-                title
-              })
-            : t("common:chatSidebar.stillInTrash", {
-                defaultValue: count === 1 ? "{{count}} chat is still in Trash." : "{{count}} chats are still in Trash.",
-                count
-              }).replace("{{count}}", String(count))
-        offerMessage = `${restoredText} ${remainingText}`
       } else {
         offerMessage =
           count === 1 && title
@@ -1048,6 +1041,7 @@ export function ServerChatList({
       showTrashUndo({
         key: chats.map((chat) => chat.id).join(","),
         message: offerMessage,
+        recoveryMessage: partial?.recovery,
         initiator: target.initiator,
         onUndo: () => undoMoveToTrash(target),
         secondaryAction: {
