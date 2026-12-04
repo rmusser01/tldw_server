@@ -890,6 +890,15 @@
   "requestError_chatTagsLoadFailed": {
     "message": "Could not load tags."
   },
+  "requestError_contextOptionsLoadFailed": {
+    "message": "Could not load context options."
+  },
+  "requestError_contextSelectionUnconfirmed": {
+    "message": "Could not confirm the context changes."
+  },
+  "requestError_reviewContextSelection": {
+    "message": "Check the selected options before trying again."
+  },
   "requestError_chatExportFailed": {
     "message": "Could not export this chat."
   },
