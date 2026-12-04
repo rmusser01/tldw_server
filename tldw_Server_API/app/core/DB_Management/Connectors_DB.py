@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 
 async def _sqlite_column_names(db, table_name: str) -> set[str]:
     cur = await db.execute(f"PRAGMA table_info({table_name})")
@@ -400,3 +402,45 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
         )
 
     await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
+
+
+async def fetch_owner_source_health(db: Any, user_id: int, *, is_postgres: bool) -> list[dict[str, Any]]:
+    """Read owner sources, optional sync state and binding counts in one snapshot."""
+    sql = """
+        WITH owned AS (
+            SELECT s.id, s.account_id, s.provider, s.remote_id, s.type, s.path,
+                   s.options, s.enabled, s.last_synced_at
+            FROM external_sources s JOIN external_accounts a ON a.id = s.account_id
+            WHERE a.user_id = $1
+        ), items AS (
+            SELECT source_id, COUNT(*) AS tracked,
+                   COUNT(CASE WHEN sync_status = 'degraded' THEN 1 END) AS degraded
+            FROM external_items WHERE source_id IN (SELECT id FROM owned)
+            GROUP BY source_id
+        ), refs AS (
+            SELECT source_id, COUNT(*) AS tracked,
+                   COUNT(CASE WHEN media_id IS NOT NULL AND dedupe_match_reason IS NOT NULL THEN 1 END) AS duplicates,
+                   COUNT(CASE WHEN media_id IS NULL AND dedupe_match_reason IS NOT NULL THEN 1 END) AS metadata_only
+            FROM external_reference_items WHERE source_id IN (SELECT id FROM owned)
+            GROUP BY source_id
+        )
+        SELECT o.*, st.source_id AS sync_source_id, st.sync_mode, st.last_sync_succeeded_at,
+               st.last_sync_failed_at, st.last_error, st.webhook_status, st.needs_full_rescan, st.active_job_id,
+               COALESCE(items.tracked, 0) + COALESCE(refs.tracked, 0) AS tracked_item_count,
+               COALESCE(items.degraded, 0) AS degraded_item_count,
+               COALESCE(refs.duplicates, 0) AS duplicate_count,
+               COALESCE(refs.metadata_only, 0) AS metadata_only_count
+        FROM owned o
+        LEFT JOIN external_source_sync_state st ON st.source_id = o.id
+        LEFT JOIN items ON items.source_id = o.id
+        LEFT JOIN refs ON refs.source_id = o.id
+        ORDER BY o.id DESC
+    """
+    if is_postgres:
+        return [dict(row) for row in await db.fetch(sql, user_id)]
+    cursor = await db.execute(sql.replace("$1", "?"), (user_id,))
+    columns = [column[0] for column in cursor.description]
+    return [
+        dict(row) if hasattr(row, "keys") else dict(zip(columns, row, strict=True))
+        for row in await cursor.fetchall()
+    ]
