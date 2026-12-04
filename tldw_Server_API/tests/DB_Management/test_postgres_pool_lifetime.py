@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from tldw_Server_API.app.core.DB_Management import content_backend
+from tldw_Server_API.app.core.DB_Management.backends import factory
 from tldw_Server_API.app.core.DB_Management.backends import postgresql_backend as pg
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 
@@ -62,6 +63,31 @@ def test_content_rotation_closes_only_after_last_borrower(
     assert reference() is None
     delegate.close.assert_called_once()
     create.assert_called_once()
+
+
+@pytest.mark.parametrize("override_pool", [False, True], ids=["inherits-native-pool", "supplies-custom-pool"])
+def test_registered_backend_preserves_its_pool_lifetime(monkeypatch, content_config, override_pool):
+    delegate = Mock()
+    create = Mock(return_value=delegate)
+    monkeypatch.setattr(pg.psycopg_pool, "ConnectionPool", create)
+
+    class RegisteredBackend(pg.PostgreSQLBackend):
+        """A factory-registered extension of the native backend."""
+
+    if override_pool:
+        monkeypatch.setattr(RegisteredBackend, "get_pool", lambda self: delegate)
+    monkeypatch.setattr(factory, "_BACKEND_REGISTRY", factory._BACKEND_REGISTRY.copy())
+    factory.register_backend(BackendType.POSTGRESQL, RegisteredBackend)
+
+    backend = content_backend.get_content_backend(content_config)
+    content_backend.clear_cached_backend()
+    create.assert_not_called()
+    pool = backend.get_pool()
+    closer = delegate.close_all if override_pool else delegate.close
+    closer.assert_not_called()
+    del backend, pool
+    gc.collect()
+    closer.assert_called_once()
 
 
 def test_explicit_shutdown_and_collection_close_native_pool_once(monkeypatch):
