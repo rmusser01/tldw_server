@@ -236,6 +236,34 @@ async def test_mailbox_history_is_ordered_and_idempotent(gmail_sync, split, last
     assert g.message_fetches == []
 
 
+async def test_mixed_history_row_fetches_only_real_and_summary_only_additions(gmail_sync):
+    g = gmail_sync
+    assert (await g.run())["status"] == "completed"
+    g.message_fetches.clear()
+    g.ids = ["m1", "added", "legacy"]
+    g.body_revision = "20"
+    g.pages = [
+        [
+            {
+                "id": "20",
+                "messages": [{"id": mid} for mid in ["m1", "m2", "added", "legacy"]],
+                "labelsAdded": [{"message": {"id": "m1"}, "labelIds": ["STARRED"]}],
+                "messagesDeleted": [{"message": {"id": "m2"}}],
+                "messagesAdded": [{"message": {"id": "added"}}],
+            }
+        ]
+    ]
+
+    assert (await g.run())["status"] == "completed"
+    assert sorted(g.message_fetches) == ["added", "legacy"]
+    rows, count = g.media.search_email_messages(tenant_id="42")
+    assert count == 3
+    by_id = {row["source_message_id"]: row for row in rows}
+    assert by_id.keys() == {"m1", "added", "legacy"}
+    detail = g.media.get_email_message_detail(email_message_id=by_id["m1"]["email_message_id"], tenant_id="42")
+    assert {label["label_name"] for label in detail["labels"]} == {"INBOX", "STARRED"}
+
+
 @pytest.mark.parametrize("fault", ["graph", "marker", "checkpoint", "source_finalize"])
 async def test_failed_materialization_or_checkpoint_retries_same_revision(gmail_sync, fault):
     g = gmail_sync
