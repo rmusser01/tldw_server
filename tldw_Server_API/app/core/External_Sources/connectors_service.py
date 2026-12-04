@@ -135,6 +135,41 @@ def _json_loads(value: Any, default: Any) -> Any:
         return default
 
 
+def _json_parameter(document: dict[str, Any] | None) -> str | None:
+    """Bind JSON text for SQLite and native asyncpg, preserving SQL NULL for optional writes."""
+    return json.dumps(document) if document is not None else None
+
+
+def _json_object(value: Any) -> dict[str, Any]:
+    """Read an object-valued column, including legacy NULLs and already-decoded rows."""
+    document = _json_loads(value, {})
+    return document if isinstance(document, dict) else {}
+
+
+def _source_row(row: Any) -> dict[str, Any]:
+    """Normalize source options on owner, worker and public reads, including positional SQLite rows."""
+    if hasattr(row, "keys"):
+        source = dict(row)
+    else:
+        fields = (
+            "id",
+            "account_id",
+            "provider",
+            "remote_id",
+            "type",
+            "path",
+            "options",
+            "enabled",
+            "last_synced_at",
+            "user_id",
+            "email",
+        )
+        source = dict(zip(fields, row, strict=False))
+    source["options"] = _json_object(source.get("options"))
+    source["enabled"] = bool(source["enabled"])
+    return source
+
+
 def _env_truthy(name: str) -> bool:
     """Return whether an environment variable is set to a truthy value."""
     return str(os.getenv(name, "")).strip().lower() in _TRUTHY_ENV_VALUES
@@ -187,9 +222,7 @@ def _provider_metadata_from_tokens(tokens: dict[str, Any] | None) -> dict[str, A
 
 
 def _merge_provider_metadata(target: dict[str, Any], provider_metadata: Any) -> dict[str, Any]:
-    metadata = _json_loads(provider_metadata, {})
-    if not isinstance(metadata, dict):
-        return target
+    metadata = _json_object(provider_metadata)
     target["provider_metadata"] = metadata
     for key, value in metadata.items():
         target.setdefault(str(key), value)
@@ -201,7 +234,7 @@ def _normalize_sync_state_row(row: Any) -> dict[str, Any] | None:
         return None
     data = _row_to_dict(row)
     data["needs_full_rescan"] = _normalize_bool(data.get("needs_full_rescan"))
-    data["webhook_metadata"] = _json_loads(data.get("webhook_metadata"), {})
+    data["webhook_metadata"] = _json_object(data.get("webhook_metadata"))
     return data
 
 
@@ -210,7 +243,7 @@ def _normalize_external_item_row(row: Any) -> dict[str, Any] | None:
         return None
     data = _row_to_dict(row)
     if "provider_metadata" in data:
-        data["provider_metadata"] = _json_loads(data.get("provider_metadata"), {})
+        data["provider_metadata"] = _json_object(data.get("provider_metadata"))
     if "sync_status" not in data or data.get("sync_status") is None:
         data["sync_status"] = "active"
     return data
@@ -221,7 +254,7 @@ def _normalize_reference_item_row(row: Any) -> dict[str, Any] | None:
         return None
     data = _row_to_dict(row)
     if "raw_reference_metadata" in data:
-        data["raw_reference_metadata"] = _json_loads(data.get("raw_reference_metadata"), {})
+        data["raw_reference_metadata"] = _json_object(data.get("raw_reference_metadata"))
     return data
 
 
@@ -238,9 +271,7 @@ def _protect_oauth_state_metadata(metadata: dict[str, Any] | None) -> dict[str, 
 
 
 def _unprotect_oauth_state_metadata(metadata: Any) -> dict[str, Any]:
-    parsed_metadata = _json_loads(metadata, {})
-    if not isinstance(parsed_metadata, dict):
-        return {}
+    parsed_metadata = _json_object(metadata)
     if parsed_metadata.get("_enc") != "aesgcm:v1":
         return parsed_metadata
     try:
@@ -461,7 +492,7 @@ async def upsert_policy(db, org_id: int, policy: dict[str, Any]) -> dict[str, An
             ",".join(data.get("denied_remote_paths") or []),
             ",".join(data.get("allowed_notion_workspaces") or []),
             ",".join(data.get("denied_notion_workspaces") or []),
-            json.dumps(data.get("quotas_per_role") or {}),
+            _json_parameter(data.get("quotas_per_role") or {}),
         )
     else:
         await db.execute(
@@ -485,7 +516,7 @@ async def upsert_policy(db, org_id: int, policy: dict[str, Any]) -> dict[str, An
                 ",".join(data.get("denied_remote_paths") or []),
                 ",".join(data.get("allowed_notion_workspaces") or []),
                 ",".join(data.get("denied_notion_workspaces") or []),
-                __import__("json").dumps(data.get("quotas_per_role") or {}),
+                _json_parameter(data.get("quotas_per_role") or {}),
             ),
         )
     return await get_policy(db, org_id)
@@ -508,8 +539,7 @@ async def get_policy(db, org_id: int) -> dict[str, Any]:
         row["denied_remote_paths"] = (row.get("denied_remote_paths") or "").split(",") if row.get("denied_remote_paths") else []
         row["allowed_notion_workspaces"] = (row.get("allowed_notion_workspaces") or "").split(",") if row.get("allowed_notion_workspaces") else []
         row["denied_notion_workspaces"] = (row.get("denied_notion_workspaces") or "").split(",") if row.get("denied_notion_workspaces") else []
-        quotas = row.get("quotas_per_role")
-        row["quotas_per_role"] = json.loads(quotas) if isinstance(quotas, str) else (quotas or {})
+        row["quotas_per_role"] = _json_object(row.get("quotas_per_role"))
         return row
     await _ensure_tables(db)
     cur = await db.execute("SELECT * FROM org_connector_policy WHERE org_id = ?", (org_id,))
@@ -530,11 +560,7 @@ async def get_policy(db, org_id: int) -> dict[str, Any]:
     row["denied_remote_paths"] = (row.get("denied_remote_paths") or "").split(",") if row.get("denied_remote_paths") else []
     row["allowed_notion_workspaces"] = (row.get("allowed_notion_workspaces") or "").split(",") if row.get("allowed_notion_workspaces") else []
     row["denied_notion_workspaces"] = (row.get("denied_notion_workspaces") or "").split(",") if row.get("denied_notion_workspaces") else []
-    # quotas_per_role as JSON string
-    try:
-        row["quotas_per_role"] = __import__("json").loads(row.get("quotas_per_role") or "{}")
-    except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
-        row["quotas_per_role"] = {}
+    row["quotas_per_role"] = _json_object(row.get("quotas_per_role"))
     return row
 
 
@@ -553,7 +579,7 @@ async def create_oauth_state(
 ) -> None:
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
-    metadata_value = _protect_oauth_state_metadata(metadata)
+    metadata_value = _json_parameter(_protect_oauth_state_metadata(metadata))
     if is_pg:
         await db.execute(
             """
@@ -572,7 +598,7 @@ async def create_oauth_state(
         INSERT OR REPLACE INTO external_oauth_state (state, user_id, provider, metadata, created_at)
         VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
         """,
-        (state, user_id, provider, json.dumps(metadata_value) if metadata_value is not None else None),
+        (state, user_id, provider, metadata_value),
     )
     await getattr(db, "commit", lambda: None)()
 
@@ -639,7 +665,7 @@ async def _consume_oauth_state_row(
 async def create_account(db, user_id: int, provider: str, display_name: str, email: str | None, tokens: dict[str, Any]) -> dict[str, Any]:
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
-    provider_metadata = _provider_metadata_from_tokens(tokens)
+    provider_metadata = _json_parameter(_provider_metadata_from_tokens(tokens) or None)
     # Securely envelope tokens if crypto is configured; fallback to storing access token raw
     import json as _json
     env = _encrypt_connector_secret_payload(
@@ -657,16 +683,15 @@ async def create_account(db, user_id: int, provider: str, display_name: str, ema
             VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, $7)
             RETURNING id, user_id, provider, display_name, email, created_at
             """,
-            user_id, provider, display_name, email, access_token_store, refresh_token_store, provider_metadata or None
+            user_id, provider, display_name, email, access_token_store, refresh_token_store, provider_metadata
         )
         return dict(row)
-    sqlite_provider_metadata = _json.dumps(provider_metadata) if provider_metadata else None
     cur = await db.execute(
         """
         INSERT INTO external_accounts (user_id, provider, display_name, email, access_token, refresh_token, token_expires_at, scopes, provider_metadata)
         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)
         """,
-        (user_id, provider, display_name, email, access_token_store, refresh_token_store, sqlite_provider_metadata),
+        (user_id, provider, display_name, email, access_token_store, refresh_token_store, provider_metadata),
     )
     await getattr(db, "commit", lambda: None)()
     rid = cur.lastrowid
@@ -785,10 +810,12 @@ async def update_account_tokens(db, user_id: int, account_id: int, new_tokens: d
     existing = await _get_account_with_tokens(db, user_id, account_id)
     if not existing:
         return False
-    existing_provider_metadata = dict(existing.get("provider_metadata") or {})
     if not new_tokens.get("refresh_token"):
         existing_refresh = (existing.get("tokens") or {}).get("refresh_token")
-    provider_metadata_value = existing_provider_metadata | _provider_metadata_from_tokens(new_tokens)
+    metadata_updates = _provider_metadata_from_tokens(new_tokens)
+    provider_metadata_value = _json_parameter(
+        ((existing.get("provider_metadata") or {}) | metadata_updates) if metadata_updates else None
+    )
     refresh_token_value = new_tokens.get("refresh_token") or existing_refresh
     # Build storage values similar to create_account
     envelope_payload = dict(existing.get("tokens") or {})
@@ -817,17 +844,16 @@ async def update_account_tokens(db, user_id: int, account_id: int, new_tokens: d
                 provider_metadata = COALESCE($4, provider_metadata)
             WHERE id = $5
             """,
-            access_token_store, refresh_token_store, scopes_store, provider_metadata_value or None, account_id,
+            access_token_store, refresh_token_store, scopes_store, provider_metadata_value, account_id,
         )
         return True
     # SQLite path
-    sqlite_provider_metadata = _json.dumps(provider_metadata_value) if provider_metadata_value else None
     cur = await db.execute("SELECT id FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
     if not await cur.fetchone():
         return False
     await db.execute(
         "UPDATE external_accounts SET access_token = ?, refresh_token = COALESCE(?, refresh_token), scopes = COALESCE(?, scopes), provider_metadata = COALESCE(?, provider_metadata), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        (access_token_store, refresh_token_store, scopes_store, sqlite_provider_metadata, account_id),
+        (access_token_store, refresh_token_store, scopes_store, provider_metadata_value, account_id),
     )
     await getattr(db, "commit", lambda: None)()
     return True
@@ -845,7 +871,7 @@ async def get_source_by_id(db, user_id: int, source_id: int) -> dict[str, Any] |
             """,
             source_id, user_id,
         )
-        return dict(row) if row else None
+        return _source_row(row) if row else None
     cur = await db.execute(
         """
         SELECT s.id, s.account_id, s.provider, s.remote_id, s.type, s.path, s.options, s.enabled, s.last_synced_at, a.user_id, a.email
@@ -855,16 +881,7 @@ async def get_source_by_id(db, user_id: int, source_id: int) -> dict[str, Any] |
         (source_id, user_id),
     )
     r = await cur.fetchone()
-    if not r:
-        return None
-    try:
-        return {
-            "id": r[0], "account_id": r[1], "provider": r[2], "remote_id": r[3], "type": r[4], "path": r[5],
-            "options": __import__("json").loads(r[6] or "{}"), "enabled": bool(r[7]), "last_synced_at": r[8],
-            "user_id": r[9], "email": r[10],
-        }
-    except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
-        return dict(r)
+    return _source_row(r) if r else None
 
 
 async def get_source_sync_state(db, *, source_id: int) -> dict[str, Any] | None:
@@ -907,7 +924,7 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
         data.get("webhook_status"),
         data.get("webhook_subscription_id"),
         data.get("webhook_expires_at"),
-        (data.get("webhook_metadata") or {}),
+        _json_parameter(updates.get("webhook_metadata") or {}),
         bool(data.get("needs_full_rescan")),
         data.get("active_job_id"),
         data.get("active_job_started_at"),
@@ -950,13 +967,15 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                 webhook_status = EXCLUDED.webhook_status,
                 webhook_subscription_id = EXCLUDED.webhook_subscription_id,
                 webhook_expires_at = EXCLUDED.webhook_expires_at,
-                webhook_metadata = EXCLUDED.webhook_metadata,
+                webhook_metadata = CASE WHEN $18 THEN EXCLUDED.webhook_metadata
+                                        ELSE external_source_sync_state.webhook_metadata END,
                 needs_full_rescan = EXCLUDED.needs_full_rescan,
                 active_job_id = EXCLUDED.active_job_id,
                 active_job_started_at = EXCLUDED.active_job_started_at
             RETURNING *
             """,
             *values,
+            "webhook_metadata" in updates,
         )
         return _normalize_sync_state_row(row) or {}
 
@@ -994,30 +1013,13 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
             webhook_status = excluded.webhook_status,
             webhook_subscription_id = excluded.webhook_subscription_id,
             webhook_expires_at = excluded.webhook_expires_at,
-            webhook_metadata = excluded.webhook_metadata,
+            webhook_metadata = CASE WHEN ? THEN excluded.webhook_metadata
+                                    ELSE external_source_sync_state.webhook_metadata END,
             needs_full_rescan = excluded.needs_full_rescan,
             active_job_id = excluded.active_job_id,
             active_job_started_at = excluded.active_job_started_at
         """,
-        (
-            values[0],
-            values[1],
-            values[2],
-            values[3],
-            values[4],
-            values[5],
-            values[6],
-            values[7],
-            values[8],
-            values[9],
-            values[10],
-            values[11],
-            values[12],
-            json.dumps(values[13] or {}),
-            values[14],
-            values[15],
-            values[16],
-        ),
+        (*values, "webhook_metadata" in updates),
     )
     await getattr(db, "commit", lambda: None)()
     return await get_source_sync_state(db, source_id=source_id) or {}
@@ -1060,8 +1062,8 @@ async def get_source_by_webhook_subscription(
         if not row:
             return None
         data = dict(row)
-        data["options"] = _json_loads(data.get("options"), {})
-        data["webhook_metadata"] = _json_loads(data.get("webhook_metadata"), {})
+        data["options"] = _json_object(data.get("options"))
+        data["webhook_metadata"] = _json_object(data.get("webhook_metadata"))
         return data
 
     cur = await db.execute(
@@ -1092,8 +1094,8 @@ async def get_source_by_webhook_subscription(
     if not row:
         return None
     data = dict(row)
-    data["options"] = _json_loads(data.get("options"), {})
-    data["webhook_metadata"] = _json_loads(data.get("webhook_metadata"), {})
+    data["options"] = _json_object(data.get("options"))
+    data["webhook_metadata"] = _json_object(data.get("webhook_metadata"))
     return data
 
 
@@ -1583,8 +1585,7 @@ async def upsert_external_item_binding(
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
     last_seen_value = last_seen_at or _utc_now_text()
-    provider_metadata_value = provider_metadata or None
-    sqlite_provider_metadata = json.dumps(provider_metadata_value) if provider_metadata_value is not None else None
+    provider_metadata_value = _json_parameter(provider_metadata or None)
     sync_status_value = sync_status or "active"
 
     if is_pg:
@@ -1726,7 +1727,7 @@ async def upsert_external_item_binding(
                 last_metadata_sync_at,
                 remote_deleted_at,
                 access_revoked_at,
-                sqlite_provider_metadata,
+                provider_metadata_value,
             ),
         )
         await getattr(db, "commit", lambda: None)()
@@ -1762,9 +1763,7 @@ async def upsert_reference_item_binding(
         collection_name_raw = raw_reference_metadata_value.get("collection_name")
         if collection_name_raw is not None:
             collection_name_value = str(collection_name_raw)
-    sqlite_raw_reference_metadata = (
-        json.dumps(raw_reference_metadata_value) if raw_reference_metadata_value is not None else None
-    )
+    metadata_parameter = _json_parameter(raw_reference_metadata_value)
 
     if is_pg:
         await db.execute(
@@ -1810,7 +1809,7 @@ async def upsert_reference_item_binding(
             provider_updated_at,
             media_id,
             dedupe_match_reason,
-            raw_reference_metadata_value,
+            metadata_parameter,
         )
         row = await db.fetchrow(
             """
@@ -1866,7 +1865,7 @@ async def upsert_reference_item_binding(
             provider_updated_at,
             media_id,
             dedupe_match_reason,
-            sqlite_raw_reference_metadata,
+            metadata_parameter,
         ),
     )
     await getattr(db, "commit", lambda: None)()
@@ -1921,6 +1920,7 @@ async def record_item_event(
 ) -> dict[str, Any]:
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
+    payload_parameter = _json_parameter(payload or {})
     if is_pg:
         row = await db.fetchrow(
             """
@@ -1935,10 +1935,10 @@ async def record_item_event(
             external_item_id,
             event_type,
             job_id,
-            payload or {},
+            payload_parameter,
         )
         out = _row_to_dict(row)
-        out["payload_json"] = _json_loads(out.get("payload_json"), {})
+        out["payload_json"] = _json_object(out.get("payload_json"))
         return out
     cur = await db.execute(
         """
@@ -1953,7 +1953,7 @@ async def record_item_event(
             external_item_id,
             event_type,
             job_id,
-            json.dumps(payload or {}),
+            payload_parameter,
         ),
     )
     await getattr(db, "commit", lambda: None)()
@@ -1964,7 +1964,7 @@ async def record_item_event(
     )
     row = await cur2.fetchone()
     out = _row_to_dict(row)
-    out["payload_json"] = _json_loads(out.get("payload_json"), {})
+    out["payload_json"] = _json_object(out.get("payload_json"))
     return out
 
 
@@ -2033,8 +2033,7 @@ async def restore_external_item_binding(
     await _ensure_tables(db)
     restored_at = _utc_now_text()
     is_pg = _is_postgres_connection(db)
-    provider_metadata_value = provider_metadata or None
-    sqlite_provider_metadata = json.dumps(provider_metadata_value) if provider_metadata_value is not None else None
+    provider_metadata_value = _json_parameter(provider_metadata or None)
 
     if is_pg:
         await db.execute(
@@ -2099,7 +2098,7 @@ async def restore_external_item_binding(
                 current_version_number,
                 restored_at,
                 restored_at,
-                sqlite_provider_metadata,
+                provider_metadata_value,
                 source_id,
                 provider,
                 external_id,
@@ -2234,6 +2233,7 @@ async def create_source(
         normalized_options["recursive"] = False
     elif normalized_type == "collection":
         raise ValueError("Source type 'collection' is only supported for reference-manager providers.")
+    encoded_options = _json_parameter(normalized_options)
     if is_pg:
         row = await db.fetchrow(
             """
@@ -2241,39 +2241,21 @@ async def create_source(
             VALUES ($1, $2, $3, $4, $5, $6, $7)
             RETURNING id, account_id, provider, remote_id, type, path, options, enabled, last_synced_at
             """,
-            account_id, provider, remote_id, type_, path, normalized_options, enabled,
+            account_id, provider, remote_id, type_, path, encoded_options, enabled,
         )
-        d = dict(row)
-        return d
+        return _source_row(row)
     cur = await db.execute(
         """
         INSERT INTO external_sources (account_id, provider, remote_id, type, path, options, enabled)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
-        (account_id, provider, remote_id, type_, path, __import__("json").dumps(normalized_options), 1 if enabled else 0),
+        (account_id, provider, remote_id, type_, path, encoded_options, 1 if enabled else 0),
     )
     await getattr(db, "commit", lambda: None)()
     rid = cur.lastrowid
     cur2 = await db.execute("SELECT id, account_id, provider, remote_id, type, path, options, enabled, last_synced_at FROM external_sources WHERE id = ?", (rid,))
     r = await cur2.fetchone()
-    options_raw = r[6]
-    try:
-        return {
-            "id": r[0],
-            "account_id": r[1],
-            "provider": r[2],
-            "remote_id": r[3],
-            "type": r[4],
-            "path": r[5],
-            "options": __import__("json").loads(options_raw or "{}"),
-            "enabled": bool(r[7]),
-            "last_synced_at": r[8],
-        }
-    except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
-        row = dict(r)
-        with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-            row["options"] = __import__("json").loads(row.get("options") or "{}")
-        return row
+    return _source_row(r)
 
 
 async def list_sources(db, user_id: int) -> list[dict[str, Any]]:
@@ -2291,7 +2273,7 @@ async def list_sources(db, user_id: int) -> list[dict[str, Any]]:
             """,
             user_id,
         )
-        return [dict(r) for r in rows]
+        return [_source_row(r) for r in rows]
     cur = await db.execute(
         """
         SELECT s.id, s.account_id, s.provider, s.remote_id, s.type, s.path, s.options, s.enabled, s.last_synced_at
@@ -2303,27 +2285,7 @@ async def list_sources(db, user_id: int) -> list[dict[str, Any]]:
         (user_id,),
     )
     rows = await cur.fetchall()
-    out = []
-    for r in rows:
-        try:
-            opts = __import__("json").loads(r[6] or "{}")
-            out.append({
-                "id": r[0],
-                "account_id": r[1],
-                "provider": r[2],
-                "remote_id": r[3],
-                "type": r[4],
-                "path": r[5],
-                "options": opts,
-                "enabled": bool(r[7]),
-                "last_synced_at": r[8],
-            })
-        except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
-            row = dict(r)
-            with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-                row["options"] = __import__("json").loads(row.get("options") or "{}")
-            out.append(row)
-    return out
+    return [_source_row(r) for r in rows]
 
 
 async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:
@@ -2369,8 +2331,8 @@ async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for row in rows:
             data = dict(row)
-            data["options"] = _json_loads(data.get("options"), {})
-            data["webhook_metadata"] = _json_loads(data.get("webhook_metadata"), {})
+            data["options"] = _json_object(data.get("options"))
+            data["webhook_metadata"] = _json_object(data.get("webhook_metadata"))
             out.append(data)
         return out
     cur = await db.execute(
@@ -2421,7 +2383,7 @@ async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:
                     "remote_id": row[3],
                     "type": row[4],
                     "path": row[5],
-                    "options": _json_loads(row[6], {}),
+                    "options": _json_object(row[6]),
                     "enabled": bool(row[7]),
                     "last_synced_at": row[8],
                     "user_id": row[9],
@@ -2438,7 +2400,7 @@ async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:
                     "webhook_status": row[20],
                     "webhook_subscription_id": row[21],
                     "webhook_expires_at": row[22],
-                    "webhook_metadata": _json_loads(row[23], {}),
+                    "webhook_metadata": _json_object(row[23]),
                     "needs_full_rescan": bool(row[24]) if row[24] is not None else False,
                     "active_job_id": row[25],
                     "active_job_started_at": row[26],
@@ -2446,7 +2408,8 @@ async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:
             )
         except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
             data = dict(row)
-            data["options"] = _json_loads(data.get("options"), {})
+            data["options"] = _json_object(data.get("options"))
+            data["webhook_metadata"] = _json_object(data.get("webhook_metadata"))
             out.append(data)
     return out
 
@@ -2472,7 +2435,7 @@ async def update_source(db, user_id: int, source_id: int, *, enabled: bool | Non
             if str(row.get("provider") or "").strip().lower() in REFERENCE_MANAGER_PROVIDERS:
                 normalized_options["recursive"] = False
             sets.append(f"options = ${len(params) + 1}")
-            params.append(normalized_options)
+            params.append(_json_parameter(normalized_options))
         if not sets:
             pass
         else:
@@ -2483,7 +2446,7 @@ async def update_source(db, user_id: int, source_id: int, *, enabled: bool | Non
             update_source_sql = update_source_sql_template.format_map(locals())  # nosec B608
             await db.execute(update_source_sql, *params)
         row2 = await db.fetchrow("SELECT id, account_id, provider, remote_id, type, path, options, enabled, last_synced_at FROM external_sources WHERE id = $1", source_id)
-        return dict(row2)
+        return _source_row(row2)
     cur = await db.execute(
         """
         SELECT s.id, s.account_id, s.provider
@@ -2507,7 +2470,7 @@ async def update_source(db, user_id: int, source_id: int, *, enabled: bool | Non
         if source_provider in REFERENCE_MANAGER_PROVIDERS:
             normalized_options["recursive"] = False
         sets.append("options = ?")
-        params.append(__import__("json").dumps(normalized_options))
+        params.append(_json_parameter(normalized_options))
     if sets:
         params.extend([source_id])
         set_clause = ", ".join(sets)
@@ -2517,23 +2480,7 @@ async def update_source(db, user_id: int, source_id: int, *, enabled: bool | Non
         await getattr(db, "commit", lambda: None)()
     cur2 = await db.execute("SELECT id, account_id, provider, remote_id, type, path, options, enabled, last_synced_at FROM external_sources WHERE id = ?", (source_id,))
     r2 = await cur2.fetchone()
-    try:
-        return {
-            "id": r2[0],
-            "account_id": r2[1],
-            "provider": r2[2],
-            "remote_id": r2[3],
-            "type": r2[4],
-            "path": r2[5],
-            "options": __import__("json").loads(r2[6] or "{}"),
-            "enabled": bool(r2[7]),
-            "last_synced_at": r2[8],
-        }
-    except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
-        row = dict(r2)
-        with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-            row["options"] = __import__("json").loads(row.get("options") or "{}")
-        return row
+    return _source_row(r2)
 
 
 async def create_import_job(
