@@ -3087,15 +3087,19 @@ class CharactersRAGDB:
         return _execute(conn)
 
     def _initialize_schema(self):
+        from tldw_Server_API.app.core.DB_Management.chacha import feedback_schema
+
         if self.backend_type == BackendType.SQLITE:
             if self.is_memory_db:
                 self._initialize_schema_sqlite()
             else:
                 with self._sqlite_schema_init_lock_for_path(self.db_path_str):
                     self._initialize_schema_sqlite()
+            feedback_schema.ensure_sqlite(self)
             return
         elif self.backend_type == BackendType.POSTGRESQL:
             self._initialize_schema_postgres()
+            feedback_schema.ensure_postgres(self.backend)
             return
         else:
             raise NotImplementedError(
