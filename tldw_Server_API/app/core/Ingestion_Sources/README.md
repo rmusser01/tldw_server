@@ -28,7 +28,7 @@ Ingestion_Sources manages persistent sync sources that feed Media DB or Notes fr
 ## Module Map
 
 - `models.py`: enums, dataclasses, and source identity structures.
-- AuthNZ SQLite migration 112 creates the source tables and upgrades legacy item presence during initialization. On PostgreSQL, the AuthNZ owner bootstrap applies `tldw_Server_API/Databases/Postgres/Schema/postgresql_users.sql`. Deployments with a separate runtime role should apply this schema as the owner before starting the API or a standalone worker.
+- The SQLite AuthNZ pool creates source tables and upgrades legacy item presence in one transaction during initialization. On PostgreSQL, the AuthNZ owner bootstrap applies `tldw_Server_API/Databases/Postgres/Schema/postgresql_users.sql`. Deployments with a separate runtime role should apply this schema as the owner before starting the API or a standalone worker.
 - `service.py`: source lifecycle, snapshot records, artifacts, items, and events.
 - `local_directory.py`: filesystem snapshot builder with allowed-root and suffix checks.
 - `archive_snapshot.py`: ZIP/TAR validation, extraction safety, artifact persistence, and retention.

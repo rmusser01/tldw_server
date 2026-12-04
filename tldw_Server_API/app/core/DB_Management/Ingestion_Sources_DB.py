@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from typing import Any
 
 
@@ -92,18 +91,19 @@ def ingestion_source_schema_statements(*, postgres: bool) -> tuple[str, ...]:
     )
 
 
-SQLITE_SOURCE_ITEM_PRESENCE = (
+_SQLITE_SOURCE_ITEM_PRESENCE = (
     "SELECT 1 FROM pragma_table_info('ingestion_source_items') WHERE name = 'present_in_source'"
 )
-ADD_SOURCE_ITEM_PRESENCE = "ALTER TABLE ingestion_source_items ADD COLUMN present_in_source INTEGER NOT NULL DEFAULT 1"
+_ADD_SOURCE_ITEM_PRESENCE = "ALTER TABLE ingestion_source_items ADD COLUMN present_in_source INTEGER NOT NULL DEFAULT 1"
 
 
-def migrate_sqlite_ingestion_sources(conn: sqlite3.Connection) -> None:
-    """Install source tables and preserve tracked items on pre-presence installations."""
+async def migrate_sqlite_ingestion_sources(conn: Any) -> None:
+    """Install source tables and upgrade legacy presence within the caller's transaction."""
     for statement in ingestion_source_schema_statements(postgres=False):
-        conn.execute(statement)
-    if conn.execute(SQLITE_SOURCE_ITEM_PRESENCE).fetchone() is None:
-        conn.execute(ADD_SOURCE_ITEM_PRESENCE)
+        await conn.execute(statement)
+    cursor = await conn.execute(_SQLITE_SOURCE_ITEM_PRESENCE)
+    if await cursor.fetchone() is None:
+        await conn.execute(_ADD_SOURCE_ITEM_PRESENCE)
 
 
 def _json_dumps(value: Any) -> str:

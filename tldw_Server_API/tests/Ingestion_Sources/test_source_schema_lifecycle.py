@@ -20,10 +20,10 @@ from tldw_Server_API.app.services import ingestion_sources_worker as worker
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["new", "pre-presence"])
-async def test_sqlite_pool_migrates_source_catalog(tmp_path, legacy):
+@pytest.mark.parametrize("catalog", ["new", "pre-presence", "independent-migration"])
+async def test_sqlite_pool_migrates_source_catalog(tmp_path, catalog):
     path = tmp_path / "auth.sqlite"
-    if legacy:
+    if catalog != "new":
         # Model a fully migrated old installation, with an item predating presence.
         await asyncio.to_thread(apply_authnz_migrations, path, 111)
         async with aiosqlite.connect(path) as db:
@@ -42,20 +42,37 @@ async def test_sqlite_pool_migrates_source_catalog(tmp_path, legacy):
                 present_in_source=True,
             )
             await db.execute("ALTER TABLE ingestion_source_items DROP COLUMN present_in_source")
+            if catalog == "independent-migration":
+                await db.execute(
+                    "INSERT INTO schema_migrations(version, name, applied_at) VALUES (112, ?, CURRENT_TIMESTAMP)",
+                    ("Independent migration",),
+                )
             await db.commit()
 
     settings = Settings(AUTH_MODE="single_user", DATABASE_URL=f"sqlite:///{path}")
-    for _ in range(2):
+    async def open_and_read():
         pool = database.DatabasePool(settings)
         try:
             await pool.initialize()
             async with pool.acquire() as db:
-                if legacy:
-                    assert await service.list_source_items(db, source_id=source["id"]) == [item]  # nosec B101 -- Test assertion.
+                if catalog != "new":
+                    assert await service.list_source_items(db, source_id=source["id"]) == [item]  # nosec B101
                 else:
-                    assert await service.list_sources_by_user(db, user_id=19) == []  # nosec B101 -- Test assertion.
+                    assert await service.list_sources_by_user(db, user_id=19) == []  # nosec B101
         finally:
             await pool.close()
+
+    if catalog != "new":
+        # Two processes can open the same pre-presence store before either has repaired it.
+        await asyncio.gather(open_and_read(), open_and_read())
+    else:
+        await open_and_read()
+    await open_and_read()
+    with sqlite3.connect(path) as db:
+        names = [row[0] for row in db.execute("SELECT name FROM schema_migrations")]
+    assert "Create and upgrade ingestion source tables" not in names  # nosec B101 -- Independent bootstrap.
+    if catalog == "independent-migration":
+        assert "Independent migration" in names  # nosec B101 -- Preserve existing migration history.
 
 
 async def test_sqlite_warm_readers_and_worker_sql(tmp_path, monkeypatch):

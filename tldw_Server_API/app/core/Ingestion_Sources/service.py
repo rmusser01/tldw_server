@@ -7,10 +7,9 @@ from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ.database import _convert_question_mark_to_dollar
 from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
-    ADD_SOURCE_ITEM_PRESENCE,
-    SQLITE_SOURCE_ITEM_PRESENCE,
     ensure_postgres_source_item_presence,
     ingestion_source_schema_statements,
+    migrate_sqlite_ingestion_sources,
     postgres_source_schema_is_ready,
     update_ingestion_source_record,
 )
@@ -185,16 +184,13 @@ def normalize_source_payload(data: dict[str, Any]) -> dict[str, Any]:
 @_with_service_connection
 async def ensure_ingestion_sources_schema(db) -> None:
     """Explicitly bootstrap a standalone source store outside the serving paths."""
-    postgres = db.backend == "postgres"
-    if not postgres or not await postgres_source_schema_is_ready(db):
-        for statement in ingestion_source_schema_statements(postgres=postgres):
+    if db.backend == "sqlite":
+        await migrate_sqlite_ingestion_sources(db)
+        return
+    if not await postgres_source_schema_is_ready(db):
+        for statement in ingestion_source_schema_statements(postgres=True):
             await db.execute(statement)
-    if postgres:
-        await ensure_postgres_source_item_presence(db)
-    else:
-        cursor = await db.execute(SQLITE_SOURCE_ITEM_PRESENCE)
-        if await cursor.fetchone() is None:
-            await db.execute(ADD_SOURCE_ITEM_PRESENCE)
+    await ensure_postgres_source_item_presence(db)
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:

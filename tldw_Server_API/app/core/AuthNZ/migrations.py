@@ -31,7 +31,6 @@ from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     create_sqlite_sessions_table,
     ensure_sqlite_session_last_activity,
 )
-from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import migrate_sqlite_ingestion_sources
 from tldw_Server_API.app.core.DB_Management.migrations import Migration, MigrationManager
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import acquire_migration_lock
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime as _is_explicit_pytest_runtime
@@ -6590,7 +6589,6 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(109, "Add account security lock columns", migration_109_add_account_lock_columns),
         Migration(110, "Rebuild password_reset_tokens with token_hash", migration_110_rebuild_password_reset_tokens),
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
-        Migration(112, "Create and upgrade ingestion source tables", migrate_sqlite_ingestion_sources),
     ]
 
 
