@@ -45,7 +45,7 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
 )
-from tldw_Server_API.app.core.Evaluations.recipe_evidence import compact_recipe_metadata
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import compact_recipe_metadata, expand_recipe_metadata
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
@@ -2614,7 +2614,7 @@ class EvaluationsDatabase:
             "child_run_ids": child_run_ids,
             "created_at": self._parse_recipe_datetime(row["created_at"]),
             "updated_at": self._parse_recipe_datetime(row["updated_at"]) if row["updated_at"] else None,
-            "metadata": metadata,
+            "metadata": expand_recipe_metadata(metadata),
         }
         return RecipeRunRecord.model_validate(payload)
 

@@ -82,6 +82,13 @@ def test_retry_reuses_durable_rag_evidence_and_report_context(tmp_path, monkeypa
             "sample_count": 1,
             "candidate_run_id": "arm-frozen",
             "metrics": {"grounding": 1.0, "answer_relevance": 1.0, "format_style": 1.0, "abstention_behavior": 1.0},
+            "sample_results": [
+                {
+                    "judgment_status": "ok",
+                    "metrics": {"consistency": 4},
+                    "rubric": {"grounding": 1, "answer_relevance": 1, "format_style": 1, "abstention_behavior": 1},
+                }
+            ],
             "proof": marker,
         }
     ]
@@ -209,14 +216,20 @@ def test_each_registered_executor_persists_one_copy_and_reuses_its_report(tmp_pa
 def test_raw_storage_size_removes_the_repeated_evidence_term(tmp_path, size):
     db, service, owner = _service(tmp_path)
     record = service.create_run("summarization_quality", dataset=_inline_dataset(), run_config=_run_config())
-    evidence = [{"candidate_id": "arm", "sample_results": [{"summary": "Z" * size}]}]
-    metadata = {"candidate_results": evidence, "recipe_report_inputs": {"candidate_results": evidence, "weights": {}}}
-    db.update_recipe_run(record.run_id, metadata=metadata)
-    raw = _raw_metadata(db, record.run_id)
-    old_json = json.dumps(metadata, sort_keys=True)
-    # Both sides use the SQLite serializer, including its standard whitespace.
-    expected_saving = len(json.dumps(evidence, sort_keys=True).encode()) + len('"candidate_results": , ')
-    assert len(old_json.encode()) - len(raw.encode()) == expected_saving
+    sizes = []
+    for length in (0, size):
+        evidence = [{"candidate_id": "arm", "sample_results": [{"summary": "Z" * length}]}]
+        metadata = {
+            "candidate_results": evidence,
+            "recipe_report_inputs": {"candidate_results": evidence, "weights": {}},
+        }
+        db.update_recipe_run(record.run_id, metadata=metadata)
+        raw = _raw_metadata(db, record.run_id)
+        sizes.append((len(json.dumps(metadata, sort_keys=True).encode()), len(raw.encode())))
+    old_empty, stored_empty = sizes[0]
+    old_full, stored_full = sizes[1]
+    assert old_full - old_empty == 2 * size
+    assert stored_full - stored_empty == size
 
 
 def test_legacy_summary_rows_keep_the_recorded_latency_without_a_total(tmp_path):
@@ -241,6 +254,9 @@ def test_differing_legacy_evidence_keeps_each_public_value(tmp_path):
     run_id = db.create_recipe_run(recipe_id="sample", recipe_version="1", dataset_content_hash="hash", metadata=data)
     assert json.loads(_raw_metadata(db, run_id)) == data
     assert service.get_run(run_id).metadata == data
+    custom = {**data, "_recipe_shared_lists_v1": {"unrelated": [12]}}
+    db.update_recipe_run(run_id, metadata=custom)
+    assert db.get_recipe_run(run_id).metadata == custom
 
 
 @pytest.mark.postgres
@@ -279,6 +295,33 @@ def test_postgres_compact_evidence_and_historical_report(pg_database_config):
             conn.commit()
         assert service.get_report(run_id).run.metadata["recipe_report"]["best_overall"]["candidate_id"] == "arm"
         db.update_recipe_run(run_id, metadata=service.get_run(run_id).metadata)
-        assert db.get_recipe_run(run_id).metadata["candidate_results"] == evidence
+        assert db.get_recipe_run(run_id).metadata["recipe_report_inputs"]["candidate_results"] == evidence
     finally:
         backend.get_pool().close_all()
+
+
+def test_mixed_recipe_arguments_round_trip_through_direct_and_public_readers(tmp_path):
+    db, service, _ = _service(tmp_path)
+    candidates = [{"candidate_id": "arm", "data": "cand-" + "x" * 63}]
+    targets = [{"target_id": "t", "data": "target-" + "y" * 63}]
+    traces = [{"unrelated": "trace-" + "z" * 63}]
+    metadata = {
+        "candidate_results": candidates,
+        "robustness_results": targets,
+        "recipe_report_inputs": {
+            "candidate_results": candidates,
+            "target_results": targets,
+            "trace_artifacts": traces,
+            "custom": "keep",
+        },
+        "recipe_report": {"target_results": targets, "trace_artifacts": {"$ref": "#/trace_artifacts"}},
+    }
+    run_id = db.create_recipe_run(
+        recipe_id="custom", recipe_version="1", dataset_content_hash="hash", metadata=metadata
+    )
+    assert db.get_recipe_run(run_id).metadata == metadata
+    assert service.get_run(run_id).metadata == metadata
+    db.update_recipe_run(run_id, metadata=db.get_recipe_run(run_id).metadata)
+    assert db.get_recipe_run(run_id).metadata == metadata
+    raw = _raw_metadata(db, run_id)
+    assert raw.count(targets[0]["data"]) == raw.count(candidates[0]["data"]) == raw.count(traces[0]["unrelated"]) == 1
