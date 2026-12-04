@@ -1128,31 +1128,37 @@ class TTSResourceManager:
         }
 
 
+@dataclass(slots=True)
+class _ManagerLifecycleState:
+    """Mutable lifecycle state kept off module globals."""
+
+    # Keep ownership through partial startup or shutdown so cleanup can be retried.
+    shutdown: Optional[tuple[TTSResourceManager, asyncio.AbstractEventLoop]] = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    transition: Optional[concurrent.futures.Future[None]] = None
+
+
 # The manager is visible to callers only after startup and until shutdown starts.
 _resource_manager: Optional[TTSResourceManager] = None
-# Keep ownership through partial startup or shutdown so cleanup can be retried.
-_manager_shutdown: Optional[tuple[TTSResourceManager, asyncio.AbstractEventLoop]] = None
-_manager_state_lock = threading.Lock()
-_manager_transition: Optional[concurrent.futures.Future[None]] = None
+_manager_state = _ManagerLifecycleState()
 
 
 @asynccontextmanager
 async def _manager_lifecycle():
     """Serialize cold starts and resets, including callers on successive event loops."""
-    global _manager_transition
     while True:
-        with _manager_state_lock:
-            previous = _manager_transition
+        with _manager_state.lock:
+            previous = _manager_state.transition
             if previous is None:
-                transition = _manager_transition = concurrent.futures.Future()
+                transition = _manager_state.transition = concurrent.futures.Future()
                 break
         # Each caller waits in its own loop. Cancelling a waiter must not cancel the transition.
         await asyncio.shield(asyncio.wrap_future(previous))
     try:
         yield
     finally:
-        with _manager_state_lock:
-            _manager_transition = None
+        with _manager_state.lock:
+            _manager_state.transition = None
         transition.set_result(None)
 
 
@@ -1211,28 +1217,36 @@ def get_existing_resource_manager() -> Optional[TTSResourceManager]:
 
 async def _finish_manager_shutdown() -> None:
     """Close resources on their owning loop and retain failed cleanup for retry."""
-    global _manager_shutdown
-    if _manager_shutdown is None:
+    if _manager_state.shutdown is None:
         return
-    manager, owner = _manager_shutdown
+    manager, owner = _manager_state.shutdown
     if owner is asyncio.get_running_loop() or not owner.is_running():
         await manager.shutdown()
     else:
         # The running owner must cancel and await its own monitor, sessions and HTTP clients.
-        done = asyncio.wrap_future(asyncio.run_coroutine_threadsafe(manager.shutdown(), owner))
+        coro = manager.shutdown()
         try:
-            await asyncio.shield(done)
-        except asyncio.CancelledError:
-            # Keep the lifecycle gate until remote cleanup completes.
-            await done
-            _manager_shutdown = None
-            raise
-    _manager_shutdown = None
+            remote = asyncio.run_coroutine_threadsafe(coro, owner)
+        except RuntimeError:
+            coro.close()
+            if owner.is_running():
+                raise
+            await manager.shutdown()
+        else:
+            done = asyncio.wrap_future(remote)
+            try:
+                await asyncio.shield(done)
+            except asyncio.CancelledError:
+                # Keep the lifecycle gate until remote cleanup completes.
+                await done
+                _manager_state.shutdown = None
+                raise
+    _manager_state.shutdown = None
 
 
 async def get_resource_manager(config: Optional[dict[str, Any]] = None) -> TTSResourceManager:
     """Get the ready manager, or start one using the first caller's configuration."""
-    global _resource_manager, _manager_shutdown
+    global _resource_manager
     ready = _resource_manager
     if ready is not None:
         return ready
@@ -1241,7 +1255,7 @@ async def get_resource_manager(config: Optional[dict[str, Any]] = None) -> TTSRe
         if _resource_manager is None:
             await _finish_manager_shutdown()
             candidate = TTSResourceManager(_default_resource_config() if config is None else config)
-            _manager_shutdown = (candidate, asyncio.get_running_loop())
+            _manager_state.shutdown = (candidate, asyncio.get_running_loop())
             try:
                 await candidate.initialize()
             except BaseException:
@@ -1260,7 +1274,7 @@ async def close_resource_manager():
     global _resource_manager
     async with _manager_lifecycle():
         _resource_manager = None
-        if _manager_shutdown is not None:
+        if _manager_state.shutdown is not None:
             await _finish_manager_shutdown()
             logger.info("Global TTS Resource Manager closed")
 

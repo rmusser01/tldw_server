@@ -15,7 +15,7 @@ from tldw_Server_API.app.core.TTS import tts_resource_manager as resources
 @pytest_asyncio.fixture
 async def isolated_manager(monkeypatch):
     monkeypatch.setattr(resources, "_resource_manager", None)
-    monkeypatch.setattr(resources, "_manager_shutdown", None)
+    monkeypatch.setattr(resources._manager_state, "shutdown", None)
     yield
     await resources.close_resource_manager()
 
@@ -152,7 +152,7 @@ async def test_reset_withdraws_the_manager_and_waits_for_shutdown_before_replace
 
 def test_contended_start_and_reset_in_successive_event_loops(monkeypatch):
     monkeypatch.setattr(resources, "_resource_manager", None)
-    monkeypatch.setattr(resources, "_manager_shutdown", None)
+    monkeypatch.setattr(resources._manager_state, "shutdown", None)
     original = resources.TTSResourceManager.initialize
 
     async def yield_during_start(manager):
@@ -258,5 +258,69 @@ async def test_foreign_reset_finishes_shutdown_on_the_owning_loop(isolated_manag
     manager = await resources.get_resource_manager({"model_cache_max_entries": 3})
     await asyncio.wait_for(asyncio.to_thread(lambda: asyncio.run(resources.reset_resource_manager())), timeout=5)
     assert resources.get_existing_resource_manager() is None
+    assert manager.memory_monitor._monitor_task.done()
+    assert manager._session_cleanup_task.done()
+
+
+@pytest.mark.asyncio
+async def test_foreign_reset_falls_back_when_owning_loop_closes_mid_shutdown(isolated_manager, monkeypatch):
+    manager = await resources.get_resource_manager({"model_cache_max_entries": 3})
+    running = True
+
+    class _ClosingLoop:
+        def is_running(self) -> bool:
+            return running
+
+    owner = _ClosingLoop()
+    resources._manager_state.shutdown = (manager, owner)
+    submitted = []
+
+    def fail_closed(coro, loop):
+        nonlocal running
+        submitted.append((coro, loop))
+        running = False
+        raise RuntimeError("Event loop is closed")
+
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", fail_closed)
+    await resources.reset_resource_manager()
+
+    assert len(submitted) == 1
+    assert submitted[0][1] is owner
+    assert submitted[0][0].cr_frame is None
+    assert resources.get_existing_resource_manager() is None
+    assert resources._manager_state.shutdown is None
+    assert manager.memory_monitor._monitor_task.done()
+    assert manager._session_cleanup_task.done()
+
+
+@pytest.mark.asyncio
+async def test_foreign_reset_reraises_runtime_error_when_owning_loop_stays_running(isolated_manager, monkeypatch):
+    manager = await resources.get_resource_manager({"model_cache_max_entries": 3})
+    running = True
+
+    class _RunningLoop:
+        def is_running(self) -> bool:
+            return running
+
+    owner = _RunningLoop()
+    resources._manager_state.shutdown = (manager, owner)
+    submitted = []
+
+    def fail_while_running(coro, loop):
+        submitted.append((coro, loop))
+        raise RuntimeError("unexpected cross-loop failure")
+
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", fail_while_running)
+    try:
+        with pytest.raises(RuntimeError, match="unexpected cross-loop failure"):
+            await resources.reset_resource_manager()
+        assert len(submitted) == 1
+        assert submitted[0][1] is owner
+        assert submitted[0][0].cr_frame is None
+        assert resources._manager_state.shutdown == (manager, owner)
+    finally:
+        running = False
+        await resources.close_resource_manager()
+    assert resources._manager_state.shutdown is None
     assert manager.memory_monitor._monitor_task.done()
     assert manager._session_cleanup_task.done()
