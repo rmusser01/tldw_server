@@ -70,7 +70,8 @@ class Sidecar:
 
     async def respond(self, request):
         child = self.children[-1]
-        assert request.headers[X_TLDW_SIDECAR_TOKEN_HEADER] == child.token  # nosec B101
+        if request.headers.get(X_TLDW_SIDECAR_TOKEN_HEADER) != child.token:
+            return httpx.Response(401)
         if request.url.path == "/health":
             self.health_started.set()
             await self.health_gate.wait()
@@ -78,7 +79,8 @@ class Sidecar:
                 raise httpx.ConnectError("test child already exited", request=request)
             self.ready.append(child)
             return httpx.Response(200, json={"ready": True})
-        assert request.url.path == "/v1/synthesize"  # nosec B101
+        if request.url.path != "/v1/synthesize":
+            return httpx.Response(404)
         self.posts.append(child)
         if child not in self.ready:
             return httpx.Response(503)
