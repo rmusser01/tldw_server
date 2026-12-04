@@ -1572,12 +1572,33 @@ def _sanitize_url_for_logs(u: str | Any) -> str:
             return f"{scheme}://{authority}"
         port = parsed.port
         path = _redact_path_for_logging(host, parsed.path or "/")
-        authority = host
+        authority = f"[{host}]" if ":" in host else host
         if port is not None:
-            authority = f"{host}:{port}"
+            authority = f"{authority}:{port}"
         return f"{scheme}://{authority}{path}"
     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
         return ""
+
+
+class _HTTPXRequestSummaryFilter(logging.Filter):
+    """Sanitize the native HTTPX destination before any handler formats or queues the record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if record.msg == 'HTTP Request: %s %s "%s %d %s"' and isinstance(args, tuple) and len(args) == 5:
+            method, url, version, status, reason = args
+            record.args = (method, _sanitize_url_for_logs(url), version, status, reason)
+        return True
+
+
+def _install_httpx_request_summary_filter() -> None:
+    source = logging.getLogger("httpx")
+    name = "tldw.httpx.request-summary"
+    if not any(getattr(item, "name", None) == name for item in source.filters):
+        source.addFilter(_HTTPXRequestSummaryFilter(name))
+
+
+_install_httpx_request_summary_filter()
 
 
 def _raise_if_json_response_exceeds_limit(
