@@ -16,7 +16,6 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.schema import fts_structures
 from tldw_Server_API.app.core.DB_Management.media_db.schema.document_workspace_schema import (
     ensure_sqlite_document_workspace_schema,
 )
@@ -216,6 +215,9 @@ def reset_schema_verification_cache() -> None:
 
 def bootstrap_sqlite_schema(db: SupportsSqlitePostCoreStructures) -> None:
     """Initialize or migrate the SQLite schema through package-owned coordination."""
+    from tldw_Server_API.app.core.DB_Management.media_db.schema.fts_structures import (
+        ensure_sqlite_media_keyword_fts,
+    )
 
     conn = db.get_connection()
     try:
@@ -224,7 +226,7 @@ def bootstrap_sqlite_schema(db: SupportsSqlitePostCoreStructures) -> None:
         if current_db_version == target_version:
             # A restored WAL database can retain the cached main-file identity.
             # Verify this required writer format even on a warm or best-effort open.
-            fts_structures.ensure_sqlite_media_keyword_fts(db, conn)
+            ensure_sqlite_media_keyword_fts(db, conn)
 
         logging.info(
             "Checking DB schema. Current version: {}. Code supports: {}",
