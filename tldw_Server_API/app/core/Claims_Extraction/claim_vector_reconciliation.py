@@ -8,13 +8,30 @@ from loguru import logger
 
 from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.Claims_Extraction.claims_embeddings import claim_embedding_id
-from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id, managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import claim_vector_work as work
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Utils.claims_owner_identity import is_routable_claims_owner_id_text
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+
+
+def _conflicting_sqlite_source(db: MediaDatabase, owner: str, media_id: int) -> bool:
+    """Local ids from a foreign SQLite file cannot supersede an owner's own media."""
+    if db.backend_type != BackendType.SQLITE:
+        return False
+    owner_path = DatabasePaths.resolve_user_db_base_dir() / owner / DatabasePaths.MEDIA_DB_NAME
+    if db.db_path == owner_path:
+        return False
+    if owner_path.is_symlink() or owner_path.parent.is_symlink():
+        raise ValueError("Aliased claim owner workspace")
+    if not owner_path.exists():
+        return False
+    with managed_media_database(client_id=owner, db_path=str(owner_path), existing_only=True) as authoritative:
+        return get_media_by_id(authoritative, media_id, include_deleted=True, include_trash=True) is not None
 
 
 def reconcile_claim(db: MediaDatabase, owner: str, claim_uuid: str) -> None:
@@ -51,6 +68,8 @@ def reconcile_claim(db: MediaDatabase, owner: str, claim_uuid: str) -> None:
     with ChromaDBManager(owner, app_config) as manager, manager.storage_access():
         if not manager.is_persistent:
             raise RuntimeError("Claim reconciliation requires persistent vector storage")
+        if _conflicting_sqlite_source(db, owner, media):
+            raise ValueError("Claim media id also exists in the owner workspace")
         with db.transaction() as conn:
             work.lock_chunk(db, conn, media, chunk)
             if not config.settings.get("CLAIMS_EMBED", False) or work.snapshot(db, conn, owner, claim_uuid) != observed:

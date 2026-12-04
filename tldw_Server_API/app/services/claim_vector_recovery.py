@@ -26,11 +26,12 @@ from tldw_Server_API.app.services.lifecycle_worker_specs import (
 from tldw_Server_API.app.services.lifecycle_workers import ShutdownPhase
 
 
-def _postgres_owners(after: str) -> list[str]:
+def _pending_owners(path: str | None, after: str) -> list[str]:
     with (
         scoped_context(user_id=None, is_admin=True),
         managed_media_database(
             client_id="claims_vector_discovery",
+            db_path=path,
             existing_only=True,
         ) as db,
     ):
@@ -50,19 +51,21 @@ def _claim_page(owner: str, path: str | None, after: str) -> list[str]:
 
 
 async def _owners():
+    paths: list[str | None] = [None]
     if content_db_settings.backend_type == BackendType.SQLITE:
         base = await asyncio.to_thread(DatabasePaths.resolve_user_db_base_dir)
-        owners = await asyncio.to_thread(existing_sqlite_claim_owner_ids, base, DatabasePaths.MEDIA_DB_NAME)
-        for owner in sorted(owners):
-            path = base / str(owner) / DatabasePaths.MEDIA_DB_NAME
-            yield str(owner), str(path)
-    else:
+        directories = await asyncio.to_thread(existing_sqlite_claim_owner_ids, base, DatabasePaths.MEDIA_DB_NAME)
+        paths = [str(base / str(directory) / DatabasePaths.MEDIA_DB_NAME) for directory in sorted(directories)]
+    for path in paths:
         after = ""
-        while owners := await asyncio.to_thread(_postgres_owners, after):
-            for owner in owners:
-                if is_routable_claims_owner_id_text(owner):
-                    yield owner, None
-            after = owners[-1]
+        try:
+            while owners := await asyncio.to_thread(_pending_owners, path, after):
+                for owner in owners:
+                    if is_routable_claims_owner_id_text(owner):
+                        yield owner, path
+                after = owners[-1]
+        except Exception as exc:  # noqa: BLE001 - continue scanning the other existing databases.
+            logger.bind(error_type=type(exc).__name__).warning("Claim vector owner discovery deferred")
 
 
 async def recover_once(stop_event: asyncio.Event) -> None:
