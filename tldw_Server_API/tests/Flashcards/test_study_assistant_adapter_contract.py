@@ -48,6 +48,7 @@ def provider_boundary(monkeypatch):
         error=None,
         override_error=None,
         answer="Citrine meets Tuesday at 14:00.",
+        on_chat=None,
     )
     registry = adapter_registry.ChatProviderRegistry()
 
@@ -61,7 +62,8 @@ def provider_boundary(monkeypatch):
             state.calls.append((self.provider, request))
             if state.error is not None:
                 raise state.error
-            return {"choices": [{"message": {"role": "assistant", "content": state.answer}}]}
+            answer = await state.on_chat(request) if state.on_chat is not None else state.answer
+            return {"choices": [{"message": {"role": "assistant", "content": answer}}]}
 
     monkeypatch.setattr(
         registry,
@@ -484,7 +486,9 @@ def test_database_rejection_of_second_message_restores_turn_and_allows_retry(stu
 
 @pytest.mark.integration
 @pytest.mark.parametrize("versioned", [False, True], ids=["unversioned", "versioned"])
-def test_concurrent_public_replies_keep_messages_and_version_together(study_route, monkeypatch, versioned):
+def test_concurrent_public_replies_keep_messages_and_version_together(
+    study_route, provider_boundary, monkeypatch, versioned
+):
     route = study_route
     initial = route.initial["thread"]
     # Advance one millisecond per publication timestamp even on a fast native database.
@@ -509,7 +513,6 @@ def test_concurrent_public_replies_keep_messages_and_version_together(study_rout
 
         monkeypatch.setattr(wrapper, "execute", observe_thread_read)
     original_append = route.db.append_study_assistant_message
-    original_generate = study_assistant.generate_study_assistant_reply
 
     def pause_after_first_user(**kwargs):
         result = original_append(**kwargs)
@@ -519,18 +522,18 @@ def test_concurrent_public_replies_keep_messages_and_version_together(study_rout
                 raise TimeoutError("Timed out waiting for the concurrent reader")
         return result
 
-    async def record_generation(**kwargs):
-        if kwargs["message"] == "Second question":
+    async def on_chat(request):
+        prompt = request["messages"][-1]["content"]
+        if "Second question" in prompt:
             second_in_provider.set()
             if not await asyncio.to_thread(allow_second.wait, 10):
                 raise TimeoutError("Timed out waiting for the first request")
-        result = await original_generate(**kwargs)
-        if kwargs["message"] == "Second question":
             second_generated.set()
-        return {**result, "assistant_text": "Reply to " + kwargs["message"]}
+            return "Reply to Second question"
+        return "Reply to First question"
 
+    provider_boundary.on_chat = on_chat
     monkeypatch.setattr(route.db, "append_study_assistant_message", pause_after_first_user)
-    monkeypatch.setattr(study_assistant, "generate_study_assistant_reply", record_generation)
 
     def send(question):
         payload = {"action": "freeform", "message": question, "input_modality": "voice_transcript"}
