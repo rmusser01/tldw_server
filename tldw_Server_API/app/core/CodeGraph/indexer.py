@@ -28,6 +28,10 @@ from .language_registry import CodeGraphLanguageRegistry
 from .models import CachedExtraction, ExtractionResult
 from .resolver import CodeGraphReferenceResolver, ResolutionResult
 
+# Guard against POSIX filesystems whose coarse kernel clocks advance only once per tick
+# (e.g. Linux CLOCK_REALTIME_COARSE at 1-10ms), so freshly written files hash once until aged.
+_RACY_STAT_MARGIN_NS = 100_000_000
+
 
 @dataclass(frozen=True)
 class IndexingResult:
@@ -249,7 +253,9 @@ class CodeGraphIndexer:
                     content_hash = content.content_hash
                     file_status = "binary" if content.is_binary else "indexed"
                 if previous and previous.status == file_status and previous.content_hash == content_hash:
-                    if candidate.stat_key == previous.stat_key or repository.refresh_file_observation(
+                    if (
+                        candidate.stat_key and candidate.stat_key == previous.stat_key
+                    ) or repository.refresh_file_observation(
                         candidate.relative_path,
                         previous,
                         stat_key=candidate.stat_key,
@@ -468,6 +474,7 @@ class CodeGraphIndexer:
                 previous
                 and previous.status == "indexed"
                 and os.name == "posix"
+                and previous.stat_key
                 and previous.stat_key == candidate.stat_key
             ):
                 opened = os.fstat(handle.fileno())
@@ -499,7 +506,9 @@ class CodeGraphIndexer:
 
 
 def _stat_key(stat_result: os.stat_result) -> str:
-    """Include inode identity and nanosecond change time to detect replacement and restored mtimes."""
+    """Return a stat identity once timestamps are safely past coarse-clock tick granularity."""
+    if time.time_ns() - max(stat_result.st_mtime_ns, stat_result.st_ctime_ns) <= _RACY_STAT_MARGIN_NS:
+        return ""
     return (
         f"{stat_result.st_dev}:{stat_result.st_ino}:{stat_result.st_size}:"
         f"{stat_result.st_mtime_ns}:{stat_result.st_ctime_ns}"
