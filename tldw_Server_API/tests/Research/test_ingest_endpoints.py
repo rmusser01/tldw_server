@@ -2,31 +2,28 @@ import pytest
 from httpx import AsyncClient, ASGITransport
 
 
-class _FakeResp:
-    def __init__(self, content: bytes, status_code: int = 200):
-        self.content = content
-        self._status = status_code
-        self.headers = {"Content-Disposition": "attachment; filename=\"file.pdf\""}
+def _serve_pdf(monkeypatch, content: bytes) -> None:
+    """Answer the endpoint's PDF preflight and download on the shared http client."""
 
-    def raise_for_status(self):
+    class _Preflight:
+        headers = {"content-type": "application/pdf"}
 
-        if not (200 <= self._status < 300):
-            raise Exception("HTTPError")
+        async def aclose(self):
+            return None
 
+    async def _preflight(**_kwargs):
+        return _Preflight()
 
-class _FakeSession:
-    def __init__(self, content: bytes):
-        self._content = content
+    async def _download(*, dest, **_kwargs):
+        dest.write_bytes(content)
 
-    def get(self, url, timeout=30):
-
-        return _FakeResp(self._content)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", _preflight)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.adownload", _download)
 
 
 @pytest.mark.asyncio
 async def test_arxiv_ingest_success(monkeypatch, paper_search_app):
     from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-    import tldw_Server_API.app.api.v1.endpoints.paper_search as paper_search
 
     class _FakeDB:
         def __init__(self):
@@ -57,8 +54,7 @@ async def test_arxiv_ingest_success(monkeypatch, paper_search_app):
     monkeypatch.setattr(_Arxiv, "parse_arxiv_feed", _fake_parse_arxiv_feed)
     monkeypatch.setattr(_Arxiv, "fetch_arxiv_pdf_url", lambda paper_id: None)
 
-    # Fake session returns a PDF
-    monkeypatch.setattr(paper_search, "_http_session", lambda: _FakeSession(b"%PDF-1.5\n..."))
+    _serve_pdf(monkeypatch, b"%PDF-1.5\n...")
 
     async def _fake_process_pdf_task(**kwargs):
         return {"status": "Success", "content": "arxiv text", "summary": "s", "metadata": {"keywords": ["x"]}}
@@ -83,7 +79,6 @@ async def test_arxiv_ingest_success(monkeypatch, paper_search_app):
 @pytest.mark.asyncio
 async def test_s2_ingest_success(monkeypatch, paper_search_app):
     from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-    import tldw_Server_API.app.api.v1.endpoints.paper_search as paper_search
 
     class _FakeDB:
         def __init__(self):
@@ -110,7 +105,7 @@ async def test_s2_ingest_success(monkeypatch, paper_search_app):
         }, None
 
     monkeypatch.setattr(_S2, "get_paper_details_semantic_scholar", _fake_s2_details)
-    monkeypatch.setattr(paper_search, "_http_session", lambda: _FakeSession(b"%PDF-1.5\n..."))
+    _serve_pdf(monkeypatch, b"%PDF-1.5\n...")
 
     async def _fake_process_pdf_task(**kwargs):
         return {"status": "Success", "content": "s2 text", "summary": "s"}
@@ -138,7 +133,6 @@ async def test_ingest_by_doi_uses_media_repository_for_media_db_sessions(
     paper_search_app,
 ):
     from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-    import tldw_Server_API.app.api.v1.endpoints.paper_search as paper_search
     from tldw_Server_API.app.core.Third_Party import Unpaywall as _Unpaywall
 
     class _MediaDb:
@@ -165,7 +159,7 @@ async def test_ingest_by_doi_uses_media_repository_for_media_db_sessions(
 
     monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.get_media_repository", lambda db: fake_repo, raising=False)
     monkeypatch.setattr(_Unpaywall, "resolve_oa_pdf", lambda doi: ("https://example.com/oa.pdf", None))
-    monkeypatch.setattr(paper_search, "_http_session", lambda: _FakeSession(b"%PDF-1.5\n..."))
+    _serve_pdf(monkeypatch, b"%PDF-1.5\n...")
 
     import tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib as _PDF
 
