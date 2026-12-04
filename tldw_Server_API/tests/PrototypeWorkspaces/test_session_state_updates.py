@@ -103,3 +103,39 @@ async def test_guarded_session_patch_reports_inactive_and_preserves_the_row(pers
     assert await repo.update_session_state(session["id"], require_active=True, runtime_status="queued") is None
     assert await repo.get_session(session["id"]) == before
     assert await repo.update_session_state("missing", require_active=True) is None
+
+
+@pytest.mark.asyncio
+async def test_save_session_snapshot_rolls_back_and_propagates_terminal_error_on_real_pool(
+    persisted_session,
+    monkeypatch,
+):
+    from tldw_Server_API.app.core.exceptions import PrototypeTerminalRuntimeError
+    from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
+
+    repo, session, _ = persisted_session
+    original_update = PrototypeWorkspacesRepo.update_session_state
+
+    async def revoke_before_head_update(writer, session_id, *, require_active=False, **fields):
+        assert require_active and session_id == session["id"]
+        assert await writer.get_snapshot(fields["last_saved_snapshot_id"]) is not None
+        await writer.db_pool.execute(
+            "UPDATE prototype_sessions SET revoked_at = ? WHERE id = ?",
+            ("2000-01-02T00:00:00+00:00", session_id),
+        )
+        return await original_update(writer, session_id, require_active=require_active, **fields)
+
+    monkeypatch.setattr(PrototypeWorkspacesRepo, "update_session_state", revoke_before_head_update)
+
+    with pytest.raises(PrototypeTerminalRuntimeError, match="missing or inactive") as exc_info:
+        await PrototypeWorkspaceService(repo=repo).save_session_snapshot(
+            prototype_session_id=session["id"],
+            snapshot_id="candidate",
+        )
+
+    assert exc_info.value.retryable is False
+    assert exc_info.value.failure_code == "runtime_terminal"
+    assert await repo.get_snapshot("candidate") is None
+    saved_session = await repo.get_session(session["id"])
+    assert saved_session["last_saved_snapshot_id"] is None
+    assert saved_session["is_revoked"] is False

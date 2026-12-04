@@ -183,12 +183,11 @@ class PrototypePreviewBroker:
             created_at=now.isoformat(),
         )
         previous_persisted_record = await self._repo.get_active_preview_handle_for_scope(scope_id)
+        previous_handle_id = (
+            str(previous_persisted_record["preview_handle"]) if previous_persisted_record else None
+        )
 
         with self._lock:
-            previous_handle_id = (
-                str(previous_persisted_record["preview_handle"]) if previous_persisted_record
-                else self._active_scope_handles.get(scope_id)
-            )
             self._revoke_scope_locked(scope_id=scope_id, revoked_at=now.isoformat())
             self._records[handle_id] = record
             self._active_scope_handles[scope_id] = handle_id
