@@ -1,4 +1,5 @@
 import importlib
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -7,63 +8,66 @@ pytestmark = pytest.mark.unit
 
 
 def test_web_outbound_policy_mode_reads_config_when_env_unset(monkeypatch):
-    monkeypatch.delenv("WEB_OUTBOUND_POLICY_MODE", raising=False)
+    with monkeypatch.context() as monkeypatch:
+        monkeypatch.delenv("WEB_OUTBOUND_POLICY_MODE", raising=False)
 
-    config_mod = importlib.import_module("tldw_Server_API.app.core.config")
+        config_mod = importlib.import_module("tldw_Server_API.app.core.config")
 
-    class _ConfigStub:
-        def get(self, section, option, fallback=None):
-            if section == "Web-Scraper" and option == "web_outbound_policy_mode":
-                return "strict"
-            return fallback
+        class _ConfigStub:
+            def get(self, section, option, fallback=None):
+                if section == "Web-Scraper" and option == "web_outbound_policy_mode":
+                    return "strict"
+                return fallback
 
-    monkeypatch.setattr(
-        config_mod,
-        "load_comprehensive_config",
-        lambda: _ConfigStub(),
-        raising=False,
-    )
+        monkeypatch.setattr(
+            config_mod,
+            "load_comprehensive_config",
+            lambda: _ConfigStub(),
+            raising=False,
+        )
 
-    assert config_mod.web_outbound_policy_mode() == "strict"
+        assert config_mod.web_outbound_policy_mode() == "strict"
 
 
 def test_web_outbound_policy_mode_reads_legacy_web_scraping_section_when_needed(monkeypatch):
-    monkeypatch.delenv("WEB_OUTBOUND_POLICY_MODE", raising=False)
+    with monkeypatch.context() as monkeypatch:
+        monkeypatch.delenv("WEB_OUTBOUND_POLICY_MODE", raising=False)
 
-    config_mod = importlib.import_module("tldw_Server_API.app.core.config")
+        config_mod = importlib.import_module("tldw_Server_API.app.core.config")
 
-    class _ConfigStub:
-        def has_section(self, section):
-            return section == "Web-Scraping"
+        class _ConfigStub:
+            def has_section(self, section):
+                return section == "Web-Scraping"
 
-        def get(self, section, option, fallback=None):
-            if section == "Web-Scraping" and option == "web_outbound_policy_mode":
-                return "strict"
-            return fallback
+            def get(self, section, option, fallback=None):
+                if section == "Web-Scraping" and option == "web_outbound_policy_mode":
+                    return "strict"
+                return fallback
 
-    monkeypatch.setattr(
-        config_mod,
-        "load_comprehensive_config",
-        lambda: _ConfigStub(),
-        raising=False,
-    )
+        monkeypatch.setattr(
+            config_mod,
+            "load_comprehensive_config",
+            lambda: _ConfigStub(),
+            raising=False,
+        )
 
-    assert config_mod.web_outbound_policy_mode() == "strict"
+        assert config_mod.web_outbound_policy_mode() == "strict"
 
 
 def test_web_browser_transport_mode_env_overrides_config_sections(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Prefer a valid environment transport mode over config sections."""
-    monkeypatch.setenv("WEB_BROWSER_TRANSPORT_MODE", "attested_proxy")
-    config_mod = importlib.import_module("tldw_Server_API.app.core.config")
-    monkeypatch.setattr(
-        config_mod,
-        "load_comprehensive_config",
-        lambda: (_ for _ in ()).throw(AssertionError("config must not be read")),
-    )
+    with monkeypatch.context() as monkeypatch:
+        monkeypatch.setenv("WEB_BROWSER_TRANSPORT_MODE", "attested_proxy")
+        config_mod = importlib.import_module("tldw_Server_API.app.core.config")
+        monkeypatch.setattr(
+            config_mod,
+            "load_comprehensive_config",
+            lambda: (_ for _ in ()).throw(AssertionError("config must not be read")),
+        )
 
-    assert config_mod.web_browser_transport_mode() == "attested_proxy"
+        assert config_mod.web_browser_transport_mode() == "attested_proxy"
 
 
 @pytest.mark.parametrize("section", ["Web-Scraper", "Web-Scraping"])
@@ -72,37 +76,39 @@ def test_web_browser_transport_mode_reads_supported_config_sections(
     section: str,
 ) -> None:
     """Read the transport mode from either supported scraper section."""
-    monkeypatch.delenv("WEB_BROWSER_TRANSPORT_MODE", raising=False)
-    config_mod = importlib.import_module("tldw_Server_API.app.core.config")
+    with monkeypatch.context() as monkeypatch:
+        monkeypatch.delenv("WEB_BROWSER_TRANSPORT_MODE", raising=False)
+        config_mod = importlib.import_module("tldw_Server_API.app.core.config")
 
-    class _ConfigStub:
-        def has_section(self, candidate):
-            return candidate == section
+        class _ConfigStub:
+            def has_section(self, candidate):
+                return candidate == section
 
-        def get(self, candidate, option, fallback=None):
-            if candidate == section and option == "web_browser_transport_mode":
-                return "url_guarded"
-            return fallback
+            def get(self, candidate, option, fallback=None):
+                if candidate == section and option == "web_browser_transport_mode":
+                    return "url_guarded"
+                return fallback
 
-    monkeypatch.setattr(config_mod, "load_comprehensive_config", lambda: _ConfigStub())
+        monkeypatch.setattr(config_mod, "load_comprehensive_config", lambda: _ConfigStub())
 
-    assert config_mod.web_browser_transport_mode() == "url_guarded"
+        assert config_mod.web_browser_transport_mode() == "url_guarded"
 
 
 def test_web_browser_transport_mode_missing_setting_returns_auto(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Use auto when neither environment nor config supplies a mode."""
-    monkeypatch.delenv("WEB_BROWSER_TRANSPORT_MODE", raising=False)
-    config_mod = importlib.import_module("tldw_Server_API.app.core.config")
+    with monkeypatch.context() as monkeypatch:
+        monkeypatch.delenv("WEB_BROWSER_TRANSPORT_MODE", raising=False)
+        config_mod = importlib.import_module("tldw_Server_API.app.core.config")
 
-    class _ConfigStub:
-        def has_section(self, _section):
-            return False
+        class _ConfigStub:
+            def has_section(self, _section):
+                return False
 
-    monkeypatch.setattr(config_mod, "load_comprehensive_config", lambda: _ConfigStub())
+        monkeypatch.setattr(config_mod, "load_comprehensive_config", lambda: _ConfigStub())
 
-    assert config_mod.web_browser_transport_mode() == "auto"
+        assert config_mod.web_browser_transport_mode() == "auto"
 
 
 @pytest.mark.parametrize(
@@ -114,26 +120,28 @@ def test_browser_admission_config_resolvers_preserve_load_failure_sentinel(
     resolver_name: str,
 ) -> None:
     """Do not turn an unreadable browser-admission config into permissive defaults."""
-    monkeypatch.delenv("WEB_BROWSER_TRANSPORT_MODE", raising=False)
-    monkeypatch.delenv("WEB_OUTBOUND_POLICY_MODE", raising=False)
-    config_mod = importlib.import_module("tldw_Server_API.app.core.config")
-    monkeypatch.setattr(
-        config_mod,
-        "load_comprehensive_config",
-        lambda: (_ for _ in ()).throw(OSError("config unavailable")),
-    )
+    with monkeypatch.context() as monkeypatch:
+        monkeypatch.delenv("WEB_BROWSER_TRANSPORT_MODE", raising=False)
+        monkeypatch.delenv("WEB_OUTBOUND_POLICY_MODE", raising=False)
+        config_mod = importlib.import_module("tldw_Server_API.app.core.config")
+        monkeypatch.setattr(
+            config_mod,
+            "load_comprehensive_config",
+            lambda: (_ for _ in ()).throw(OSError("config unavailable")),
+        )
 
-    assert getattr(config_mod, resolver_name)() == ""
+        assert getattr(config_mod, resolver_name)() == ""
 
 
 def test_web_outbound_policy_mode_malformed_value_preserves_invalid_sentinel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Keep malformed outbound policy distinguishable at browser admission."""
-    monkeypatch.setenv("WEB_OUTBOUND_POLICY_MODE", "permissive-secret-value")
-    config_mod = importlib.import_module("tldw_Server_API.app.core.config")
+    with monkeypatch.context() as monkeypatch:
+        monkeypatch.setenv("WEB_OUTBOUND_POLICY_MODE", "permissive-secret-value")
+        config_mod = importlib.import_module("tldw_Server_API.app.core.config")
 
-    assert config_mod.web_outbound_policy_mode() == ""
+        assert config_mod.web_outbound_policy_mode() == ""
 
 
 @pytest.mark.parametrize("source", ["env", "config"])
@@ -142,24 +150,124 @@ def test_web_browser_transport_mode_malformed_value_fails_closed(
     source: str,
 ) -> None:
     """Preserve a safe invalid sentinel so admission reports config invalid."""
+    with monkeypatch.context() as monkeypatch:
+        config_mod = importlib.import_module("tldw_Server_API.app.core.config")
+        if source == "env":
+            monkeypatch.setenv("WEB_BROWSER_TRANSPORT_MODE", "bogus")
+        else:
+            monkeypatch.delenv("WEB_BROWSER_TRANSPORT_MODE", raising=False)
+
+            class _ConfigStub:
+                def has_section(self, section):
+                    return section == "Web-Scraper"
+
+                def get(self, section, option, fallback=None):
+                    if section == "Web-Scraper" and option == "web_browser_transport_mode":
+                        return "bogus"
+                    return fallback
+
+            monkeypatch.setattr(config_mod, "load_comprehensive_config", lambda: _ConfigStub())
+
+        assert config_mod.web_browser_transport_mode() == ""
+
+
+@pytest.fixture
+def _config_patch_lifetime(monkeypatch: pytest.MonkeyPatch):
+    """Check restoration before the shared monkeypatch fixture is torn down."""
     config_mod = importlib.import_module("tldw_Server_API.app.core.config")
-    if source == "env":
-        monkeypatch.setenv("WEB_BROWSER_TRANSPORT_MODE", "bogus")
+    original_loader = config_mod.load_comprehensive_config
+    original_environment = {
+        key: os.environ.get(key) for key in ("WEB_OUTBOUND_POLICY_MODE", "WEB_BROWSER_TRANSPORT_MODE")
+    }
+
+    yield config_mod
+
+    assert config_mod.load_comprehensive_config is original_loader
+    assert {key: os.environ.get(key) for key in original_environment} == original_environment
+
+
+@pytest.mark.parametrize(
+    "case, arguments, resolver_name",
+    [
+        pytest.param(
+            test_web_outbound_policy_mode_reads_config_when_env_unset,
+            {},
+            "web_outbound_policy_mode",
+            id="outbound-config",
+        ),
+        pytest.param(
+            test_web_outbound_policy_mode_reads_legacy_web_scraping_section_when_needed,
+            {},
+            "web_outbound_policy_mode",
+            id="legacy-config",
+        ),
+        pytest.param(
+            test_web_browser_transport_mode_env_overrides_config_sections,
+            {},
+            "web_browser_transport_mode",
+            id="environment-precedence",
+        ),
+        pytest.param(
+            test_web_browser_transport_mode_reads_supported_config_sections,
+            {"section": "Web-Scraper"},
+            "web_browser_transport_mode",
+            id="scraper-section",
+        ),
+        pytest.param(
+            test_web_browser_transport_mode_reads_supported_config_sections,
+            {"section": "Web-Scraping"},
+            "web_browser_transport_mode",
+            id="scraping-section",
+        ),
+        pytest.param(
+            test_web_browser_transport_mode_missing_setting_returns_auto,
+            {},
+            "web_browser_transport_mode",
+            id="missing-setting",
+        ),
+        pytest.param(
+            test_browser_admission_config_resolvers_preserve_load_failure_sentinel,
+            {"resolver_name": "web_browser_transport_mode"},
+            "web_browser_transport_mode",
+            id="transport-loader-failure",
+        ),
+        pytest.param(
+            test_browser_admission_config_resolvers_preserve_load_failure_sentinel,
+            {"resolver_name": "web_outbound_policy_mode"},
+            "web_outbound_policy_mode",
+            id="outbound-loader-failure",
+        ),
+        pytest.param(
+            test_web_browser_transport_mode_malformed_value_fails_closed,
+            {"source": "config"},
+            "web_browser_transport_mode",
+            id="malformed-config",
+        ),
+    ],
+)
+@pytest.mark.parametrize("assertion_error", [False, True], ids=["success", "assertion-error"])
+def test_config_resolver_patches_end_before_outer_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+    _config_patch_lifetime,
+    case,
+    arguments,
+    resolver_name: str,
+    assertion_error: bool,
+) -> None:
+    """Existing config test bodies must release patches even when they raise."""
+    if assertion_error:
+        original_resolver = getattr(_config_patch_lifetime, resolver_name)
+
+        def resolve_then_raise():
+            original_resolver()
+            raise AssertionError("resolver lifetime control")
+
+        with monkeypatch.context() as control:
+            control.setattr(_config_patch_lifetime, resolver_name, resolve_then_raise)
+            with pytest.raises(AssertionError, match="resolver lifetime control"):
+                case(monkeypatch, **arguments)
     else:
-        monkeypatch.delenv("WEB_BROWSER_TRANSPORT_MODE", raising=False)
-
-        class _ConfigStub:
-            def has_section(self, section):
-                return section == "Web-Scraper"
-
-            def get(self, section, option, fallback=None):
-                if section == "Web-Scraper" and option == "web_browser_transport_mode":
-                    return "bogus"
-                return fallback
-
-        monkeypatch.setattr(config_mod, "load_comprehensive_config", lambda: _ConfigStub())
-
-    assert config_mod.web_browser_transport_mode() == ""
+        case(monkeypatch, **arguments)
 
 
 def test_web_outbound_policy_sync_denies_provider_request(monkeypatch):
