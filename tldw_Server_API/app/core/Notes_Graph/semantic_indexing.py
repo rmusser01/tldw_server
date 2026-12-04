@@ -8,6 +8,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Protocol
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.chacha.note_semantic_models import (
     SemanticDimensionState,
     SemanticGeneration,
@@ -354,7 +356,8 @@ class SemanticGenerationBuilder:
             raise SemanticIndexingError("notes_semantic_convergence_exhausted")
         except asyncio.CancelledError:
             raise
-        except SemanticEmbeddingSystemError:
+        except SemanticEmbeddingSystemError as exc:
+            logger.warning("Notes semantic embedding failed: {}", exc.code)  # a fixed code, never content
             code = "notes_semantic_embedding_system_failure"
             await self._record_systemic_failure(fence, code)
             raise SemanticIndexingError(code) from None
