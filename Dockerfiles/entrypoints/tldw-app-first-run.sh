@@ -30,6 +30,10 @@ if [ -z "$PYTHON_BIN" ]; then
   fi
 fi
 
+generate_single_user_key() {
+  "$PYTHON_BIN" -m tldw_Server_API.app.core.AuthNZ.api_key_crypto
+}
+
 generate_key() {
   if command -v openssl >/dev/null 2>&1; then
     openssl rand -base64 32 | tr -d '\n'
@@ -38,14 +42,14 @@ generate_key() {
   fi
 }
 
-is_invalid_key() {
+is_placeholder_key() {
   key="$1"
   case "$key" in
-    ""|change-me|CHANGE_ME_TO_SECURE_API_KEY|CHANGE_ME*|changeme|default|test-key)
+    ""|change-me|CHANGE_ME*|changeme|default|test-key|default-secret-key-for-single-user|change-me-in-production|CHANGE-ME-to-a-secure-key-at-least-16-chars)
       return 0
       ;;
   esac
-  [ "${#key}" -lt 16 ]
+  return 1
 }
 
 derive_postgres_database_url() {
@@ -230,7 +234,7 @@ ensure_env_file() {
     return
   fi
   mkdir -p "$(dirname "$ENV_FILE")"
-  generated_key="$(generate_key)"
+  generated_key="$(generate_single_user_key)"
   tmp_file="$(mktemp "${ENV_FILE}.tmp.XXXXXX")"
   chmod 600 "$tmp_file"
   cat > "$tmp_file" <<EOF
@@ -354,9 +358,12 @@ fi
 
 if [ "$AUTH_MODE" = "single_user" ]; then
   current_key="${SINGLE_USER_API_KEY:-}"
-  if is_invalid_key "$current_key"; then
-    current_key="$(generate_key)"
+  if is_placeholder_key "$current_key"; then
+    current_key="$(generate_single_user_key)"
     echo "[entrypoint] Generated secure SINGLE_USER_API_KEY for single_user mode."
+  elif [ "${#current_key}" -lt 16 ]; then
+    echo "[entrypoint] Existing SINGLE_USER_API_KEY is too short; replace it explicitly." >&2
+    exit 1
   fi
   export SINGLE_USER_API_KEY="$current_key"
   upsert_env "SINGLE_USER_API_KEY" "$current_key"
