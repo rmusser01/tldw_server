@@ -108,6 +108,22 @@ def test_system_multipart_whitespace_in_provider_payload():
     assert _extract_system_messages(system_payload) == ["before\nafter"]
 
 
+def test_blank_system_message_falls_back_to_character_prompt():
+    request = ChatCompletionRequest(
+        model="test-model",
+        messages=[
+            ChatCompletionSystemMessageParam(role="system", content="   "),
+            ChatCompletionUserMessageParam(role="user", content="Hi"),
+        ],
+    )
+    payload = [
+        {"role": "system", "content": "   "},
+        {"role": "user", "content": "Hi"},
+    ]
+    system, _ = apply_prompt_templating(request, {"name": "Test", "system_prompt": "Character fallback"}, payload)
+    assert system == "Character fallback"
+
+
 def test_explicit_custom_template_escapes_only_rendered_text_parts(monkeypatch):
     from tldw_Server_API.app.core.Chat import chat_service
     from tldw_Server_API.app.core.Chat.prompt_template_manager import PromptTemplate
