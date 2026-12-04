@@ -160,13 +160,16 @@ class PrototypeWorkspaceService:
         )
         updated = await self._repo.update_session_state(
             session["id"],
+            require_active=True,
             runtime_status=PrototypeRuntimeStatus.QUEUED.value,
             last_activity_at=_utc_now(),
         )
+        if updated is None:
+            raise PrototypeTerminalRuntimeError("prototype session is missing or inactive")
         return {
             "created": True,
             "request_nonce": request_nonce,
-            "session": updated or session,
+            "session": updated,
         }
 
     async def boot_preview(
@@ -253,10 +256,15 @@ class PrototypeWorkspaceService:
             )
             updated_session = await repo.update_session_state(
                 prototype_session_id,
+                require_active=True,
                 last_saved_snapshot_id=snapshot["snapshot_id"],
                 last_activity_at=_utc_now(),
             )
-            if not updated_session or updated_session.get("last_saved_snapshot_id") != snapshot["snapshot_id"]:
+            if updated_session is None:
+                raise PrototypeTerminalRuntimeError(
+                    "failed to persist session snapshot state: session is missing or inactive"
+                )
+            if updated_session.get("last_saved_snapshot_id") != snapshot["snapshot_id"]:
                 raise RuntimeError("failed to persist session snapshot state")
             return snapshot
 
