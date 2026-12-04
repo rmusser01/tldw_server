@@ -106,8 +106,11 @@ async def _finalize_idempotency_record(
 
 
 async def _clear_idempotency_record(db: CharactersRAGDB, key: str, created_at: str | datetime | None = None) -> None:
-    store = _get_feedback_store(db)
-    await store.clear_idempotency(key, created_at=created_at)
+    try:
+        store = _get_feedback_store(db)
+        await store.clear_idempotency(key, created_at=created_at)
+    except _STORAGE_ERRORS:
+        logger.warning("Failed to clear feedback idempotency reservation")
 
 
 async def _update_idempotency_record(

@@ -537,6 +537,9 @@ class UserFeedbackStore:
                         user_notes,
                     ),
                 )
+        except sqlite3.Error as exc:
+            logger.error("Failed to add feedback")
+            raise CharactersRAGDBError("Failed to add feedback") from exc
         except (BackendDatabaseError, CharactersRAGDBError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
             logger.error("Failed to add feedback")
             raise
@@ -616,25 +619,32 @@ class UserFeedbackStore:
                 "VALUES (%s, NULL, %s, %s, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
                 "ON CONFLICT (dedupe_key) DO NOTHING"
             )
-        with self.db.transaction() as conn:
-            conn.execute(cleanup_sql, cleanup_params)
-            cursor = conn.execute(insert_sql, (dedupe_key, issues_payload, user_notes))
-            inserted = bool(getattr(cursor, "rowcount", 0))
+        try:
+            with self.db.transaction() as conn:
+                conn.execute(cleanup_sql, cleanup_params)
+                cursor = conn.execute(insert_sql, (dedupe_key, issues_payload, user_notes))
+                inserted = bool(getattr(cursor, "rowcount", 0))
 
-            record = self._locked_claim(conn, dedupe_key)
-            if record is None:
-                raise CharactersRAGDBError("Feedback reservation unavailable")
-            if (
-                not inserted
-                and record["feedback_id"]
-                and not self._live_parent(conn, owner_id, feedback_id=record["feedback_id"])
-            ):
-                raise NotFoundError("Feedback record not found")
-            if not inserted and (normalized_issues or user_notes is not None):
-                self._merge_retry(conn, dedupe_key, record, normalized_issues, user_notes)
-            record["issues"] = self._decode_issues(record["issues"])
-            record["pending"] = bool(record["pending"])
-            return inserted, record
+                record = self._locked_claim(conn, dedupe_key)
+                if record is None:
+                    raise CharactersRAGDBError("Feedback reservation unavailable")
+                if (
+                    not inserted
+                    and record["feedback_id"]
+                    and not self._live_parent(conn, owner_id, feedback_id=record["feedback_id"])
+                ):
+                    raise NotFoundError("Feedback record not found")
+                if not inserted and (normalized_issues or user_notes is not None):
+                    self._merge_retry(conn, dedupe_key, record, normalized_issues, user_notes)
+                record["issues"] = self._decode_issues(record["issues"])
+                record["pending"] = bool(record["pending"])
+                return inserted, record
+        except sqlite3.Error as exc:
+            logger.error("Failed to claim feedback idempotency")
+            raise CharactersRAGDBError("Failed to claim feedback idempotency") from exc
+        except (BackendDatabaseError, CharactersRAGDBError):
+            logger.error("Failed to claim feedback idempotency")
+            raise
 
     def _locked_rows(self, conn: Any, select: str, params: tuple) -> list[dict[str, Any]]:
         """SQLite transactions acquire the writer lock; PostgreSQL locks the selected rows."""
@@ -737,25 +747,32 @@ class UserFeedbackStore:
         created_at: Any = None,
     ) -> tuple[list[str], str | None, bool]:
         """Finalize query-only feedback or bind an existing row under the reservation lock."""
-        with self.db.transaction() as conn:
-            record = self._locked_claim(conn, dedupe_key)
-            if not record or (created_at is not None and record["created_at"] != created_at):
-                raise CharactersRAGDBError("Feedback reservation expired")
-            if not record["pending"]:
-                return self._decode_issues(record["issues"]), record["user_notes"], False
-            merged = self._merge_issue_lists(fallback_issues, self._decode_issues(record["issues"]))
-            notes = record["user_notes"] if record["user_notes"] is not None else fallback_user_notes
-            if feedback_id:
-                feedback = self._merge_row(conn, feedback_id, merged, notes)
-                if feedback is None:
-                    raise CharactersRAGDBError("Cannot finalize missing feedback")
-                merged, notes = feedback["issues"], feedback["user_notes"]
-            conn.execute(
-                "UPDATE feedback_idempotency SET feedback_id = ?, issues = ?, user_notes = ?, pending = ?, "
-                "updated_at = CURRENT_TIMESTAMP WHERE dedupe_key = ?",
-                (feedback_id, json.dumps(merged), notes, False, dedupe_key),
-            )
-            return merged, notes, merged != fallback_issues or notes != fallback_user_notes
+        try:
+            with self.db.transaction() as conn:
+                record = self._locked_claim(conn, dedupe_key)
+                if not record or (created_at is not None and record["created_at"] != created_at):
+                    raise CharactersRAGDBError("Feedback reservation expired")
+                if not record["pending"]:
+                    return self._decode_issues(record["issues"]), record["user_notes"], False
+                merged = self._merge_issue_lists(fallback_issues, self._decode_issues(record["issues"]))
+                notes = record["user_notes"] if record["user_notes"] is not None else fallback_user_notes
+                if feedback_id:
+                    feedback = self._merge_row(conn, feedback_id, merged, notes)
+                    if feedback is None:
+                        raise CharactersRAGDBError("Cannot finalize missing feedback")
+                    merged, notes = feedback["issues"], feedback["user_notes"]
+                conn.execute(
+                    "UPDATE feedback_idempotency SET feedback_id = ?, issues = ?, user_notes = ?, pending = ?, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE dedupe_key = ?",
+                    (feedback_id, json.dumps(merged), notes, False, dedupe_key),
+                )
+                return merged, notes, merged != fallback_issues or notes != fallback_user_notes
+        except sqlite3.Error as exc:
+            logger.error("Failed to finalize feedback idempotency")
+            raise CharactersRAGDBError("Failed to finalize feedback idempotency") from exc
+        except (BackendDatabaseError, CharactersRAGDBError):
+            logger.error("Failed to finalize feedback idempotency")
+            raise
 
     async def merge_feedback_update(
         self,
@@ -880,6 +897,9 @@ class UserFeedbackStore:
                 cursor = conn.execute(delete_sql, (feedback_id,))
                 deleted = getattr(cursor, "rowcount", 0) or 0
                 return deleted > 0
+        except sqlite3.Error as exc:
+            logger.error("Failed to delete feedback")
+            raise CharactersRAGDBError("Failed to delete feedback") from exc
         except (BackendDatabaseError, CharactersRAGDBError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
             logger.error("Failed to delete feedback")
             raise
@@ -964,8 +984,18 @@ class UnifiedFeedbackSystem:
                 result["feedback_id"] = feedback_id
                 result["success"] = True
 
-            except (BackendDatabaseError, CharactersRAGDBError, AttributeError, OSError, RuntimeError, TypeError, ValueError) as e:
+            except (
+                sqlite3.Error,
+                BackendDatabaseError,
+                CharactersRAGDBError,
+                AttributeError,
+                OSError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+            ) as e:
                 if reservation is not None:
+                    logger.error("Failed to record user feedback")
                     raise CharactersRAGDBError("Failed to record user feedback") from e
                 result["errors"].append(f"User feedback error: {str(e)}")
 

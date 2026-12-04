@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import sys
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -300,6 +301,86 @@ async def test_user_feedback_store_delete_feedback_log_is_sanitized_and_reraises
 
     assert raised.value is exc
     _assert_sanitized_records(records, "Failed to delete feedback")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method_name", "args", "expected_message"),
+    [
+        (
+            "add_feedback",
+            ("conv-1", "reset auth", ["doc-1"], ["chunk-1"]),
+            "Failed to add feedback",
+        ),
+        (
+            "delete_feedback",
+            (_SECRET_FEEDBACK_ID,),
+            "Failed to delete feedback",
+        ),
+        (
+            "claim_idempotency",
+            ("idem:key", ["missing_details"], "note"),
+            "Failed to claim feedback idempotency",
+        ),
+        (
+            "finalize_idempotency",
+            ("idem:key", _SECRET_FEEDBACK_ID, ["missing_details"], "note"),
+            "Failed to finalize feedback idempotency",
+        ),
+    ],
+)
+async def test_user_feedback_store_sqlite_errors_are_sanitized_and_wrapped(
+    method_name: str,
+    args: tuple[Any, ...],
+    expected_message: str,
+) -> None:
+    exc = sqlite3.OperationalError(f"backend exploded at {_SECRET_PATH}?token={_SECRET_TOKEN}")
+    store = _user_feedback_store_with_failing_db(exc)
+    records, sink_id = _capture_log_records()
+
+    try:
+        with pytest.raises(analytics_system.CharactersRAGDBError, match=expected_message) as raised:
+            await getattr(store, method_name)(*args)
+    finally:
+        analytics_system.logger.remove(sink_id)
+
+    assert raised.value.__cause__ is exc
+    _assert_sanitized_records(records, expected_message)
+
+
+@pytest.mark.asyncio
+async def test_unified_feedback_submit_wraps_sqlite_error_with_sanitized_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    exc = sqlite3.OperationalError(f"backend exploded at {_SECRET_PATH}?token={_SECRET_TOKEN}")
+
+    async def _fail_add_feedback(*_args: Any, **_kwargs: Any) -> str:
+        raise exc
+
+    system = UnifiedFeedbackSystem.__new__(UnifiedFeedbackSystem)
+    system.enable_analytics = False
+    system.analytics = None
+    system.user_feedback = _user_feedback_store_with_failing_db(exc)
+    monkeypatch.setattr(system.user_feedback, "add_feedback", _fail_add_feedback)
+    records, sink_id = _capture_log_records()
+
+    try:
+        with pytest.raises(
+            analytics_system.CharactersRAGDBError,
+            match="Failed to record user feedback",
+        ) as raised:
+            await system.submit_feedback(
+                conversation_id="conv-1",
+                query="reset auth",
+                document_ids=[],
+                chunk_ids=[],
+                reservation=("idem:key", None, "1"),
+            )
+    finally:
+        analytics_system.logger.remove(sink_id)
+
+    assert raised.value.__cause__ is exc
+    _assert_sanitized_records(records, "Failed to record user feedback")
 
 
 class _FailingImplicitAnalytics:

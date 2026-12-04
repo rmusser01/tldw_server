@@ -1,6 +1,7 @@
 """Mounted feedback requests retain the committed row, dedupe state, and public record contract."""
 
 import json
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ from tldw_Server_API.app.api.v1.endpoints import feedback as endpoint
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.RAG.rag_service import analytics_system as analytics
 
 pytestmark = pytest.mark.integration
@@ -71,10 +73,10 @@ def test_simultaneous_pending_finalized_retries_and_patch(workspace, monkeypatch
     client, db, conversation = workspace
     first_reserved, allow_first = threading.Event(), threading.Event()
     duplicate_wave = threading.Barrier(2)
-    reserve = endpoint._reserve_idempotency_record
+    claim = analytics.UserFeedbackStore.claim_idempotency
 
-    async def synchronize(*args, **kwargs):
-        reserved, record = await reserve(*args, **kwargs)
+    async def synchronize(self, *args, **kwargs):
+        reserved, record = await claim(self, *args, **kwargs)
         if reserved:
             first_reserved.set()
             assert allow_first.wait(15)
@@ -82,7 +84,7 @@ def test_simultaneous_pending_finalized_retries_and_patch(workspace, monkeypatch
             duplicate_wave.wait(15)
         return reserved, record
 
-    monkeypatch.setattr(endpoint, "_reserve_idempotency_record", synchronize)
+    monkeypatch.setattr(analytics.UserFeedbackStore, "claim_idempotency", synchronize)
     with ThreadPoolExecutor(max_workers=3) as executor:
         first = executor.submit(post, client, conversation, ["other"], "initial")
         try:
@@ -104,7 +106,7 @@ def test_simultaneous_pending_finalized_retries_and_patch(workspace, monkeypatch
             allow_first.set()
     url = f"/api/v1/feedback/{feedback_id}"
     assert client.patch(url, json={"issues": ["patch"], "user_notes": "latest"}).status_code == 200
-    monkeypatch.setattr(endpoint, "_reserve_idempotency_record", reserve)
+    monkeypatch.setattr(analytics.UserFeedbackStore, "claim_idempotency", claim)
     assert post(client, conversation, ["retry"]).status_code == 200
     expected = ({"other", "wave1a", "wave1b", "wave2a", "wave2b", "patch", "retry"}, "latest")
     assert states(db) == [expected, expected]
@@ -132,7 +134,7 @@ def test_parent_visibility_agrees_for_all_item_methods(workspace, monkeypatch, m
     assert states(db) == before
 
 
-@pytest.mark.parametrize("method", ["list", "get", "patch"])
+@pytest.mark.parametrize("method", ["list", "get", "patch", "delete"])
 def test_concrete_failure_is_a_sanitized_server_error(workspace, monkeypatch, method):
     client, db, conversation = workspace
     fid = post(client, conversation, ["other"]).json()["feedback_id"]
@@ -150,6 +152,23 @@ def test_concrete_failure_is_a_sanitized_server_error(workspace, monkeypatch, me
                     "CHECK (user_notes IS DISTINCT FROM 'private-path')"
                 )
         response = client.patch(f"/api/v1/feedback/{fid}", json={"issues": ["mutation"], "user_notes": "private-path"})
+    elif method == "delete":
+        with db.transaction() as conn:
+            if db.backend_type.value == "sqlite":
+                conn.execute(
+                    "CREATE TRIGGER fail_feedback_delete BEFORE DELETE ON conversation_feedback "
+                    "BEGIN SELECT RAISE(ABORT, 'private-path'); END"
+                )
+            else:
+                conn.execute(
+                    "CREATE OR REPLACE FUNCTION reject_feedback_delete() RETURNS trigger AS $$ "
+                    "BEGIN RAISE EXCEPTION 'private-path'; END; $$ LANGUAGE plpgsql"
+                )
+                conn.execute(
+                    "CREATE TRIGGER fail_feedback_delete BEFORE DELETE ON conversation_feedback "
+                    "FOR EACH ROW EXECUTE FUNCTION reject_feedback_delete()"
+                )
+        response = client.delete(f"/api/v1/feedback/{fid}")
     else:
         original = db.execute_query
 
@@ -167,6 +186,8 @@ def test_concrete_failure_is_a_sanitized_server_error(workspace, monkeypatch, me
         monkeypatch.setattr(db, "execute_query", original)
     assert response.status_code == 500 and "private-path" not in response.text
     assert response.json()["detail"].startswith("Failed to ")
+    if method == "delete":
+        assert response.json()["detail"] == "Failed to delete feedback"
     assert states(db) == before
 
 
@@ -306,6 +327,7 @@ def test_failed_insert_rolls_back_finalization_and_allows_real_retry(workspace):
             )
     response = post(client, conversation, ["original"], "private-path")
     assert response.status_code == 500 and "private-path" not in response.text
+    assert response.json()["detail"] == "Failed to record feedback"
     assert states(db) == []
     with db.transaction() as conn:
         if db.backend_type.value == "sqlite":
@@ -318,14 +340,14 @@ def test_failed_insert_rolls_back_finalization_and_allows_real_retry(workspace):
 
 def test_new_feedback_parent_disappears_after_reservation(workspace, monkeypatch):
     client, db, conversation = workspace
-    reserve = endpoint._reserve_idempotency_record
+    claim = analytics.UserFeedbackStore.claim_idempotency
 
-    async def trash_after_reserve(*args, **kwargs):
-        result = await reserve(*args, **kwargs)
+    async def trash_after_reserve(self, *args, **kwargs):
+        result = await claim(self, *args, **kwargs)
         db.soft_delete_conversation(conversation, expected_version=1)
         return result
 
-    monkeypatch.setattr(endpoint, "_reserve_idempotency_record", trash_after_reserve)
+    monkeypatch.setattr(analytics.UserFeedbackStore, "claim_idempotency", trash_after_reserve)
     assert post(client, conversation, ["original"]).status_code == 404
     assert states(db) == []
 
@@ -346,20 +368,22 @@ def test_failed_collector_setup_releases_reserved_request(workspace, monkeypatch
 
 def test_expired_submit_cannot_clear_newer_finalized_reservation(workspace, monkeypatch):
     client, db, conversation = workspace
-    reserve = endpoint._reserve_idempotency_record
+    claim = analytics.UserFeedbackStore.claim_idempotency
     started, release = threading.Event(), threading.Event()
 
-    async def expire_initial(*args, **kwargs):
-        reserved, record = await reserve(*args, **kwargs)
+    async def expire_initial(self, *args, **kwargs):
+        reserved, record = await claim(self, *args, **kwargs)
         if reserved and not started.is_set():
             with db.transaction() as conn:
                 conn.execute("UPDATE feedback_idempotency SET created_at = ?", ("2000-01-01 00:00:00+00:00",))
-                record.created_at = conn.execute("SELECT created_at FROM feedback_idempotency").fetchone()["created_at"]
+                record["created_at"] = conn.execute("SELECT created_at FROM feedback_idempotency").fetchone()[
+                    "created_at"
+                ]
             started.set()
             assert release.wait(15)
         return reserved, record
 
-    monkeypatch.setattr(endpoint, "_reserve_idempotency_record", expire_initial)
+    monkeypatch.setattr(analytics.UserFeedbackStore, "claim_idempotency", expire_initial)
     with ThreadPoolExecutor(1) as pool:
         original = pool.submit(post, client, conversation, ["expired"])
         try:
@@ -369,3 +393,42 @@ def test_expired_submit_cannot_clear_newer_finalized_reservation(workspace, monk
             release.set()
         assert original.result(20).status_code == 500
     assert states(db) == [({"replacement"}, None)] * 2
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_status", "expected_detail"),
+    [
+        (NotFoundError("Conversation not found"), 404, "Conversation not found"),
+        (analytics.FeedbackOwnershipError(), 403, "Forbidden for this conversation"),
+        (sqlite3.OperationalError("private-path db locked"), 500, "Failed to record feedback"),
+    ],
+)
+def test_clear_idempotency_failure_preserves_original_http_error(
+    workspace, monkeypatch, failure, expected_status, expected_detail
+):
+    client, _db, conversation = workspace
+
+    async def fail_add(*_args, **_kwargs):
+        raise failure
+
+    async def fail_clear(*_args, **_kwargs):
+        raise sqlite3.OperationalError("private-path clear failed")
+
+    monkeypatch.setattr(analytics.UserFeedbackStore, "add_feedback", fail_add)
+    monkeypatch.setattr(analytics.UserFeedbackStore, "clear_idempotency", fail_clear)
+
+    warnings: list[str] = []
+    sink_id = endpoint.logger.add(
+        lambda message: warnings.append(str(message.record.get("message") or "")),
+        level="WARNING",
+    )
+    try:
+        response = post(client, conversation, ["original"])
+    finally:
+        endpoint.logger.remove(sink_id)
+
+    assert response.status_code == expected_status, response.text
+    assert response.json()["detail"] == expected_detail
+    assert "private-path" not in response.text
+    assert "Failed to clear feedback idempotency reservation" in warnings
+    assert all("private-path" not in message for message in warnings)
