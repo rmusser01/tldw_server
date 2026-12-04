@@ -10,6 +10,7 @@ labels:
 references:
 - https://github.com/rmusser01/tldw_server/issues/3132
 - https://github.com/rmusser01/tldw_server/pull/3994
+- https://github.com/rmusser01/tldw_server/pull/4332
 ---
 
 ## Description
@@ -30,6 +31,7 @@ Complete the extension side-panel portion of N23 in https://github.com/rmusser01
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Docs/ADR/049-chat-history-selection-ownership.md governs existing owner-bound selection. This change navigates the displayed rows using the existing virtualizer, scroll behavior and chat source fence. Plan: IMPLEMENTATION_PLAN_issue_3132_sidepanel_transcript_keyboard.md.
 Based on origin/dev 9eb144821c. The shortcut only handles the focused log or a message. It uses the current viewport virtualizer, pauses follow-latest through useSmartScroll, and checks both ownership and focus before applying a delayed request. Four regression cases failed before implementation. All 390 tests passed in 16 related suites. A 360px Chromium fixture used the production SidePanelBody and SmartScroll with the real TanStack virtualizer to reach the first and last messages from outside the visible window, navigate adjacent messages, and verify that the composer retains its focus. Shared UI lint and import-cycle checks passed. Scoped ESLint reports only baseline warnings, and TypeScript matched the 12 existing diagnostics. No Python files changed.
+Draft PR #4332. Trial merges passed against the current reading model, shared menu, live announcer, request recovery, and side-panel History copy branches.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
