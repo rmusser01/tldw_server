@@ -57,11 +57,13 @@ def create_async_client(*args, **kwargs):
     return http_utils.create_async_client(*args, **kwargs)
 
 
-async def request_json(client, method: str, url: str, *, json: dict[str, Any]) -> dict[str, Any]:
+async def request_json(
+    client, method: str, url: str, *, json: dict[str, Any], timeout: float | None = None
+) -> dict[str, Any]:
     """Read one Ollama reply, preserving its status and keeping recovery on this origin."""
     response = await http_utils.afetch(
         method=method, url=url, client=client, json=json,
-        retry=http_utils.RetryPolicy(attempts=1), allow_redirects=False,
+        retry=http_utils.RetryPolicy(attempts=1), allow_redirects=False, timeout=timeout,
     )
     try:
         try:
@@ -433,7 +435,8 @@ class OllamaHandler(BaseLLMHandler):
                     try:
                         async with asyncio.timeout(300):
                             pull = await request_json(
-                                client, "POST", f"{base_url}/api/pull", json={"model": model_name, "stream": False},
+                                client, "POST", f"{base_url}/api/pull",
+                                json={"model": model_name, "stream": False}, timeout=300,
                             )
                             if pull.get("status") != "success":
                                 raise InferenceError("Ollama did not confirm the model pull.")

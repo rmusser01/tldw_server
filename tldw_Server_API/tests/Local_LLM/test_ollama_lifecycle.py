@@ -55,9 +55,11 @@ async def test_selected_ollama_only_handles_generation_and_model_recovery(monkey
     listing.assert_not_awaited()
     paths = ["generate", "pull", "generate"] if missing else ["generate"]
     assert [(m, url) for m, url, _ in calls] == [("POST", f"http://[::1]:12345/api/{p}") for p in paths]
+    assert calls[0][2]["timeout"] is None
     if missing:
         assert calls[1][2]["json"] == {"model": "tiny", "stream": False}
         assert calls[1][2]["retry"].attempts == 1 and calls[1][2]["allow_redirects"] is False
+        assert calls[1][2]["timeout"] == 300
 
 
 async def test_unrelated_404_does_not_start_model_recovery(monkeypatch):
@@ -267,10 +269,12 @@ async def test_real_child_drains_full_pipes_and_reaps_on_app_shutdown(tmp_path, 
 @pytest.mark.parametrize("reply", ["pull_error", "missing_twice", "redirect"])
 async def test_mock_transport_keeps_recovery_bounded_on_selected_server(monkeypatch, reply):
     seen = []
+    pull_timeouts = []
 
     def respond(request):
         seen.append(str(request.url))
         if request.url.path.endswith("/pull"):
+            pull_timeouts.append(request.extensions.get("timeout"))
             if reply == "pull_error":
                 return httpx.Response(200, json={"error": "failed"})
             if reply == "redirect":
@@ -281,10 +285,20 @@ async def test_mock_transport_keeps_recovery_bounded_on_selected_server(monkeypa
     handler = ollama.OllamaHandler(OllamaConfig(), {})
     client = http_client.create_async_client(transport=httpx.MockTransport(respond))
     monkeypatch.setattr(ollama, "create_async_client", lambda: client)
-    with pytest.raises(InferenceError):
+    with pytest.raises(InferenceError) as exc_info:
         await handler.inference("m", "hello", host="example.com", port=12345)
     paths = ["generate", "pull", "generate"] if reply == "missing_twice" else ["generate", "pull"]
     assert seen == [f"http://example.com:12345/api/{path}" for path in paths]
+    assert pull_timeouts and pull_timeouts[0]["read"] == 300
+    if reply == "missing_twice":
+        assert "Model not found" in str(exc_info.value)
+        assert exc_info.value.__cause__ is None
+    else:
+        assert "Could not pull model 'm'" in str(exc_info.value)
+        if reply == "redirect":
+            assert "307" in str(exc_info.value.__cause__)
+        else:
+            assert "invalid or unsuccessful" in str(exc_info.value.__cause__)
 
 
 async def test_shutdown_during_readiness_rejects_queued_start_and_reaps_once(process_setup, monkeypatch):
