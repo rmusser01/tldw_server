@@ -4657,7 +4657,6 @@ async def apost(
                 await ac.aclose()
 
 
-@_with_sensitive_http_log_context
 def _validate_sync_deadline(deadline: float | None, client: httpx.Client | None, max_response_bytes: int | None) -> None:
     """Reject deadlines that are not finite or that lack a bounded read on an owned client."""
     if deadline is not None:
@@ -4667,6 +4666,7 @@ def _validate_sync_deadline(deadline: float | None, client: httpx.Client | None,
             raise ValueError("deadline requires max_response_bytes and an owned client")
 
 
+@_with_sensitive_http_log_context
 def _fetch_httpx_response(
     *,
     method: str,
