@@ -3402,10 +3402,8 @@ def _extract_system_messages(messages: list[Any], *, preserve_whitespace: bool =
                         if isinstance(text, str) and text and (preserve_whitespace or text.strip()):
                             parts.append(text)
                 content = "\n".join(parts)
-            if isinstance(content, str):
-                text = content if preserve_whitespace else content.strip()
-                if text:
-                    system_messages.append(text)
+            if isinstance(content, str) and content.strip():
+                system_messages.append(content if preserve_whitespace else content.strip())
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             continue
     return system_messages
