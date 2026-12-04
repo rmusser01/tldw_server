@@ -41,7 +41,7 @@ def maybe_resample_waveform(
     target_sample_rate: int,
     *,
     provider: str,
-    recoverable_errors: tuple[type[Exception], ...],
+    recoverable_errors: tuple[type[BaseException], ...],
 ) -> tuple[np.ndarray, int]:
     """Use the optional torchaudio resampler, retaining native audio on recoverable failures."""
     if sample_rate == target_sample_rate:
