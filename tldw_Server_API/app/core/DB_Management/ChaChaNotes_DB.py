@@ -3493,7 +3493,9 @@ class CharactersRAGDB:
                     from .chacha.persona_transcript_store import verify_persona_transcript_sqlite
                     from .chacha.shared_chat_catalog import require_shared_chat_catalog
 
-                    require_shared_chat_catalog(conn, version=current_db_version)
+                    require_shared_chat_catalog(
+                        conn, version=current_db_version, require_admission=current_db_version >= 91,
+                    )
                     sqlite_schema._verify_notes_moodboard_studio_schema_sqlite(self.ctx, conn)
                     sqlite_schema._ensure_note_graph_suggestion_schema_sqlite(self.ctx, conn)
                     sqlite_schema._ensure_note_semantic_schema_sqlite(self.ctx, conn)
