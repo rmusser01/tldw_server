@@ -8266,7 +8266,9 @@
           "enable_url_scraping": true,
           "enable_image_search": true,
           "enable_video_search": true,
-          "on_progress": "function"
+          "on_progress": "function",
+          "llm_provider": "openai",
+          "llm_model": null
         }
       },
       {
