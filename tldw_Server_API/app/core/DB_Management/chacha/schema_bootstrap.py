@@ -1076,6 +1076,7 @@ def _postgres_schema_is_current(
     ctx,
     conn: Any,
     *,
+    repair_assistant_identity: bool = False,
     repair_fts: bool = False,
     repair_flashcard_sessions: bool = False,
     repair_ingestion_receipts: bool = False,
@@ -1094,8 +1095,28 @@ def _postgres_schema_is_current(
             f"Database schema version ({current_version}) is newer than supported by code "
             f"({ctx.postgres_schema_version})."
         )
+    if 76 <= current_version < 92 and ctx.postgres_schema_version >= 98:
+        from .native_catalog_convergence import refuse_parallel_ownership_lineage
+        refuse_parallel_ownership_lineage(conn, postgres=True)
     if current_version < 71 or current_version != ctx.postgres_schema_version:
         return False
+    native_qualified = True
+    if current_version >= 98:
+        if repair_assistant_identity:
+            native_qualified = ctx.db._qualify_current_native_catalog_for_open(conn, postgres=True)
+        else:
+            # Direct verifiers and validation at the end of a migration stay strict.
+            from .native_catalog_convergence import qualify_chat_catalogs
+
+            qualify_chat_catalogs(conn, postgres=True, require_erasure=True)
+    if not native_qualified:
+        required = {ctx.map_table(table) for table in schema_sql._SQLITE_CORE_SCHEMA_TABLES}
+        rows = conn.execute(
+            "SELECT relname FROM pg_catalog.pg_class WHERE relnamespace=current_schema()::regnamespace "
+            "AND relkind='r' AND pg_table_is_visible(oid) AND relname::text=ANY(%s)", (sorted(required),)
+        ).fetchall()
+        if {row["relname"] for row in rows} != required:
+            raise SchemaError("Current PostgreSQL schema is missing required ordinary core tables.")
     if not _ingestion_receipt_table_ready_postgres(ctx, conn, repair=repair_ingestion_receipts):
         return False
     postgres_schema._verify_note_attachment_schema_postgres(ctx, conn, runtime=True)
@@ -1150,6 +1171,10 @@ def _postgres_schema_is_current(
         register_fts_table: Callable[[str, str], None] = getattr(ctx.backend, "register_fts_table")  # noqa: B009
         register_fts_table(fts_table, ctx.map_table(source_table))
     ctx.db.runtime_schema_version = current_version
+    if repair_assistant_identity and native_qualified and current_version >= 74:
+        ctx.db.repair_conversation_assistant_identity(
+            BackendConnectionWrapper(ctx.db, conn, ctx.backend, operation_owned=False)
+        )
     return True
 
 
@@ -1170,18 +1195,23 @@ def _initialize_schema_postgres(ctx):
     backend = ctx.backend
     target_version = ctx.postgres_schema_version
 
+    def open_current(conn: Any, *, repair: bool = False) -> bool:
+        return _postgres_schema_is_current(
+            ctx, conn,
+            repair_assistant_identity=True,
+            repair_fts=repair,
+            repair_flashcard_sessions=repair,
+            repair_ingestion_receipts=repair,
+        )
+
     with backend.transaction() as conn:
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
-        if _postgres_schema_is_current(ctx, conn):
-            if target_version >= 74:
-                ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
+        if open_current(conn):
             return
 
     with postgres_schema_migration(backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
-        if _postgres_schema_is_current(ctx, conn, repair_fts=True, repair_flashcard_sessions=True, repair_ingestion_receipts=True):
-            if target_version >= 74:
-                ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
+        if open_current(conn, repair=True):
             return
         schema_exists = backend.table_exists('db_schema_version', connection=conn)
 

@@ -25,8 +25,9 @@ def original_request(db):
 
 
 def reserve(db, value, *, authorized=None):
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
-        return db.native_forks.reserve_retention_operation(authorized or owner(), value, conn=conn)
+        return db.native_forks.reserve_retention_operation(authorized or owner(), value, admission=admission, conn=conn)
 
 
 def row(db):
@@ -78,10 +79,11 @@ def test_stale_new_source_rolls_back_reservation_but_preserves_caller_work(nativ
     db = native_fork_db
     value = original_request(db)
     db.add_message({"conversation_id": value.source_conversation_id, "sender": "user", "content": "Source changed"})
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         caller = db.add_conversation({"character_id": None, "title": "Caller work"}, conn=conn)
         with pytest.raises(ValueError, match="stale_retention_source"):
-            db.native_forks.reserve_retention_operation(owner(), value, conn=conn)
+            db.native_forks.reserve_retention_operation(owner(), value, admission=admission, conn=conn)
     assert row(db) is None
     assert db.get_conversation_by_id(caller)["title"] == "Caller work"
 
@@ -187,9 +189,10 @@ def test_committed_insert_conflict_winner_resolves_before_poisoned_source(native
 def test_unqualified_legacy_preparing_binding_is_never_adopted(native_fork_db, monkeypatch):
     db = native_fork_db
     value = original_request(db)
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         db.native_forks.reserve_operation(
-            owner(), KIND, OPERATION, value.request_digest, value.model_dump(mode="json"), conn=conn
+            owner(), KIND, OPERATION, value.request_digest, value.model_dump(mode="json"), admission=admission, conn=conn
         )
     before = row(db)
     monkeypatch.setattr(

@@ -2409,6 +2409,8 @@ def migrate_sqlite_transcripts(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
+
+
 def _migrate_from_v85_to_v86_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Add owner-bound Document Workspace chat links."""
     for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA:
@@ -2547,6 +2549,19 @@ def _migrate_from_v91_to_v92_sqlite(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_from_v92_to_v93_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Install namespaced original admission on the verified December native graph."""
+    from ..native_catalog_convergence import install_owner_catalog
+
+    install_owner_catalog(conn, postgres=False)
+    changed = conn.execute(
+        "UPDATE db_schema_version SET version = 93 WHERE schema_name = ? AND version = 92",
+        (ctx.schema_name,),
+    ).rowcount
+    if changed != 1:
+        raise SchemaError("Native owner catalog version changed during migration.")
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2640,4 +2655,5 @@ SQLITE_STEPS: dict[int, str] = {
     89: "_migrate_from_v89_to_v90_sqlite",
     90: "_migrate_from_v90_to_v91_sqlite",
     91: "_migrate_from_v91_to_v92_sqlite",
+    92: "_migrate_from_v92_to_v93_sqlite",
 }

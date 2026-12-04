@@ -62,8 +62,9 @@ async def main():
             'request_digest': '0' * 64,
         })
         value = value.model_copy(update={'request_digest': native_asset_retention_request_digest(value)})
+        admission = db.capture_chat_write_admission()
         with db.transaction() as conn:
-            attempt = db.native_forks.claim_retention_attempt(owner, value, conn=conn)
+            attempt = db.native_forks.claim_retention_attempt(owner, value, admission=admission, conn=conn)
         kwargs = dict(reference_id='ref-a', candidate_id='candidate-one', namespace_id='a'*32,
             upload_id='upload-one', size_bytes=len(content), mime_type=mime,
             quota_owner=quota_owner, quota_service=service)

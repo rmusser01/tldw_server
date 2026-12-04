@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management import sqlite_policy
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 from tldw_Server_API.app.core.DB_Management.chacha.runtime import (
     _CHACHA_CORRUPTION_ERROR_DETAIL,
     _CHACHA_SHUTDOWN_INIT_ERROR_DETAIL,
@@ -32,6 +33,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.runtime import (
     _is_sqlite_corruption_error,
     _sanitize_chacha_db_identifier,
     get_chacha_runtime,
+    owner_checkout_held_on_caller,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -168,9 +170,16 @@ def _apply_sqlite_tuning(db_instance: CharactersRAGDB) -> None:
 
 
 @chacha_operation(independent=True)
-def create_and_prepare_chacha_db(user_id: int, client_id: str) -> CharactersRAGDB:
+def create_and_prepare_chacha_db(
+    user_id: int, client_id: str, *, expected_owner_namespace_id: str | None = None,
+) -> CharactersRAGDB:
     """Prepare an owner database and seed its bundled content before publication."""
-    db_path: Optional[Path] = None
+    if expected_owner_namespace_id is not None:
+        path = _configured_owner_path(user_id)
+        return CharactersRAGDB(
+            db_path=path, client_id=client_id, owner_user_id=str(user_id),
+            expected_owner_namespace_id=expected_owner_namespace_id,
+        )
     db_path = _get_chacha_db_path_for_user(user_id)
     try:
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -385,12 +394,54 @@ def tenant_client_id(user_id: int, client_id: str | None) -> str:
     return resolved
 
 
-async def _open(user_id: int, client_id: str | None) -> CharactersRAGDB:
+def _configured_owner_path(user_id: int) -> Path:
+    """Resolve the literal per-owner file without provisioning or following a redirected owner."""
+    path = DatabasePaths.resolve_user_db_base_dir() / str(user_id) / DatabasePaths.CHACHA_DB_NAME
+    if path != path.resolve():
+        raise ConflictError("native_owner_namespace_stale", entity="conversations")
+    return path
+
+
+def _verify_configured_owner(db: CharactersRAGDB, user_id: int, expected: str | None = None) -> None:
+    """Check the configured target as well as the handle the runtime is returning."""
+    from tldw_Server_API.app.core.config import load_comprehensive_config
+    from tldw_Server_API.app.core.DB_Management.content_backend import get_content_backend, load_content_db_settings
+
+    if db.client_id != str(user_id) or db.owner_user_id != str(user_id):
+        raise ConflictError("native_owner_mismatch", entity="conversations")
+    path = _configured_owner_path(user_id)
+    config = load_comprehensive_config()
+    if load_content_db_settings(config).backend_type not in (BackendType.POSTGRESQL, BackendType.SQLITE):
+        raise ConflictError("native_owner_namespace_stale", entity="conversations")
+    configured = get_content_backend(config)
+    backend = db._backend
+    if configured is not None and configured.backend_type == BackendType.POSTGRESQL:
+        if backend is not configured:
+            raise ConflictError("native_owner_namespace_stale", entity="conversations")
+    elif backend.backend_type != BackendType.SQLITE or db.db_path != path.resolve():
+        raise ConflictError("native_owner_namespace_stale", entity="conversations")
+    if expected is not None:
+        db.require_owner_namespace(expected)
+
+
+async def _open(
+    user_id: int, client_id: str | None, *, expected_owner_namespace_id: str | None = None,
+) -> CharactersRAGDB:
     """Return the user's cached database, building it through the runtime under the user's tenant."""
     runtime = get_chacha_runtime()
     # Refuse before resolving the user directory: resolving it creates it.
     if runtime.shutting_down:
         raise ChaChaRuntimeUnavailableError(_CHACHA_SHUTDOWN_INIT_ERROR_DETAIL)
+    if expected_owner_namespace_id is not None:
+        if type(user_id) is not int or user_id <= 0:
+            raise InvalidChaChaOwnerError()
+        NativeAdmission(str(user_id), 0, expected_owner_namespace_id)
+        user_dir = DatabasePaths.resolve_user_base_directory(user_id)
+        return await runtime.get_db(
+            str(user_dir),
+            partial(create_and_prepare_chacha_db, user_id, str(user_id), expected_owner_namespace_id=expected_owner_namespace_id),
+            user_id=user_id, verify=partial(_verify_configured_owner, user_id=user_id, expected=expected_owner_namespace_id),
+        )
     try:
         user_dir = DatabasePaths.get_user_base_directory(user_id)
     except ValueError as exc:
@@ -420,7 +471,7 @@ async def get_chacha_db_for_user_id(user_id: int, client_id: str | None = None) 
     return db_instance
 
 
-async def get_chacha_db_for_owner(owner_user_id: int) -> CharactersRAGDB:
+async def get_chacha_db_for_owner(owner_user_id: int, *, expected_owner_namespace_id: str | None = None) -> CharactersRAGDB:
     """Return an arbitrary user's database (the workspace owner), as the sharing module reads sources from it.
 
     Raises ``InvalidChaChaOwnerError`` for a non-int id, and for an id the path layer rejects: 0 always,
@@ -428,7 +479,35 @@ async def get_chacha_db_for_owner(owner_user_id: int) -> CharactersRAGDB:
     """
     if not isinstance(owner_user_id, int):
         raise InvalidChaChaOwnerError()
-    return await _open(owner_user_id, None)
+    if expected_owner_namespace_id is None:
+        return await _open(owner_user_id, None)
+    return await _open(owner_user_id, None, expected_owner_namespace_id=expected_owner_namespace_id)
+
+
+async def capture_owner_chat_write_admission(owner_user_id: int, db: CharactersRAGDB) -> NativeAdmission:
+    """Bind the authenticated account incarnation before publishing its original admission."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo
+
+    if type(owner_user_id) is not int or owner_user_id <= 0 or str(owner_user_id) != db.client_id or db.owner_user_id != db.client_id:
+        raise ValueError("native_owner_mismatch")
+    native = AuthnzNativeStorageRepo(await get_db_pool())
+    pool_id = await native.subject_pool_identity(owner_user_id)
+
+    def capture_verified() -> NativeAdmission:
+        _verify_configured_owner(db, owner_user_id)
+        admission = db.capture_chat_write_admission()
+        _verify_configured_owner(db, owner_user_id, admission.owner_namespace_id)
+        return admission
+
+    if owner_checkout_held_on_caller(db):
+        admission = capture_verified()
+    else:
+        # Capture and both checks share one scoped worker checkout. Release it
+        # before awaiting the independent account-pool bind.
+        admission = await asyncio.to_thread(chacha_operation(independent=True)(capture_verified))
+    await native.bind_chat_store_namespace(user_pool_id=pool_id, owner_namespace_id=admission.owner_namespace_id)
+    return admission
 
 
 async def warm_chacha_db_for_user(user_id: int, client_id: str | None = None) -> None:

@@ -2516,6 +2516,19 @@ def _migrate_from_v97_to_v98_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Pins PostgreSQL migration failed version verification.")  # noqa: TRY003
 
 
+def _migrate_from_v98_to_v99_postgres(ctx, conn: Any) -> None:
+    """Install namespaced original admission and direct policies in the migration transaction."""
+    from ..native_catalog_convergence import install_owner_catalog
+
+    install_owner_catalog(conn, postgres=True)
+    changed = ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 99 WHERE schema_name = %s AND version = 98",
+        (ctx.schema_name,), connection=conn,
+    ).rowcount
+    if changed != 1:
+        raise SchemaError("Native owner catalog version changed during migration.")
+
+
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
@@ -2547,4 +2560,5 @@ POSTGRES_STEPS: dict[int, str] = {
     95: "_migrate_from_v95_to_v96_postgres",
     96: "_migrate_from_v96_to_v97_postgres",
     97: "_migrate_from_v97_to_v98_postgres",
+    98: "_migrate_from_v98_to_v99_postgres",
 }
