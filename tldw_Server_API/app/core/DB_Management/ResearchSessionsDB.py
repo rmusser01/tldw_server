@@ -15,6 +15,8 @@ from typing import Any, Callable
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
+from tldw_Server_API.app.core.Research.handoff_authority import ResearchHandoffRejected, read_original_research_chat
+from tldw_Server_API.app.core.Research.phase_dispatch import read_phase_dispatch
 
 _UNSET = object()
 _RESEARCH_SCHEMA = """
@@ -739,6 +741,8 @@ class ResearchSessionsDB:
         phase: str = "drafting_plan",
         handoff_chat_id: str | None = None,
         handoff_launch_message_id: str | None = None,
+        handoff_chat_admission_json: str | None = None,
+        handoff_chat_subject_json: str | None = None,
     ) -> ResearchSessionRow:
         session_id = f"rs_{uuid.uuid4().hex[:12]}"
         now = _utc_now()
@@ -777,6 +781,8 @@ class ResearchSessionsDB:
                     owner_user_id=owner_user_id,
                     chat_id=handoff_chat_id,
                     launch_message_id=handoff_launch_message_id,
+                    chat_admission_json=handoff_chat_admission_json,
+                    chat_subject_json=handoff_chat_subject_json,
                     now=now,
                 )
         session = self.get_session(session_id)
@@ -1059,6 +1065,114 @@ class ResearchSessionsDB:
             raise KeyError(session_id)
         return handoff
 
+    def get_terminal_chat_handoff(self, expected: ResearchSessionRow, *, job_id: str) -> ResearchChatHandoffRow | None:
+        """Read a pending receipt against the exact terminal lease and numeric Job evidence."""
+        with self._transaction() as conn:
+            self._require_terminal_chat_writer(conn, expected)
+            events = conn.execute(
+                """
+                SELECT job_id FROM research_run_events
+                WHERE session_id = ? AND owner_user_id = ? AND event_type = 'terminal' AND phase = 'completed'
+                LIMIT 2
+                """,
+                (expected.id, expected.owner_user_id),
+            ).fetchall()
+            if [row["job_id"] for row in events] != [job_id]:
+                return None
+            return self._pending_chat_handoff(conn, expected)
+
+    def _require_terminal_chat_writer(self, conn: sqlite3.Connection, expected: ResearchSessionRow) -> None:
+        if (
+            self._phase_writer != expected
+            or self._phase_lease_check is None
+            or expected.phase != "completed"
+            or expected.status != "completed"
+            or expected.active_job_id is not None
+            or expected.control_state != "running"
+            or not expected.phase_dispatch_json
+        ):
+            raise ResearchPhaseChangedError("research_chat_terminal_writer_invalid")
+        self._assert_phase_writer(conn)
+        current = self._session_from_row(
+            conn.execute("SELECT * FROM research_sessions WHERE id = ?", (expected.id,)).fetchone()
+        )
+        if current != expected:
+            raise ResearchPhaseChangedError("research_chat_terminal_changed")
+
+    def _pending_chat_handoff(
+        self,
+        conn: sqlite3.Connection,
+        expected: ResearchSessionRow,
+    ) -> ResearchChatHandoffRow | None:
+        return self._chat_handoff_from_row(
+            conn.execute(
+                """
+            SELECT * FROM research_chat_handoffs WHERE session_id = ? AND owner_user_id = ?
+              AND handoff_status IN ('pending', 'pending_notification')
+            """,
+                (expected.id, expected.owner_user_id),
+            ).fetchone()
+        )
+
+    def transition_terminal_chat_handoff(
+        self,
+        expected: ResearchSessionRow,
+        handoff: ResearchChatHandoffRow,
+        *,
+        status: str,
+        message_id: str | None = None,
+        notification_id: int | None = None,
+        last_error: str | None = None,
+    ) -> ResearchChatHandoffRow:
+        """Reserve one channel or acknowledge it and release the retained dispatch atomically."""
+        allowed = (
+            {"pending_notification", "chat_inserted", "failed"}
+            if handoff.handoff_status == "pending"
+            else {"notification_only", "failed"}
+        )
+        if (
+            status not in allowed
+            or (message_id is not None) != (status == "chat_inserted")
+            or (notification_id is not None) != (status == "notification_only")
+            or (last_error is not None) != (status == "failed")
+        ):
+            raise ValueError("research_chat_terminal_handoff_invalid_transition")
+        now = _utc_now()
+        with self._transaction() as conn:
+            self._require_terminal_chat_writer(conn, expected)
+            if self._pending_chat_handoff(conn, expected) != handoff:
+                raise ResearchPhaseChangedError("research_chat_terminal_handoff_changed")
+            result = conn.execute(
+                """
+                UPDATE research_chat_handoffs
+                SET handoff_status = ?, delivered_chat_message_id = ?, delivered_notification_id = ?,
+                    last_error = ?, updated_at = ?, delivered_at = ?
+                WHERE session_id = ? AND owner_user_id = ? AND handoff_status = ?
+                RETURNING *
+                """,
+                (
+                    status,
+                    message_id,
+                    notification_id,
+                    last_error,
+                    now,
+                    now if status in {"chat_inserted", "notification_only"} else None,
+                    handoff.session_id,
+                    handoff.owner_user_id,
+                    handoff.handoff_status,
+                ),
+            ).fetchone()
+            if result is None:
+                raise ResearchPhaseChangedError("research_chat_terminal_handoff_changed")
+            if status != "pending_notification":
+                changed = conn.execute(
+                    "UPDATE research_sessions SET phase_dispatch_json = '{}' WHERE id = ? AND owner_user_id = ?",
+                    (expected.id, expected.owner_user_id),
+                )
+                if changed.rowcount != 1:
+                    raise ResearchPhaseChangedError("research_chat_terminal_changed")
+            return self._chat_handoff_from_row(result)
+
     def get_session(self, session_id: str) -> ResearchSessionRow | None:
         with self._transaction() as conn:
             row = conn.execute(
@@ -1169,9 +1283,28 @@ class ResearchSessionsDB:
         message = expected.progress_message if progress_message is _UNSET else progress_message
         if message is not None and not isinstance(message, str):
             raise ValueError("research_progress_message_invalid")
-        dispatch = json.dumps(phase_dispatch_json, sort_keys=True, allow_nan=False)
         previous_dispatch = json.dumps(expected.phase_dispatch_json, sort_keys=True, allow_nan=False)
         self._assert_phase_writer(conn)
+        if (
+            not phase_dispatch_json
+            and phase == status == "completed"
+            and control_state == "running"
+            and active_job_id is None
+            and expected.phase == "packaging"
+            and expected.active_job_id
+            and expected.phase_dispatch_json
+            and self._phase_writer is not None
+        ):
+            bound = read_phase_dispatch(expected.phase_dispatch_json)
+            handoff = self._pending_chat_handoff(conn, expected)
+            if bound["phase"] == "packaging" and bound["job_uuid"] and handoff and handoff.handoff_status == "pending":
+                try:
+                    read_original_research_chat(handoff)
+                except ResearchHandoffRejected:
+                    pass
+                else:
+                    phase_dispatch_json = bound
+        dispatch = json.dumps(phase_dispatch_json, sort_keys=True, allow_nan=False)
         changed = conn.execute(
             """
             UPDATE research_sessions

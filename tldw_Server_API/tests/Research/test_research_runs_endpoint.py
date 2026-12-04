@@ -177,16 +177,24 @@ def test_create_research_run_passes_provider_overrides():
         assert create_resp.json()["id"] == "rs_2"
 
 
-def test_create_research_run_passes_follow_up_payload_to_service():
+def test_create_research_run_passes_follow_up_payload_to_service(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import research_runs
 
     app = FastAPI()
     app.include_router(research_runs.router, prefix="/api/v1")
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
+    accepted = object()
+
+    async def accept(owner_user_id, chat_id):
+        assert (owner_user_id, chat_id) == (1, "chat_123")
+        return accepted
+
+    monkeypatch.setattr(research_runs, "accept_original_research_chat", accept)
 
     class StubService:
         def create_session(self, **kwargs):
             assert kwargs["chat_handoff"]["chat_id"] == "chat_123"
+            assert kwargs["chat_authority"] is accepted
             assert kwargs["follow_up"]["question"] == "What should we check next?"
             assert kwargs["follow_up"]["background"]["outline"][0]["title"] == "Evidence gap"
             return {
@@ -237,7 +245,7 @@ def test_create_research_run_passes_follow_up_payload_to_service():
     assert response.json()["id"] == "rs_3"
 
 
-def test_create_research_run_returns_400_for_invalid_chat_handoff():
+def test_create_research_run_returns_400_for_invalid_chat_handoff(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import research_runs
 
     app = FastAPI()
@@ -246,10 +254,12 @@ def test_create_research_run_returns_400_for_invalid_chat_handoff():
 
     class StubService:
         def create_session(self, **_kwargs):
-            raise ValueError(
-                "chat_handoff.chat_id is not owned by the current user or was not found"
-            )
+            pytest.fail("a rejected link must not reach the service")
 
+    async def reject(*_args):
+        raise ValueError("chat_handoff.chat_id is not owned by the current user or was not found")
+
+    monkeypatch.setattr(research_runs, "accept_original_research_chat", reject)
     app.dependency_overrides[research_runs.get_research_service] = lambda: StubService()
 
     with TestClient(app) as client:
@@ -371,14 +381,23 @@ def test_list_research_runs_endpoint_returns_recent_created_runs():
     assert body[1]["updated_at"] == "2026-03-07T07:30:00+00:00"
 
 
-def test_read_research_run_bundle_and_artifact():
+def test_read_research_run_bundle_and_artifact(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import research_runs
 
     app = FastAPI()
     app.include_router(research_runs.router, prefix="/api/v1")
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
 
+    async def present(handoff):
+        return handoff.chat_id
+
+    monkeypatch.setattr(research_runs, "presented_research_chat", present)
+
     class StubService:
+
+        def get_session_chat_handoff(self, **_kwargs):
+            return SimpleNamespace(chat_id="chat_123")
+
         def get_session(self, **kwargs):
             assert kwargs["session_id"] == "rs_1"
             return {

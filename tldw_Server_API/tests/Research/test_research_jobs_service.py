@@ -118,6 +118,19 @@ def test_create_session_enqueues_planning_job(tmp_path):
     assert captured["payload"]["session_id"] == session.id
 
 
+def _test_chat_authority(chat_id, owner="1"):
+    from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.Research.handoff_authority import AcceptedResearchChat
+
+    chat = CharactersRAGDB(str(DatabasePaths.get_chacha_db_path(owner)), client_id=owner)
+    admission = chat.capture_chat_write_admission()
+    return AcceptedResearchChat(
+        chat_id, admission, FrozenChatSubject(int(owner), "pool", owner, admission.owner_namespace_id), chat
+    )
+
+
 def test_create_session_persists_chat_handoff_linkage(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -146,6 +159,7 @@ def test_create_session_persists_chat_handoff_linkage(tmp_path, monkeypatch):
             query="Investigate regulatory timeline",
             source_policy="balanced",
             autonomy_mode="checkpointed",
+            chat_authority=_test_chat_authority("chat_123"),
             chat_handoff={
                 "chat_id": "chat_123",
                 "launch_message_id": "msg_456",
@@ -200,6 +214,7 @@ def test_create_session_rolls_back_on_handoff_insert_failure(tmp_path, monkeypat
                 query="Investigate this conversation",
                 source_policy="balanced",
                 autonomy_mode="checkpointed",
+                chat_authority=_test_chat_authority(chat_id),
                 chat_handoff={"chat_id": chat_id},
             )
     finally:
@@ -209,7 +224,7 @@ def test_create_session_rolls_back_on_handoff_insert_failure(tmp_path, monkeypat
     assert jobs.created_jobs == []
 
 
-def test_get_session_returns_validated_chat_id_for_linked_run(tmp_path, monkeypatch):
+def test_get_session_chat_handoff_returns_the_owned_receipt(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
     from tldw_Server_API.app.core.Research.service import ResearchService
 
@@ -236,9 +251,10 @@ def test_get_session_returns_validated_chat_id_for_linked_run(tmp_path, monkeypa
             query="Investigate regulatory timeline",
             source_policy="balanced",
             autonomy_mode="checkpointed",
+            chat_authority=_test_chat_authority("chat_123"),
             chat_handoff={"chat_id": "chat_123"},
         )
-        loaded = service.get_session(owner_user_id="1", session_id=created.id)
+        loaded = service.get_session_chat_handoff(owner_user_id="1", session_id=created.id)
     finally:
         _restore_user_db_base(previous_user_db_base)
 
@@ -274,6 +290,7 @@ def test_create_session_retains_pending_authority_when_enqueue_ack_fails(tmp_pat
                 query="Investigate regulatory timeline",
                 source_policy="balanced",
                 autonomy_mode="checkpointed",
+                chat_authority=_test_chat_authority("chat_123"),
                 chat_handoff={"chat_id": "chat_123"},
             )
     finally:
@@ -311,7 +328,7 @@ def test_get_session_returns_null_chat_id_for_unlinked_run(tmp_path):
     assert loaded.chat_id is None
 
 
-def test_get_session_nulls_stale_chat_handoff_linkage(tmp_path, monkeypatch):
+def test_sync_session_read_keeps_optional_chat_presentation_unresolved(tmp_path, monkeypatch):
     import sqlite3
 
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -341,6 +358,7 @@ def test_get_session_nulls_stale_chat_handoff_linkage(tmp_path, monkeypatch):
             query="Investigate regulatory timeline",
             source_policy="balanced",
             autonomy_mode="checkpointed",
+            chat_authority=_test_chat_authority("chat_123"),
             chat_handoff={"chat_id": "chat_123"},
         )
         with sqlite3.connect(chat_db_path) as conn:
@@ -461,6 +479,7 @@ def test_create_session_rejects_foreign_chat_handoff_chat_id(tmp_path, monkeypat
             query="Investigate regulatory timeline",
             source_policy="balanced",
             autonomy_mode="checkpointed",
+            chat_authority=_test_chat_authority(owned_chat_id),
             chat_handoff={"chat_id": owned_chat_id},
         )
         assert owned_session.owner_user_id == "1"
@@ -471,13 +490,14 @@ def test_create_session_rejects_foreign_chat_handoff_chat_id(tmp_path, monkeypat
                 query="Investigate regulatory timeline",
                 source_policy="balanced",
                 autonomy_mode="checkpointed",
+                chat_authority=_test_chat_authority(foreign_chat_id, "2"),
                 chat_handoff={"chat_id": foreign_chat_id},
             )
     finally:
         _restore_user_db_base(previous_user_db_base)
 
 
-def test_create_session_rejects_unknown_chat_handoff_chat_id(tmp_path, monkeypatch):
+def test_create_session_rejects_unstamped_chat_link(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.Research.service import ResearchService
 
     previous_user_db_base = _set_user_db_base(monkeypatch, tmp_path / "user_dbs")
@@ -549,6 +569,11 @@ def test_list_chat_linked_runs_returns_compact_bounded_rows_ordered_by_session_u
     )
     db = ResearchSessionsDB(tmp_path / "research.db")
 
+    def legacy_linked_session(**values):
+        session = db.create_session(limits_json={}, **values)
+        db.create_chat_handoff(session_id=session.id, owner_user_id=session.owner_user_id, chat_id="chat_123")
+        return session
+
     try:
         _seed_chat_thread(
             owner_user_id="owner-1",
@@ -562,12 +587,11 @@ def test_list_chat_linked_runs_returns_compact_bounded_rows_ordered_by_session_u
         )
         terminal_ids: list[str] = []
         for index in range(12):
-            session = service.create_session(
+            session = legacy_linked_session(
                 owner_user_id="owner-1",
                 query=f"terminal query {index}",
                 source_policy="balanced",
                 autonomy_mode="checkpointed",
-                chat_handoff={"chat_id": "chat_123"},
             )
             terminal_ids.append(session.id)
             db.update_phase(
@@ -578,12 +602,11 @@ def test_list_chat_linked_runs_returns_compact_bounded_rows_ordered_by_session_u
                 active_job_id=None,
             )
 
-        active = service.create_session(
+        active = legacy_linked_session(
             owner_user_id="owner-1",
             query="active query",
             source_policy="balanced",
             autonomy_mode="checkpointed",
-            chat_handoff={"chat_id": "chat_123"},
         )
         db.update_phase(
             active.id,
@@ -592,12 +615,11 @@ def test_list_chat_linked_runs_returns_compact_bounded_rows_ordered_by_session_u
             active_job_id="22",
         )
 
-        other_user = service.create_session(
+        other_user = legacy_linked_session(
             owner_user_id="owner-2",
             query="other user query",
             source_policy="balanced",
             autonomy_mode="checkpointed",
-            chat_handoff={"chat_id": "chat_123"},
         )
         db.update_phase(
             other_user.id,

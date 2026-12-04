@@ -3,34 +3,36 @@
 from __future__ import annotations
 
 import json
-import sqlite3
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Research.research_runs_schemas import (
-    ResearchArtifactManifestEntry,
-    ResearchCheckpointSummary,
-    ResearchRunResponse,
-    ResearchRunSnapshotResponse,
-)
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import encode_native_admission
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
     ResearchArtifactRow,
+    ResearchChatHandoffRow,
     ResearchChatLinkedRunRow,
     ResearchCheckpointRow,
     ResearchRunEventRow,
     ResearchSessionRow,
     ResearchSessionsDB,
 )
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
-from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.Research.research_runs_schemas import (
+    ResearchArtifactManifestEntry,
+    ResearchCheckpointSummary,
+    ResearchRunResponse,
+    ResearchRunSnapshotResponse,
+)
 
 from .artifact_store import ResearchArtifactStore
 from .checkpoint_service import apply_checkpoint_patch
 from .exporter import build_final_package
+from .handoff_authority import AcceptedResearchChat, ResearchHandoffRejected
 from .phase_dispatch import new_phase_dispatch, read_phase_dispatch
 from .phase_jobs import dispatch_pending_phase, recover_owned_phase
 
@@ -152,46 +154,6 @@ class ResearchService:
         return json.loads(json.dumps(value, sort_keys=True))
 
     @staticmethod
-    def _has_explicit_chat_db_base() -> bool:
-        configured = settings.get("USER_DB_BASE_DIR")
-        if configured:
-            return True
-        from os import getenv
-
-        return bool(getenv("USER_DB_BASE_DIR"))
-
-    @staticmethod
-    def _validate_chat_handoff_chat_id(*, owner_user_id: str, chat_id: str) -> None:
-        if ResearchService._resolve_chat_handoff_chat_id(
-            owner_user_id=owner_user_id,
-            chat_id=chat_id,
-        ):
-            return
-        raise ValueError("chat_handoff.chat_id is not owned by the current user or was not found")
-
-    @staticmethod
-    def _resolve_chat_handoff_chat_id(*, owner_user_id: str, chat_id: str) -> str | None:
-        chat_db_path = DatabasePaths.get_chacha_db_path(owner_user_id)
-        if not chat_db_path.exists() and not ResearchService._has_explicit_chat_db_base():
-            return None
-        request_user_id = str(owner_user_id).strip()
-        try:
-            with sqlite3.connect(str(chat_db_path)) as conn:
-                conn.row_factory = sqlite3.Row
-                row = conn.execute(
-                    "SELECT client_id FROM conversations WHERE id = ? AND deleted = 0",
-                    (chat_id,),
-                ).fetchone()
-        except sqlite3.Error:
-            return None
-        if row is None:
-            return None
-        stored_client_id = str(row["client_id"] or "").strip()
-        if stored_client_id != request_user_id:
-            return None
-        return str(chat_id).strip()
-
-    @staticmethod
     def _is_executable_phase(phase: str) -> bool:
         return phase in _EXECUTABLE_PHASES
 
@@ -287,6 +249,7 @@ class ResearchService:
         limits_json: dict[str, Any] | None = None,
         provider_overrides: dict[str, Any] | None = None,
         chat_handoff: dict[str, Any] | None = None,
+        chat_authority: AcceptedResearchChat | None = None,
         follow_up: dict[str, Any] | None = None,
     ) -> ResearchSessionRow:
         """Create a research session and enqueue the planning phase."""
@@ -294,26 +257,38 @@ class ResearchService:
         normalized_follow_up = self._normalize_json_mapping(follow_up)
         chat_id = None
         launch_message_id = None
-        if chat_handoff:
+        if chat_handoff is not None:
             chat_id = str(chat_handoff.get("chat_id") or "").strip()
             if not chat_id:
                 raise ValueError("chat_handoff.chat_id is required")
-            self._validate_chat_handoff_chat_id(owner_user_id=owner_user_id, chat_id=chat_id)
+            if (
+                not isinstance(chat_authority, AcceptedResearchChat)
+                or chat_authority.chat_id != chat_id
+                or chat_authority.subject.client_id != owner_user_id
+            ):
+                raise ResearchHandoffRejected("research_chat_original_required")
             raw_launch_message_id = chat_handoff.get("launch_message_id")
             if isinstance(raw_launch_message_id, str):
                 launch_message_id = raw_launch_message_id.strip() or None
+        elif chat_authority is not None:
+            raise ResearchHandoffRejected("research_chat_original_invalid")
 
-        session = db.create_session(
-            owner_user_id=owner_user_id,
-            query=query,
-            source_policy=source_policy,
-            autonomy_mode=autonomy_mode,
-            limits_json=limits_json or {},
-            provider_overrides_json=provider_overrides or {},
-            follow_up_json=normalized_follow_up,
-            handoff_chat_id=chat_id,
-            handoff_launch_message_id=launch_message_id,
-        )
+        with chat_authority.guard_insert() if chat_authority is not None else nullcontext():
+            session = db.create_session(
+                owner_user_id=owner_user_id,
+                query=query,
+                source_policy=source_policy,
+                autonomy_mode=autonomy_mode,
+                limits_json=limits_json or {},
+                provider_overrides_json=provider_overrides or {},
+                follow_up_json=normalized_follow_up,
+                handoff_chat_id=chat_id,
+                handoff_launch_message_id=launch_message_id,
+                handoff_chat_admission_json=(
+                    encode_native_admission(chat_authority.admission) if chat_authority else None
+                ),
+                handoff_chat_subject_json=chat_authority.encode_subject() if chat_authority else None,
+            )
 
         dispatch = new_phase_dispatch(session.phase)
         pending = db.compare_and_set_phase(
@@ -527,7 +502,7 @@ class ResearchService:
         db = self._db_for_user(owner_user_id)
         session = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
 
-        if session.phase_dispatch_json:
+        if session.phase_dispatch_json and not self._is_terminal(session):
             session = recover_owned_phase(self._job_manager_for_session(), db, session)
 
         checkpoint_summary: ResearchCheckpointSummary | None = None
@@ -569,7 +544,7 @@ class ResearchService:
             status=status,
             session_id=session_id,
         )
-        if any(row.phase_dispatch_json for row in rows):
+        if any(row.phase_dispatch_json and not self._is_terminal(row) for row in rows):
             manager = self._job_manager_for_session()
             rows = [recover_owned_phase(manager, db, row) for row in rows]
         return [row for row in rows if status is None or row.status == status]
@@ -591,17 +566,8 @@ class ResearchService:
     def get_session(self, *, owner_user_id: str, session_id: str) -> ResearchSessionRow:
         db = self._db_for_user(owner_user_id)
         session = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
-        if session.phase_dispatch_json:
+        if session.phase_dispatch_json and not self._is_terminal(session):
             session = recover_owned_phase(self._job_manager_for_session(), db, session)
-        handoff = db.get_chat_handoff(session_id)
-        chat_id = None
-        if handoff is not None:
-            chat_id = self._resolve_chat_handoff_chat_id(
-                owner_user_id=owner_user_id,
-                chat_id=handoff.chat_id,
-            )
-        if session.chat_id != chat_id:
-            session = replace(session, chat_id=chat_id)
         numeric_job_id = self._numeric_job_id(session.active_job_id)
         if numeric_job_id is None:
             return session
@@ -628,6 +594,10 @@ class ResearchService:
             progress_percent=progress_percent,
             progress_message=progress_message,
         )
+
+    def get_session_chat_handoff(self, *, owner_user_id: str, session_id: str) -> ResearchChatHandoffRow | None:
+        receipt = self._db_for_user(owner_user_id).get_chat_handoff(session_id)
+        return receipt if receipt is not None and receipt.owner_user_id == owner_user_id else None
 
     def delete_session(self, *, owner_user_id: str, session_id: str) -> bool:
         db = self._db_for_user(owner_user_id)
