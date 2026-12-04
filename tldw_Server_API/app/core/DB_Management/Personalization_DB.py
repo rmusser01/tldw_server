@@ -368,7 +368,6 @@ CREATE INDEX IF NOT EXISTS idx_personal_context_purge_cleanup_state
 """
 
 
-
 def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
