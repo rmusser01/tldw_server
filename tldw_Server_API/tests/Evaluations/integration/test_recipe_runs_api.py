@@ -465,7 +465,7 @@ async def test_embeddings_recipe_run_create_persists_inline_dataset(async_api_cl
     assert body["metadata"]["run_config"]["media_ids"] == [1, 2]
 
 
-@pytest.mark.parametrize(("current_provider", "current_model"), [("local", "small"), ("jina", "retired")])
+@pytest.mark.parametrize(("current_provider", "current_model"), [("onnx", "small"), ("google", "retired")])
 @pytest.mark.asyncio
 async def test_embeddings_recipe_reports_disabled_providers(
     async_api_client, auth_headers, monkeypatch, current_provider, current_model,
@@ -477,8 +477,8 @@ async def test_embeddings_recipe_reports_disabled_providers(
         default_provider=current_provider,
         default_model=current_model,
         providers=[
-            simplified_config.ProviderConfig(name="local", models=["small"], enabled=False),
-            simplified_config.ProviderConfig(name="jina", models=["small"], enabled=False, api_key="fixture-key"),
+            simplified_config.ProviderConfig(name="onnx", models=["small"], enabled=False),
+            simplified_config.ProviderConfig(name="google", models=["small"], enabled=False, api_key="fixture-key"),
             simplified_config.ProviderConfig(name="local_api", models=["small"]),
             simplified_config.ProviderConfig(name="openai", models=["small"], api_key="fixture-key"),
             simplified_config.ProviderConfig(name="cohere", models=["small"]),
@@ -499,7 +499,7 @@ async def test_embeddings_recipe_reports_disabled_providers(
     candidates = {(item["provider"], item["model"]): item for item in body["candidates"]}
     assert len(candidates) == len(body["candidates"])
     for key, item in candidates.items():
-        if key[0] in {"local", "jina"}:
+        if key[0] in {"onnx", "google"}:
             assert item["status"] == "disallowed_provider"
             assert "disabled" in item["status_reason"].lower()
     assert {key for key, item in candidates.items() if item["status"] == "ready"} == {
