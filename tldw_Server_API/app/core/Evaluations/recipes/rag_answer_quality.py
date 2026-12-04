@@ -13,12 +13,8 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecipeManifest,
     RecommendationSlot,
 )
+from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_dataset as dataset_fields
 from tldw_Server_API.app.core.Evaluations.recipes.base import RecipeDefinition
-from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality_dataset import (
-    normalize_contexts,
-    sample_contexts,
-    sample_prompt,
-)
 
 _SUPPORTED_EVALUATION_MODES = {"fixed_context", "live_end_to_end"}
 _SUPPORTED_SUPERVISION_MODES = {"rubric", "reference_answer", "pairwise", "mixed"}
@@ -103,7 +99,7 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
 
         evaluation_mode = self._resolve_evaluation_mode(normalized_run_config)
         supervision_mode = self._resolve_supervision_mode(normalized_run_config)
-        run_level_context_available = bool(normalize_contexts(
+        run_level_context_available = bool(dataset_fields.normalize_contexts(
             normalized_run_config.get("inline_contexts"), run_config=True
         ))
         labeled_flags: list[bool] = []
@@ -115,7 +111,7 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
             sample = dict(raw_sample)
             sample_ids.append(self._extract_sample_id(sample, index))
 
-            prompt = sample_prompt(sample)
+            prompt = dataset_fields.sample_prompt(sample)
             if not prompt:
                 errors.append(
                     f"Dataset sample {index} must include a non-empty input, question, or prompt."
@@ -133,7 +129,7 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
                     )
 
             if evaluation_mode == "fixed_context" and not (
-                sample_contexts(sample) or run_level_context_available
+                dataset_fields.sample_contexts(sample) or run_level_context_available
             ):
                 errors.append(
                     f"Dataset sample {index} needs actual context resolved inline or via run_config.inline_contexts for fixed_context runs."
@@ -222,7 +218,7 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
                 run_config.get("context_snapshot_ref"),
                 field_name="run_config.context_snapshot_ref",
             )
-            inline_contexts = normalize_contexts(run_config.get("inline_contexts"), run_config=True)
+            inline_contexts = dataset_fields.normalize_contexts(run_config.get("inline_contexts"), run_config=True)
             run_anchor_ref = self._normalize_ref_value(
                 run_config.get("run_anchor_ref") or run_config.get("context_anchor_ref"),
                 field_name="run_config.run_anchor_ref",
