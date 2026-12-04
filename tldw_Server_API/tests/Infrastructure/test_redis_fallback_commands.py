@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 from unittest.mock import patch
 
@@ -185,3 +186,76 @@ async def test_two_waiting_consumers_in_one_group_deliver_each_message_once():
         for read in reads:
             read.cancel()
         await asyncio.gather(*reads, return_exceptions=True)
+
+
+def test_xadd_discards_closed_loop_waiter_and_wakes_live_waiter():
+    client = InMemoryAsyncRedis()
+
+    stale_loop = asyncio.new_event_loop()
+    try:
+        stale_loop.run_until_complete(client.xgroup_create("stream", "group"))
+        stale_task = stale_loop.create_task(client.xreadgroup("group", "stale", {"stream": ">"}, block=0))
+        stale_loop.run_until_complete(asyncio.sleep(0))
+        assert not stale_task.done()
+        stale_task._log_destroy_pending = False
+    finally:
+        stale_loop.close()
+
+    async def deliver_to_live_reader():
+        live_reader = asyncio.create_task(client.xreadgroup("group", "live", {"stream": ">"}, block=0))
+        try:
+            await asyncio.sleep(0)
+            assert not live_reader.done()
+            assert len(client._stream_waiters) == 2
+            entry_id = await client.xadd("stream", {"msg": "ok"})
+            assert await asyncio.wait_for(live_reader, 1) == [("stream", [(entry_id, {"msg": "ok"})])]
+            assert client._stream_waiters == {}
+        finally:
+            if not live_reader.done():
+                live_reader.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await live_reader
+
+    asyncio.run(deliver_to_live_reader())
+
+
+@pytest.mark.asyncio
+async def test_idle_stage_workers_allow_heartbeat_and_shutdown(monkeypatch):
+    from collections import Counter
+
+    from tldw_Server_API.app.core.Embeddings.services import redis_worker
+    from tldw_Server_API.app.core.Infrastructure import redis_factory
+
+    monkeypatch.setenv("EMBEDDINGS_REDIS_ALLOW_STUB", "true")
+    monkeypatch.setattr(redis_factory, "aioredis", None)
+    monkeypatch.setattr(redis_factory, "_ASYNC_STUB_CACHE", {})
+    polls = Counter()
+    intervals = []
+    stop = asyncio.Event()
+    original = redis_factory.InMemoryAsyncRedis.xreadgroup
+
+    async def observe_read(client, group, worker_id, **kwargs):
+        polls[worker_id] += 1
+        intervals.append(kwargs["block"])
+        # Bound the baseline busy loop so the regression reports a failure on old code.
+        if polls[worker_id] > 8:
+            stop.set()
+            return []
+        return await original(client, group, worker_id, **kwargs)
+
+    monkeypatch.setattr(redis_factory.InMemoryAsyncRedis, "xreadgroup", observe_read)
+    monkeypatch.setenv("EMBEDDINGS_REDIS_POLL_INTERVAL_MS", "25")
+    tasks = [asyncio.create_task(redis_worker._worker_loop(stage, stage, stop)) for stage in ("chunking", "embedding")]
+    try:
+        await asyncio.sleep(0)
+        assert set(polls) == {"chunking", "embedding"}
+        assert not stop.is_set()
+        await asyncio.sleep(0.055)
+        stop.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), 1)
+        assert all(1 <= n <= 6 for n in polls.values())
+        assert set(intervals) == {25}
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

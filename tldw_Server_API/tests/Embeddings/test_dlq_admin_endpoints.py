@@ -220,12 +220,14 @@ async def test_fallback_requeues_exact_entry(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
+    from tldw_Server_API.app.api.v1.API_Deps import Audit_DB_Deps
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as api
+    from tldw_Server_API.app.api.v1.utils import embeddings_requests
     from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
 
     cache = InMemoryAsyncRedis()
-    monkeypatch.setattr(api._requests, "_get_redis_client", AsyncMock(return_value=cache))
-    monkeypatch.setattr(api._Audit_DB_Deps, "get_audit_service_for_user", AsyncMock(return_value=AsyncMock()))
+    monkeypatch.setattr(embeddings_requests, "_get_redis_client", AsyncMock(return_value=cache))
+    monkeypatch.setattr(Audit_DB_Deps, "get_audit_service_for_user", AsyncMock(return_value=AsyncMock()))
     user = SimpleNamespace(id=1)
     stream = "embeddings:chunking:dlq"
     keep = await cache.xadd(stream, {"job_id": "stay"})
@@ -241,10 +243,11 @@ async def test_fallback_aggregates_all_worker_metrics(monkeypatch):
     from unittest.mock import AsyncMock
 
     from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as api
+    from tldw_Server_API.app.api.v1.utils import embeddings_requests
     from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
 
     cache = InMemoryAsyncRedis()
-    monkeypatch.setattr(api._requests, "_get_redis_client", AsyncMock(return_value=cache))
+    monkeypatch.setattr(embeddings_requests, "_get_redis_client", AsyncMock(return_value=cache))
     metrics = json.dumps({"worker_type": "chunking", "jobs_processed": 2, "jobs_failed": 1})
     for i in range(123):
         await cache.set(f"worker:metrics:{i}", metrics)
