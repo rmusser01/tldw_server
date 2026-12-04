@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     DatabaseError,
     DatabaseLockError,
     RollbackSignal,
+    TransactionCleanupAfterCommitError,
     TransactionError,
     UserRegistrationException,
 )
@@ -95,7 +96,7 @@ _AUTHNZ_TRANSACTION_PASSTHROUGH_EXCEPTIONS = (
     TransactionPassthroughError,
 )
 
-_AUTHNZ_TRANSACTION_BOUNDARY_EXCEPTIONS = (DatabaseConcurrencyConflict,)
+_AUTHNZ_TRANSACTION_BOUNDARY_EXCEPTIONS = (DatabaseConcurrencyConflict, TransactionCleanupAfterCommitError)
 
 OPENAI_CREDENTIAL_LOCK_POOL_MAX_SIZE = 4
 _POSTGRES_CONCURRENCY_SQLSTATES = frozenset({"40P01", "40001"})
@@ -1241,16 +1242,18 @@ class DatabasePool:
         self,
         *,
         acquire_timeout_seconds: float | None = None,
+        read_only: bool = False,
     ):
-        """Open the configured backend's transaction context."""
+        """Open a write transaction or a stable, read-only snapshot."""
         if not self._initialized:
             await self.initialize()
-        async with self._transaction_context(acquire_timeout_seconds) as conn:
+        async with self._transaction_context(acquire_timeout_seconds, read_only=read_only) as conn:
             yield conn
 
     @asynccontextmanager
-    async def _transaction_context(self, acquire_timeout_seconds: float | None):
+    async def _transaction_context(self, acquire_timeout_seconds: float | None, *, read_only: bool):
         """Implement backend-specific transaction lifecycle and translation."""
+        committed = False
         postgres_pool = self.pool
         if postgres_pool is not None:
             primary_failure: BaseException | None = None
@@ -1273,7 +1276,9 @@ class DatabasePool:
             transaction_entered = False
             if acquired and primary_failure is None:
                 try:
-                    transaction_context = conn.transaction()
+                    transaction_context = (
+                        conn.transaction(isolation="repeatable_read", readonly=True) if read_only else conn.transaction()
+                    )
                     await transaction_context.__aenter__()
                     transaction_entered = True
                 except BaseException as exc:  # noqa: BLE001 - release must still run
@@ -1292,6 +1297,7 @@ class DatabasePool:
                         await await_cancellation_safe_cleanup(
                             transaction_context.__aexit__(None, None, None)
                         )
+                        committed = True
                     else:
                         await await_cancellation_safe_cleanup(
                             transaction_context.__aexit__(
@@ -1372,6 +1378,8 @@ class DatabasePool:
                     "PostgreSQL transaction failed: cause={}",
                     exception_type_chain(primary_failure),
                 )
+                if committed:
+                    raise TransactionCleanupAfterCommitError("PostgreSQL connection release after commit") from None
                 # Readiness reasons are fixed text; any other message may carry row data.
                 reason = (
                     str(primary_failure)
@@ -1389,11 +1397,16 @@ class DatabasePool:
             conn = await aiosqlite.connect(self.db_path, uri=self._sqlite_uri)
             await configure_sqlite_connection_async(conn)
             conn.row_factory = aiosqlite.Row
-            await conn.execute("BEGIN IMMEDIATE")
+            if read_only:
+                await conn.execute("PRAGMA query_only=ON")
+                await conn.execute("BEGIN")
+            else:
+                await conn.execute("BEGIN IMMEDIATE")
             transaction_started = True
 
             yield _GuardedSQLiteConnection(conn)
             await conn.commit()
+            committed = True
         except BaseException as exc:  # noqa: BLE001 - cleanup must cover cancellation/control flow
             failure = exc
             if conn is not None and transaction_started:
@@ -1450,6 +1463,8 @@ class DatabasePool:
                 operation=failure_operation,
                 error_type=type(failure).__name__,
             ).error("SQLite transaction failed: cause={}", exception_type_chain(failure))
+            if committed:
+                raise TransactionCleanupAfterCommitError("SQLite connection close after commit") from None
             raise TransactionError("SQLite transaction") from None
         raise failure from None
 

@@ -1474,6 +1474,35 @@ class AuthnzOrgsTeamsRepo:
             ).error("AuthNZ membership read failed")
             raise MembershipReadError() from None
 
+    async def eligible_profile_override_team_ids(self, user_id: int, team_ids: list[int]) -> set[int]:
+        """Return requested teams whose active parent membership permits inherited overrides."""
+        if not team_ids:
+            return set()
+        if self._is_postgres():
+            rows = await self.db_pool.fetchall(
+                """
+                SELECT t.id FROM public.teams t
+                JOIN public.organizations o ON o.id = t.org_id
+                JOIN public.org_members om ON om.org_id = o.id
+                WHERE t.id = ANY($1) AND om.user_id = $2 AND t.is_active AND o.is_active
+                  AND COALESCE(om.status, 'active') = 'active'
+                """,
+                team_ids, user_id,
+            )
+        else:
+            rows = await self.db_pool.fetchall(
+                """
+                SELECT t.id FROM main.teams t
+                JOIN main.organizations o ON o.id = t.org_id
+                JOIN main.org_members om ON om.org_id = o.id
+                WHERE t.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))
+                  AND om.user_id = ? AND t.is_active AND o.is_active
+                  AND COALESCE(om.status, 'active') = 'active'
+                """,
+                json.dumps(team_ids), user_id,
+            )
+        return {int(row["id"]) for row in rows}
+
     async def list_active_team_memberships_for_user(
         self,
         user_id: int,
