@@ -33,7 +33,7 @@ from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statement
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 
-_SCHEMA_REVISION = 1
+_SCHEMA_REVISION = 2
 
 
 def _utcnow_iso() -> str:
@@ -413,6 +413,28 @@ class PersonalizationDB:
                         UNIQUE (profile_id, deterministic_envelope_id),
                         FOREIGN KEY (profile_id, profile_publication_sequence)
                             REFERENCES personal_context_publication_batches(profile_id, profile_publication_sequence)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS personal_context_purge_requests (
+                        profile_id TEXT NOT NULL,
+                        request_id TEXT NOT NULL,
+                        dataset_id TEXT NOT NULL,
+                        device_id TEXT NOT NULL,
+                        request_digest TEXT NOT NULL CHECK (length(request_digest) = 64),
+                        verified_signature_digest TEXT NOT NULL CHECK (length(verified_signature_digest) = 64),
+                        idempotency_digest TEXT NOT NULL CHECK (length(idempotency_digest) = 64),
+                        purge_generation INTEGER NOT NULL CHECK (purge_generation >= 1),
+                        barrier_envelope_id TEXT NOT NULL,
+                        cleanup_owner_token TEXT,
+                        cleanup_claim_expires_at_ns INTEGER,
+                        cleanup_completed_at TEXT,
+                        PRIMARY KEY (profile_id, request_id),
+                        UNIQUE (profile_id, idempotency_digest),
+                        UNIQUE (profile_id, purge_generation),
+                        CHECK ((cleanup_owner_token IS NULL) = (cleanup_claim_expires_at_ns IS NULL)),
+                        CHECK (cleanup_completed_at IS NULL OR cleanup_owner_token IS NULL),
+                        FOREIGN KEY (profile_id, barrier_envelope_id)
+                            REFERENCES personal_context_publication_rows(profile_id, deterministic_envelope_id)
                     );
 
                     CREATE TABLE IF NOT EXISTS personal_context_ingress_receipts (

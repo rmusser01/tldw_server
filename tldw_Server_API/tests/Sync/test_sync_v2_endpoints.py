@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,11 +26,18 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_request_user,
 )
 from tldw_Server_API.app.api.v1.endpoints import sync as sync_endpoint
+from tldw_Server_API.app.api.v1.router_groups.core import iter_core_router_specs
+from tldw_Server_API.app.api.v1.router_registry import register_router_specs
 from tldw_Server_API.app.core.DB_Management import Sync_DB as sync_db_module
+from tldw_Server_API.app.core.DB_Management.Personal_Context_Repository import (
+    PurgeRequestReceipt,
+)
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Personalization.personal_context_repository_models import (
     ProfileStorageLockedError,
 )
+from tldw_Server_API.app.core.Resource_Governance.policy_loader import PolicyLoader
+from tldw_Server_API.app.core.Resource_Governance.policy_resolver import get_policy_resolver
 from tldw_Server_API.app.core.Sync.v2 import factory as sync_v2_factory
 from tldw_Server_API.app.core.Sync.v2.adapters import (
     AttachmentRefAdapter,
@@ -56,6 +64,7 @@ from tldw_Server_API.app.core.Sync.v2.models import (
     SyncBlobUploadSessionCreate,
     SyncConflictCreate,
     SyncDatasetCreate,
+    SyncDeviceAcknowledgmentSummary,
     SyncDeviceCursor,
     SyncDeviceUpsert,
     SyncEnvelope,
@@ -1030,6 +1039,66 @@ def test_device_lifecycle_endpoints_authorize_acknowledge_and_revoke(
     } == {"device-1": "active", "device-2": "revoked"}
 
 
+_PURGE_ACK_HEADER = "X-TLDW-Personal-Context-Purge-Ack"
+_PURGE_ACK_PAYLOAD = {
+    "dataset_id": "dataset-1",
+    "device_id": "device-1",
+    "domain_acks": [{
+        "domain": "personal_context.purge",
+        "through_server_sequence": 42,
+        "idempotency_key": "purge-ack-42",
+        "applied_at": "2026-12-04T20:00:00+00:00",
+    }],
+}
+
+
+@pytest.mark.parametrize("signature", [None, "rsa-pss-sha256:opaque-proof", ""])
+def test_device_acknowledgment_endpoint_forwards_only_supplied_purge_signature(
+    client: TestClient,
+    sync_service: SyncV2Service,
+    monkeypatch: pytest.MonkeyPatch,
+    signature: str | None,
+) -> None:
+    def acknowledge(**kwargs):
+        assert ("purge_signature" in kwargs) == (signature is not None)
+        if signature is not None:
+            assert kwargs["purge_signature"] == signature
+        ack = kwargs["domain_acks"][0]
+        assert ack.applied_at == _PURGE_ACK_PAYLOAD["domain_acks"][0]["applied_at"]
+        assert ack.through_server_sequence == 42
+        return SyncDeviceAcknowledgmentSummary(dataset_id=kwargs["dataset_id"], device_id=kwargs["device_id"])
+
+    monkeypatch.setattr(sync_service, "acknowledge_device_state", acknowledge)
+    headers = {} if signature is None else {_PURGE_ACK_HEADER: signature}
+    response = client.post("/api/v1/sync/device-acknowledgments", json=_PURGE_ACK_PAYLOAD, headers=headers)
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("signature", "code"),
+    [
+        (None, "personal_context_purge_ack_signature_required"),
+        ("rsa-pss-sha256:private-proof", "personal_context_purge_ack_signature_invalid"),
+        ("bad-private-proof", "personal_context_purge_ack_signature_malformed"),
+    ],
+)
+def test_device_acknowledgment_endpoint_sanitizes_purge_signature_refusals(
+    client: TestClient,
+    sync_service: SyncV2Service,
+    monkeypatch: pytest.MonkeyPatch,
+    signature: str | None,
+    code: str,
+) -> None:
+    def refuse(**_kwargs):
+        raise SyncStoreError(code)
+
+    monkeypatch.setattr(sync_service, "acknowledge_device_state", refuse)
+    headers = {} if signature is None else {_PURGE_ACK_HEADER: signature}
+    response = client.post("/api/v1/sync/device-acknowledgments", json=_PURGE_ACK_PAYLOAD, headers=headers)
+    assert response.status_code == 403
+    assert response.json() == {"detail": {"code": code}}
+
+
 def test_device_acknowledgment_endpoint_forwards_exact_adapter_version(
     tmp_path: Path,
 ) -> None:
@@ -1221,7 +1290,7 @@ def test_pull_endpoint_maps_versioned_token_errors(
     assert response.json()["detail"]["error_code"] == error_code
 
 
-def test_ongoing_personal_context_routes_fail_closed_while_version_zero(
+def test_ongoing_personal_context_activation_fails_closed_while_version_zero(
     client: TestClient,
 ) -> None:
     acknowledgment = client.post(
@@ -1239,26 +1308,194 @@ def test_ongoing_personal_context_routes_fail_closed_while_version_zero(
             },
         },
     )
-    purge = client.post(
-        "/api/v1/sync/personal-context/purge",
-        json={
-            "dataset_id": "dataset_0123456789abcdef",
-            "device_id": "device_0123456789abcdef",
-            "request_id": "request_0123456789abcdef",
-            "expected_purge_generation": 0,
-            "idempotency_key": "purge_0123456789abcdef",
-            "signature": "s" * 32,
-        },
-    )
-
     assert acknowledgment.status_code == 409
-    assert purge.status_code == 409
     assert acknowledgment.json()["detail"] == {
         "code": "personal_context_ongoing_sync_unavailable"
     }
-    assert purge.json()["detail"] == {
-        "code": "personal_context_ongoing_sync_unavailable"
+
+
+_SIGNED_PURGE_PATH = "/api/v1/sync/personal-context/purge"
+_SIGNED_PURGE_BODY = {
+    "dataset_id": "dataset_0123456789abcdef",
+    "device_id": "device_0123456789abcdef",
+    "request_id": "request_0123456789abcdef",
+    "expected_manifest_version": "manifest_0123456789abcdef",
+    "expected_purge_generation": 0,
+    "idempotency_key": "purge_0123456789abcdef",
+    "signature": "rsa-pss-sha256:protected-signature-fixture",
+}
+
+
+@pytest.fixture()
+def registered_sync_app(sync_service: SyncV2Service, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+    app = FastAPI()
+    sync_specs = (spec for spec in iter_core_router_specs() if spec.route_key == "sync")
+    assert register_router_specs(app, sync_specs) == 1
+    monkeypatch.setattr(sync_v2_factory, "sync_v2_service_for_user", lambda _user_id: sync_service)
+    return app
+
+
+@pytest.fixture()
+def signed_purge_headers() -> dict[str, str]:
+    return {"X-API-KEY": os.environ["SINGLE_USER_TEST_API_KEY"]}
+
+
+async def test_signed_purge_route_uses_shipped_sync_governor_policy(registered_sync_app: FastAPI) -> None:
+    policy_path = Path(__file__).resolve().parents[2] / "Config_Files" / "resource_governor_policies.yaml"
+    loader = PolicyLoader(policy_path)
+    await loader.load_once()
+    registered_sync_app.state.rg_policy_loader = loader
+
+    operation = registered_sync_app.openapi()["paths"][_SIGNED_PURGE_PATH]["post"]
+    assert {"200", "403", "409"} <= operation["responses"].keys()
+    resolver = get_policy_resolver(registered_sync_app)
+    assert resolver is not None
+    assert resolver.resolve(_SIGNED_PURGE_PATH, "POST") == "core.default"
+
+
+@pytest.mark.skipif(os.environ.get("MINIMAL_TEST_APP") != "0", reason="requires the full application")
+def test_signed_purge_route_in_full_application(
+    sync_service: SyncV2Service, signed_purge_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.main import app
+
+    reason = "personal_context_purge_signature_invalid"
+
+    def refuse(**_kwargs):
+        raise SyncStoreError(reason)
+
+    monkeypatch.setattr(sync_service, "purge_personal_context_everywhere", refuse)
+    monkeypatch.setattr(sync_v2_factory, "sync_v2_service_for_user", lambda _user_id: sync_service)
+    with TestClient(app) as client:
+        resolver = get_policy_resolver(app)
+        assert resolver is not None and resolver.resolve(_SIGNED_PURGE_PATH, "POST") == "core.default"
+        assert client.post(_SIGNED_PURGE_PATH, json=_SIGNED_PURGE_BODY).status_code == 401
+        response = client.post(_SIGNED_PURGE_PATH, json=_SIGNED_PURGE_BODY, headers=signed_purge_headers)
+        assert (response.status_code, response.json()) == (403, {"detail": {"code": reason}})
+
+        reason = "personal_context_purge_reconfirmation_required"
+        response = client.post(_SIGNED_PURGE_PATH, json=_SIGNED_PURGE_BODY, headers=signed_purge_headers)
+        assert response.status_code == 409
+        assert response.json() == {
+            "detail": {
+                "code": reason,
+                "retryable": False,
+                "message": "Refresh Personal Context and explicitly reconfirm delete-everywhere.",
+            },
+        }
+
+
+def test_signed_purge_route_authenticates_and_honors_rate_limit(
+    registered_sync_app: FastAPI,
+    signed_purge_headers: dict[str, str],
+) -> None:
+    client = TestClient(registered_sync_app)
+    response = client.post(_SIGNED_PURGE_PATH, json=_SIGNED_PURGE_BODY)
+    assert response.status_code == 401
+
+    async def deny_rate_limit() -> None:
+        raise HTTPException(status_code=429, detail="test rate limit")
+
+    registered_sync_app.dependency_overrides[check_rate_limit] = deny_rate_limit
+    response = client.post(_SIGNED_PURGE_PATH, json=_SIGNED_PURGE_BODY, headers=signed_purge_headers)
+    assert response.status_code == 429
+    assert response.json() == {"detail": "test rate limit"}
+
+
+def test_signed_purge_route_dispatches_while_ongoing_version_is_zero(
+    registered_sync_app: FastAPI,
+    signed_purge_headers: dict[str, str],
+    sync_service: SyncV2Service,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def purge(*, user_id, identity, signature):
+        assert user_id
+        assert signature == _SIGNED_PURGE_BODY["signature"]
+        assert {
+            field: getattr(identity, field) for field in _SIGNED_PURGE_BODY if field != "signature"
+        } == {field: value for field, value in _SIGNED_PURGE_BODY.items() if field != "signature"}
+        return PurgeRequestReceipt(
+            request_id=identity.request_id,
+            profile_id="profile_0123456789abcdef",
+            barrier_envelope_id="barrier_0123456789abcdef",
+            purge_generation=1,
+            state="barrier_pending",
+        )
+
+    monkeypatch.setattr(sync_service, "purge_personal_context_everywhere", purge)
+    client = TestClient(registered_sync_app)
+    capabilities = client.get("/api/v1/sync/capabilities", headers=signed_purge_headers)
+    assert capabilities.status_code == 200
+    assert capabilities.json()["personal_context"]["ongoing_sync_version"] == 0
+    response = client.post(_SIGNED_PURGE_PATH, json=_SIGNED_PURGE_BODY, headers=signed_purge_headers)
+    assert response.status_code == 200
+    assert response.json() == {
+        "receipt": {
+            "request_id": _SIGNED_PURGE_BODY["request_id"],
+            "profile_id": "profile_0123456789abcdef",
+            "barrier_envelope_id": "barrier_0123456789abcdef",
+            "purge_generation": 1,
+            "state": "barrier_pending",
+        }
     }
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_status", "extra_detail"),
+    [
+        ("personal_context_purge_signature_invalid", 403, {}),
+        ("personal_context_purge_device_not_linked", 403, {}),
+        ("personal_context_purge_device_key_unavailable", 403, {}),
+        ("personal_context_purge_generation_stale", 409, {}),
+        (
+            "personal_context_purge_reconfirmation_required",
+            409,
+            {
+                "retryable": False,
+                "message": "Refresh Personal Context and explicitly reconfirm delete-everywhere.",
+            },
+        ),
+    ],
+)
+def test_signed_purge_route_returns_safe_refusals(
+    registered_sync_app: FastAPI,
+    signed_purge_headers: dict[str, str],
+    sync_service: SyncV2Service,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    expected_status: int,
+    extra_detail: dict[str, object],
+) -> None:
+    def refuse(**_kwargs):
+        raise SyncStoreError(code)
+
+    monkeypatch.setattr(sync_service, "purge_personal_context_everywhere", refuse)
+    response = TestClient(registered_sync_app).post(
+        _SIGNED_PURGE_PATH, json=_SIGNED_PURGE_BODY, headers=signed_purge_headers
+    )
+    assert response.status_code == expected_status
+    assert response.json() == {"detail": {"code": code, **extra_detail}}
+
+
+@pytest.mark.parametrize("suffix", ["\u00e9", "\ud800"], ids=["non-ascii", "lone-surrogate"])
+def test_signed_purge_route_rejects_non_ascii_signature_before_transport(
+    registered_sync_app: FastAPI,
+    signed_purge_headers: dict[str, str],
+    sync_service: SyncV2Service,
+    monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
+) -> None:
+    def unexpected_dispatch(**_kwargs):
+        pytest.fail("The non-ASCII signature crossed the HTTP boundary")
+
+    monkeypatch.setattr(sync_service, "purge_personal_context_everywhere", unexpected_dispatch)
+    response = TestClient(registered_sync_app).post(
+        _SIGNED_PURGE_PATH,
+        content=json.dumps({**_SIGNED_PURGE_BODY, "signature": _SIGNED_PURGE_BODY["signature"] + suffix}),
+        headers={**signed_purge_headers, "Content-Type": "application/json"},
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": {"code": "personal_context_purge_signature_invalid"}}
 
 
 @pytest.mark.parametrize("path", ["pull", "conflicts"])

@@ -6,7 +6,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -35,6 +35,9 @@ from tldw_profile_core import (
 from tldw_Server_API.app.core.DB_Management.Personal_Context_Repository import (
     _DIRECT_CONFIRMED_FULL_PROFILE_PURGE,
     DirectPurgeCleanupIntent,
+    PurgeRequestIdentity,
+    PurgeRequestReceipt,
+    SignedPurgeBarrierState,
 )
 from tldw_Server_API.app.core.exceptions import (
     PersonalContextError,
@@ -1450,3 +1453,91 @@ class PersonalContextService:
         )
         self._relay_after_commit(manifest.profile_id)
         return barrier
+
+    def matches_purge_request_signature(
+        self, identity: PurgeRequestIdentity, signature_digest: str,
+    ) -> bool:
+        """Authenticate exact retry proof without consulting the retired device key."""
+
+        return self._repository.matches_purge_request_signature(self._profile_id(), identity, signature_digest)
+
+    def current_signed_purge_barrier(
+        self, profile_id: str, *, purge_generation: int,
+    ) -> SignedPurgeBarrierState | None:
+        """Return the signed request's committed barrier for this profile only."""
+
+        if profile_id != self._profile_id():
+            raise PermissionError("signed purge profile scope is invalid")
+        return self._repository.current_signed_purge_barrier(profile_id, purge_generation=purge_generation)
+
+    def purge_verified_request(
+        self, identity: PurgeRequestIdentity, *, verified_signature_digest: str,
+    ) -> PurgeRequestReceipt:
+        """Commit or replay a linked-device purge; Sync relays after fencing its dataset."""
+
+        profile_id = self._profile_id()
+        replay = self._repository.read_verified_purge_request(profile_id, identity, verified_signature_digest)
+        if replay is not None:
+            return replay
+        manifest = self._repository.get_manifest(profile_id)
+        if manifest is None:
+            raise ProfileIntegrityError("Personal Context manifest is unavailable")
+        barrier = self._next_manifest(manifest).model_copy(
+            update={"purge_generation": manifest.purge_generation + 1}
+        )
+        try:
+            receipt = self._repository.purge_profile(
+                barrier,
+                expected_manifest_version=manifest.current_version_id,
+                request_identity=identity,
+                verified_signature_digest=verified_signature_digest,
+            )
+        except ConcurrentProfileUpdateError as exc:
+            raise ProfileConflictError(str(exc)) from exc
+        if receipt is None:
+            raise ProfileIntegrityError("Signed purge receipt was not committed")
+        return receipt
+
+    def finish_signed_purge_cleanup(
+        self,
+        identity: PurgeRequestIdentity | None,
+        *,
+        verified_signature_digest: str | None,
+        barrier: SignedPurgeBarrierState,
+        user_id: str,
+        dataset_id: str,
+        store: object,
+        database: object,
+        cleanup: Callable[[object], object],
+    ) -> PurgeRequestReceipt:
+        """Run scoped retention cleanup after Sync verifies every eligible barrier ACK.
+
+        An exact control ACK may resume the already committed signed request
+        without holding its signature. The destructive Sync transaction still
+        enforces the ACK gate using the capability's exact signed barrier.
+        """
+
+        if barrier.profile_id != self._profile_id():
+            raise PermissionError("signed purge profile scope is invalid")
+        receipt, claim = self._repository.claim_signed_purge_cleanup(
+            identity,
+            verified_signature_digest=verified_signature_digest,
+            barrier=barrier,
+            owner_token=str(uuid.uuid4()),
+            user_id=user_id,
+            dataset_id=dataset_id,
+            store=store,
+            database=database,
+        )
+        if claim is None:
+            return receipt
+        completed = False
+        try:
+            if cleanup(claim) is False:
+                return receipt
+            if not self._repository.checkpoint_direct_purge_storage():
+                raise PersonalContextError("Personal Context retention checkpoint is incomplete")
+            completed = True
+        finally:
+            self._repository.settle_signed_purge_cleanup(claim, completed=completed)
+        return replace(receipt, state="acknowledged")

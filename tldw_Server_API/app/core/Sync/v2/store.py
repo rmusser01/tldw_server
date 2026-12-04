@@ -1594,7 +1594,7 @@ class SyncV2Store:
     def _shred_authorized_personal_context_history(
         self,
         claim: object,
-    ) -> PersonalContextHistoryShredReceipt:
+    ) -> PersonalContextHistoryShredReceipt | Literal[False]:
         """Scrub history only through one target-bound verified claim."""
 
         from tldw_Server_API.app.core.DB_Management.Personal_Context_Repository import (
