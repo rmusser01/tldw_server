@@ -229,6 +229,7 @@ async def enrich_output(
 
     provider_errors: list[str] = []
     summaries_failed = False
+    groups: list[dict[str, Any]] = []
     try:
         # Phase 1: Grouping
         groups = metadata.get("_groups", [])
@@ -310,6 +311,11 @@ async def enrich_output(
             ]
 
     except Exception as exc:
+        if groups:
+            metadata["enriched_groups"] = [
+                {"name": g.get("name"), "item_count": g.get("item_count"), "summary": g.get("summary")}
+                for g in groups
+            ]
         logger.error(f"enrich_output: failed for output {output_id}: {exc}")
         _update_enrichment_status(collections_db, output_id, metadata, "failed", error=str(exc))
         return "failed"
