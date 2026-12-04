@@ -65,8 +65,18 @@ class _TimesUsedOnlyRegistrationCodesPool(_StubPostgresPool):
         return False
 
 
+@pytest.fixture
+def ensure_dsr_schema(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
+
+    ensure = AsyncMock()
+    monkeypatch.setattr(pg_migrations_extra, "_ensure_dsr_schema_on_connection_pg", ensure)
+    return ensure
+
+
 def test_ensure_authnz_core_tables_pg_emits_password_history_ddl(
     monkeypatch: pytest.MonkeyPatch,
+    ensure_dsr_schema: AsyncMock,
 ) -> None:
     """Verify the core Postgres bootstrap emits password history DDL."""
     from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
@@ -101,6 +111,7 @@ def test_ensure_authnz_core_tables_pg_emits_password_history_ddl(
         ok = await pg_migrations_extra.ensure_authnz_core_tables_pg(pool)
 
         assert ok is True
+        ensure_dsr_schema.assert_awaited_once_with(pool)
         ensure_profile_ready.assert_awaited_once_with(pool)
         repair_candidates.assert_awaited_once_with(pool)
         validate_candidates.assert_awaited_once_with(pool)
@@ -115,6 +126,7 @@ def test_ensure_authnz_core_tables_pg_emits_password_history_ddl(
 @pytest.mark.asyncio
 async def test_authnz_core_migration_skips_legacy_uses_copy_when_column_absent(
     monkeypatch: pytest.MonkeyPatch,
+    ensure_dsr_schema: AsyncMock,
 ) -> None:
     from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
 
@@ -142,11 +154,13 @@ async def test_authnz_core_migration_skips_legacy_uses_copy_when_column_absent(
 
     assert await pg_migrations_extra.ensure_authnz_core_tables_pg(pool) is True
     assert not any("SET times_used = uses" in sql for sql in pool.executed_sql)
+    ensure_dsr_schema.assert_awaited_once_with(pool)
 
 
 @pytest.mark.asyncio
 async def test_ensure_authnz_core_tables_pg_never_succeeds_without_profile_readiness(
     monkeypatch: pytest.MonkeyPatch,
+    ensure_dsr_schema: AsyncMock,
 ) -> None:
     from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
 
@@ -163,12 +177,14 @@ async def test_ensure_authnz_core_tables_pg_never_succeeds_without_profile_readi
     result = await pg_migrations_extra.ensure_authnz_core_tables_pg(pool)
 
     assert result is False
+    ensure_dsr_schema.assert_awaited_once_with(pool)
     ensure_profile_ready.assert_awaited_once_with(pool)
 
 
 @pytest.mark.asyncio
 async def test_ensure_authnz_core_tables_pg_rejects_candidate_readiness_failure(
     monkeypatch: pytest.MonkeyPatch,
+    ensure_dsr_schema: AsyncMock,
 ) -> None:
     from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
 
@@ -196,6 +212,7 @@ async def test_ensure_authnz_core_tables_pg_rejects_candidate_readiness_failure(
     result = await pg_migrations_extra.ensure_authnz_core_tables_pg(pool)
 
     assert result is False
+    ensure_dsr_schema.assert_awaited_once_with(pool)
     ensure_profile_ready.assert_awaited_once_with(pool)
     validate_candidates.assert_awaited_once_with(pool)
 

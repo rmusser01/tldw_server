@@ -918,6 +918,15 @@ async def test_postgres_bootstrap_executes_static_ddl_as_guarded_single_statemen
     readiness_connections: list[object] = []
     candidate_repair_connections: list[object] = []
     candidate_validation_connections: list[object] = []
+    dsr_catalog_connections: list[object] = []
+
+    async def _ensure_dsr_catalog(conn: object) -> None:
+        dsr_catalog_connections.append(conn)
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.AuthNZ.pg_migrations_extra._ensure_dsr_schema_on_connection_pg",
+        _ensure_dsr_catalog,
+    )
 
     async def _ensure_readiness(connection: object) -> None:
         readiness_connections.append(connection)
@@ -995,6 +1004,7 @@ async def test_postgres_bootstrap_executes_static_ddl_as_guarded_single_statemen
 
     assert len(readiness_connections) == 1
     assert candidate_repair_connections == readiness_connections
+    assert dsr_catalog_connections == readiness_connections
     assert candidate_validation_connections == readiness_connections
     assert len(executed) > 1
     assert all(statement.count(";") <= 1 for statement in executed)
