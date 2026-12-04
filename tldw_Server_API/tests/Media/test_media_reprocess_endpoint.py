@@ -479,7 +479,7 @@ def test_reprocess_embeddings_state_database_error_is_sanitized():
         fastapi_app.dependency_overrides.pop(get_media_db_for_user, None)
 
 
-def test_reprocess_force_regenerate_embeddings_delete_failure_sanitizes_log(tmp_path, monkeypatch):
+def test_forced_reprocess_preserves_searchable_vectors_when_replacement_fails(tmp_path, monkeypatch):
     from tldw_Server_API.app.main import app as fastapi_app
     from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
     from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
@@ -489,18 +489,15 @@ def test_reprocess_force_regenerate_embeddings_delete_failure_sanitizes_log(tmp_
     logger_stub = _patch_reprocess_logger(monkeypatch)
     monkeypatch.setenv("TEST_MODE", "1")
 
-    def _raise_delete_embeddings_for_media(media_id: int, user_id: str) -> None:
-        _ = media_id, user_id
-        raise RuntimeError("embedding backend leaked /private/vector/token")
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+
+    config = {"USER_DB_BASE_DIR": str(tmp_path / "vectors"), "chroma_client_settings": {"backend": "persistent"}}
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    monkeypatch.setattr(reprocess_endpoint._media_embeddings, "_user_embedding_config", lambda: config)
 
     async def _fake_generate_embeddings_for_media(**_kwargs):
-        return {"status": "success", "embedding_count": 1, "chunks_processed": 1}
+        raise RuntimeError("embedding backend leaked /private/vector/token")
 
-    monkeypatch.setattr(
-        reprocess_endpoint,
-        "_delete_embeddings_for_media",
-        _raise_delete_embeddings_for_media,
-    )
     monkeypatch.setattr(
         reprocess_endpoint._media_embeddings,
         "generate_embeddings_for_media",
@@ -511,6 +508,10 @@ def test_reprocess_force_regenerate_embeddings_delete_failure_sanitizes_log(tmp_
     db_path = tmp_path / "media.db"
     seed_db = MediaDatabase(db_path=str(db_path), client_id="test_client")
     media_id = create_test_media(seed_db, title="Embeddings Doc", content="Embeddings should still regenerate.")
+    with ChromaDBManager("1", config) as manager:
+        manager.store_in_chroma("user_1_media_embeddings", ["original", "other"], [[1., 0.], [0., 1.]],
+                                [f"media_{media_id}_chunk_0", "media_99_chunk_0"],
+                                [{"media_id": str(media_id)}, {"media_id": "99"}], "fixture")
     seed_db.close_connection()
 
     async def _override_user() -> User:
@@ -528,7 +529,7 @@ def test_reprocess_force_regenerate_embeddings_delete_failure_sanitizes_log(tmp_
     fastapi_app.dependency_overrides[get_media_db_for_user] = _override_db
 
     try:
-        with TestClient(fastapi_app) as client:
+        with TestClient(fastapi_app, raise_server_exceptions=False) as client:
             resp = client.post(
                 f"/api/v1/media/{media_id}/reprocess",
                 json={
@@ -546,10 +547,10 @@ def test_reprocess_force_regenerate_embeddings_delete_failure_sanitizes_log(tmp_
         fastapi_app.dependency_overrides.pop(get_auth_principal, None)
         fastapi_app.dependency_overrides.pop(get_media_db_for_user, None)
 
-    _assert_sanitized_warning_log(
-        logger_stub,
-        "Failed to delete embeddings before regeneration",
-    )
+    _assert_sanitized_error_log(logger_stub, "Embeddings regeneration failed")
+    with ChromaDBManager("1", config) as manager:
+        collection = manager.get_collection("user_1_media_embeddings")
+        assert sorted(collection.get()["documents"]) == ["original", "other"]  # nosec B101
 
 
 def test_generate_embeddings_sanitizes_persisted_error(monkeypatch):
@@ -648,76 +649,6 @@ def test_generate_embeddings_sanitizes_error_status_update_failure(monkeypatch):
     _assert_sanitized_error_log(
         logger_stub,
         "Failed to mark embeddings error",
-    )
-
-
-def test_delete_embeddings_sanitizes_where_delete_fallback_log(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints.media import reprocess as reprocess_endpoint
-
-    logger_stub = _patch_reprocess_logger(monkeypatch)
-
-    class _FallbackDeleteCollection:
-        def __init__(self) -> None:
-            self.get_calls = 0
-
-        def delete(self, **kwargs) -> None:
-            if "where" in kwargs:
-                raise RuntimeError("embedding backend leaked /private/vector/token")
-
-        def get(self, **_kwargs) -> dict:
-            self.get_calls += 1
-            if self.get_calls == 1:
-                return {"ids": ["embedding-1"]}
-            return {"ids": []}
-
-    collection = _FallbackDeleteCollection()
-
-    class _FakeChromaDBManager:
-        def __init__(self, **_kwargs) -> None:
-            pass
-
-        def get_or_create_collection(self, collection_name: str):
-            return collection
-
-    monkeypatch.setattr(reprocess_endpoint._media_embeddings, "_user_embedding_config", lambda: {})
-    monkeypatch.setattr(reprocess_endpoint.ChromaDB_Library, "ChromaDBManager", _FakeChromaDBManager)
-
-    reprocess_endpoint._delete_embeddings_for_media(media_id=321, user_id="1")
-
-    assert collection.get_calls == 2
-    _assert_sanitized_warning_log(
-        logger_stub,
-        "Where-delete failed for media embeddings, falling back to id delete",
-    )
-
-
-def test_delete_embeddings_sanitizes_verify_failure_log(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints.media import reprocess as reprocess_endpoint
-
-    logger_stub = _patch_reprocess_logger(monkeypatch)
-
-    class _VerifyFailureCollection:
-        def delete(self, **_kwargs) -> None:
-            return None
-
-        def get(self, **_kwargs) -> dict:
-            raise RuntimeError("embedding backend leaked /private/vector/token")
-
-    class _FakeChromaDBManager:
-        def __init__(self, **_kwargs) -> None:
-            pass
-
-        def get_or_create_collection(self, collection_name: str):
-            return _VerifyFailureCollection()
-
-    monkeypatch.setattr(reprocess_endpoint._media_embeddings, "_user_embedding_config", lambda: {})
-    monkeypatch.setattr(reprocess_endpoint.ChromaDB_Library, "ChromaDBManager", _FakeChromaDBManager)
-
-    reprocess_endpoint._delete_embeddings_for_media(media_id=321, user_id="1")
-
-    _assert_sanitized_warning_log(
-        logger_stub,
-        "Failed to verify embeddings delete",
     )
 
 
