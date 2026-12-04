@@ -11,7 +11,7 @@ Implements metrics:
 """
 
 import asyncio
-import contextlib
+import math
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Any, Optional
@@ -122,6 +122,32 @@ async def _run_circuit_bounded_rag_analyze(*args: Any, **kwargs: Any) -> Any:
         pool=SYNC_ADAPTER_CALL_POOL,
         exhaustion_message="RAG evaluation provider capacity is exhausted",
     )
+
+
+def _parse_rag_grade(value: Any) -> float:
+    """Accept only numeric judge responses on the declared 1–5 scale."""
+    if isinstance(value, bool) or not isinstance(value, (str, float, int)):
+        raise ValueError("Expected a numeric RAG grade")
+    grade = float(value) if isinstance(value, str) else value
+    if not 1 <= grade <= 5:  # Also rejects NaN and infinities.
+        raise ValueError("RAG grade outside the 1–5 scale")
+    return float(grade)
+
+
+def _bounded_cosine(value: float) -> float:
+    """Treat orthogonal and opposite vectors as zero similarity."""
+    if not math.isfinite(value):
+        raise ValueError("Nonfinite embedding similarity")
+    return max(0.0, min(1.0, float(value)))
+
+
+def _as_context_precision(metric: dict) -> tuple[str, dict]:
+    """Expose context judgments under the public precision name."""
+    return "context_precision", {
+        **metric,
+        "name": "context_precision",
+        "explanation": "Average relevance of retrieved contexts",
+    }
 
 
 def _simple_tokens(text: str) -> list[str]:
@@ -324,7 +350,7 @@ class RAGEvaluator:
             )
             metric_names.append("context_relevance")
 
-        if "context_precision" in metrics:
+        elif "context_precision" in metrics:
             task_factories.append(
                 lambda: self._evaluate_context_precision(query, contexts, api_name, model)
             )
@@ -373,55 +399,36 @@ class RAGEvaluator:
                 metric_names = [probe_name, *metric_names]
 
             # Compile results and handle exceptions
+            share_context = "context_relevance" in metrics and "context_precision" in metrics
             failed_metrics = []
-            explicit_metrics = caller_provided_metrics
-            # Provide aliases only when explicitly requested or when using defaults with ground truth
-            set(metrics or []) & {"answer_relevance", "answer_faithfulness"}
-            (
-                isinstance(metric_weights, dict)
-                and any(k in {"answer_relevance", "answer_faithfulness"} for k in metric_weights)
-            )
-            for i, result in enumerate(metric_results):
+            for name, result in zip(metric_names, metric_results, strict=True):
+                if isinstance(result, (
+                    SummaryProviderError, DaemonCapacityError, LLMQuotaExceededError, asyncio.CancelledError,
+                )):
+                    raise result
                 if isinstance(result, Exception):
-                    if isinstance(result, (SummaryProviderError, DaemonCapacityError, LLMQuotaExceededError)):
-                        raise result
-                    # Log the failure but continue with other metrics
-                    metric_name = metric_names[i] if i < len(metric_names) else f"metric_{i}"
-                    logger.error(
-                        "Metric {} failed error_type={}",
-                        metric_name,
-                        type(result).__name__,
-                    )
-                    failed_metrics.append(metric_name)
-                else:
-                    metric_name, metric_result = result
-                    # Always record canonical key
-                    results["metrics"][metric_name] = metric_result
+                    logger.error("Metric {} failed error_type={}", name, type(result).__name__)
+                    failed_metrics.append(name)
+                    if name == "context_relevance" and share_context:
+                        failed_metrics.append("context_precision")
+                    continue
 
-                    # Always include alias keys for relevance/faithfulness alongside canonical names
-                    # Do not overwrite if already explicitly provided
-                    if metric_name == "relevance":
-                        results["metrics"].setdefault("answer_relevance", metric_result)
-                    elif metric_name == "faithfulness":
-                        results["metrics"].setdefault("answer_faithfulness", metric_result)
+                observations = [result]
+                if name == "context_relevance" and share_context:
+                    observations.append(_as_context_precision(result[1]))
+                for metric_name, metric in observations:
+                    metadata = metric.get("metadata") or {}
+                    if metric["score"] is None:
+                        failed_metrics.append(metric_name)
+                        results.setdefault("failed_metric_details", {})[metric_name] = metadata
+                    else:
+                        results["metrics"][metric_name] = metric
+                    if metadata.get("failed_count"):
+                        results["partial_results"] = True
 
-            # Add information about failed metrics
             if failed_metrics:
                 results["failed_metrics"] = failed_metrics
                 results["partial_results"] = True
-
-            # For default metric set (caller did not explicitly request metrics),
-            # prefer alias keys for relevance/faithfulness and drop canonical keys
-            if not explicit_metrics:
-                if "answer_relevance" in results["metrics"] and "relevance" in results["metrics"]:
-                    try:
-                        # Remove canonical to keep metric set compact and OpenAI-style
-                        results["metrics"].pop("relevance", None)
-                    except _RAG_EVAL_NONCRITICAL_EXCEPTIONS:
-                        pass
-                if "answer_faithfulness" in results["metrics"] and "faithfulness" in results["metrics"]:
-                    with contextlib.suppress(_RAG_EVAL_NONCRITICAL_EXCEPTIONS):
-                        results["metrics"].pop("faithfulness", None)
         except (SummaryProviderError, DaemonCapacityError):
             raise
         except _RAG_EVAL_NONCRITICAL_EXCEPTIONS as e:
@@ -430,10 +437,19 @@ class RAGEvaluator:
 
         # Calculate overall score if we have metrics
         if results["metrics"]:
-            results["overall_score"] = self._calculate_overall_score(results["metrics"], metric_weights)
+            overall = self._calculate_overall_score(results["metrics"], metric_weights)
+            if overall is not None:
+                results["overall_score"] = overall
 
         # Generate suggestions based on scores
         results["suggestions"] = self._generate_suggestions(results["metrics"])
+
+        # Preserve the public spellings after computing scores and advice.
+        for alias, canonical in _CANONICAL_METRIC_FOR_ALIAS.items():
+            if canonical in results["metrics"]:
+                results["metrics"][alias] = results["metrics"][canonical]
+                if not caller_provided_metrics:
+                    del results["metrics"][canonical]
 
         return results
 
@@ -563,7 +579,7 @@ class RAGEvaluator:
                 provider_credentials=self.provider_credentials,
             )
 
-            raw = float(score_str.strip())
+            raw = _parse_rag_grade(score_str)
             llm_score = normalize_likert(raw)
 
             # Clamp heuristics for obvious mismatches/strong matches to stabilize outputs
@@ -642,7 +658,7 @@ class RAGEvaluator:
                 provider_credentials=self.provider_credentials,
             )
 
-            raw = float(score_str.strip())
+            raw = _parse_rag_grade(score_str)
             llm_score = normalize_likert(raw)
 
             # Clamp for obvious hallucinations (very low coverage) / strong coverage
@@ -695,7 +711,7 @@ class RAGEvaluator:
                 if ground_truth_embedding.ndim == 1:
                     ground_truth_embedding = ground_truth_embedding.reshape(1, -1)
 
-                similarity = cosine_similarity(response_embedding, ground_truth_embedding)[0][0]
+                similarity = _bounded_cosine(cosine_similarity(response_embedding, ground_truth_embedding)[0][0])
 
                 # Convert similarity to 1-5 scale for consistency
                 # Cosine similarity ranges from -1 to 1, but typically 0 to 1 for text
@@ -733,7 +749,7 @@ class RAGEvaluator:
                     g_vec = _cheap_embed(ground_truth)
                     r_vec = r_vec.reshape(1, -1)
                     g_vec = g_vec.reshape(1, -1)
-                    similarity = cosine_similarity(r_vec, g_vec)[0][0]
+                    similarity = _bounded_cosine(cosine_similarity(r_vec, g_vec)[0][0])
                     raw_score = 1 + (similarity * 4)
                     return ("answer_similarity", {
                         "name": "answer_similarity",
@@ -757,7 +773,7 @@ class RAGEvaluator:
                     return np.array(vals, dtype=float)
                 r_vec = _cheap_embed(response).reshape(1, -1)
                 g_vec = _cheap_embed(ground_truth).reshape(1, -1)
-                similarity = cosine_similarity(r_vec, g_vec)[0][0]
+                similarity = _bounded_cosine(cosine_similarity(r_vec, g_vec)[0][0])
                 raw_score = 1 + (similarity * 4)
                 return ("answer_similarity", {
                     "name": "answer_similarity",
@@ -823,12 +839,12 @@ class RAGEvaluator:
                 provider_credentials=self.provider_credentials,
             )
 
-            score = normalize_likert(float((score_str or "").strip()))
+            raw = _parse_rag_grade(score_str)
 
             return ("answer_similarity", {
                 "name": "answer_similarity",
-                "score": score,
-                "raw_score": float((score_str or "").strip() or 0.0),
+                "score": normalize_likert(raw),
+                "raw_score": raw,
                 "explanation": "LLM-based semantic similarity to ground truth answer",
                 "method": "llm"
             })
@@ -841,58 +857,9 @@ class RAGEvaluator:
             raise_detached_error(ValueError("Answer similarity evaluation failed"))
 
     async def _evaluate_context_precision(self, query: str, contexts: list[str], api_name: str, model: Optional[str] = None) -> tuple:
-        """Evaluate precision of retrieved contexts"""
-        # Check each context for relevance
-        relevance_scores = []
-
-        for _i, context in enumerate(contexts):
-            prompt = f"""
-            Rate how relevant this context is to the query on a scale of 1-5.
-
-            Query: {query}
-
-            Context: {context}
-
-            Provide only the numeric score.
-            """
-
-            try:
-                score_str = await _run_bounded_rag_analyze(
-                    api_name,  # First param
-                    context,   # input_data
-                    prompt,    # custom_prompt_arg
-                    self.api_key,  # api_key (None to load from config)
-                    "You are an evaluation expert. Provide only numeric scores.",  # system_message
-                    0.1,       # temp
-                    model_override=model,
-                    app_config=self.app_config,
-                    credentials_resolved=self.credentials_resolved,
-                    provider_credentials=self.provider_credentials,
-                )
-
-                relevance_scores.append(normalize_likert(float(score_str.strip())))
-
-            except DaemonCapacityError:
-                raise
-            except _RAG_EVAL_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(
-                    "Context precision score failed error_type={}; defaulting to 0",
-                    type(e).__name__,
-                )
-                relevance_scores.append(0.0)
-
-        # Calculate precision as average relevance
-        precision = sum(relevance_scores) / len(relevance_scores) if relevance_scores else 0.0
-        # Calculate raw score on 1-5 scale
-        raw_score = precision * 4 + 1 if precision > 0 else 1.0
-
-        return ("context_precision", {
-            "name": "context_precision",
-            "score": precision,
-            "raw_score": raw_score,
-            "explanation": "Average relevance of retrieved contexts",
-            "metadata": {"individual_scores": relevance_scores}
-        })
+        """Expose the same per-context judgments as retrieval precision."""
+        _, metric = await self._evaluate_context_relevance(query, contexts, api_name, model)
+        return _as_context_precision(metric)
 
     async def _evaluate_context_relevance(self, query: str, contexts: list[str], api_name: str, model: Optional[str] = None) -> tuple:
         """Evaluate relevance of retrieved contexts to the query"""
@@ -925,34 +892,26 @@ class RAGEvaluator:
                     provider_credentials=self.provider_credentials,
                 )
 
-                # Parse score and handle invalid responses
-                try:
-                    score = float((score_str or "").strip())
-                    relevance_scores.append(normalize_likert(score))
-                except (ValueError, AttributeError):
-                    # Invalid response format - treat as 0.0
-                    logger.warning("Invalid score format from evaluation provider")
-                    relevance_scores.append(0.0)
-
+                score = normalize_likert(_parse_rag_grade(score_str))
             except DaemonCapacityError:
                 raise
             except _RAG_EVAL_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(
-                    "Context relevance failed error_type={}; defaulting to 0",
-                    type(e).__name__,
-                )
-                relevance_scores.append(0.0)
+                logger.debug("Context judgment unavailable error_type={}", type(e).__name__)
+                score = None
+            relevance_scores.append(score)
 
-        # Calculate average relevance
-        relevance = sum(relevance_scores) / len(relevance_scores) if relevance_scores else 0.0
-        raw_score = relevance * 4 + 1 if relevance > 0 else 1.0
-
+        judged = [score for score in relevance_scores if score is not None]
+        relevance = sum(judged) / len(judged) if judged else None
         return ("context_relevance", {
             "name": "context_relevance",
             "score": relevance,
-            "raw_score": raw_score,
+            "raw_score": 1 + 4 * relevance if relevance is not None else None,
             "explanation": "Average relevance of retrieved contexts to the query",
-            "metadata": {"individual_scores": relevance_scores}
+            "metadata": {
+                "individual_scores": relevance_scores,
+                "judged_count": len(judged),
+                "failed_count": len(contexts) - len(judged),
+            },
         })
 
     async def _evaluate_context_recall(self, ground_truth: str, contexts: list[str], api_name: str, model: Optional[str] = None) -> tuple:
@@ -993,12 +952,12 @@ class RAGEvaluator:
                 provider_credentials=self.provider_credentials,
             )
 
-            score = normalize_likert(float(score_str.strip()))
+            raw = _parse_rag_grade(score_str)
 
             return ("context_recall", {
                 "name": "context_recall",
-                "score": score,
-                "raw_score": float(score_str.strip()),
+                "score": normalize_likert(raw),
+                "raw_score": raw,
                 "explanation": "Coverage of necessary information in contexts"
             })
 
@@ -1049,7 +1008,7 @@ class RAGEvaluator:
         # affine mapping but had zero production callers while 11 sites inlined raw/5.0.
         return normalize_likert(score)
 
-    def _calculate_overall_score(self, metrics: dict[str, dict], weights: Optional[dict[str, float]] = None) -> float:
+    def _calculate_overall_score(self, metrics: dict[str, dict], weights: Optional[dict[str, float]] = None) -> float | None:
         """
         Calculate weighted overall score from individual metrics.
 
@@ -1063,34 +1022,13 @@ class RAGEvaluator:
         if not metrics:
             return 0.0
 
-        # Drop alias keys whose canonical twin is also present: both point at the
-        # same result dict, so scoring both weights that metric twice and inflates
-        # the overall score. An alias that is the only remaining copy (the caller
-        # dropped the canonical) is scored normally. Aliases stay in the response.
-        dropped_aliases = {
-            name: canonical
-            for name, canonical in (
-                (n, _CANONICAL_METRIC_FOR_ALIAS.get(n)) for n in metrics
-            )
-            if canonical is not None and canonical in metrics
-        }
-        metrics = {n: d for n, d in metrics.items() if n not in dropped_aliases}
-
-        # Default to equal weights
-        if weights is None:
-            weights = dict.fromkeys(metrics.keys(), 1.0)
-        elif dropped_aliases:
-            # A caller may legitimately weight a metric under its alias, since
-            # evaluate() treats an alias request as a request for the canonical
-            # computation. The alias entry was just dropped, so carry its weight onto
-            # the canonical key -- otherwise the scoring loop below, which requires an
-            # exact weight key per retained metric, leaves that metric unweighted and
-            # the aggregate collapses to 0.0. Canonical keys take precedence when both
-            # forms are supplied.
-            weights = dict(weights)
-            for alias, canonical in dropped_aliases.items():
-                if alias in weights and canonical not in weights:
-                    weights[canonical] = weights[alias]
+        metrics = metrics.copy()
+        weights = dict.fromkeys(metrics, 1.0) if weights is None else weights.copy()
+        for alias, canonical in _CANONICAL_METRIC_FOR_ALIAS.items():
+            if alias in metrics:
+                metrics.setdefault(canonical, metrics.pop(alias))
+            if alias in weights:
+                weights.setdefault(canonical, weights.pop(alias))
 
         total_weight = 0
         weighted_sum = 0
@@ -1103,6 +1041,8 @@ class RAGEvaluator:
                 total_weight += weight
 
         if total_weight == 0:
+            if any(weight > 0 and name not in metrics for name, weight in weights.items()):
+                return None
             return 0.0
 
         result = weighted_sum / total_weight

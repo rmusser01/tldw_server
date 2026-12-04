@@ -215,12 +215,12 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
             )
 
             results = result.get("results") or {}
-            overall_score = results.get("overall_score", 0.0)
+            overall_score = results.get("overall_score")
             return {
                 "evaluation_id": result.get("evaluation_id"),
                 "score": overall_score,
-                "metrics": results.get("metrics") or results,
-                "passed": overall_score >= float(config.get("threshold", 0.6)),
+                "metrics": results.get("metrics", {}),
+                "passed": overall_score is not None and overall_score >= float(config.get("threshold", 0.6)),
                 "evaluation_time": result.get("evaluation_time"),
                 "details": results,
             }

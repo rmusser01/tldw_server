@@ -104,13 +104,14 @@ class TestContextRelevance:
         """Test context relevance with edge cases."""
         evaluator = RAGEvaluator()
 
-        # Test empty context - should return 0 without calling API
+        # An empty context list has no judgment to score.
         metric_name, result = await evaluator._evaluate_context_relevance(
             "Test query",
             [],
             "openai"
         )
-        assert result["score"] == 0.0  # Empty contexts get 0.0 score
+        assert result["score"] is None
+        assert result["metadata"]["judged_count"] == 0
         mock_analyze.assert_not_called()  # No API call for empty context
         mock_analyze.reset_mock()
 
@@ -415,11 +416,12 @@ class TestErrorHandling:
 
         evaluator = RAGEvaluator()
 
-        # _evaluate_context_relevance catches errors and returns 0.0 scores
+        # The missing provider judgment is recorded against its input position.
         metric_name, result = await evaluator._evaluate_context_relevance("query", ["context"], "openai")
 
         assert metric_name == "context_relevance"
-        assert result["score"] == 0.0  # Caught exception should result in 0.0
+        assert result["score"] is None
+        assert result["metadata"]["individual_scores"] == [None]
 
     @pytest.mark.asyncio
     @patch(
@@ -432,9 +434,9 @@ class TestErrorHandling:
 
         evaluator = RAGEvaluator()
 
-        # Should handle invalid response and return 0.0
         metric_name, result = await evaluator._evaluate_context_relevance("query", ["context"], "openai")
-        assert result["score"] == 0.0  # Invalid response gets handled as 0.0
+        assert result["score"] is None
+        assert result["metadata"]["failed_count"] == 1
 
     @pytest.mark.asyncio
     @patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding')
