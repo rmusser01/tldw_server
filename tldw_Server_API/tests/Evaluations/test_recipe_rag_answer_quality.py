@@ -558,3 +558,53 @@ def test_live_retrieval_request_does_not_bypass_service_access_checks() -> None:
             db=_FallbackDb(),
             service=_DeniedService(),
         )
+
+
+@pytest.mark.parametrize("mode", ["fixed_context", "live_end_to_end"])
+@pytest.mark.parametrize(
+    ("answer", "evidence", "expected_overlap"),
+    [
+        ("Blue sky", "BLUE SKY", 1.0),
+        ("東京都", "東京都", 1.0),
+        ("سماء زرقاء", "سماء زرقاء", 1.0),
+        ("Синее небо", "СИНЕЕ НЕБО", 1.0),
+        ("東京都", "東京", 2 / 3),
+        ("青空", "雨雲", 0.0),
+        ("!!!", "!!!", 0.0),
+        ("", "東京", 0.0),
+        ("café", "cafe\u0301", 1.0),
+    ],
+)
+def test_worker_lexical_evidence_in_rubric_pairwise_and_report(mode, answer, evidence, expected_overlap, monkeypatch):
+    from types import SimpleNamespace
+
+    execution = rag_answer_quality_execution
+    contexts = [{"text": evidence}]
+    sample = {"input": evidence, "contexts": contexts, "reference_answer": evidence, "expected_behavior": "answer"}
+    config = {
+        "evaluation_mode": mode,
+        "supervision_mode": "pairwise",
+        "candidates": [{"provider": "openai", "model": "example"}],
+    }
+    record = SimpleNamespace(metadata={"run_config": config, "inline_dataset": [sample]})
+    monkeypatch.setattr(execution, "_generate_answer_for_candidate", lambda **kwargs: answer)
+    if mode == "live_end_to_end":
+        monkeypatch.setattr(execution, "_resolve_live_retrieval_request", lambda **kwargs: {"top_k": 1})
+        monkeypatch.setattr(execution, "_resolve_live_contexts", lambda **kwargs: (contexts, "preset"))
+    result = execution.execute_rag_answer_quality_recipe_run(record=record, db=None, user_id="1", service=None)
+    report_inputs = result["metadata"]["recipe_report_inputs"]
+    report = RAGAnswerQualityRecipe().build_report(**report_inputs)
+    scored = report_inputs["candidate_results"][0]["sample_results"][0]
+    assert scored["metrics"]["grounding"] == pytest.approx(expected_overlap)
+    assert scored["metrics"]["answer_relevance"] == pytest.approx(expected_overlap)
+    assert scored["pairwise"]["score"] == pytest.approx(expected_overlap)
+    assert ("hallucinated" in scored["failure_labels"]) == (expected_overlap < 0.65)
+    assert report["candidates"][0]["metrics"]["grounding_gate_passed"] is (expected_overlap >= 0.65)
+
+
+def test_unicode_lexical_units_preserve_ascii_words_and_attached_marks():
+    tokenize = rag_answer_quality_execution._tokenize
+    assert tokenize("It's X-12_TRY. Test123! 1.0") == {"it", "s", "x", "12", "try", "test123", "1", "0"}
+    assert tokenize("أهلاً يا عالَم") == {"أهلاً", "يا", "عالَم"}
+    assert tokenize("東京都") == {"東", "京", "都"}
+    assert tokenize("!!!_") == set()
