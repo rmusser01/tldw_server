@@ -32,6 +32,7 @@ def library(monkeypatch, tmp_path):
     monkeypatch.setitem(routes.settings, "EMBEDDING_CONFIG", {"chroma_client_settings": {"backend": "persistent"}})
     monkeypatch.setattr(routes, "_EXISTING_EMBEDDINGS_PAGE_SIZE", 2, raising=False)
     monkeypatch.setattr(jobs_worker, "invalidate_rag_caches", lambda *args, **kwargs: None)
+    monkeypatch.setattr(media_embeddings._rag_cache, "invalidate_rag_caches", lambda *args, **kwargs: None)
     user = User(id=1, username="owner", is_active=True)
     app = FastAPI()
     app.include_router(routes.router, prefix="/api/v1")
@@ -345,7 +346,6 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
     monkeypatch.setattr(Collection, "get", pause_second_page)
     monkeypatch.setattr(media_embeddings._media_embeddings, "_user_embedding_config", deletion_config)
     monkeypatch.setattr(reprocess, "_generate_embeddings", fake_generation)
-    monkeypatch.setattr(media_embeddings._rag_cache, "invalidate_rag_caches", lambda *args, **kwargs: None)
     with ThreadPoolExecutor(max_workers=3) as pool:
         copying = pool.submit(import_existing, client, dest, media_ids=[mid])
         try:

@@ -1674,7 +1674,19 @@ async def _import_existing_media_embeddings(
         except Exception:  # noqa: BLE001 - preserve the import error if its separate ledger is unavailable
             logger.warning("Could not record failure for vector import batch {}", batch_id)
         if isinstance(exc, asyncio.CancelledError):
+            logger.warning(
+                "Existing media embedding import cancelled for batch {} (store {}, upserted={})",
+                batch_id,
+                store_id,
+                copied,
+            )
             raise
+        logger.exception(
+            "Existing media embedding import failed for batch {} (store {}, upserted={})",
+            batch_id,
+            store_id,
+            copied,
+        )
         raise HTTPException(500, detail={
             "status": "failed", "error": error, "store_id": store_id, "batch_id": batch_id, "upserted": copied,
         }) from exc
