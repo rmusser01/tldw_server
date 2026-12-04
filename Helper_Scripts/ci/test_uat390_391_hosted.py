@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 import yaml
@@ -1373,3 +1373,207 @@ def test_same_driver_plugin_and_collection_share_state(tmp_path, mode, teardown_
     assert identity["shared"] is (mode != "importlib")
     assert capsule["qualified"] is (mode != "importlib" and not teardown_fails)
     assert capsule["phases"][-1]["outcome"] == ("failed" if teardown_fails else "passed")
+
+
+def _install_probe_database_modules(monkeypatch, exports):
+    """Supply only the probe's fixed first-party DB seams; no SDK is replaced."""
+    packages = {}
+    for name, value in exports.items():
+        parts = name.split(".")
+        for index in range(1, len(parts) + 1):
+            key = ".".join(parts[:index])
+            if key not in packages:
+                packages[key] = ModuleType(key)
+                packages[key].__path__ = []
+        if isinstance(value, ModuleType):
+            packages[name] = value
+        else:
+            packages[name].__dict__.update(value)
+    for name, module in packages.items():
+        monkeypatch.setitem(sys.modules, name, module)
+        parent, _, child = name.rpartition(".")
+        if parent:
+            setattr(packages[parent], child, module)
+
+
+def _probe_scope_controls(tmp_path, monkeypatch, *, pg, defect=None, failure=None):
+    """Run the actual probe with real scope semantics and connection-free stores."""
+    path = fixture_source_root() / "tldw_Server_API/app/core/DB_Management/scope_context.py"
+    spec = importlib.util.spec_from_file_location("uat390_probe_content_scope", path)
+    scope = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, scope)
+    spec.loader.exec_module(scope)
+    calls = []
+
+    def record(operation, *args):
+        calls.append((operation, args, scope.get_scope()))
+
+    def opened(operation, value, *args):
+        record(operation, *args)
+        return value
+
+    def read(operation, *args):
+        record(operation, *args)
+        if operation == "media.read" and failure is not None:
+            raise failure
+        current = scope.get_scope()
+        owner = 2 if defect == "wrong-owner" else 1
+        visible = not pg or (current is not None and (current.is_admin or current.user_id == owner))
+        if not visible or (operation == "media.read" and defect == "missing"):
+            return None
+        return {"id": args[-1]}
+
+    def reviews(*, deck_id, status):
+        row = read("reviews.read", deck_id, status)
+        return [row] if row else []
+
+    def media_details(*, db, media_id):
+        row = read("media.read", db, media_id)
+        return {"media": row, "latest_version": None, "keywords": []} if row else None
+
+    async def close_pool():
+        record("auth.close")
+
+    async def get_pool():
+        return opened("auth.open", SimpleNamespace(backend_type="postgresql" if pg else "sqlite", close=close_pool))
+
+    backend_types = SimpleNamespace(
+        POSTGRESQL=SimpleNamespace(value="postgresql"), SQLITE=SimpleNamespace(value="sqlite")
+    )
+    expected = backend_types.POSTGRESQL if pg else backend_types.SQLITE
+    media = SimpleNamespace(backend_type=expected, close_connection=lambda: record("media.close"))
+    chacha = SimpleNamespace(
+        backend_type=expected,
+        get_note_by_id=lambda identity: read("note.read", identity),
+        get_conversation_by_id=lambda identity: read("conversation.read", identity),
+        flashcard_store=SimpleNamespace(
+            get_flashcard=lambda identity: read("card.read", identity), list_flashcard_review_sessions=reviews
+        ),
+        close_all_connections=lambda: record("chacha.close"),
+    )
+    shared = SimpleNamespace(backend_type=backend_types.POSTGRESQL)
+    exports = {
+        "tldw_Server_API.app.core.AuthNZ.database": {"get_db_pool": get_pool},
+        "tldw_Server_API.app.core.Character_Chat.chacha_db_provider": {
+            "create_and_prepare_chacha_db": lambda *args: opened("chacha.open", chacha, *args)
+        },
+        "tldw_Server_API.app.core.DB_Management.DB_Manager": {
+            "validate_postgres_content_backend": lambda: record("content.validate"),
+            "get_content_backend_instance": lambda: opened("content.shared", shared if pg else None),
+            "create_media_database": lambda identity: opened("media.open", media, identity),
+            "shutdown_content_backend": lambda: record("content.close"),
+        },
+        "tldw_Server_API.app.core.DB_Management.backends.base": {"BackendType": backend_types},
+        "tldw_Server_API.app.core.DB_Management.media_db.api": {"get_full_media_details": media_details},
+        "tldw_Server_API.app.core.DB_Management.media_db.runtime.factory": {
+            "assert_postgres_role_cannot_bypass_rls": lambda backend: record("content.role", backend)
+        },
+        "tldw_Server_API.app.core.DB_Management.scope_context": scope,
+        "tldw_Server_API.app.core.Jobs.manager": {
+            "JobManager": lambda: opened("jobs.open", SimpleNamespace(backend="postgres" if pg else "sqlite"))
+        },
+    }
+    _install_probe_database_modules(monkeypatch, exports)
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql" if pg else "sqlite")
+    evidence = {
+        "rowan": {
+            "F-SOURCE": {"id": "101"},
+            "F-DISTRACTOR": {"id": "102"},
+            "qaConversationId": "qa-owned",
+            "chatConversationId": "chat-owned",
+        },
+        "study": {
+            "noteId": "note-owned",
+            "deck": {"id": 201},
+            "savedCards": [{"uuid": f"card-owned-{index}"} for index in range(5)],
+        },
+    }
+    evidence_path, result_path = tmp_path / "probe-input.json", tmp_path / "probe-output.json"
+    evidence_path.write_text(json.dumps(evidence))
+    return SimpleNamespace(
+        driver=driver(),
+        scope=scope,
+        calls=calls,
+        media=media,
+        evidence=evidence_path,
+        result=result_path,
+    )
+
+
+def test_postgres_probe_uses_real_nonadmin_owner_scope(tmp_path, monkeypatch):
+    runtime = _probe_scope_controls(tmp_path, monkeypatch, pg=True)
+    runtime.driver.probe_main(runtime.evidence, runtime.result)
+    observed = {
+        (item.user_id, item.is_admin, tuple(item.org_ids), tuple(item.team_ids), item.session_role)
+        for _, _, item in runtime.calls
+    }
+    assert observed == {(1, False, (), (), None)}
+    assert [(args[0] is runtime.media, args[1]) for name, args, _ in runtime.calls if name == "media.read"] == [
+        (True, 101),
+        (True, 102),
+    ]
+    assert runtime.scope.get_scope() is None
+
+
+def test_sqlite_probe_positive_readback_is_unchanged(tmp_path, monkeypatch):
+    runtime = _probe_scope_controls(tmp_path, monkeypatch, pg=False)
+    runtime.driver.probe_main(runtime.evidence, runtime.result)
+    result = json.loads(runtime.result.read_text())
+    assert result["positiveIdReadback"] is True
+    assert {result[key] for key in ("auth", "media", "notesChatFlashcards", "jobs")} == {"sqlite"}
+    assert [(name, args) for name, args, _ in runtime.calls if name.endswith(".read") and name != "media.read"] == [
+        ("note.read", ("note-owned",)),
+        ("conversation.read", ("qa-owned",)),
+        ("conversation.read", ("chat-owned",)),
+        *[("card.read", (f"card-owned-{index}",)) for index in range(5)],
+        ("reviews.read", (201, "completed")),
+    ]
+
+
+def test_probe_scope_controls_require_the_declared_frozen_pure_source(tmp_path, monkeypatch):
+    monkeypatch.setenv("UAT_SOURCE_ROOT", str(tmp_path / "missing-frozen-source"))
+    with pytest.raises(FileNotFoundError):
+        _probe_scope_controls(tmp_path, monkeypatch, pg=True)
+
+
+@pytest.mark.parametrize("pg,defect", [(False, "missing"), (True, "missing"), (True, "wrong-owner")])
+def test_probe_missing_or_foreign_media_still_refuses_readback(tmp_path, monkeypatch, pg, defect):
+    runtime = _probe_scope_controls(tmp_path, monkeypatch, pg=pg, defect=defect)
+    with pytest.raises(ValueError, match="^Ingested media was not present in the declared engine$"):
+        runtime.driver.probe_main(runtime.evidence, runtime.result)
+    assert not runtime.result.exists()
+    assert [name for name, _, _ in runtime.calls if name.endswith(".close")] == [
+        "media.close",
+        "chacha.close",
+        "content.close",
+    ]
+    assert runtime.scope.get_scope() is None
+
+
+@pytest.mark.parametrize("pg", [False, True])
+def test_probe_restores_prior_scope_and_closes_inside_owner_scope_on_error(tmp_path, monkeypatch, pg):
+    failure = RuntimeError("synthetic readback failure")
+    runtime = _probe_scope_controls(tmp_path, monkeypatch, pg=pg, failure=failure)
+    with runtime.scope.scoped_context(user_id=7, org_ids=(8,), team_ids=(9,)) as prior:
+        with pytest.raises(RuntimeError) as caught:
+            runtime.driver.probe_main(runtime.evidence, runtime.result)
+        assert caught.value is failure
+        assert runtime.scope.get_scope() is prior
+    assert [(name, item.user_id, item.is_admin) for name, _, item in runtime.calls if name.endswith(".close")] == [
+        ("media.close", 1, False),
+        ("chacha.close", 1, False),
+        ("content.close", 1, False),
+    ]
+    assert not runtime.result.exists()
+
+
+@pytest.mark.parametrize("pg", [False, True])
+def test_probe_restores_prior_scope_after_success(tmp_path, monkeypatch, pg):
+    runtime = _probe_scope_controls(tmp_path, monkeypatch, pg=pg)
+    with runtime.scope.scoped_context(user_id=7, org_ids=(8,), team_ids=(9,)) as prior:
+        runtime.driver.probe_main(runtime.evidence, runtime.result)
+        assert runtime.scope.get_scope() is prior
+    assert [(args[0], item.user_id, item.is_admin) for name, args, item in runtime.calls if name == "media.open"] == [
+        ("1", 1, False)
+    ]
+    assert runtime.scope.get_scope() is None

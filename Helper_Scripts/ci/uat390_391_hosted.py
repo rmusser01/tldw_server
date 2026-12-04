@@ -582,67 +582,71 @@ def probe_main(evidence_path: Path, result_path: Path) -> None:
     from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
     from tldw_Server_API.app.core.DB_Management.media_db.api import get_full_media_details
     from tldw_Server_API.app.core.DB_Management.media_db.runtime.factory import assert_postgres_role_cannot_bypass_rls
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 
-    evidence = json.loads(evidence_path.read_text())
-    pg = os.environ["TLDW_CONTENT_DB_BACKEND"] == "postgresql"
-    expected = BackendType.POSTGRESQL if pg else BackendType.SQLITE
-    DB_Manager.validate_postgres_content_backend()
-    shared = DB_Manager.get_content_backend_instance()
-    if pg:
-        if shared is None or shared.backend_type != expected:
-            raise ValueError("Shared PostgreSQL content backend missing")
-        assert_postgres_role_cannot_bypass_rls(shared)
-    media = DB_Manager.create_media_database("1")
-    chacha = create_and_prepare_chacha_db(1, "uat390-391-engine-readback")
-    try:
-        if media.backend_type != expected or chacha.backend_type != expected:
-            raise ValueError("A journey store silently used another engine")
-        rowan, study = evidence["rowan"], evidence["study"]
-        for fixture in ("F-SOURCE", "F-DISTRACTOR"):
-            if not get_full_media_details(db=media, media_id=int(rowan[fixture]["id"])):
-                raise ValueError("Ingested media was not present in the declared engine")
-        if not chacha.get_note_by_id(study["noteId"]):
-            raise ValueError("Source Note was not present in the declared engine")
-        for conversation in (rowan["qaConversationId"], rowan["chatConversationId"]):
-            if not chacha.get_conversation_by_id(conversation):
-                raise ValueError("Conversation was not present in the declared engine")
-        for card in study["savedCards"]:
-            if not chacha.flashcard_store.get_flashcard(card["uuid"]):
-                raise ValueError("Saved card was not present in the declared engine")
-        if not chacha.flashcard_store.list_flashcard_review_sessions(deck_id=study["deck"]["id"], status="completed"):
-            raise ValueError("Completed review session was not present in the declared engine")
-        jobs = JobManager()
-        if jobs.backend != ("postgres" if pg else "sqlite"):
-            raise ValueError("Jobs used an unintended engine")
+    with scoped_context(user_id=1, is_admin=False):
+        evidence = json.loads(evidence_path.read_text())
+        pg = os.environ["TLDW_CONTENT_DB_BACKEND"] == "postgresql"
+        expected = BackendType.POSTGRESQL if pg else BackendType.SQLITE
+        DB_Manager.validate_postgres_content_backend()
+        shared = DB_Manager.get_content_backend_instance()
+        if pg:
+            if shared is None or shared.backend_type != expected:
+                raise ValueError("Shared PostgreSQL content backend missing")
+            assert_postgres_role_cannot_bypass_rls(shared)
+        media = DB_Manager.create_media_database("1")
+        chacha = create_and_prepare_chacha_db(1, "uat390-391-engine-readback")
+        try:
+            if media.backend_type != expected or chacha.backend_type != expected:
+                raise ValueError("A journey store silently used another engine")
+            rowan, study = evidence["rowan"], evidence["study"]
+            for fixture in ("F-SOURCE", "F-DISTRACTOR"):
+                if not get_full_media_details(db=media, media_id=int(rowan[fixture]["id"])):
+                    raise ValueError("Ingested media was not present in the declared engine")
+            if not chacha.get_note_by_id(study["noteId"]):
+                raise ValueError("Source Note was not present in the declared engine")
+            for conversation in (rowan["qaConversationId"], rowan["chatConversationId"]):
+                if not chacha.get_conversation_by_id(conversation):
+                    raise ValueError("Conversation was not present in the declared engine")
+            for card in study["savedCards"]:
+                if not chacha.flashcard_store.get_flashcard(card["uuid"]):
+                    raise ValueError("Saved card was not present in the declared engine")
+            if not chacha.flashcard_store.list_flashcard_review_sessions(
+                deck_id=study["deck"]["id"], status="completed"
+            ):
+                raise ValueError("Completed review session was not present in the declared engine")
+            jobs = JobManager()
+            if jobs.backend != ("postgres" if pg else "sqlite"):
+                raise ValueError("Jobs used an unintended engine")
 
-        async def auth_engine():
-            pool = await get_db_pool()
-            try:
-                return pool.backend_type
-            finally:
-                await pool.close()
+            async def auth_engine():
+                pool = await get_db_pool()
+                try:
+                    return pool.backend_type
+                finally:
+                    await pool.close()
 
-        auth = asyncio.run(auth_engine())
-        if auth not in ({"postgres", "postgresql"} if pg else {"sqlite"}):
-            raise ValueError("AuthNZ used an unintended engine")
-        write_json(
-            result_path,
-            {
-                "auth": auth,
-                "media": expected.value,
-                "notesChatFlashcards": expected.value,
-                "jobs": jobs.backend,
-                "prompts": "isolated-sqlite-only",
-                "chatWorkflows": "sqlite-only-unexercised",
-                "scheduler": "isolated-sqlite-infrastructure",
-                "positiveIdReadback": True,
-            },
-        )
-    finally:
-        media.close_connection()
-        chacha.close_all_connections()
-        DB_Manager.shutdown_content_backend()
+            auth = asyncio.run(auth_engine())
+            if auth not in ({"postgres", "postgresql"} if pg else {"sqlite"}):
+                raise ValueError("AuthNZ used an unintended engine")
+            write_json(
+                result_path,
+                {
+                    "auth": auth,
+                    "media": expected.value,
+                    "notesChatFlashcards": expected.value,
+                    "jobs": jobs.backend,
+                    "prompts": "isolated-sqlite-only",
+                    "chatWorkflows": "sqlite-only-unexercised",
+                    "scheduler": "isolated-sqlite-infrastructure",
+                    "positiveIdReadback": True,
+                },
+            )
+        finally:
+            media.close_connection()
+            chacha.close_all_connections()
+            DB_Manager.shutdown_content_backend()
 
 
 def test_controlled_journeys(request, tmp_path) -> None:
