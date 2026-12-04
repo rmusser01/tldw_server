@@ -416,16 +416,22 @@ async def test_mcts_error_metrics_emit_all_required_labels(monkeypatch, temp_ps_
 @pytest.mark.asyncio
 async def test_named_scorer_cache_includes_actual_provider_without_external_scope():
     calls = []
+    provider_scores = {"ollama": "6", "vllm": "9"}
 
     class Executor:
         async def _call_llm(self, **kwargs):
             calls.append((kwargs["provider"], kwargs["model"]))
-            return {"content": "6", "tokens": 1}
+            return {"content": provider_scores[kwargs["provider"]], "tokens": 1}
 
     scorer = PromptQualityScorer(executor=Executor(), scorer_model="judge")
-    for provider in ("ollama", "ollama", "vllm"):
+    scores = [
         await scorer.score_prompt_async(
-            system_text="Scoring instructions", user_text="Example",
+            system_text="Scoring instructions",
+            user_text="Example",
             model_config={"provider": provider},
         )
+        for provider in ("ollama", "ollama", "vllm")
+    ]
+    assert scores[0] == scores[1]
+    assert scores[2] > scores[0]
     assert calls == [("ollama", "judge"), ("vllm", "judge")]
