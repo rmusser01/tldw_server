@@ -89,3 +89,27 @@ def test_encode_png_with_chara_metadata_with_source_image():
     assert result[-8:-4] == b"IEND"
     # Result should be larger than source (metadata added)
     assert len(result) > len(source_png)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "filename"), [
+    ("星", "星.png"), ('cards/星 "a"\r', '星_"a".png'),
+])
+async def test_png_download_name_and_bytes(name, filename):
+    from types import SimpleNamespace
+    from urllib.parse import quote
+
+    from tldw_Server_API.app.api.v1.endpoints import characters_endpoint as cards
+
+    db = SimpleNamespace(get_character_card_by_id=lambda _: {"name": name})
+    response = await cards.export_character(1, "png", False, db)
+    assert response.media_type == "image/png"
+    assert response.headers["content-disposition"] == (
+        f"""attachment; filename="character.png"; filename*=UTF-8''{quote(filename, safe="")}"""
+    )
+    marker = b"tEXtchara\x00"
+    before, data = response.body.split(marker)
+    length = int.from_bytes(before[-4:]) - len(b"chara\x00")
+    card_json = base64.b64decode(data[:length]).decode()
+    assert json.loads(card_json)["data"]["name"] == name
+    assert response.body == cards._encode_png_with_chara_metadata(None, card_json)
