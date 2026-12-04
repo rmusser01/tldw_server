@@ -520,3 +520,54 @@ def test_legacy_parent_adopts_existing_child_queue_and_pins_new_dispatches(servi
         (0, "high"),
         (1, "generation"),
     ]
+
+
+def test_overlapping_v0_parent_completion_after_partial_failure_restores_full_capacity(service, pack_id):
+    """Completing fanout after an overlapping parent's partial failure must reserve all planned places."""
+    service.item_limit = 2
+    row = service.repo.create_batch(
+        pack_id=pack_id, requested_by_user_id=42, status="queued", total_variants=2, options={"variant_count": 2}
+    )
+    failed = service.repo.fail_batch_fanout_if_active(
+        row["id"],
+        error="second child enqueue failed",
+        planned_count=2,
+        enqueued_count=1,
+        reserved_count=1,
+    )
+    assert (failed["status"], failed["legacy_reserved_count"]) == ("failed", 1)
+    assert service.repo.generation_capacity_used(pack_id) == 1
+
+    completed = service.repo.complete_batch_fanout(
+        row["id"],
+        planned_count=2,
+        enqueued_count=2,
+        total_slots=1,
+    )
+    assert (completed["status"], completed["legacy_reserved_count"]) == ("enqueued", 2)
+    assert service.repo.generation_capacity_used(pack_id) == 2
+    with pytest.raises(ValueError, match="vn_asset_pack_item_limit_exceeded"):
+        service.start_generation(pack_id)
+    assert len(service.repo.list_batches(pack_id)) == 1
+
+
+def test_non_failed_v0_batch_does_not_under_count_capacity_from_stale_legacy_reserved_count(service, pack_id):
+    """Only failed V0 batches may narrow their reserved places via legacy_reserved_count."""
+    service.item_limit = 2
+    row = service.repo.create_batch(
+        pack_id=pack_id, requested_by_user_id=42, status="queued", total_variants=2, options={"variant_count": 2}
+    )
+    service.repo.fail_batch_fanout_if_active(
+        row["id"],
+        error="partial failure",
+        planned_count=2,
+        enqueued_count=1,
+        reserved_count=1,
+    )
+    active = service.repo.update_batch(row["id"], {"status": "processing"})
+    assert active is not None
+    assert (active["status"], active["legacy_reserved_count"]) == ("processing", 1)
+    assert service.repo.generation_capacity_used(pack_id) == 2
+    with pytest.raises(ValueError, match="vn_asset_pack_item_limit_exceeded"):
+        service.start_generation(pack_id)
+    assert len(service.repo.list_batches(pack_id)) == 1
