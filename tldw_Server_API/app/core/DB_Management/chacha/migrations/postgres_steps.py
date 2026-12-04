@@ -2516,17 +2516,30 @@ def _migrate_from_v97_to_v98_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Pins PostgreSQL migration failed version verification.")  # noqa: TRY003
 
 
-def _migrate_from_v98_to_v99_postgres(ctx, conn: Any) -> None:
+def _migrate_from_v99_to_v100_postgres(ctx, conn: Any) -> None:
     """Install namespaced original admission and direct policies in the migration transaction."""
     from ..native_catalog_convergence import install_owner_catalog
 
     install_owner_catalog(conn, postgres=True)
     changed = ctx.backend.execute(
-        "UPDATE db_schema_version SET version = 99 WHERE schema_name = %s AND version = 98",
+        "UPDATE db_schema_version SET version = 100 WHERE schema_name = %s AND version = 99",
         (ctx.schema_name,), connection=conn,
     ).rowcount
     if changed != 1:
         raise SchemaError("Native owner catalog version changed during migration.")
+
+
+def _migrate_from_v99_to_v100_postgres(ctx, conn: Any) -> None:
+    """Store original recipient admission separately from a shared receipt's lease."""
+    from ..shared_chat_catalog_postgres import migrate_shared_chat_admission_postgres
+
+    migrate_shared_chat_admission_postgres(ctx.backend, conn)
+    changed = ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 100 WHERE schema_name = %s AND version = 99",
+        (ctx.schema_name,), connection=conn,
+    ).rowcount
+    if changed != 1:
+        raise SchemaError("Shared chat admission version changed during migration.")
 
 
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
@@ -2561,4 +2574,5 @@ POSTGRES_STEPS: dict[int, str] = {
     96: "_migrate_from_v96_to_v97_postgres",
     97: "_migrate_from_v97_to_v98_postgres",
     98: "_migrate_from_v98_to_v99_postgres",
+    99: "_migrate_from_v99_to_v100_postgres",
 }

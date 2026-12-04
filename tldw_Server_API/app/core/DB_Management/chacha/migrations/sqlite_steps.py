@@ -2549,17 +2549,30 @@ def _migrate_from_v91_to_v92_sqlite(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
-def _migrate_from_v92_to_v93_sqlite(ctx, conn: sqlite3.Connection) -> None:
+def _migrate_from_v93_to_v94_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Install namespaced original admission on the verified December native graph."""
     from ..native_catalog_convergence import install_owner_catalog
 
     install_owner_catalog(conn, postgres=False)
     changed = conn.execute(
-        "UPDATE db_schema_version SET version = 93 WHERE schema_name = ? AND version = 92",
+        "UPDATE db_schema_version SET version = 94 WHERE schema_name = ? AND version = 93",
         (ctx.schema_name,),
     ).rowcount
     if changed != 1:
         raise SchemaError("Native owner catalog version changed during migration.")
+
+
+def _migrate_from_v93_to_v94_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Store original recipient admission separately from a shared receipt's lease."""
+    from ..shared_chat_catalog import migrate_shared_chat_admission_sqlite
+
+    migrate_shared_chat_admission_sqlite(conn)
+    changed = conn.execute(
+        "UPDATE db_schema_version SET version = 94 WHERE schema_name = ? AND version = 93",
+        (ctx.schema_name,),
+    ).rowcount
+    if changed != 1:
+        raise SchemaError("Shared chat admission version changed during migration.")
 
 
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
@@ -2656,4 +2669,5 @@ SQLITE_STEPS: dict[int, str] = {
     90: "_migrate_from_v90_to_v91_sqlite",
     91: "_migrate_from_v91_to_v92_sqlite",
     92: "_migrate_from_v92_to_v93_sqlite",
+    93: "_migrate_from_v93_to_v94_sqlite",
 }
