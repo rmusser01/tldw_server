@@ -7,6 +7,7 @@
 import asyncio
 import os
 import shutil
+from contextlib import suppress
 from typing import Any, Optional
 
 try:
@@ -33,15 +34,6 @@ _OLLAMA_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
 )
 
-_OLLAMA_PROCESS_CONTROL_EXCEPTIONS = (
-    OSError,
-    ValueError,
-    TypeError,
-    RuntimeError,
-    ProcessLookupError,
-    asyncio.TimeoutError,
-)
-
 _OLLAMA_REQUEST_EXCEPTIONS = (
     OSError,
     ValueError,
@@ -65,9 +57,34 @@ def create_async_client(*args, **kwargs):
     return http_utils.create_async_client(*args, **kwargs)
 
 
-async def request_json(*args, **kwargs):
-    """Proxy request_json helper for graceful monkeypatching."""
-    return await http_utils.request_json(*args, **kwargs)
+async def request_json(client, method: str, url: str, *, json: dict[str, Any]) -> dict[str, Any]:
+    """Read one Ollama reply, preserving its status and keeping recovery on this origin."""
+    response = await http_utils.afetch(
+        method=method, url=url, client=client, json=json,
+        retry=http_utils.RetryPolicy(attempts=1), allow_redirects=False,
+    )
+    try:
+        try:
+            result = response.json()
+        except ValueError:
+            result = None
+        status = response.status_code
+        if not 200 <= status < 300:
+            detail = result.get("error") if isinstance(result, dict) else None
+            model = json["model"]
+            missing_messages = ("model not found", f"model '{model}' not found", f'model "{model}" not found')
+            if status == 404 and isinstance(detail, str) and detail.split(",", 1)[0].strip() in missing_messages:
+                raise _ModelMissing("Model not found on the selected Ollama server.")
+            raise InferenceError(f"Ollama API error ({status})")
+        if not isinstance(result, dict) or result.get("error"):
+            raise InferenceError("Ollama returned an invalid or unsuccessful response.")
+        return result
+    finally:
+        await response.aclose()
+
+
+class _ModelMissing(InferenceError):
+    """The selected server reported that the requested model is absent."""
 
 
 async def wait_for_http_ready(base_url: str, timeout_total: float = 30.0, interval: float = 0.5):
@@ -92,42 +109,37 @@ class OllamaHandler(BaseLLMHandler):
         self._serve_host: Optional[str] = None
         self._serve_port: Optional[int] = None
         self._serve_stream_tasks: list[asyncio.Task] = []
+        self._serve_lock = asyncio.Lock()
+        self._serve_loop: asyncio.AbstractEventLoop | None = None
+        self._closing = False
+        self._serve_stderr = bytearray()
 
-    async def _drain_stream(self, stream, label: str) -> None:
-        if stream is None:
-            return
-        try:
-            while True:
-                chunk = await stream.read(1024)
-                if not chunk:
-                    break
-        except asyncio.CancelledError:
-            return
-        except _OLLAMA_NONCRITICAL_EXCEPTIONS:
-            # Best-effort drain; ignore errors
-            return
+    @staticmethod
+    async def _drain_stream(stream, tail: bytearray | None = None) -> None:
+        """Continuously drain a pipe, optionally retaining its last 4 KiB."""
+        if stream is not None:
+            while chunk := await stream.read(4096):
+                if tail is not None:
+                    tail.extend(chunk)
+                    del tail[:-4096]
 
     def _start_stream_drainers(self, process: asyncio.subprocess.Process) -> None:
-        tasks: list[asyncio.Task] = []
-        if getattr(process, "stdout", None) is not None:
-            tasks.append(asyncio.create_task(self._drain_stream(process.stdout, "stdout")))
-        if getattr(process, "stderr", None) is not None:
-            tasks.append(asyncio.create_task(self._drain_stream(process.stderr, "stderr")))
-        if tasks:
-            self._serve_stream_tasks = tasks
+        self._serve_stream_tasks = [
+            asyncio.create_task(self._drain_stream(process.stdout)),
+            asyncio.create_task(self._drain_stream(process.stderr, self._serve_stderr)),
+        ]
 
-    def _stop_stream_drainers(self) -> None:
+    async def _clear_serve_process(self) -> None:
         for task in self._serve_stream_tasks:
             if not task.done():
                 task.cancel()
+        await asyncio.gather(*self._serve_stream_tasks, return_exceptions=True)
         self._serve_stream_tasks = []
+        self._serve_process = None
+        self._serve_host = None
+        self._serve_port = None
+        self._serve_stderr.clear()
 
-    def _clear_serve_process(self, pid: Optional[int] = None) -> None:
-        if self._serve_process and (pid is None or self._serve_process.pid == pid):
-            self._stop_stream_drainers()
-            self._serve_process = None
-            self._serve_host = None
-            self._serve_port = None
     async def is_ollama_installed(self) -> bool:
         """Checks if the 'ollama' executable is available."""
         return await asyncio.to_thread(shutil.which, 'ollama') is not None
@@ -164,39 +176,46 @@ class OllamaHandler(BaseLLMHandler):
             raise ModelDownloadError(msg)
 
         self.logger.info(f"Pulling Ollama model: {model_name}")
+        process = None
+        waiter = None
+        drain = None
+        stderr = bytearray()
+
+        def adopt(child):
+            nonlocal process, waiter, drain
+            process = child
+            waiter = asyncio.create_task(child.wait())
+            drain = asyncio.create_task(self._drain_stream(child.stderr, stderr))
+
         try:
-            # subprocess.run with timeout is blocking, use asyncio.create_subprocess_exec for better async
-            process = await asyncio.create_subprocess_exec(
-                'ollama', 'pull', model_name,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            # Stream output or just wait
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-
-            if process.returncode == 0:
-                self.logger.info(f"Successfully pulled model: {model_name}")
-                return f"Successfully pulled model: {model_name}"
-            else:
-                err_msg = stderr.decode().strip() if stderr else "Unknown error during pull."
-                self.logger.error(f"Failed to pull model '{model_name}': {err_msg}")
-                raise ModelDownloadError(f"Failed to pull model '{model_name}': {err_msg}")
-
-        except asyncio.TimeoutError:
-            self.logger.exception(f"Pulling model '{model_name}' timed out after {timeout}s.")
-            # Attempt to terminate the process if it's still running
-            if process.returncode is None:
-                try:
-                    process.terminate()
-                    await asyncio.wait_for(process.wait(), timeout=5)
-                except _OLLAMA_PROCESS_CONTROL_EXCEPTIONS as e_term:
-                    self.logger.exception(f"Error terminating timed-out ollama pull process: {e_term}")
-                    process.kill()  # Force kill if terminate fails
-                    await process.wait()
+            adopt(await handler_utils.spawn_owned(
+                ["ollama", "pull", model_name],
+                {"stdout": asyncio.subprocess.DEVNULL, "stderr": asyncio.subprocess.PIPE},
+                adopt,
+            ))
+            async with asyncio.timeout(timeout):
+                await asyncio.shield(waiter)
+                await asyncio.shield(drain)
+            if process.returncode != 0:
+                detail = stderr.decode(errors="replace").strip() or "Unknown error"
+                raise ModelDownloadError(f"Failed to pull model '{model_name}': {detail}")
+            return f"Successfully pulled model: {model_name}"
+        except TimeoutError:
             raise ModelDownloadError(f"Failed to pull model '{model_name}': Operation timed out.") from None
-        except _OLLAMA_NONCRITICAL_EXCEPTIONS as e:
-            self.logger.exception(f"Unexpected error in pull_ollama_model: {e}")
-            raise ModelDownloadError(f"Failed to pull model '{model_name}': {e}") from e
+        except _OLLAMA_NONCRITICAL_EXCEPTIONS as exc:
+            raise ModelDownloadError(f"Failed to pull model '{model_name}': {exc}") from exc
+        finally:
+            if process is not None:
+                async def finish_pull():
+                    try:
+                        if process.returncode is None:
+                            await self._terminate_managed_process(process, waiter)
+                    finally:
+                        if not drain.done():
+                            drain.cancel()
+                        await asyncio.gather(drain, return_exceptions=True)
+
+                await handler_utils.await_owned_worker(finish_pull())
 
     async def serve_model(self, model_name: str, port: Optional[int] = None, host: str = "127.0.0.1") -> dict[str, Any]:
         """
@@ -206,15 +225,31 @@ class OllamaHandler(BaseLLMHandler):
         This function will ensure `ollama serve` is running.
         Returns a dictionary with server status and PID if started.
         """
+        loop = asyncio.get_running_loop()
+        if (self._serve_lock.locked() or self._serve_process is not None) and self._serve_loop is not loop:
+            raise ServerError("Managed Ollama server belongs to another event loop.")
+        self._serve_loop = loop
+        async with self._serve_lock:
+            if self._closing:
+                raise ServerError("Ollama manager is shutting down.")
+            port = port or self.config.default_port
+            if self._serve_process is not None:
+                if self._serve_process.returncode is None:
+                    if (self._serve_host, self._serve_port) != (host, port):
+                        raise ServerError("A managed Ollama server is already running on another address.")
+                    return {"status": "already_running", "pid": self._serve_process.pid, "host": host, "port": port}
+                await self._release_server()
+            return await self._start_server(host, port)
+
+    async def _start_server(self, host: str, port: int) -> dict[str, Any]:
         if not await self.is_ollama_installed():
             msg = "Ollama is not installed."
             self.logger.error(msg)
             raise ServerError(msg)
 
-        port = port or self.config.default_port
         client_host = handler_utils.resolve_client_host(host)
         ollama_env = os.environ.copy()
-        ollama_env["OLLAMA_HOST"] = f"{host}:{port}"
+        ollama_env["OLLAMA_HOST"] = f"{handler_utils.format_host_for_url(host)}:{port}"
 
         # Check if ollama serve is already running with the specified host/port
         # Use retry loop to handle race conditions in port detection
@@ -252,68 +287,67 @@ class OllamaHandler(BaseLLMHandler):
                         await asyncio.sleep(0.5 * (attempt + 1))  # Backoff
 
         self.logger.info(f"Starting Ollama server on {host}:{port}. Models will be loaded on demand.")
-        try:
-            # Start the Ollama server. It daemonizes by default on some systems.
-            # For library use, running it explicitly and capturing PID is better if possible.
-            # `ollama serve` itself often detaches.
-            # We might need a wrapper or expect it to be run via systemd.
-            # For now, we'll launch it. If it detaches, stopping it by PID here is hard.
-            cmd = ['ollama', 'serve']
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                env=ollama_env,
-                stdout=asyncio.subprocess.PIPE,  # Or DEVNULL if we don't care about its output after start
-                stderr=asyncio.subprocess.PIPE
-            )
-            # Confirm server is up by polling common Ollama endpoints
-            ready = await wait_for_http_ready(
-                handler_utils.build_base_url(client_host, port),
-                timeout_total=30.0,
-                interval=0.5,
-            )
 
-            if process.returncode is not None and process.returncode != 0:
-                stderr_output = (await process.stderr.read()).decode() if process.stderr else "Unknown error"
-                self.logger.error(f"Failed to start Ollama server: {stderr_output}")
-                raise ServerError(f"Failed to start Ollama server: {stderr_output}")
-
-            if not ready:
-                stderr_output = ""
-                if process.returncode is not None and process.stderr:
-                    stderr_output = (await process.stderr.read()).decode() or "Unknown error"
-                self.logger.error(
-                    f"Ollama server did not become ready on {host}:{port}. {stderr_output}".strip()
-                )
-                if process.returncode is None:
-                    try:
-                        process.terminate()
-                        await asyncio.wait_for(process.wait(), timeout=5)
-                    except _OLLAMA_PROCESS_CONTROL_EXCEPTIONS:
-                        try:
-                            process.kill()
-                            await process.wait()
-                        except _OLLAMA_PROCESS_CONTROL_EXCEPTIONS:
-                            pass
-                raise ServerError("Ollama server did not become ready in time.")
-
-            # Try to find the PID if it daemonized
-            # This is OS-dependent and fragile.
-            # Best if `ollama serve` had a `--no-daemon` and `--pidfile` option.
-            pid = process.pid
-            self.logger.info(f"Ollama server process started with PID {pid} on {host}:{port}. May run in background.")
+        def adopt(process):
             self._serve_process = process
             self._serve_host = host
-            self._serve_port = int(port)
+            self._serve_port = port
             self._start_stream_drainers(process)
-            return {"status": "started", "pid": pid, "host": host, "port": port}
 
+        started = False
+        try:
+            process = await handler_utils.spawn_owned(
+                ["ollama", "serve"],
+                {"env": ollama_env, "stdout": asyncio.subprocess.PIPE, "stderr": asyncio.subprocess.PIPE},
+                adopt,
+            )
+            adopt(process)
+            ready = await wait_for_http_ready(handler_utils.build_base_url(client_host, port))
+            if process.returncode is not None:
+                detail = self._serve_stderr.decode(errors="replace").strip()
+                raise ServerError(f"Ollama server exited during startup ({process.returncode}): {detail}")
+            if not ready:
+                raise ServerError("Ollama server did not become ready in time.")
+            started = True
+            return {"status": "started", "pid": process.pid, "host": host, "port": port}
         except FileNotFoundError:
-            msg = "Ollama executable not found."
-            self.logger.exception(msg)
-            raise ServerError(msg) from None
-        except _OLLAMA_NONCRITICAL_EXCEPTIONS as e:
-            self.logger.exception(f"Error starting Ollama server: {e}")
-            raise ServerError(f"Error starting Ollama server: {e}") from e
+            raise ServerError("Ollama executable not found.") from None
+        except _OLLAMA_NONCRITICAL_EXCEPTIONS as exc:
+            raise ServerError(f"Error starting Ollama server: {exc}") from exc
+        finally:
+            if not started and self._serve_process is not None:
+                await handler_utils.await_owned_worker(self._release_server())
+
+    async def _release_server(self) -> None:
+        if self._serve_process is not None:
+            await self._terminate_managed_process(self._serve_process)
+            await self._clear_serve_process()
+
+    async def shutdown_owned(self) -> None:
+        """Finish startup, then reap the owned server on its subprocess event loop."""
+        self._closing = True
+        async with self._serve_lock:
+            await handler_utils.await_owned_worker(self._release_server())
+
+    def cleanup_on_exit(self) -> asyncio.Task | None:
+        """Bridge the application's synchronous shutdown worker to the subprocess loop."""
+        self._closing = True
+        loop = self._serve_loop
+        if loop is None or (self._serve_process is None and not self._serve_lock.locked()):
+            return None
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        if current_loop is loop:
+            return loop.create_task(self.shutdown_owned())
+        if loop.is_running():
+            asyncio.run_coroutine_threadsafe(self.shutdown_owned(), loop).result()
+        elif not loop.is_closed():
+            loop.run_until_complete(self.shutdown_owned())
+        else:
+            raise ServerError("Close the managed Ollama server before closing its event loop.")
+        return None
 
     async def stop_server(self, pid: Optional[int] = None, port: Optional[int] = None) -> str:
         """
@@ -321,72 +355,42 @@ class OllamaHandler(BaseLLMHandler):
         PID and port stops are limited to the process started by this handler.
         External Ollama services should be managed by their owning service manager.
         """
-        if not await self.is_ollama_installed():
-            return "Ollama is not installed."
-
-        if pid:
-            self.logger.info(f"Attempting to stop Ollama server with PID {pid}")
-            if not self._serve_process or self._serve_process.pid != pid:
-                return f"No managed Ollama server found with PID {pid}"
+        async with self._serve_lock:
             process = self._serve_process
+            if pid:
+                if process is None or process.pid != pid:
+                    return f"No managed Ollama server found with PID {pid}"
+                target = f"PID {pid}"
+                success = f"Attempted to stop Ollama server with PID {pid}"
+            elif port:
+                if process is None or self._serve_port != int(port):
+                    return f"No managed Ollama server found on port {port}"
+                target = f"on port {port}"
+                success = f"Attempted to stop Ollama server (PID {process.pid}) on port {port}"
+            else:
+                return "General 'ollama stop' for a server is not a standard command. Please provide PID or manage via system services."
             try:
-                await self._terminate_managed_process(process)
-                self._clear_serve_process(pid)
-                return f"Attempted to stop Ollama server with PID {pid}"
-            except ProcessLookupError:
-                self.logger.warning(f"No process found with PID {pid}")
-                self._clear_serve_process(pid)
-                return f"No process found with PID {pid}"
-            except _OLLAMA_NONCRITICAL_EXCEPTIONS as e:
-                self.logger.error(f"Error stopping Ollama server PID {pid}")
-                return f"Error stopping Ollama server PID {pid}"
-        elif port:
-            self.logger.info(f"Attempting to stop Ollama server listening on port {port}")
-            if (
-                not self._serve_process
-                or self._serve_port is None
-                or int(port) != int(self._serve_port)
-            ):
-                return f"No managed Ollama server found on port {port}"
-            process = self._serve_process
-            managed_pid = process.pid
-            try:
-                await self._terminate_managed_process(process)
-                self._clear_serve_process(managed_pid)
-                return f"Attempted to stop Ollama server (PID {managed_pid}) on port {port}"
-            except ProcessLookupError:
-                self.logger.warning(f"No process found with PID {managed_pid}")
-                self._clear_serve_process(managed_pid)
-                return f"No process found with PID {managed_pid}"
+                await handler_utils.await_owned_worker(self._release_server())
             except _OLLAMA_NONCRITICAL_EXCEPTIONS:
-                self.logger.error(f"Error stopping Ollama server on port {port}")
-                return f"Error stopping Ollama server on port {port}"
-        else:
-            # General stop command `ollama stop` - this might not exist or work as expected for `ollama serve`
-            # `ollama ps` and then finding the server PID might be more reliable if `ollama stop` isn't for `serve`
-            self.logger.info("Attempting to stop the main Ollama application/service (if running).")
-            # The 'ollama stop' command usually refers to stopping a model being run, not 'ollama serve'
-            # For 'ollama serve', typically pkill or systemctl is used if managed.
-            # This is a best-effort and might not stop a detached `ollama serve`.
-            # stdout, stderr = await self._run_subprocess(['ollama', 'stop']) # This command does not exist
-            # self.logger.info(f"Ollama stop command output: {stdout}")
-            return "General 'ollama stop' for a server is not a standard command. Please provide PID or manage via system services."
+                self.logger.exception(f"Error stopping Ollama server {target}")
+                return f"Error stopping Ollama server {target}"
+            return success
 
-    async def _terminate_managed_process(self, process: asyncio.subprocess.Process) -> None:
-        """Terminate only the subprocess object owned by this handler."""
-        if process.returncode is not None:
-            return
+    async def _terminate_managed_process(
+        self, process: asyncio.subprocess.Process, waiter: asyncio.Task | None = None,
+    ) -> None:
+        """Terminate and reap the subprocess while its output drains."""
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.terminate()
+        if waiter is None:
+            waiter = asyncio.create_task(process.wait())
         try:
-            process.terminate()
-            self.logger.info(f"Sent SIGTERM to managed Ollama process {process.pid}")
-            await asyncio.wait_for(process.wait(), timeout=5)
-            self.logger.info(f"Managed Ollama process {process.pid} terminated gracefully.")
-        except asyncio.TimeoutError:
-            self.logger.warning(
-                f"Managed Ollama process {process.pid} did not terminate after SIGTERM, sending SIGKILL."
-            )
-            process.kill()
-            await asyncio.wait_for(process.wait(), timeout=5)
+            await asyncio.wait_for(asyncio.shield(waiter), timeout=5)
+        except TimeoutError:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await waiter
 
     async def inference(self, model_name: str, prompt: str, system_message: Optional[str] = None,
                         port: Optional[int] = None, host: str = "127.0.0.1",
@@ -398,27 +402,8 @@ class OllamaHandler(BaseLLMHandler):
         """
         port = port or self.config.default_port
         client_host = handler_utils.resolve_client_host(host)
-        api_url = f"{handler_utils.build_base_url(client_host, port)}/api/generate"
-
-        # Pull model if not available, with configurable retry logic
-        if not await self.is_model_available(model_name):
-            max_pull_retries = getattr(self.config, "max_pull_retries", 2)
-            last_error = None
-            for attempt in range(max_pull_retries):
-                try:
-                    self.logger.info(f"Model {model_name} not available locally. Pulling (attempt {attempt + 1}/{max_pull_retries})...")
-                    await self.pull_model(model_name)
-                    last_error = None
-                    break
-                except ModelDownloadError as e:
-                    last_error = e
-                    if attempt < max_pull_retries - 1:
-                        backoff_time = 1.0 * (attempt + 1)
-                        self.logger.warning(f"Pull attempt {attempt + 1} failed: {e}. Retrying in {backoff_time}s...")
-                        await asyncio.sleep(backoff_time)
-            if last_error:
-                raise InferenceError(f"Model {model_name} not found and could not be pulled after {max_pull_retries} attempts: {last_error}")
-
+        base_url = handler_utils.build_base_url(client_host, port)
+        api_url = f"{base_url}/api/generate"
         payload = {
             "model": model_name,
             "prompt": prompt,
@@ -436,43 +421,38 @@ class OllamaHandler(BaseLLMHandler):
             f"system={'yes' if system_message else 'no'}, options_keys={options_keys})"
         )
         async with create_async_client() as client:
-            try:
-                result = await request_json(client, "POST", api_url, json=payload)
-                self.logger.debug(f"Ollama inference successful for {model_name}.")
-                return result
-            except _OLLAMA_REQUEST_EXCEPTIONS as e:
-                status = http_utils.get_http_status_from_exception(e)
-                if status is not None:
-                    text = http_utils.get_http_error_text(e)
-                    self.logger.exception(f"Ollama API error ({status}): {text}")
-                    # Attempt model pull on 404 or message indicating not found
-                    if status == 404 or (isinstance(text, str) and "model not found" in text.lower()):
-                        self.logger.info(f"Model {model_name} not found on server, attempting to pull.")
-                        try:
-                            await self.pull_model(model_name)
-                            # retry once
-                            return await request_json(client, "POST", api_url, json=payload)
-                        except ModelDownloadError as e_pull:
-                            raise InferenceError(
-                                f"Model {model_name} could not be pulled: {e_pull}. Original API error: {text}") from e_pull
-                    raise InferenceError(f"Ollama API error ({status}): {text}") from e
-                # Likely connection error; attempt to start server then retry
-                self.logger.exception(f"Could not connect to Ollama server at {api_url}: {e}")
-                self.logger.info("Attempting to start Ollama server...")
+            started = False
+            pulled = False
+            while True:
                 try:
-                    await self.serve_model(model_name, port=port, host=host)
-                    ready = await wait_for_http_ready(
-                        handler_utils.build_base_url(client_host, port),
-                        timeout_total=30.0,
-                        interval=0.5,
-                    )
-                    if not ready:
-                        raise InferenceError("Ollama server did not become ready in time")
                     return await request_json(client, "POST", api_url, json=payload)
-                except ServerError as se:
-                    raise InferenceError(f"Could not start or connect to Ollama server: {se}") from se
-                except _OLLAMA_REQUEST_EXCEPTIONS as e_retry:
-                    raise InferenceError(f"Failed to perform inference after server start attempt: {e_retry}") from e_retry
+                except _ModelMissing:
+                    if pulled:
+                        raise
+                    pulled = True
+                    try:
+                        async with asyncio.timeout(300):
+                            pull = await request_json(
+                                client, "POST", f"{base_url}/api/pull", json={"model": model_name, "stream": False},
+                            )
+                            if pull.get("status") != "success":
+                                raise InferenceError("Ollama did not confirm the model pull.")
+                    except (InferenceError, *_OLLAMA_REQUEST_EXCEPTIONS) as exc:
+                        raise InferenceError(f"Could not pull model '{model_name}' on the selected server.") from exc
+                except (NetworkError, RetryExhaustedError) as exc:
+                    status = http_utils.get_http_status_from_exception(exc)
+                    if status or started or pulled:
+                        raise InferenceError(f"Ollama inference failed: {exc}") from exc
+                    started = True
+                    try:
+                        server = await self.serve_model(model_name, port=port, host=host)
+                        if server["status"] == "port_in_use":
+                            raise InferenceError("Ollama port is occupied by another service.")
+                        if server["status"] == "already_running" and not await wait_for_http_ready(base_url):
+                            raise InferenceError("Ollama server did not become ready in time")
+                    except ServerError as start_error:
+                        raise InferenceError(f"Could not start or connect to Ollama server: {start_error}") from start_error
+
 
 #
 # End of Ollama_Handler.py
