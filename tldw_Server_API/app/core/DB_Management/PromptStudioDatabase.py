@@ -2,12 +2,13 @@
 # Database management for Prompt Studio feature
 # Extends PromptsDatabase to add Prompt Studio specific functionality
 
+import asyncio
 import json
 import os
 import re
 import sqlite3
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from configparser import ConfigParser
 from contextlib import contextmanager, suppress
 from datetime import datetime
@@ -340,6 +341,27 @@ class PromptStudioBackendConnectionWrapper:
         return getattr(self.raw_connection, "closed", False)
 
 
+def _current_write_task() -> Optional[asyncio.Task[Any]]:
+    """Identify an async caller inside the current thread, if one is running."""
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
+@contextmanager
+def _nested_transaction(conn: Any) -> Iterator[Any]:
+    """Keep a nested operation on its caller's connection and undo only its own work."""
+    conn.execute("SAVEPOINT prompt_studio_nested")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK TO prompt_studio_nested")
+        raise
+    finally:
+        conn.execute("RELEASE prompt_studio_nested")
+
+
 class PromptStudioBackendManagedTransaction:
     """Context manager leveraging the backend's native transaction handling."""
 
@@ -514,16 +536,29 @@ class BackendPromptStudioDatabaseBase:
     def close(self) -> None:
         self.close_connection()
 
+    @property
+    def _active_write_connection(self) -> Optional[PromptStudioBackendConnectionWrapper]:
+        """Return the caller's explicit transaction, independent of the cached reader."""
+        writers = getattr(self._local, "write_connections", None)
+        return writers.get(_current_write_task()) if writers else None
+
     @contextmanager
     def transaction(self) -> Iterable[PromptStudioBackendConnectionWrapper]:
-        ctx = PromptStudioBackendManagedTransaction(self)
-        conn = ctx.__enter__()
-        try:
-            yield conn
-            ctx.__exit__(None, None, None)
-        except Exception as exc:  # noqa: BLE001
-            ctx.__exit__(exc.__class__, exc, exc.__traceback__)
-            raise
+        owner = self._active_write_connection
+        if owner is not None:
+            with _nested_transaction(owner) as conn:
+                yield conn
+            return
+        writers = getattr(self._local, "write_connections", None)
+        if writers is None:
+            self._local.write_connections = writers = {}
+        task = _current_write_task()
+        with PromptStudioBackendManagedTransaction(self) as conn:
+            writers[task] = conn
+            try:
+                yield conn
+            finally:
+                del writers[task]
 
     # --- Query preparation helpers ---
     def _prepare_backend_statement(
@@ -560,7 +595,7 @@ class BackendPromptStudioDatabaseBase:
         *,
         connection: Optional[PromptStudioBackendConnectionWrapper] = None,
     ) -> PromptStudioBackendCursorWrapper:
-        conn = connection or self.get_connection()
+        conn = connection or self._active_write_connection or self.get_connection()
         cursor = conn.cursor()
         return cursor.execute(query, params)
 
@@ -571,7 +606,7 @@ class BackendPromptStudioDatabaseBase:
         *,
         connection: Optional[PromptStudioBackendConnectionWrapper] = None,
     ) -> PromptStudioBackendCursorWrapper:
-        conn = connection or self.get_connection()
+        conn = connection or self._active_write_connection or self.get_connection()
         cursor = conn.cursor()
         return cursor.executemany(query, params_list)
 
@@ -1018,6 +1053,36 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         "004_prompt_studio_fts.sql",
         "006_prompt_studio_structured_prompts.sql",
     )
+
+    def get_connection(self) -> sqlite3.Connection:
+        """Keep another async task from observing or joining the current writer."""
+        conn = super().get_connection()
+        if (
+            conn.in_transaction
+            and hasattr(self._local, "write_task")
+            and self._local.write_task is not _current_write_task()
+        ):
+            raise ConflictError("Another operation owns this SQLite write transaction")  # noqa: TRY003
+        return conn
+
+    @property
+    def _active_write_connection(self) -> Optional[sqlite3.Connection]:
+        conn = self.get_connection()
+        return conn if conn.in_transaction else None
+
+    @contextmanager
+    def transaction(self) -> Iterable[sqlite3.Connection]:
+        owner = self._active_write_connection
+        if owner is not None:
+            with _nested_transaction(owner) as conn:
+                yield conn
+            return
+        with super().transaction() as conn:
+            self._local.write_task = _current_write_task()
+            try:
+                yield conn
+            finally:
+                del self._local.write_task
 
     def _sqlite_journal_mode(self) -> str | None:
         if self.is_memory_db:
