@@ -1754,6 +1754,7 @@ def test_ongoing_activation_and_purge_requests_are_strict() -> None:
             "device_id": "device_0123456789abcdef",
             "request_id": "request_0123456789abcdef",
             "expected_purge_generation": 0,
+            "expected_manifest_version": "manifest_0123456789abcdef",
             "idempotency_key": "purge_0123456789abcdef",
             "signature": "s" * 32,
         }
@@ -1761,6 +1762,11 @@ def test_ongoing_activation_and_purge_requests_are_strict() -> None:
 
     assert acknowledgment.personal_context_exchange.ongoing_sync_version == 1
     assert purge.expected_purge_generation == 0
+    assert purge.expected_manifest_version == "manifest_0123456789abcdef"
+    with pytest.raises(ValidationError, match="expected_manifest_version"):
+        SyncPersonalContextPurgeRequest.model_validate(
+            purge.model_dump(exclude={"expected_manifest_version"})
+        )
     with pytest.raises(ValidationError):
         SyncPersonalContextActivationAcknowledgeRequest.model_validate(
             {

@@ -5,7 +5,7 @@
 import asyncio
 import json
 from dataclasses import asdict
-from typing import Any
+from typing import Annotated, Any
 
 #
 # 3rd-party imports
@@ -13,6 +13,7 @@ from fastapi import (
     APIRouter,
     Body,
     Depends,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -20,8 +21,9 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 from loguru import logger
-from pydantic import ValidationError
+from pydantic import BeforeValidator, ValidationError
 
+import tldw_Server_API.app.core.Sync.v2.factory as _factory
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     User,
     check_rate_limit,
@@ -102,7 +104,10 @@ from tldw_Server_API.app.api.v1.schemas.sync_v2_models import (
     SyncV2Envelope,
     SyncV2EnvelopeResponse,
 )
-from tldw_Server_API.app.core.Sync.server_sync_processor import ServerSyncProcessor  # noqa: F401 - re-exported for callers of the old path
+from tldw_Server_API.app.core.DB_Management.Personal_Context_Repository import PurgeRequestIdentity
+from tldw_Server_API.app.core.Sync.server_sync_processor import (
+    ServerSyncProcessor,  # noqa: F401 - re-exported for callers of the old path
+)
 from tldw_Server_API.app.core.Sync.v2.errors import (
     SyncIdempotencyConflictError,
     SyncInvalidDomainError,
@@ -127,7 +132,6 @@ from tldw_Server_API.app.core.Sync.v2.security import (
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
-import tldw_Server_API.app.core.Sync.v2.factory as _factory
 
 #
 #
@@ -240,6 +244,10 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
                 status.HTTP_409_CONFLICT,
                 "Personal Context purge generation is stale.",
             ),
+            "personal_context_purge_acknowledgment_required": (
+                status.HTTP_409_CONFLICT,
+                "Personal Context purge must be acknowledged before linking.",
+            ),
             "personal_context_link_unavailable": (
                 status.HTTP_409_CONFLICT,
                 "Personal Context bootstrap link is unavailable.",
@@ -286,10 +294,27 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
         return HTTPException(status_code=status_code, detail=detail)
     if isinstance(exc, SyncStoreError):
         lowered = str(exc).lower()
-        if lowered == "personal_context_ongoing_sync_unavailable":
+        if lowered in {
+            "personal_context_purge_ack_signature_invalid",
+            "personal_context_purge_ack_signature_malformed",
+            "personal_context_purge_ack_signature_required",
+        }:
+            return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": lowered})
+        if lowered in {
+            "personal_context_purge_barrier_unavailable",
+            "personal_context_purge_retention_pending",
+        }:
+            return HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"code": lowered, "retryable": True},
+            )
+        if lowered in {
+            "personal_context_ongoing_sync_unavailable",
+            "personal_context_purge_acknowledgment_required",
+        }:
             return HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail={"code": "personal_context_ongoing_sync_unavailable"},
+                detail={"code": lowered},
             )
         if "personal_context_activation_required" in lowered:
             return HTTPException(
@@ -1221,11 +1246,13 @@ def approve_sync_v2_device_authorization(
     "/device-acknowledgments",
     response_model=SyncDeviceAcknowledgmentsResponse,
     summary="Record Sync v2 device application and blob acknowledgments",
+    responses={403: {"description": "Signed Personal Context purge acknowledgment proof was refused."}},
 )
 def acknowledge_sync_v2_device_state(
     request: SyncDeviceAcknowledgmentsRequest,
     user: User = Depends(get_request_user),
     service: SyncV2Service = Depends(get_sync_v2_service),
+    purge_signature: Annotated[str | None, Header(alias="X-TLDW-Personal-Context-Purge-Ack")] = None,
 ):
     try:
         acknowledgments = service.acknowledge_device_state(
@@ -1266,6 +1293,7 @@ def acknowledge_sync_v2_device_state(
                 )
                 for ack in request.blob_id_acks
             ],
+            **({"purge_signature": purge_signature} if purge_signature is not None else {}),
         )
     except Exception as exc:
         raise _safe_sync_v2_http_error(
@@ -1965,23 +1993,85 @@ def acknowledge_personal_context_activation(
     return SyncPersonalContextActivationAcknowledgeResponse(receipt=receipt, personal_context_exchange=proof)
 
 
+def _require_ascii_purge_signature(payload: Any) -> Any:
+    # Reject malformed encoding before model validation can echo the signature.
+    signature = payload.get("signature") if isinstance(payload, dict) else None
+    if isinstance(signature, str) and not signature.isascii():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "personal_context_purge_signature_invalid"},
+        )
+    return payload
+
+
 @router.post(
     "/personal-context/purge",
     response_model=SyncPersonalContextPurgeResponse,
     summary="Purge Personal Context through Sync v2",
+    responses={
+        403: {"description": "Device authorization or signature verification failed."},
+        409: {"description": "Purge lineage is stale or the signed request identity conflicts."},
+    },
     dependencies=[Depends(check_rate_limit)],
 )
 def purge_personal_context_everywhere(
-    request: SyncPersonalContextPurgeRequest,
+    request: Annotated[
+        SyncPersonalContextPurgeRequest, Body(), BeforeValidator(_require_ascii_purge_signature)
+    ],
+    user: User = Depends(get_request_user),
     service: SyncV2Service = Depends(get_sync_v2_service),
 ) -> SyncPersonalContextPurgeResponse:
-    """Reserve the signed versioned purge route until the purge owner is ready."""
+    """Submit an explicit signed delete-everywhere request to the Sync owner."""
 
-    del request, service
-    raise HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail={"code": "personal_context_ongoing_sync_unavailable"},
+    user_id = _sync_user_id(user)
+    identity = PurgeRequestIdentity(
+        dataset_id=request.dataset_id,
+        device_id=request.device_id,
+        request_id=request.request_id,
+        expected_purge_generation=request.expected_purge_generation,
+        expected_manifest_version=request.expected_manifest_version,
+        idempotency_key=request.idempotency_key,
     )
+    try:
+        receipt = service.purge_personal_context_everywhere(
+            user_id=user_id, identity=identity, signature=request.signature,
+        )
+    except SyncStoreError as exc:
+        code = str(exc)
+        if code in {
+            "personal_context_purge_signature_invalid",
+            "personal_context_purge_device_key_unavailable",
+            "personal_context_purge_device_not_linked",
+        }:
+            raise HTTPException(status_code=403, detail={"code": code}) from None
+        if code == "personal_context_purge_dataset_invalid":
+            raise HTTPException(status_code=404, detail={"code": code}) from None
+        if code == "personal_context_purge_generation_stale":
+            raise HTTPException(status_code=409, detail={"code": code}) from None
+        if code == "personal_context_purge_multiple_bindings":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": code, "message": "Use confirmed server deletion for multiple retained datasets."},
+            ) from None
+        if code == "personal_context_purge_replica_upgrade_required":
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": code,
+                    "message": "Upgrade or revoke replicas that cannot acknowledge signed deletion.",
+                },
+            ) from None
+        if code == "personal_context_purge_reconfirmation_required":
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": code,
+                    "retryable": False,
+                    "message": "Refresh Personal Context and explicitly reconfirm delete-everywhere.",
+                },
+            ) from None
+        raise _safe_sync_v2_http_error(exc, user_id=user_id, dataset_id=request.dataset_id) from exc
+    return SyncPersonalContextPurgeResponse(receipt=asdict(receipt))
 
 
 @router.get(

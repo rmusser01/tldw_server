@@ -1396,8 +1396,9 @@ class SyncPersonalContextPurgeRequest(BaseModel):
     device_id: StrictStr = Field(min_length=1, max_length=128)
     request_id: StrictStr = Field(min_length=16, max_length=128)
     expected_purge_generation: StrictInt = Field(ge=0)
+    expected_manifest_version: StrictStr = Field(min_length=1, max_length=128)
     idempotency_key: StrictStr = Field(min_length=16, max_length=128)
-    signature: StrictStr = Field(min_length=32, max_length=512)
+    signature: StrictStr = Field(min_length=32, max_length=1024)
 
 
 class SyncPersonalContextPurgeResponse(BaseModel):

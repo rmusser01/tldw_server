@@ -190,6 +190,10 @@ from .security import (
 )
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.Personal_Context_Repository import (
+        PurgeRequestIdentity,
+        PurgeRequestReceipt,
+    )
     from tldw_Server_API.app.core.Personalization.personal_context_publication import (
         AuthorityStageReceipt,
         CanonicalApplyReceipt,
@@ -1922,6 +1926,50 @@ class SyncV2Service:
                 raise SyncStoreError("Personal Context authority receipt is invalid")
         return ingress_cursor, canonical_receipt, resolved_sync_receipt
 
+    def _personal_context_relay_dataset(
+        self, *, user_id: str, dataset_id: str, row: object, compensation: bool = False,
+    ) -> SyncDataset:
+        """An archive may finish only its exact previously authorized signed relay."""
+
+        dataset = self.store.get_dataset(dataset_id, owner_user_id=user_id)
+        if dataset is not None and dataset.scope_type == "personal":
+            if dataset.archived_at is None:
+                return dataset
+            state = dataset.metadata.get("personal_context")
+            if isinstance(state, Mapping):
+                profile_id, generation = state.get("profile_id"), state.get("purge_generation")
+                fence = state.get("signed_purge_fence")
+                if (
+                    isinstance(profile_id, str)
+                    and type(generation) is int
+                    and isinstance(fence, Mapping)
+                    and getattr(row, "profile_id", None) == profile_id
+                ):
+                    canonical = self._personal_context_service_for_user(user_id)
+                    signed = canonical.current_signed_purge_barrier(
+                        profile_id, purge_generation=generation,
+                    )
+                    if (
+                        signed is not None
+                        and signed.initiating_dataset_id == dataset_id
+                        and signed.envelope_id == fence.get("barrier_envelope_id")
+                        and (
+                            (
+                                compensation
+                                and type(getattr(row, "purge_generation", None)) is int
+                                and row.purge_generation < generation
+                            )
+                            or (
+                                not compensation
+                                and getattr(row, "domain", None) == "personal_context.purge"
+                                and getattr(row, "role", None) == "purge_barrier"
+                                and getattr(row, "deterministic_envelope_id", None) == signed.envelope_id
+                            )
+                        )
+                    ):
+                        return dataset
+        return self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
+
     def stage_personal_context_authority(
         self,
         row: object,
@@ -1937,7 +1985,7 @@ class SyncV2Service:
 
         from .server_origin import insert_personal_context_authority
 
-        dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
+        dataset = self._personal_context_relay_dataset(user_id=user_id, dataset_id=dataset_id, row=row)
         domain = str(getattr(row, "domain", ""))
         if domain not in PERSONAL_CONTEXT_SYNC_DOMAINS:
             raise PersonalContextAuthoritySourceError("Personal Context authority source is invalid")
@@ -2122,7 +2170,42 @@ class SyncV2Service:
                             "purge_generation": purge_generation,
                         },
                     )
-                    outcome = self._evaluate_envelope(dataset, envelope)
+                    signed_matches = direct_matches = False
+                    if domain == "personal_context.purge" and getattr(row, "role", None) == "purge_barrier":
+                        signed = canonical_service.current_signed_purge_barrier(
+                            profile_id, purge_generation=purge_generation
+                        )
+                        signed_matches = (
+                            signed is not None
+                            and signed.initiating_dataset_id == dataset_id
+                            and signed.envelope_id == deterministic_id
+                        )
+                        direct_matches = (
+                            signed is None
+                            and current_head is None
+                            and canonical_service._repository.completed_direct_purge_cleanup(
+                                profile_id, purge_generation=purge_generation
+                            ) is not None
+                        )
+                    if signed_matches or direct_matches:
+                        # Explicit purge has already fenced the destination generation.
+                        if (
+                            envelope.operation != "tombstone"
+                            or dataset.encryption_policy != "server_trusted_v1"
+                            or type(payload.get("schema_version")) is not int
+                            or type(payload.get("purge_generation")) is not int
+                            or payload != {
+                                "schema_version": 1,
+                                "profile_id": profile_id,
+                                "purge_generation": purge_generation,
+                            }
+                        ):
+                            raise PersonalContextAuthoritySourceError(
+                                "Personal Context purge authority source is invalid"
+                            )
+                        outcome = AdapterAccepted(client_envelope_id=deterministic_id)
+                    else:
+                        outcome = self._evaluate_envelope(dataset, envelope)
                     (
                         receipt_ingress_cursor,
                         canonical_receipt,
@@ -2348,7 +2431,7 @@ class SyncV2Service:
             PublicationRelayLease,
         )
 
-        dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
+        dataset = self._personal_context_relay_dataset(user_id=user_id, dataset_id=dataset_id, row=row)
         if not isinstance(receipt, AuthorityStageReceipt):
             raise SyncStoreError("Personal Context authority receipt is invalid")
         relay_token = getattr(row, "relay_owner_token", None)
@@ -2419,7 +2502,9 @@ class SyncV2Service:
             PublicationRelayLease,
         )
 
-        self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
+        self._personal_context_relay_dataset(
+            user_id=user_id, dataset_id=dataset_id, row=row, compensation=True,
+        )
         relay_token = getattr(row, "relay_owner_token", None)
         if not isinstance(relay_token, str) or not relay_token:
             raise SyncStoreError("Personal Context authority cancellation is not authorized")
@@ -2501,6 +2586,21 @@ class SyncV2Service:
                         raise SyncStoreError(
                             "Personal Context authority cancellation raced"
                         )
+                    if (
+                        by_cursor.dataset_id == dataset_id
+                        and by_cursor.device_id == _SERVER_ORIGIN_DEVICE_ID
+                        and by_cursor.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
+                        and by_cursor.routing_metadata == {
+                            "profile_id": profile_id,
+                            "purge_generation": receipt.purge_generation,
+                            "retention_state": "shredded",
+                        }
+                        and not by_cursor.payload
+                        and not by_cursor.payload_ciphertext
+                    ):
+                        # The authenticated terminal source already lost its
+                        # corresponding readable Sync body during confirmed purge.
+                        return "absent"
                     outcome = guarded.discard_pending_personal_context_authority(
                         server_cursor=receipt.server_cursor,
                         dataset_id=dataset_id,
@@ -3001,10 +3101,84 @@ class SyncV2Service:
         domain_acks: Sequence[SyncDeviceDomainAckCreate] = (),
         blob_acks: Sequence[SyncDeviceBlobAckCreate] = (),
         blob_id_acks: Sequence[SyncDeviceBlobIdAckCreate] = (),
+        purge_signature: str | None = None,
     ) -> SyncDeviceAcknowledgmentSummary:
         """Record a device's durable application/verification acknowledgments."""
 
         self._require_registered_device(user_id, device_id)
+        if any(ack.domain == "personal_context.purge" for ack in domain_acks):
+            if len(domain_acks) != 1 or blob_acks or blob_id_acks:
+                raise SyncStoreError("Personal Context purge requires an isolated acknowledgment")
+            ack = domain_acks[0]
+            control = self._personal_context_purge_control(
+                user_id=user_id, dataset_id=dataset_id, device_id=device_id
+            )
+            if (
+                control is None
+                or ack.adapter_version != 1
+                or ack.through_server_sequence != control[2].server_cursor
+            ):
+                raise SyncStoreError("Personal Context purge acknowledgment does not match a barrier")
+            if ack.dataset_id != dataset_id or ack.device_id != device_id:
+                raise SyncStoreError("Sync acknowledgment device or dataset does not match request")
+            dataset, device, envelope = control
+            canonical = self._personal_context_service_for_user(user_id)
+            generation = envelope.routing_metadata["purge_generation"]
+            signed = canonical.current_signed_purge_barrier(
+                envelope.object_id, purge_generation=generation,
+            )
+            if signed is not None:
+                public_key, fingerprint = self._require_signed_purge_ack(
+                    dataset=dataset, device=device, envelope=envelope, ack=ack, signature=purge_signature,
+                )
+                persisted = self.store.db._record_signed_personal_context_purge_ack(
+                    user_id=user_id, barrier=signed, acknowledgment=ack,
+                    public_key=public_key, fingerprint=fingerprint,
+                )
+            else:
+                persisted = self.store.list_device_acknowledgments(
+                    dataset_id, device_id,
+                ).domain_acks.get("personal_context.purge")
+                if persisted is not None and persisted.through_server_sequence == ack.through_server_sequence:
+                    if persisted.idempotency_key != ack.idempotency_key or persisted.applied_at != ack.applied_at:
+                        raise SyncStoreError("Personal Context purge acknowledgment identity changed")
+                else:
+                    persisted = self.store.acknowledge_device_state_atomic(
+                        dataset_id, device_id, domain_acks=domain_acks,
+                    ).domain_acks["personal_context.purge"]
+            if persisted is None:
+                raise SyncStoreError("Personal Context purge acknowledgment is missing")
+            if (
+                signed is not None
+                and signed.initiating_dataset_id == dataset_id
+                and signed.envelope_id == envelope.client_envelope_id
+                and signed.server_cursor == envelope.server_cursor
+                and self.store.db._signed_personal_context_purge_ready(
+                    user_id=user_id, dataset_id=dataset_id, barrier=signed,
+                )
+            ):
+                from tldw_Server_API.app.core.exceptions import PersonalContextError
+
+                try:
+                    result = canonical.finish_signed_purge_cleanup(
+                        None, verified_signature_digest=None, barrier=signed,
+                        user_id=user_id, dataset_id=dataset_id,
+                        store=self.store, database=self.store.db,
+                        cleanup=self.shred_authorized_personal_context_history,
+                    )
+                except (PermissionError, PersonalContextError) as exc:
+                    raise SyncStoreError("personal_context_purge_retention_pending") from exc
+                if result.state != "acknowledged":
+                    raise SyncStoreError("personal_context_purge_retention_pending")
+                self.store.db._release_completed_signed_personal_context_fence(
+                    user_id=user_id, dataset_id=dataset_id, barrier=signed,
+                )
+            return SyncDeviceAcknowledgmentSummary(
+                dataset_id=dataset_id,
+                device_id=device_id,
+                domain_acks={"personal_context.purge": persisted},
+                version_acks=[persisted],
+            )
         self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
         return self.store.acknowledge_device_state_atomic(
             dataset_id,
@@ -3013,6 +3187,31 @@ class SyncV2Service:
             blob_acks=blob_acks,
             blob_id_acks=blob_id_acks,
         )
+
+    def _require_signed_purge_ack(
+        self, *, dataset: SyncDataset, device: SyncDevice,
+        envelope: SyncEnvelope, ack: SyncDeviceDomainAckCreate,
+        signature: str | None,
+    ) -> tuple[str, str]:
+        from .personal_context_purge_signature import (
+            purge_signing_key_fingerprint,
+            verify_purge_ack_signature,
+        )
+
+        public_key = device.capabilities.get("personal_context_wrapping_public_key")
+        if not signature or not isinstance(public_key, str) or not ack.idempotency_key:
+            raise SyncStoreError("personal_context_purge_ack_signature_required")
+        try:
+            verify_purge_ack_signature(
+                signature=signature, public_key_pem=public_key,
+                dataset_id=dataset.dataset_id, device_id=device.device_id,
+                client_envelope_id=envelope.client_envelope_id, server_cursor=ack.through_server_sequence,
+                idempotency_key=ack.idempotency_key, applied_at=ack.applied_at,
+            )
+            fingerprint = purge_signing_key_fingerprint(public_key)
+        except ValueError:
+            raise SyncStoreError("personal_context_purge_ack_signature_invalid") from None
+        return public_key, fingerprint
 
     def get_background_policy(
         self,
@@ -3880,6 +4079,137 @@ class SyncV2Service:
             required_quotas=required_quotas,
             expected_purge_generation=expected_purge_generation,
         )
+
+    def purge_personal_context_everywhere(
+        self, *, user_id: str, identity: PurgeRequestIdentity, signature: str,
+    ) -> PurgeRequestReceipt:
+        """Authorize with the linked device's key, or replay the owner's exact committed proof."""
+
+        from tldw_Server_API.app.core.DB_Management.Personal_Context_Repository import (
+            PurgeIdentityConflictError,
+        )
+        from tldw_Server_API.app.core.exceptions import ProfileConflictError, ProfileUnsupportedOperationError
+
+        from .personal_context_purge_signature import purge_signing_key_fingerprint, verify_purge_signature
+
+        dataset = self.store.get_dataset(identity.dataset_id, owner_user_id=user_id)
+        state = dataset.metadata.get("personal_context") if dataset is not None else None
+        if (
+            dataset is None
+            or dataset.scope_type != "personal"
+            or dataset.encryption_policy != "server_trusted_v1"
+            or "personal_context.purge" not in dataset.domains
+            or not isinstance(state, Mapping)
+            or not isinstance(state.get("profile_id"), str)
+            or not isinstance(state.get("integrity_key_id"), str)
+        ):
+            raise SyncStoreError("personal_context_purge_dataset_invalid")
+        profile_id = state["profile_id"]
+        canonical = self._personal_context_service_for_user(user_id)
+        if canonical.get_manifest().profile_id != profile_id:
+            raise SyncStoreError("personal_context_purge_dataset_invalid")
+        signature_digest = hashlib.sha256(signature.encode()).hexdigest()
+        try:
+            receipt = canonical.read_verified_purge_request(identity, signature_digest)
+        except PurgeIdentityConflictError:
+            receipt = None  # A changed proof must still pass fresh device authorization.
+        if receipt is None:
+            device = self._require_registered_device(user_id, identity.device_id)
+            if dataset.archived_at is not None:
+                raise SyncStoreError("personal_context_purge_dataset_invalid")
+            if (
+                state.get("link_state") != "complete"
+                or state.get("purge_generation") != identity.expected_purge_generation
+                or not self.store.has_personal_context_link_receipt(
+                    user_id=user_id, dataset_id=dataset.dataset_id, device_id=device.device_id,
+                    profile_id=profile_id, integrity_key_id=state["integrity_key_id"],
+                    purge_generation=identity.expected_purge_generation,
+                )
+                or ("personal_context.purge", 1) not in self._pull_adapter_streams(
+                    device, ("personal_context.purge",)
+                )
+            ):
+                raise SyncStoreError("personal_context_purge_device_not_linked")
+            public_key = device.capabilities.get("personal_context_wrapping_public_key")
+            if not isinstance(public_key, str):
+                raise SyncStoreError("personal_context_purge_device_key_unavailable")
+            try:
+                verify_purge_signature(identity, signature, public_key)
+                fingerprint = purge_signing_key_fingerprint(public_key)
+            except ValueError:
+                raise SyncStoreError("personal_context_purge_signature_invalid") from None
+            try:
+                with self.store.db._authorize_fresh_signed_personal_context_purge(
+                    user_id=user_id, dataset_id=dataset.dataset_id, device_id=device.device_id,
+                    profile_id=profile_id, integrity_key_id=state["integrity_key_id"],
+                    purge_generation=identity.expected_purge_generation, public_key=public_key,
+                    fingerprint=fingerprint, signed_ack_fingerprint=self._signed_purge_replica_fingerprint,
+                ):
+                    receipt = canonical.purge_verified_request(
+                        identity, verified_signature_digest=signature_digest,
+                    )
+            except PurgeIdentityConflictError as exc:
+                raise SyncIdempotencyConflictError("personal_context_purge_identity_conflict") from exc
+            except (ProfileConflictError, ProfileUnsupportedOperationError) as exc:
+                if str(exc) == "personal_context_purge_reconfirmation_required":
+                    raise SyncStoreError(str(exc)) from exc
+                raise SyncStoreError("personal_context_purge_generation_stale") from exc
+        else:
+            self.store.db._check_signed_personal_context_purge_binding(
+                user_id=user_id, dataset_id=dataset.dataset_id, profile_id=profile_id,
+            )
+        signed = canonical.current_signed_purge_barrier(
+            profile_id, purge_generation=receipt.purge_generation
+        )
+        if (
+            signed is None
+            or signed.initiating_dataset_id != dataset.dataset_id
+            or signed.initiating_device_id != identity.device_id
+            or signed.envelope_id != receipt.barrier_envelope_id
+        ):
+            raise SyncStoreError("personal_context_purge_barrier_unavailable")
+        if signed.cleanup_completed:
+            self.store.db._release_completed_signed_personal_context_fence(
+                user_id=user_id, dataset_id=dataset.dataset_id, barrier=signed,
+            )
+            return replace(receipt, state="acknowledged")
+        self.store.db._fence_signed_personal_context_purge(
+            user_id=user_id, dataset_id=dataset.dataset_id,
+            integrity_key_id=state["integrity_key_id"], barrier=signed,
+        )
+        self._coordinate_personal_context_recovery(
+            dataset=dataset, user_id=user_id, after_server_cursor=None, enabled=True,
+        )
+        signed = canonical.current_signed_purge_barrier(
+            profile_id, purge_generation=receipt.purge_generation
+        )
+        if signed is None or signed.server_cursor is None:
+            return receipt
+        result = canonical.finish_signed_purge_cleanup(
+            identity, verified_signature_digest=signature_digest, barrier=signed,
+            user_id=user_id, dataset_id=dataset.dataset_id,
+            store=self.store, database=self.store.db,
+            cleanup=self.shred_authorized_personal_context_history,
+        )
+        if result.state == "acknowledged":
+            self.store.db._release_completed_signed_personal_context_fence(
+                user_id=user_id, dataset_id=dataset.dataset_id, barrier=signed,
+            )
+        return result
+
+    def _signed_purge_replica_fingerprint(self, device: SyncDevice) -> str:
+        from .personal_context_purge_signature import purge_signing_key_fingerprint
+
+        version = device.capabilities.get("personal_context_signed_purge_ack_version")
+        key = device.capabilities.get("personal_context_wrapping_public_key")
+        if type(version) is not int or version != 1 or not isinstance(key, str):
+            raise SyncStoreError("personal_context_purge_replica_upgrade_required")
+        try:
+            if 1 in self._pull_version_set(device).get("personal_context.purge", ()):
+                return purge_signing_key_fingerprint(key)
+        except (ValueError, SyncStoreError) as exc:
+            raise SyncStoreError("personal_context_purge_replica_upgrade_required") from exc
+        raise SyncStoreError("personal_context_purge_replica_upgrade_required")
 
     def prepare_personal_context_activation(
         self,
@@ -5166,6 +5496,39 @@ class SyncV2Service:
     ) -> SyncPullResult:
         if page_size is not None and page_size < 1:
             raise SyncStoreError("Sync pull page_size must be greater than zero")
+        if tuple(domains or ()) == ("personal_context.purge",):
+            control = self._personal_context_purge_control(
+                user_id=user_id, dataset_id=dataset_id, device_id=device_id
+            )
+            if control is not None:
+                dataset, device, barrier = control
+                if isinstance(cursor, str) and "." in cursor:
+                    self._decode_pull_token(
+                        cursor,
+                        dataset_id=dataset_id,
+                        device_id=device_id,
+                        version_set=self._pull_version_set(device),
+                        streams=(("personal_context.purge", 1),),
+                    )
+                elif cursor is not None:
+                    self._parse_cursor(cursor)
+                ack = self.store.list_device_acknowledgments(
+                    dataset_id, device_id
+                ).domain_acks.get("personal_context.purge")
+                envelopes = []
+                if ack is None or ack.through_server_sequence != barrier.server_cursor:
+                    envelopes.append(self._restore_personal_context_from_storage(dataset, barrier))
+                    self._update_cursors(
+                        dataset_id, device_id, ("personal_context.purge",),
+                        barrier.server_cursor, delivered=envelopes,
+                    )
+                return SyncPullResult(
+                    dataset_id=dataset_id,
+                    encryption_policy=dataset.encryption_policy,
+                    envelopes=envelopes,
+                    next_cursor=None if cursor is None else str(cursor),
+                    has_more=False,
+                )
         dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
 
         candidate_device = self.store.get_device(user_id, device_id)
@@ -10441,6 +10804,116 @@ class SyncV2Service:
                 return restored, envelope.server_sequence
             restored.append(clear)
         return restored, None
+
+    def _personal_context_purge_control(
+        self,
+        *,
+        user_id: str,
+        dataset_id: str,
+        device_id: str,
+    ) -> tuple[SyncDataset, SyncDevice, SyncEnvelope] | None:
+        """Scope control delivery to the already linked device and applied authority."""
+
+        dataset = self.store.get_dataset(dataset_id, owner_user_id=user_id)
+        if (
+            dataset is None
+            or dataset.scope_type != "personal"
+            or dataset.encryption_policy != "server_trusted_v1"
+            or "personal_context.purge" not in dataset.domains
+        ):
+            return None
+        state = dataset.metadata.get("personal_context")
+        if not isinstance(state, Mapping):
+            return None
+        profile_id = state.get("profile_id")
+        integrity_key_id = state.get("integrity_key_id")
+        generation = state.get("purge_generation")
+        if (
+            not isinstance(profile_id, str)
+            or not isinstance(integrity_key_id, str)
+            or type(generation) is not int
+            or generation < 0
+        ):
+            return None
+        canonical = self._personal_context_service_for_user(user_id)
+        manifest = canonical.get_manifest()
+        if manifest.profile_id != profile_id or manifest.purge_generation < 1:
+            return None
+        target_generation = manifest.purge_generation
+        if target_generation not in (generation, generation + 1):
+            return None
+        if not self.store.has_personal_context_link_receipt(
+            user_id=user_id, dataset_id=dataset_id, device_id=device_id,
+            profile_id=profile_id, integrity_key_id=integrity_key_id,
+            purge_generation=target_generation - 1,
+        ):
+            return None
+        device = self._require_registered_device(user_id, device_id)
+        if ("personal_context.purge", 1) not in self._pull_adapter_streams(
+            device, ("personal_context.purge",)
+        ):
+            return None
+        signed = canonical.current_signed_purge_barrier(profile_id, purge_generation=target_generation)
+        fence = state.get("signed_purge_fence")
+        if signed is not None and not signed.cleanup_completed and (
+            target_generation != generation or not isinstance(fence, Mapping)
+            or fence.get("barrier_envelope_id") != signed.envelope_id
+        ):
+            # Canonical authorization is already durable; the original signer is not needed.
+            if signed.initiating_dataset_id != dataset_id:
+                return None
+            self.store.db._fence_signed_personal_context_purge(
+                user_id=user_id, dataset_id=dataset_id,
+                integrity_key_id=integrity_key_id, barrier=signed,
+            )
+            dataset = self.store.get_dataset(dataset_id, owner_user_id=user_id)
+            if dataset is None:
+                return None
+            generation = target_generation
+        elif target_generation != generation:
+            return None
+        if (
+            (
+                signed is None
+                and canonical._repository.completed_direct_purge_cleanup(
+                    profile_id, purge_generation=generation
+                ) is None
+            )
+            or (signed is not None and signed.initiating_dataset_id != dataset_id)
+        ):
+            return None
+        budget = self._coordinate_personal_context_recovery(
+            dataset=dataset, user_id=user_id, after_server_cursor=None, enabled=False,
+        )
+        barrier = self.store.get_current_head(dataset_id, "personal_context.purge", profile_id)
+        if signed is not None and (
+            barrier is None or signed.server_cursor is None or barrier.apply_status != "applied"
+        ):
+            self._coordinate_personal_context_recovery(
+                dataset=dataset, user_id=user_id, after_server_cursor=None, enabled=True,
+            )
+            signed = canonical.current_signed_purge_barrier(profile_id, purge_generation=generation)
+            barrier = self.store.get_current_head(dataset_id, "personal_context.purge", profile_id)
+        if (
+            barrier is None
+            or barrier.server_cursor is None
+            or barrier.apply_status != "applied"
+            or barrier.device_id != _SERVER_ORIGIN_DEVICE_ID
+            or barrier.operation != "tombstone"
+            or barrier.routing_metadata.get("purge_generation") != generation
+            or (
+                signed is not None
+                and (
+                    barrier.client_envelope_id != signed.envelope_id
+                    or barrier.server_cursor != signed.server_cursor
+                )
+            )
+            or not self._verify_personal_context_pull_authority(
+                dataset=dataset, user_id=user_id, envelope=barrier, budget=budget,
+            )
+        ):
+            raise SyncStoreError("personal_context_purge_barrier_unavailable")
+        return dataset, device, barrier
 
     def _verify_personal_context_pull_authority(
         self,
