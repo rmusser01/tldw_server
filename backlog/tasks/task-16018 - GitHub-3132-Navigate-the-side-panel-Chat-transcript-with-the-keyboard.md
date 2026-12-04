@@ -24,6 +24,7 @@ Complete the extension side-panel portion of N23 in https://github.com/rmusser01
 - [x] #1 Alt+Up and Alt+Down move focus through side-panel Chat messages when the reader is focused on the transcript or a message. Message editors and actions keep their keyboard behavior.
 - [x] #2 The next virtualized row mounts and receives focus if it still belongs to the original chat and the reader is still using the transcript. Moving elsewhere or switching chats retires a pending focus request.
 - [x] #3 Keyboard navigation pauses the existing follow-latest behavior. The transcript exposes the shortcuts and remains a single live log.
+- [x] #4 Keyboard navigation focuses a default user-message bubble as an article, with the same localized role and message position as other Chat turns.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -32,6 +33,8 @@ Complete the extension side-panel portion of N23 in https://github.com/rmusser01
 ADR required: no. Docs/ADR/049-chat-history-selection-ownership.md governs existing owner-bound selection. This change navigates the displayed rows using the existing virtualizer, scroll behavior and chat source fence. Plan: IMPLEMENTATION_PLAN_issue_3132_sidepanel_transcript_keyboard.md.
 Based on origin/dev 9eb144821c. The shortcut only handles the focused log or a message. It uses the current viewport virtualizer, pauses follow-latest through useSmartScroll, and checks both ownership and focus before applying a delayed request. Four regression cases failed before implementation. All 390 tests passed in 16 related suites. A 360px Chromium fixture used the production SidePanelBody and SmartScroll with the real TanStack virtualizer to reach the first and last messages from outside the visible window, navigate adjacent messages, and verify that the composer retains its focus. Shared UI lint and import-cycle checks passed. Scoped ESLint reports only baseline warnings, and TypeScript matched the 12 existing diagnostics. No Python files changed.
 Draft PR #4332. Trial merges passed against the current reading model, shared menu, live announcer, request recovery, and side-panel History copy branches.
+The default bubble currently renders a div without a name. Follow-up: reuse the outer message renderer’s prepared accessibility label and let the side-panel window recognize semantic and native articles. ADR required: no; the transcript ownership and controls are unchanged.
+The default user-message bubble exposes the shared localized Chat message role and ordinal. It supports focused reading with the existing article semantics and stays outside sequential Tab navigation. The real side-panel renderer test reproduced the unnamed wrapper before the fix. All 624 related tests passed across 21 suites, and 159 exact cases reran on the final files. Chromium at 360 px used the production user bubble and virtualizer; the focused accessibility tree exposed User message 1 of 120. Required shared UI lint and import cycles passed, and TypeScript exactly matched the 12 existing diagnostics. No Python or locale files changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -37,13 +37,14 @@ type Props = {
 }
 
 const EMPTY_IMAGES: string[] = []
+const TRANSCRIPT_ARTICLE = ':is(article, [role="article"])'
 
 const transcriptMessageKey = (message: Message) =>
   message.id ?? message.serverMessageId ?? message
 
 const mountedTranscriptMessage = (transcript: HTMLDivElement, index: number) => {
   const row = transcript.querySelector<HTMLElement>(`:scope > [data-index="${index}"]`)
-  return row?.querySelector<HTMLElement>(":scope > article[tabindex]") ?? row
+  return row?.querySelector<HTMLElement>(`:scope > ${TRANSCRIPT_ARTICLE}[tabindex]`) ?? row
 }
 
 /**
@@ -438,7 +439,7 @@ export const SidePanelBody = ({
     const transcript = event.currentTarget
     const origin = event.target
     if (!(origin instanceof HTMLElement)) return
-    const row = origin.matches("article") ? origin.parentElement : origin
+    const row = origin.matches(TRANSCRIPT_ARTICLE) ? origin.parentElement : origin
     if (origin !== transcript && (row?.parentElement !== transcript || !row.hasAttribute("data-index"))) return
 
     event.preventDefault()
