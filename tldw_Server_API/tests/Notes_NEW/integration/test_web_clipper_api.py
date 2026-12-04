@@ -11,8 +11,10 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
+from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
 from tldw_Server_API.app.api.v1.endpoints import web_clipper as web_clipper_endpoint
 from tldw_Server_API.app.api.v1.schemas.web_clipper_schemas import WebClipperSaveRequest, WebClipperSaveResponse
+from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -398,3 +400,56 @@ def test_web_capture_save_status_and_exact_retry(client_with_web_clipper_db):
     assert status.status_code == 200
     assert status.json()["note"]["id"] == first.json()["note"]["id"]
     assert len(client.app.state.web_clipper_db.workspace_store.list_workspace_sources("ws-1")) == 1
+
+
+def test_attachment_limit_across_clipper_slots_and_notes_uploads(
+    client_with_web_clipper_db: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch,
+):
+    client = client_with_web_clipper_db
+    client.app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
+    monkeypatch.setattr(notes_endpoint.DatabasePaths, "get_user_base_directory", lambda _user: tmp_path)
+    monkeypatch.setitem(config.settings, "NOTES_ATTACHMENT_MAX_BYTES", "4")
+    payload = _save_payload(clip_id="bounded-slots", destination_mode="note")
+    slots = [
+        ("binary", {"content_base64": "YWJjZA=="}),  # abcd
+        ("binary-over", {"content_base64": "YWJjZGU="}),
+        ("utf8", {"text_content": "éé"}),
+        ("utf8-over", {"text_content": "ééa"}),
+        ("bad-small", {"content_base64": "??=="}),
+        ("bad-over", {"content_base64": "YW?jZGU="}),
+        ("bad-padding", {"content_base64": "YQ=A"}),
+    ]
+    payload["attachments"] = [
+        {"slot": slot, "file_name": f"{slot}.txt", "media_type": "text/plain", **content}
+        for slot, content in slots
+    ]
+    response = client.post("/api/v1/web-clipper/save", json=payload)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved["status"] == "saved_with_warnings"
+    attachments = {item["slot"]: item["url"] for item in saved["attachments"]}
+    assert set(attachments) == {"binary", "utf8"}
+    for slot in ("binary-over", "utf8-over"):
+        assert any(f"'{slot}'" in warning and "4 bytes" in warning for warning in saved["warnings"])
+    for slot in ("bad-small", "bad-over", "bad-padding"):
+        assert any(f"'{slot}'" in warning and "invalid" in warning for warning in saved["warnings"])
+    assert client.get(attachments["binary"]).content == b"abcd"
+    assert client.get(attachments["utf8"]).content == "éé".encode()
+
+    # An oversize replacement keeps the existing slot, even if a later duplicate fits.
+    payload["attachments"] = [
+        {**payload["attachments"][0], "content_base64": "YWJjZGU="},
+        {**payload["attachments"][0], "content_base64": "WA=="},
+    ]
+    retry = client.post("/api/v1/web-clipper/save", json=payload).json()
+    assert retry["status"] == "saved_with_warnings"
+    assert retry["attachments"] == []
+    assert client.get(attachments["binary"]).content == b"abcd"
+    status = client.get("/api/v1/web-clipper/bounded-slots").json()
+    assert {item["slot"] for item in status["attachments"]} == {"binary", "utf8"}
+
+    path = f"/api/v1/notes/{saved['note_id']}/attachments"
+    accepted = client.post(path, files={"file": ("manual.txt", b"1234", "text/plain")})
+    assert accepted.status_code == 201, accepted.text
+    rejected = client.post(path, files={"file": ("too-long.txt", b"12345", "text/plain")})
+    assert rejected.status_code == 413, rejected.text
