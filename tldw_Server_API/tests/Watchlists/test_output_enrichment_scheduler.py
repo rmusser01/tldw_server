@@ -309,6 +309,17 @@ async def test_refusal_after_a_previous_success_updates_the_attempted_phase(stor
     state = job.metadata()
     assert (state["summary_status"], state["group_summary_status"]) == ("failed", "completed")
 
+
+async def test_fresh_output_briefing_refusal_preserves_enriched_groups(stored_enrichment):
+    from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+
+    job = stored_enrichment
+    job.replies["Briefing"] = LLMPolicyRefusal("blocked")
+    assert (await job.run())["status"] == "failed"
+    state = job.metadata()
+    assert (state["summary_status"], state["group_summary_status"]) == ("failed", "completed")
+    assert state["enriched_groups"][0]["summary"] == "Group answer {ok}"
+
 async def test_empty_group_only_enrichment_is_not_completed_or_retried(stored_enrichment):
     job = stored_enrichment
     job.payload.pop("grouping_config")
