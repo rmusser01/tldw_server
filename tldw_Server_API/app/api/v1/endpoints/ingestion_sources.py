@@ -75,7 +75,7 @@ async def _stream_archive_upload_to_temp_file(
     archive: UploadFile,
     *,
     filename: str,
-    directory: Path,
+    directory: Path | None = None,
 ) -> dict[str, Any]:
     """Stream and hash bounded chunks in the artifact filesystem."""
     max_bytes = _archive_upload_max_bytes()
@@ -106,7 +106,7 @@ async def _stream_archive_upload_to_temp_file(
             await run_archive_file_io(handle.close)
         finally:
             with contextlib.suppress(Exception):
-                await _database.await_cancellation_safe_cleanup(archive.close())
+                await archive.close()
         cleanup.pop_all()
         return {"temp_path": Path(handle.name), "byte_size": byte_size, "checksum": hasher.hexdigest()}
 
