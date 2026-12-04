@@ -5,7 +5,9 @@
 import pytest
 pytestmark = pytest.mark.unit
 import asyncio
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 #
 # Local Imports
@@ -263,9 +265,15 @@ class TestChatterboxAdapterMock:
     async def test_model_not_installed_error(self):
         """Test error when Chatterbox library not installed"""
         adapter = ChatterboxAdapter({})
+        real_import = __import__
+
+        def fail_provider_import(name: str, *args: Any, **kwargs: Any) -> Any:
+            if name == "chatterbox":
+                raise ImportError("chatterbox-tts not found")
+            return real_import(name, *args, **kwargs)
 
         # Mock import error for chatterbox-tts
-        with patch('builtins.__import__', side_effect=ImportError("chatterbox-tts not found")):
+        with patch('builtins.__import__', side_effect=fail_provider_import):
             with patch(
                 'tldw_Server_API.app.core.TTS.adapters.chatterbox_adapter._get_torch',
                 return_value=MagicMock(),
@@ -1082,13 +1090,19 @@ class TestChatterboxAdapterSanitizedLogs:
     async def test_initialization_failure_log_sanitizes_exception_text(self):
         raw_marker = "RAW_CHATTERBOX_INIT_SECRET_MARKER token=init-secret /tmp/chatterbox-init.wav"
         adapter = ChatterboxAdapter({})
+        real_import = __import__
+
+        def fail_provider_import(name: str, *args: Any, **kwargs: Any) -> Any:
+            if name == "chatterbox":
+                raise RuntimeError(raw_marker)
+            return real_import(name, *args, **kwargs)
 
         with _LogCapture() as messages:
             with patch(
                 "tldw_Server_API.app.core.TTS.adapters.chatterbox_adapter._get_torch",
                 return_value=MagicMock(),
             ):
-                with patch("builtins.__import__", side_effect=RuntimeError(raw_marker)):
+                with patch("builtins.__import__", side_effect=fail_provider_import):
                     success = await adapter.initialize()
 
         assert success is False
@@ -1157,6 +1171,44 @@ class TestChatterboxAdapterSanitizedLogs:
         assert any("Failed to prepare voice reference" in message for message in messages)
         assert all(raw_marker not in message for message in messages)
         assert all("prepare-secret" not in message for message in messages)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("run_case", "error_type"),
+    [
+        (
+            TestChatterboxAdapterMock().test_model_not_installed_error,
+            "TTSModelLoadError",
+        ),
+        (
+            TestChatterboxAdapterSanitizedLogs().test_initialization_failure_log_sanitizes_exception_text,
+            "RuntimeError",
+        ),
+    ],
+    ids=("missing-provider", "runtime-failure"),
+)
+async def test_initialization_failure_preserves_structured_logging_imports(
+    run_case: Callable[[], Awaitable[None]], error_type: str
+) -> None:
+    """A provider import failure must leave an ordinary JSON log sink usable."""
+    messages: list[str] = []
+
+    def json_sink(message: Any) -> None:
+        import json
+
+        messages.append(json.loads(json.dumps({"message": message.record["message"]}))["message"])
+
+    sink_id = chatterbox_mod.logger.add(json_sink, level="ERROR", catch=False)
+    try:
+        await run_case()
+    finally:
+        chatterbox_mod.logger.remove(sink_id)
+
+    assert any(f"Initialization failed ({error_type})" in message for message in messages)
+    assert all(
+        "RAW_CHATTERBOX_INIT_SECRET_MARKER" not in message and "init-secret" not in message for message in messages
+    )
+
 
 #######################################################################################################################
 #
