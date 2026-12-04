@@ -17,7 +17,10 @@ from uuid import uuid4
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.PersonaVisualConversion_DB import PersonaVideoStore
+from tldw_Server_API.app.core.DB_Management.PersonaVisualConversion_DB import (
+    PERSONA_VIDEO_SOURCE_TTL_SECONDS,
+    PersonaVideoStore,
+)
 from tldw_Server_API.app.core.Jobs.manager import JobManager, OwnerScopeAdmissionPolicy
 from tldw_Server_API.app.core.Jobs.resource_contracts import settings_fingerprint
 from tldw_Server_API.app.core.Persona.visual_jobs import PERSONA_VISUALS_DOMAIN, persona_visual_portability_queue
@@ -124,8 +127,15 @@ def stage_video_source(
         raise
 
 
-def enqueue_video_expiry(jobs: JobManager, source: dict[str, Any]) -> None:
-    """Schedule idempotent cleanup even if a failed upload is never revisited."""
+def enqueue_video_expiry(jobs: JobManager, source: dict[str, Any], *, preview_key: str | None = None) -> None:
+    """Expire source staging and individual previews independently."""
+    payload = {"user_id": source["user_id"], "persona_id": source["persona_id"], "source_id": source["id"]}
+    available_at = datetime.fromisoformat(source["expires_at"])
+    idempotency_key = f"persona-video-expire:{source['id']}"
+    if preview_key is not None:
+        payload["preview_key"] = preview_key
+        available_at = datetime.now(timezone.utc) + timedelta(seconds=PERSONA_VIDEO_SOURCE_TTL_SECONDS)
+        idempotency_key += f":{preview_key}"
     with jobs.scoped_rls_context(
         is_admin=False,
         domain_allowlist=PERSONA_VISUALS_DOMAIN,
@@ -136,9 +146,9 @@ def enqueue_video_expiry(jobs: JobManager, source: dict[str, Any]) -> None:
             queue=persona_visual_portability_queue(),
             job_type=VIDEO_EXPIRY_JOB_TYPE,
             owner_user_id=source["user_id"],
-            payload={"user_id": source["user_id"], "persona_id": source["persona_id"], "source_id": source["id"]},
-            available_at=datetime.fromisoformat(source["expires_at"]),
-            idempotency_key=f"persona-video-expire:{source['id']}",
+            payload=payload,
+            available_at=available_at,
+            idempotency_key=idempotency_key,
             max_retries=2,
         )
 
@@ -154,7 +164,12 @@ def enqueue_video_operation(
 ) -> dict[str, Any] | None:
     """Apply owner-scoped limits and reuse equal submissions for each operation."""
     canonical = {"operation": operation, "checksum": source["checksum"], **settings}
-    request_key = uuid4().hex if retry else settings_fingerprint(canonical)
+    # The owning preview Job ID is public. Its staging key may expire independently.
+    request_key = (
+        uuid4().hex
+        if retry
+        else settings_fingerprint({key: value for key, value in canonical.items() if key != "preview_key"})
+    )
     owner = source["user_id"]
     job_type = VIDEO_JOB_TYPES[operation]
     idempotency_key = f"persona-video:{source['id']}:{request_key}"
@@ -374,7 +389,16 @@ def execute_video_job(db: CharactersRAGDB, jobs: JobManager, job: dict[str, Any]
     if source is None or job.get("owner_user_id") != source["user_id"]:
         raise ValueError("conversion_source_not_found")
     if job["job_type"] == VIDEO_EXPIRY_JOB_TYPE:
-        clean_video_source(store, source, expired_only=True)
+        preview_key = payload.get("preview_key")
+        if preview_key is None:
+            clean_video_source(store, source, expired_only=True)
+        else:
+            root = video_stage_directory(source["user_id"], source["id"])
+            try:
+                with _lock_video_stage(root, lambda: False):
+                    _discard_staged_preview(root, preview_key)
+            except FileNotFoundError:
+                pass
         return {}
     settings = payload["settings"]
     operation = settings["operation"]
@@ -410,7 +434,14 @@ def execute_video_job(db: CharactersRAGDB, jobs: JobManager, job: dict[str, Any]
             raise ValueError("conversion_source_expired")
         root = video_stage_directory(source["user_id"], source["id"])
         with _lock_video_stage(root, cancelled):
-            return _run_staged_video_job(db, source, root, settings, job["id"], intent, cancelled)
+            result = _run_staged_video_job(db, source, root, settings, job["id"], intent, cancelled)
+            if operation == "preview":
+                try:
+                    enqueue_video_expiry(jobs, source, preview_key=result["preview_key"])
+                except BaseException:
+                    _discard_staged_preview(root, result["preview_key"])
+                    raise
+            return result
 
 
 def _run_staged_video_job(
@@ -513,13 +544,20 @@ def clean_video_source(
         with _lock_video_stage(root, lambda: False):
             if store.consume_source(source, expired_only=expired_only):
                 shutil.rmtree(root)
-            elif not expired_only and preview_key and _SOURCE_ID.fullmatch(preview_key):
-                target = root / preview_key
-                if target.is_dir():
-                    shutil.rmtree(target)
+            elif not expired_only and preview_key:
+                _discard_staged_preview(root, preview_key)
     except FileNotFoundError:
         # Cleanup is also replayable after a prior attempt removed the directory.
         store.consume_source(source, expired_only=expired_only)
+
+
+def _discard_staged_preview(root: Path, preview_key: str) -> None:
+    """Remove an application-issued preview while its source lock is held."""
+    if not _SOURCE_ID.fullmatch(preview_key):
+        raise ValueError("video_preview_not_found")
+    target = root / preview_key
+    if target.is_dir():
+        shutil.rmtree(target)
 
 
 def _execute_dsh_job(

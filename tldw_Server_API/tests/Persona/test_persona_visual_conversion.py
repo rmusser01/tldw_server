@@ -305,6 +305,7 @@ def test_leased_creation_and_native_archive_round_trip(
     from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import PersonaVisualPortabilityRepository
     from tldw_Server_API.app.core.Jobs.manager import JobManager
     from tldw_Server_API.app.core.Persona.visual_conversion_worker import (
+        VIDEO_EXPIRY_JOB_TYPE,
         clean_video_source,
         enqueue_video_operation,
         execute_video_job,
@@ -372,7 +373,18 @@ def test_leased_creation_and_native_archive_round_trip(
             assert states[1].startswith("ambient.turn.")
             assert states[2].startswith("reaction.click.")
         controls = analysis["controls"]
-        preview = run("preview", {"controls": controls, "generation": 1})
+        generation = 2 if retain_source else 1
+        if retain_source:
+            earlier = run("preview", {"controls": controls, "generation": 1})
+            expiry = jobs.get_job_or_archived_by_idempotency_key(
+                idempotency_key=f"persona-video-expire:{source['id']}:{earlier['preview_key']}",
+                domain=PERSONA_VISUALS_DOMAIN,
+                queue=persona_visual_portability_queue(),
+                job_type=VIDEO_EXPIRY_JOB_TYPE,
+                owner_user_id="owner",
+            )
+            assert expiry["payload"]["preview_key"] == earlier["preview_key"]
+        preview = run("preview", {"controls": controls, "generation": generation})
         if archive_source:
             assert all(item["normalization"]["width"] > 0 for item in preview["archive"]["entries"])
             if archive_source == "mixed":
@@ -384,7 +396,7 @@ def test_leased_creation_and_native_archive_round_trip(
             "publish",
             {
                 "controls": controls,
-                "generation": 1,
+                "generation": generation,
                 "title": "Pack",
                 "retain_source": retain_source,
                 "preview_key": preview["preview_key"],

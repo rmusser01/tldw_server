@@ -10,7 +10,7 @@ import {
   type PersonaCompanionDiagnosticEvent
 } from "./personaCompanionDiagnostics"
 import { resolveEffectiveAmbientMode } from "./personaCompanionPolicy"
-import type { PersonaVisualVideoPresentation } from "./personaVisualTypes"
+import { PERSONA_VIDEO_FRAME_TIMEOUT_MS, type PersonaVisualVideoPresentation } from "./personaVisualTypes"
 
 export type { PersonaCompanionDiagnosticEvent }
 
@@ -90,6 +90,7 @@ export interface PersonaCompanionEngine {
   ): PersonaVisualStateLease
   completeAction(actionToken: number, succeeded: boolean): void
   videoActionPresented(generation: number, actionToken: number, presentation: PersonaVisualVideoPresentation): void
+  videoActionRetrying(generation: number, actionToken: number): void
   getSnapshot(): PersonaCompanionSnapshot
   subscribe(listener: () => void): () => void
   dispose(): void
@@ -138,7 +139,7 @@ type ActiveAction = {
   trigger: "ambient" | "click" | "drag"
   pendingMove?: PreparedMove
   targetOffsetX?: number
-  video?: "waiting" | "presented"
+  video?: "waiting" | "presented" | "retrying" | "resumed"
   motion?: {
     startOffsetX: number
     targetOffsetX: number
@@ -497,14 +498,15 @@ export const createPersonaCompanionEngine = (
     return videoTurns.length ? chooseWeighted(videoTurns) : null
   }
 
-  const startMotion = (action: ActiveAction, startAt: number, duration: number) => {
+  const startMotion = (action: ActiveAction, startAt: number, duration: number, notBefore = startAt) => {
     if (action.targetOffsetX === undefined) return
     const movement = action.entry.movement
+    const motionStart = Math.max(notBefore, startAt + duration * (movement?.motion_start_ratio ?? 0))
     action.motion = {
       startOffsetX: transientOffsetX,
       targetOffsetX: action.targetOffsetX,
-      startAt: startAt + duration * (movement?.motion_start_ratio ?? 0),
-      endAt: startAt + duration * (movement?.motion_end_ratio ?? 1)
+      startAt: motionStart,
+      endAt: Math.max(motionStart, startAt + duration * (movement?.motion_end_ratio ?? 1))
     }
     motionDueAt = action.motion.startAt
   }
@@ -853,7 +855,8 @@ export const createPersonaCompanionEngine = (
         diagnose({ event: "stale_generation", failureClass: "stale_action" })
         return
       }
-      if (succeeded && currentAction?.token === actionToken && currentAction.video === "waiting") return
+      const video = currentAction?.video
+      if (succeeded && currentAction?.token === actionToken && (video === "waiting" || video === "retrying")) return
       if (finishAction(actionToken, succeeded)) settle()
     },
     videoActionPresented(expectedGeneration, actionToken, { durationMs, elapsedMs }) {
@@ -861,19 +864,35 @@ export const createPersonaCompanionEngine = (
         diagnose({ event: "stale_generation", failureClass: "stale_action" })
         return
       }
-      if (currentAction.video !== "waiting") return
+      const resuming = currentAction.video === "retrying"
+      if (currentAction.video !== "waiting" && !resuming) return
+      const now = runtime.now()
+      if (actionDueAt === null || now >= actionDueAt) return
       const duration = clampNumber(
         durationMs > 0 ? durationMs : undefined,
         ACTION_MIN_MS,
         VIDEO_ACTION_MAX_MS,
         actionDuration(currentAction.entry.state)
       )
-      const now = runtime.now()
       const startedAt = now - clampNumber(elapsedMs, 0, duration, 0)
-      currentAction.video = "presented"
+      currentAction.video = resuming ? "resumed" : "presented"
       actionDueAt = startedAt + duration + VIDEO_END_GRACE_MS
-      startMotion(currentAction, startedAt, duration)
+      startMotion(currentAction, startedAt, duration, resuming ? now : startedAt)
       applyMotion(now)
+      settle()
+    },
+    videoActionRetrying(expectedGeneration, actionToken) {
+      if (disposed || expectedGeneration !== generation || currentAction?.token !== actionToken) {
+        diagnose({ event: "stale_generation", failureClass: "stale_action" })
+        return
+      }
+      if (currentAction.video !== "presented") return
+      const now = runtime.now()
+      if (actionDueAt === null || now >= actionDueAt) return
+      currentAction.video = "retrying"
+      currentAction.motion = undefined
+      motionDueAt = null
+      actionDueAt = now + PERSONA_VIDEO_FRAME_TIMEOUT_MS + VIDEO_END_GRACE_MS
       settle()
     },
     getSnapshot: () => snapshot,

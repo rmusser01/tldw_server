@@ -3,6 +3,7 @@
 import os
 import shutil
 import signal
+
 # The converter needs direct process-group ownership for cancellation and reaping.
 import subprocess  # nosec B404
 import sys

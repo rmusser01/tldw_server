@@ -19,6 +19,7 @@ export type PersonaCompanionController = {
   react: (trigger: PersonaCompanionReactionTrigger) => boolean
   completeAction: (actionToken: number, succeeded: boolean) => void
   videoActionPresented: PersonaCompanionEngine["videoActionPresented"]
+  videoActionRetrying: PersonaCompanionEngine["videoActionRetrying"]
 }
 
 const INITIAL_SNAPSHOT: PersonaCompanionSnapshot = Object.freeze({
@@ -65,6 +66,8 @@ const createHookStore = () => {
       engine?.completeAction(actionToken, succeeded),
     videoActionPresented: (generation: number, actionToken: number, presentation: PersonaVisualVideoPresentation) =>
       engine?.videoActionPresented(generation, actionToken, presentation),
+    videoActionRetrying: (generation: number, actionToken: number) =>
+      engine?.videoActionRetrying(generation, actionToken),
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -101,7 +104,8 @@ export const usePersonaCompanion = ({
       snapshot,
       react: store.react,
       completeAction: store.completeAction,
-      videoActionPresented: store.videoActionPresented
+      videoActionPresented: store.videoActionPresented,
+      videoActionRetrying: store.videoActionRetrying
     }),
     [snapshot, store]
   )

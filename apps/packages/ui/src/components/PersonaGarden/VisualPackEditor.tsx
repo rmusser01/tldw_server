@@ -1313,6 +1313,11 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
   )
   const selectedIsVideo = selectedPack?.renderer_type === "video_clips"
   const selectedVideoManifest = videoManifestFor(selectedPack)
+  const loadedPackId = selectedPack?.id
+  const loadedPackVersion = selectedPack?.version
+  const loadedManifest = selectedIsVideo ? selectedVideoManifest?.fallback_manifest : selectedPack?.manifest
+  const loadedManifestRef = React.useRef(loadedManifest)
+  loadedManifestRef.current = loadedManifest
   const activePack = React.useMemo(
     () => visiblePacks.find((pack) => pack.id === activePackId) ?? null,
     [activePackId, visiblePacks]
@@ -1781,18 +1786,18 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
   }, [getLibraryTargetOptions, libraryItems])
 
   React.useEffect(() => {
-    if (!selectedPack) {
+    if (!loadedPackId) {
       setDraftManifest(DEFAULT_MANIFEST)
       setSelectedAnimationId("")
       return
     }
-    const nextManifest = normalizeManifest(selectedIsVideo ? selectedVideoManifest?.fallback_manifest : selectedPack.manifest)
+    const nextManifest = normalizeManifest(loadedManifestRef.current)
     setDraftManifest(nextManifest)
     const ids = getAnimationIds(nextManifest)
     setSelectedAnimationId((current) =>
       current && nextManifest.animations[current] ? current : ids[0] || ""
     )
-  }, [selectedPack?.id, selectedPack?.version])
+  }, [loadedPackId, loadedPackVersion])
 
   React.useEffect(() => {
     if (!selectedAnimationId && animationIds.length > 0) {

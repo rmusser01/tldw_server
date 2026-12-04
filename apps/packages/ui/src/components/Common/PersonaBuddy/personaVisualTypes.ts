@@ -14,3 +14,5 @@ export type PersonaVisualVideoPresentation = {
   durationMs: number
   elapsedMs: number
 }
+
+export const PERSONA_VIDEO_FRAME_TIMEOUT_MS = 4_000

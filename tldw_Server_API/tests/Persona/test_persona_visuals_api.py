@@ -181,6 +181,7 @@ def test_video_source_upload_has_no_server_path_and_is_owner_scoped(
 ) -> None:
     """Use the supported multipart source endpoint and enqueue a real owner Job."""
     from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.app.core.Persona.visual_jobs import PERSONA_VISUALS_DOMAIN, persona_visual_portability_queue
 
     monkeypatch.setattr(persona_ep, "visual_conversion_blockers", list)
     jobs = JobManager(db_path=tmp_path / "persona-video-jobs.sqlite")
@@ -205,6 +206,16 @@ def test_video_source_upload_has_no_server_path_and_is_owner_scoped(
             f"{base}/sources/{payload['source_id']}/jobs",
             json={"controls": {}, "generation": 1, "preview_job_id": 1, "title": "Pack", "confirmed": False},
         ).status_code == 409
+        job = jobs.acquire_next_job(
+            domain=PERSONA_VISUALS_DOMAIN, queue=persona_visual_portability_queue(),
+            lease_seconds=60, worker_id="test-video",
+        )
+        assert jobs.fail_job(
+            job["id"], expected_uuid=job["uuid"], worker_id="test-video", lease_id=job["lease_id"],
+            error="invalid_decoded_video_alpha", retryable=False,
+        )
+        failure = client.get(f"{base}/jobs/{job['id']}").json()
+        assert failure["error_code"] == "invalid_transparency"
     with _client_for_user(2, persona_db) as foreign:
         assert foreign.get(f"{base}/jobs/{analysis.json()['job_id']}").status_code == 404
 
@@ -260,6 +271,12 @@ def test_video_publish_http_replay_survives_default_cleanup(
             "job_id": job_id, "status": "completed", "operation": "publish",
             "result": {"pack_id": "published-pack"}, "error_code": None,
         }
+        real_get_job = jobs.get_job
+        monkeypatch.setattr(
+            jobs, "get_job",
+            lambda lookup_id, **kwargs: None if lookup_id == preview_id else real_get_job(lookup_id, **kwargs),
+        )
+        assert client.post(f"{base}/{source_id}/jobs", json=request).json() == replay.json()
         assert client.post(f"{base}/{source_id}/jobs", json={**request, "title": "Other"}).status_code == 404
 
 

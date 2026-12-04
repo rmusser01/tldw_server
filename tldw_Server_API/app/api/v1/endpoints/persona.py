@@ -3576,7 +3576,7 @@ def _video_job_response(job: dict[str, Any], persona_id: str) -> PersonaVideoJob
             "dsh_pet_clip_requires_key_color": "dsh_pet_clip_requires_key_color",
             "conversion_source_expired": "video_source_expired",
             "video_operation_timeout": "video_operation_timeout",
-        }.get(str(job.get("error") or ""), "video_operation_failed")
+        }.get(str(job.get("error_message") or job.get("last_error") or ""), "video_operation_failed")
     return PersonaVideoJobResponse(
         job_id=job["id"], status=state, operation=operation, result=result,
         error_code=error_code,
@@ -3699,6 +3699,19 @@ async def publish_persona_video_pack(
     owner = _video_owner(user)
     if not request.confirmed:
         raise HTTPException(409, "video_preview_confirmation_required")
+    publication = request.model_dump(exclude={"confirmed"})
+
+    def recover_publication() -> dict[str, Any] | None:
+        source = PersonaVideoStore(db).get_source(
+            source_id, persona_id=persona_id, user_id=owner, include_inactive=True,
+        )
+        if source is None:
+            raise HTTPException(404, "video_source_not_found")
+        return enqueue_video_operation(jobs, source, "publish", publication, existing_only=True)
+
+    existing = await _run_persona_db_call(recover_publication)
+    if existing is not None:
+        return _video_job_response(existing, persona_id)
     preview = await _run_persona_db_call(_owned_video_job, jobs, persona_id, request.preview_job_id, owner)
     settings = preview["payload"].get("settings") or {}
     if (
@@ -3711,7 +3724,7 @@ async def publish_persona_video_pack(
     return await _run_persona_db_call(
         _start_video_job, db, jobs, persona_id, source_id, owner, "publish",
         {
-            **request.model_dump(exclude={"confirmed", "preview_job_id"}),
+            **publication,
             "preview_key": (preview.get("result") or {}).get("preview_key"),
         },
     )

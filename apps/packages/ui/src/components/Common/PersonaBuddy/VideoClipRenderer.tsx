@@ -52,6 +52,7 @@ const VideoLayer = ({
   className,
   label,
   onPresented,
+  onRetry,
   onFailure,
   onEnd
 }: {
@@ -60,12 +61,13 @@ const VideoLayer = ({
   className?: string
   label: string
   onPresented: (painted: boolean, presentation?: PersonaVisualVideoPresentation) => void
+  onRetry: () => void
   onFailure: (corrupt: boolean) => void
   onEnd: () => void
 }) => {
   const element = React.useRef<HTMLVideoElement>(null)
-  const callbacks = React.useRef({ onPresented, onFailure, onEnd })
-  callbacks.current = { onPresented, onFailure, onEnd }
+  const callbacks = React.useRef({ onPresented, onRetry, onFailure, onEnd })
+  callbacks.current = { onPresented, onRetry, onFailure, onEnd }
   React.useEffect(() => {
     const video = element.current
     if (!video) return
@@ -103,7 +105,7 @@ const VideoLayer = ({
           if (resumeAt > 0) video.currentTime = resumeAt
           await Promise.all([waitForPersonaVideoFrame(video, frame.signal), video.play()])
           if (signal.aborted) return
-          callbacks.current.onPresented(true, started ? undefined : {
+          callbacks.current.onPresented(true, {
             durationMs: video.duration * 1000,
             elapsedMs: video.currentTime * 1000
           })
@@ -119,6 +121,7 @@ const VideoLayer = ({
             callbacks.current.onFailure(corrupt)
             return
           }
+          if (started) callbacks.current.onRetry()
           resumeAt = Number.isFinite(video.currentTime) ? video.currentTime : 0
           video.pause()
           video.removeAttribute("src")
@@ -263,6 +266,9 @@ export const VideoClipRenderer = (props: PersonaVisualRendererComponentProps) =>
         else setPainted((current) =>
           current?.clip.key === layer.key ? { clip: layer, visible: false } : current)
         if (presentation) props.onVideoPresented?.(presentation)
+      }}
+      onRetry={() => {
+        if (ownedKeyRef.current === layer.key) props.onVideoRetry?.()
       }}
       onEnd={() => {
         if (ownedKeyRef.current === layer.key) props.onComplete?.()

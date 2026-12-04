@@ -524,3 +524,30 @@ it("retries a retained same-state clip once and leaves the fallback visible afte
   await act(async () => {})
   expect(play).toHaveBeenCalledTimes(2)
 })
+
+it("reports a late native retry and the first frame of the resumed action", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+  const onVideoRetry = vi.fn()
+  const onVideoPresented = vi.fn()
+  let presentRetry!: () => void
+  videoPlayback.waitForPersonaVideoFrame
+    .mockImplementationOnce(async (video) => {
+      Object.defineProperty(video, "duration", { value: 1 })
+    })
+    .mockImplementationOnce(() => new Promise<void>((resolve) => { presentRetry = resolve }))
+  render(<PersonaVisualRendererHost pack={videoPack()} requestedState="idle" generation={1} actionToken={51}
+    reducedMotion={false} fallbackLabel="Migu" onVideoRetry={onVideoRetry} onVideoPresented={onVideoPresented} />)
+  await waitFor(() => expect(screen.getByTestId("persona-buddy-video")).toBeVisible())
+  const video = screen.getByTestId("persona-buddy-video") as HTMLVideoElement
+  video.currentTime = 0.95
+  await act(async () => { fireEvent.stalled(video) })
+  expect(onVideoRetry).toHaveBeenCalledTimes(1)
+  expect(onVideoPresented).toHaveBeenCalledTimes(1)
+  expect(video).not.toBeVisible()
+
+  await act(async () => presentRetry())
+  expect(video).toBeVisible()
+  expect(onVideoPresented).toHaveBeenNthCalledWith(2, { durationMs: 1000, elapsedMs: 950 })
+})

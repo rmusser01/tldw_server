@@ -1155,6 +1155,84 @@ describe("createPersonaCompanionEngine", () => {
     expect(engine.getSnapshot()).toMatchObject({ requestedState: "idle", facing: "right", transientOffsetX: 0 })
   })
 
+  it("lets the exact same turn finish after a late stall retry exceeds its original deadline", () => {
+    const fake = createFakeCompanionRuntime([0, 0])
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      mode: "roaming",
+      behavior: {
+        schema_version: 1,
+        entries: [walkEntry, { state: turnLeft, trigger: "ambient", category: "idle_variant" }]
+      },
+      availableStates: [walk, turnLeft],
+      videoDurations: { [turnLeft]: 1_000 }
+    }))
+    fake.advanceBy(30_000)
+    const { generation, actionToken } = engine.getSnapshot()
+    engine.videoActionPresented(generation, actionToken!, { durationMs: 1_000, elapsedMs: 0 })
+    fake.advanceBy(950)
+    engine.videoActionRetrying(generation, actionToken!)
+    completeActionToken(engine, actionToken!, true)
+    fake.advanceBy(3_900)
+    expect(engine.getSnapshot()).toMatchObject({ generation, actionToken, requestedState: turnLeft, facing: "right" })
+    engine.videoActionPresented(generation, actionToken!, { durationMs: 1_000, elapsedMs: 0 })
+    fake.advanceBy(950)
+    expect(engine.getSnapshot().actionToken).toBe(actionToken)
+    completeActionToken(engine, actionToken!, true)
+    expect(engine.getSnapshot()).toMatchObject({ requestedState: walk, facing: "left" })
+  })
+
+  it("ends a late retry at its original retry deadline even after duplicate retry signals", () => {
+    const fake = createFakeCompanionRuntime([0, 0])
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      mode: "roaming",
+      behavior: {
+        schema_version: 1,
+        entries: [walkEntry, { state: turnLeft, trigger: "ambient", category: "idle_variant" }]
+      },
+      availableStates: [walk, turnLeft],
+      videoDurations: { [turnLeft]: 1_000 }
+    }))
+    fake.advanceBy(30_000)
+    const { generation, actionToken } = engine.getSnapshot()
+    engine.videoActionPresented(generation, actionToken!, { durationMs: 1_000, elapsedMs: 0 })
+    fake.advanceBy(950)
+    engine.videoActionRetrying(generation, actionToken!)
+    fake.advanceBy(4_749)
+    expect(engine.getSnapshot().actionToken).toBe(actionToken)
+    engine.videoActionRetrying(generation, actionToken!)
+    fake.advanceBy(1)
+    expect(engine.getSnapshot()).toMatchObject({ requestedState: walk, facing: "right" })
+  })
+
+  it("freezes video motion during retry and continues from the reached offset after a restart", () => {
+    const fake = createFakeCompanionRuntime([0, 0])
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      mode: "roaming",
+      behavior: { schema_version: 1, entries: [walkEntry] },
+      availableStates: [walk],
+      videoDurations: { [walk]: 2_000 }
+    }))
+    fake.advanceBy(30_000)
+    const { generation, actionToken } = engine.getSnapshot()
+    engine.videoActionPresented(generation, actionToken!, { durationMs: 2_000, elapsedMs: 0 })
+    fake.advanceBy(1_000)
+    const frozen = engine.getSnapshot().transientOffsetX
+    expect(frozen).toBeLessThan(0)
+    engine.videoActionRetrying(generation, actionToken!)
+    fake.advanceBy(3_900)
+    expect(engine.getSnapshot().transientOffsetX).toBe(frozen)
+    engine.videoActionPresented(generation, actionToken!, { durationMs: 2_000, elapsedMs: 0 })
+    fake.advanceBy(199)
+    expect(engine.getSnapshot().transientOffsetX).toBe(frozen)
+    fake.advanceBy(501)
+    expect(engine.getSnapshot().transientOffsetX).toBeLessThan(frozen)
+    completeActionToken(engine, actionToken!, true)
+    expect(engine.getSnapshot().transientOffsetX).toBe(-48)
+  })
+
   it("commits facing after a failed turn only for a mirror-safe target", () => {
     const movement = {
       mode: "roaming" as const,

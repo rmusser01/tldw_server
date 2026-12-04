@@ -26,6 +26,7 @@ export type PersonaVisualRendererComponentProps = {
   onRenderError?: PersonaVisualRenderErrorHandler
   onReady?: () => void
   onVideoPresented?: (presentation: PersonaVisualVideoPresentation) => void
+  onVideoRetry?: () => void
   onFailure?: (error: PersonaVisualRenderError) => void
   onComplete?: () => void
 }

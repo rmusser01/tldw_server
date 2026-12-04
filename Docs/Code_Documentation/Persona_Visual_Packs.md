@@ -115,8 +115,9 @@ imported movement.
 
 Source files and temporary previews are removed after successful publication
 and recorded Job completion by default. Select **Retain source** to keep the
-source for reuse. Unpublished staging expires after 24 hours. Cancel or retry
-a conversion from the creator while its source is available.
+source for reuse. Unpublished staging and individual previews expire after
+24 hours. Retained sources keep the same preview expiry. Cancel or retry a
+conversion from the creator while its source is available.
 
 On SQLite, **Export** keeps the native video and embedded fallback. **Export Chatbook
 fallback** makes a separate raster-only `.tldw-persona-vpack` for the current
