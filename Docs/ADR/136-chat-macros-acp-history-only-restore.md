@@ -1,4 +1,4 @@
-# ADR-051: Chat Macros ACP History-Only Restore
+# ADR-136: Chat Macros ACP History-Only Restore
 
 **Status:** Accepted
 **Date:** 2026-09-27

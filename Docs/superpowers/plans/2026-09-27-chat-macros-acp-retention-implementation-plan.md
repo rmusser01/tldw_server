@@ -16,7 +16,7 @@ SQLite/PostgreSQL, Jobs WorkerSDK, asyncio, Go tldw-agent/Sandbox, shared React/
 Zustand UI, pytest/Hypothesis and Vitest. No new dependency is planned.
 
 **Spec:** [Approved design](../../Design/2026-09-27-chat-macros-acp-retention-design.md)
-and [Accepted ADR-051](../../ADR/051-chat-macros-acp-history-only-restore.md).
+and [Accepted ADR-136](../../ADR/136-chat-macros-acp-history-only-restore.md).
 
 **Tracking:** TASK-13379. Written-spec/ADR approval: 2026-09-27. Task 1 is offline
 only; no live execution or runtime certification has taken place.
@@ -163,7 +163,7 @@ are unavailable, not permissive defaults.
 
 ```bash
 source .venv/bin/activate
-python -m pytest tldw_Server_API/tests/Chat_Macros/integration/test_acp_runtime_proof.py -k eligibility -q
+python -m pytest tldw_Server_API/tests/Chat_Macros/integration/test_acp_runtime_proof.py -q
 ```
 
 Expected initial failure: missing new module/function. Resolve unrelated dependency
@@ -226,7 +226,7 @@ only offline modules/tests/inventory, TASK-13379 and plan progress:
 `test(chat-macros): add offline ACP eligibility gate (TASK-13379)`.
 
 ADR check: no new ADR required; the offline preflight does not change the
-runtime ownership or retention rules governed by [ADR-051](../../ADR/051-chat-macros-acp-history-only-restore.md).
+runtime ownership or retention rules governed by [ADR-136](../../ADR/136-chat-macros-acp-history-only-restore.md).
 
 ### Task 2: Prove Owner Routing, Restrictions And Turn Capture
 

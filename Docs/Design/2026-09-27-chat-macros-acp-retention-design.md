@@ -605,7 +605,7 @@ checks, and obtain a new human-written Change Summary for the implementation PR.
 ## ADR Check And Approval Gate
 
 ADR required: yes. Accepted
-[ADR-051](../ADR/051-chat-macros-acp-history-only-restore.md) records owner-bound,
+[ADR-136](../ADR/136-chat-macros-acp-history-only-restore.md) records owner-bound,
 history-only restore with durable runtime-operation recovery. It supplements, not
 supersedes, ADR-003 (Jobs), ADR-016 (ACP persistence), ADR-018 (new ingress governance),
 ADR-041 (Scheduled Agent certification) and ADR-050 (separate native chat forks).

@@ -31,9 +31,9 @@ Complete keyboard navigation polish in the Chat Macros authoring/settings tab in
 
 ## Implementation Notes
 
-<!-- SECTION:NOTES:BEGIN -->
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Deferred follow-up from the completed Chat Macros v1.1 authoring work. Requires scope/design approval before implementation; no runtime changes made during task creation.
-<!-- SECTION:NOTES:END -->
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->

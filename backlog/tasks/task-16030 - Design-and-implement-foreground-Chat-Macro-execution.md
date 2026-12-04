@@ -1,18 +1,18 @@
 ---
-id: TASK-13386
+id: TASK-16030
 title: Design and implement foreground Chat Macro execution
 status: To Do
 assignee: []
-created_date: '2026-09-27 15:17'
+created_date: 2026-09-27 15:17
 labels:
-  - chat-macros
-  - follow-up
+- chat-macros
+- follow-up
 dependencies:
-  - TASK-13114
+- TASK-13114
 references:
-  - 'https://github.com/rmusser01/tldw_server/pull/2951'
+- https://github.com/rmusser01/tldw_server/pull/2951
 documentation:
-  - Docs/superpowers/specs/2026-07-03-chat-macros-design.md
+- Docs/superpowers/specs/2026-07-03-chat-macros-design.md
 priority: medium
 ---
 
@@ -32,11 +32,12 @@ Deliver the deferred foreground/synchronous execution option for Chat Macros wit
 
 ## Implementation Notes
 
-<!-- SECTION:NOTES:BEGIN -->
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR assessment during design must address ADR-003 and any proposed change to user-visible worker ownership; no execution-policy change is preapproved.
 
 2026-09-27: Requester approved a manual task-record renumbering exception because Backlog MCP/CLI do not support changing IDs. The unpublished TASK-13381 collided with a concurrent dev task; proposed TASK-13385 was already claimed by the VN worktree. Renumbered only this new record to the verified-free TASK-13386. No application code changed.
-<!-- SECTION:NOTES:END -->
+2026-12-04: Renumbered this local Chat Macros follow-up from TASK-13386 because dev already uses that ID. Scope and acceptance criteria are preserved.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->

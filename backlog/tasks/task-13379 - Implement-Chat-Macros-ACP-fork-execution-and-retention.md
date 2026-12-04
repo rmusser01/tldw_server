@@ -3,22 +3,21 @@ id: TASK-13379
 title: Implement Chat Macros ACP fork execution and retention
 status: In Progress
 assignee: []
-created_date: '2026-09-27 15:14'
-updated_date: '2026-09-27 22:54'
+created_date: 2026-09-27 15:14
+updated_date: 2026-09-27 22:54
 labels:
-  - chat-macros
-  - follow-up
-  - acp
+- chat-macros
+- follow-up
+- acp
 dependencies:
-  - TASK-13114
+- TASK-13114
 references:
-  - 'https://github.com/rmusser01/tldw_server/pull/2951'
+- https://github.com/rmusser01/tldw_server/pull/2951
 documentation:
-  - Docs/superpowers/specs/2026-07-03-chat-macros-design.md
-  - Docs/Design/2026-09-27-chat-macros-acp-retention-design.md
-  - Docs/ADR/051-chat-macros-acp-history-only-restore.md
-  - >-
-    Docs/superpowers/plans/2026-09-27-chat-macros-acp-retention-implementation-plan.md
+- Docs/superpowers/specs/2026-07-03-chat-macros-design.md
+- Docs/Design/2026-09-27-chat-macros-acp-retention-design.md
+- Docs/ADR/136-chat-macros-acp-history-only-restore.md
+- Docs/superpowers/plans/2026-09-27-chat-macros-acp-retention-implementation-plan.md
 priority: high
 ---
 
@@ -80,6 +79,7 @@ Documentation verification: both new documents passed relative-link existence ch
 
 2026-09-27 Task 1 preflight in codex/chat-macros-acp-retention: pinned installed registry candidate opencode 1.15.7 (native acp_downstream), but no eligible profile certified. Runner is configured as go run with source-declared 0.1.0, not a measured binary; ACP sandbox disabled; prompt-only tool/process/egress isolation and cross-process owner attach/recovery are not established. No provider installed/downloaded and no model call made. Added fail-closed MacroRuntimeProfile/is_macro_runtime_eligible, LinkedACPError, red-green tests, and candidate/blocker document; bounded proof harness and smoke integration remain incomplete. RED missing-module import; GREEN 29 focused tests passed including existing ACP adapter slice, Ruff clean, Bandit production 0 findings (test asserts B101 only). Stage 1 blocked pending reviewed isolation/control prerequisites and approval for any paid call. See Docs/Development/CHAT_MACROS_ACP_RUNTIME_PROOF_TASK_13379.md and task-1-report.md. No public linked dispatch or Task 2+ work.
 2026-12-04 Task 1 review follow-up (offline only): supersedes the historical 29-test result and stage wording above. Eligibility rejects matching values unless the actual fingerprint is exactly 64 lowercase SHA-256 hex characters; positive and missing-check fixtures use the builder. LinkedACPError accepts only runtime_unavailable and rejects every other code with a fixed message. Python 3.12.13 RED: 7 failed, 36 deselected, 6 warnings (six invalid matching fingerprints accepted and one synthetic token not rejected); GREEN proof + adapter: 47 passed, 6 warnings (43 proof, 4 adapter). Ruff format/check and Bandit passed; Bandit ran in the project Python 3.11.13 venv, with B101 excluded only for pytest assertions. ADR check: no new ADR required; Docs/ADR/051-chat-macros-acp-history-only-restore.md still governs the unchanged retention and runtime boundaries. TASK-13379 and Stage 1 remain In Progress; Task 2 and the live proof gate are pending. No actual eligible profile, runtime launch, provider call or linked dispatch.
+2026-12-04: Rebased onto current dev. ADR-051 on dev governs retry backoff, so the local accepted ACP history-only restore decision is now ADR-136 (Docs/ADR/136-chat-macros-acp-history-only-restore.md). The accepted decision and rationale are unchanged. No additional ADR is required for the runtime proof.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done

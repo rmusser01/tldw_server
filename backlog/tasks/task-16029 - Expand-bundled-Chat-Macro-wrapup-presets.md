@@ -1,18 +1,18 @@
 ---
-id: TASK-13382
+id: TASK-16029
 title: Expand bundled Chat Macro wrapup presets
 status: To Do
 assignee: []
-created_date: '2026-09-27 15:19'
+created_date: 2026-09-27 15:19
 labels:
-  - chat-macros
-  - follow-up
+- chat-macros
+- follow-up
 dependencies:
-  - TASK-13114
+- TASK-13114
 references:
-  - 'https://github.com/rmusser01/tldw_server/pull/2951'
+- https://github.com/rmusser01/tldw_server/pull/2951
 documentation:
-  - Docs/superpowers/specs/2026-07-03-chat-macros-design.md
+- Docs/superpowers/specs/2026-07-03-chat-macros-design.md
 priority: medium
 ---
 
@@ -32,9 +32,10 @@ Add the deferred built-in wrapup presets after confirming the intended user work
 
 ## Implementation Notes
 
-<!-- SECTION:NOTES:BEGIN -->
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Deferred follow-up from the completed Chat Macros v1.1 authoring work. Requires scope/design approval before implementation; no runtime changes made during task creation.
-<!-- SECTION:NOTES:END -->
+2026-12-04: Renumbered this local Chat Macros follow-up from TASK-13382 because dev already uses that ID. Scope and acceptance criteria are preserved.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
