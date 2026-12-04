@@ -3217,6 +3217,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         selectedMoodboardId={list.selectedMoodboardId}
         selectedMoodboard={list.selectedMoodboard}
         isMoodboardsFetching={list.isMoodboardsFetching}
+        moodboardListError={list.moodboardListError}
+        retryMoodboards={() => {
+          void list.refetchMoodboards()
+        }}
         moodboardTotalPages={list.moodboardTotalPages}
         moodboardCanGoPrev={list.moodboardCanGoPrev}
         moodboardCanGoNext={list.moodboardCanGoNext}

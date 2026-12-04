@@ -803,6 +803,12 @@
   "requestError_checkNoteAvailability": {
     "message": "Reload Notes and check whether this note is still available."
   },
+  "requestError_reloadNoteCollections": {
+    "message": "Reload Collections before trying again."
+  },
+  "requestError_reviewNoteCollectionChange": {
+    "message": "Reload Collections and check what changed before trying again."
+  },
   "requestError_allowMicrophone": {
     "message": "Allow microphone access in your browser, then try again."
   },
