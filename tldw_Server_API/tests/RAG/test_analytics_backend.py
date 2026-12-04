@@ -18,8 +18,12 @@ class _StubConnection:
     def __init__(self) -> None:
         self.statements: List[Tuple[str, Any]] = []
 
-    def execute(self, statement: str, params: Any = None) -> None:
+    def execute(self, statement: str, params: Any = None) -> _StubConnection:
         self.statements.append((statement, params))
+        return self
+
+    def fetchone(self):
+        return None
 
 
 class _StubChaChaDb:
@@ -157,9 +161,10 @@ async def test_feedback_idempotency_claim_finalize_roundtrip_sqlite(tmp_path: Pa
             ["missing_details", "incorrect_information"],
             "Merged note",
         )
+        feedback_id = await store.add_feedback("test-conversation", "query", [], [], issues=["missing_details"])
         issues, notes, has_pending_merge = await store.finalize_idempotency(
             "idem:test-key",
-            "fb_123",
+            feedback_id,
             ["missing_details"],
             "Initial note",
         )
@@ -174,7 +179,7 @@ async def test_feedback_idempotency_claim_finalize_roundtrip_sqlite(tmp_path: Pa
             ttl_seconds=300,
         )
         assert reserved_final is False
-        assert record_final["feedback_id"] == "fb_123"
+        assert record_final["feedback_id"] == feedback_id
         assert record_final["pending"] is False
     finally:
         db._conn.close()

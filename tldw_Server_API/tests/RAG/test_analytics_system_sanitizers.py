@@ -250,43 +250,39 @@ async def test_user_feedback_store_add_feedback_log_is_sanitized_and_reraises() 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("method_name", "args", "expected_result", "expected_message"),
+    ("method_name", "args", "expected_message"),
     [
         (
             "merge_feedback_update",
             (_SECRET_FEEDBACK_ID, ["missing_details"], "note"),
-            None,
             "Failed to merge feedback update",
         ),
         (
             "get_conversation_feedback",
             ("conv-1",),
-            [],
             "Failed to get conversation feedback",
         ),
         (
             "get_feedback_by_id",
             (_SECRET_FEEDBACK_ID,),
-            None,
             "Failed to get feedback by id",
         ),
     ],
 )
-async def test_user_feedback_store_fallback_logs_are_sanitized(
+async def test_user_feedback_store_failure_logs_are_sanitized(
     method_name: str,
     args: tuple[Any, ...],
-    expected_result: Any,
     expected_message: str,
 ) -> None:
     store = _user_feedback_store_with_failing_db(_secret_exception())
     records, sink_id = _capture_log_records()
 
     try:
-        result = await getattr(store, method_name)(*args)
+        with pytest.raises(analytics_system.CharactersRAGDBError, match=expected_message):
+            await getattr(store, method_name)(*args)
     finally:
         analytics_system.logger.remove(sink_id)
 
-    assert result == expected_result
     _assert_sanitized_records(records, expected_message)
 
 
