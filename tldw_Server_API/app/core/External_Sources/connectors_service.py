@@ -9,6 +9,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
 from tldw_Server_API.app.core.External_Sources.google_drive import GoogleDriveConnector
@@ -95,11 +96,16 @@ def _utc_now_text() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _normalize_utc_timestamp_text(value: Any) -> str:
-    if isinstance(value, datetime):
-        normalized = value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
-        return normalized.strftime("%Y-%m-%d %H:%M:%S")
-    return str(value or "").strip()
+def _naive_utc_timestamp(value: str | datetime | None) -> datetime | None:
+    """Parse a connector instant as UTC without tzinfo for native timestamp storage and comparison."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+        value = datetime.fromisoformat(value)
+    return _strip_tzinfo(value)
 
 
 def _normalize_bool(value: Any) -> bool:
@@ -564,10 +570,10 @@ async def get_policy(db, org_id: int) -> dict[str, Any]:
     return row
 
 
-def _oauth_state_cutoff(max_age_minutes: int) -> tuple[datetime, str]:
-    cutoff_dt = datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)
-    cutoff_str = cutoff_dt.strftime("%Y-%m-%d %H:%M:%S")
-    return cutoff_dt, cutoff_str
+def _sqlite_timestamp_parts(utc_dt: datetime) -> tuple[str, float]:
+    # SQLite date functions round fractions to milliseconds. Compare the normalized
+    # whole second and the original fraction separately to retain microsecond precision.
+    return utc_dt.isoformat(" ", timespec="seconds"), utc_dt.microsecond / 1_000_000
 
 
 async def create_oauth_state(
@@ -584,11 +590,11 @@ async def create_oauth_state(
         await db.execute(
             """
             INSERT INTO external_oauth_state (state, user_id, provider, metadata, created_at)
-            VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
+            VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
             ON CONFLICT (state, user_id) DO UPDATE SET
                 provider = EXCLUDED.provider,
                 metadata = EXCLUDED.metadata,
-                created_at = CURRENT_TIMESTAMP
+                created_at = EXCLUDED.created_at
             """,
             state, user_id, provider, metadata_value,
         )
@@ -613,7 +619,7 @@ async def consume_oauth_state(
 ) -> dict[str, Any] | bool:
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
-    cutoff_dt, cutoff_str = _oauth_state_cutoff(max_age_minutes)
+    cutoff_dt = _strip_tzinfo(datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes))
     row = await _consume_oauth_state_row(
         db,
         is_pg=is_pg,
@@ -621,7 +627,6 @@ async def consume_oauth_state(
         user_id=user_id,
         provider=provider,
         cutoff_dt=cutoff_dt,
-        cutoff_str=cutoff_str,
     )
     if not row:
         return False
@@ -636,7 +641,6 @@ async def _consume_oauth_state_row(
     user_id: int,
     provider: str,
     cutoff_dt: datetime,
-    cutoff_str: str,
 ):
     if is_pg:
         return await db.fetchrow(
@@ -650,10 +654,14 @@ async def _consume_oauth_state_row(
     cur = await db.execute(
         """
         DELETE FROM external_oauth_state
-        WHERE state = ? AND user_id = ? AND provider = ? AND created_at >= ?
+        WHERE state = ? AND user_id = ? AND provider = ?
+          AND (
+              datetime(substr(created_at, 1, 19) || ltrim(substr(created_at, 20), '.0123456789')),
+              CASE WHEN substr(created_at, 20, 1) = '.' THEN CAST(substr(created_at, 20) AS REAL) ELSE 0 END
+          ) >= (?, ?)
         RETURNING state, provider, metadata, created_at
         """,
-        (state, user_id, provider, cutoff_str),
+        (state, user_id, provider, *_sqlite_timestamp_parts(cutoff_dt)),
     )
     row = await cur.fetchone()
     commit_fn = getattr(db, "commit", None)
@@ -910,6 +918,12 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
             data[field] = updates[field]
 
     is_pg = _is_postgres_connection(db)
+    if is_pg:
+        for field in (
+            "last_bootstrap_at", "last_sync_started_at", "last_sync_succeeded_at",
+            "last_sync_failed_at", "webhook_expires_at", "active_job_started_at",
+        ):
+            data[field] = _naive_utc_timestamp(data.get(field))
     values = [
         data.get("source_id"),
         data.get("sync_mode") or "manual",
@@ -1116,8 +1130,9 @@ async def record_webhook_receipt(
                 provider,
                 receipt_key,
                 source_id,
-                payload_hash
-            ) VALUES ($1, $2, $3, $4)
+                payload_hash,
+                received_at
+            ) VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
             ON CONFLICT (provider, receipt_key) DO NOTHING
             RETURNING id
             """,
@@ -1149,8 +1164,8 @@ async def prune_webhook_receipts(
     older_than: str | datetime,
 ) -> int:
     await _ensure_tables(db)
-    cutoff = _normalize_utc_timestamp_text(older_than)
-    if not cutoff:
+    cutoff = _naive_utc_timestamp(older_than)
+    if cutoff is None:
         return 0
 
     is_pg = _is_postgres_connection(db)
@@ -1168,9 +1183,12 @@ async def prune_webhook_receipts(
     cur = await db.execute(
         """
         DELETE FROM external_webhook_receipts
-        WHERE received_at < ?
+        WHERE (
+            datetime(substr(received_at, 1, 19) || ltrim(substr(received_at, 20), '.0123456789')),
+            CASE WHEN substr(received_at, 20, 1) = '.' THEN CAST(substr(received_at, 20) AS REAL) ELSE 0 END
+        ) < (?, ?)
         """,
-        (cutoff,),
+        _sqlite_timestamp_parts(cutoff),
     )
     return int(getattr(cur, "rowcount", 0) or 0)
 
@@ -1239,7 +1257,7 @@ async def start_source_sync_job(
             RETURNING *
             """,
             str(job_id),
-            started_at,
+            _naive_utc_timestamp(started_at),
             source_id,
         )
         return _normalize_sync_state_row(row) or await get_source_sync_state(db, source_id=source_id) or {}
@@ -1270,7 +1288,7 @@ async def finish_source_sync_job(
     error: str | None = None,
 ) -> dict[str, Any]:
     await _ensure_tables(db)
-    completed_at = _utc_now_text()
+    completed_at = datetime.now(timezone.utc).replace(tzinfo=None) if _is_postgres_connection(db) else _utc_now_text()
     outcome_key = str(outcome or "").strip().lower()
     is_pg = _is_postgres_connection(db)
 
@@ -1643,7 +1661,7 @@ async def upsert_external_item_binding(
             name,
             mime,
             size,
-            modified_at,
+            _naive_utc_timestamp(modified_at),
             version,
             content_hash,
             media_id,
@@ -1651,11 +1669,11 @@ async def upsert_external_item_binding(
             current_version_number,
             remote_parent_id,
             remote_path,
-            last_seen_value,
-            last_content_sync_at,
-            last_metadata_sync_at,
-            remote_deleted_at,
-            access_revoked_at,
+            _naive_utc_timestamp(last_seen_value),
+            _naive_utc_timestamp(last_content_sync_at),
+            _naive_utc_timestamp(last_metadata_sync_at),
+            _naive_utc_timestamp(remote_deleted_at),
+            _naive_utc_timestamp(access_revoked_at),
             provider_metadata_value,
         )
     else:
@@ -1806,7 +1824,7 @@ async def upsert_reference_item_binding(
             collection_key,
             collection_name_value,
             provider_version,
-            provider_updated_at,
+            _naive_utc_timestamp(provider_updated_at),
             media_id,
             dedupe_match_reason,
             metadata_parameter,
@@ -1989,7 +2007,7 @@ async def mark_external_item_archived(
             WHERE source_id = $3 AND provider = $4 AND external_id = $5
             """,
             sync_status,
-            deleted_at,
+            _naive_utc_timestamp(deleted_at),
             source_id,
             provider,
             external_id,
@@ -2057,12 +2075,12 @@ async def restore_external_item_binding(
             sync_status,
             name,
             version,
-            modified_at,
+            _naive_utc_timestamp(modified_at),
             remote_parent_id,
             remote_path,
             content_hash,
             current_version_number,
-            restored_at,
+            _naive_utc_timestamp(restored_at),
             provider_metadata_value,
             source_id,
             provider,
@@ -2138,6 +2156,11 @@ async def should_ingest_item(
         return False
     if version and r.get("version") and version == r.get("version"):
         return False
+    if is_pg and modified_at and isinstance(r.get("modified_at"), datetime):
+        try:
+            return _naive_utc_timestamp(modified_at) != r["modified_at"]
+        except ValueError:
+            return True
     return not (modified_at and r.get("modified_at") and str(modified_at) == str(r.get("modified_at")))
 
 
