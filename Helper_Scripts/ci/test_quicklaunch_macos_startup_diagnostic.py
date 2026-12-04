@@ -2,6 +2,7 @@
 
 import ast
 import builtins
+import hashlib
 import importlib.util
 import json
 import os
@@ -12,6 +13,22 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+
+ORIGINAL_SOURCE_SHA = "5ed9317ce0a8b82dd20a65cf2ecff777718ca963"
+
+
+def frozen_fixture_bytes(source_sha: str) -> bytes:
+    """Read the diagnostic's application commit independently of this checkout."""
+    import shutil
+
+    git = shutil.which("git")
+    if git is None:
+        raise RuntimeError("Read-only repaired source check requires Git")
+    return subprocess.check_output(
+        [git, "show", f"{source_sha}:tldw_Server_API/tests/Utils/test_quick_launch_scripts.py"],
+        cwd=Path(__file__).resolve().parents[2],
+        timeout=10,
+    )
 
 
 def driver():
@@ -221,6 +238,31 @@ def test_workflow_retains_frozen_case_and_original_budgets():
     assert "timeout_method=signal" in step["run"]
 
 
+def test_repaired_candidate_pin_matches_the_published_fixture_and_guard():
+    """Qualification must use the actual repaired commit, never relabel immutable 5ed."""
+    module = driver()
+    root = Path(__file__).resolve().parents[2]
+    candidate = "3331d33256e26caf115e64661ddcbb6c5ac55af8"
+    fixture = "tldw_Server_API/tests/Utils/test_quick_launch_scripts.py"
+    body = frozen_fixture_bytes(candidate)
+    tree = ast.parse(body)
+    original = next(
+        n.value.value
+        for n in tree.body
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "FAKE_PYTHON_SOURCE" for t in n.targets)
+    )
+    assert candidate == module.SOURCE_SHA
+    assert module.SOURCE_HASHES[fixture] == hashlib.sha256(body).hexdigest()
+    assert hashlib.sha256(original.encode()).hexdigest() == module.FAKE_HASH
+    workflow = yaml.safe_load((root / ".github/workflows/quicklaunch-macos-startup-diagnostic.yml").read_text())
+    steps = workflow["jobs"]["startup"]["steps"]
+    assert steps[0]["with"]["ref"] == candidate
+    guard = next(step for step in steps if step.get("name") == "Frozen tracked source guard")
+    assert f'test "$(git rev-parse HEAD)" = {candidate}' in guard["run"]
+    assert "git diff --exit-code HEAD --" in guard["run"]
+
+
 def test_portaudio_prerequisite_matches_frozen_mac_owners_before_python_dependencies():
     """Build PyAudio with the existing native recipe before installing Python deps."""
     module = driver()
@@ -237,7 +279,7 @@ def test_portaudio_prerequisite_matches_frozen_mac_owners_before_python_dependen
         raise RuntimeError("Read-only frozen source check requires Git")
     frozen = yaml.safe_load(
         subprocess.check_output(
-            [git, "show", f"{module.SOURCE_SHA}:.github/workflows/ci.yml"], cwd=root, text=True, timeout=10
+            [git, "show", f"{ORIGINAL_SOURCE_SHA}:.github/workflows/ci.yml"], cwd=root, text=True, timeout=10
         )
     )
     for name in ("full-suite-macos-312-shards", "full-suite-os-313-release-shards"):
@@ -256,7 +298,7 @@ def test_frozen_mac_owners_override_the_project_thread_default():
         raise RuntimeError("Read-only frozen source check requires Git")
     frozen = yaml.safe_load(
         subprocess.check_output(
-            [git, "show", f"{module.SOURCE_SHA}:.github/workflows/ci.yml"],
+            [git, "show", f"{ORIGINAL_SOURCE_SHA}:.github/workflows/ci.yml"],
             cwd=root,
             text=True,
             timeout=10,
@@ -362,8 +404,7 @@ def test_private_fifo_is_refused_before_open(tmp_path, monkeypatch):
 def test_fixture_injection_retains_all_original_child_source(tmp_path):
     """Only the observer prefix may precede the exact frozen fixture program."""
     module = driver()
-    root = Path(__file__).resolve().parents[2]
-    tree = ast.parse((root / "tldw_Server_API/tests/Utils/test_quick_launch_scripts.py").read_text())
+    tree = ast.parse(frozen_fixture_bytes(module.SOURCE_SHA))
     original = next(
         n.value.value
         for n in tree.body
@@ -506,8 +547,8 @@ def test_actual_serialized_probe_preserves_proxy_timeout_exec_and_error_identity
     assert "PRIVATE" not in json.dumps(events)
 
 
-def test_actual_serialized_api_keeps_bind_dns_listen_and_real_fixture_200(tmp_path):
-    """Execute the original generated program against fake standard-library boundaries."""
+def test_actual_serialized_api_keeps_repaired_bind_listen_and_real_fixture_200(tmp_path):
+    """Execute the exact published repaired fixture against fake stdlib boundaries."""
     module = driver()
     sink = module.create_sink(tmp_path / "private")
     calls = []
@@ -516,6 +557,7 @@ def test_actual_serialized_api_keeps_bind_dns_listen_and_real_fixture_200(tmp_pa
         def server_bind(self):
             """Record a kernel-bind substitute without opening a socket."""
             calls.append("bind")
+            self.server_address = self.address
 
     socket = SimpleNamespace(getfqdn=lambda host: calls.append("dns") or host)
 
@@ -554,8 +596,7 @@ def test_actual_serialized_api_keeps_bind_dns_listen_and_real_fixture_200(tmp_pa
     http = SimpleNamespace(BaseHTTPRequestHandler=Handler, HTTPServer=HTTP)
     imports = {"http.server": http, "socket": socket, "socketserver": SimpleNamespace(TCPServer=TCP)}
     namespace, _, _, _, _ = child_sandbox(tmp_path, ["fake.py", "-m", "uvicorn", "--port", "4242"], imports)
-    root = Path(__file__).resolve().parents[2]
-    tree = ast.parse((root / "tldw_Server_API/tests/Utils/test_quick_launch_scripts.py").read_text())
+    tree = ast.parse(frozen_fixture_bytes(module.SOURCE_SHA))
     original = next(
         n.value.value
         for n in tree.body
@@ -564,18 +605,14 @@ def test_actual_serialized_api_keeps_bind_dns_listen_and_real_fixture_200(tmp_pa
     )
     # inject_fixture_source verifies the frozen child hash; fake stdlib classes create no sockets.
     exec(compile(module.inject_fixture_source(original, sink), "synthetic-api", "exec"), namespace)
-    assert calls == ["bind", "dns", "listen", 200]
+    assert calls == ["bind", "listen", 200]
     events = module.read_events(sink)
     assert [event["phase"] for event in events] == [
         "bootstrap",
         "import_begin",
         "import_end",
-        "bind_begin",
         "socket_bind_begin",
         "socket_bind_end",
-        "fqdn_begin",
-        "fqdn_end",
-        "bind_end",
         "listen_begin",
         "listen_end",
         "request_begin",

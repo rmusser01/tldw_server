@@ -34,3 +34,5 @@ deadlock is observed but its contribution to the old call failure is unknown.
 **Success Criteria**: Complete pure scope exits naturally; original assertions and workflow bytes preserved; full Ruff/format and baseline/current Bandit results/errors/exits recorded; independent source review; canonical task readback retains hosted/original-UAT limitations.
 **Tests**: Complete helper control module, static/security checks, source/hash/assertion preservation, and official backlog-py normalization/readback. Root separately owns normal publication and semantic hosted qualification.
 **Status**: In Progress
+
+Follow-up133 supersedes only the earlier mixed-stream receipt assumption: actual closed fd92 receipts showed two streaming facts requests, matching frozen QA defaults. The133repair retains realbrowserreport/evidence and allreceiptcount/model/error boundaries, accepts both literalTrue facts receipts, and passes106purecontrols. Prior actualcells remainFAILED; engineprobes were not reached. Freshactualcontrolledcells remainOPEN, and originalproviderinputs are unavailable.

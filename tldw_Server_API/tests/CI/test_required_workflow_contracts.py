@@ -482,6 +482,9 @@ PLAYWRIGHT_BROWSER_JOBS = {
     "uat390-391-controlled-qualification.yml": [
         "journeys"
     ],
+    "uat-native-sidepanel-feasibility.yml": [
+        "native-surface"
+    ],
     "ux-regression-nightly.yml": [
         "ux-regression"
     ]

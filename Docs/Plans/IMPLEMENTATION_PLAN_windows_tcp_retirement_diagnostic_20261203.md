@@ -66,7 +66,7 @@ restoration/inversion; no local execution of original TCP cases.
 all new findings explained or fixed without suppression/threshold changes.
 **Tests:** Pure pytest module with confcutdir excluding application fixtures; scoped
 static tools, source hashes and canonical task-format checks.
-**Status:** In Progress
+**Status:** Complete
 
 ## Stage 4: Root publication and hosted observations
 **Goal:** Root publishes through its protected branch window and assesses new facts.
@@ -74,7 +74,7 @@ static tools, source hashes and canonical task-format checks.
 diagnostic results distinguish observed phase facts from unknown original causes.
 **Tests:** Root-owned hosted Windows312/313 diagnostic and later separately reviewed
 uninstrumented qualification after any causally justified repair.
-**Status:** Not Started
+**Status:** In Progress
 
 ## Local verification and limits
 
@@ -165,5 +165,23 @@ Current source freeze awaiting root's bounded delta/final-index review:
 - Plugin19697B: `349efecbf4d1ab79f31bb8693683bec142b28bf365287e783b44b32572520761`
 - Pure tests25623B: `82c73a7937cc471c7461479fc52edfb2fd4c7f501d30339388f92b319a795e86`
 
-Stage3 remains In Progress for that review, and Stage4 remains unexecuted. Historical
-causes, observer overhead and unmodified native/full-CI acceptance remain OPEN.
+At that source freeze, Stage3 remained In Progress for review and Stage4 was
+unexecuted. Historical causes, observer overhead and unmodified native/full-CI
+acceptance remain OPEN.
+
+## Publication and queued hosted run
+
+Root's actual-source, bounded-delta and final-index reviews are CLEAR. Normal
+combined13-file commit/exact-faaee-lease publication is
+fd92dfafab77b4276946c62f03106b8814a07f1e, parentfaaee,
+tree5e914a1a362cf80a1ef7653218e597321b933d1e,
+patch132242B/SHA4f0e71e7a09ac0d47a9490f7651000612d844ebdfcc4f6af67e2b452680f8be4.
+Root verified remote REST/GQL identity, restored all17 Native checkpoint paths
+byte-exactly and closed the branch-window reader. Application5ed and Native3f6 remain
+unchanged. Windows run47257923553 was created once, push/attempt1/new published head,
+last observed QUEUED. No target result or capsule is claimed. Stage4 is In Progress;
+actual-outcome criteria and all historical-cause/native/full-CI limitations remain
+open. No new source change, test, runtime, network or log/artifact read accompanied
+this record update.
+
+Follow-up135 records the completed fd92 observer's precollection source-guard failure; the3actualTCPcases never executed. Exact LF and fullCRLF raw source hashes are now admitted without normalization or altered case/budget/cleanup logic. Pure58PASS, independent actual reviewCLEAR; new actual hosted evidence remains OPEN. Windows serialization as the historical cause is unproven.

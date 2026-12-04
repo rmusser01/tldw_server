@@ -193,8 +193,8 @@ def validate_provider_events(events: list[dict]) -> dict:
     if any(counts[name] != count for name, count in expected.items()):
         raise ValueError("Missing or duplicated owned provider operations")
     facts = [e for e in chat if e["response"] == "chat/ci-rowan-facts.json"]
-    if sorted(e.get("stream") for e in facts) != [False, True]:
-        raise ValueError("Missing actual QA or streaming Chat provider dispatch")
+    if any(e.get("stream") is not True for e in facts):
+        raise ValueError("Missing actual streaming QA or Chat provider dispatch")
     if any(e.get("stream") is not False for e in chat if e["response"] != "chat/ci-rowan-facts.json"):
         raise ValueError("Unexpected streaming fixture chat operation")
     return dict(counts)

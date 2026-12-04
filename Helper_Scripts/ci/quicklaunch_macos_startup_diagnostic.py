@@ -18,14 +18,14 @@ from pathlib import Path
 
 import pytest
 
-SOURCE_SHA = "5ed9317ce0a8b82dd20a65cf2ecff777718ca963"
+SOURCE_SHA = "3331d33256e26caf115e64661ddcbb6c5ac55af8"
 NODEID = "tldw_Server_API/tests/Utils/test_quick_launch_scripts.py::test_shell_launcher_health_probe_ignores_http_proxy"
 BRANCH = "refs/heads/codex/uat390-391-controlled-qualification-20261203"
 SOURCE_HASHES = {
     "quick-launch.sh": "dbc74c0ce6d3440aad960317efffc11883a731f63a826342d2842bf4df1ba30f",
-    "tldw_Server_API/tests/Utils/test_quick_launch_scripts.py": "fdc7632b02953a905eff93dfa37f3b53c572d124ff8a1904b1cc4595b6622046",
+    "tldw_Server_API/tests/Utils/test_quick_launch_scripts.py": "c1b25be680c36d10b9c32fb4462e07e32b9db6cf8e5fd5cac97ca6433cdcda84",
 }
-FAKE_HASH = "b623fc5c2098012496b3e73c1d076c8f2a7b2e8584038f00ee088c6f1e64d20f"
+FAKE_HASH = "988833084035e366e84c5592270b74ffeebc997dffd2403efbaff7acbdbf8b57"
 HEALTH_PROBE = "import sys, urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open(sys.argv[1], timeout=2)"
 ROLES = {"parent", "api", "probe"}
 ERRORS = {"timeout", "connection_refused", "http", "url", "os", "other", "observer"}

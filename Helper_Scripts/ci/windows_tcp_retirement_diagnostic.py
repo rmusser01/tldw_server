@@ -23,6 +23,11 @@ SOURCE_HASHES = {
     "tldw_Server_API/tests/http_client/test_http_client_pinned_address_fallback.py": "3a7aba58513154f64272149529f04fd8e4653edc93cbc6242ff9825a7f5697c9",
     "tldw_Server_API/tests/unit/test_llamacpp_strict_async_transport.py": "9a5859118e6ccbeef5c5baee8bca6403b47d08b082eacd659bd89b30654b5e4a",
 }
+# Independently pinned full CRLF checkout bytes of the same CR-free Git blobs.
+SOURCE_CRLF_HASHES = {
+    "tldw_Server_API/tests/http_client/test_http_client_pinned_address_fallback.py": "67140d94aa8261bc602d220c8a6cdba1a32c4b669b67b30bf845b8aa14c54cde",
+    "tldw_Server_API/tests/unit/test_llamacpp_strict_async_transport.py": "c025b86cf6b79a36b3d628212abebfdea53b02f2d0009c0ec0bd744bc3dcfb7c",
+}
 PREFIX = "WINDOWS_TCP_PHASE="
 NODES = {
     "tldw_Server_API/tests/http_client/test_http_client_pinned_address_fallback.py::test_localhost_answering_ipv6_first_reaches_an_ipv4_only_server_once": "ipv6",
@@ -364,7 +369,8 @@ def verify_git(root, expected):
 def verify_source(root):
     verify_git(root, SOURCE_SHA)
     for path, expected in SOURCE_HASHES.items():
-        if hashlib.sha256((Path(root) / path).read_bytes()).hexdigest() != expected:
+        actual = hashlib.sha256((Path(root) / path).read_bytes()).hexdigest()
+        if actual not in (expected, SOURCE_CRLF_HASHES.get(path)):
             raise ValueError("Original TCP test source changed")
 
 

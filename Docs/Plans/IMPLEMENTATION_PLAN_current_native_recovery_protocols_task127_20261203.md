@@ -1,0 +1,107 @@
+# Current-fixture native recovery protocols implementation plan
+
+> For agentic workers: use the executing-plans workflow after root approves this design. Do not implement or start runtime qualification before that review. Root owns publication and hosted admission; do not spawn another agent for this unit.
+
+**Task:** TASK-13260.278.18.83.127, created as126 and officially renumbered before this plan.
+**Goal:** Qualify four current, deterministic recovery protocols through a real backend, owned databases and an actual Chrome docked sidepanel, without relabelling unavailable original-model outcomes.
+**Architecture:** Reuse the existing Playwright extension launch/page objects, official PostgreSQL fixtures, controlled external-provider framework, canonical API assertions, owned-process lifecycle and artifact-integrity APIs. Add only the missing focused scenes and native admission checks; no replacement runner, browser framework, application API mock or production behavior change.
+**Tech stack:** Existing Python3.12/pytest, Bun/Playwright locked dependencies, bundled Chromium, Xvfb, real SQLite and official restricted PostgreSQL, production extension and required production WebUI assets.
+**Spec:** Root's four-scene scope is recorded in the canonical task; the reviewable design below is pending root acceptance.
+
+**Current authorization:** Root approved only the first hosted native-surface feasibility unit. Implement one diagnostic-only Linux/Chromium case, pure controls and static checks, then freeze for independent review before root publication. Do not implement /props, application/protocol scenes or their provider fixtures. The first attempt uses the actual unconfigured Options Settings UI without a backend; if unavailable, fail and report the smallest supported setup rather than inject state or start a substitute service.
+
+**First-gate source checkpoint:** The bounded unit now exists in four disjoint files: .github/workflows/uat-native-sidepanel-feasibility.yml; Helper_Scripts/ci/uat_native_sidepanel_feasibility.py; Helper_Scripts/ci/uat_native_sidepanel_feasibility.spec.cjs; Helper_Scripts/ci/test_uat_native_sidepanel_feasibility.py. It uses the existing Playwright framework and artifact-integrity API with a stdlib-only ownership/receipt wrapper patterned on the existing hosted diagnostic. It does not import/start the application, provider or official database fixtures. The source checkout is exact5ed; the diagnostic is separately pinned to its push SHA and the existing temporary branch, with disjoint paths/concurrency. One case, workers1/retries0,180000ms, headed Chromium/Xvfb; no private Playwright API or tab/storage/config fallback.
+
+## ADR check
+
+ADR required: no. This adds bounded test evidence without a new durable architecture or admission rule. Preserve ADR-025/030 provider/egress boundaries, ADR-049 history ownership and ADR-059/084 official task editing/unique IDs. Original UAT261/352/375/413/415 findings and full release requirements keep their existing acceptance criteria.
+
+## Global constraints
+
+- The requester confirms original Gemma/card/private-prompt inputs are unavailable. Do not search old packets again, substitute a real model, waive its outcomes, tune a model, or call this an exact original-provider replay.
+- No local app/browser/server/model/service/dependency start or installation. Hosted implementation/publication remains root-controlled after design review. No Git/index/ref mutation, CI/log/artifact reread or credential export.
+- No application HTTP response fulfillment, seeded completed reply/history/queue, chrome-storage/application-store writes from the harness, capability override, or sidepanel.html tab fallback. UI-created data and read-only observation are required.
+- Preserve original operation budgets and all existing runner/readiness/cleanup limits. New scenes use the existing Character journey's180000ms case cap; retain playbook UI acknowledgement2s, navigation/save15s, startup120s and short-generation180s limits. No post-failure budget increase, test retry, flaky acceptance or admission skip.
+- Each first-attempt failure and unmet prerequisite is retained. Wrong/missing case inventory, global errors, unknown provider operations, incomplete cleanup or wrong backend/user identity prevent qualification.
+
+## Stage 1: Review genuine native feasibility and current fixture contract
+**Goal:** Review the smallest concrete hosted design and its source/documentation limits before implementation.
+**Success Criteria:** Root accepts the three-cell/four-scene design, native user-gesture path, fail-closed target observation, explicit controlled-provider boundary and immutable input/artifact requirements. All original-model limitations remain explicit.
+**Tests:** Source inspection and official documentation only; no local runtime. A future hosted native-target admission gate must fail before application scenes if the installed Playwright cannot expose the actual sidepanel as an actionable Page.
+**Status:** In Progress
+
+### Genuine docked-sidepanel admission
+
+1. Launch the existing bundled Chromium in a fresh persistent profile with the production extension, headed under `xvfb-run`; never launch the sidepanel URL as a tab. Keep the actual extension ID from its service worker and bind the frozen manifest/script inventory.
+2. Open the real extension Options UI, complete its real connection/onboarding/settings flow, then click its existing `Switch to Sidebar` button or direct onboarding Chat CTA. These call the production `openSidepanel` helper. Do not invoke sidePanel.open from a harness evaluate call or synthesize an action event.
+3. Observe only: Chrome runtime.getContexts must return exactly the owned SIDE_PANEL context at the expected extension origin/path/window, with no TAB context at that URL. Correlate the document/window identity with the discovered browser target and its visible UI; record layout/open event metadata when supported by the locked Chrome version.
+4. Require an ordinary supported Playwright Page for that same native context so existing locators/page objects remain usable. Official docs establish persistent extension contexts, user-gesture opening, SIDE_PANEL identity and Xvfb; they do not guarantee this Page exposure. If absent, fail the feasibility gate and stop. Do not adopt private Playwright internals, a custom CDP DOM driver, a helper extension or tab fallback.
+5. The first hosted gate also proves ordinary configuration/host permission UI succeeds. If the production package requires an unautomatable browser permission gesture, record that as a prerequisite failure; do not silently grant permissions through storage or mutate the package.
+
+Source anchors: apps/packages/ui/src/components/Layouts/SettingsOptionLayout.tsx; components/Option/Onboarding/OnboardingConnectForm.tsx; utils/sidepanel.ts; entries/background.ts. Existing apps/tldw-frontend/e2e/utils/extension-sidepanel.ts is reusable launch/build code, but its injected config and tab-based panel path cannot be used for this task's native acceptance.
+
+Official documentation:
+- https://developer.chrome.com/docs/extensions/reference/api/sidePanel
+- https://developer.chrome.com/docs/extensions/reference/api/runtime#method-getContexts
+- https://playwright.dev/docs/chrome-extensions
+- https://playwright.dev/docs/ci#running-headed
+
+The final source audit confirms build-with-profile.mjs selects .output/chrome-mv3 as its canonical Chrome artifact and exports it to build/chrome-mv3. The actual Settings button awaits three setSetting writes, then openSidepanel uses tabs.query before sidePanel.open. User-gesture survival is therefore a real unexecuted feasibility risk; no production patch, direct evaluate opening or gesture workaround is included. Missing Settings or actionable SIDE_PANEL fails honestly. Read-only manifest/resource byte matching and before/after seals are artifact integrity evidence, not proof of every executed module or any application/model workflow.
+
+### Local evidence and independent-review boundary
+
+- APPENV Python3.12.13 stdlib unittest:8tests PASS in0.001s, natural0; no app imports, browser, server, service, model, database or listener. The initial preimplementation command failed because the new module did not yet exist; this is new-module readiness RED, not an application/native causal failure.
+- Actual in-memory guard removals independently fail the retained controls: native SIDE_PANEL-kind removal1failure; source-clean completion guard removal1failure; skipped/failed result-status removal2failures. Each mutation naturally exits1. These overlap the same tests and are not additional native cases.
+- Ruff, Black check, node --check and the existing cached actionlint binary all naturally exit0. Initial import/format and unsupported job-level runner-context findings were corrected before this freeze. Actionlint's ShellCheck integration was disabled; no ShellCheck pass is claimed.
+- All Python paths are new, so a preexisting touched-code Bandit baseline is inapplicable. Full current scope:5LOW (1B404 subprocess import and4B603 shell-free subprocess calls),0MEDIUM/HIGH/errors/nosec/skips, actualexit1. Test module has0findings. Git/node executables come from the hosted tool setup; fixed argv address owned source/config paths, shell is never enabled, child HOME is private and inherited provider/auth credentials are excluded. Independent review of these bounded findings remains required; this is not a zero-finding scan.
+- No local runtime or hosted native result exists. Root source/build/Settings reads confirm the output path and gesture risk, but final independent freeze review and publication remain pending. Preserve all original unavailable-model and full-release limits. All task ACs remain open; later protocol/provider implementation remains held.
+
+Frozen runtime scope before final review (SHA256): workflow2733746a05eca171013958468a92d09cac4845f396b8ea5e7fbe240927070bc1; Python helper6da50966963bfeb7678826548ed2542f3acd31a7bf4756ca432c1bdec7fe5f24; browser spec6d87d8b5ee143c727e70814fc740db92c81122db68d1044f64f87e67de85bec2; pure tests e6bb3db4f901714dd5465a2cb6f20afb2256b985406f8f6d5be1b79af83d83fc. Root's Native return verified the checkpoint byte-exact; no runtime source edit or test replay followed that return.
+
+Root independent actual source/security review of this first unit is now **CLEAR** on those four hashes. Root read the complete helper/spec/tests/workflow and connected production Settings/sidebar/build/artifact sources, and verified the official Chrome SIDE_PANEL context/document/window schema and supported Playwright bundled-Chromium/persistent/headed APIs. Actual Page exposure and user-gesture survival remain unobserved and fail closed. The five raw LOW Bandit subprocess findings are reviewed expected bounded findings, with no MEDIUM/HIGH/errors/suppressions; no zero-finding claim. Root started no backend/provider/runtime/OS setting/local browser. Readback/seal limits remain explicit and do not establish original-model or whole-application acceptance.
+
+This review authorizes handoff of the first feasibility unit for root staging/publication only. All actual hosted/protocol ACs remain open; later /props and four-scene implementation remain held until an actual native feasibility result and further root authorization. The plan remains retained and no stage depending on those outcomes is marked complete. No additional runtime source edit or test run is requested after this review.
+
+## Stage 2: Add focused fixture/admission controls after approval
+**Goal:** Establish independently named current fixtures and meaningful failure controls without weakening application boundaries.
+**Success Criteria:** Current fixture version `native-recovery-protocol-v1`, a distinct raw model ID and observed provider-qualified selection, Character/prompt inputs, ordered provider operations and image identity are frozen. Native TAB rejection, missing cursor/gap rejection, wrong engine/owner and malformed/unknown/duplicate provider-operation controls fail meaningfully before their helpers pass.
+**Tests:** Pure fixture/admission controls and touched static/security checks only on the host until root authorizes runtime. No application model/provider fallback.
+**Status:** In Progress (native feasibility unit only; provider/protocol implementation held)
+
+Reuse mock_openai_server/mock_openai server/config/streaming behavior. Its current ModelInfo drops undeclared vision fields and the server has no /props route. A minimal test-fixture-only llama.cpp /props declaration may therefore be required; do not claim unchanged mock configuration already proves vision. Scope any addition to the named external fixture, preserve framework behavior elsewhere, and test real metadata/capability derivation. Do not patch the application's catalog or capability result.
+
+Provider responses are controlled, explicitly labelled and selected only after validating actual model, prompt/history, image bytes/detail and stream mode. Record closed operation labels/counts and request fingerprints, never credentials or raw private history. Deterministic partial/final stream phases must be observed; missing timing/state prerequisites fail instead of injecting application state. Actual provider connection refusal/restoration may use owned process lifecycle while preserving identical provider config. Application APIs always remain real.
+
+The image is apps/tldw-frontend/public/icon/128.png:2970bytes,128x128,image/png, rawSHA256 dbdcfaab8f17290258a6ad0271e1c9bdf4adf93601b5bed467080f3ec5e0c2ff. Its3982-character data URL SHA256 bb4717c251435cdab13f0ee126fef570e8c8279cea53a5c6d2218c14257b89c2 matches both original d72b1d2850ea947b6d12cac19f6b95867b68a580 and5ed9317ce0a8b82dd20a65cf2ecff777718ca963 source bytes. This identifies the input, not real vision inference.
+
+## Stage 3: Execute four first-attempt current protocol scenes
+**Goal:** Exercise the actual fixed transport/persistence/owner boundaries in three isolated hosted cells.
+**Success Criteria:** All four exact scenes and their real prerequisites pass within unchanged budgets, with canonical readback and normal UI actions; no original-model or whole-release claim.
+**Tests:** One focused existing-Playwright spec, workers1/retries0, exact registration inventory: sqlite-multi2,pg-multi1,pg-single1. Fresh profile/namespaced data per scene; UI creation and public owner-scoped API readback only.
+**Status:** Not Started
+
+### SQLite multi: queued gap resume
+
+Create the versioned current Character/private Prompt through normal UI. Complete one real controlled first turn; record canonical prefix IDs/parents. Start a long Character request, visibly observe partial output and queue a unique request through the composer. Use normal tab/Settings/account actions to cause and prove the actual interruption; require the canonical interrupted user/gap and real provider disconnect/terminal disposition. Perform normal Alice/Bob/Alice, prove Bob sees no Alice transcript/queue and foreign reads deny access, then resume the retained queue. Assert one dispatch/answer and exact ordered prefix+interrupted user+queued user+assistant; original IDs/parents and queued client identity survive, with no copied partial assistant or duplicate prefix. Missing actual gap means failure, not a substitute reasoning-only pass.
+
+### SQLite multi and official PostgreSQL multi: unacknowledged completed cursor
+
+Start the current Character's deterministic1-through400 stream. Observe a genuine partial bot row ending in U+258B `▋`, carrying its actual local ID/parent and no serverMessageId. Open real sidepanel Settings while the stream is active. Allow the real provider/backend request to complete there; independently read all400 canonical lines under the same assistant/parent and the corresponding completed owned local row. Read the physical saved snapshot without changing it and require the older unacknowledged cursor-ended prefix. Then normal Alice/Bob/Alice and normal reload must recover all400lines under the same identities. Preserve the owned draft/queue, and deny foreign data. If the newer application never produces this actual stale precondition, record the scene as unmet instead of seeding it or counting a generic reload.
+
+### PostgreSQL single: image outage/restoration Retry
+
+Complete normal connection/model setup using the named controlled llama.cpp-compatible fixture. Induce real owned provider unavailability and restart only the owned API as necessary. Establish the actual UI negative-capability refusal and retained failed image/user identity through normal discovery/actions, with no successful inference. Restore the identical provider fixture and owned API; an independent authenticated catalog read must show current vision support. Without UI reload, cache clearing or storage changes, click native Retry on that same failed turn. Validate exact image bytes/user client identity at the real provider boundary, exactly one recovered completion, and exactly one canonical user/assistant pair plus intended system row. Normal final reload and actual image retrieval then verify persistence. A controlled caption is protocol evidence, not real image understanding.
+
+## Stage 4: Bind production closure, review and publish bounded evidence
+**Goal:** Make successful hosted results independently attributable to actual loaded production code, owned storage and the exact four scenes.
+**Success Criteria:** Root review, exact inventory/results, immutable revision/build/runtime bindings, content-free receipts and successful owned cleanup are recorded before any bounded task closeout. Original missing-model/historical and full release gates remain open.
+**Tests:** Full affected pure/static/Bandit scopes, reviewed source freeze, three hosted cells and final strict report validation. No unrelated accepted scope replay.
+**Status:** Not Started
+
+Use the existing hosted workflow setup and official fixture-owner pattern from uat390_391_hosted.py, without repurposing its hardcoded two original journeys or broadening their validator. Keep their current run untouched. Root will select the smallest integration into existing provisioning/process helpers; do not introduce another generic runner. Production backend/WebUI/Chrome extension builds use locked dependencies and one explicit immutable app revision. Share verified build artifacts where supported; each cell has separate normal configuration, DB roots, browser profile and process ownership.
+
+SQLite selects official SQLite backends/paths explicitly. PostgreSQL uses official isolated fixture databases and restricted runtime credentials with explicit AuthNZ/content/Jobs selectors; children never receive fixture-admin credentials. Bootstrap through supported initialization, create ordinary users through normal admin UI, and use real password login/settings. The PGsingle image scene uses its actual single-user key entry, not artificial Alice/Bob semantics.
+
+Reuse createArtifactSeal/verifyArtifactSeal and exact release-report case validation. Bind the actual loaded extension manifest/scripts and SIDE_PANEL document to sealed artifact bytes; retain app-owned loaded module origins/digests from the actual served process, not merely a separate import probe. Require authenticated effective engine/config identity plus canonical writes/owner readback. Before/after seals alone do not establish loaded code or DB ownership. Reuse the existing closed-phase/process-reaping/official-PG teardown receipts; all failures remain fatal. If an actual-process origin receipt is missing from existing helpers, present that smallest missing binding for review rather than claim it exists.
+
+Publish only content-free identities/digests, operation labels/counts, case/phase outcomes and cleanup disposition. No raw credentials/provider bodies/browser storage/database exports. Preserve exact first-attempt failures. These four current protocols do not qualify original Gemma compliance, UAT261's exact period, UAT413's uncaptured512-token cause, UAT351/361, clean installation/upgrades, all426variants, all cells/surfaces/phases, or full release/human acceptance.

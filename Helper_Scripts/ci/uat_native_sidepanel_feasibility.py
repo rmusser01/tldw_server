@@ -1,0 +1,306 @@
+"""One hosted native-surface diagnostic; pure validators use only the stdlib."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import UUID
+
+SOURCE_SHA = "5ed9317ce0a8b82dd20a65cf2ecff777718ca963"
+DIAGNOSTIC_REF = "refs/heads/codex/uat390-391-controlled-qualification-20261203"
+CASE_FILE = "uat_native_sidepanel_feasibility.spec.cjs"
+CASE_TITLE = "opens an actual docked sidepanel through the existing Settings button"
+
+
+def validate_admission(event: str, ref: str, attempt: str, head: str, dirty: str) -> None:
+    """Admit only the declared first-attempt push and immutable application."""
+    if (event, ref, attempt, head, dirty) != ("push", DIAGNOSTIC_REF, "1", SOURCE_SHA, ""):
+        raise ValueError("Unexpected diagnostic admission")
+
+
+def validate_report(report: dict) -> None:
+    """Require exactly one passing first-attempt Playwright case, without skips."""
+    config = report.get("config", {})
+    projects = config.get("projects", [])
+    if report.get("errors") != [] or config.get("workers") != 1 or len(projects) != 1:
+        raise ValueError("Unexpected browser report configuration")
+    if any(projects[0].get(key) != value for key, value in {"retries": 0, "repeatEach": 1, "timeout": 180_000}.items()):
+        raise ValueError("Browser case budgets or retry policy changed")
+    rows = []
+
+    def visit(suite):
+        rows.extend(suite.get("specs", []))
+        for child in suite.get("suites", []):
+            visit(child)
+
+    for suite in report.get("suites", []):
+        visit(suite)
+    if len(rows) != 1 or rows[0].get("title") != CASE_TITLE or rows[0].get("file") != CASE_FILE:
+        raise ValueError("Unexpected browser inventory")
+    tests = rows[0].get("tests", [])
+    if len(tests) != 1 or tests[0].get("expectedStatus") != "passed" or tests[0].get("status") != "expected":
+        raise ValueError("Browser case was not an expected pass")
+    results = tests[0].get("results", [])
+    if len(results) != 1 or results[0].get("status") != "passed" or results[0].get("retry") != 0:
+        raise ValueError("Browser case failed, skipped or retried")
+    if any(
+        report.get("stats", {}).get(key) != value
+        for key, value in {"expected": 1, "unexpected": 0, "skipped": 0, "flaky": 0}.items()
+    ):
+        raise ValueError("Unexpected browser outcome accounting")
+
+
+def validate_native(data: dict) -> None:
+    """Reject tab lookalikes, foreign targets and unsupported completion claims."""
+    if set(data) != {
+        "diagnosticOnly",
+        "nativeUatQualified",
+        "certifiesRelease",
+        "gesture",
+        "extensionId",
+        "nativeContexts",
+        "sameUrlTabContexts",
+        "page",
+        "artifactSha256",
+        "resourceReadbacks",
+        "artifactVerifiedAfter",
+        "contextClosed",
+        "pageErrors",
+        "phase",
+        "nativePageCount",
+    }:
+        raise ValueError("Unexpected native receipt fields")
+    extension = data.get("extensionId", "")
+    if not re.fullmatch("[a-p]{32}", extension):
+        raise ValueError("Invalid extension identity")
+
+    def panel_url(value):
+        url = urlsplit(value)
+        return url.scheme == "chrome-extension" and url.netloc == extension and url.path == "/sidepanel.html"
+
+    contexts = data.get("nativeContexts", [])
+    if len(contexts) != 1 or data.get("sameUrlTabContexts") != 0:
+        raise ValueError("A unique native sidepanel is required")
+    native = contexts[0]
+    page = data.get("page", {})
+    if set(native) != {"contextType", "contextId", "documentId", "documentUrl", "windowId"} or set(page) != {
+        "url",
+        "windowId",
+        "tabPresent",
+        "focusedAfterClick",
+        "targetId",
+        "targetUrl",
+    }:
+        raise ValueError("Unexpected native identity fields")
+    if native.get("contextType") != "SIDE_PANEL" or not native.get("contextId"):
+        raise ValueError("The context is not an actual SIDE_PANEL")
+    try:
+        UUID(native.get("documentId", ""))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("Missing native document identity") from None
+    if type(native.get("windowId")) is not int or native["windowId"] < 0 or page.get("windowId") != native["windowId"]:
+        raise ValueError("Native window identity differs")
+    if not all(
+        panel_url(value) for value in [native.get("documentUrl", ""), page.get("url", ""), page.get("targetUrl", "")]
+    ):
+        raise ValueError("Native document and observed target differ")
+    if page.get("tabPresent") is not False or page.get("focusedAfterClick") is not True or not page.get("targetId"):
+        raise ValueError("No actionable native page was proved")
+    expected = {
+        "diagnosticOnly": True,
+        "nativeUatQualified": False,
+        "certifiesRelease": False,
+        "gesture": "settings-switch-to-sidebar",
+        "artifactVerifiedAfter": True,
+        "contextClosed": True,
+        "pageErrors": 0,
+        "phase": "complete",
+        "nativePageCount": 1,
+    }
+    if any(data.get(key) != value for key, value in expected.items()):
+        raise ValueError("Incomplete closure or unsupported scope claim")
+    if not re.fullmatch("[0-9a-f]{64}", data.get("artifactSha256", "")):
+        raise ValueError("Missing production artifact identity")
+    resources = data.get("resourceReadbacks", [])
+    paths = [row.get("path", "") for row in resources]
+    if not {"manifest.json", "background.js", "options.html", "sidepanel.html"}.issubset(paths) or len(paths) != len(
+        set(paths)
+    ):
+        raise ValueError("Missing or duplicate artifact resource readback")
+    for row in resources:
+        if set(row) != {"path", "sha256"}:
+            raise ValueError("Unexpected resource readback fields")
+        path = Path(row["path"])
+        if path.is_absolute() or ".." in path.parts or not re.fullmatch("[0-9a-f]{64}", row.get("sha256", "")):
+            raise ValueError("Unsafe artifact resource identity")
+
+
+def is_complete(phase: str, group_gone: bool, source_clean: bool, cleanup_failed: bool) -> bool:
+    """A passing browser case cannot override incomplete source or cleanup proof."""
+    return phase == "complete" and group_gone is True and source_clean is True and cleanup_failed is False
+
+
+def main() -> None:
+    """Run the reviewed hosted case, retaining only a content-free capsule."""
+    capsule = {
+        "schemaVersion": 1,
+        "diagnosticOnly": True,
+        "nativeUatQualified": False,
+        "certifiesRelease": False,
+        "feasibilityPassed": False,
+        "sourceSha": SOURCE_SHA,
+    }
+    output = Path(os.environ["UAT_CAPSULE_DIR"]).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    source = Path(os.environ["UAT_SOURCE_ROOT"]).resolve()
+    node = shutil.which("node")
+    git = shutil.which("git")
+    process = None
+    runtime = None
+    phase = "admission"
+
+    def source_state():
+        head = subprocess.check_output([git, "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+        dirty = subprocess.check_output([git, "-C", str(source), "status", "--porcelain"], text=True).strip()
+        validate_admission(
+            os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"], os.environ["GITHUB_RUN_ATTEMPT"], head, dirty
+        )
+
+    try:
+        if (
+            sys.platform != "linux"
+            or sys.version_info[:2] != (3, 12)
+            or not node
+            or not git
+            or not os.environ.get("DISPLAY")
+        ):
+            raise ValueError("Declared hosted Linux Python and Xvfb prerequisites are required")
+        source_state()
+        capsule["sourceCleanBefore"] = True
+        diagnostic = Path(__file__).resolve().parents[2]
+        diagnostic_head = subprocess.check_output([git, "-C", str(diagnostic), "rev-parse", "HEAD"], text=True).strip()
+        if diagnostic_head != os.environ["GITHUB_SHA"] or not re.fullmatch("[0-9a-f]{40}", diagnostic_head):
+            raise ValueError("Diagnostic revision differs from the admitted event")
+        capsule["diagnosticSha"] = diagnostic_head
+        runtime = Path(tempfile.mkdtemp(prefix="native-sidepanel-", dir=os.environ["RUNNER_TEMP"]))
+        frontend = source / "apps/tldw-frontend"
+        report = runtime / "playwright.json"
+        receipt = runtime / "native.json"
+        config = runtime / "playwright.config.cjs"
+        config.write_text(
+            "const {createRequire}=require('node:module');\n"
+            f"const {{defineConfig}}=createRequire({json.dumps(str(frontend / 'package.json'))})('@playwright/test');\n"
+            f"module.exports=defineConfig({json.dumps({'testDir': str(Path(__file__).parent), 'testMatch': CASE_FILE, 'forbidOnly': True, 'workers': 1, 'retries': 0, 'repeatEach': 1, 'timeout': 180000, 'projects': [{'name': 'native-chromium'}], 'reporter': [['json', {'outputFile': str(report)}]], 'outputDir': str(runtime / 'browser-output')})});\n",
+            encoding="utf-8",
+        )
+        # Preserve Xvfb and browser prerequisites; never inherit provider/auth credentials.
+        child = {
+            key: os.environ[key]
+            for key in (
+                "PATH",
+                "DISPLAY",
+                "XAUTHORITY",
+                "LANG",
+                "LC_ALL",
+                "LD_LIBRARY_PATH",
+                "PLAYWRIGHT_BROWSERS_PATH",
+            )
+            if key in os.environ
+        }
+        child.update(
+            HOME=str(runtime),
+            CI="true",
+            UAT_SOURCE_ROOT=str(source),
+            UAT_NATIVE_RECEIPT=str(receipt),
+            UAT_NATIVE_PROFILE=str(runtime / "profile"),
+        )
+        phase = "browser"
+        with (runtime / "browser.private.log").open("wb") as stream:
+            process = subprocess.Popen(
+                [node, str(frontend / "node_modules/@playwright/test/cli.js"), "test", "--config", str(config)],
+                cwd=frontend,
+                env=child,
+                stdout=stream,
+                stderr=stream,
+                start_new_session=True,
+            )
+            exitcode = process.wait(timeout=240)
+            capsule["browserExit"] = exitcode
+            if receipt.is_file():
+                raw = json.loads(receipt.read_text(encoding="utf-8"))
+                stages = {
+                    "extension-launch",
+                    "settings-ui",
+                    "user-click",
+                    "native-context",
+                    "native-page",
+                    "resource-readback",
+                    "complete",
+                }
+                capsule["nativeProgress"] = {
+                    "phase": raw.get("phase") if raw.get("phase") in stages else "invalid",
+                    "sidePanelContexts": len(raw.get("nativeContexts", [])),
+                    "nativePageCount": raw.get("nativePageCount") if type(raw.get("nativePageCount")) is int else None,
+                    "contextClosed": raw.get("contextClosed") is True,
+                    "artifactVerifiedAfter": raw.get("artifactVerifiedAfter") is True,
+                }
+            if exitcode != 0:
+                raise ValueError("Native feasibility browser case failed")
+        phase = "report"
+        validate_report(json.loads(report.read_text(encoding="utf-8")))
+        native = json.loads(receipt.read_text(encoding="utf-8"))
+        validate_native(native)
+        capsule.update(native=native, browserReportSha256=hashlib.sha256(report.read_bytes()).hexdigest())
+        phase = "complete"
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        capsule.update(failurePhase=phase, failureType=type(error).__name__)
+    finally:
+        if process is not None and process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+                process.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                capsule["cleanupFailure"] = True
+        group_gone = process is None
+        if process is not None:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    os.killpg(process.pid, 0)
+                except ProcessLookupError:
+                    group_gone = True
+                    break
+                time.sleep(0.05)
+        capsule["ownedGroupGone"] = group_gone
+        try:
+            source_state()
+            capsule["sourceCleanAfter"] = True
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            capsule["sourceCleanAfter"] = False
+        if runtime is not None and group_gone:
+            try:
+                shutil.rmtree(runtime)
+            except OSError:
+                capsule["cleanupFailure"] = True
+        capsule["feasibilityPassed"] = is_complete(
+            phase, group_gone, capsule["sourceCleanAfter"], capsule.get("cleanupFailure", False)
+        )
+        (output / "native-sidepanel-feasibility.json").write_text(
+            json.dumps(capsule, indent=2) + "\n", encoding="utf-8"
+        )
+    if not capsule["feasibilityPassed"]:
+        raise SystemExit("Native surface diagnostic failed; private browser output is not published")
+
+
+if __name__ == "__main__":
+    main()

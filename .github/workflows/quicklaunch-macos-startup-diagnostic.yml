@@ -38,7 +38,7 @@ jobs:
       - name: Checkout frozen application
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: 5ed9317ce0a8b82dd20a65cf2ecff777718ca963
+          ref: 3331d33256e26caf115e64661ddcbb6c5ac55af8
           persist-credentials: false
       - name: Checkout only the observer
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -70,7 +70,7 @@ jobs:
       - name: Frozen tracked source guard
         if: always()
         run: |
-          test "$(git rev-parse HEAD)" = 5ed9317ce0a8b82dd20a65cf2ecff777718ca963
+          test "$(git rev-parse HEAD)" = 3331d33256e26caf115e64661ddcbb6c5ac55af8
           git diff --exit-code HEAD --
       - name: Publish only closed metadata
         if: always()

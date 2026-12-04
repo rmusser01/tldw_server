@@ -141,7 +141,7 @@ def events():
     return [
         {"endpoint": "chat_completions", "model": "gpt-4.1-mini", "stream": streaming, "response": response}
         for response, streaming in [
-            ("chat/ci-rowan-facts.json", False),
+            ("chat/ci-rowan-facts.json", True),
             ("chat/ci-rowan-facts.json", True),
             ("chat/ci-rowan-price-rewrite.json", False),
             ("chat/ci-rowan-price.json", False),
@@ -190,7 +190,7 @@ def configured_requests():
             "chat_completions",
             {"model": "gpt-4.1-mini", "stream": streaming, "messages": [{"role": "user", "content": facts}]},
         )
-        for streaming in (False, True)
+        for streaming in (True, True)
     ] + [
         (
             "chat_completions",
@@ -293,6 +293,34 @@ def test_actual_configured_embeddings_are_separate_from_strict_chat_operations(t
     assert module.provider_histogram(observed)["embeddings"] == {"configuredDefault": 1}
 
 
+def test_frozen_streaming_qa_and_chat_match_the_executed_provider_receipts(tmp_path, monkeypatch):
+    """The frozen default streams both facts calls, as the hosted cell observed."""
+    requests = configured_requests()
+    requests[0][1]["stream"] = True
+    module, observed = observe_actual_configuration(tmp_path, monkeypatch, requests)
+    assert module.provider_histogram(observed)["factsStreams"] == {"streaming": 2}
+    assert module.validate_provider_events(observed)["chat/ci-rowan-facts.json"] == 2
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_each_frozen_facts_dispatch_must_be_explicitly_streaming(tmp_path, monkeypatch, index):
+    requests = configured_requests()
+    requests[index][1]["stream"] = False
+    module, observed = observe_actual_configuration(tmp_path, monkeypatch, requests)
+    with pytest.raises(ValueError, match="streaming QA or Chat"):
+        module.validate_provider_events(observed)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("stream", [None, "true", 1, 0, {}, []])
+def test_facts_receipts_reject_invalid_stream_flag_types(tmp_path, monkeypatch, index, stream):
+    module, observed = observe_actual_configuration(tmp_path, monkeypatch, configured_requests())
+    # Real request observation normalizes flags; malformed stored receipts must fail too.
+    observed[index]["stream"] = stream
+    with pytest.raises(ValueError, match="streaming QA or Chat"):
+        module.validate_provider_events(observed)
+
+
 @pytest.mark.parametrize("defect", ["model", "default", "missing", "duplicate", "facts_stream", "cards_stream"])
 def test_configured_embeddings_cannot_exempt_unqualified_real_chat_matches(tmp_path, monkeypatch, defect):
     requests = configured_requests()
@@ -307,7 +335,7 @@ def test_configured_embeddings_cannot_exempt_unqualified_real_chat_matches(tmp_p
     elif defect == "duplicate":
         requests.append(copy.deepcopy(requests[4]))
     elif defect == "facts_stream":
-        requests[0][1]["stream"] = True
+        requests[0][1]["stream"] = False
     else:
         requests[4][1]["stream"] = True
     module, observed = observe_actual_configuration(tmp_path, monkeypatch, requests)

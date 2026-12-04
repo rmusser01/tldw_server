@@ -692,3 +692,98 @@ def test_final_guard_and_publish_failures_still_close_owned_phase_handle(tmp_pat
     assert recorder.failed and "fd" not in module.STATE
     with pytest.raises(OSError):
         module.os.fstat(fd)
+
+
+@pytest.fixture
+def frozen_tcp_sources():
+    """Read only the frozen Git blobs; never import or execute target test code."""
+    module = driver()
+    root = Path(__file__).resolve().parents[2]
+    git = module.shutil.which("git")
+    assert git is not None
+    sources = {}
+    for path, expected in module.SOURCE_HASHES.items():
+        data = subprocess.check_output([git, "show", f"{module.SOURCE_SHA}:{path}"], cwd=root, timeout=10)
+        assert module.hashlib.sha256(data).hexdigest() == expected
+        assert b"\r" not in data
+        sources[path] = data
+    return sources
+
+
+@pytest.mark.parametrize("form", ["lf", "crlf"])
+def test_source_guard_admits_only_exact_frozen_serializations(tmp_path, monkeypatch, frozen_tcp_sources, form):
+    module = driver()
+    checked = []
+    monkeypatch.setattr(module, "verify_git", lambda root, head: checked.append((root, head)))
+    for path, data in frozen_tcp_sources.items():
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data if form == "lf" else data.replace(b"\n", b"\r\n"))
+
+    module.verify_source(tmp_path)
+
+    assert checked == [(tmp_path, module.SOURCE_SHA)]
+
+
+@pytest.mark.parametrize("form", ["lf", "crlf"])
+@pytest.mark.parametrize("changed", [0, 1])
+def test_source_guard_refuses_changed_bytes_in_each_frozen_file(
+    tmp_path, monkeypatch, frozen_tcp_sources, form, changed
+):
+    module = driver()
+    monkeypatch.setattr(module, "verify_git", lambda _root, _head: None)
+    for index, (path, data) in enumerate(frozen_tcp_sources.items()):
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        raw = data if form == "lf" else data.replace(b"\n", b"\r\n")
+        target.write_bytes(raw + b" " if index == changed else raw)
+
+    with pytest.raises(ValueError, match="Original TCP test source changed"):
+        module.verify_source(tmp_path)
+
+
+@pytest.mark.parametrize("fault", ["head", "dirty"])
+def test_source_guard_keeps_head_and_dirty_checks_before_reading_files(tmp_path, monkeypatch, fault):
+    module = driver()
+    calls = []
+    monkeypatch.setattr(module.shutil, "which", lambda _name: "git")
+
+    def output(args, **kwargs):
+        calls.append((args, kwargs))
+        if args[1] == "rev-parse":
+            return "0" * 40 if fault == "head" else module.SOURCE_SHA
+        return " M source.py"
+
+    monkeypatch.setattr(module.subprocess, "check_output", output)
+    with pytest.raises(ValueError, match="Diagnostic checkout changed"):
+        module.verify_source(tmp_path)
+
+    assert calls[0][0] == ["git", "rev-parse", "HEAD"]
+    assert len(calls) == (1 if fault == "head" else 2)
+    assert all(kwargs == {"cwd": tmp_path, "text": True, "timeout": 10} for _args, kwargs in calls)
+    if fault == "dirty":
+        assert calls[1][0] == ["git", "status", "--porcelain", "--untracked-files=no"]
+
+
+def test_both_source_forms_are_independently_pinned_to_the_frozen_git_blobs(frozen_tcp_sources):
+    module = driver()
+    assert set(module.SOURCE_CRLF_HASHES) == set(module.SOURCE_HASHES)
+    for path, data in frozen_tcp_sources.items():
+        assert module.SOURCE_HASHES[path] == module.hashlib.sha256(data).hexdigest()
+        assert module.SOURCE_CRLF_HASHES[path] == module.hashlib.sha256(data.replace(b"\n", b"\r\n")).hexdigest()
+        assert module.SOURCE_HASHES[path] != module.SOURCE_CRLF_HASHES[path]
+
+
+@pytest.mark.parametrize("changed", [0, 1])
+def test_source_guard_rejects_mixed_line_endings_without_normalizing(
+    tmp_path, monkeypatch, frozen_tcp_sources, changed
+):
+    module = driver()
+    monkeypatch.setattr(module, "verify_git", lambda _root, _head: None)
+    for index, (path, data) in enumerate(frozen_tcp_sources.items()):
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data.replace(b"\n", b"\r\n", 1) if index == changed else data)
+
+    with pytest.raises(ValueError, match="Original TCP test source changed"):
+        module.verify_source(tmp_path)

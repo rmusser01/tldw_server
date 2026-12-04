@@ -180,3 +180,18 @@ publication. Source remains frozen; no additional test/native/Git/network action
 taken here. nativeAcceptance=false and all directory-contract, adversarial/ACL/crash
 and production-backend limitations remain unchanged. Task status/AC3 stay open for
 the remaining publication/hosted record.
+
+## Verified publication; hosted creation not yet bound
+
+Root normally committed/pushed and verified e37e0accc30431f63a070ae51c27a962c8993873,
+parentfd92dfafab77b4276946c62f03106b8814a07f1e,
+tree dcaeacf0e737b55b6bda7a935585446fe150efb4, exact5files/70188B,
+patchSHAeac0bd2942dc66a7c40e44d2613849c526ffcc5012b4c6061abd859f92ac9439.
+Normal hooks and independent root source/security review plus exact composite index
+proof are retained. Remote REST/GQL identity matched; Nativefe2854/all23checkpoint
+paths were restored byte-exactly and the guarded branch window closed.
+
+The initial matching run-creation list was EMPTY. No run identity, queue/execution,
+capability or artifact outcome is claimed; the publication is reserved, not replayed.
+Stage4 and hosted AC3 remain open/In Progress. This is publication evidence only,
+not native acceptance or a Windows durability proof. Source remains unchanged.
