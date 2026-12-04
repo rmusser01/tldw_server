@@ -45,6 +45,36 @@ def _coerce_bounded_int(
     return parsed
 
 
+class _LogRuntimeState:
+    """Mutable lock, compaction-counter, and overflow-reporting state."""
+
+    __slots__ = (
+        "sink_lock",
+        "settings_lock",
+        "settings_thread_state",
+        "compaction_counter_lock",
+        "appends_since_compact",
+        "worker_lock",
+        "drops_lock",
+        "dropped",
+        "next_drop_report",
+    )
+
+    def __init__(self) -> None:
+        self.reset_after_fork()
+
+    def reset_after_fork(self) -> None:
+        self.sink_lock = Lock()
+        self.settings_lock = Lock()
+        self.settings_thread_state = local()
+        self.compaction_counter_lock = Lock()
+        self.appends_since_compact = 0
+        self.worker_lock = Lock()
+        self.drops_lock = Lock()
+        self.dropped = 0
+        self.next_drop_report = 0.0
+
+
 _BUFFER_SIZE = _coerce_bounded_int(
     os.getenv("SYSTEM_LOG_BUFFER_SIZE"),
     default=_DEFAULT_BUFFER_SIZE,
@@ -52,7 +82,7 @@ _BUFFER_SIZE = _coerce_bounded_int(
 )
 _BUFFER: deque[dict[str, Any]] = deque(maxlen=_BUFFER_SIZE)
 _BUFFER_LOCK = Lock()
-_SINK_LOCK = Lock()
+_LOG_RUNTIME = _LogRuntimeState()
 _SINK_ATTR = "_tldw_system_log_buffer_sink_id"
 _SINK_ID: int | None = getattr(logger, _SINK_ATTR, None)
 _LOG_FILE_QUEUE_ATTR = "_tldw_system_log_buffer_file_queue"
@@ -61,18 +91,14 @@ _LOG_FILE_WORKER_ATTR = "_tldw_system_log_buffer_file_worker"
 _DEFAULT_LOG_FILE_ENTRIES = 5000
 _DEFAULT_LOG_FILE_COMPACT_EVERY_WRITES = 250
 _DEFAULT_LOG_FILE_QUEUE_SIZE = 1000
-_LOG_FILE_SETTINGS_LOCK = Lock()
-_LOG_FILE_SETTINGS_THREAD_STATE = local()
 _LOG_FILE_SETTINGS_INITIALIZED = False
 _LOG_FILE_MAX_ENTRIES = _DEFAULT_LOG_FILE_ENTRIES
 _LOG_FILE_COMPACT_EVERY_WRITES = _DEFAULT_LOG_FILE_COMPACT_EVERY_WRITES
-_LOG_FILE_APPENDS_SINCE_COMPACT = 0
 _LOG_FILE_ENABLED = True
 _LOG_FILE_PATH = Path(get_database_dir()) / "system_logs.jsonl"
 _LOG_FILE_LOCK_TIMEOUT = 5.0
 _LOG_FILE_LOCK_POLL_INTERVAL = 0.05
 _LOG_FILE_STALE_LOCK_MIN_SECONDS = 1.0
-_LOG_FILE_COMPACTION_COUNTER_LOCK = Lock()
 _LOG_FILE_QUEUE_SIZE = _coerce_bounded_int(
     os.getenv("SYSTEM_LOG_FILE_QUEUE_SIZE"),
     default=_DEFAULT_LOG_FILE_QUEUE_SIZE,
@@ -87,10 +113,6 @@ _LOG_FILE_QUEUE: Queue[dict[str, Any] | Event] = (
 with suppress(Exception):
     setattr(logger, _LOG_FILE_QUEUE_ATTR, _LOG_FILE_QUEUE)
 _LOG_FILE_WORKER: Thread | None = getattr(logger, _LOG_FILE_WORKER_ATTR, None)
-_LOG_FILE_WORKER_LOCK = Lock()
-_LOG_FILE_DROPS_LOCK = Lock()
-_LOG_FILE_DROPPED = 0
-_LOG_FILE_NEXT_DROP_REPORT = 0.0
 _LOG_FILE_DROP_REPORT_SECONDS = 30.0
 _LOG_FILE_SHUTDOWN_TIMEOUT = 5.0
 # Windows replacement needs the reader to close its handle on the live file.
@@ -207,14 +229,13 @@ def _extract_extra(extra: dict[str, Any]) -> dict[str, Any]:
 
 def _log_file_settings_init_active() -> bool:
     """Return True while this thread is initializing log-file settings."""
-    return bool(getattr(_LOG_FILE_SETTINGS_THREAD_STATE, "initializing", False))
+    return bool(getattr(_LOG_RUNTIME.settings_thread_state, "initializing", False))
 
 
 def _init_log_file_settings() -> None:
     """Load file-backed system-log settings from env/config once per module."""
     global _LOG_FILE_MAX_ENTRIES
     global _LOG_FILE_COMPACT_EVERY_WRITES
-    global _LOG_FILE_APPENDS_SINCE_COMPACT
     global _LOG_FILE_ENABLED
     global _LOG_FILE_PATH
     global _LOG_FILE_LOCK_TIMEOUT
@@ -222,10 +243,10 @@ def _init_log_file_settings() -> None:
 
     if _LOG_FILE_SETTINGS_INITIALIZED or _log_file_settings_init_active():
         return
-    with _LOG_FILE_SETTINGS_LOCK:
+    with _LOG_RUNTIME.settings_lock:
         if _LOG_FILE_SETTINGS_INITIALIZED:
             return
-        _LOG_FILE_SETTINGS_THREAD_STATE.initializing = True
+        _LOG_RUNTIME.settings_thread_state.initializing = True
         try:
             env_enabled = os.getenv("SYSTEM_LOG_FILE_ENABLED")
             env_path = os.getenv("SYSTEM_LOG_FILE_PATH")
@@ -277,7 +298,7 @@ def _init_log_file_settings() -> None:
             if _LOG_FILE_MAX_ENTRIES > 0:
                 compact_every = min(compact_every, _LOG_FILE_MAX_ENTRIES)
             _LOG_FILE_COMPACT_EVERY_WRITES = compact_every
-            _LOG_FILE_APPENDS_SINCE_COMPACT = 0
+            _LOG_RUNTIME.appends_since_compact = 0
 
             if env_lock_timeout:
                 try:
@@ -287,7 +308,7 @@ def _init_log_file_settings() -> None:
 
             _LOG_FILE_SETTINGS_INITIALIZED = True
         finally:
-            _LOG_FILE_SETTINGS_THREAD_STATE.initializing = False
+            _LOG_RUNTIME.settings_thread_state.initializing = False
 
 
 @contextmanager
@@ -396,12 +417,11 @@ def _should_compact_after_append() -> bool:
         return False
     if _LOG_FILE_COMPACT_EVERY_WRITES <= 1:
         return True
-    global _LOG_FILE_APPENDS_SINCE_COMPACT
-    with _LOG_FILE_COMPACTION_COUNTER_LOCK:
-        _LOG_FILE_APPENDS_SINCE_COMPACT += 1
-        if _LOG_FILE_APPENDS_SINCE_COMPACT < _LOG_FILE_COMPACT_EVERY_WRITES:
+    with _LOG_RUNTIME.compaction_counter_lock:
+        _LOG_RUNTIME.appends_since_compact += 1
+        if _LOG_RUNTIME.appends_since_compact < _LOG_FILE_COMPACT_EVERY_WRITES:
             return False
-        _LOG_FILE_APPENDS_SINCE_COMPACT = 0
+        _LOG_RUNTIME.appends_since_compact = 0
     return True
 
 
@@ -447,14 +467,13 @@ def _append_log_file(entry: dict[str, Any]) -> None:
 
 def _report_log_file_overflow(*, force: bool = False) -> None:
     """Aggregate pressure diagnostics on the writer, never on a logging request."""
-    global _LOG_FILE_DROPPED, _LOG_FILE_NEXT_DROP_REPORT
     now = time.monotonic()
-    with _LOG_FILE_DROPS_LOCK:
-        if not _LOG_FILE_DROPPED or (not force and now < _LOG_FILE_NEXT_DROP_REPORT):
+    with _LOG_RUNTIME.drops_lock:
+        if not _LOG_RUNTIME.dropped or (not force and now < _LOG_RUNTIME.next_drop_report):
             return
-        dropped = _LOG_FILE_DROPPED
-        _LOG_FILE_DROPPED = 0
-        _LOG_FILE_NEXT_DROP_REPORT = now + _LOG_FILE_DROP_REPORT_SECONDS
+        dropped = _LOG_RUNTIME.dropped
+        _LOG_RUNTIME.dropped = 0
+        _LOG_RUNTIME.next_drop_report = now + _LOG_FILE_DROP_REPORT_SECONDS
     _emit_internal_diagnostic(f"system_log_buffer queue full: dropped {dropped} file-backed entries")
 
 
@@ -483,7 +502,7 @@ def _ensure_log_file_worker() -> None:
     worker = _LOG_FILE_WORKER
     if worker is not None and worker.is_alive():
         return
-    with _LOG_FILE_WORKER_LOCK:
+    with _LOG_RUNTIME.worker_lock:
         worker = _LOG_FILE_WORKER
         if worker is not None and worker.is_alive():
             return
@@ -500,7 +519,6 @@ def _ensure_log_file_worker() -> None:
 
 def _enqueue_log_file(entry: dict[str, Any]) -> None:
     """Queue a log entry for file persistence without raising into Loguru."""
-    global _LOG_FILE_DROPPED
     try:
         if _log_file_settings_init_active():
             return
@@ -510,8 +528,8 @@ def _enqueue_log_file(entry: dict[str, Any]) -> None:
         _ensure_log_file_worker()
         _LOG_FILE_QUEUE.put_nowait(dict(entry))
     except Full:
-        with _LOG_FILE_DROPS_LOCK:
-            _LOG_FILE_DROPPED += 1
+        with _LOG_RUNTIME.drops_lock:
+            _LOG_RUNTIME.dropped += 1
     except Exception as exc:
         _emit_internal_diagnostic(
             f"system_log_buffer enqueue failed: {_exception_type_name(exc)}"
@@ -541,18 +559,9 @@ def drain_system_log_on_shutdown() -> None:
 
 def _reset_file_writer_after_fork() -> None:
     """A preloaded child owns a fresh queue and cannot drain its parent's pending entries."""
-    global _BUFFER_LOCK, _SINK_LOCK, _LOG_FILE_WORKER, _LOG_FILE_QUEUE, _LOG_FILE_WORKER_LOCK
-    global _LOG_FILE_DROPS_LOCK, _LOG_FILE_DROPPED, _LOG_FILE_NEXT_DROP_REPORT
-    global _LOG_FILE_SETTINGS_LOCK, _LOG_FILE_SETTINGS_THREAD_STATE, _LOG_FILE_COMPACTION_COUNTER_LOCK
+    global _BUFFER_LOCK, _LOG_FILE_WORKER, _LOG_FILE_QUEUE
     _BUFFER_LOCK = Lock()
-    _SINK_LOCK = Lock()
-    _LOG_FILE_WORKER_LOCK = Lock()
-    _LOG_FILE_SETTINGS_LOCK = Lock()
-    _LOG_FILE_SETTINGS_THREAD_STATE = local()
-    _LOG_FILE_COMPACTION_COUNTER_LOCK = Lock()
-    _LOG_FILE_DROPS_LOCK = Lock()
-    _LOG_FILE_DROPPED = 0
-    _LOG_FILE_NEXT_DROP_REPORT = 0.0
+    _LOG_RUNTIME.reset_after_fork()
     _LOG_FILE_WORKER = None
     _LOG_FILE_QUEUE = Queue(maxsize=_LOG_FILE_QUEUE_SIZE)
     setattr(logger, _LOG_FILE_QUEUE_ATTR, _LOG_FILE_QUEUE)
@@ -680,7 +689,7 @@ def ensure_system_log_buffer() -> None:
     """Attach a Loguru sink to capture recent logs into an in-memory ring buffer."""
     global _SINK_ID
     _init_log_file_settings()
-    with _SINK_LOCK:
+    with _LOG_RUNTIME.sink_lock:
         if _SINK_ID is not None and _sink_still_present(_SINK_ID):
             return
         _SINK_ID = logger.add(
