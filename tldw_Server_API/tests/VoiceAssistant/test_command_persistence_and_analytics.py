@@ -126,8 +126,9 @@ async def test_cancelled_request_finishes_queued_session_and_analytics_writes(vo
     assert db_helpers.get_voice_analytics_summary_stats(db, user_id=1)["total_commands"] == 1
 
 
-@pytest.mark.parametrize("failure", ["registry", "persistence"])
-async def test_websocket_acknowledges_session_storage_separately_from_registry_refresh(voice, monkeypatch, failure):
+@pytest.fixture
+def ws_voice(voice, monkeypatch):
+    """The voice fixture wired to the websocket endpoint: same router, DB and an authenticated principal."""
     _, db, router = voice
     monkeypatch.setattr("tldw_Server_API.app.core.VoiceAssistant.get_voice_session_manager", lambda: router.session_manager)
     monkeypatch.setattr(
@@ -137,23 +138,36 @@ async def test_websocket_acknowledges_session_storage_separately_from_registry_r
         "tldw_Server_API.app.core.AuthNZ.websocket_principal.resolve_ws_principal_first_frame",
         AsyncMock(return_value=AuthPrincipal(kind="user", user_id=1)),
     )
-    if failure == "registry":
-        monkeypatch.setattr(router.registry, "load_defaults", Mock(side_effect=RuntimeError("bad defaults")))
-    else:
-        monkeypatch.setattr("tldw_Server_API.app.core.VoiceAssistant.save_voice_session", Mock(side_effect=OSError("private database path")))
+    return db, router
+
+
+async def _open_config_socket():
     socket = DummyWebSocket([{"type": "config"}])
-
     await voice_assistant.websocket_voice_assistant(socket)
-
     ack, = (frame for frame in socket.sent_json if frame["type"] == "auth_ok")
     assert any(frame["type"] == "config_ack" for frame in socket.sent_json)
+    return ack
+
+
+async def test_websocket_acknowledges_session_storage_when_registry_refresh_fails(ws_voice, monkeypatch):
+    db, router = ws_voice
+    monkeypatch.setattr(router.registry, "load_defaults", Mock(side_effect=RuntimeError("bad defaults")))
+
+    ack = await _open_config_socket()
+
     stored = db_helpers.get_voice_session(db, ack["session_id"])
-    if failure == "registry":
-        assert stored and stored.user_id == 1
-        assert ack.get("session_persisted", True)
-    else:
-        assert stored is None
-        assert ack["session_persisted"] is False
+    assert stored and stored.user_id == 1
+    assert ack.get("session_persisted", True)
+
+
+async def test_websocket_reports_session_storage_failure_in_the_ack(ws_voice, monkeypatch):
+    db, _ = ws_voice
+    monkeypatch.setattr("tldw_Server_API.app.core.VoiceAssistant.save_voice_session", Mock(side_effect=OSError("private database path")))
+
+    ack = await _open_config_socket()
+
+    assert db_helpers.get_voice_session(db, ack["session_id"]) is None
+    assert ack["session_persisted"] is False
 
 
 async def test_registry_failure_preserves_new_session_before_action(voice, monkeypatch):
