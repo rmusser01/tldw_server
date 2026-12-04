@@ -1023,6 +1023,15 @@ def _postgres_schema_is_current(ctx, conn: Any, *, repair_flashcard_sessions: bo
     return True
 
 
+def _finalize_schema_postgres(ctx, conn, current_version: int) -> None:
+    """Apply post-step PostgreSQL schema repairs after versioned migrations."""
+    postgres_schema._ensure_note_semantic_schema_postgres(ctx, conn)
+    if current_version >= 92:
+        from .migrations.flashcard_sessions import postgres_review_session_scope_ready
+
+        postgres_review_session_scope_ready(ctx, conn, repair=True)
+
+
 def _initialize_schema_postgres(ctx):
     """Bootstrap or migrate the ChaCha schema on PostgreSQL."""
     from tldw_Server_API.app.core.DB_Management.chacha.schema_bootstrap import postgres_schema_migration
@@ -1428,12 +1437,7 @@ def _initialize_schema_postgres(ctx):
                 ctx.db.runtime_schema_version = source + 1
                 current_version = source + 1
 
-        postgres_schema._ensure_note_semantic_schema_postgres(ctx, conn)
-
-        if current_version >= 92:
-            from .migrations.flashcard_sessions import postgres_review_session_scope_ready
-
-            postgres_review_session_scope_ready(ctx, conn, repair=True)
+        _finalize_schema_postgres(ctx, conn, current_version)
         if current_version < target_version:
             logger.warning(
                 'ChaChaNotes PostgreSQL schema is at version {} but code expects {}. '

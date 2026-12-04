@@ -1991,7 +1991,7 @@ class FlashcardStore:
         scope_key: str,
     ) -> dict[str, Any]:
         """Return the authoritative active session for a scope or create a new one."""
-        while True:
+        for _ in range(16):
             session = self._try_get_or_create_review_session(
                 deck_id=deck_id, review_mode=review_mode, tag_filter=tag_filter, scope_key=scope_key,
             )
@@ -1999,6 +1999,9 @@ class FlashcardStore:
                 return session
             # Another PostgreSQL transaction published the receipt while this insert
             # waited. Read it in a new statement and recheck expiry and completion.
+        raise ConflictError(
+            f"Unable to resolve active flashcard review session for scope {scope_key!r}"
+        )  # noqa: TRY003
 
     def _try_get_or_create_review_session(
         self, *, deck_id: int | None, review_mode: str, tag_filter: str | None, scope_key: str,
