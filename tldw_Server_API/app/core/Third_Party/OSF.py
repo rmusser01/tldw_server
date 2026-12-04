@@ -150,9 +150,9 @@ def lookup_preprint_record_by_doi(
         with closing(request(method="GET", url=BASE_URL, params=params,
                              headers={"Accept": "application/json"}, timeout=20)) as response:
             if response.status_code != 200:
-                if "q" in params and response.status_code != 404:
-                    return None, response.status_code
-                continue
+                if response.status_code == 404 or ("q" not in params and response.status_code in (400, 422)):
+                    continue
+                return None, response.status_code
             for record in response.json().get("data") or []:
                 if isinstance(record, dict) and any(
                     normalize_doi(value) == target for value in iter_preprint_dois(record)

@@ -180,3 +180,27 @@ def test_osf_family_search_preserves_primary_doi_and_records_without_dois(provid
         ("linked", "10.1234/linked"),
         ("other", None),
     ]
+
+
+@pytest.mark.parametrize("provider", ["osf", "earthrxiv"])
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.asyncio
+async def test_osf_family_filter_http_errors_fail_fast_without_fallback(
+    provider, status, monkeypatch, paper_search_app
+):
+    adapter = OSF if provider == "osf" else EarthRxiv
+    calls = []
+
+    def fetch(**kwargs):
+        calls.append(kwargs["params"])
+        return httpx.Response(status)
+
+    monkeypatch.setattr(adapter, "fetch", fetch)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=paper_search_app), base_url="http://test") as client:
+        reply = await client.get(f"/api/v1/paper-search/{provider}/by-doi", params={"doi": "10.1234/target"})
+
+    expected = {"filter[doi]": "10.1234/target", "page[size]": 1}
+    if provider == "earthrxiv":
+        expected["filter[provider]"] = "eartharxiv"
+    assert calls == [expected]
+    assert reply.status_code == status
