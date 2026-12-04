@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import encode_native_admission
 from tldw_Server_API.app.core.DB_Management.chacha.shared_workspace_chat_store import (
     SharedWorkspaceChatStore,
     SharedWorkspaceCursorInputError,
@@ -20,6 +21,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.shared_workspace_chat_store i
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
+    ConflictError,
     InputError,
 )
 
@@ -27,8 +29,8 @@ NOW = datetime(2026, 8, 21, 20, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture()
-def db(tmp_path) -> CharactersRAGDB:
-    database = CharactersRAGDB(tmp_path / "recipient-chat.db", client_id=" recipient-a ")
+def db(tmp_path, request) -> CharactersRAGDB:
+    database = CharactersRAGDB(tmp_path / "recipient-chat.db", client_id=getattr(request, "param", " recipient-a "))
     try:
         yield database
     finally:
@@ -109,6 +111,101 @@ def test_store_normalizes_private_recipient_key_and_rejects_blank() -> None:
         SharedWorkspaceChatStore(SimpleNamespace(client_id="   "))
     with pytest.raises(InputError, match="recipient"):
         SharedWorkspaceChatStore(SimpleNamespace(client_id=None))
+
+
+def test_frozen_shared_turn_cannot_publish_after_recipient_reopens(db: CharactersRAGDB) -> None:
+    store = db.shared_workspace_chat_store
+    original = db.capture_chat_write_admission()
+    claim = _claim(db)
+    assert store.freeze_sources(
+        claim=claim,
+        source_mode="include",
+        source_ids=("source-a",),
+        snapshot_hash="snapshot-a",
+        provider="llama",
+        model="configured-model",
+    )
+
+    with db.transaction() as conn:
+        closed = db.native_owners.close_admission(db.client_id, expected_epoch=original.epoch, conn=conn)
+    with db.transaction() as conn:
+        db.native_owners.reopen_admission(db.client_id, closed_epoch=closed, conn=conn)
+
+    with pytest.raises(ConflictError):
+        store.complete_turn(
+            claim=claim,
+            query="Question",
+            answer="Answer",
+            citations=_citations(),
+            provider="llama",
+            model="configured-model",
+            source_mode="include",
+            effective_source_count=1,
+        )
+
+    assert store.list_messages(share_id=41, before=None, limit=10).messages == ()
+
+
+def test_completed_shared_receipt_cannot_replay_under_new_recipient_epoch(db: CharactersRAGDB) -> None:
+    store = db.shared_workspace_chat_store
+    claim = _claim(db)
+    _complete(db, claim)
+    original = db.capture_chat_write_admission()
+    with db.transaction() as conn:
+        closed = db.native_owners.close_admission(db.client_id, expected_epoch=original.epoch, conn=conn)
+    with db.transaction() as conn:
+        db.native_owners.reopen_admission(db.client_id, closed_epoch=closed, conn=conn)
+        conn.execute("DELETE FROM conversation_settings WHERE conversation_id = ?", (claim.conversation_id,))
+
+    store.get_or_create_thread(
+        share_id=41,
+        owner_user_id="owner-7",
+        workspace_id="workspace-alpha",
+        workspace_name="Evidence review",
+        admission=db.capture_chat_write_admission(),
+        repair_existing=False,
+    )
+    with pytest.raises(StaleSharedWorkspaceChatClaim):
+        _claim(db, request_id=claim.request_id)
+    assert db.execute_query(
+        "SELECT 1 FROM conversation_settings WHERE conversation_id = ?", (claim.conversation_id,)
+    ).fetchone() is None
+
+    accepted = _claim(db)
+    assert accepted.disposition == "claimed"
+    assert db.execute_query(
+        "SELECT 1 FROM conversation_settings WHERE conversation_id = ?", (claim.conversation_id,)
+    ).fetchone() is not None
+
+
+@pytest.mark.parametrize("db", ["recipient-a"], indirect=True)
+@pytest.mark.parametrize("reopen_owner", [False, True])
+def test_completed_receipt_reload_refuses_reused_key(
+    db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, reopen_owner: bool,
+) -> None:
+    store = db.shared_workspace_chat_store
+    original = _claim(db)
+    assert original.admission is not None
+    _complete(db, original)
+    classify = store._classify_existing_claim_state
+
+    def replace_receipt_then_classify(receipt, **kwargs):
+        assert db.hard_delete_conversation(original.conversation_id)
+        if reopen_owner:
+            with db.transaction() as conn:
+                closed = db.native_owners.close_admission(
+                    db.client_id, expected_epoch=original.admission.epoch, conn=conn,
+                )
+            with db.transaction() as conn:
+                db.native_owners.reopen_admission(db.client_id, closed_epoch=closed, conn=conn)
+
+        replacement = _claim(db, request_id=original.request_id, fingerprint="replacement")
+        _complete(db, replacement, answer="Replacement content")
+        return classify(receipt, **kwargs)
+
+    monkeypatch.setattr(store, "_classify_existing_claim_state", replace_receipt_then_classify)
+    with pytest.raises(ConflictError):
+        store.reload_claim_state(claim=original, now=NOW)
 
 
 def test_get_or_create_thread_uses_canonical_conversation_fields(db: CharactersRAGDB) -> None:
@@ -697,14 +794,14 @@ def test_history_uses_opaque_stable_cursor_and_returns_chronological_pages(
 def test_history_cursor_preserves_equal_timestamp_text_for_tuple_pagination(
     db: CharactersRAGDB,
 ) -> None:
-    _thread(db)
+    thread = _thread(db)
     for index in range(3):
         _complete(db, _claim(db), query=f"Q{index}", answer=f"A{index}")
     timestamp = "2026-08-21T20:00:00.123Z"
     with db.transaction() as conn:
         conn.execute(
             "UPDATE messages SET timestamp = ?, last_modified = ? WHERE conversation_id = ?",
-            (timestamp, timestamp, _thread(db).conversation_id),
+            (timestamp, timestamp, thread.conversation_id),
         )
 
     seen: list[str] = []
@@ -748,12 +845,13 @@ def test_cleanup_is_bounded_and_never_deletes_completed_or_retryable(
     thread = _thread(db)
     old = NOW - timedelta(hours=25)
     conflict_ids = [str(uuid4()) for _ in range(103)]
+    original = encode_native_admission(db.capture_chat_write_admission())
     with db.transaction() as conn:
         for request_id in conflict_ids:
             conn.execute(
                 "INSERT INTO shared_workspace_chat_requests("
                 "recipient_user_id, share_id, request_id, request_fingerprint, conversation_id, "
-                "status, updated_at) VALUES (?, ?, ?, ?, ?, 'conflicted', ?)",
+                "status, updated_at, chat_admission_json) VALUES (?, ?, ?, ?, ?, 'conflicted', ?, ?)",
                 (
                     "recipient-a",
                     41,
@@ -761,6 +859,7 @@ def test_cleanup_is_bounded_and_never_deletes_completed_or_retryable(
                     f"fingerprint-{request_id}",
                     thread.conversation_id,
                     old.isoformat(),
+                    original,
                 ),
             )
         for status in ("completed", "retryable"):
@@ -848,12 +947,13 @@ def test_cleanup_compares_and_orders_legacy_sqlite_timestamps_chronologically(
         legacy_old_id: (NOW - timedelta(hours=25)).strftime("%Y-%m-%d %H:%M:%S"),
         legacy_recent_id: (NOW - timedelta(hours=23)).strftime("%Y-%m-%d %H:%M:%S"),
     }
+    original = encode_native_admission(db.capture_chat_write_admission())
     with db.transaction() as conn:
         for request_id, updated_at in timestamps.items():
             conn.execute(
                 "INSERT INTO shared_workspace_chat_requests("
                 "recipient_user_id, share_id, request_id, request_fingerprint, conversation_id, "
-                "status, updated_at) VALUES (?, ?, ?, ?, ?, 'conflicted', ?)",
+                "status, updated_at, chat_admission_json) VALUES (?, ?, ?, ?, ?, 'conflicted', ?, ?)",
                 (
                     "recipient-a",
                     41,
@@ -861,6 +961,7 @@ def test_cleanup_compares_and_orders_legacy_sqlite_timestamps_chronologically(
                     f"fingerprint-{request_id}",
                     thread.conversation_id,
                     updated_at,
+                    original,
                 ),
             )
 

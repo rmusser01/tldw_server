@@ -86,7 +86,10 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
                 from .shared_chat_catalog import require_shared_chat_catalog
 
                 require_shared_chat_catalog(
-                    conn, version=current_db_version, allow_empty_marker=current_db_version == target_version,
+                    conn,
+                    version=current_db_version,
+                    allow_empty_marker=current_db_version == target_version,
+                    require_admission=current_db_version >= 88,
                 )
 
             if current_db_version == target_version:
@@ -973,9 +976,8 @@ def _postgres_schema_is_current(ctx, conn: Any, *, repair_assistant_identity: bo
         no process-local readiness cache can hide a changed schema. Catalog-only
         verifiers allow ordinary DML while retaining locks against RLS changes.
         """
-    if not ctx.backend.table_exists('db_schema_version', connection=conn):
-        return False
-    current_version = postgres_schema._get_schema_version_postgres(ctx, conn)
+    has_version = ctx.backend.table_exists('db_schema_version', connection=conn)
+    current_version = postgres_schema._get_schema_version_postgres(ctx, conn) if has_version else 0
     if current_version > ctx.postgres_schema_version:
         raise SchemaError(  # noqa: TRY003
             f"Database schema version ({current_version}) is newer than supported by code "
@@ -984,6 +986,15 @@ def _postgres_schema_is_current(ctx, conn: Any, *, repair_assistant_identity: bo
     if 76 <= current_version < 92 and ctx.postgres_schema_version >= 93:
         from .native_catalog_convergence import refuse_parallel_ownership_lineage
         refuse_parallel_ownership_lineage(conn, postgres=True)
+    from .shared_chat_catalog_postgres import require_shared_chat_catalog_postgres
+
+    require_shared_chat_catalog_postgres(
+        ctx.backend, conn, version=current_version, require_admission=current_version >= 94,
+    )
+    if 93 <= current_version < ctx.postgres_schema_version:
+        from .native_catalog_convergence import qualify_chat_catalogs
+
+        qualify_chat_catalogs(conn, postgres=True, require_storage=True, require_erasure=True)
     if current_version < 71 or current_version != ctx.postgres_schema_version:
         return False
     native_qualified = True

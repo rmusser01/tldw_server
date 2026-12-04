@@ -14,6 +14,7 @@ from tldw_Server_API.app.api.v1.schemas.shared_workspace_recipient_schemas impor
     SharedWorkspaceChatResponse,
 )
 from tldw_Server_API.app.core.Chat.chat_target_resolution import ResolvedChatTarget
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 from tldw_Server_API.app.core.Sharing.shared_workspace_chat_service import (
     SharedSourceSnapshot,
     SharedSourceSnapshotItem,
@@ -152,10 +153,13 @@ class _Store:
 
     def get_or_create_thread(self, **kwargs):
         self.events.append("thread")
+        self.admission = kwargs["admission"]
+        assert kwargs["repair_existing"] is False
         return SimpleNamespace(conversation_id="conversation-1")
 
     def claim_request(self, **kwargs):
         self.events.append("claim")
+        assert kwargs["admission"] is self.admission
         return SimpleNamespace(
             disposition=self.disposition,
             completed_turn=_turn() if self.disposition == "replay" else None,
@@ -303,7 +307,7 @@ def _resources(
 def _store_loader(store: _Store):
     async def _load(context):
         store.events.append("recipient:store")
-        return store
+        return store, NativeAdmission(str(context.recipient_user_id), 0, "a" * 32)
 
     return _load
 

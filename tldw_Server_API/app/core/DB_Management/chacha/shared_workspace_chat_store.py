@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
-from tldw_Server_API.app.core.Utils.base64url import decode_opaque_cursor_segment
 
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
@@ -27,6 +26,11 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
     logger,
 )
+from tldw_Server_API.app.core.Utils.base64url import decode_opaque_cursor_segment
+
+from .native_ownership_types import NativeAdmission, decode_native_admission, encode_native_admission
+from .shared_chat_catalog import require_shared_chat_catalog
+from .shared_chat_catalog_postgres import require_shared_chat_catalog_postgres
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -119,6 +123,7 @@ class SharedWorkspaceChatClaim:
     provider: str | None = None
     model: str | None = None
     completed_turn: StoredSharedWorkspaceTurn | None = None
+    admission: NativeAdmission | None = None
 
 
 @dataclass(frozen=True)
@@ -146,18 +151,23 @@ class SharedWorkspaceChatStore:
         owner_user_id: str,
         workspace_id: str,
         workspace_name: str,
+        admission: NativeAdmission | None = None,
+        repair_existing: bool = True,
     ) -> SharedWorkspaceChatThread:
         """Return the one recipient-owned conversation mapped to a share."""
         normalized_share_id = self._validate_share_id(share_id)
         owner = self._bounded_text(owner_user_id, "owner_user_id", 512)
         workspace = self._bounded_text(workspace_id, "workspace_id", 512)
         title = self._bounded_text(workspace_name, "workspace_name", 1_000)
+        original = admission if admission is not None else self._db.capture_chat_write_admission()
 
         try:
             with self._db.transaction() as conn:
+                self._require_admission(conn, original)
                 existing = self._get_thread_with_conn(conn, normalized_share_id)
                 if existing is not None:
-                    self._ensure_chat_settings_with_conn(conn, existing.conversation_id)
+                    if repair_existing:
+                        self._ensure_chat_settings_with_conn(conn, existing.conversation_id)
                     return existing
                 conversation_id = self._db.add_conversation(
                     {
@@ -167,7 +177,8 @@ class SharedWorkspaceChatStore:
                         "scope_type": "global",
                         "workspace_id": None,
                         "client_id": self._recipient_user_id,
-                    }
+                    },
+                    conn=conn,
                 )
                 if not conversation_id:
                     raise CharactersRAGDBError("Shared workspace conversation creation failed.")
@@ -195,8 +206,9 @@ class SharedWorkspaceChatStore:
             # The failed transaction exits and rolls back before the winning row is reloaded.
             try:
                 with self._db.transaction() as conn:
+                    self._require_admission(conn, original)
                     winner = self._get_thread_with_conn(conn, normalized_share_id)
-                    if winner is not None:
+                    if winner is not None and repair_existing:
                         self._ensure_chat_settings_with_conn(conn, winner.conversation_id)
             except (sqlite3.Error, BackendDatabaseError) as reload_exc:
                 raise CharactersRAGDBError(
@@ -245,6 +257,7 @@ class SharedWorkspaceChatStore:
         conversation_id: str,
         lease_seconds: int,
         now: datetime,
+        admission: NativeAdmission | None = None,
     ) -> SharedWorkspaceChatClaim:
         """Insert a new receipt or reclaim a matching retryable/expired receipt."""
         normalized_share_id = self._validate_share_id(share_id)
@@ -255,9 +268,11 @@ class SharedWorkspaceChatStore:
         if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int):
             raise InputError("lease_seconds must be an integer.")
         lease_duration = max(_MIN_LEASE_SECONDS, min(_MAX_LEASE_SECONDS, lease_seconds))
+        original = admission if admission is not None else self._db.capture_chat_write_admission()
+        original_json = encode_native_admission(original)
 
         try:
-            self.purge_expired_conflicts(now=current_time, limit=100)
+            self.purge_expired_conflicts(now=current_time, limit=100, admission=original)
         except CharactersRAGDBError as exc:
             logger.warning("Shared chat conflict cleanup failed before claim: {}", exc)
 
@@ -265,13 +280,14 @@ class SharedWorkspaceChatStore:
         expires_at = current_time + timedelta(seconds=lease_duration)
         try:
             with self._db.transaction() as conn:
+                self._require_admission(conn, original)
                 conn.execute(
                     """
                     INSERT INTO shared_workspace_chat_requests(
                         recipient_user_id, share_id, request_id, request_fingerprint,
                         conversation_id, status, lease_epoch, lease_token,
-                        lease_expires_at, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, 'in_progress', 1, ?, ?, ?, ?)
+                        lease_expires_at, created_at, updated_at, chat_admission_json
+                    ) VALUES (?, ?, ?, ?, ?, 'in_progress', 1, ?, ?, ?, ?, ?)
                     """,
                     (
                         self._recipient_user_id,
@@ -283,8 +299,10 @@ class SharedWorkspaceChatStore:
                         self._db_datetime(expires_at),
                         self._db_datetime(current_time),
                         self._db_datetime(current_time),
+                        original_json,
                     ),
                 )
+                self._ensure_chat_settings_with_conn(conn, conversation)
             return SharedWorkspaceChatClaim(
                 disposition="claimed",
                 share_id=normalized_share_id,
@@ -294,6 +312,7 @@ class SharedWorkspaceChatStore:
                 lease_epoch=1,
                 lease_token=token,
                 lease_expires_at=expires_at,
+                admission=original,
             )
         except (sqlite3.IntegrityError, BackendDatabaseError, ConflictError):
             pass
@@ -311,6 +330,7 @@ class SharedWorkspaceChatStore:
                 token=token,
                 expires_at=expires_at,
                 now=current_time,
+                admission=original,
             )
         except CharactersRAGDBError:
             raise
@@ -341,13 +361,14 @@ class SharedWorkspaceChatStore:
         del normalized_ids
         try:
             with self._db.transaction() as conn:
+                original_json = self._require_claim_admission(conn, claim)
                 current = conn.execute(
                     """
                     SELECT source_mode, source_ids_json, source_snapshot_hash, provider, model
                       FROM shared_workspace_chat_requests
                      WHERE recipient_user_id = ? AND share_id = ? AND request_id = ?
                        AND conversation_id = ? AND lease_epoch = ? AND lease_token = ?
-                       AND status = 'in_progress'
+                       AND status = 'in_progress' AND chat_admission_json = ?
                     """,
                     (
                         self._recipient_user_id,
@@ -356,6 +377,7 @@ class SharedWorkspaceChatStore:
                         claim.conversation_id,
                         claim.lease_epoch,
                         claim.lease_token,
+                        original_json,
                     ),
                 ).fetchone()
                 if current is None:
@@ -378,6 +400,7 @@ class SharedWorkspaceChatStore:
                        AND conversation_id = ? AND lease_epoch = ? AND lease_token = ?
                        AND status = 'in_progress'
                        AND source_ids_json IS NULL
+                       AND chat_admission_json = ?
                     """,
                     (
                         mode,
@@ -392,9 +415,12 @@ class SharedWorkspaceChatStore:
                         claim.conversation_id,
                         claim.lease_epoch,
                         claim.lease_token,
+                        original_json,
                     ),
                 )
                 return cursor.rowcount == 1
+        except ConflictError:
+            return False
         except (sqlite3.Error, BackendDatabaseError) as exc:
             raise CharactersRAGDBError(f"Shared workspace source freeze failed: {exc}") from exc
 
@@ -458,7 +484,8 @@ class SharedWorkspaceChatStore:
                         "sender": "user",
                         "content": normalized_query,
                         "client_id": self._recipient_user_id,
-                    }
+                    },
+                    conn=conn,
                 )
                 created_assistant = self._db.add_message(
                     {
@@ -467,7 +494,8 @@ class SharedWorkspaceChatStore:
                         "sender": "assistant",
                         "content": normalized_answer,
                         "client_id": self._recipient_user_id,
-                    }
+                    },
+                    conn=conn,
                 )
                 if created_user != user_message_id or created_assistant != assistant_message_id:
                     raise CharactersRAGDBError("Shared workspace message IDs were not persisted exactly.")
@@ -512,6 +540,9 @@ class SharedWorkspaceChatStore:
             stored = self.load_completed_turn(
                 share_id=claim.share_id,
                 request_id=claim.request_id,
+                admission=claim.admission,
+                expected_fingerprint=claim.request_fingerprint,
+                expected_conversation_id=claim.conversation_id,
             )
             if stored is None:
                 raise CharactersRAGDBError("Completed shared workspace turn could not be reloaded.")
@@ -526,6 +557,9 @@ class SharedWorkspaceChatStore:
         *,
         share_id: int,
         request_id: UUID,
+        admission: NativeAdmission | None = None,
+        expected_fingerprint: str | None = None,
+        expected_conversation_id: str | None = None,
     ) -> StoredSharedWorkspaceTurn | None:
         """Load a completed recipient turn from durable message references."""
         normalized_share_id = self._validate_share_id(share_id)
@@ -537,6 +571,16 @@ class SharedWorkspaceChatStore:
                 )
                 if row is None or row.get("status") != "completed":
                     return None
+                original = admission if admission is not None else self._receipt_admission(row)
+                row = self._fetch_original_receipt(conn, normalized_share_id, normalized_request_id, original)
+                if row is None or row.get("status") != "completed":
+                    return None
+                if (
+                    expected_fingerprint is not None and row["request_fingerprint"] != expected_fingerprint
+                ) or (
+                    expected_conversation_id is not None and row["conversation_id"] != expected_conversation_id
+                ):
+                    raise StaleSharedWorkspaceChatClaim
                 return self._turn_from_receipt(conn, row)
         except CharactersRAGDBError:
             raise
@@ -555,10 +599,11 @@ class SharedWorkspaceChatStore:
         current_time = self._aware_utc(now, field="now", reject_naive=True)
         try:
             with self._db.transaction() as conn:
-                receipt = self._fetch_receipt_with_conn(
+                receipt = self._fetch_original_receipt(
                     conn,
                     claim.share_id,
                     claim.request_id,
+                    self._claim_admission(claim),
                 )
             if receipt is None:
                 return None
@@ -653,18 +698,22 @@ class SharedWorkspaceChatStore:
         except (sqlite3.Error, BackendDatabaseError) as exc:
             raise CharactersRAGDBError(f"Shared workspace history load failed: {exc}") from exc
 
-    def purge_expired_conflicts(self, *, now: datetime, limit: int = 100) -> int:
-        """Delete at most 100 recipient conflicted receipts older than 24 hours."""
+    def purge_expired_conflicts(
+        self, *, now: datetime, limit: int = 100, admission: NativeAdmission | None = None,
+    ) -> int:
+        """Expire old conflicts within the original current recipient admission."""
         current_time = self._aware_utc(now, field="now", reject_naive=True)
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise InputError("Conflict cleanup limit must be a positive integer.")
         bounded_limit = min(limit, 100)
         cutoff = current_time - timedelta(hours=24)
+        original = admission if admission is not None else self._db.capture_chat_write_admission()
+        original_json = encode_native_admission(original)
         if self._db.backend_type == BackendType.SQLITE:
             select_sql = """
                 SELECT share_id, request_id
                   FROM shared_workspace_chat_requests
-                 WHERE recipient_user_id = ? AND status = 'conflicted'
+                 WHERE recipient_user_id = ? AND status = 'conflicted' AND chat_admission_json = ?
                    AND julianday(updated_at) < julianday(?)
               ORDER BY julianday(updated_at) ASC, share_id ASC, request_id ASC
                  LIMIT ?
@@ -672,14 +721,14 @@ class SharedWorkspaceChatStore:
             delete_sql = """
                 DELETE FROM shared_workspace_chat_requests
                  WHERE recipient_user_id = ? AND share_id = ? AND request_id = ?
-                   AND status = 'conflicted'
+                   AND status = 'conflicted' AND chat_admission_json = ?
                    AND julianday(updated_at) < julianday(?)
             """
         else:
             select_sql = """
                 SELECT share_id, request_id
                   FROM shared_workspace_chat_requests
-                 WHERE recipient_user_id = ? AND status = 'conflicted'
+                 WHERE recipient_user_id = ? AND status = 'conflicted' AND chat_admission_json = ?
                    AND updated_at < ?
               ORDER BY updated_at ASC, share_id ASC, request_id ASC
                  LIMIT ?
@@ -687,14 +736,16 @@ class SharedWorkspaceChatStore:
             delete_sql = """
                 DELETE FROM shared_workspace_chat_requests
                  WHERE recipient_user_id = ? AND share_id = ? AND request_id = ?
-                   AND status = 'conflicted' AND updated_at < ?
+                   AND status = 'conflicted' AND chat_admission_json = ? AND updated_at < ?
             """
         try:
             with self._db.transaction() as conn:
+                self._require_admission(conn, original)
                 rows = conn.execute(
                     select_sql,
                     (
                         self._recipient_user_id,
+                        original_json,
                         self._db_datetime(cutoff),
                         bounded_limit,
                     ),
@@ -708,6 +759,7 @@ class SharedWorkspaceChatStore:
                             self._recipient_user_id,
                             record["share_id"],
                             record["request_id"],
+                            original_json,
                             self._db_datetime(cutoff),
                         ),
                     )
@@ -728,10 +780,11 @@ class SharedWorkspaceChatStore:
         token: str,
         expires_at: datetime,
         now: datetime,
+        admission: NativeAdmission,
     ) -> SharedWorkspaceChatClaim:
         try:
             with self._db.transaction() as conn:
-                receipt = self._fetch_receipt_with_conn(conn, share_id, request_id)
+                receipt = self._fetch_original_receipt(conn, share_id, request_id, admission)
             if receipt is None:
                 raise CharactersRAGDBError(
                     "Conflicting shared workspace receipt was not reloadable."
@@ -758,11 +811,12 @@ class SharedWorkspaceChatStore:
                     token=attempt_token,
                     expires_at=expires_at,
                     now=now,
+                    admission=admission,
                 )
                 if reclaimed is not None:
                     return reclaimed
                 with self._db.transaction() as conn:
-                    receipt = self._fetch_receipt_with_conn(conn, share_id, request_id)
+                    receipt = self._fetch_original_receipt(conn, share_id, request_id, admission)
                 if receipt is None:
                     raise CharactersRAGDBError("Reclaim race winner could not be loaded.")
 
@@ -801,7 +855,13 @@ class SharedWorkspaceChatStore:
             return self._claim_from_row(receipt, disposition="request_id_conflict")
         status = str(receipt.get("status"))
         if status == "completed":
-            completed = self.load_completed_turn(share_id=share_id, request_id=request_id)
+            completed = self.load_completed_turn(
+                share_id=share_id,
+                request_id=request_id,
+                admission=self._receipt_admission(receipt),
+                expected_fingerprint=fingerprint,
+                expected_conversation_id=conversation_id,
+            )
             if completed is None:
                 raise CharactersRAGDBError("Completed receipt is missing its stored turn.")
             return self._claim_from_row(
@@ -835,11 +895,13 @@ class SharedWorkspaceChatStore:
         token: str,
         expires_at: datetime,
         now: datetime,
+        admission: NativeAdmission,
     ) -> SharedWorkspaceChatClaim | None:
         prior_epoch = int(receipt["lease_epoch"])
         status = str(receipt["status"])
         prior_expiry_db = receipt.get("lease_expires_at")
         with self._db.transaction() as conn:
+            self._require_admission(conn, admission)
             updated = conn.execute(
                 """
                 UPDATE shared_workspace_chat_requests
@@ -848,6 +910,7 @@ class SharedWorkspaceChatStore:
                  WHERE recipient_user_id = ? AND share_id = ? AND request_id = ?
                    AND request_fingerprint = ? AND conversation_id = ?
                    AND lease_epoch = ? AND status = ?
+                   AND chat_admission_json = ?
                    AND (
                      lease_expires_at = ?
                      OR (lease_expires_at IS NULL AND ? IS NULL)
@@ -865,6 +928,7 @@ class SharedWorkspaceChatStore:
                     conversation_id,
                     prior_epoch,
                     status,
+                    encode_native_admission(admission),
                     prior_expiry_db,
                     prior_expiry_db,
                 ),
@@ -874,6 +938,7 @@ class SharedWorkspaceChatStore:
             refreshed = self._fetch_receipt_with_conn(conn, share_id, request_id)
             if refreshed is None:
                 raise CharactersRAGDBError("Reclaimed receipt could not be loaded.")
+            self._ensure_chat_settings_with_conn(conn, conversation_id)
             return self._claim_from_row(refreshed, disposition="claimed")
 
     def _mark_failed(
@@ -888,6 +953,7 @@ class SharedWorkspaceChatStore:
         failed_at = self._db_datetime(datetime.now(timezone.utc))
         try:
             with self._db.transaction() as conn:
+                original_json = self._require_claim_admission(conn, claim)
                 cursor = conn.execute(
                     """
                     UPDATE shared_workspace_chat_requests
@@ -897,6 +963,7 @@ class SharedWorkspaceChatStore:
                        AND conversation_id = ? AND lease_epoch = ? AND lease_token = ?
                        AND status = 'in_progress'
                        AND (? = 'retryable' OR source_ids_json IS NOT NULL)
+                       AND chat_admission_json = ?
                     """,
                     (
                         status,
@@ -909,9 +976,12 @@ class SharedWorkspaceChatStore:
                         claim.lease_epoch,
                         claim.lease_token,
                         status,
+                        original_json,
                     ),
                 )
                 return cursor.rowcount == 1
+        except ConflictError:
+            return False
         except (sqlite3.Error, BackendDatabaseError) as exc:
             raise CharactersRAGDBError(f"Shared workspace failure transition failed: {exc}") from exc
 
@@ -955,7 +1025,7 @@ class SharedWorkspaceChatStore:
                    conversation_id, status, lease_epoch, lease_token, lease_expires_at,
                    source_mode, source_ids_json, source_snapshot_hash, provider, model,
                    user_message_id, assistant_message_id, error_code,
-                   created_at, updated_at, completed_at
+                   created_at, updated_at, completed_at, chat_admission_json
               FROM shared_workspace_chat_requests
              WHERE recipient_user_id = ? AND share_id = ? AND request_id = ?
             """,
@@ -963,7 +1033,46 @@ class SharedWorkspaceChatStore:
         ).fetchone()
         return None if row is None else self._row_dict(row)
 
+    def _receipt_admission(self, receipt: dict[str, Any]) -> NativeAdmission:
+        try:
+            return decode_native_admission(receipt.get("chat_admission_json"), expected_client_id=self._db.client_id)
+        except ValueError as exc:
+            raise StaleSharedWorkspaceChatClaim from exc
+
+    @staticmethod
+    def _claim_admission(claim: SharedWorkspaceChatClaim) -> NativeAdmission:
+        if not isinstance(claim.admission, NativeAdmission):
+            raise StaleSharedWorkspaceChatClaim
+        return claim.admission
+
+    def _require_claim_admission(self, conn: Any, claim: SharedWorkspaceChatClaim) -> str:
+        original = self._claim_admission(claim)
+        self._require_admission(conn, original)
+        return encode_native_admission(original)
+
+    def _require_admission(self, conn: Any, admission: NativeAdmission) -> None:
+        self._db.require_chat_write_admission(admission, conn=conn)
+        try:
+            if self._db.backend_type == BackendType.SQLITE:
+                require_shared_chat_catalog(conn, version=88, require_admission=True)
+            else:
+                require_shared_chat_catalog_postgres(
+                    self._db.backend, conn._connection, version=94, require_admission=True,
+                )
+        except ValueError as exc:
+            raise CharactersRAGDBError("shared_workspace_chat_catalog_invalid") from exc
+
+    def _fetch_original_receipt(
+        self, conn: Any, share_id: int, request_id: UUID, admission: NativeAdmission,
+    ) -> dict[str, Any] | None:
+        self._require_admission(conn, admission)
+        receipt = self._fetch_receipt_with_conn(conn, share_id, request_id)
+        if receipt is not None and self._receipt_admission(receipt) != admission:
+            raise StaleSharedWorkspaceChatClaim
+        return receipt
+
     def _assert_current_claim(self, conn: Any, claim: SharedWorkspaceChatClaim) -> dict[str, Any]:
+        original_json = self._require_claim_admission(conn, claim)
         row = conn.execute(
             """
             SELECT request_fingerprint, conversation_id, status, lease_epoch, lease_token,
@@ -971,7 +1080,7 @@ class SharedWorkspaceChatStore:
               FROM shared_workspace_chat_requests
              WHERE recipient_user_id = ? AND share_id = ? AND request_id = ?
                AND conversation_id = ? AND lease_epoch = ? AND lease_token = ?
-               AND status = 'in_progress'
+               AND status = 'in_progress' AND chat_admission_json = ?
             """,
             (
                 self._recipient_user_id,
@@ -980,6 +1089,7 @@ class SharedWorkspaceChatStore:
                 claim.conversation_id,
                 claim.lease_epoch,
                 claim.lease_token,
+                original_json,
             ),
         ).fetchone()
         if row is None:
@@ -1123,6 +1233,7 @@ class SharedWorkspaceChatStore:
             provider=str(row["provider"]) if row.get("provider") else None,
             model=str(row["model"]) if row.get("model") else None,
             completed_turn=completed_turn,
+            admission=self._receipt_admission(row),
         )
 
     def _source_ids_from_row(self, row: dict[str, Any]) -> tuple[str, ...]:

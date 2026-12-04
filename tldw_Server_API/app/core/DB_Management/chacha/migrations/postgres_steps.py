@@ -2356,6 +2356,19 @@ def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Native owner catalog version changed during migration.")
 
 
+def _migrate_from_v93_to_v94_postgres(ctx, conn: Any) -> None:
+    """Store original recipient admission separately from a shared receipt's lease."""
+    from ..shared_chat_catalog_postgres import migrate_shared_chat_admission_postgres
+
+    migrate_shared_chat_admission_postgres(ctx.backend, conn)
+    changed = ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 94 WHERE schema_name = %s AND version = 93",
+        (ctx.schema_name,), connection=conn,
+    ).rowcount
+    if changed != 1:
+        raise SchemaError("Shared chat admission version changed during migration.")
+
+
 def _migrate_from_v91_to_v92_postgres(ctx, conn: Any) -> None:
     """Add Document Workspace chat links and force owner-only row access."""
     for statement in (
@@ -2401,4 +2414,5 @@ POSTGRES_STEPS: dict[int, str] = {
     90: "_migrate_from_v90_to_v91_postgres",
     91: "_migrate_from_v91_to_v92_postgres",
     92: "_migrate_from_v92_to_v93_postgres",
+    93: "_migrate_from_v93_to_v94_postgres",
 }
