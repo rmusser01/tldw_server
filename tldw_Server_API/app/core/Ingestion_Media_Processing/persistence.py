@@ -2841,6 +2841,65 @@ async def cleanup_superseded_original_files(
     return warnings
 
 
+async def _hash_and_store_original_file(
+    storage: Any,
+    source_file: FilePath,
+    temp_dir_path: FilePath,
+    *,
+    user_id: str,
+    media_id: int,
+    mime_type: str,
+) -> tuple[str, str]:
+    """Hash a validated local temp file and store it as an original media blob."""
+    handle = open_safe_local_path(source_file, temp_dir_path, mode="rb")
+    if handle is None:
+        raise InputError("Original file path rejected outside temp directory.")
+    try:
+        # Compute checksum without loading the entire file into memory
+        hasher = hashlib.sha256()
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            hasher.update(chunk)
+        checksum = hasher.hexdigest()
+        try:
+            handle.seek(0)
+        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+            raise InputError("Original file stream is not seekable for storage.") from None
+
+        # Store in permanent storage
+        storage_path = await storage.store(
+            user_id=user_id,
+            media_id=media_id,
+            # Each registration owns its blob, including concurrent reuploads.
+            filename=f"original-{uuid4().hex}{source_file.suffix}",
+            data=handle,
+            mime_type=mime_type,
+        )
+        return storage_path, checksum
+    except PublishedFileCancelled as cancelled:
+        from anyio import CancelScope
+
+        # This upload allocated a fresh key. A cancellation after
+        # its rename owns only that unregistered blob.
+        with CancelScope(shield=True):
+            try:
+                await storage.delete(cancelled.path)
+            except Exception as exc:  # noqa: BLE001 - preserve cancellation on cleanup failure
+                logger.warning(
+                    "Could not remove cancelled upload for media_id={} ({})",
+                    media_id,
+                    type(exc).__name__,
+                )
+        raise
+    finally:
+        try:
+            handle.close()
+        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+            logger.debug("Failed to close original file handle for {}", source_file)
+
+
 def _optional_template_classifier() -> Any | None:
     """Chunking's TemplateClassifier, or None when chunking templates are unavailable."""
     try:
@@ -3476,50 +3535,15 @@ async def add_media_orchestrate(
                                 # Non-fatal quota check failure - log and proceed
                                 logger.debug(f"Quota check failed, proceeding: {quota_err}")
 
-                            # Read file bytes
-                            handle = open_safe_local_path(source_file, temp_dir_path, mode="rb")
-                            if handle is None:
-                                raise InputError("Original file path rejected outside temp directory.")
-                            try:
-                                # Compute checksum without loading the entire file into memory
-                                hasher = hashlib.sha256()
-                                while True:
-                                    chunk = handle.read(1024 * 1024)
-                                    if not chunk:
-                                        break
-                                    hasher.update(chunk)
-                                checksum = hasher.hexdigest()
-                                try:
-                                    handle.seek(0)
-                                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                                    raise InputError("Original file stream is not seekable for storage.") from None
-
-                                # Store in permanent storage
-                                storage_path = await storage.store(
-                                    user_id=user_id_str,
-                                    media_id=media_id,
-                                    # Each registration owns its blob, including concurrent reuploads.
-                                    filename=f"original-{uuid4().hex}{source_file.suffix}",
-                                    data=handle,
-                                    mime_type=mime_type,
-                                )
-                            except PublishedFileCancelled as cancelled:
-                                from anyio import CancelScope
-
-                                # This upload allocated a fresh key. A cancellation after
-                                # its rename owns only that unregistered blob.
-                                with CancelScope(shield=True):
-                                    try:
-                                        await storage.delete(cancelled.path)
-                                    except Exception as exc:  # noqa: BLE001 - preserve cancellation on cleanup failure
-                                        logger.warning("Could not remove cancelled upload for media_id={} ({})",
-                                                       media_id, type(exc).__name__)
-                                raise
-                            finally:
-                                try:
-                                    handle.close()
-                                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                                    logger.debug("Failed to close original file handle for {}", source_file)
+                            # Hash and store in permanent storage
+                            storage_path, checksum = await _hash_and_store_original_file(
+                                storage,
+                                source_file,
+                                temp_dir_path,
+                                user_id=user_id_str,
+                                media_id=media_id,
+                                mime_type=mime_type,
+                            )
 
                             # Insert database record
                             try:

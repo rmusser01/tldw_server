@@ -162,9 +162,15 @@ async def _file_response(
         if not path:
             if head:
                 raise HTTPException(404, "File record corrupted")
+            logger.error("File record has empty storage path")
             raise HTTPException(500, "File record is corrupted")
         try:
-            if not await storage.exists(path):
+            exists = await storage.exists(path)
+        except StorageError as exc:
+            logger.error("Storage error checking file existence")
+            raise HTTPException(500, "Storage error" if head else "Error accessing file storage") from exc
+        try:
+            if not exists:
                 raise FileNotFoundError(path)
             mime = record.get("mime_type") or "application/octet-stream"
             filename = record.get("original_filename") or f"file_{media_id}"
