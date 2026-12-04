@@ -19,7 +19,7 @@ type Props = {
 const recoveryLabel = (
   action: DocumentProcessingRecoveryAction,
   t: (key: string, fallback: string) => unknown
-): string => {
+): string | null => {
   switch (action) {
     case "retry":
       return toDisplayText(t("playground:documentProcessing.retry", "Retry"))
@@ -52,7 +52,7 @@ const recoveryLabel = (
         t("playground:documentProcessing.removeFile", "Remove file")
       )
     default:
-      return action
+      return null
   }
 }
 
@@ -80,7 +80,18 @@ export const DocumentProcessingTurn: React.FC<Props> = ({ metadata }) => {
   const attentionFiles = metadata.files.filter((file) =>
     isAttentionStatus(file.status)
   )
-  const visibleFiles = attentionFiles.length > 0 ? attentionFiles : metadata.files
+  const visibleFiles = (attentionFiles.length > 0 ? attentionFiles : metadata.files).map((file) => ({
+    ...file,
+    description: file.status === "failed"
+      ? t("playground:documentProcessing.fileCouldNotBePrepared", "Could not prepare this document.")
+      : file.status === "blocked"
+        ? t("playground:documentProcessing.fileNeedsReview", "Review this document before sending.")
+        : file.summary
+  }))
+  const recoveryActions = (metadata.recoveryActions ?? []).flatMap((action) => {
+    const label = recoveryLabel(action, t)
+    return label ? [{ action, label }] : []
+  })
   const Icon =
     metadata.status === "ready"
       ? CheckCircle2
@@ -116,22 +127,22 @@ export const DocumentProcessingTurn: React.FC<Props> = ({ metadata }) => {
             <span className="text-text-muted">
               {documentProcessingModeLabel(file.mode, t)}
             </span>
-            {(file.summary || file.error) && (
+            {file.description && (
               <span className="basis-full pl-5 text-text-muted">
-                {file.summary || file.error}
+                {file.description}
               </span>
             )}
           </div>
         ))}
       </div>
-      {metadata.recoveryActions && metadata.recoveryActions.length > 0 ? (
+      {recoveryActions.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-1">
-          {metadata.recoveryActions.map((action) => (
+          {recoveryActions.map(({ action, label }) => (
             <span
               key={action}
               className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text-muted"
             >
-              {recoveryLabel(action, t)}
+              {label}
             </span>
           ))}
         </div>
