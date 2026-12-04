@@ -49,8 +49,8 @@ def observed_sqlite(monkeypatch, tmp_path):
                 conn.close()
 
 
-def test_poll_closes_every_handle_without_gc_and_failed_operation_rolls_back(observed_sqlite):
-    path, handles, _ = observed_sqlite
+def test_poll_closes_every_handle_without_gc_and_failed_operation_rolls_back(observed_sqlite, monkeypatch):
+    path, handles, sql = observed_sqlite
     db = ResearchSessionsDB(path)
     session = _session(db)
     fd_dir = next((p for p in (Path("/proc/self/fd"), Path("/dev/fd")) if p.is_dir()), None)
@@ -66,13 +66,24 @@ def test_poll_closes_every_handle_without_gc_and_failed_operation_rolls_back(obs
         event = db.record_run_event(
             owner_user_id="1", session_id=session.id, event_type="status", event_payload={"status": "running"}
         )
-        with closing(sqlite3.connect(path)) as conn, conn:
-            conn.execute(
-                "CREATE TRIGGER protect_run BEFORE DELETE ON research_sessions "
-                "BEGIN SELECT RAISE(ABORT, 'abort cascade'); END"
-            )
-        with pytest.raises(sqlite3.IntegrityError, match="abort cascade"):
-            db.delete_session_cascade(session.id)
+        connect = db._connect
+
+        def deny_session_delete(action, table, *_):
+            if action == sqlite3.SQLITE_DELETE and table == "research_sessions":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        def connect_with_delete_failure():
+            conn = connect()
+            conn.set_authorizer(deny_session_delete)
+            return conn
+
+        sql.clear()
+        with monkeypatch.context() as failure:
+            failure.setattr(db, "_connect", connect_with_delete_failure)
+            with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+                db.delete_session_cascade(session.id)
+        assert any("DELETE FROM research_run_events" in entry for entry in sql)  # nosec B101 -- A child delete ran first.
         persisted = db.list_run_events_after(owner_user_id="1", session_id=session.id, after_id=0)
         assert [row.id for row in persisted] == [event.id]  # nosec B101 -- the earlier child delete rolled back.
         assert db.get_session(session.id).query == "study"  # nosec B101
@@ -151,7 +162,7 @@ def test_failed_initial_migration_rolls_back_and_retries(tmp_path, monkeypatch):
 
     def guarded(database, *args, **kwargs):
         conn = original(database, *args, **kwargs)
-        if reject:
+        if reject and Path(database) == path:
 
             def authorize(action, name, *_):
                 if action == sqlite3.SQLITE_CREATE_INDEX and name == "idx_research_sessions_owner":
@@ -176,33 +187,11 @@ def test_failed_initial_migration_rolls_back_and_retries(tmp_path, monkeypatch):
 def test_v1_research_sessions_db_upgrades_to_v2_and_closes_workspace_handles(observed_sqlite):
     import hashlib
 
+    from tldw_Server_API.tests.Research.test_research_handoff_original_admission import STOCK_BASE_SCHEMA
+
     path, handles, sql = observed_sqlite
     with closing(sqlite3.connect(path)) as conn, conn:
-        conn.execute(
-            """
-            CREATE TABLE research_sessions (
-                id TEXT PRIMARY KEY,
-                owner_user_id TEXT NOT NULL,
-                status TEXT NOT NULL,
-                phase TEXT NOT NULL,
-                query TEXT NOT NULL,
-                source_policy TEXT NOT NULL,
-                autonomy_mode TEXT NOT NULL,
-                limits_json TEXT NOT NULL DEFAULT '{}',
-                provider_overrides_json TEXT NOT NULL DEFAULT '{}',
-                phase_dispatch_json TEXT NOT NULL DEFAULT '{}',
-                follow_up_json TEXT NOT NULL DEFAULT '{}',
-                control_state TEXT NOT NULL DEFAULT 'running',
-                progress_percent REAL,
-                progress_message TEXT,
-                active_job_id TEXT,
-                latest_checkpoint_id TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                completed_at TEXT
-            )
-            """
-        )
+        conn.executescript(STOCK_BASE_SCHEMA)
         conn.execute(
             "INSERT INTO research_sessions (id, owner_user_id, status, phase, query, source_policy, autonomy_mode, "
             "created_at, updated_at) VALUES ('rs_v1_existing', '1', 'queued', 'drafting_plan', 'v1 query', "
