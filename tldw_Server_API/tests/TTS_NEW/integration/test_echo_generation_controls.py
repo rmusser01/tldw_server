@@ -22,14 +22,22 @@ def request_for(stream, chunks, extras):
     )
 
 
-@pytest.mark.parametrize("stream,chunks", [(False, False), (True, False), (False, True), (True, True)])
-@pytest.mark.parametrize("key,max_value", [("sequence_length", 640), ("num_steps", 80)])
-@pytest.mark.parametrize("invalid", [0, -1, "over", "invalid", 1.5, True, None])
-async def test_invalid_controls_stop_before_model_or_encoder(monkeypatch, stream, chunks, key, max_value, invalid):
+@pytest.fixture
+def unloaded_echo_adapter(monkeypatch):
     adapter = EchoTTSAdapter()
     load = AsyncMock(side_effect=AssertionError("model loaded"))
     monkeypatch.setattr(adapter, "ensure_initialized", AsyncMock(return_value=True))
     monkeypatch.setattr(adapter, "_ensure_models_loaded", load)
+    return adapter, load
+
+
+@pytest.mark.parametrize("stream,chunks", [(False, False), (True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("key,max_value", [("sequence_length", 640), ("num_steps", 80)])
+@pytest.mark.parametrize("invalid", [0, -1, "over", "invalid", 1.5, True, None])
+async def test_invalid_controls_stop_before_model_or_encoder(
+    unloaded_echo_adapter, stream, chunks, key, max_value, invalid
+):
+    adapter, load = unloaded_echo_adapter
     value = max_value + 1 if invalid == "over" else invalid
     with pytest.raises(TTSValidationError, match=key):
         await adapter.generate(request_for(stream, chunks, {key: value}))
@@ -74,16 +82,8 @@ async def test_buffered_or_chunked_sampler_receives_checked_controls(echo_backen
     assert [(c.kwargs["sequence_length"], c.kwargs["num_steps"]) for c in calls] == [expected] * (2 if chunks else 1)
 
 
-@pytest.mark.parametrize(
-    "options,length,steps",
-    [
-        ({}, 640, 40),
-        ({"num_steps": 80}, 640, 80),
-        ({"sequence_length": 1, "num_steps": 1}, 1, 1),
-        ({"sequence_length": 161, "num_steps": 5}, 161, 5),
-    ],
-)
-async def test_blockwise_sampler_applies_length_and_steps(echo_backend, monkeypatch, options, length, steps):
+@pytest.fixture
+def blockwise_echo_backend(echo_backend, monkeypatch):
     torch = pytest.importorskip("torch")
     adapter, model, inference = echo_backend
     monkeypatch.setattr(adapter, "_import_torch", lambda: torch)
@@ -100,6 +100,20 @@ async def test_blockwise_sampler_applies_length_and_steps(echo_backend, monkeypa
     mask = torch.ones((1, 1), dtype=torch.bool)
     monkeypatch.setattr(adapter, "_get_cached_speaker_latent", AsyncMock(return_value=(torch.zeros(1, 1, 80), mask)))
     monkeypatch.setattr(adapter, "_prepare_text_inputs", Mock(return_value=(torch.ones(1, 1), mask, "hello")))
+    return adapter, model
+
+
+@pytest.mark.parametrize(
+    "options,length,steps",
+    [
+        ({}, 640, 40),
+        ({"num_steps": 80}, 640, 80),
+        ({"sequence_length": 1, "num_steps": 1}, 1, 1),
+        ({"sequence_length": 161, "num_steps": 5}, 161, 5),
+    ],
+)
+async def test_blockwise_sampler_applies_length_and_steps(blockwise_echo_backend, options, length, steps):
+    adapter, model = blockwise_echo_backend
     response = await adapter.generate(request_for(True, False, options))
     audio = b"".join([chunk async for chunk in response.audio_stream])
     assert len(audio) == length * 2
