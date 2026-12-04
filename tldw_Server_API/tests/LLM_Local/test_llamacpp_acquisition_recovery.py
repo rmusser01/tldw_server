@@ -438,3 +438,75 @@ async def test_registration_confirms_published_file_after_external_replacement(j
     assert jobs.get_job(job["id"])["status"] == "failed"  # nosec B101 - pytest assertion
     assert final.read_bytes() == CONTENT and transfers == [1]  # nosec B101 - pytest assertion
     assert not read_inventory()["registered_model_paths"]  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+async def test_stale_lease_handover_during_off_lock_validation_recovers_on_retry(jobs, acquisition, monkeypatch):
+    import threading
+
+    final, transfers, read_inventory = acquisition
+    job = _enqueue(jobs, final)
+    first_claim = jobs.acquire_next_job(
+        domain=LLAMACPP_ACQUISITION_DOMAIN, queue=LLAMACPP_ACQUISITION_QUEUE, worker_id="lease-1", lease_seconds=60
+    )
+    assert first_claim is not None and first_claim["uuid"] == job["uuid"]  # nosec B101 - pytest assertion
+
+    receipt_saved = threading.Event()
+    second_hashed = threading.Event()
+    install_proof = worker.publication._install_proof
+    download_sha256 = service.download_sha256
+    real_process = worker.process_llamacpp_acquisition_job
+    seen_errors: list[Exception] = []
+    hash_calls = 0
+
+    def stall_after_receipt(record):
+        receipt_saved.set()
+        assert second_hashed.wait(5), "replacement lease did not finish off-lock hashing"  # nosec B101 - pytest assertion
+        return install_proof(record)
+
+    def signal_after_second_hash(path):
+        nonlocal hash_calls
+        digest = download_sha256(path)
+        hash_calls += 1
+        if hash_calls == 2:
+            second_hashed.set()
+        return digest
+
+    async def record_error(*args, **kwargs):
+        try:
+            return await real_process(*args, **kwargs)
+        except Exception as exc:
+            seen_errors.append(exc)
+            raise
+
+    with monkeypatch.context() as race:
+        race.setattr(worker.publication, "_install_proof", stall_after_receipt)
+        race.setattr(service, "download_sha256", signal_after_second_hash)
+        race.setattr(worker, "process_llamacpp_acquisition_job", record_error)
+        stale_task = asyncio.create_task(
+            real_process(first_claim, job_manager=jobs, worker_id=first_claim["worker_id"])
+        )
+        try:
+            assert await asyncio.to_thread(receipt_saved.wait, 5)  # nosec B101 - pytest assertion
+            assert jobs.release_job(  # nosec B101 - pytest assertion
+                first_claim["id"], worker_id=first_claim["worker_id"], lease_id=first_claim["lease_id"]
+            )
+            await _pass(jobs, monkeypatch)
+        except BaseException:
+            second_hashed.set()
+            await asyncio.gather(stale_task, return_exceptions=True)
+            raise
+        second_hashed.set()
+        with pytest.raises(RuntimeError):
+            await stale_task
+
+    assert len(seen_errors) == 1 and type(seen_errors[0]) is RuntimeError  # nosec B101 - pytest assertion
+    assert "changed during validation" in str(seen_errors[0]).lower()  # nosec B101 - pytest assertion
+    assert jobs.get_job(job["id"])["status"] == "queued"  # nosec B101 - pytest assertion
+
+    await _pass(jobs, monkeypatch)
+    done = jobs.get_job(job["id"])
+    assert done["status"] == "completed", done.get("last_error")  # nosec B101 - pytest assertion
+    assert final.read_bytes() == CONTENT and transfers == [1]  # nosec B101 - pytest assertion
+    assert read_inventory()["registered_model_paths"] == str(final)  # nosec B101 - pytest assertion
+    assert not list(final.parent.glob("*.partial")) and not list(final.parent.glob("*.published"))  # nosec B101 - pytest assertion
