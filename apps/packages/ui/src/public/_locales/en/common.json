@@ -779,6 +779,27 @@
   "requestError_reviewFollowUpResearch": {
     "message": "Check linked research runs before starting another."
   },
+  "requestError_undoUnconfirmed": {
+    "message": "Could not confirm the undo."
+  },
+  "requestError_reviewUndo": {
+    "message": "Check what was restored before trying again."
+  },
+  "requestError_reviewWikilinks": {
+    "message": "Check the renamed note and its links before trying again."
+  },
+  "requestError_wikilinksAlreadyResolve": {
+    "message": "The note still has this title, so links to it already resolve."
+  },
+  "requestError_chooseUniqueNoteTitle": {
+    "message": "Another note has the same title. Choose a unique title and try again."
+  },
+  "requestError_chooseLinkableNoteTitle": {
+    "message": "Choose a title that can be used in a link and try again."
+  },
+  "requestError_checkRenamedNote": {
+    "message": "Reload Notes and check whether the renamed note is still available."
+  },
   "requestError_allowMicrophone": {
     "message": "Allow microphone access in your browser, then try again."
   },
@@ -1222,6 +1243,27 @@
   },
   "undo_restoredStatus": {
     "message": "Restored."
+  },
+  "undo_restored": {
+    "message": "Restored successfully"
+  },
+  "undo_restoreFailed": {
+    "message": "Failed to restore"
+  },
+  "undo_restorePartial": {
+    "message": "Undo partly complete"
+  },
+  "undo_expired": {
+    "message": "This Undo window ended. Refresh the list to see the latest changes."
+  },
+  "undo_restoreItemsUnconfirmed": {
+    "message": "Some items were restored. Could not confirm the rest."
+  },
+  "undo_restoreItemsFailed_one": {
+    "message": "Could not restore {{count}} item."
+  },
+  "undo_restoreItemsFailed_other": {
+    "message": "Could not restore {{count}} items."
   },
   "chatSidebar_historyLandmark": {
     "message": "Chat history"

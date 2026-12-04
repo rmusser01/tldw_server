@@ -33,6 +33,7 @@ import {
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
+import { UndoOutcomeError } from "@/utils/server-error-message"
 import { useFetchWatchlistsQuery, useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
 import {
@@ -81,7 +82,7 @@ import {
 import { Badge } from "@/components/ui/primitives/Badge"
 import { SOURCE_STATUS_BADGE, getSourceStatusVisual, isSourcePaused, type SourceStatusIconToken } from "./sourceStatus"
 import { findActiveSourceUsage, mapActiveSourceUsage } from "./source-usage"
-import { mapWatchlistsError } from "../shared/watchlists-error"
+import { createWatchlistsUndoScopeChangedError, mapWatchlistsError, toWatchlistsUndoError } from "../shared/watchlists-error"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 import { buildClonedWatchlistSourcePayload } from "./clone-utils"
 
@@ -341,20 +342,11 @@ export const SourcesTab: React.FC = () => {
         ),
         duration: undoWindowSeconds,
         onUndo: async () => {
-          if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
+          if (!isCurrentAccount()) throw createWatchlistsUndoScopeChangedError()
           try {
             await restoreWatchlistSource(toSourceRestoreId(deletedSource))
-          } catch (restoreErr) {
-            const restoreError = mapWatchlistsError(restoreErr, {
-              t,
-              context: t("watchlists:sources.title", "Feeds"),
-              operationLabel: t("watchlists:errors.operation.retry", "retry"),
-              fallbackMessage: t(
-                "watchlists:sources.undoRestoreError",
-                "Could not restore this feed. Refresh Feeds and retry while the undo timer is active."
-              )
-            })
-            throw new Error(restoreError.description)
+          } catch (error) {
+            throw toWatchlistsUndoError(error, t, t("watchlists:sources.title", "Feeds"))
           } finally {
             await refreshSourceCatalog()
           }
@@ -475,7 +467,7 @@ export const SourcesTab: React.FC = () => {
           ),
           duration: SOURCE_DELETE_UNDO_WINDOW_SECONDS,
           onUndo: async () => {
-            if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
+            if (!isCurrentAccount()) throw createWatchlistsUndoScopeChangedError()
             const restoreResults = await Promise.allSettled(
               previouslyToggledSources.map((source) =>
                 updateWatchlistSource(source.id, { active: source.active })
@@ -493,7 +485,7 @@ export const SourcesTab: React.FC = () => {
 
             await refreshSourceCatalog()
             if (restoreFailures > 0) {
-              throw new Error(
+              throw new UndoOutcomeError(
                 t(
                   "watchlists:sources.undoBulkTogglePartialError",
                   "{{restored}} restored, {{failed}} failed to restore",
@@ -501,7 +493,8 @@ export const SourcesTab: React.FC = () => {
                     restored: restoredCount,
                     failed: restoreFailures
                   }
-                )
+                ),
+                restoredCount > 0
               )
             }
           }
@@ -579,14 +572,14 @@ export const SourcesTab: React.FC = () => {
           description: `${undoDescription}${variableWindowHint}`,
           duration: undoWindow.seconds,
           onUndo: async () => {
-            if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
+            if (!isCurrentAccount()) throw createWatchlistsUndoScopeChangedError()
             const restoreSummary = await restoreDeletedSources(
               removedSources,
               restoreWatchlistSource
             )
             await refreshSourceCatalog()
             if (restoreSummary.failed > 0) {
-              throw new Error(
+              throw new UndoOutcomeError(
                 t(
                   "watchlists:sources.undoBulkRestorePartialError",
                   "{{restored}} restored, {{failed}} failed to restore. Refresh Feeds and retry while the undo timer is active.",
@@ -594,7 +587,8 @@ export const SourcesTab: React.FC = () => {
                     restored: restoreSummary.restored,
                     failed: restoreSummary.failed
                   }
-                )
+                ),
+                restoreSummary.restored > 0
               )
             }
           }
@@ -779,7 +773,7 @@ export const SourcesTab: React.FC = () => {
           ),
           duration: SOURCE_DELETE_UNDO_WINDOW_SECONDS,
           onUndo: async () => {
-            if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
+            if (!isCurrentAccount()) throw createWatchlistsUndoScopeChangedError()
             const restoreResults = await Promise.allSettled(
               updatedSources.map((source) =>
                 updateWatchlistSource(source.id, {
@@ -798,7 +792,7 @@ export const SourcesTab: React.FC = () => {
             })
             await refreshSourceCatalog()
             if (restoreFailures > 0) {
-              throw new Error(
+              throw new UndoOutcomeError(
                 t(
                   "watchlists:sources.undoBulkMovePartialError",
                   "{{restored}} restored, {{failed}} failed to restore",
@@ -806,7 +800,8 @@ export const SourcesTab: React.FC = () => {
                     restored: restoredCount,
                     failed: restoreFailures
                   }
-                )
+                ),
+                restoredCount > 0
               )
             }
           }

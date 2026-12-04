@@ -16,7 +16,7 @@ import { useServerCapabilities } from '@/hooks/useServerCapabilities'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import { useAntdMessage } from '@/hooks/useAntdMessage'
-import { formatServerRequestErrorToast } from '@/utils/server-error-message'
+import { describeUndoRequestError, formatServerRequestErrorToast, UndoOutcomeError } from '@/utils/server-error-message'
 import { useAntdModal } from '@/hooks/useAntdModal'
 import { useUndoNotification } from '@/hooks/useUndoNotification'
 import { useStoreMessageOption, type Message as ChatMessage } from "@/store/option"
@@ -59,7 +59,7 @@ import { parseWikilinkHref } from "@/components/Notes/wikilinks"
 import { clearSetting, getSetting } from "@/services/settings/registry"
 import { useFlashcardsGenerateTransfer, useStudyPackTransfer } from "@/hooks/useFlashcardsGenerateTransfer"
 import { FlashcardsHandoffError } from "@/services/tldw/flashcards-generate-handoff"
-import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { buildSourcesNewPath } from "@/routes/route-paths"
 import { deriveNoteStudio, getNoteStudioState, regenerateNoteStudio } from "@/services/notes-studio"
 import { useMobile } from "@/hooks/useMediaQuery"
@@ -1222,7 +1222,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   type MutationOwner = ReturnType<typeof ed.captureNoteMutation> & { refetch: typeof list.refetch }
   const beginNoteMutation = React.useCallback((original?: MutationOwner) => {
     if (original && !original.isOwnerCurrent()) {
-      throw new Error('The note owner changed. Reopen the note and try again.')
+      throw createServicePromptScopeChangedError('The note owner changed. Reopen the note and try again.')
     }
     const captured = captureNoteMutation()
     const config = original?.config ?? captured.config
@@ -1232,7 +1232,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     const isOwnerCurrent = () => captured.isOwnerCurrent() && (!original || original.isOwnerCurrent())
     const isCurrent = () => !controller.signal.aborted && isOwnerCurrent()
     const requireCurrent = () => {
-      if (!isCurrent()) throw new Error('The note owner changed. Reopen the note and try again.')
+      if (!isCurrent()) throw createServicePromptScopeChangedError('The note owner changed. Reopen the note and try again.')
     }
     return {
       ...captured, config, scope, isOwnerCurrent, isCurrent, requireCurrent,
@@ -1245,7 +1245,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         requireCurrent()
         if (!user?.is_active || user.id == null || createNotesGraphAuthorityScope(config.serverUrl, user.id) !== scope) {
           controller.abort()
-          throw new Error('The note owner changed. Reopen the note and try again.')
+          throw createServicePromptScopeChangedError('The note owner changed. Reopen the note and try again.')
         }
         return {
           servicePromptConfig: {
@@ -1761,7 +1761,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         const ownedRequest = await operation.requestOptions()
         const restoredIds: string[] = []
         const skipped: string[] = []
-        const failed: string[] = []
+        const failed: Array<{ label: string; error: unknown }> = []
         for (const snapshot of snapshots) {
           operation.requireCurrent()
           const editor = latestEditorRef.current
@@ -1788,24 +1788,36 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
             restoredIds.push(snapshot.noteId)
           } catch (error) {
             operation.requireCurrent()
+            if (isRequestConfigScopeChangedError(error)) throw error
             if (latestEditorRef.current.isVersionConflictError(error)) skipped.push(snapshot.label)
-            else failed.push(snapshot.label)
+            else failed.push({ label: snapshot.label, error })
           }
         }
         if (restoredIds.length > 0) await refreshAfterBulkTagChange(restoredIds, operation, ownedRequest)
         operation.requireCurrent()
         if (skipped.length > 0 || failed.length > 0) {
-          // useUndoNotification reports a thrown error as the undo outcome.
-          const parts = [`Restored tags on ${formatNoteCount(restoredIds.length)}.`]
+          const parts = [t('option:notesSearch.undoTagsRestored', {
+            defaultValue: restoredIds.length === 1 ? 'Restored tags on {{count}} note.' : 'Restored tags on {{count}} notes.',
+            count: restoredIds.length
+          })]
           if (skipped.length > 0) {
-            parts.push(`Skipped ${formatBulkNoteLabels(skipped)}: changed after the tags were added.`)
+            parts.push(t('option:notesSearch.undoTagsSkipped', {
+              defaultValue: 'Skipped {{notes}} because they changed after the tags were added.',
+              notes: formatBulkNoteLabels(skipped)
+            }))
           }
-          if (failed.length > 0) parts.push(`Could not restore ${formatBulkNoteLabels(failed)}.`)
-          throw new Error(parts.join(' '))
+          if (failed.length > 0) {
+            const summary = t('option:notesSearch.undoTagsUnconfirmed', {
+              defaultValue: 'Could not confirm the tag restore for {{notes}}.',
+              notes: formatBulkNoteLabels(failed.map(({ label }) => label))
+            })
+            parts.push(describeUndoRequestError(failed.length === 1 ? failed[0].error : undefined, t, summary))
+          }
+          throw new UndoOutcomeError(parts.join(' '), restoredIds.length > 0)
         }
       } finally { operation.release() }
     },
-    [beginNoteMutation, refreshAfterBulkTagChange]
+    [beginNoteMutation, refreshAfterBulkTagChange, t]
   )
 
   const addTagsToSelectedBulk = React.useCallback(async (retry?: { notes: NoteListItem[]; tags: string[] }) => {

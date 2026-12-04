@@ -24,6 +24,12 @@ const requestRecoveryCopy = {
   reopenChatForSave: "Reopen this chat and try again.",
   reviewChatSave: "Check your chat history before trying again.",
   reviewFollowUpResearch: "Check linked research runs before starting another.",
+  reviewUndo: "Check what was restored before trying again.",
+  reviewWikilinks: "Check the renamed note and its links before trying again.",
+  wikilinksAlreadyResolve: "The note still has this title, so links to it already resolve.",
+  chooseUniqueNoteTitle: "Another note has the same title. Choose a unique title and try again.",
+  chooseLinkableNoteTitle: "Choose a title that can be used in a link and try again.",
+  checkRenamedNote: "Reload Notes and check whether the renamed note is still available.",
   allowMicrophone: "Allow microphone access in your browser, then try again.",
   chooseMicrophone: "Connect a microphone or choose another input, then try again.",
   checkMicrophone: "Check the microphone in your device settings, then try again.",
@@ -67,6 +73,35 @@ export const formatServerRequestErrorToast = (
   return `${summary} ${translate(`common:requestError.${recovery}`, {
     defaultValue: requestRecoveryCopy[recovery]
   })}`
+}
+
+/** A user-facing outcome assembled from an undo attempt's results. */
+export class UndoOutcomeError extends Error {
+  constructor(description: string, readonly partiallyRestored = false) {
+    super(description)
+    this.name = "UndoOutcomeError"
+  }
+}
+
+export const describeUndoRequestError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  summary = translate("common:requestError.undoUnconfirmed", { defaultValue: "Could not confirm the undo." })
+): string => formatServerRequestErrorToast(error, summary, translate, "reviewUndo", { connectionRecovery: "reviewUndo" })
+
+// Older servers send these fixed wikilink refusals as plain HTTP details.
+const wikilinkRecoveryByDetail = new Map<string, RequestRecovery>([
+  ["The note still has this title, so links to it already resolve.", "wikilinksAlreadyResolve"],
+  ["Another note has the same title, so a link to this title would open that note.", "chooseUniqueNoteTitle"],
+  ["The note's title cannot be written as a wikilink.", "chooseLinkableNoteTitle"],
+  ["Note not found", "checkRenamedNote"]
+])
+
+export const describeWikilinkRewriteError = (error: unknown, summary: string, translate: RequestErrorTranslator): string => {
+  const details = typeof error === "object" && error !== null && "details" in error ? error.details : undefined
+  const recovery = wikilinkRecoveryByDetail.get(normalizeRawError(details)) ??
+    wikilinkRecoveryByDetail.get(normalizeRawError(error)) ?? "reviewWikilinks"
+  return formatServerRequestErrorToast(error, summary, translate, recovery, { connectionRecovery: "reviewWikilinks" })
 }
 
 export const describeAttachmentCheckError = (error: unknown, translate: RequestErrorTranslator): string =>

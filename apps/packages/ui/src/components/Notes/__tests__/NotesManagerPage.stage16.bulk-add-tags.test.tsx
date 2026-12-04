@@ -103,7 +103,11 @@ vi.mock("react-i18next", () => ({
           }
     ) => {
       if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
-      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
+      if (defaultValueOrOptions?.defaultValue) {
+        return defaultValueOrOptions.defaultValue.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
+          String(defaultValueOrOptions[name] ?? "")
+        )
+      }
       return key
     }
   })
@@ -522,6 +526,20 @@ describe("NotesManagerPage stage 16 bulk add tags (NL-03)", { timeout: 30_000 },
       .map(([request]) => request as BgRequest)
       .filter((request) => String(request.method).toUpperCase() === "PATCH")
     expect(undoPatches.map((request) => request.headers?.["expected-version"])).toEqual(["3", "1"])
+  })
+
+  it("reports acknowledged tag restores and gives recovery for a refused note", async () => {
+    renderPage()
+    await addTagsToSelection(["n1", "n2"], ["gamma"])
+    const undoOffer = await waitForUndoOffer()
+    patchFailures.set("n2", Object.assign(new Error("Private note details"), { status: 403 }))
+
+    await expect(undoOffer.onUndo()).rejects.toMatchObject({
+      partiallyRestored: true,
+      message: 'Restored tags on 1 note. Could not confirm the tag restore for "Beta". Your account does not have permission for this action.'
+    })
+    expect(findServerNote("n1")?.keywords).toEqual(["alpha", "beta"])
+    expect(findServerNote("n2")?.keywords).toEqual(["gamma"])
   })
 
   it("Undo skips notes edited since the tags were added and reports them", async () => {

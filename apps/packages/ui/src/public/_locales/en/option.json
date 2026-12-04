@@ -1277,6 +1277,30 @@
   "notesSearch_requestErrors_openStudyPack": {
     "message": "Could not open the study pack."
   },
+  "notesSearch_undoTagsRestored_one": {
+    "message": "Restored tags on {{count}} note."
+  },
+  "notesSearch_undoTagsRestored_other": {
+    "message": "Restored tags on {{count}} notes."
+  },
+  "notesSearch_undoTagsSkipped": {
+    "message": "Skipped {{notes}} because they changed after the tags were added."
+  },
+  "notesSearch_undoTagsUnconfirmed": {
+    "message": "Could not confirm the tag restore for {{notes}}."
+  },
+  "notesSearch_wikilinkRenameRequestUnconfirmed": {
+    "message": "Could not confirm the link update."
+  },
+  "notesSearch_wikilinkRenameRequestRefused": {
+    "message": "Could not update links."
+  },
+  "notesSearch_wikilinkRenameRemainingUnconfirmed": {
+    "message": "Could not confirm the remaining link updates."
+  },
+  "notesSearch_wikilinkRenameUndoIncomplete": {
+    "message": "Some links were restored. Could not confirm the remaining changes."
+  },
   "notesSearch_assistFailed": {
     "message": "Could not finish the note suggestion. Try again."
   },
