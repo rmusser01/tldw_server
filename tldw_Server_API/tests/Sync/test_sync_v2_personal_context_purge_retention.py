@@ -7,8 +7,11 @@ import hashlib
 import json
 import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -24,11 +27,6 @@ from tldw_Server_API.app.core.DB_Management.Personal_Context_Repository import (
     DirectPurgeCleanupIntent,
     PurgeRequestIdentity,
     _VerifiedDirectPurgeCleanupClaim,
-)
-from tldw_Server_API.app.core.Sync.v2.personal_context_purge_signature import (
-    purge_ack_signature_message,
-    purge_signature_message,
-    purge_signing_key_fingerprint,
 )
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import (
     PersonalizationDB,
@@ -60,9 +58,15 @@ from tldw_Server_API.app.core.Sync.v2.models import (
 from tldw_Server_API.app.core.Sync.v2.personal_context_ongoing_contract import (
     PersonalContextAuthorityMetadata,
 )
+from tldw_Server_API.app.core.Sync.v2.personal_context_purge_signature import (
+    purge_ack_signature_message,
+    purge_signature_message,
+    purge_signing_key_fingerprint,
+)
 from tldw_Server_API.app.core.Sync.v2.personal_context_relay import (
     PersonalContextRelay,
 )
+from tldw_Server_API.app.core.Sync.v2.profile import PersonalContextBootstrapError
 from tldw_Server_API.app.core.Sync.v2.store import SyncStoreError, SyncV2Store
 from tldw_Server_API.tests.Sync.test_sync_v2_personal_context_authority_identity import (
     AuthorityHarness,
@@ -582,11 +586,7 @@ def test_confirmed_direct_purge_relays_one_applied_control_barrier(
     _install_cleanup_callback(runtime)
     _drain(runtime)
 
-    options = dict(
-        mode="everywhere",
-        confirmation="DELETE EVERYWHERE",
-        expected_purge_generation=0,
-    )
+    options = {"mode": "everywhere", "confirmation": "DELETE EVERYWHERE", "expected_purge_generation": 0}
     manifest = runtime.canonical.purge_profile(**options)
     _drain(runtime)
     barrier = runtime.store.get_current_head(
@@ -638,7 +638,7 @@ def test_confirmed_purge_control_delivery_and_ack_without_activation(
         "dataset-a", "personal_context.purge", manifest.profile_id
     )
     assert barrier is not None and barrier.server_cursor is not None
-    scope = dict(user_id="user-a", dataset_id="dataset-a", device_id="linked-device")
+    scope = {"user_id": "user-a", "dataset_id": "dataset-a", "device_id": "linked-device"}
     ack = SyncDeviceDomainAckCreate(
         dataset_id="dataset-a",
         device_id="linked-device",
@@ -675,7 +675,11 @@ def test_confirmed_purge_control_delivery_and_ack_without_activation(
     assert runtime.service.pull(**scope, domains=["personal_context.purge"]).envelopes == []
 
 
-@pytest.mark.parametrize("scenario", ["active", "archived", "multiple-bindings", "signer-revoked"])
+@pytest.mark.parametrize("scenario", [
+    "active", "archived", "multiple-bindings", "signer-revoked", "all-revoked",
+    "bootstrap-interruption", "equal-generation-interruption", "equal-generation-relinked", "concurrent-acks",
+    "replica-missing-capability", "replica-boolean-capability", "replica-unreviewed-key",
+])
 def test_signed_purge_requires_both_linked_replicas_before_retention(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str,
 ) -> None:
@@ -696,12 +700,17 @@ def test_signed_purge_requires_both_linked_replicas_before_retention(
         public_key = key.public_key().public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
         ).decode()
+        capabilities = {
+            "supported_adapter_versions": {"personal_context.purge": [1]},
+            "personal_context_wrapping_public_key": public_key,
+        }
+        if device_id != "second" or scenario != "replica-missing-capability":
+            capabilities["personal_context_signed_purge_ack_version"] = (
+                True if device_id == "second" and scenario == "replica-boolean-capability" else 1
+            )
         runtime.service.register_device(
             user_id="user-a", device_id=device_id, display_name=device_id, client_type="chatbook",
-            capabilities={
-                "supported_adapter_versions": {"personal_context.purge": [1]},
-                "personal_context_wrapping_public_key": public_key,
-            },
+            capabilities=capabilities,
         )
         runtime.store.complete_personal_context_link_receipt(
             user_id="user-a", dataset_id="dataset-a", device_id=device_id,
@@ -716,7 +725,10 @@ def test_signed_purge_requires_both_linked_replicas_before_retention(
             kdf_metadata={
                 "bootstrap_cursor": "fixture-cursor",
                 "integrity_key_id": runtime.integrity_key_id,
-                "wrapping_key_fingerprint": purge_signing_key_fingerprint(public_key),
+                "wrapping_key_fingerprint": (
+                    "unreviewed" if device_id == "second" and scenario == "replica-unreviewed-key"
+                    else purge_signing_key_fingerprint(public_key)
+                ),
             },
         ))
     _drain(runtime)
@@ -734,6 +746,45 @@ def test_signed_purge_requires_both_linked_replicas_before_retention(
             hashes.SHA256(),
         )).decode()
 
+    def ack_signature(key, candidate, envelope_id):
+        message = purge_ack_signature_message(
+            dataset_id=candidate.dataset_id, device_id=candidate.device_id,
+            client_envelope_id=envelope_id, server_cursor=candidate.through_server_sequence,
+            idempotency_key=candidate.idempotency_key, applied_at=candidate.applied_at,
+        )
+        return "rsa-pss-sha256:" + base64.urlsafe_b64encode(key.sign(
+            message, padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32),
+            hashes.SHA256(),
+        )).decode()
+
+    def race_acks(ack, envelope_id):
+        verified = Barrier(2)
+        verify = runtime.service._require_signed_purge_ack
+
+        def verify_together(**kwargs):
+            result = verify(**kwargs)
+            verified.wait(timeout=10)
+            return result
+
+        def apply(candidate):
+            try:
+                runtime.service.acknowledge_device_state(
+                    user_id="user-a", dataset_id=candidate.dataset_id, device_id=candidate.device_id,
+                    domain_acks=[candidate], purge_signature=ack_signature(private_key, candidate, envelope_id),
+                )
+            except SyncStoreError as exc:
+                assert str(exc) == "Personal Context purge acknowledgment identity changed"
+                return None
+            return candidate
+
+        with monkeypatch.context() as scoped, ThreadPoolExecutor(max_workers=2) as executor:
+            scoped.setattr(runtime.service, "_require_signed_purge_ack", verify_together)
+            winners = list(filter(None, executor.map(apply, [
+                ack, replace(ack, idempotency_key="other-ack", applied_at="2026-09-03T12:00:01+00:00"),
+            ])))
+        assert len(winners) == 1
+        return winners[0]
+
     signature = sign_with(private_key)
     with pytest.raises(SyncStoreError, match="signature_invalid"):
         runtime.service.purge_personal_context_everywhere(
@@ -745,6 +796,7 @@ def test_signed_purge_requires_both_linked_replicas_before_retention(
             user_id="user-a", device_id="signer", display_name="signer", client_type="chatbook",
             capabilities={
                 "supported_adapter_versions": {"personal_context.purge": [1]},
+                "personal_context_signed_purge_ack_version": 1,
                 "personal_context_wrapping_public_key": key.public_key().public_bytes(
                     serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
                 ).decode(),
@@ -764,6 +816,13 @@ def test_signed_purge_requires_both_linked_replicas_before_retention(
             user_id="user-a", identity=identity, signature=signature,
         )
 
+    if scenario.startswith("replica-"):
+        with pytest.raises(SyncStoreError, match="personal_context_purge_replica_upgrade_required"):
+            submit()
+        assert runtime.canonical.get_manifest() == manifest
+        assert runtime.store.get_current_head("dataset-a", "personal_context.manifest", manifest.profile_id) == original
+        return
+
     if scenario == "multiple-bindings":
         _enroll_matching_dataset(runtime, "other-retained-dataset")
         with pytest.raises(SyncStoreError, match="personal_context_purge_multiple_bindings"):
@@ -774,7 +833,10 @@ def test_signed_purge_requires_both_linked_replicas_before_retention(
     if scenario != "archived":
         runtime.service.personal_context_relay = relay
     devices = ("signer", "second")
-    if scenario == "signer-revoked":
+    if scenario in {
+        "signer-revoked", "all-revoked", "bootstrap-interruption",
+        "equal-generation-interruption", "equal-generation-relinked",
+    }:
         def interrupt_fence(**_kwargs):
             raise RuntimeError("interrupted after canonical commit")
 
@@ -782,11 +844,88 @@ def test_signed_purge_requires_both_linked_replicas_before_retention(
             scoped.setattr(runtime.store.db, "_fence_signed_personal_context_purge", interrupt_fence)
             with pytest.raises(RuntimeError, match="interrupted after canonical commit"):
                 submit()
-        runtime.service.revoke_device(user_id="user-a", device_id="signer")
-        devices = ("second",)
+        if scenario in {"signer-revoked", "all-revoked"}:
+            runtime.service.revoke_device(user_id="user-a", device_id="signer", revoke_key_records=True)
+            devices = ("second",)
         receipt = runtime.canonical._repository.read_verified_purge_request(
             manifest.profile_id, identity, hashlib.sha256(signature.encode()).hexdigest(),
         )
+        assert receipt is not None
+        if scenario == "all-revoked":
+            runtime.service.revoke_device(user_id="user-a", device_id="second", revoke_key_records=True)
+            with pytest.raises(SyncStoreError, match="personal_context_purge_dataset_invalid"):
+                runtime.service.purge_personal_context_everywhere(
+                    user_id="other-user", identity=identity, signature=signature,
+                )
+            for changed_identity, changed_signature in (
+                (replace(identity, request_id="another-request"), signature),
+                (identity, sign_with(private_key)),
+            ):
+                with pytest.raises(SyncStoreError):
+                    runtime.service.purge_personal_context_everywhere(
+                        user_id="user-a", identity=changed_identity, signature=changed_signature,
+                    )
+            assert runtime.store.get_envelope_by_client_id("dataset-a", original.client_envelope_id).payload_ciphertext
+            for _attempt in range(10):
+                resumed = submit()
+                assert resumed.barrier_envelope_id == receipt.barrier_envelope_id
+                if resumed.state == "acknowledged":
+                    break
+            else:
+                pytest.fail("Exact owner retry did not settle the durable signed barrier.")
+            assert submit().state == "acknowledged"
+            assert not runtime.store.get_envelope_by_client_id(
+                "dataset-a", original.client_envelope_id,
+            ).payload_ciphertext
+            return
+        if scenario.startswith("equal-generation-"):
+            dataset = runtime.store.get_dataset("dataset-a")
+            # Simulate a bootstrap from before the recovery guard was added.
+            with runtime.store.db.backend.transaction() as connection:
+                runtime.store.db.execute(
+                    "UPDATE sync_datasets SET metadata_json = ? WHERE dataset_id = ?",
+                    (json.dumps({"personal_context": {
+                        **dataset.metadata["personal_context"], "purge_generation": 1,
+                    }}), "dataset-a"),
+                    connection=connection,
+                )
+                if scenario == "equal-generation-relinked":
+                    runtime.store.db.execute(
+                        """UPDATE sync_personal_context_link_receipts SET purge_generation = 1
+                           WHERE dataset_id = 'dataset-a' AND device_id = 'second'""",
+                        connection=connection,
+                    )
+        if scenario.endswith("-interruption") or scenario == "equal-generation-relinked":
+            manager = runtime.service._profile_manager()
+            monkeypatch.setattr(manager, "capabilities_factory", lambda: SimpleNamespace(
+                personal_context=SimpleNamespace(available=True, min_schema_version=1, max_schema_version=1),
+            ))
+            monkeypatch.setattr(runtime.service, "_personal_context_domains_ready", lambda: True)
+            with pytest.raises(PersonalContextBootstrapError, match="personal_context_purge_acknowledgment_required"):
+                manager.bootstrap_personal_context(
+                    user_id="user-a", device_id="signer", authority_id=runtime.service.personal_context_authority_id,
+                )
+            binding = runtime.store.get_dataset("dataset-a").metadata["personal_context"]
+            if scenario == "equal-generation-relinked":
+                assert "signed_purge_fence" not in binding
+                with pytest.raises(SyncStoreError, match="personal_context_purge_acknowledgment_required"):
+                    submit()
+                assert runtime.store.get_envelope_by_client_id(
+                    "dataset-a", original.client_envelope_id,
+                ).payload_ciphertext
+                return
+            assert binding["purge_generation"] == receipt.purge_generation
+            assert binding["link_state"] == "bootstrap_pending"
+            assert binding["ongoing_sync_version"] == 0
+            assert binding["signed_purge_fence"] == {
+                "barrier_envelope_id": receipt.barrier_envelope_id, "history_shredded": False,
+            }
+            with pytest.raises(SyncStoreError, match="personal_context_purge_acknowledgment_required"):
+                runtime.store.complete_personal_context_link_receipt(
+                    user_id="user-a", dataset_id="dataset-a", device_id="second",
+                    profile_id=manifest.profile_id, integrity_key_id=runtime.integrity_key_id,
+                    purge_generation=receipt.purge_generation, bootstrap_cursor="premature-link",
+                )
     else:
         receipt = submit()
     assert receipt is not None and receipt.state == "barrier_pending"
@@ -803,7 +942,7 @@ def test_signed_purge_requires_both_linked_replicas_before_retention(
             assert submit().state == "barrier_pending"
         retained = runtime.store.get_envelope_by_client_id("dataset-a", original.client_envelope_id)
         assert retained is not None and retained.payload_ciphertext
-        scope = dict(user_id="user-a", dataset_id="dataset-a", device_id=device_id)
+        scope = {"user_id": "user-a", "dataset_id": "dataset-a", "device_id": device_id}
         for _attempt in range(10):
             try:
                 [barrier] = runtime.service.pull(**scope, domains=["personal_context.purge"]).envelopes
@@ -821,27 +960,19 @@ def test_signed_purge_requires_both_linked_replicas_before_retention(
         )
         with pytest.raises(SyncStoreError, match="signature_required"):
             runtime.service.acknowledge_device_state(**scope, domain_acks=[ack])
-        message = purge_ack_signature_message(
-            dataset_id="dataset-a", device_id=device_id,
-            client_envelope_id=barrier.client_envelope_id, server_cursor=ack.through_server_sequence,
-            idempotency_key=ack.idempotency_key, applied_at=ack.applied_at,
-        )
-        def ack_signature(key):
-            return "rsa-pss-sha256:" + base64.urlsafe_b64encode(key.sign(
-                message, padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32),
-                hashes.SHA256(),
-            )).decode()
-
         other = "second" if device_id == "signer" else "signer"
         with pytest.raises(SyncStoreError, match="signature_invalid"):
             runtime.service.acknowledge_device_state(
-                **scope, domain_acks=[ack], purge_signature=ack_signature(device_keys[other]),
+                **scope, domain_acks=[ack], purge_signature=ack_signature(device_keys[other], ack, barrier.client_envelope_id),
             )
+        if scenario == "concurrent-acks" and device_id == "signer":
+            ack = race_acks(ack, barrier.client_envelope_id)
+        proof = ack_signature(device_keys[device_id], ack, barrier.client_envelope_id)
         expected = runtime.service.acknowledge_device_state(
-            **scope, domain_acks=[ack], purge_signature=ack_signature(device_keys[device_id]),
+            **scope, domain_acks=[ack], purge_signature=proof,
         )
         assert runtime.service.acknowledge_device_state(
-            **scope, domain_acks=[ack], purge_signature=ack_signature(device_keys[device_id]),
+            **scope, domain_acks=[ack], purge_signature=proof,
         ) == expected
     retained = runtime.store.get_envelope_by_client_id("dataset-a", original.client_envelope_id)
     assert retained is not None and not retained.payload_ciphertext

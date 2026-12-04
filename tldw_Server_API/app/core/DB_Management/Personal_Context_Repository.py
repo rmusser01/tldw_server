@@ -11,7 +11,7 @@ import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, TypeVar
 
@@ -124,6 +124,7 @@ class SignedPurgeBarrierState:
     initiating_dataset_id: str
     initiating_device_id: str
     request_id: str
+    cleanup_completed: bool = field(default=False, compare=False)
 
 
 class PurgeIdentityConflictError(ValueError):
@@ -282,6 +283,7 @@ def _validate_direct_purge_cleanup_claim(
             initiating_dataset_id=signed_barrier.initiating_dataset_id,
             initiating_device_id=signed_barrier.initiating_device_id,
             request_id=signed_barrier.request_id,
+            cleanup_completed=signed_barrier.cleanup_completed,
         )
     expected_tag = _direct_purge_capability_tag(
         repository=repository,
@@ -3720,6 +3722,7 @@ class PersonalContextRepository:
             initiating_dataset_id=row["dataset_id"],
             initiating_device_id=row["device_id"],
             request_id=row["request_id"],
+            cleanup_completed=row["cleanup_completed_at"] is not None,
         )
 
     def current_signed_purge_barrier(
