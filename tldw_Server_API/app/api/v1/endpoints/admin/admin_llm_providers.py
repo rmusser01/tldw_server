@@ -7,9 +7,9 @@ import math
 import os
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -74,8 +74,8 @@ def _get_ensure_sqlite_authnz_ready_if_test_mode() -> Callable[[], Awaitable[Non
     return admin_mod._ensure_sqlite_authnz_ready_if_test_mode
 
 
-async def _get_configured_provider_names() -> list[str]:
-    """Return providers configured through environment or config sources."""
+async def _configured_provider_inventory() -> tuple[list[str], Literal["complete", "partial", "error"]]:
+    """Return eligible catalog names and the completeness of their discovery."""
     try:
         from tldw_Server_API.app.api.v1.endpoints.llm_providers import (
             get_configured_providers_async,
@@ -83,17 +83,24 @@ async def _get_configured_provider_names() -> list[str]:
 
         response = await get_configured_providers_async(include_deprecated=False)
     except Exception:
-        return []
-    providers = response.get("providers") if isinstance(response, dict) else None
-    if not isinstance(providers, list):
-        return []
-    return [
-        str(item.get("name") or "")
-        for item in providers
-        if isinstance(item, dict)
-        and item.get("is_configured") is True
-        and item.get("provider_enabled") is not False
-    ]
+        return [], "error"
+    if not isinstance(response, dict) or not isinstance(response.get("providers"), list):
+        return [], "error"
+
+    names = []
+    failed = bool(response.get("error"))
+    for item in response["providers"]:
+        if not isinstance(item, dict) or not isinstance(item.get("is_configured"), bool):
+            failed = True
+        elif item["is_configured"] and item.get("provider_enabled") is not False:
+            name = item.get("name")
+            if isinstance(name, str) and name.strip():
+                names.append(name)
+            else:
+                failed = True
+    if failed:
+        return names, "error"
+    return names, "partial" if response.get("warnings") else "complete"
 
 
 def _dedupe_provider_names(names: list[str]) -> list[str]:
@@ -225,11 +232,13 @@ async def admin_llm_providers_health(
     """Batch health check for all configured LLM providers.
 
     Pings each provider with a minimal test request and returns
-    per-provider health status, latency, and error details.
+    per-provider health status, latency, and error details. Counts cover the
+    providers checked. `inventory_complete` is false when discovery reported
+    a warning or failed. A failed inventory with no eligible provider returns 503.
     """
     await _get_ensure_sqlite_authnz_ready_if_test_mode()()
 
-    configured_providers = await _get_configured_provider_names()
+    configured_providers, discovery = await _configured_provider_inventory()
     # Listing once refreshes the shared override snapshot for the whole batch.
     overrides = await admin_llm_providers_service.list_overrides(None)
     disabled_providers = set(
@@ -255,6 +264,8 @@ async def admin_llm_providers_health(
         )
         if provider not in disabled_providers
     ]
+    if discovery == "error" and not providers:
+        raise HTTPException(status_code=503, detail="Provider inventory is unavailable.")
     timeout_seconds = _provider_health_timeout_seconds()
 
     results: list[dict[str, Any]] = []
@@ -294,6 +305,7 @@ async def admin_llm_providers_health(
 
     healthy_count = sum(1 for r in results if r["status"] == "healthy")
     return {
+        "inventory_complete": discovery == "complete",
         "providers": results,
         "total": len(results),
         "healthy": healthy_count,
