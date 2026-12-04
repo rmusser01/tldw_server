@@ -9,6 +9,7 @@ facade.
 import asyncio
 import base64
 import re
+import sqlite3
 import threading
 import time
 import weakref
@@ -24,6 +25,9 @@ from PIL import Image
 from tldw_Server_API.app.core.Character_Chat.character_limits import check_message_limit
 from tldw_Server_API.app.core.Character_Chat.constants import MAX_PERSIST_CONTENT_LENGTH
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    DatabaseError as BackendDatabaseError,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -722,10 +726,18 @@ def load_owned_global_chat_and_character(
     db: CharactersRAGDB, conversation_id_str: str, owner_id: str, user_name: Optional[str],
 ) -> tuple[Optional[dict[str, Any]], list[tuple[Optional[str], Optional[str]]], Optional[Image.Image]]:
     """Read the owner's default-scope history while its conversation remains in scope."""
-    with db.transaction() as conn:
-        if not db.conversation_store.lock_owned_global_conversation(conversation_id_str, owner_id, conn=conn):
-            return None, [], None
-        return load_chat_and_character(db=db, conversation_id_str=conversation_id_str, user_name=user_name)
+    try:
+        with db.transaction() as conn:
+            if not db.conversation_store.lock_owned_global_conversation(conversation_id_str, owner_id, conn=conn):
+                return None, [], None
+            return load_chat_and_character(db=db, conversation_id_str=conversation_id_str, user_name=user_name)
+    except (sqlite3.Error, BackendDatabaseError) as exc:
+        logger.error(
+            "Database error loading owned global chat {}: {}",
+            conversation_id_str,
+            exc,
+        )
+        raise CharactersRAGDBError("Failed to load conversation") from exc
 
 
 def load_chat_and_character(
@@ -1311,7 +1323,7 @@ def post_character_turn(
                 raise asyncio.CancelledError
     except CharacterTurnWriteError:
         raise
-    except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as exc:
+    except (*_CHAR_CHAT_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as exc:
         raise CharacterTurnWriteError(role) from exc
 
 
