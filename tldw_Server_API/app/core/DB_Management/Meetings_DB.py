@@ -173,6 +173,13 @@ class MeetingsDatabase:
                 CREATE INDEX IF NOT EXISTS idx_meeting_artifacts_session
                     ON meeting_artifacts(user_id, session_id, created_at DESC);
 
+                CREATE TABLE IF NOT EXISTS meeting_finalizations (
+                    session_id TEXT PRIMARY KEY REFERENCES meeting_sessions(id) ON DELETE CASCADE,
+                    user_id TEXT NOT NULL,
+                    request_digest TEXT NOT NULL,
+                    artifact_ids_json TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS meeting_integration_dispatch (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id TEXT NOT NULL,
@@ -767,6 +774,49 @@ class MeetingsDatabase:
         if row is None:
             return None
         return self._row_to_dict(row)
+
+    def commit_final_artifacts(
+        self, *, session_id: str, request_digest: str, artifacts: list[dict[str, Any]], replace_kinds: list[str]
+    ) -> list[dict[str, Any]]:
+        """Publish the final artifacts and their history together, or replay the latest identical commit."""
+        with self.transaction() as conn:
+            session = self.get_session(session_id)
+            if session is None:
+                raise KeyError(f"meeting session not found: {session_id}")
+            receipt = conn.execute(
+                "SELECT artifact_ids_json FROM meeting_finalizations "
+                "WHERE session_id = ? AND user_id = ? AND request_digest = ?",
+                (session_id, self.user_id, request_digest),
+            ).fetchone()
+            if receipt is not None and session["status"] == "completed":
+                ids = json.loads(receipt["artifact_ids_json"])
+                rows = [row for artifact_id in ids if (row := self.get_artifact(artifact_id)) is not None]
+                if len(rows) == len(ids):
+                    return rows
+
+            ids = self.replace_artifacts(session_id=session_id, artifacts=artifacts, replace_kinds=replace_kinds)
+            self.update_session_status(session_id=session_id, status="completed")
+            self.append_event(session_id=session_id, event_type="session.status", payload_json={"status": "completed"})
+            rows = []
+            for artifact_id in ids:
+                row = self.get_artifact(artifact_id)
+                if row is None:
+                    raise RuntimeError("Final meeting artifact disappeared during commit")
+                rows.append(row)
+                self.append_event(
+                    session_id=session_id, event_type="artifact.ready",
+                    payload_json={"artifact_id": artifact_id, "kind": row["kind"]},
+                )
+            conn.execute(
+                """
+                INSERT INTO meeting_finalizations (session_id, user_id, request_digest, artifact_ids_json)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET request_digest = excluded.request_digest,
+                    artifact_ids_json = excluded.artifact_ids_json
+                """,
+                (session_id, self.user_id, request_digest, json.dumps(ids)),
+            )
+            return rows
 
     def list_artifacts(self, *, session_id: str, user_id: int | str | None = None) -> list[dict[str, Any]]:
         resolved_user_id = self._resolve_user_id(user_id)
