@@ -6,6 +6,7 @@ import asyncio
 import sys
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from mcp_unified.federation.http_transport import SseExternalTransport, StreamableHttpExternalTransport
 from mcp_unified.federation.stdio_transport import StdioExternalTransport
@@ -213,6 +214,65 @@ async def test_cancelled_host_handshake_releases_client_and_reader(kind, monkeyp
             assert socket.closed and reader.done()
     finally:
         await adapter.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["streamable_http", "sse"])
+async def test_cancelled_http_handshake_releases_client_stream_and_reader(kind, monkeypatch):
+    entered = asyncio.Event()
+    stream = None
+
+    async def handshake(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    if kind == "streamable_http":
+        config = _server(transport="streamable_http", url="https://example.test/mcp", command=[])
+        transport = StreamableHttpExternalTransport(config)
+    else:
+        config = _server(transport="sse", url="https://example.test/sse", command=[])
+        transport = SseExternalTransport(config)
+
+        class _FakeStreamResponse:
+            status_code = 200
+            url = httpx.URL(config.url)
+            closed = False
+
+            async def aiter_lines(self):
+                yield "event: endpoint"
+                yield "data: /messages"
+                yield ""
+                await asyncio.Event().wait()
+
+            async def aclose(self):
+                self.closed = True
+
+        stream = _FakeStreamResponse()
+        monkeypatch.setattr(httpx.AsyncClient, "send", AsyncMock(return_value=stream))
+
+    monkeypatch.setattr(transport, "_request", handshake)
+    task = asyncio.create_task(transport.connect())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        client = transport._client
+        reader = getattr(transport, "_reader_task", None)
+        assert client is not None
+        if kind == "sse":
+            assert transport._stream_response is stream
+            assert reader is not None and not reader.done()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert client.is_closed
+        assert transport._client is None
+        assert not (await transport.health_check())["connected"]
+        if kind == "sse":
+            assert stream.closed
+            assert reader.done()
+            assert transport._stream_response is None
+            assert transport._reader_task is None
+    finally:
+        await transport.close()
 
 
 @pytest.mark.asyncio
