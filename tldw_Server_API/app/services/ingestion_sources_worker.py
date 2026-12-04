@@ -93,6 +93,11 @@ _SINK_ITEM_EXCEPTIONS = tuple(
 _SINK_FAILURE_ERROR_LABEL = "ingestion_source_sink_failed"
 _ITEM_FAILURE_ERROR_LABEL = "ingestion_source_item_failed"
 _SYNC_FAILURE_ERROR_LABEL = "ingestion_source_sync_failed"
+_DISABLED_SOURCE_ERROR = "Ingestion source is disabled. Re-enable the source and sync again."
+
+
+class _SourceDisabled(ValueError):
+    """Leave the accepted archive staged for a later manual sync."""
 
 
 class _AccountTokenPool(Protocol):
@@ -536,6 +541,17 @@ async def _apply_snapshot_changes(
 
 
 @owns_chacha_checkouts
+@contextlib.asynccontextmanager
+async def _enabled_publication(pool, *, source_id: int, user_id: int):
+    """Serialize sink publication with disable and let the DB wrapper finish before reporting a skip."""
+    async with pool.transaction() as db:
+        source = await get_source_by_id(db, source_id=source_id, user_id=user_id, for_update=True)
+        if source and source["enabled"]:
+            yield db
+            return
+    raise _SourceDisabled(_DISABLED_SOURCE_ERROR)
+
+
 async def _process_sync_job(
     jm,
     jid: int,
@@ -553,10 +569,23 @@ async def _process_sync_job(
 
     async with pool.transaction() as db:
         await ensure_ingestion_sources_schema(db)
-        source = await get_source_by_id(db, source_id=source_id, user_id=user_id)
+        source = await get_source_by_id(db, source_id=source_id, user_id=user_id, for_update=True)
         if not source:
             raise ValueError("Ingestion source not found or not owned by user.")
-        state = await start_source_sync_job(db, source_id=source_id, job_id=str(jid))
+        if source["enabled"]:
+            state = await start_source_sync_job(db, source_id=source_id, job_id=str(jid))
+        elif source.get("active_job_id") == str(jid):
+            # A redelivery may already own a claim from before the source was disabled.
+            await finish_source_sync_job(
+                db, source_id=source_id, job_id=str(jid), outcome="failure", error=_DISABLED_SOURCE_ERROR,
+            )
+
+    if not source["enabled"]:
+        jm.fail_job(
+            jid, error=_DISABLED_SOURCE_ERROR, retryable=False, worker_id=worker_id,
+            lease_id=lease_id or None, completion_token=lease_id or None,
+        )
+        return
 
     if str(state.get("active_job_id") or "") != str(jid):
         jm.fail_job(
@@ -571,8 +600,6 @@ async def _process_sync_job(
         return
 
     try:
-        if not source.get("enabled", True):
-            raise ValueError(f"Ingestion source {source_id} is disabled.")
         sink_type = str(source.get("sink_type") or "").strip().lower()
         policy = str(source.get("policy") or "canonical").strip().lower()
         current_items, extraction_failures, staged_snapshot, staged_artifact = await _load_current_source_snapshot(
@@ -582,9 +609,9 @@ async def _process_sync_job(
             sink_type=sink_type,
             user_id=user_id,
         )
-        sink_db = _create_sink_db(sink_type=sink_type, user_id=user_id)
 
-        async with pool.transaction() as db:
+        async with _enabled_publication(pool, source_id=source_id, user_id=user_id) as db:
+            sink_db = _create_sink_db(sink_type=sink_type, user_id=user_id)
             result_summary = await _apply_snapshot_changes(
                 db=db,
                 sink_db=sink_db,
@@ -635,10 +662,12 @@ async def _process_sync_job(
             lease_id=lease_id or None,
             completion_token=lease_id or None,
         )
-    except _NONCRITICAL_EXCEPTIONS:
+    except _NONCRITICAL_EXCEPTIONS as exc:
+        disabled = isinstance(exc, _SourceDisabled)
+        error = _DISABLED_SOURCE_ERROR if disabled else _SYNC_FAILURE_ERROR_LABEL
         with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
             async with pool.transaction() as db:
-                if staged_snapshot:
+                if staged_snapshot and not disabled:
                     await update_source_snapshot(
                         db,
                         snapshot_id=int(staged_snapshot["id"]),
@@ -648,7 +677,7 @@ async def _process_sync_job(
                             "error": _SYNC_FAILURE_ERROR_LABEL,
                         },
                     )
-                if staged_artifact:
+                if staged_artifact and not disabled:
                     await update_source_artifact(
                         db,
                         artifact_id=int(staged_artifact["id"]),
@@ -660,14 +689,14 @@ async def _process_sync_job(
                     source_id=source_id,
                     job_id=str(jid),
                     outcome="failure",
-                    error=_SYNC_FAILURE_ERROR_LABEL,
+                    error=error,
                 )
-                if staged_snapshot:
+                if staged_snapshot and not disabled:
                     with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
                         await prune_archive_source_retention(db, source_id=source_id)
         jm.fail_job(
             jid,
-            error=_SYNC_FAILURE_ERROR_LABEL,
+            error=error,
             retryable=False,
             worker_id=worker_id,
             lease_id=lease_id or None,
