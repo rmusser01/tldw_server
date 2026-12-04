@@ -2,12 +2,14 @@
 
 import asyncio
 import json
+import sqlite3
 import threading
 from types import SimpleNamespace
 
 import pytest
 
 from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.exceptions import ChatProviderError
@@ -507,3 +509,73 @@ async def test_owned_legacy_global_chat_loads_and_publishes(live_actions, monkey
     result = await live_actions({"action": "message", "conversation_id": cid, "message": "Where?"}, owner)
     assert result["response"] == "Here."
     assert [m["content"] for m in db.get_messages_for_conversation(cid)] == ["Welcome.", "Where?", "Here."]
+
+
+@pytest.mark.parametrize(
+    "driver_error",
+    [
+        sqlite3.OperationalError("database is locked: sensitive-query-detail"),
+        BackendDatabaseError("pg lock timeout: sensitive-pg-detail"),
+    ],
+)
+def test_lock_owned_global_conversation_wraps_driver_errors(driver_error):
+    from unittest.mock import MagicMock
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import ConversationStore
+
+    ctx = MagicMock(backend_type=BackendType.SQLITE)
+    conn = MagicMock()
+    conn.execute.side_effect = driver_error
+    with pytest.raises(CharactersRAGDBError) as exc_info:
+        ConversationStore(ctx).lock_owned_global_conversation("record", "744", conn=conn)
+    assert "sensitive" not in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_factory",
+    [
+        lambda: sqlite3.OperationalError("database is locked: sensitive-sqlite-detail"),
+        lambda: CharactersRAGDBError("raw chacha detail"),
+        lambda: BackendDatabaseError("pg lock error: sensitive-pg-detail"),
+    ],
+)
+async def test_character_chat_adapter_bounds_db_errors(live_actions, monkeypatch, error_factory):
+    db, cid = await start_character(live_actions, 745)
+
+    def fail_lock(*args, **kwargs):
+        raise error_factory()
+
+    monkeypatch.setattr(db.conversation_store, "lock_owned_global_conversation", fail_lock)
+    owner = {"user_id": "745"}
+    loaded = await live_actions({"action": "load", "conversation_id": cid}, owner)
+    assert loaded == {"error": "character_chat_error"}
+    messaged = await live_actions({"action": "message", "conversation_id": cid, "message": "Hello."}, owner)
+    assert messaged == {"error": "character_chat_error"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_factory",
+    [
+        lambda: sqlite3.OperationalError("database is locked: sensitive-write-detail"),
+        lambda: BackendDatabaseError("pg deadlock: sensitive-write-detail"),
+    ],
+)
+async def test_post_character_turn_wraps_db_driver_errors(live_actions, monkeypatch, error_factory):
+    from tldw_Server_API.app.core.Character_Chat.modules.character_chat import (
+        CharacterTurnWriteError,
+        post_character_turn,
+    )
+
+    db, cid = await start_character(live_actions, 746)
+
+    def fail_transaction(*args, **kwargs):
+        raise error_factory()
+
+    monkeypatch.setattr(db, "transaction", fail_transaction)
+    with pytest.raises(CharacterTurnWriteError) as exc_info:
+        post_character_turn(db, cid, "River", "Question.", "Reply.", lambda: False, "746")
+    assert exc_info.value.role == "user"
+    assert "sensitive" not in str(exc_info.value)

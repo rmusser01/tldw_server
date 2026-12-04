@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+import sqlite3
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -20,7 +21,15 @@ from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.Chat.response_processor import extract_text_from_content
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    DatabaseError as BackendDatabaseError,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDBError as CharacterDBError,
+    ConflictError as CharacterConflictError,
+    InputError as CharacterInputError,
+)
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Kanban_DB import (
     ConflictError,
@@ -817,15 +826,6 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
         )
         from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
         from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
-        from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
-            CharactersRAGDBError as CharacterDBError,
-        )
-        from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
-            ConflictError as CharacterConflictError,
-        )
-        from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
-            InputError as CharacterInputError,
-        )
         from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError as ChatNotFoundError
 
         # The engine binds the run owner outside its user-controlled inputs.
@@ -954,7 +954,17 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
                     "conversation_id": conversation_id,
                     "detail": str(exc.detail),
                 }
-            except (CharacterDBError, CharacterConflictError, CharacterInputError, AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            except (
+                CharacterDBError,
+                CharacterConflictError,
+                CharacterInputError,
+                sqlite3.Error,
+                BackendDatabaseError,
+                AttributeError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+            ) as exc:
                 logger.error(
                     "Failed to check message limit before workflow character chat call for conversation {}: {}",
                     conversation_id,
@@ -1022,6 +1032,19 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
 
     except AdapterError as exc:
         return {"error": _safe_adapter_error_message(exc)}
-    except (AttributeError, ImportError, ModuleNotFoundError, OSError, RuntimeError, TypeError, ValueError):
+    except (
+        AttributeError,
+        BackendDatabaseError,
+        CharacterConflictError,
+        CharacterDBError,
+        CharacterInputError,
+        ImportError,
+        ModuleNotFoundError,
+        OSError,
+        RuntimeError,
+        sqlite3.Error,
+        TypeError,
+        ValueError,
+    ):
         logger.exception("Character chat adapter error")
         return {"error": "character_chat_error"}

@@ -12,7 +12,10 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, encode_assistant_startup
-from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    DatabaseError as BackendDatabaseError,
+    UniqueConstraintError,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_search_snippets import (
     build_match_snippet,
     extract_search_terms,
@@ -745,7 +748,11 @@ class ConversationStore:
         query = "SELECT client_id, scope_type FROM conversations WHERE id = ? AND NOT deleted"
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
-        row = conn.execute(query, (conversation_id,)).fetchone()
+        try:
+            row = conn.execute(query, (conversation_id,)).fetchone()
+        except (sqlite3.Error, BackendDatabaseError) as exc:
+            logger.error(f"Database error locking conversation ID {conversation_id}: {exc}")
+            raise CharactersRAGDBError("Failed to lock conversation") from exc
         return (
             row is not None
             and str(row["client_id"]).strip() == owner_id

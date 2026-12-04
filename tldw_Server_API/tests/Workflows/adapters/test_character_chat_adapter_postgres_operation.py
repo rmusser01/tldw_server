@@ -20,7 +20,8 @@ from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 pytestmark = pytest.mark.integration
 
 
-async def test_character_chat_in_a_task_that_outlived_its_creators_operation(pg_database_config, tmp_path, monkeypatch):
+@pytest.fixture
+def pg_character_chat_owner(pg_database_config, tmp_path, monkeypatch):
     pg_database_config.pool_size = 1
     pg_database_config.max_overflow = 0
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
@@ -28,15 +29,17 @@ async def test_character_chat_in_a_task_that_outlived_its_creators_operation(pg_
 
     @chacha_operation(independent=True)
     def open_test_owner(user_id, client_id):
-        return CharactersRAGDB(tmp_path / "workflow.db", client_id=client_id, owner_user_id=str(user_id), backend=backend)
+        return CharactersRAGDB(
+            tmp_path / "workflow.db",
+            client_id=client_id,
+            owner_user_id=str(user_id),
+            backend=backend,
+        )
 
     monkeypatch.setattr(chacha_db_provider, "create_and_prepare_chacha_db", open_test_owner)
     monkeypatch.setattr(messaging, "is_test_mode", lambda: False)
     # The fixture already seeds its character. Only observe checkouts attributable to workflow actions.
     monkeypatch.setattr(chacha_db_provider, "_schedule_default_character_ensure", lambda *args: None)
-    db = await chacha_db_provider.get_chacha_db_for_owner(1)
-    with chacha_operation(independent=True):
-        character_id = db.add_character_card({"name": "Ada", "first_message": "Hello."})
 
     pool = backend.get_pool()
     acquire, release = pool.get_connection, pool.return_connection
@@ -51,11 +54,24 @@ async def test_character_chat_in_a_task_that_outlived_its_creators_operation(pg_
         release(conn)
         active.remove(id(conn))
 
-    monkeypatch.setattr(pool, "get_connection", counted_acquire)
-    monkeypatch.setattr(pool, "return_connection", counted_release)
+    def track_checkouts():
+        monkeypatch.setattr(pool, "get_connection", counted_acquire)
+        monkeypatch.setattr(pool, "return_connection", counted_release)
+
+    try:
+        yield SimpleNamespace(active=active, track_checkouts=track_checkouts)
+    finally:
+        pool.close_all()
+
+
+async def test_character_chat_in_a_task_that_outlived_its_creators_operation(pg_character_chat_owner, monkeypatch):
+    db = await chacha_db_provider.get_chacha_db_for_owner(1)
+    with chacha_operation(independent=True):
+        character_id = db.add_character_card({"name": "Ada", "first_message": "Hello."})
+    pg_character_chat_owner.track_checkouts()
 
     async def reply(request, **kwargs):
-        assert not active
+        assert not pg_character_chat_owner.active
         return {"choices": [{"message": {"content": "Here."}}]}
 
     route_gateway_adapters(monkeypatch, lambda provider: SimpleNamespace(async_chat_is_native=True, achat=reply))
@@ -80,17 +96,14 @@ async def test_character_chat_in_a_task_that_outlived_its_creators_operation(pg_
             check = db.conversation_store.lock_owned_global_conversation
             assert check(started["conversation_id"], "1", conn=conn)
             assert not check(started["conversation_id"], "888", conn=conn)
-        assert not active
+        assert not pg_character_chat_owner.active
         return started, loaded, missing
 
     gate = asyncio.Event()
     with chacha_operation(independent=True):  # the voice command's operation
         task = asyncio.create_task(steps(gate))
     gate.set()  # the command has returned, and its operation is closed
-    try:
-        started, loaded, missing = await task
-    finally:
-        backend.get_pool().close_all()
+    started, loaded, missing = await task
 
     assert started.get("character_name") == "Ada", started
     assert (loaded.get("conversation_id"), loaded.get("character_name")) == (started["conversation_id"], "Ada"), loaded
