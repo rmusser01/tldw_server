@@ -200,20 +200,14 @@ Add a simple classifier (top-level or under `chunking.config`) for `/chunking/te
 
 ### Streaming Overlap Semantics
 
-The streaming helpers emit chunks incrementally and carry context across read buffers:
+The synchronous `Chunker.chunk_file_stream`, asynchronous `AsyncChunker.chunk_stream`, and `stream_chunks_from_file` use the same source windows. A file read or an async yield can end inside a word, a paragraph separator or a sentence.
 
-- `chunk_file_stream(file_path, method=None, max_size=None, overlap=None, ...) -> Generator[str]`
-- `AsyncChunker.chunk_stream(text_stream, method=None, max_size=None, overlap=None, ...) -> AsyncGenerator[str]`
+- `fixed_size` emits exact character windows as soon as they fill. At zero overlap, joining the strings reproduces the decoded input, including whitespace and CRLF. At EOF, a partial window contains new characters beyond any retained overlap.
+- Ordinary whitespace-delimited `words` and `paragraphs` emit when a full window of complete units is available. Words use a space between units. Paragraphs use two newlines. At EOF, they emit the same trailing overlap windows as their whole-input strategies. If Unicode normalization of a unit depends on the length of the rest of the input, the stream retains the undecided suffix until EOF.
+- Sentence tokenizers, language-specific word tokenizers, word options such as `preserve_sentences` or `min_chunk_size`, and other document-dependent strategies receive the complete source once at EOF. Later text can change an earlier boundary, as happens in PySBD with numbered sentences.
+- For incremental methods, memory scales with the current window and unfinished unit. The complete-context methods retain at most `ChunkerConfig.max_text_size` UTF-8 bytes per stream. An input that exceeds that limit raises `InvalidInputError` before any contextual results are emitted. The same limit protects an individual incremental window or unfinished unit. A stream of complete incremental windows can exceed the limit in total.
 
-Behavior by method and overlap:
-- words
-  - overlap > 0: emits all chunks for each buffer, then carries the trailing `overlap` tokens from the last chunk forward. The first chunk of the next buffer may repeat those tokens. When reconstructing, drop a matching prefix (up to `overlap` tokens) from the first chunk after each boundary.
-  - overlap == 0: emits all chunks except the last during a buffer read and carries the full last chunk into the next buffer.
-- sentences and other methods
-  - overlap > 0: emits all but the last chunk for each buffer and carries that last chunk forward so the overlap happens at the buffer boundary (deduplicate by removing a matching prefix on boundary). Note: the carried overlap is the full last chunk (not capped to the configured overlap size).
-  - overlap == 0: same withholding of the final chunk per buffer as above.
-
-In both cases, the boundary join uses a method-aware separator to avoid token fragmentation (a space for `words`, newlines for structure-heavy kinds). If you need exact source fidelity, prefer `chunk_text_with_metadata` or `process_text`, which normalize returned text to original spans by `start_offset`/`end_offset`.
+Closing the async stream closes its input iterator when the iterator supports `aclose`. For source offsets, use `chunk_text_with_metadata` or `process_text`.
 
 ### Language Autodetection
 
@@ -227,7 +221,7 @@ Sentence chunking uses PyThaiNLP for Thai and PySBD when available for other lan
 ### Configuration (config.txt)
 Add these optional keys under a new `[Chunking]` section. Environment variables with the same names in UPPERCASE override file values.
 
-- max_streaming_flush_threshold_chars: Cap for streaming buffer size when chunking very large files.
+- max_streaming_flush_threshold_chars: Cap for individual reads processed by the streaming chunkers.
   - Default: no cap beyond internal heuristic; minimum enforced is 2048 chars.
   - Env: `CHUNKING_MAX_STREAMING_FLUSH_CHARS`
   - Example: `max_streaming_flush_threshold_chars = 1000000`
