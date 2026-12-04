@@ -147,6 +147,9 @@ def test_postgres_concurrent_create_and_jsonb_replay(state, pg_database_config):
         test_id = check_concurrent_creates(state)
         run = state.client.post(f"{URL}/{test_id}/run", json={"config": CONFIG})
         assert run.status_code == 200, run.text  # nosec B101
+        payload = run.json()
+        assert payload["test_id"] == test_id  # nosec B101
+        assert payload["status"] == "running"  # nosec B101
     finally:
         backend.get_pool().close_all()
 
