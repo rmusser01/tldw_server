@@ -552,8 +552,8 @@ class ClientSyncEngine:
         operation = str(change['operation'])
         remote_version = change['version']
         remote_client_id = change['client_id']
-        # Use server's timestamp; fall back to original if missing (shouldn't happen ideally)
-        authoritative_timestamp = change.get('server_timestamp', change['timestamp'])
+        # SyncLogEntry may serialize its optional server timestamp as null.
+        authoritative_timestamp = change.get('server_timestamp') or change['timestamp']
         raw_payload = change.get('payload')
         validation_error = _validate_sync_entity_operation(entity, operation)
         if validation_error:
@@ -647,7 +647,7 @@ class ClientSyncEngine:
         operation = str(change['operation'])
         remote_version = change['version']
         remote_client_id = change['client_id']
-        authoritative_timestamp = change.get('server_timestamp', change['timestamp'])
+        authoritative_timestamp = change.get('server_timestamp') or change['timestamp']
         raw_payload = change.get('payload')
         payload = _decode_sync_payload(raw_payload) if raw_payload else {}
 

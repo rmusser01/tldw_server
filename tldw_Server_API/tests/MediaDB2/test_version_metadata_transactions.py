@@ -4,15 +4,18 @@ import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime
 from threading import Event
 from time import monotonic, sleep
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
+from fastapi.encoders import jsonable_encoder
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.media import listing, versions
+from tldw_Server_API.app.api.v1.schemas.sync_server_models import SyncLogEntry
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
@@ -530,38 +533,60 @@ def _version_state(db, uuid):
            FROM DocumentVersions dv LEFT JOIN DocumentVersionIdentifiers i ON i.dv_id=dv.id WHERE dv.uuid=?""",
         (uuid,),
     ).fetchone()
-    return dict(row)
+    state = dict(row)
+    state["last_modified"] = datetime.fromisoformat(str(state["last_modified"]))
+    return state
 
 
 def _wire_event(event):
     """Convert the cursor's unpacked JSON into the client engine's change envelope."""
-    return {**event, "timestamp": str(event["timestamp"]), "payload": json.dumps(event["payload"])}
+    data = jsonable_encoder(event)
+    data["payload"] = json.dumps(data["payload"])
+    return SyncLogEntry.model_validate(data).model_dump(mode="json")
 
 
 @pytest.mark.parametrize(
     "method,path", [("PATCH", "/metadata"), ("PUT", "/versions/2/metadata"), ("POST", "/versions/advanced")]
 )
-def test_inplace_version_emits_one_replayable_metadata_change(version_store, method, path, monkeypatch, tmp_path):
+def test_inplace_version_emits_one_replayable_metadata_change(version_store, method, path, tmp_path):
     from tldw_Server_API.app.core.Sync.Sync_Client import ClientSyncEngine
 
     db, _, client, _, media_id, url = version_store
-    # The write must record the editor even when a different device authored the original version.
-    with monkeypatch.context() as seed:
-        seed.setattr(db, "client_id", "original-device")
-        result = DocumentVersionsRepository(db).create(
-            media_id, "Historical content", "Historical prompt", "Historical analysis"
-        )
-    original = db.get_sync_log_entries()[-1]
-    cursor = original["change_id"]
-    peer = MediaDatabase(str(tmp_path / "peer.sqlite"), client_id="peer")
+    peer = MediaDatabase(str(tmp_path / "peer.sqlite"), client_id="original-device")
     try:
         peer_media_id, _, _ = MediaRepository(peer).add_text_media(
             title="Peer baseline", content="Baseline", media_type="document"
         )
-        engine = ClientSyncEngine(peer, "https://example.invalid", "peer", str(tmp_path / "peer-state.json"))
-        # Install the prior version on the peer, bound to its local parent ID.
-        initial = _wire_event({**original, "payload": {**original["payload"], "media_id": peer_media_id}})
-        assert engine._apply_remote_changes_batch([initial])
+        result = DocumentVersionsRepository(peer).create(
+            peer_media_id, "Historical content", "Historical prompt", "Historical analysis"
+        )
+        original = peer.get_sync_log_entries()[-1]
+        # A migrated personal snapshot retains the offline writer on the version row.
+        # The account's incremental log starts from its own last visible cursor.
+        snapshot = original["payload"]
+        db.execute_query(
+            """INSERT INTO DocumentVersions (
+                media_id, version_number, content, prompt, analysis_content, safe_metadata,
+                created_at, uuid, last_modified, version, client_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                media_id,
+                snapshot["version_number"],
+                snapshot["content"],
+                snapshot["prompt"],
+                snapshot["analysis_content"],
+                snapshot["safe_metadata"],
+                snapshot["created_at"],
+                snapshot["uuid"],
+                snapshot["last_modified"],
+                snapshot["version"],
+                snapshot["client_id"],
+            ),
+            commit=True,
+        )
+        assert _version_state(db, result["uuid"])["client_id"] == "original-device"
+        cursor = db.get_sync_log_entries()[-1]["change_id"]
+        engine = ClientSyncEngine(peer, "https://example.invalid", "original-device", str(tmp_path / "peer-state.json"))
         assert (
             client.request(method, url + path, json={"new_version": False, "safe_metadata": ALIASES}).status_code == 200
         )
@@ -569,7 +594,9 @@ def test_inplace_version_emits_one_replayable_metadata_change(version_store, met
         assert [(e["entity"], e["entity_uuid"], e["operation"], e["version"], e["client_id"]) for e in events] == [
             ("DocumentVersions", result["uuid"], "update", original["version"] + 1, "401")
         ]
+        wire_change = _wire_event(events[0])
         state = _version_state(db, result["uuid"])
+        assert state["last_modified"] == datetime.fromisoformat(wire_change["timestamp"])  # nosec B101
         assert state["client_id"] == "401"
         assert state["safe_metadata"] == events[0]["payload"]["safe_metadata"]
         assert (state["doi"], state["pmid"], state["pmcid"], state["arxiv_id"], state["s2_paper_id"]) == (
@@ -580,8 +607,8 @@ def test_inplace_version_emits_one_replayable_metadata_change(version_store, met
             "paper-9",
         )
         peer_cursor = peer.get_sync_log_entries()[-1]["change_id"]
+        assert engine._apply_remote_changes_batch([wire_change])
         assert engine._apply_remote_changes_batch(events)
-        assert engine._apply_remote_changes_batch([_wire_event(events[0])])
         peer_state = _version_state(peer, result["uuid"])
         assert peer_state == state
         assert peer.get_sync_log_entries(peer_cursor) == []
