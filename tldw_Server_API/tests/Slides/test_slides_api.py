@@ -2131,7 +2131,7 @@ def test_slides_generate_from_rag_explicit_sources(slides_client, monkeypatch):
     sources_seen = {}
 
     async def stub_rag_pipeline(rcfg):
-        sources_seen["sources"] = rcfg.as_kwargs()["sources"]
+        sources_seen.update(rcfg.as_kwargs())
         doc = SimpleNamespace(content="Doc content", metadata={"title": "Doc"})
         return SimpleNamespace(documents=[doc], generated_answer=None)
 
@@ -2154,6 +2154,21 @@ def test_slides_generate_from_rag_explicit_sources(slides_client, monkeypatch):
     )
     assert resp.status_code == 200
     assert sources_seen["sources"] == ["media_db", "notes", "chats"]
+    assert sources_seen["user_id"] == "1"
+
+
+def test_slides_generate_from_rag_empty_owner_corpus(slides_client, monkeypatch):
+    async def empty_retrieval(config):
+        assert config.scope.user_id == "1"
+        return SimpleNamespace(documents=[], generated_answer=None)
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline",
+        empty_retrieval,
+    )
+    response = slides_client.post("/api/v1/slides/generate/from-rag", json={"query": "Missing reference"})
+    assert response.status_code == 404
+    assert response.json()["detail"] == "rag_no_results"
 
 
 def test_slides_generate_from_chat_uses_stubbed_llm(slides_client_with_sources, monkeypatch):
