@@ -211,6 +211,14 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
     expect(screen.queryByTestId("notes-title-strategy-select")).toBeNull()
   })
 
+  it("checks the administrator role with the principal the authority check verified moments earlier (XP-16)", async () => {
+    renderPage()
+    await waitFor(() => expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/admin/notes/title-settings"
+    })))
+    expect(mockGetCurrentUser).toHaveBeenCalledWith({ reuseRecentVerification: true })
+  })
+
   it("does not dispatch admin settings after identity changes during the user lookup", async () => {
     let resolveAdmin!: (user: unknown) => void
     mockGetCurrentUser.mockImplementationOnce(() => new Promise((resolve) => { resolveAdmin = resolve }))
