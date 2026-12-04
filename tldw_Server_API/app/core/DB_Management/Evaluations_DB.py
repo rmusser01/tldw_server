@@ -1773,7 +1773,7 @@ class EvaluationsDatabase:
             cursor = conn.cursor()
             if created_by:
                 count_query = (
-                    "SELECT COUNT(*) FROM embedding_abtest_results r "
+                    "SELECT COUNT(*) AS total FROM embedding_abtest_results r "
                     "JOIN embedding_abtests t ON t.test_id = r.test_id "
                     "WHERE r.test_id = ?"
                 )
@@ -1782,10 +1782,10 @@ class EvaluationsDatabase:
                 cursor.execute(count_query, count_params)
             else:
                 cursor.execute(
-                    "SELECT COUNT(*) FROM embedding_abtest_results WHERE test_id = ?",
+                    "SELECT COUNT(*) AS total FROM embedding_abtest_results WHERE test_id = ?",
                     (test_id,)
                 )
-            total = cursor.fetchone()[0] or 0
+            total = cursor.fetchone()["total"] or 0
             if created_by:
                 list_query = (
                     "SELECT r.* FROM embedding_abtest_results r "
@@ -1806,6 +1806,9 @@ class EvaluationsDatabase:
                     (test_id, limit, offset)
                 )
             rows = [dict(r) for r in cursor.fetchall()]
+            for result in rows:
+                if isinstance(result["created_at"], datetime):
+                    result["created_at"] = result["created_at"].isoformat()
         return rows, total
 
     def delete_abtest(self, test_id: str, *, delete_idempotency: bool = True, created_by: Optional[str] = None) -> int:
@@ -1882,12 +1885,7 @@ class EvaluationsDatabase:
                         """,
                         (uid, entity_type, key, entity_id),
                     )
-                conn = getattr(cursor, "connection", None)
-                try:
-                    if conn:
-                        conn.commit()
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    pass
+                conn.commit()
             except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
                 # Best-effort; safe to ignore failures
                 pass

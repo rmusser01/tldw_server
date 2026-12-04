@@ -1,6 +1,7 @@
 """Exercise complete A/B definition admission through the API and both persistence modes."""
 
 import copy
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -146,6 +147,71 @@ def test_postgres_concurrent_create_and_jsonb_replay(state, pg_database_config):
         test_id = check_concurrent_creates(state)
         run = state.client.post(f"{URL}/{test_id}/run", json={"config": CONFIG})
         assert run.status_code == 200, run.text  # nosec B101
+    finally:
+        backend.get_pool().close_all()
+
+
+def check_run_stats(state, *, postgres):
+    test_id = create(state).json()["test_id"]
+    path = f"{URL}/{test_id}"
+    headers = {"Idempotency-Key": "start"}
+    run = state.client.post(f"{path}/run", json={"config": CONFIG}, headers=headers)
+    assert run.status_code == 200, run.text  # nosec B101
+    state.jobs.create_job.assert_called_once()
+    replay = state.client.post(f"{path}/run", json={"config": CONFIG}, headers=headers)
+    assert replay.headers["X-Idempotent-Replay"] == "true"  # nosec B101
+    assert replay.json()["progress"] == {"phase": 0.01}  # nosec B101
+    state.jobs.create_job.assert_called_once()
+    assert state.client.get(path).json()["status"] == "running"  # nosec B101
+
+    arm_id = state.db.upsert_abtest_arm(
+        test_id, 0, "local", "a", status="ready",
+        stats_json={"doc_count": 2, "chunk_count": 3}, metadata_json={"source": "café"},
+    )
+    query_id = state.db.get_abtest_queries(test_id)[0]["query_id"]
+    state.db.insert_abtest_result(
+        test_id, arm_id, query_id, ["21"], scores=[0.8], metrics={"hit": 1.0},
+        ranked_distances=[0.2], ranked_metadatas=[{"source": "café"}],
+        ranked_documents=["café"], rerank_scores=[0.6],
+    )
+    metrics = {"recall": 0.5}
+    stats = {"progress": {"phase": 1.0}, "aggregates": {arm_id: metrics}}
+    state.db.set_abtest_status(test_id, "completed", stats_json=stats, created_by="17")
+    with state.db.get_connection() as conn:
+        stored = conn.execute("SELECT stats_json FROM embedding_abtests WHERE test_id = ?", (test_id,)).fetchone()
+    if postgres:
+        assert stored["stats_json"] == stats  # nosec B101
+    else:
+        assert isinstance(stored["stats_json"], str)  # nosec B101
+        assert json.loads(stored["stats_json"]) == stats  # nosec B101
+        if state.db._abtest_store:
+            assert stored["stats_json"] == json.dumps(stats, sort_keys=True)  # nosec B101
+    summary = state.client.get(path).json()
+    assert summary["status"] == "completed"  # nosec B101
+    assert summary["arms"][0]["metrics"] == metrics  # nosec B101
+    assert summary["arms"][0]["doc_counts"] == {"docs": 2, "chunks": 3}  # nosec B101
+    result = state.client.get(f"{path}/results").json()
+    assert result["summary"]["arms"][0]["metrics"] == metrics  # nosec B101
+    row = result["results"][0]
+    expected = {
+        "ranked_ids": ["21"], "scores": [0.8], "metrics": {"hit": 1.0},
+        "ranked_distances": [0.2], "ranked_metadatas": [{"source": "café"}],
+        "ranked_documents": ["café"], "rerank_scores": [0.6],
+    }
+    assert {key: row[key] for key in expected} == expected  # nosec B101
+    assert isinstance(row["created_at"], str)  # nosec B101
+
+
+def test_sqlite_run_persists_readable_stats(state):
+    check_run_stats(state, postgres=False)
+
+
+@pytest.mark.postgres
+def test_postgres_run_persists_readable_stats(state, pg_database_config):
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    try:
+        state.db = EvaluationsDatabase(None, backend=backend)
+        check_run_stats(state, postgres=True)
     finally:
         backend.get_pool().close_all()
 

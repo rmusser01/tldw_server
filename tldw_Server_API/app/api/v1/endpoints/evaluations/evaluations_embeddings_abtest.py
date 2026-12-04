@@ -293,11 +293,8 @@ async def get_embeddings_abtest_status(
     if not row:
         raise HTTPException(status_code=404, detail="abtest not found")
     status_val = normalize_run_status(row.get('status'))
-    aggregates = {}
-    try:
-        stats_json = json.loads(row.get('stats_json') or '{}')
-        aggregates = stats_json.get('aggregates') or {}
-    except _EMB_ABTEST_NONCRITICAL_EXCEPTIONS:
+    aggregates = _parse_abtest_stats(row).get("aggregates")
+    if not isinstance(aggregates, dict):
         aggregates = {}
     arms_rows = svc.db.get_abtest_arms(test_id, created_by=identity.created_by)
     arms = []
@@ -305,14 +302,11 @@ async def get_embeddings_abtest_status(
         metrics = aggregates.get(ar['arm_id']) or {}
         doc_counts = {}
         try:
-            s = ar.get('stats_json')
-            if s:
-                sj = json.loads(s)
-                if isinstance(sj, dict):
-                    if 'doc_count' in sj:
-                        doc_counts['docs'] = int(sj.get('doc_count') or 0)
-                    if 'chunk_count' in sj:
-                        doc_counts['chunks'] = int(sj.get('chunk_count') or 0)
+            arm_stats = _parse_abtest_stats(ar)
+            if "doc_count" in arm_stats:
+                doc_counts["docs"] = int(arm_stats["doc_count"] or 0)
+            if "chunk_count" in arm_stats:
+                doc_counts["chunks"] = int(arm_stats["chunk_count"] or 0)
         except _EMB_ABTEST_NONCRITICAL_EXCEPTIONS:
             doc_counts = {}
         arms.append(ArmSummary(
@@ -375,11 +369,8 @@ async def get_embeddings_abtest_results(
     if not row:
         raise HTTPException(status_code=404, detail="abtest not found")
     status_val = normalize_run_status(row.get('status'))
-    aggregates = {}
-    try:
-        stats_json = json.loads(row.get('stats_json') or '{}')
-        aggregates = stats_json.get('aggregates') or {}
-    except _EMB_ABTEST_NONCRITICAL_EXCEPTIONS:
+    aggregates = _parse_abtest_stats(row).get("aggregates")
+    if not isinstance(aggregates, dict):
         aggregates = {}
     arms_rows = svc.db.get_abtest_arms(test_id, created_by=identity.created_by)
     arms = []
