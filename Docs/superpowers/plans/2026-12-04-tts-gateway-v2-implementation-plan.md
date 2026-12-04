@@ -443,8 +443,13 @@ records across reloads. Settings' active selection and history are indivisible.
 
 ## Task 4: Stage 4 — Certify the normal OpenRouter TTS route
 
-**Status** Not started. The harness is deterministic in CI. The live run requires
-the designated isolated server and test credential.
+**Status** Offline implementation verified (TASK-13140.5). Live certification
+is pending a designated isolated server, test credential, and requester-approved
+model, voice, and provider-side spend limit. No live synthesis was attempted.
+
+**ADR check** No new ADR. The probe exercises the existing Audio API and gateway
+egress contracts in [ADR-011](../../ADR/011-audio-api-semantics.md) and
+[ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md).
 
 **Success criteria** Opt-in execution performs one model discovery operation
 and one short buffered synthesis through tldw. It records the exact submitted
@@ -459,15 +464,15 @@ model and voice, observed gateway, no tldw fallback, and decodable native MP3.
   explicit development server configuration. Record the result in the Stage 4
   Backlog task.
 
-**Interfaces** `certify_openrouter_tts(client: httpx.Client, *, model: str,
-voice: str) -> CertificationReceipt` uses a loopback tldw URL and a supplied
-client timeout. It consumes Task 1's `suggested_voices`, `voice_catalog`,
+**Interfaces** `async certify_openrouter_tts(client: httpx.AsyncClient, *, model: str,
+voice: str) -> CertificationReceipt` uses a loopback tldw URL and an overall
+deadline per request. It consumes Task 1's `suggested_voices`, `voice_catalog`,
 `discovery.fetched_at`, and configured `native_formats`. The receipt includes
 timestamp, requested backend, observed tldw gateway, `requested_model`,
 `requested_voice`, native format, bytes, and pass/failure category. It does not
 attest which internal OpenRouter endpoint generated the audio.
 
-- [ ] **Add failing mocked tests.** Use HTTPX MockTransport with the existing
+- [x] **Add failing mocked tests.** Use HTTPX MockTransport with the existing
   testing policy. Record requests and verify fresh OpenRouter discovery
   precedes synthesis and that any failed discovery precondition produces zero
   POSTs. Include a reported fresh warm-cache result fetched before test start,
@@ -476,9 +481,9 @@ attest which internal OpenRouter endpoint generated the audio.
   or fallback headers, invalid content type, invalid/truncated audio, and an
   upstream error.
   Prove network and decoder failures yield only status/category in the record.
-- [ ] **Verify RED.** Run `python -m pytest -q -m "not external_api"
+- [x] **Verify RED.** Run `python -m pytest -q -m "not external_api"
   tldw_Server_API/tests/TTS_NEW/integration/test_openrouter_tts_live.py`.
-- [ ] **Build the harness.** Require `TLDW_OPENROUTER_TTS_SMOKE=1`,
+- [x] **Build the harness.** Require `TLDW_OPENROUTER_TTS_SMOKE=1`,
   `TLDW_OPENROUTER_TTS_SMOKE_PORT`, `TLDW_OPENROUTER_TTS_SMOKE_SERVER_KEY`,
   `TLDW_OPENROUTER_TTS_SMOKE_MODEL`, `TLDW_OPENROUTER_TTS_SMOKE_VOICE`, and FFmpeg.
   Test the configured OpenRouter backend on a fresh isolated tldw server with a
@@ -507,20 +512,25 @@ attest which internal OpenRouter endpoint generated the audio.
   }
   ```
 
-  Use one bounded HTTP request per step with redirects disabled and a 2 MiB
-  response cap. The server uses its established bounded discovery policy and
+  Use one bounded HTTP request per step with an overall deadline, redirects
+  disabled, and a 2 MiB response cap. The server uses its established bounded discovery policy and
   single-attempt speech transport. Check HTTP 200, `audio/mpeg`, MP3 signature,
   `X-TLDW-TTS-Backend: openrouter`, and `X-TLDW-TTS-Fallback-Used: false`.
-  Decode the returned bytes using fixed FFmpeg argv, a timeout, and
+  Verify complete MP3 frame boundaries (FFmpeg alone can accept a partial final
+  frame), then decode using fixed FFmpeg argv, a timeout, and
   `-v error -xerror -f mp3 -i pipe:0 -f null -`. Discard audio after decoding. Record only the
   receipt fields, without HTTP bodies, header dumps, credentials, or retry.
-- [ ] **Verify offline, then run with the designated test credential.** Run
-  the offline contract command again. Confirm the model/voice and provider-side
+  Omit operator-supplied IDs from failures before discovery has verified them.
+- [x] **Verify offline.** 40 probe cases passed, including real FFmpeg decoding,
+  both review regressions, and a disabled live test that skips. A broader
+  backend run passed 408 tests and the focused WebUI run passed 215. Scoped
+  Ruff and Bandit passed.
+- [ ] **Run with the designated test credential.** Confirm the model/voice and provider-side
   test spend limit before enabling the live command. Supply the local port,
   key, model, and voice in the test environment and activate the explicit flag:
 
   ```bash
-  TLDW_OPENROUTER_TTS_SMOKE=1 python -m pytest -q -m external_api \
+  TLDW_OPENROUTER_TTS_SMOKE=1 python -m pytest -q -rP -m external_api \
     tldw_Server_API/tests/TTS_NEW/integration/test_openrouter_tts_live.py
   ```
 
@@ -528,7 +538,7 @@ attest which internal OpenRouter endpoint generated the audio.
   A mocked success, configured catalog result, or direct provider call does
   not qualify. Record date, dev/implementation SHA, backend, model, voice,
   audio format, byte count, and verified status without attaching audio.
-- [ ] **Document and commit.** Record how to run, how to tell a skip from a
+- [x] **Document and commit the offline implementation.** Record how to run, how to tell a skip from a
   verified result, and what receipt details to retain. Run Bandit on any
   added code and commit `test(tts): add opt-in OpenRouter gateway certification`.
 
