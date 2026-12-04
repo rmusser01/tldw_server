@@ -6,6 +6,7 @@ import asyncio
 import gc
 import importlib
 import importlib.util
+import math
 import os
 import re
 from collections.abc import AsyncGenerator
@@ -23,6 +24,7 @@ from ..tts_exceptions import (
     TTSGenerationError,
     TTSGPUError,
     TTSInsufficientMemoryError,
+    TTSInvalidInputError,
     TTSModelLoadError,
     TTSModelNotFoundError,
     TTSProviderInitializationError,
@@ -775,21 +777,32 @@ class VibeVoiceAdapter(TTSAdapter):
             await self._ensure_model_variant(requested_variant)
         effective_variant = requested_variant or self.variant
 
-        # Extract generation parameters
-        cfg_scale = request.cfg_scale or request.extra_params.get("cfg_scale", self.default_cfg_scale)
-        diffusion_steps = request.diffusion_steps or request.extra_params.get("diffusion_steps", self.default_diffusion_steps)
-        temperature = request.temperature or request.extra_params.get("temperature", self.default_temperature)
-        top_p = request.top_p or request.extra_params.get("top_p", self.default_top_p)
-        top_k = request.extra_params.get("top_k", self.default_top_k)  # New parameter
-        seed = request.seed or request.extra_params.get("seed")
-        attention_type = request.attention_type or request.extra_params.get("attention_type", self.default_attention_type)
+        # Resolve request fields first, then provider overrides and adapter defaults.
+        def control(name: str, default: float | int, minimum: float | int, maximum: float | int) -> float | int:
+            value = getattr(request, name, None)
+            if value is None:
+                value = request.extra_params.get(name, default)
+            if name == "top_k" and value is None:
+                return 0
+            if isinstance(value, bool) or not isinstance(value, (float, int)):
+                raise TTSInvalidInputError(f"VibeVoice {name} must be numeric", provider=self.provider_key)
+            if isinstance(value, float) and not math.isfinite(value):
+                raise TTSInvalidInputError(f"VibeVoice {name} must be finite", provider=self.provider_key)
+            if name in {"diffusion_steps", "top_k"} and not isinstance(value, int):
+                raise TTSInvalidInputError(f"VibeVoice {name} must be an integer", provider=self.provider_key)
+            return max(minimum, min(maximum, value))
 
-        # Validate parameters with extended ranges from ComfyUI
-        cfg_scale = max(1.0, min(2.0, cfg_scale))
-        diffusion_steps = max(5, min(100, diffusion_steps))
-        temperature = max(0.1, min(2.0, temperature))
-        top_p = max(0.1, min(1.0, top_p))
-        top_k = max(0, min(100, top_k)) if top_k else 0  # 0 means disabled
+        cfg_scale = control("cfg_scale", self.default_cfg_scale, 1.0, 2.0)
+        diffusion_steps = control("diffusion_steps", self.default_diffusion_steps, 5, 100)
+        temperature = control("temperature", self.default_temperature, 0.1, 2.0)
+        top_p = control("top_p", self.default_top_p, 0.1, 1.0)
+        top_k = control("top_k", self.default_top_k, 0, 100)
+        seed = request.seed if request.seed is not None else request.extra_params.get("seed")
+        if seed is not None and (
+            isinstance(seed, bool) or not isinstance(seed, int) or not -(2**63) <= seed < 2**64
+        ):
+            raise TTSInvalidInputError("VibeVoice seed is outside the supported integer range", provider=self.provider_key)
+        attention_type = request.attention_type or request.extra_params.get("attention_type", self.default_attention_type)
 
         # Parse text for multi-speaker support
         text, speaker_mapping = self._parse_multi_speaker_text(request.text)
@@ -1030,6 +1043,9 @@ class VibeVoiceAdapter(TTSAdapter):
                     """Run VibeVoice generation with cancellation and bounded token output."""
                     with torch_mod.no_grad():
                         self._check_cancellation()
+                        self.model.set_ddpm_inference_steps(
+                            num_steps=gen_config.get("diffusion_steps", self.default_diffusion_steps),
+                        )
                         return self.model.generate(
                             **inputs,
                             # Bound generation to prevent runaway
