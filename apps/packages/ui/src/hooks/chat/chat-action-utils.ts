@@ -10,6 +10,7 @@ import type { SaveMessageData } from "@/types/chat-modes";
 import type { ChatModelSettings } from "@/store/model";
 import type { ChatResearchContext } from "@/services/tldw/TldwApiClient";
 import type { DynamicUIRequest } from "@/types/dynamic-ui";
+import { QueuedRequestBlockedError } from "@/utils/chat-request-queue";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -160,6 +161,8 @@ export const throwIfChatSubmitUnsuccessful = (
 ) => {
   const normalized = normalizeChatSubmitResult(result);
   if (isChatSubmitSuccess(normalized)) return;
+  if (normalized.status === "failed" && normalized.recoveryMessage)
+    throw new QueuedRequestBlockedError(normalized.recoveryMessage);
   throw new Error(getChatSubmitIssueMessage(normalized));
 };
 
