@@ -1,5 +1,6 @@
 """Share recipe evidence on disk while retaining the exact public metadata shape."""
 
+from math import copysign
 from typing import Any
 
 # Only entries actually omitted by this writer are restored by the reader.
@@ -19,6 +20,23 @@ _CANDIDATE_RECIPES = {
 }
 
 
+def _same_json_value(left: Any, right: Any) -> bool:
+    """Compare serialized JSON values without allocating a second encoded copy."""
+    if left is right:
+        return True
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json_value(a, b) for a, b in zip(left, right, strict=True))
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(
+            isinstance(key, str) and key in right and _same_json_value(value, right[key]) for key, value in left.items()
+        )
+    if isinstance(left, float) and left == right == 0.0:
+        return copysign(1.0, left) == copysign(1.0, right)
+    return left == right
+
+
 def compact_recipe_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     """Record exact aliases for duplicate lists; never discard differing or unpaired fields."""
     if _SHARED_LISTS in metadata:
@@ -33,11 +51,7 @@ def compact_recipe_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
         for argument, key in fields:
             nested = original.get(argument)
             canonical = metadata.get(key)
-            if (
-                isinstance(nested, list)
-                and isinstance(canonical, list)
-                and (nested is canonical or nested == canonical)
-            ):
+            if isinstance(nested, list) and isinstance(canonical, list) and _same_json_value(nested, canonical):
                 shared.append(argument)
         if shared:
             compact[section] = {key: value for key, value in original.items() if key not in shared}
