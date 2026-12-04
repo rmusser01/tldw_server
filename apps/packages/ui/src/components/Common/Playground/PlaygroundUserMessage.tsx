@@ -25,6 +25,7 @@ import { DocumentProcessingTurn } from "./DocumentProcessingTurn"
 import { buildChatTextClass } from "@/utils/chat-style"
 import { IconButton } from "../IconButton"
 import { useUiModeStore } from "@/store/ui-mode"
+import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
 import { useStoreMessageOption } from "@/store/option"
 import type { MessageMetadataExtra } from "@/store/option/types"
 import { EDIT_MESSAGE_EVENT } from "@/utils/timeline-actions"
@@ -106,6 +107,8 @@ type Props = {
   onDelete?: () => void
   editMode?: boolean
   onEditModeChange?: (editing: boolean) => void
+  saveDisabledReason?: string | null
+  saveAndSubmitDisabledReason?: string | null
 }
 
 export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
@@ -126,7 +129,9 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
   const { t } = useTranslation(["common", "playground"])
   const { cancel, isSpeaking, speak } = useTTS()
   const uiMode = useUiModeStore((state) => state.mode)
-  const isProMode = uiMode === "pro"
+  const [developerToolsEnabled] = useChatDeveloperTools()
+  const isWebChat = props.messageView !== undefined
+  const isProMode = isWebChat ? developerToolsEnabled : uiMode === "pro"
   const bubbleShapeClass = isAlignedView
     ? "rounded-xl border border-border px-4 py-3 w-full"
     : "shadow-sm rounded-3xl border max-w-[calc(100%-1.75rem)] px-4 py-3 rounded-br-lg"
@@ -134,7 +139,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
   // (userBubbleWidthClass); the edit form keeps the full width.
   const readBubbleShapeClass = isAlignedView
     ? bubbleShapeClass
-    : `shadow-sm rounded-3xl border ${userBubbleWidthClass(isProMode)} px-4 py-3 rounded-br-lg`
+    : `shadow-sm rounded-3xl border ${userBubbleWidthClass(isWebChat ? false : isProMode)} px-4 py-3 rounded-br-lg`
   const setReplyTarget = useStoreMessageOption((state) => state.setReplyTarget)
   const [actionsOpen, setActionsOpen] = React.useState(false)
   const actionTriggerRef = React.useRef<HTMLButtonElement>(null)
@@ -159,7 +164,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
   }, [showInlineActions])
   const replyId = props.messageId ?? props.serverMessageId ?? null
   const canReply =
-    isProMode && Boolean(replyId) && !props.message_type?.startsWith("compare")
+    (isWebChat || isProMode) && Boolean(replyId) && !props.message_type?.startsWith("compare")
   const resolvedRole = props.role ?? (props.isBot ? "assistant" : "user")
   const isSystemMessage = resolvedRole === "system"
   const systemLabel = t("playground:systemPrompt", "System prompt")
@@ -443,6 +448,8 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
               onSumbit={props.onEditFormSubmit}
               onClose={() => setEditMode(false)}
               isBot={props.isBot}
+              saveDisabledReason={props.saveDisabledReason}
+              saveAndSubmitDisabledReason={props.saveAndSubmitDisabledReason}
             />
           </div>
         </div>

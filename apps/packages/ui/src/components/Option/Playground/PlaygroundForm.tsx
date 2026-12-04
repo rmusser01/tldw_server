@@ -158,7 +158,7 @@ import {
   useStoreChatModelSettings,
 } from "@/store/model";
 import { useStoreMessageOption } from "@/store/option";
-import { useUiModeStore } from "@/store/ui-mode";
+import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools";
 import { createDefaultActorSettings } from "@/types/actor";
 import type { Character } from "@/types/character";
 import { DEFAULT_CHAT_SETTINGS } from "@/types/chat-settings";
@@ -1204,8 +1204,8 @@ export const PlaygroundForm = ({
     false,
   );
   // showServerPersistenceHint and serverSaveInFlightRef moved to usePlaygroundPersistence
-  const uiMode = useUiModeStore((state) => state.mode);
-  const isProMode = uiMode === "pro";
+  const [developerToolsEnabled] = useChatDeveloperTools();
+  const isProMode = developerToolsEnabled;
 
   React.useEffect(() => {
     if (typeof window === "undefined") return;
@@ -2611,9 +2611,7 @@ export const PlaygroundForm = ({
       viewportHeightPx,
       keyboardInsetPx: mobileComposerViewport.keyboardInsetPx,
       isMobileViewport,
-      defaultMaxHeightPx: isProMode
-        ? PRO_COMPOSER_MAX_HEIGHT_PX
-        : CASUAL_COMPOSER_MAX_HEIGHT_PX,
+      defaultMaxHeightPx: CASUAL_COMPOSER_MAX_HEIGHT_PX,
     });
   }, [
     isMobileViewport,
@@ -3762,13 +3760,6 @@ export const PlaygroundForm = ({
     textAreaFocus();
   }, [textAreaFocus]);
 
-  React.useEffect(() => {
-    // Apply global default when the preference changes, but do not override per-chat toggles.
-    if (defaultInternetSearchOn) {
-      setWebSearch(true);
-    }
-  }, [defaultInternetSearchOn, setWebSearch]);
-
   const notifyImageAttachmentDisabled = React.useCallback(() => {
     notificationApi.warning({
       message: t(
@@ -4884,7 +4875,7 @@ export const PlaygroundForm = ({
 
   // State for collapsible advanced section in tools popover
   const [advancedToolsExpanded, setAdvancedToolsExpanded] =
-    React.useState(isProMode);
+    React.useState(false);
 
   const imageGen = usePlaygroundImageGen({
     imageBackendDefaultTrimmed: imageBackendDefaultTrimmed,
@@ -6240,7 +6231,7 @@ export const PlaygroundForm = ({
           className="mb-3 max-w-[64rem]" />
         <div
           data-checkwidemode={effectiveWideMode}
-          data-ui-mode={uiMode}
+          data-developer-tools={developerToolsEnabled ? "true" : "false"}
           className={`relative z-10 flex w-full ${
             effectiveWideMode ? "max-w-none" : "max-w-[64rem]"
           } flex-col items-center justify-center gap-2 text-base`}
@@ -6493,7 +6484,7 @@ export const PlaygroundForm = ({
                         onClick={insertHandoffDraft}
                         disabled={sidepanelImportPending}
                         aria-busy={sidepanelImportPending || undefined}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-surface3 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {t(
                           sidepanelContextOnlyCopy ? "playground:sidepanelHandoff.addPageReferences" : "playground:sidepanelHandoff.insert",
@@ -6505,7 +6496,7 @@ export const PlaygroundForm = ({
                         onClick={replaceWithHandoffDraft}
                         disabled={sidepanelImportPending}
                         aria-busy={sidepanelImportPending || undefined}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-surface3 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {t(
                           "playground:sidepanelHandoff.replace",
@@ -6521,7 +6512,7 @@ export const PlaygroundForm = ({
                       <button
                         type="button"
                         onClick={cancelHandoffImport}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-surface3 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {sidepanelHandoffConflict.handoff.hasText === false ? t("playground:sidepanelHandoff.dismissCopy", "Dismiss copy") : t("playground:sidepanelHandoff.cancel", "Cancel import")}
                       </button>
@@ -6711,7 +6702,7 @@ export const PlaygroundForm = ({
                                     onClick={() =>
                                       onRestorePinnedResearchContext?.()
                                     }
-                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                   >
                                     {t(
                                       "playground:actions.usePinnedResearchNow",
@@ -6723,7 +6714,7 @@ export const PlaygroundForm = ({
                                     onClick={() =>
                                       onUnpinAttachedResearchContext?.()
                                     }
-                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                   >
                                     {t(
                                       "playground:actions.unpinResearchContext",
@@ -6734,7 +6725,7 @@ export const PlaygroundForm = ({
                                     to={
                                       attachedResearchContextPinned.research_url
                                     }
-                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                   >
                                     {t(
                                       "playground:actions.openInResearch",
@@ -6752,7 +6743,7 @@ export const PlaygroundForm = ({
                                             attachedResearchContextPinned.query,
                                         })
                                       }
-                                      className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                      className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                     >
                                       {t(
                                         "playground:actions.followUp",
@@ -6789,7 +6780,7 @@ export const PlaygroundForm = ({
                                           );
                                           setPendingAttachmentFollowUp(null);
                                         }}
-                                        className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                        className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                       >
                                         {t(
                                           "playground:actions.prepareFollowUp",
@@ -6801,7 +6792,7 @@ export const PlaygroundForm = ({
                                         onClick={() =>
                                           setPendingAttachmentFollowUp(null)
                                         }
-                                        className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                        className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                       >
                                         {t("common:cancel", "Cancel")}
                                       </button>
@@ -6845,7 +6836,7 @@ export const PlaygroundForm = ({
                                               entry,
                                             )
                                           }
-                                          className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                          className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                         >
                                           {t(
                                             "playground:actions.usePinnedResearchNow",
@@ -6859,7 +6850,7 @@ export const PlaygroundForm = ({
                                               entry,
                                             )
                                           }
-                                          className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                          className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                         >
                                           {t(
                                             "playground:actions.pinResearchContext",
@@ -6875,7 +6866,7 @@ export const PlaygroundForm = ({
                                                 query: entry.query,
                                               })
                                             }
-                                            className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                            className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                           >
                                             {t(
                                               "playground:actions.followUp",
@@ -6915,7 +6906,7 @@ export const PlaygroundForm = ({
                                                 null,
                                               );
                                             }}
-                                            className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                            className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                           >
                                             {t(
                                               "playground:actions.prepareFollowUp",
@@ -6927,7 +6918,7 @@ export const PlaygroundForm = ({
                                             onClick={() =>
                                               setPendingAttachmentFollowUp(null)
                                             }
-                                            className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                            className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                           >
                                             {t("common:cancel", "Cancel")}
                                           </button>
@@ -6970,8 +6961,7 @@ export const PlaygroundForm = ({
                         wrapComposerProfile={wrapComposerProfile}
                       />
                       {(() => {
-                        const replyTargetNode =
-                          isProMode && replyTarget ? (
+                        const replyTargetNode = replyTarget ? (
                             <div className="mb-2 flex items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
                               <div className="flex min-w-0 items-center gap-2">
                                 <CornerUpLeft className="h-3.5 w-3.5 text-text-subtle" />

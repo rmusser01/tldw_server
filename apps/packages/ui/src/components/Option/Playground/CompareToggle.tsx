@@ -179,7 +179,7 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
           <GitCompare className="h-3.5 w-3.5" />
           <span>{t("playground:compare.label", "Compare")}</span>
           {active && selectedModels.length > 0 && (
-            <span className="rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-semibold text-white">
+            <span className="rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-semibold text-primary-foreground">
               {selectedModels.length}
             </span>
           )}

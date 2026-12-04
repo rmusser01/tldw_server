@@ -13,6 +13,8 @@ import { HistorySelectionReview } from "@/components/Common/Playground/HistorySe
 import { formatSelectedHistory } from "@/db/dexie/helpers";
 import { loadServicePromptSnapshot } from "@/services/service-prompts";
 import React from "react";
+import { Drawer } from "antd";
+import { useLayoutUiStore } from "@/store/layout-ui";
 import { PlaygroundForm, type ApplyCharacterRoute } from "./PlaygroundForm";
 import { PlaygroundChat } from "./PlaygroundChat";
 import { MessageViewSelect } from "@/components/Common/Playground/MessageViewSelect";
@@ -85,6 +87,10 @@ import {
 import { hasCurrentServerChatSelection, usePlaygroundSessionStore } from "@/store/playground-session";
 import { useServerChatRouteSync } from "@/hooks/chat/useServerChatRouteSync";
 import { settleHistoryHandoff } from "@/hooks/chat/server-chat-route";
+import { useServerChatSaveStatus } from "@/hooks/chat/useServerChatSaveStatus";
+import { useConversationContextComposition } from "@/hooks/chat/useConversationContextComposition";
+import { resolveChatPersistenceKind } from "@/utils/chat-persistence-status";
+import { isFireFoxPrivateMode } from "@/utils/is-private-mode";
 import { getDesignSystemState } from "@/design-system";
 import { useSmartScroll } from "@/hooks/useSmartScroll";
 import { ScrollToLatestButton } from "@/components/Common/ScrollToLatestButton";
@@ -407,7 +413,6 @@ const PlaygroundContent = () => {
     return () => { followUpMountedRef.current = false; followUpAttemptRef.current = null; };
   }, []);
   const artifactsTriggerRef = React.useRef<HTMLButtonElement>(null);
-  const artifactsEdgeExpandRef = React.useRef<HTMLButtonElement>(null);
   const pendingArtifactsPanelFocusRef = React.useRef(false);
   const threadSearchInputRef = React.useRef<HTMLInputElement>(null);
   const { ref: composerDockRef, height: composerDockHeight } =
@@ -477,6 +482,33 @@ const PlaygroundContent = () => {
   );
   const isMobileViewport = useMobile();
   const isDesktopViewport = useDesktop();
+  const [isCompactDesktopViewport, setIsCompactDesktopViewport] =
+    React.useState(() =>
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(min-width: 1024px) and (max-width: 1439px)")
+            .matches
+        : false,
+    );
+  React.useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const mq = window.matchMedia("(min-width: 1024px) and (max-width: 1439px)");
+    setIsCompactDesktopViewport(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => {
+      setIsCompactDesktopViewport(event.matches);
+    };
+    if (mq.addEventListener) {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+  const isWideDesktopViewport = isDesktopViewport && !isCompactDesktopViewport;
   const location = useLocation();
   // The address names the open saved chat: /chat?chat=<id> (XP-05).
   useServerChatRouteSync();
@@ -512,9 +544,7 @@ const PlaygroundContent = () => {
   const routeCharacterIntentChatId = routeCharacterIntent?.chatId ?? null;
   const routeCharacterIntentId = routeCharacterIntent?.characterId ?? null;
   const routeRequestsCharacterMode = Boolean(routeCharacterIntent);
-  const defaultChatLayoutMode: PlaygroundCockpitMode = isMobileViewport
-    ? "focus"
-    : "cockpit";
+  const defaultChatLayoutMode: PlaygroundCockpitMode = "cockpit";
   const [chatWorkflowMode, setChatWorkflowMode] =
     useStorage<PlaygroundChatWorkflowMode>(
       CHAT_WORKFLOW_MODE_STORAGE_KEY,
@@ -537,7 +567,7 @@ const PlaygroundContent = () => {
     useStorage<boolean>("playgroundChatRuntimeRailVisible", false);
   const [mobileCockpitPanel, setMobileCockpitPanel] = useStorage<
     "context" | "runtime" | null
-  >("playgroundChatMobileCockpitPanel", "context");
+  >("playgroundChatMobileCockpitPanel", null);
   const {
     messages,
     history,
@@ -630,6 +660,16 @@ const PlaygroundContent = () => {
     numCtx,
     numPredict,
     reasoningEffort,
+    seed,
+    minP,
+    repeatPenalty,
+    repeatLastN,
+    tfsZ,
+    keepAlive,
+    historyMessageLimit,
+    jsonMode,
+    thinking,
+    extraBody,
     apiProvider,
     activeSettingsScope,
     setActiveSettingsScope,
@@ -2188,8 +2228,118 @@ const PlaygroundContent = () => {
   const setArtifactsOpen = useArtifactsStore((state) => state.setOpen);
   const closeArtifacts = useArtifactsStore((state) => state.closeArtifact);
   const markArtifactsRead = useArtifactsStore((state) => state.markRead);
-  const shouldShowArtifactsEdgeExpand =
-    isDesktopViewport && Boolean(activeArtifact) && !artifactsOpen;
+
+  const chatSidebarCollapsed = useLayoutUiStore(
+    (state) => state.chatSidebarCollapsed,
+  );
+  const prevChatSidebarCollapsedRef = React.useRef(chatSidebarCollapsed);
+
+  const handleLeftRailVisibleChange = React.useCallback(
+    (visible: boolean) => {
+      void setCockpitContextRailVisible(visible);
+      if (visible && isDesktopViewport && !isWideDesktopViewport) {
+        void setCockpitRuntimeRailVisible(false);
+        if (artifactsOpen) {
+          closeArtifacts();
+        }
+        useLayoutUiStore.getState().setChatSidebarCollapsed(true);
+      }
+    },
+    [
+      artifactsOpen,
+      closeArtifacts,
+      isDesktopViewport,
+      isWideDesktopViewport,
+      setCockpitContextRailVisible,
+      setCockpitRuntimeRailVisible,
+    ],
+  );
+
+  const handleRightRailVisibleChange = React.useCallback(
+    (visible: boolean) => {
+      void setCockpitRuntimeRailVisible(visible);
+      if (visible && isDesktopViewport) {
+        if (artifactsOpen) {
+          closeArtifacts();
+        }
+        if (!isWideDesktopViewport) {
+          void setCockpitContextRailVisible(false);
+          useLayoutUiStore.getState().setChatSidebarCollapsed(true);
+        }
+      }
+    },
+    [
+      artifactsOpen,
+      closeArtifacts,
+      isDesktopViewport,
+      isWideDesktopViewport,
+      setCockpitContextRailVisible,
+      setCockpitRuntimeRailVisible,
+    ],
+  );
+
+  React.useEffect(() => {
+    const wasCollapsed = prevChatSidebarCollapsedRef.current;
+    prevChatSidebarCollapsedRef.current = chatSidebarCollapsed;
+    if (!isDesktopViewport || isWideDesktopViewport) return;
+
+    if (wasCollapsed && !chatSidebarCollapsed) {
+      if (normalizedCockpitContextRailVisible) {
+        void setCockpitContextRailVisible(false);
+      }
+      if (normalizedCockpitRuntimeRailVisible) {
+        void setCockpitRuntimeRailVisible(false);
+      }
+      if (artifactsOpen) {
+        closeArtifacts();
+      }
+      return;
+    }
+
+    if (
+      normalizedCockpitContextRailVisible &&
+      normalizedCockpitRuntimeRailVisible
+    ) {
+      void setCockpitRuntimeRailVisible(false);
+    }
+    if (
+      !chatSidebarCollapsed &&
+      (normalizedCockpitContextRailVisible || normalizedCockpitRuntimeRailVisible)
+    ) {
+      useLayoutUiStore.getState().setChatSidebarCollapsed(true);
+    }
+  }, [
+    artifactsOpen,
+    chatSidebarCollapsed,
+    closeArtifacts,
+    isDesktopViewport,
+    isWideDesktopViewport,
+    normalizedCockpitContextRailVisible,
+    normalizedCockpitRuntimeRailVisible,
+    setCockpitContextRailVisible,
+    setCockpitRuntimeRailVisible,
+  ]);
+
+  React.useEffect(() => {
+    if (!artifactsOpen || !isDesktopViewport) return;
+    if (normalizedCockpitRuntimeRailVisible) {
+      void setCockpitRuntimeRailVisible(false);
+    }
+    if (!isWideDesktopViewport) {
+      if (normalizedCockpitContextRailVisible) {
+        void setCockpitContextRailVisible(false);
+      }
+      useLayoutUiStore.getState().setChatSidebarCollapsed(true);
+    }
+  }, [
+    artifactsOpen,
+    isDesktopViewport,
+    isWideDesktopViewport,
+    normalizedCockpitContextRailVisible,
+    normalizedCockpitRuntimeRailVisible,
+    setCockpitContextRailVisible,
+    setCockpitRuntimeRailVisible,
+  ]);
 
   const parentMeta =
     historyId && compareParentByHistory
@@ -2250,12 +2400,6 @@ const PlaygroundContent = () => {
       artifactsTriggerRef.current?.focus();
     });
   }, [closeArtifacts]);
-  const openArtifactsFromEdge = React.useCallback(() => {
-    if (!activeArtifact) return;
-    pendingArtifactsPanelFocusRef.current = true;
-    setArtifactsOpen(true);
-    markArtifactsRead();
-  }, [activeArtifact, markArtifactsRead, setArtifactsOpen]);
 
   React.useEffect(() => {
     if (!artifactsOpen || !pendingArtifactsPanelFocusRef.current) return;
@@ -2298,12 +2442,23 @@ const PlaygroundContent = () => {
 
     const handleShortcut = (event: KeyboardEvent) => {
       const editableTarget = isEditableTarget(event.target);
+      const targetElement =
+        event.target instanceof Element ? event.target : document.activeElement;
+      const insideModal = Boolean(
+        targetElement?.closest('[role="dialog"], [aria-modal="true"]'),
+      );
       if (
         (event.metaKey || event.ctrlKey) &&
         !event.altKey &&
         !event.shiftKey &&
         event.key.toLowerCase() === "f"
       ) {
+        if (
+          insideModal ||
+          (editableTarget && event.target !== threadSearchInputRef.current)
+        ) {
+          return;
+        }
         event.preventDefault();
         openThreadSearch();
         return;
@@ -2361,10 +2516,6 @@ const PlaygroundContent = () => {
   React.useEffect(() => {
     if (typeof window === "undefined") return;
     const handleFocusArtifactsTrigger = () => {
-      if (artifactsEdgeExpandRef.current) {
-        artifactsEdgeExpandRef.current.focus();
-        return;
-      }
       artifactsTriggerRef.current?.focus();
     };
     window.addEventListener(
@@ -2666,6 +2817,14 @@ const PlaygroundContent = () => {
     hasPromptContext ||
     cockpitAssistantSummary.mode !== "none",
   );
+  const serverChatSaveStatus = useServerChatSaveStatus(serverChatId);
+  const chatPersistenceKind = resolveChatPersistenceKind({
+    temporaryChat,
+    serverChatId,
+    serverSaveStatus: serverChatSaveStatus,
+    serverChatNotLoaded:
+      serverChatLoadState === "failed" && messages.length === 0,
+  });
   const sessionSummary = buildCockpitSessionSummary({
     temporaryChat,
     serverChatId,
@@ -2676,6 +2835,7 @@ const PlaygroundContent = () => {
     serverChatState,
     serverChatTopic,
     serverChatSource,
+    persistenceKind: chatPersistenceKind,
     copy: {
       failedDetail: toText(
         t(
@@ -3188,6 +3348,78 @@ const PlaygroundContent = () => {
           source: getRuntimeSettingSource("reasoningEffort"),
         }
       : null,
+    typeof seed === "number"
+      ? {
+          label: toText(t("playground:cockpit.seed", "Seed")),
+          value: String(seed),
+          source: getRuntimeSettingSource("seed"),
+        }
+      : null,
+    typeof minP === "number"
+      ? {
+          label: toText(t("playground:cockpit.minP", "Min P")),
+          value: String(minP),
+          source: getRuntimeSettingSource("minP"),
+        }
+      : null,
+    typeof repeatPenalty === "number"
+      ? {
+          label: toText(t("playground:cockpit.repeatPenalty", "Repeat penalty")),
+          value: String(repeatPenalty),
+          source: getRuntimeSettingSource("repeatPenalty"),
+        }
+      : null,
+    typeof repeatLastN === "number"
+      ? {
+          label: toText(t("playground:cockpit.repeatLastN", "Repeat window")),
+          value: String(repeatLastN),
+          source: getRuntimeSettingSource("repeatLastN"),
+        }
+      : null,
+    typeof tfsZ === "number"
+      ? {
+          label: toText(t("playground:cockpit.tfsZ", "TFS Z")),
+          value: String(tfsZ),
+          source: getRuntimeSettingSource("tfsZ"),
+        }
+      : null,
+    typeof keepAlive === "string" && keepAlive.trim().length > 0
+      ? {
+          label: toText(t("playground:cockpit.keepAlive", "Keep alive")),
+          value: keepAlive.trim(),
+          source: getRuntimeSettingSource("keepAlive"),
+        }
+      : null,
+    typeof historyMessageLimit === "number"
+      ? {
+          label: toText(
+            t("playground:cockpit.historyMessageLimit", "History limit"),
+          ),
+          value: String(historyMessageLimit),
+          source: getRuntimeSettingSource("historyMessageLimit"),
+        }
+      : null,
+    jsonMode
+      ? {
+          label: toText(t("playground:cockpit.jsonMode", "JSON mode")),
+          value: toText(t("common:on", "On")),
+          source: getRuntimeSettingSource("jsonMode"),
+        }
+      : null,
+    thinking !== undefined
+      ? {
+          label: toText(t("playground:cockpit.thinking", "Thinking")),
+          value: thinking ? toText(t("common:on", "On")) : toText(t("common:off", "Off")),
+          source: getRuntimeSettingSource("thinking"),
+        }
+      : null,
+    typeof extraBody === "string" && extraBody.trim().length > 0
+      ? {
+          label: toText(t("playground:cockpit.extraBody", "Extra body")),
+          value: toText(t("playground:cockpit.configured", "Configured")),
+          source: getRuntimeSettingSource("extraBody"),
+        }
+      : null,
   ];
   const runtimeSettingSummaries: RuntimeSettingSummary[] =
     runtimeSettingSummaryItems.filter((item): item is RuntimeSettingSummary =>
@@ -3266,7 +3498,21 @@ const PlaygroundContent = () => {
       ),
     },
   });
-  const compositionStatus = "idle" as const;
+  const conversationContextComposition = useConversationContextComposition({
+    draftMessage: "",
+    selection: {
+      chatId: serverChatId ?? undefined,
+      characterId: activeCharacterSelection?.id ?? null,
+      worldBookIds: [],
+      dictionaryIds: [],
+      providerId: providerRouteSummary.selectedProvider ?? undefined,
+      modelId: providerRouteSummary.selectedModel ?? undefined,
+    },
+    enabled:
+      Boolean(providerRouteSummary.selectedModel) &&
+      !isSavedRoleplayConversation(historySelection),
+    debounceMs: 250,
+  });
   const compositionPreviewSummary = buildPlaygroundCompositionPreviewSummary({
     promptSummary,
     assistantSummary: cockpitAssistantSummary,
@@ -3274,8 +3520,8 @@ const PlaygroundContent = () => {
     settingSummaries: runtimeSettingSummaries,
     contextSources,
     toolSummary: cockpitToolSummary,
-    compositionStatus,
-    composition: null,
+    compositionStatus: conversationContextComposition.status,
+    composition: conversationContextComposition.composition,
     modelUsabilityStatus: activeChatModelUsability?.status ?? null,
     modelUsabilityCanSend: activeChatModelUsability?.canSend ?? null,
     modelUsabilityDetail: activeChatModelUsabilityMessage,
@@ -3456,6 +3702,24 @@ const PlaygroundContent = () => {
       sessionError={sessionSummary.error}
       historyLinked={Boolean(historyId)}
       temporaryChat={temporaryChat}
+      temporaryChatLocked={(temporaryChat && history.length > 0) || isFireFoxPrivateMode}
+      temporaryChatLockedReason={
+        isFireFoxPrivateMode
+          ? toText(
+              t(
+                "playground:composer.privateModeLocked",
+                "Temporary chat stays on in private browsing.",
+              ),
+            )
+          : temporaryChat && history.length > 0
+            ? toText(
+                t(
+                  "playground:composer.privateChatLockedBody",
+                  "Start a new chat to switch back to saved history.",
+                ),
+              )
+            : null
+      }
       onToggleTemporaryChat={setTemporaryChatFromCockpit}
       contextCounts={{
         files: contextFileCount,
@@ -3636,11 +3900,12 @@ const PlaygroundContent = () => {
       <div className="relative z-10 flex h-full min-h-0 w-full">
         <PlaygroundCockpitShell
           mode={normalizedChatLayoutMode}
+          activeSurface={isDesktopViewport ? "desktop" : "mobile"}
           themedBackdrop={Boolean(chatBackgroundImage)}
           leftRailVisible={normalizedCockpitContextRailVisible}
           rightRailVisible={normalizedCockpitRuntimeRailVisible}
-          onLeftRailVisibleChange={setCockpitContextRailVisible}
-          onRightRailVisibleChange={setCockpitRuntimeRailVisible}
+          onLeftRailVisibleChange={handleLeftRailVisibleChange}
+          onRightRailVisibleChange={handleRightRailVisibleChange}
           mobilePanel={mobileCockpitPanel}
           onMobilePanelChange={setMobileCockpitPanel}
           leftRail={cockpitLeftRail}
@@ -3713,7 +3978,7 @@ const PlaygroundContent = () => {
                   <MessageViewSelect value={messageView} onChange={setMessageView} />
                   <span
                     data-testid="playground-active-chat-mode"
-                    className={`hidden max-w-full items-center rounded-full border px-2 py-0.5 font-medium md:inline-flex ${
+                    className={`hidden max-w-full shrink-0 whitespace-nowrap items-center rounded-full border px-2 py-0.5 font-medium xl:inline-flex ${
                       characterWorkflowActive
                         ? "border-primary/40 bg-primary/10 text-primaryStrong"
                         : "border-transparent text-text-muted"
@@ -3762,9 +4027,9 @@ const PlaygroundContent = () => {
                         shortcut: formatShortcut({ key: "f", modifiers: [getPlatformModifier()] }),
                       } as any) as string
                     }
-                    className="inline-flex min-h-[26px] min-w-[26px] items-center justify-center rounded-full border border-border bg-surface2 px-1.5 py-0.5 text-text hover:bg-surface sm:px-2"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
-                    <Search className="h-3 w-3" aria-hidden="true" />
+                    <Search className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -3777,10 +4042,10 @@ const PlaygroundContent = () => {
                         "Open keyboard shortcuts (?)",
                       ) as string
                     }
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
-                    <Keyboard className="h-3 w-3" aria-hidden="true" />
-                    <span className="hidden sm:inline">
+                    <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="sr-only">
                       {t("common:shortcuts.showKeyboardShortcuts", "Show keyboard shortcuts")}
                     </span>
                   </button>
@@ -3819,7 +4084,7 @@ const PlaygroundContent = () => {
                     {artifactUnreadCount > 0 && (
                       <span
                         data-testid="playground-artifacts-unread"
-                        className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                        className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground"
                       >
                         {toText(
                           t(
@@ -3879,6 +4144,10 @@ const PlaygroundContent = () => {
                     <input
                       ref={threadSearchInputRef}
                       value={threadSearchQuery}
+                      aria-label={t(
+                        "playground:search.placeholder",
+                        "Search messages in this conversation",
+                      ) as string}
                       onChange={(event) => {
                         setThreadSearchQuery(event.target.value);
                         setThreadSearchActiveIndex(0);
@@ -3893,7 +4162,7 @@ const PlaygroundContent = () => {
                         "playground:search.placeholder",
                         "Search messages in this conversation",
                       )}
-                      className="h-7 w-full rounded border border-border bg-surface pl-7 pr-2 text-xs text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      className="min-h-11 w-full rounded border border-border bg-surface pl-7 pr-2 text-xs text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:h-8 sm:min-h-8"
                     />
                   </div>
                   <span
@@ -3920,7 +4189,7 @@ const PlaygroundContent = () => {
                     type="button"
                     onClick={() => stepThreadSearchMatch(-1)}
                     disabled={threadSearchMatches.length === 0}
-                    className={`rounded border px-2 py-0.5 text-[10px] font-medium ${
+                    className={`min-h-11 rounded border px-2.5 py-0.5 text-xs font-medium sm:min-h-7 sm:px-2 sm:text-[10px] ${
                       threadSearchMatches.length === 0
                         ? "cursor-not-allowed border-border bg-surface text-text-subtle opacity-60"
                         : "border-border bg-surface text-text hover:bg-surface2"
@@ -3932,7 +4201,7 @@ const PlaygroundContent = () => {
                     type="button"
                     onClick={() => stepThreadSearchMatch(1)}
                     disabled={threadSearchMatches.length === 0}
-                    className={`rounded border px-2 py-0.5 text-[10px] font-medium ${
+                    className={`min-h-11 rounded border px-2.5 py-0.5 text-xs font-medium sm:min-h-7 sm:px-2 sm:text-[10px] ${
                       threadSearchMatches.length === 0
                         ? "cursor-not-allowed border-border bg-surface text-text-subtle opacity-60"
                         : "border-border bg-surface text-text hover:bg-surface2"
@@ -3944,7 +4213,7 @@ const PlaygroundContent = () => {
                     type="button"
                     onClick={closeThreadSearch}
                     title={t("common:close", "Close") as string}
-                    className="inline-flex items-center rounded border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text hover:bg-surface2"
+                    className="inline-flex min-h-11 items-center rounded border border-border bg-surface px-2.5 py-0.5 text-xs font-medium text-text hover:bg-surface2 sm:min-h-7 sm:px-2 sm:text-[10px]"
                   >
                     <X className="mr-1 h-3 w-3" aria-hidden="true" />
                     {t("common:close", "Close")}
@@ -4079,90 +4348,62 @@ const PlaygroundContent = () => {
             </div>
           </div>
         </PlaygroundCockpitShell>
-        {!focusModeActive && shouldShowArtifactsEdgeExpand && (
-          <button
-            ref={artifactsEdgeExpandRef}
-            type="button"
-            data-testid="playground-artifacts-edge-expand"
-            aria-label={
-              t(
-                "playground:regions.expandArtifactsRail",
-                "Expand artifacts rail",
-              ) as string
-            }
-            title={
-              t(
-                "playground:regions.expandArtifactsRail",
-                "Expand artifacts rail",
-              ) as string
-            }
-            onClick={openArtifactsFromEdge}
-            className="absolute right-0 top-1/2 z-40 inline-flex h-32 w-10 -translate-y-1/2 flex-col items-center justify-center gap-2 rounded-l-lg border border-r-0 border-border bg-surface/95 text-text-muted shadow-lg backdrop-blur transition hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-          >
-            <PanelRightOpen className="h-4 w-4" aria-hidden="true" />
-            <span
-              aria-hidden="true"
-              className="text-[10px] font-semibold uppercase tracking-[0.16em] [writing-mode:vertical-rl]"
-            >
-              Artifacts
-            </span>
-          </button>
-        )}
         {!focusModeActive && artifactsOpen && (
           <>
             <div className="hidden h-full w-[36%] min-w-[280px] max-w-[520px] shrink-0 lg:flex">
               {renderArtifactsPanel()}
             </div>
-            <div className="lg:hidden">
-              <button
-                type="button"
-                aria-label={
-                  t(
-                    "playground:regions.closeArtifactsDrawer",
-                    "Close artifacts drawer",
-                  ) as string
-                }
-                title={
-                  t(
-                    "playground:regions.closeArtifactsDrawer",
-                    "Close artifacts drawer",
-                  ) as string
-                }
-                onClick={closeArtifactsWithFocusReturn}
-                className="fixed inset-0 z-40 bg-black/40"
-              />
-              <div
-                data-testid="playground-mobile-artifacts-sheet"
-                role="dialog"
-                aria-modal="true"
+            {!isDesktopViewport && (
+              <Drawer
+                open
+                placement="right"
+                size="min(100vw, 520px)"
+                keyboard
+                destroyOnHidden
+                closable={false}
+                onClose={closeArtifactsWithFocusReturn}
                 aria-label={t(
                   "playground:regions.artifacts",
                   "Artifacts panel",
-                )}
-                className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[520px] flex-col border-l border-border bg-surface"
+                ) as string}
+                styles={{
+                  header: { display: "none" },
+                  body: { padding: 0, display: "flex", flexDirection: "column" },
+                }}
               >
-                <div className="flex items-center justify-between border-b border-border px-3 py-2 text-xs text-text">
-                  <span
-                    data-testid="playground-mobile-artifacts-title"
-                    className="font-semibold"
-                  >
-                    {t("playground:regions.artifacts", "Artifacts panel")}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="playground-mobile-artifacts-return"
-                    onClick={closeArtifactsWithFocusReturn}
-                    className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface"
-                  >
-                    {t(
-                      "playground:regions.returnToTimeline",
-                      "Back to timeline",
-                    )}
-                  </button>
+                <div
+                  data-testid="playground-mobile-artifacts-sheet"
+                  className="flex h-full min-h-0 flex-col bg-surface"
+                >
+                  <div className="flex items-center justify-between border-b border-border px-3 py-2 text-xs text-text">
+                    <span
+                      data-testid="playground-mobile-artifacts-title"
+                      className="font-semibold"
+                    >
+                      {t("playground:regions.artifacts", "Artifacts panel")}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="playground-mobile-artifacts-return"
+                      aria-label={
+                        t(
+                          "playground:regions.closeArtifactsDrawer",
+                          "Close artifacts drawer",
+                        ) as string
+                      }
+                      onClick={closeArtifactsWithFocusReturn}
+                      className="min-h-11 rounded border border-border bg-surface2 px-3 py-1 text-xs font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    >
+                      {t(
+                        "playground:regions.returnToTimeline",
+                        "Back to timeline",
+                      )}
+                    </button>
+                  </div>
+                  <div className="min-h-0 flex-1">{renderArtifactsPanel()}</div>
                 </div>
-                <div className="min-h-0 flex-1">{renderArtifactsPanel()}</div>
-              </div>
-            </div>
+              </Drawer>
+            )}
           </>
         )}
       </div>

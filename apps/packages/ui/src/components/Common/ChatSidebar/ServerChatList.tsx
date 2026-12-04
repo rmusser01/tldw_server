@@ -1868,7 +1868,7 @@ export function ServerChatList({
       {filterControl}
       {trashUndoBanner}
       {sidebarRefreshState === "recoverable-error" && isShowingStaleData && (
-        <div className="mx-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-text-subtle">
+        <div className="mx-2 rounded-md border border-warn/30 bg-warn/10 px-3 py-2 text-xs text-text-subtle">
           {t("common:serverChatsShowingStaleData", {
             defaultValue:
               "Showing saved chats from the last successful refresh. Some recent changes may be missing."

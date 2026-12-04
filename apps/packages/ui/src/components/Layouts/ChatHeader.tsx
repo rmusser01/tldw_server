@@ -423,7 +423,7 @@ export function ChatHeader({
           {notificationState === "active" && (notificationCount ?? 0) > 0 && (
             <span
               aria-hidden="true"
-              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-bold text-white"
+              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white dark:text-bg"
             >
               {notificationCount! > 99 ? "99+" : notificationCount}
             </span>
@@ -453,7 +453,7 @@ export function ChatHeader({
                   <button
                     type="button"
                     onClick={() => void onRetryNotifications()}
-                    className={`rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primaryStrong ${focusRingClasses}`}
+                    className={`rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground ${focusRingClasses}`}
                   >
                     {toText(t("option:header.notificationsTryAgain", "Try again"))}
                   </button>
@@ -862,7 +862,6 @@ export function ChatHeader({
                 aria-expanded={!sidebarCollapsed}
                 data-testid="chat-header-sidebar-toggle"
                 className={`shrink-0 rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
-                title={sidebarLabel}
               >
                 <Menu className="size-4" aria-hidden="true" />
               </button>

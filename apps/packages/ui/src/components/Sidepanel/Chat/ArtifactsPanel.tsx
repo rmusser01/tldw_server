@@ -1,6 +1,7 @@
-import { useMemo } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Tooltip, message } from "antd"
 import {
+  Check,
   CornerUpLeft,
   CopyIcon,
   DownloadIcon,
@@ -18,6 +19,7 @@ import { useStoreMessageOption } from "@/store/option"
 import { MermaidDiagramBlock } from "@/components/Common/MermaidDiagramBlock"
 import type { DataTable, DataTableColumn, DataTableSource } from "@/types/data-tables"
 import { queueDataTablesPrefill } from "@/utils/data-tables-prefill"
+import { isExtensionRuntime } from "@/utils/browser-runtime"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
 
 const normalizeLanguage = (language?: string): string => {
@@ -122,12 +124,22 @@ const buildDataTableFromArtifact = (
 export const ArtifactsPanel = () => {
   const { t } = useTranslation(["common", "dataTables"])
   const [codeTheme] = useStorage("codeTheme", "auto")
-  const { active, isOpen, isPinned, closeArtifact, setPinned } =
+  const { active, history, isOpen, isPinned, openArtifact, closeArtifact, setPinned } =
     useArtifactsStore()
   const { serverChatId, serverChatTitle } = useStoreMessageOption((state) => ({
     serverChatId: state.serverChatId,
     serverChatTitle: state.serverChatTitle
   }))
+  const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
+  useEffect(() => {
+    setCopied(false)
+  }, [active?.id])
 
   const normalizedLanguage = useMemo(
     () => normalizeLanguage(active?.language),
@@ -180,7 +192,16 @@ export const ArtifactsPanel = () => {
   const highlightLanguage = normalizedLanguage
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(active.content)
+    void Promise.resolve(navigator.clipboard?.writeText(active.content))
+      .then(() => {
+        setCopied(true)
+        message.success(t("copied", "Copied"))
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = setTimeout(() => setCopied(false), 1800)
+      })
+      .catch(() => {
+        message.error(t("copyFailed", "Failed to copy"))
+      })
   }
 
   const handleDownload = () => {
@@ -241,51 +262,77 @@ export const ArtifactsPanel = () => {
       source
     )
     await queueDataTablesPrefill({ kind: "artifact", table, source })
+    const isWebUi =
+      typeof window !== "undefined" &&
+      ("__NEXT_DATA__" in window || !isExtensionRuntime())
+    if (isWebUi) {
+      window.location.assign("/data-tables")
+      return
+    }
     openExtensionUrl("/options.html#/data-tables")
   }
+
+  const pinLabel = (
+    isPinned ? t("artifactsUnpin", "Unpin") : t("artifactsPin", "Pin")
+  ) as string
+  const closeLabel = t("artifactsClose", "Close") as string
+  const footerActionClass =
+    "inline-flex min-h-11 sm:min-h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-surface2 px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 
   return (
     <aside
       data-testid="artifacts-panel"
-      className="flex h-full min-w-[280px] flex-col border-l border-border bg-surface/95 backdrop-blur">
-      <div className="flex items-center justify-between border-b border-border px-4 py-2">
-        <div className="min-w-0">
+      className="flex h-full min-w-[280px] flex-col border-l border-border bg-surface">
+      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+        <div className="min-w-0 flex-1">
           <div className="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">
             {t("artifactsTitle", "Artifact")}
           </div>
-          <div className="truncate text-sm font-medium text-text">
-            {active.title}
-          </div>
+          {history.length > 1 ? (
+            <select
+              aria-label={t("artifactsSwitch", "Switch artifact") as string}
+              value={active.id}
+              onChange={(event) => {
+                const selected = history.find(
+                  (item) => item.id === event.target.value
+                )
+                if (selected) openArtifact(selected)
+              }}
+              className="mt-0.5 max-w-full truncate rounded-md border border-border bg-surface2 px-2 py-1 text-sm font-medium text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              {history.map((item, idx) => (
+                <option key={item.id} value={item.id}>
+                  {item.title} ({idx + 1}/{history.length})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <div className="truncate text-sm font-medium text-text">
+              {active.title}
+            </div>
+          )}
         </div>
-        <div className="flex items-center gap-1">
-          <Tooltip
-            title={
-              isPinned
-                ? t("artifactsUnpin", "Unpin")
-                : t("artifactsPin", "Pin")
-            }>
+        <div className="flex shrink-0 items-center gap-1">
+          <Tooltip title={pinLabel}>
             <button
               type="button"
+              aria-label={pinLabel}
+              aria-pressed={isPinned}
               onClick={() => setPinned(!isPinned)}
-              className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              title={
-                isPinned
-                  ? t("artifactsUnpin", "Unpin")
-                  : t("artifactsPin", "Pin")
-              }
+              className={`inline-flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-md text-text-subtle transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${isPinned ? "bg-primary/10 text-primaryStrong" : ""}`}
             >
               {isPinned ? (
-                <PinOff className="h-4 w-4" />
+                <PinOff className="h-4 w-4" aria-hidden="true" />
               ) : (
-                <Pin className="h-4 w-4" />
+                <Pin className="h-4 w-4" aria-hidden="true" />
               )}
             </button>
           </Tooltip>
-          <Tooltip title={t("artifactsClose", "Close")}>
+          <Tooltip title={closeLabel}>
             <button
               type="button"
               data-testid="artifacts-panel-close"
-              aria-label={t("artifactsClose", "Close") as string}
+              aria-label={closeLabel}
               onClick={() => {
                 closeArtifact()
                 window.setTimeout(() => {
@@ -294,10 +341,9 @@ export const ArtifactsPanel = () => {
                   )
                 }, 0)
               }}
-              className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              title={t("artifactsClose", "Close")}
+              className="inline-flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-md text-text-subtle transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </Tooltip>
         </div>
@@ -324,7 +370,8 @@ export const ArtifactsPanel = () => {
                 className={`${highlightClassName} m-0 overflow-x-auto rounded-xl bg-surface2/80 px-4 py-3 text-[0.85rem]`}
                 style={{
                   ...style,
-                  fontFamily: "var(--font-mono)"
+                  fontFamily:
+                    "var(--font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace)"
                 }}>
                 <div className="table w-full">
                   {tokens.map((line, i) => {
@@ -398,32 +445,35 @@ export const ArtifactsPanel = () => {
             type="button"
             data-testid="artifacts-jump-source"
             onClick={handleJumpToSource}
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-border bg-surface2 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-text hover:bg-surface"
-            title={t("artifactsJumpToSource", "Jump to source message")}
+            className={footerActionClass}
           >
-            <CornerUpLeft className="h-3 w-3" />
+            <CornerUpLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t("artifactsJumpToSourceShort", "Jump to source")}</span>
           </button>
         </Tooltip>
-        <Tooltip title={t("artifactsCopy", "Copy")}>
+        <Tooltip title={copied ? t("copied", "Copied") : t("artifactsCopy", "Copy")}>
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-border bg-surface2 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-text hover:bg-surface"
-            title={t("artifactsCopy", "Copy")}
+            className={footerActionClass}
           >
-            <CopyIcon className="h-3 w-3" />
-            <span>{t("artifactsCopy", "Copy")}</span>
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+            ) : (
+              <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {copied ? t("copied", "Copied") : t("artifactsCopy", "Copy")}
+            </span>
           </button>
         </Tooltip>
         <Tooltip title={t("artifactsDownload", "Download")}>
           <button
             type="button"
             onClick={handleDownload}
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-border bg-surface2 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-text hover:bg-surface"
-            title={t("artifactsDownload", "Download")}
+            className={footerActionClass}
           >
-            <DownloadIcon className="h-3 w-3" />
+            <DownloadIcon className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t("artifactsDownload", "Download")}</span>
           </button>
         </Tooltip>
@@ -432,10 +482,9 @@ export const ArtifactsPanel = () => {
             <button
               type="button"
               onClick={handleSaveToDataTables}
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-border bg-surface2 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-text hover:bg-surface"
-              title={t("dataTables:saveFromArtifact", "Save to Data Tables")}
+              className={footerActionClass}
             >
-              <Table2 className="h-3 w-3" />
+              <Table2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t("dataTables:saveFromArtifact", "Save to Data Tables")}</span>
             </button>
           </Tooltip>

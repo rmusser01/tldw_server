@@ -47,9 +47,9 @@ import {
   type SidebarShortcutAction
 } from "./ChatSidebar/shortcut-actions"
 import { isSidebarShortcutRouteActive } from "./ChatSidebar/shortcut-active"
+import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { QuickChatHelperButton } from "@/components/Common/QuickChatHelper"
 import { NotesDockButton } from "@/components/Common/NotesDock"
-import { ModeToggle } from "@/components/Sidepanel/Chat/ModeToggle"
 
 interface ChatSidebarProps {
   /** Whether sidebar is collapsed */
@@ -334,7 +334,9 @@ export function ChatSidebar({
           : t('common:chatSidebar.tabs.folders', 'Folders'),
     },
   ];
-  const settingsShortcutActive = isSidebarShortcutRouteActive('/settings', location.pathname);
+  const hostedMode = isHostedTldwDeployment();
+  const settingsDestination = hostedMode ? "/account" : "/settings";
+  const settingsShortcutActive = isSidebarShortcutRouteActive(settingsDestination, location.pathname);
   const focusRingClasses =
     "focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
   const recentConversationsExpanded = recentHistoryVisible
@@ -367,13 +369,13 @@ export function ChatSidebar({
     )
 
     return (
-      <nav
-        aria-label={historyLandmarkLabel}
+      <aside
         id={sidebarId}
+        aria-label={t("common:chatSidebar.title", "Chats") as string}
         data-testid="chat-sidebar"
-      data-chat-sidebar
+        data-chat-sidebar
         className={cn(
-          "flex flex-col h-screen items-center py-4 gap-2 w-12 overflow-x-hidden overflow-y-auto no-scrollbar border-r border-border bg-surface2",
+          "flex flex-col h-dvh items-center py-4 gap-2 w-12 overflow-x-hidden overflow-y-auto no-scrollbar border-r border-border bg-surface2",
           className
         )}
       >
@@ -474,7 +476,7 @@ export function ChatSidebar({
               aria-label={t("common:chatSidebar.settings", "Settings")}
               aria-current={settingsShortcutActive ? "page" : undefined}
               data-testid="chat-sidebar-settings"
-              onClick={() => navigate("/settings")}
+              onClick={() => navigate(settingsDestination)}
               className={cn(
                 "p-2 rounded-lg",
                 focusRingClasses,
@@ -487,19 +489,19 @@ export function ChatSidebar({
             </button>
           </Tooltip>
         </div>
-      </nav>
+      </aside>
     )
   }
 
   // Expanded view
   return (
-    <nav
-      aria-label={historyLandmarkLabel}
+    <aside
       id={sidebarId}
+      aria-label={t("common:chatSidebar.title", "Chats") as string}
       data-testid="chat-sidebar"
-        data-chat-sidebar
+      data-chat-sidebar
       className={cn(
-        "flex h-screen min-h-0 flex-col overflow-hidden border-r border-border bg-surface2",
+        "flex h-dvh min-h-0 flex-col overflow-hidden border-r border-border bg-surface2",
         className
       )}
       style={{ width: "var(--sidebar-width)" }}
@@ -773,7 +775,7 @@ export function ChatSidebar({
       {/* Footer */}
       <div className="shrink-0 border-t border-border px-3 py-2">
         <button
-          onClick={() => navigate("/settings")}
+          onClick={() => navigate(settingsDestination)}
           aria-current={settingsShortcutActive ? "page" : undefined}
           data-testid="chat-sidebar-settings"
           className={cn(
@@ -788,32 +790,27 @@ export function ChatSidebar({
           <span>{t("common:chatSidebar.settings", "Settings")}</span>
         </button>
         <div className="mt-2 border-t border-border pt-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="min-w-0 flex-1 basis-40">
-              <ModeToggle />
-            </div>
-            <div className="flex flex-wrap gap-1">
-              <NotesDockButton
-                appearance="ghost"
-                className="shrink-0"
-                tooltipPlacement="top"
-                ariaLabel={t("option:notesDock.tooltipSidebar", "Open Notes Dock")}
-              />
-              <QuickChatHelperButton
-                variant="inline"
-                showToggle={false}
-                appearance="ghost"
-                className="shrink-0"
-                ariaLabel={t(
-                  "option:quickChatHelper.tooltipSidebar",
-                  "Open Quick Chat Helper (sidebar)"
-                )}
-              />
-            </div>
+          <div className="flex flex-wrap items-center justify-end gap-1">
+            <NotesDockButton
+              appearance="ghost"
+              className="shrink-0"
+              tooltipPlacement="top"
+              ariaLabel={t("option:notesDock.tooltipSidebar", "Open Notes Dock")}
+            />
+            <QuickChatHelperButton
+              variant="inline"
+              showToggle={false}
+              appearance="ghost"
+              className="shrink-0"
+              ariaLabel={t(
+                "option:quickChatHelper.tooltipSidebar",
+                "Open Quick Chat Helper (sidebar)"
+              )}
+            />
           </div>
         </div>
       </div>
-    </nav>
+    </aside>
   )
 }
 

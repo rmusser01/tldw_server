@@ -118,6 +118,12 @@ export const CHAT_MESSAGE_VIEW_SETTING = defineSetting(
     : "transcript"
 )
 
+export const CHAT_DEVELOPER_TOOLS_SETTING = defineSetting(
+  "chatDeveloperTools",
+  false,
+  (value) => coerceBoolean(value, false)
+)
+
 export const CHAT_MESSAGE_OPACITY_SETTING = defineSetting(
   "chatMessageOpacity",
   60,

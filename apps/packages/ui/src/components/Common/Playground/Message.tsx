@@ -52,6 +52,7 @@ import { getSourceFeedbackKey } from "@/utils/feedback"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { ChatScope } from "@/types/chat-scope"
 import { useUiModeStore } from "@/store/ui-mode"
+import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
 import { useStoreMessageOption } from "@/store/option"
 import type { MessageVariant } from "@/store/option"
 import type { MessageMetadataExtra } from "@/store/option/types"
@@ -502,7 +503,9 @@ const PlaygroundMessageImpl = (props: Props) => {
   const { message: messageApi } = App.useApp()
   const { capabilities } = useServerCapabilities()
   const uiMode = useUiModeStore((state) => state.mode)
-  const isProMode = uiMode === "pro"
+  const [developerToolsEnabled] = useChatDeveloperTools()
+  const isWebChat = props.messageView !== undefined
+  const isProMode = isWebChat ? developerToolsEnabled : uiMode === "pro"
   const setReplyTarget = useStoreMessageOption((state) => state.setReplyTarget)
   const ragPinnedResults = useStoreMessageOption((state) => state.ragPinnedResults)
   const apiProviderOverride = useStoreChatModelSettings(
@@ -1286,7 +1289,7 @@ const PlaygroundMessageImpl = (props: Props) => {
     !errorPayload
   const replyId = props.messageId ?? props.serverMessageId ?? null
   const canReply =
-    isProMode &&
+    (isWebChat || isProMode) &&
     Boolean(replyId) &&
     !props.compareSelectable &&
     !props.message_type?.startsWith("compare")
@@ -2029,7 +2032,7 @@ const PlaygroundMessageImpl = (props: Props) => {
 
   const actionRowVisibility = isProMode || props.messageView === "research" || (props.isBot && isLastMessage)
     ? "flex"
-    : "hidden group-hover:flex group-focus-within:flex"
+    : "flex opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
   const showInlineActions = !props.isProcessing && !editMode && reasoningEditIndex === null
   const canEditReasoning = showInlineActions && !props.hideEditAndRegenerate && !responseStreaming
   const showEmptyAssistantResponse =
@@ -2273,11 +2276,34 @@ const PlaygroundMessageImpl = (props: Props) => {
     total: props.totalMessages
   }) as string
 
+  const hasLocalAttachments =
+    !props.isBot &&
+    !props.serverChatId &&
+    (Boolean(props.images?.some((img) => img.length > 0)) ||
+      Boolean(props.documents && props.documents.length > 0))
+  const editSaveDisabledReason =
+    props.temporaryChat && !props.historyId && !props.serverChatId
+      ? (t(
+          "common:editMessage.temporary",
+          "Temporary chats do not persist message edits. Copy your text or turn on History to edit saved messages."
+        ) as string)
+      : null
+  const editSaveAndSubmitDisabledReason =
+    editSaveDisabledReason ??
+    (hasLocalAttachments
+      ? (t(
+          "common:editMessage.localAttachmentsResendUnsupported",
+          "Save & Submit is unavailable for local messages with attachments. Use Save or send a new message."
+        ) as string)
+      : null)
+
   if (renderUserBubble) {
     return (
       <PlaygroundUserMessageBubble
         key={messageKey}
         {...props}
+        saveDisabledReason={editSaveDisabledReason}
+        saveAndSubmitDisabledReason={editSaveAndSubmitDisabledReason}
         editMode={editMode}
         onEditModeChange={setEditMode}
         role={resolvedRole}
@@ -2289,9 +2315,11 @@ const PlaygroundMessageImpl = (props: Props) => {
   const MARKDOWN_BASE_CLASSES =
     "prose break-words text-message dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark max-w-none"
   const hasSources = props.isBot && Boolean(props?.sources?.length)
-  const messageSpacing = isProMode
+  const messageSpacing = isWebChat
     ? `gap-2 px-4 pt-3 ${hasSources ? "pb-4" : "pb-2.5"}`
-    : `gap-1.5 px-3 pt-2 ${hasSources ? "pb-3" : "pb-2"}`
+    : isProMode
+      ? `gap-2 px-4 pt-3 ${hasSources ? "pb-4" : "pb-2.5"}`
+      : `gap-1.5 px-3 pt-2 ${hasSources ? "pb-3" : "pb-2"}`
   const messageCardClass = isSystemMessage
     ? props.messageView
       ? `flex max-w-full flex-col rounded-xl border border-dashed border-warn/30 bg-warn/10 ${messageSpacing}`
@@ -2403,7 +2431,15 @@ const PlaygroundMessageImpl = (props: Props) => {
       tabIndex={hasMessageKeyboardShortcuts ? 0 : undefined}
       onKeyDown={hasMessageKeyboardShortcuts ? handleMessageShortcut : undefined}
       className={`group relative flex w-full max-w-5xl flex-col items-end justify-center text-text ${
-        props.messageView === "transcript" ? "pb-6 px-2 md:px-4" : isProMode ? "pb-3 md:px-5" : "pb-2 md:px-4"
+        props.messageView === "transcript"
+          ? "pb-6 px-2 md:px-4"
+          : props.messageView === "research"
+            ? "pb-3 md:px-5"
+            : props.messageView === "conversation"
+              ? "pb-2.5 md:px-4"
+              : isProMode
+                ? "pb-3 md:px-5"
+                : "pb-2 md:px-4"
       } ${props.messageView ? "[&_[data-source-feedback]]:flex-wrap [&_[data-source-feedback]_button]:min-h-11 [&_[data-source-feedback]_button]:min-w-11 [&_[data-source-feedback]_button]:text-xs [&_[data-source-feedback]_summary]:min-h-11" : ""} ${checkWideMode ? "max-w-none" : ""} ${
         props.searchMatch === "active"
           ? "rounded-lg ring-2 ring-primary/60 ring-offset-2 ring-offset-bg"
@@ -2441,7 +2477,13 @@ const PlaygroundMessageImpl = (props: Props) => {
       {/* <div className="text-base md:max-w-2xl lg:max-w-xl xl:max-w-3xl flex lg:px-0 m-auto w-full"> */}
       <div
         className={`flex flex-row m-auto w-full ${
-          isProMode ? "gap-4 md:gap-6 my-2" : "gap-3 md:gap-4 my-1.5"
+          isWebChat
+            ? props.messageView === "research"
+              ? "gap-4 md:gap-6 my-2"
+              : "gap-3 md:gap-4 my-1.5"
+            : isProMode
+              ? "gap-4 md:gap-6 my-2"
+              : "gap-3 md:gap-4 my-1.5"
         }`}>
         {portraitSide === "left" ? portraitPanel : null}
         {portraitSide === "left" ? avatarColumn : null}
@@ -2512,7 +2554,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                         }
                         className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium border transition ${
                           props.compareSelected
-                            ? "bg-primary text-white border-primary"
+                            ? "bg-primary text-primary-foreground border-primary"
                             : "bg-primary/10 text-primary border-primary/30"
                         }`}
                       >
@@ -3049,6 +3091,8 @@ const PlaygroundMessageImpl = (props: Props) => {
                 onSumbit={props.onEditFormSubmit}
                 onClose={() => setEditMode(false)}
                 isBot={props.isBot}
+                saveDisabledReason={editSaveDisabledReason}
+                saveAndSubmitDisabledReason={editSaveAndSubmitDisabledReason}
               />
             )}
           </div>
@@ -3239,7 +3283,11 @@ const PlaygroundMessageImpl = (props: Props) => {
             <MessageActionsBar
               messageView={props.messageView}
               t={t}
-              isProMode={isProMode}
+              isProMode={
+                isWebChat
+                  ? props.messageView === "research" || developerToolsEnabled
+                  : isProMode
+              }
               isBot={props.isBot}
               showVariantPager={showVariantPager}
               resolvedVariantIndex={resolvedVariantIndex}
