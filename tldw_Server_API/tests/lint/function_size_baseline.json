@@ -706,8 +706,8 @@
   },
   "tldw_Server_API.app.core.RAG.rag_service.agentic_chunker:agentic_rag_pipeline": {
     "lines": 857,
-    "params": 39,
-    "reason": null
+    "params": 40,
+    "reason": "8dd707e54f: user_id binds retrieval to the owning principal (TASK-15721.2556, security)"
   },
   "tldw_Server_API.app.core.RAG.rag_service.database_retrievers:MediaDBRetriever._retrieve_vector": {
     "lines": 426,
