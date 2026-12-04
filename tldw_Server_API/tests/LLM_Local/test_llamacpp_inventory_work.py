@@ -240,3 +240,35 @@ def test_real_metadata_scan_uses_one_current_policy_for_ids_and_direct_paths(tmp
             assert len(entries) == 2 and all(entry["capabilities"]["vision"] == expected for entry in entries)
             assert read.call_count == allowed.call_count == attempt
             read.return_value = {"models_dir": str(other)}
+
+
+@pytest.mark.parametrize(("scan", "field"), [("assets", "assets"), ("inventory", "models"), ("preview", "assets")])
+def test_cyclic_symlinks_do_not_abort_directory_scan_or_leak_paths(tmp_path, monkeypatch, scan, field):
+    root = tmp_path / "models"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    loop_entry = root / "00-loop"
+    loop_gguf = root / "01-loop.gguf"
+    try:
+        loop_entry.symlink_to(loop_entry)
+        loop_gguf.symlink_to(loop_gguf)
+    except OSError as exc:
+        pytest.skip(f"Symlinks are unavailable in this environment: {exc}")
+    (root / "sibling.gguf").touch()
+    (nested / "child.gguf").touch()
+
+    cfg = {"models_dir": str(root)}
+    monkeypatch.setattr(inventory, "_read_saved_config", lambda: cfg)
+    _count_directory_entries(monkeypatch)
+    if scan == "preview":
+        result = inventory.preview_import_asset_folder(root, limit=10)
+    elif scan == "assets":
+        result = inventory.scan_assets({"saved_config": cfg}, limit=10)
+    else:
+        result = inventory.scan_inventory({"saved_config": cfg}, limit=10)
+
+    discovered = [item.display_name for item in getattr(result, field)]
+    assert discovered == ["child", "sibling"]
+    assert result.scan_limited is False
+    assert any("could not be resolved" in warning for warning in result.warnings)
+    assert all(str(tmp_path) not in warning and "loop" not in warning for warning in result.warnings)
