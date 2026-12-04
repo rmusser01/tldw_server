@@ -1036,21 +1036,7 @@ class MediaDatabase:
     END;
     """
 
-    _FTS_TABLES_SQL = """
-    -- FTS Tables (Executed Separately) --
-    CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(
-        title,
-        content,
-        content='Media',    -- Keep reference to source table
-        content_rowid='id' -- Link to Media.id
-    );
-
-    CREATE VIRTUAL TABLE IF NOT EXISTS keyword_fts USING fts5(
-        keyword,
-        content='Keywords',    -- Keep reference to source table
-        content_rowid='id'  -- Link to Keywords.id
-    );
-
+    _CLAIMS_FTS_TABLE_SQL = """
     -- Optional FTS for Claims (content-backed; Stage 1 has no triggers)
     CREATE VIRTUAL TABLE IF NOT EXISTS claims_fts USING fts5(
         claim_text,
