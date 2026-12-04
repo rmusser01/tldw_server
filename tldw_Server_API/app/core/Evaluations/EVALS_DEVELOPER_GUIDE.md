@@ -303,7 +303,7 @@ class MathReasoningEvaluation(BaseEvaluation):
                 "problem": problem,
                 "final_answer": final_answer,
                 "steps": "\n".join(f"{i+1}. {step}" for i, step in enumerate(solution_steps)),
-                "response": input_data.get("response", BenchmarkInput.MODEL_RESPONSE),
+                "response": BenchmarkInput.MODEL_RESPONSE,
             },
             "scoring_criteria": {
                 "reasoning": "Logical step progression",
