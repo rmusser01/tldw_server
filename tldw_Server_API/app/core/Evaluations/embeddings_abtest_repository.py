@@ -31,13 +31,16 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import resolve_trusted
 
 
 class _JsonText(TypeDecorator):
-    """JSON kept as text in Python; JSONB on PostgreSQL, where Evaluations_DB declares these columns JSONB."""
+    """JSON kept as text in Python; JSONB on PostgreSQL, where Evaluations_DB declares these columns JSONB.
+
+    Values must be JSON text (writers json.dumps them); None stays SQL NULL on both backends.
+    """
 
     impl = Text
     cache_ok = True
 
     def load_dialect_impl(self, dialect):
-        return dialect.type_descriptor(JSONB() if dialect.name == "postgresql" else Text())
+        return dialect.type_descriptor(JSONB(none_as_null=True) if dialect.name == "postgresql" else Text())
 
     def process_bind_param(self, value, dialect):
         if dialect.name == "postgresql" and isinstance(value, str):

@@ -93,7 +93,8 @@ class JobsMetricsService:
           - Limit by `limit_groups` (defaults to configured cap).
           - For each group: compute queued-ready, queued-scheduled, processing counts
             and upsert into job_counters, then set the queue gauges from the same counts
-            (no second scan per group).
+            (no second scan per group). A scheduled job whose available_at has passed counts
+            as ready, as in job_counters; JOBS_GAUGES_DEBOUNCE_MS does not apply here.
 
         Returns number of groups reconciled.
         """

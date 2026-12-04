@@ -727,7 +727,7 @@
   "tldw_Server_API.app.core.RAG.rag_service.agentic_chunker:agentic_rag_pipeline": {
     "lines": 857,
     "params": 40,
-    "reason": "8dd707e54f: user_id binds retrieval to the owning principal (TASK-15721.2556, security)"
+    "reason": "user_id binds retrieval to the owning principal (TASK-15721.2556, security)"
   },
   "tldw_Server_API.app.core.RAG.rag_service.database_retrievers:MediaDBRetriever._retrieve_vector": {
     "lines": 426,
@@ -897,7 +897,7 @@
   "tldw_Server_API.app.core.http_client:_fetch_httpx_response": {
     "lines": 376,
     "params": 20,
-    "reason": "73812d9fc2: request_slot paces each attempt inside the retry loop (TASK-15721.2571)"
+    "reason": "request_slot paces each attempt inside the retry loop (TASK-15721.2571)"
   },
   "tldw_Server_API.app.core.http_client:fetch": {
     "lines": 435,
