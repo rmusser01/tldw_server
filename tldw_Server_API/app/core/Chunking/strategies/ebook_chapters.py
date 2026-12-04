@@ -41,8 +41,11 @@ _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+_MARKDOWN_HEADING_PREFIX_RE = re.compile(r"[ \t]*#{1,6}[ \t]+")
+
+
 def _chapter_sections(
-    markers: Sequence[re.Match[str] | tuple[int, int, str]], text_length: int,
+    text: str, markers: Sequence[re.Match[str] | tuple[int, int, str]],
 ) -> Iterator[tuple[int, int, int, str]]:
     """Yield source bounds, number and title, with section zero reserved for front matter."""
     start, title = 0, "Front matter"
@@ -51,9 +54,12 @@ def _chapter_sections(
             next_start, _, next_title = marker
         else:
             next_start, next_title = marker.start(), marker.group()
+        line_start = text.rfind("\n", 0, next_start) + 1
+        if line_start >= start and _MARKDOWN_HEADING_PREFIX_RE.fullmatch(text[line_start:next_start]):
+            next_start = line_start
         yield start, next_start, number, title
         start, title = next_start, next_title.strip()
-    yield start, text_length, len(markers), title
+    yield start, len(text), len(markers), title
 
 
 class EbookChapterChunkingStrategy(BaseChunkingStrategy):
@@ -470,7 +476,7 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
             chunks = []
 
             # Process each chapter
-            for chapter_start, chapter_end, chapter_number, _ in _chapter_sections(chapter_markers, len(text)):
+            for chapter_start, chapter_end, chapter_number, _ in _chapter_sections(text, chapter_markers):
                 chapter_text = text[chapter_start:chapter_end].strip()
                 if chapter_number == 0 and not chapter_text:
                     continue
@@ -646,7 +652,7 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
                 return chunks
 
             # Process each chapter
-            for chapter_start, chapter_end, chapter_number, chapter_title in _chapter_sections(chapter_markers, len(text)):
+            for chapter_start, chapter_end, chapter_number, chapter_title in _chapter_sections(text, chapter_markers):
                 bounds = _trim_bounds(chapter_start, chapter_end)
                 if not bounds:
                     continue
