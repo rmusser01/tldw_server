@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -42,6 +42,9 @@ class ABTestQuery(BaseModel):
     model_config = ConfigDict(extra='forbid')
     text: str = Field(description="Query text")
     expected_ids: list[int] | None = Field(default=None, description="Optional ground truth media ids")
+    expected_chunk_ids: list[Annotated[str, Field(pattern=r"^mid[0-9]+_ch[0-9]+$")]] | None = Field(
+        default=None, description="Ground truth chunk IDs for chunk metrics, e.g. mid17_ch0",
+    )
     metadata: dict[str, str] | None = Field(default=None, description="Optional query metadata")
 
 

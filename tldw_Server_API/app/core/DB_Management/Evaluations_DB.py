@@ -1480,6 +1480,7 @@ class EvaluationsDatabase:
             for q in queries:
                 qid = f"q_{uuid.uuid4().hex[:10]}"
                 ids.append(qid)
+                labels = q.get("expected_chunk_ids") or q.get("expected_ids")
                 cursor.execute(
                     """
                     INSERT INTO embedding_abtest_queries (
@@ -1496,7 +1497,7 @@ class EvaluationsDatabase:
                         qid,
                         test_id,
                         q.get('text', ''),
-                        json.dumps(q.get('expected_ids')) if q.get('expected_ids') else None,
+                        json.dumps(labels) if labels else None,
                         json.dumps(q.get('metadata')) if q.get('metadata') else None,
                         datetime.utcnow().isoformat(sep=" "),
                     )

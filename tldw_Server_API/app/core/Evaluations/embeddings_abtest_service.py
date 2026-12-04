@@ -651,7 +651,7 @@ async def run_vector_search_and_score(
         # fallback to config-only
         texts = [q.text for q in config.queries]
         qids = [f"q_{i}" for i in range(len(texts))]
-        gt_lookup = {qids[i]: [str(x) for x in (config.queries[i].expected_ids or [])] for i in range(len(texts))}
+        gt_lookup = {qids[i]: [str(x) for x in (config.queries[i].expected_chunk_ids or config.queries[i].expected_ids or [])] for i in range(len(texts))}
     else:
         texts = [r.get('text','') for r in qrows]
         qids = [r.get('query_id') for r in qrows]
@@ -683,7 +683,7 @@ async def run_vector_search_and_score(
         if not qvecs:
             continue
 
-        per_query_scores = {"recall": [], "mrr": [], "ndcg": [], "hit": [], "latency_ms": []}
+        per_query_scores = {"recall_at_k": [], "mrr": [], "ndcg": [], "hit_at_k": [], "latency_ms": []}
         for q_idx, qid in enumerate(qids):
             start = time.time()
             ranked: list[str] = []
@@ -792,20 +792,12 @@ async def run_vector_search_and_score(
                         rconf = RerankingConfig(strategy=strat, top_k=k, model_name=(getattr(rr, 'model', None) if rr else None))
                         reranker = create_reranker(strat, rconf)
                         scored = await reranker.rerank(query=texts[q_idx], documents=docs, original_scores=orig_scores)
-                        new_ranked: list[str] = []
-                        new_scores: list[float] = []
-                        for sd in scored:
-                            mid = None
-                            md = sd.document.metadata if hasattr(sd.document, 'metadata') else None
-                            if isinstance(md, dict):
-                                mid = md.get('media_id')
-                            new_ranked.append(str(mid) if mid is not None else str(sd.document.id))
-                            new_scores.append(float(getattr(sd, 'rerank_score', 0.0)))
-                        ranked = new_ranked
-                        # overwrite distances with normalized 1 - score ordering surrogate
-                        if new_scores:
-                            distances = [[1.0 - s for s in new_scores]]
-                            rerank_scores_out = list(new_scores)
+                        new_scores = [float(item.rerank_score) for item in scored]
+                        ranked = [str(item.document.id) for item in scored]
+                        metadatas = [[item.document.metadata or {} for item in scored]]
+                        documents = [[item.document.content for item in scored]]
+                        rerank_scores_out = new_scores
+                        distances = [[1.0 - score for score in new_scores]]
                     except _ABTEST_NONCRITICAL_EXCEPTIONS as e:
                         logger.warning(f"Reranking failed; using original ordering: {e}")
             elapsed = (time.time() - start) * 1000.0
@@ -833,11 +825,18 @@ async def run_vector_search_and_score(
             ranked_for_metrics = ranked_media_ids if metric_level == "media" else ranked
 
             # Ground truth
-            gt_ids = gt_lookup.get(qid, [])
-            per_query_scores["recall"].append(recall_at_k(ranked_for_metrics, gt_ids, k))
-            per_query_scores["mrr"].append(mrr(ranked_for_metrics, gt_ids, k))
-            per_query_scores["ndcg"].append(ndcg(ranked_for_metrics, gt_ids, k))
-            per_query_scores["hit"].append(hit_at_k(ranked_for_metrics, gt_ids, k))
+            gt_ids = [identity for identity in gt_lookup.get(qid, [])
+                      if identity.startswith("mid") == (metric_level == "chunk")]
+            metrics = {}
+            if gt_ids:
+                metrics = {
+                    "recall_at_k": recall_at_k(ranked_for_metrics, gt_ids, k),
+                    "mrr": mrr(ranked_for_metrics, gt_ids, k),
+                    "ndcg": ndcg(ranked_for_metrics, gt_ids, k),
+                    "hit_at_k": hit_at_k(ranked_for_metrics, gt_ids, k),
+                }
+                for metric, value in metrics.items():
+                    per_query_scores[metric].append(value)
             per_query_scores["latency_ms"].append(elapsed)
 
             # Store individual result row
@@ -847,12 +846,7 @@ async def run_vector_search_and_score(
                 query_id=qid,
                 ranked_ids=ranked,
                 scores=None,
-                metrics={
-                    "recall_at_k": per_query_scores["recall"][-1],
-                    "mrr": per_query_scores["mrr"][-1],
-                    "ndcg": per_query_scores["ndcg"][-1],
-                    "hit_at_k": per_query_scores["hit"][-1],
-                },
+                metrics=metrics,
                 latency_ms=elapsed,
                 ranked_distances=(distances[0] if distances and distances[0] else None),
                 ranked_metadatas=(metadatas[0] if metadatas and metadatas[0] else None),
@@ -865,10 +859,9 @@ async def run_vector_search_and_score(
             return float(sum(xs) / len(xs)) if xs else 0.0
 
         aggregates[arm_id] = {
-            "recall_at_k": _avg(per_query_scores["recall"]),
-            "mrr": _avg(per_query_scores["mrr"]),
-            "ndcg": _avg(per_query_scores["ndcg"]),
-            "hit_at_k": _avg(per_query_scores["hit"]),
+            **{key: _avg(values) for key, values in per_query_scores.items() if key != "latency_ms" and values},
+            "judged_query_count": len(per_query_scores["ndcg"]),
+            "query_count": len(per_query_scores["latency_ms"]),
             "latency_ms_p50": float(np.percentile(per_query_scores["latency_ms"], 50)) if per_query_scores["latency_ms"] else 0.0,
             "latency_ms_p95": float(np.percentile(per_query_scores["latency_ms"], 95)) if per_query_scores["latency_ms"] else 0.0,
             "latency_ms_mean": _avg(per_query_scores["latency_ms"]),
@@ -998,7 +991,9 @@ def compute_significance(db: EvaluationsDatabase, test_id: str, metric: str = 'n
         qid = r['query_id']
         try:
             m = json.loads(r.get('metrics_json') or '{}')
-            val = float(m.get(metric, 0.0))
+            if m.get(metric) is None:
+                continue
+            val = float(m[metric])
             per_arm.setdefault(arm_id, {})[qid] = val
         except _ABTEST_NONCRITICAL_EXCEPTIONS:
             pass
