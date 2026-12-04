@@ -1150,10 +1150,8 @@ def load_chat_history_from_file_and_save_to_db(
             """Flatten structured message content into a plain string when possible."""
 
             collected_parts: list[str] = []
-            appended_via_fallback = False
 
             def _collect(item: Any) -> None:
-                nonlocal appended_via_fallback
                 if item is None:
                     return
                 if isinstance(item, str):
@@ -1184,7 +1182,6 @@ def load_chat_history_from_file_and_save_to_db(
                     if "arguments" in item:
                         try:
                             collected_parts.append(json.dumps(item["arguments"], ensure_ascii=False))
-                            appended_via_fallback = True
                         except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS:
                             pass
                     if "children" in item:
@@ -1194,7 +1191,6 @@ def load_chat_history_from_file_and_save_to_db(
                     if len(collected_parts) == parts_before:
                         try:
                             collected_parts.append(json.dumps(item, ensure_ascii=False))
-                            appended_via_fallback = True
                         except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS:
                             collected_parts.append(str(item))
                     return
@@ -1207,12 +1203,7 @@ def load_chat_history_from_file_and_save_to_db(
 
             combined = "\n".join(part for part in (segment.strip("\n") for segment in collected_parts) if part)
             combined = combined.strip()
-            if combined:
-                return combined
-
-            if appended_via_fallback:
-                return None
-            return None
+            return combined or None
 
         user_aliases_for_resolution: set[str] = {"user", "human", "speaker", "speaker1", "speaker 1", "speaker-1"}
         if inferred_user_name:
