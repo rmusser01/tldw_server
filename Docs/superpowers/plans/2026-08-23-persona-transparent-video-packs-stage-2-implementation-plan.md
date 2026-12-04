@@ -1,9 +1,11 @@
 # Persona Transparent-Video Packs Stage 2 Implementation Plan
 
-TASK-15058.1 tracks this work. The December 4, 2026 implementation is based on
-`dev` `6115697339fcb01b6fc70faf492661295d0116b1`. Stage 1 landed in PR #2817.
-The upstream Jobs PostgreSQL startup and SQLite schema changes leave the
-Persona migration slots and shared Buddy entry points available.
+TASK-15058.1 tracks this work. Stage 1 landed in PR #2817. The December 4,
+2026 Stage 2 branch was rebased onto `dev`
+`07d5b7083f9cc343cb759d9f575bdcee6dec3b9a` for PR publication. All three
+Stage 2 patches replayed unchanged from the previously tested
+`6115697339fcb01b6fc70faf492661295d0116b1` base. The upstream changes touched
+other paths, and the Persona migration slots remain available.
 
 The [approved design](../specs/2026-08-23-persona-ambient-companion-transparent-video-design.md)
 governs the feature. [ADR-121](../../ADR/121-persona-video-packs-require-reviewed-raster-fallback.md)
