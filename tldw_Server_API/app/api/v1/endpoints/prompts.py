@@ -1325,6 +1325,18 @@ async def import_prompts_api(
     payload: schemas.PromptImportRequest = Body(...),
     db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
+    for prompt in payload.prompts:
+        if not prompt.name.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Each imported prompt must include a nonblank name.",
+            )
+        if prompt.details is None and prompt.content is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Each imported prompt must include content or details.",
+            )
+
     try:
         try:
             used_names = set(db.fetch_all_prompt_names(include_deleted=True))
@@ -1339,13 +1351,8 @@ async def import_prompts_api(
         prompt_ids: list[int] = []
 
         for prompt in payload.prompts:
-            base_name = (prompt.name or "").strip()
+            base_name = prompt.name.strip()
             details = prompt.details if prompt.details is not None else prompt.content
-            if not details and details != "":
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Each imported prompt must include content or details.",
-                )
 
             if base_name in used_names:
                 if payload.skip_duplicates:
