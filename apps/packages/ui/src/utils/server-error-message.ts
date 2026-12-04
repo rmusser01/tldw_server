@@ -55,6 +55,25 @@ const requestRecoveryByStatus: Partial<Record<number, RequestRecovery>> = {
   429: "rateLimited"
 }
 
+const getRequestRecovery = (
+  error: unknown,
+  defaultRecovery: RequestRecovery = "retry",
+  connectionRecovery: RequestRecovery = "connection"
+): RequestRecovery => {
+  const failure = classifyBackendUnreachableError(error)
+  const connectionIssue = failure.kind === "backend_unreachable" &&
+    failure.subtype !== "timeout" && failure.subtype !== "server_error"
+  return isRequestConfigScopeChangedError(error)
+    ? "scopeChanged"
+    : requestRecoveryByStatus[failure.status ?? 0] ??
+      (connectionIssue ? connectionRecovery : defaultRecovery)
+}
+
+const translateRequestRecovery = (recovery: RequestRecovery, translate: RequestErrorTranslator): string =>
+  translate(`common:requestError.${recovery}`, {
+    defaultValue: requestRecoveryCopy[recovery]
+  })
+
 /** Combine an action summary with a recovery hint from the shared request classification. */
 export const formatServerRequestErrorToast = (
   error: unknown,
@@ -62,17 +81,35 @@ export const formatServerRequestErrorToast = (
   translate: RequestErrorTranslator,
   defaultRecovery: RequestRecovery = "retry",
   options?: { connectionRecovery?: RequestRecovery }
+): string => `${summary} ${translateRequestRecovery(getRequestRecovery(error, defaultRecovery, options?.connectionRecovery), translate)}`
+
+export type CommandPaletteSearchFailure = { providerId: string; error: unknown }
+
+export const describeCommandPaletteSearchFailures = (
+  failures: readonly CommandPaletteSearchFailure[],
+  translate: RequestErrorTranslator
 ): string => {
-  const failure = classifyBackendUnreachableError(error)
-  const connectionIssue = failure.kind === "backend_unreachable" &&
-    failure.subtype !== "timeout" && failure.subtype !== "server_error"
-  const recovery = isRequestConfigScopeChangedError(error)
-    ? "scopeChanged"
-    : requestRecoveryByStatus[failure.status ?? 0] ??
-      (connectionIssue ? options?.connectionRecovery ?? "connection" : defaultRecovery)
-  return `${summary} ${translate(`common:requestError.${recovery}`, {
-    defaultValue: requestRecoveryCopy[recovery]
-  })}`
+  const providersByRecovery = new Map<RequestRecovery, Set<string>>()
+  for (const { providerId, error } of failures) {
+    const recovery = getRequestRecovery(error)
+    const providers = providersByRecovery.get(recovery) ?? new Set()
+    providers.add(providerId)
+    providersByRecovery.set(recovery, providers)
+  }
+
+  return Array.from(providersByRecovery, ([recovery, providers]) => {
+    let summary: string
+    if (providers.size === 2 && providers.has("chats") && providers.has("notes")) {
+      summary = translate("common:commandPalette.contentSearchFailed", { defaultValue: "Chats and notes could not be searched." })
+    } else if (providers.size === 1 && providers.has("chats")) {
+      summary = translate("common:commandPalette.chatSearchFailed", { defaultValue: "Could not search chats." })
+    } else if (providers.size === 1 && providers.has("notes")) {
+      summary = translate("common:commandPalette.noteSearchFailed", { defaultValue: "Could not search notes." })
+    } else {
+      summary = translate("common:commandPalette.someContentSearchFailed", { defaultValue: "Some content could not be searched." })
+    }
+    return `${summary} ${translateRequestRecovery(recovery, translate)}`
+  }).join(" ")
 }
 
 /** A user-facing outcome assembled from an undo attempt's results. */
