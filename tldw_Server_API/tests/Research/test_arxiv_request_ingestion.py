@@ -1,6 +1,7 @@
 """arXiv search and PDF ingestion use the provider's logical query and Atom response."""
 
 import asyncio
+import os
 import threading
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -9,6 +10,25 @@ import httpx
 import pytest
 
 from tldw_Server_API.app.core.Third_Party import Arxiv
+
+_ARXIV_RETRY_EGRESS_KEYS = (
+    "EGRESS_ALLOWLIST",
+    "EGRESS_DENYLIST",
+    "WORKFLOWS_EGRESS_ALLOWLIST",
+    "WORKFLOWS_EGRESS_DENYLIST",
+    "WORKFLOWS_EGRESS_PROFILE",
+    "WORKFLOWS_EGRESS_ALLOWED_PORTS",
+    "WORKFLOWS_EGRESS_BLOCK_PRIVATE",
+)
+
+
+def _configure_arxiv_retry_egress(monkeypatch):
+    for name in _ARXIV_RETRY_EGRESS_KEYS[:4]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("WORKFLOWS_EGRESS_ALLOWLIST", "export.arxiv.org")
+    monkeypatch.setenv("WORKFLOWS_EGRESS_PROFILE", "strict")
+    monkeypatch.setenv("WORKFLOWS_EGRESS_ALLOWED_PORTS", "443")
+    monkeypatch.setenv("WORKFLOWS_EGRESS_BLOCK_PRIVATE", "true")
 
 
 @pytest.mark.parametrize(
@@ -166,6 +186,7 @@ def test_export_feed_retries_reenter_provider_slot(monkeypatch):
 
     from tldw_Server_API.app.core import http_client
 
+    _configure_arxiv_retry_egress(monkeypatch)
     entered = []
     in_slot = False
 
@@ -197,6 +218,96 @@ def test_export_feed_retries_reenter_provider_slot(monkeypatch):
     )
     assert Arxiv.fetch_arxiv_xml("2401.00001") == "<feed/>"
     assert len(entered) == 2
+
+
+@pytest.mark.parametrize("conflicting", [False, True], ids=["ci-allowlist", "conflicting-ambient-policy"])
+def test_retry_fixture_restores_exact_ambient_policy_after_success(monkeypatch, conflicting):
+    import socket
+
+    from tldw_Server_API.app.core import http_client
+
+    ambient = {
+        "EGRESS_ALLOWLIST": "other.invalid",
+        "EGRESS_DENYLIST": "export.arxiv.org",
+        "WORKFLOWS_EGRESS_ALLOWLIST": "93.184.216.34,does-not-resolve.invalid,example.com",
+        "WORKFLOWS_EGRESS_DENYLIST": "arxiv.org",
+        "WORKFLOWS_EGRESS_PROFILE": "permissive",
+        "WORKFLOWS_EGRESS_ALLOWED_PORTS": "80",
+        "WORKFLOWS_EGRESS_BLOCK_PRIVATE": "false",
+    }
+    for name, value in ambient.items():
+        if conflicting or name == "WORKFLOWS_EGRESS_ALLOWLIST":
+            monkeypatch.setenv(name, value)
+        else:
+            monkeypatch.delenv(name, raising=False)
+    before = {name: (name in os.environ, os.getenv(name)) for name in _ARXIV_RETRY_EGRESS_KEYS}
+    original_io, original_dns = http_client._httpx_request_io, socket.getaddrinfo
+
+    with pytest.MonkeyPatch.context() as owned:
+        test_export_feed_retries_reenter_provider_slot(owned)
+        assert os.getenv("WORKFLOWS_EGRESS_ALLOWLIST") == "export.arxiv.org"
+        assert os.getenv("WORKFLOWS_EGRESS_PROFILE") == "strict"
+        assert os.getenv("WORKFLOWS_EGRESS_ALLOWED_PORTS") == "443"
+        assert os.getenv("WORKFLOWS_EGRESS_BLOCK_PRIVATE") == "true"
+        assert not any(
+            name in os.environ for name in ("EGRESS_ALLOWLIST", "EGRESS_DENYLIST", "WORKFLOWS_EGRESS_DENYLIST")
+        )
+
+    assert {name: (name in os.environ, os.getenv(name)) for name in _ARXIV_RETRY_EGRESS_KEYS} == before
+    assert http_client._httpx_request_io is original_io
+    assert socket.getaddrinfo is original_dns
+
+
+def test_retry_fixture_restores_exact_ambient_policy_after_failure():
+    before = {name: (name in os.environ, os.getenv(name)) for name in _ARXIV_RETRY_EGRESS_KEYS}
+
+    with pytest.raises(RuntimeError, match="policy fixture probe"):
+        with pytest.MonkeyPatch.context() as owned:
+            _configure_arxiv_retry_egress(owned)
+            raise RuntimeError("policy fixture probe")
+
+    assert {name: (name in os.environ, os.getenv(name)) for name in _ARXIV_RETRY_EGRESS_KEYS} == before
+
+
+@pytest.mark.parametrize(
+    ("url", "address", "reason"),
+    [
+        ("https://foreign.invalid/api/query", "93.184.216.34", "host_denied"),
+        ("https://export.arxiv.org/api/query", "127.0.0.1", "address_forbidden"),
+        ("https://export.arxiv.org:8443/api/query", "93.184.216.34", "port_not_allowed"),
+    ],
+)
+def test_retry_policy_denies_before_transport_or_provider_slot(monkeypatch, url, address, reason):
+    import socket
+    from contextlib import contextmanager
+
+    from tldw_Server_API.app.core import http_client
+
+    _configure_arxiv_retry_egress(monkeypatch)
+    entered, io_calls = [], []
+
+    @contextmanager
+    def slot():
+        entered.append(True)
+        yield
+
+    def forbidden_io(**_kwargs):
+        io_calls.append(True)
+        pytest.fail("Denied policy must not reach transport")
+
+    monkeypatch.setattr(http_client, "_httpx_request_io", forbidden_io)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (address, 443))],
+    )
+
+    with pytest.raises(http_client.EgressPolicyError) as caught:
+        http_client.fetch(method="GET", url=url, request_slot=slot)
+
+    assert caught.value.reason_code == reason
+    assert entered == []
+    assert io_calls == []
 
 
 def test_failed_attempt_still_paces_the_next_start(tmp_path, monkeypatch):
