@@ -2734,18 +2734,18 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     return () => { cancelled = true }
   }, [sourceNoteId])
 
+  const openPendingNote = ed.handleSelectNote
+  const canOpenPendingNote = sourceNoteId == null && !newNoteRequestKey && isOnline &&
+    notesGraphAuthorityScope != null && list.listMode === 'active' && Array.isArray(list.data) &&
+    ed.selectedId == null && !hasActiveDraft
   React.useEffect(() => {
-    if (sourceNoteId != null || !isOnline || list.listMode !== 'active' || !pendingNoteId || !Array.isArray(list.data) || ed.selectedId != null || hasActiveDraft) return
-    let cancelled = false
-    ;(async () => {
-      const opened = await ed.handleSelectNote(pendingNoteId)
-      if (cancelled) return
-      if (!opened) return
-      setPendingNoteId(null)
-      void clearSetting(LAST_NOTE_ID_SETTING)
+    if (!canOpenPendingNote || !pendingNoteId) return
+    // Consume the pending attempt before rendering the loading and error states.
+    setPendingNoteId(null)
+    void (async () => {
+      if (await openPendingNote(pendingNoteId)) void clearSetting(LAST_NOTE_ID_SETTING)
     })()
-    return () => { cancelled = true }
-  }, [list.data, ed, hasActiveDraft, isOnline, list.listMode, pendingNoteId, sourceNoteId])
+  }, [canOpenPendingNote, openPendingNote, pendingNoteId])
 
   // ⌘K "New note" (XP-06) opens /notes?new=1: start one draft per request once
   // the Notes owner is known, then let the route drop the request.

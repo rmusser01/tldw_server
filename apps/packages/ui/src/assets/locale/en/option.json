@@ -1570,6 +1570,7 @@
       "addTagsToNotes": "Could not finish adding tags to the selected notes.",
       "updateTask": "Could not update the task.",
       "suggestTitle": "Could not suggest a title.",
+      "openNote": "Could not open this note.",
       "openFlashcards": "Could not open Flashcards.",
       "openStudyPack": "Could not open the study pack."
     },
