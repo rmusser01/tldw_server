@@ -1,12 +1,12 @@
 """RAG answer-quality scoring uses the same contract at launch, execution and reporting."""
 
+import math
+import random
 import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from hypothesis import example, given
-from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution as execution
@@ -25,6 +25,11 @@ INVALID = [
     {"grounding_threshold": "NaN"},
     {"grounding_threshold": "-Infinity"},
     {"grounding_threshold": {}},
+    {"weights": {"grounding": "-1e-400"}},
+    {"grounding_threshold": "-1e-400"},
+    {"grounding_threshold": "1.00000000000000000001"},
+    {"weights": {"grounding": "1__0"}},
+    {"grounding_threshold": "0._5"},
 ]
 
 
@@ -83,13 +88,42 @@ def test_partial_weights_keep_unspecified_defaults_and_allow_zero():
     assert weights == pytest.approx(dict(zip(KEYS, (0, 2 / 2.3, 0.2 / 2.3, 0.1 / 2.3))))
 
 
-weight = st.floats(min_value=0, allow_nan=False, allow_infinity=False)
-unit = st.floats(min_value=0, max_value=1, allow_nan=False, allow_infinity=False)
+@pytest.mark.parametrize("unit", ["1e-400", "1e400", 10**400])
+def test_finite_relative_weights_normalize_even_outside_float_range(unit):
+    weights = dict.fromkeys(KEYS, unit)
+    config = RAGAnswerQualityRecipe().normalize_run_config({**CONFIG, "weights": weights})
+    assert config["weights"] == dict.fromkeys(KEYS, 0.25)
 
 
-@given(raw=st.tuples(weight, weight, weight, weight).filter(any), metrics=st.tuples(unit, unit, unit, unit))
-@example(raw=(sys.float_info.max,) * 4, metrics=(1.0,) * 4)
-@example(raw=(5e-324, 5e-324, 0.0, 0.0), metrics=(1.0, 0.0, 0.0, 0.0))
+@pytest.mark.parametrize(("threshold", "passes"), [("1e-400", False), ("5e-324", False), ("0", True), ("-0", True)])
+def test_zero_grounding_only_passes_an_explicit_zero_threshold(threshold, passes):
+    admitted = RAGAnswerQualityRecipe().normalize_run_config({**CONFIG, "grounding_threshold": threshold})
+    with patch.object(execution, "_generate_answer_for_candidate", return_value="Unrelated."):
+        report_inputs = _execute(admitted)["metadata"]["recipe_report_inputs"]
+    candidate = report_inputs["candidate_results"][0]
+    report = RAGAnswerQualityRecipe().build_report(**report_inputs)
+    for metrics in (
+        candidate["sample_results"][0]["metrics"], candidate["metrics"], report["candidates"][0]["metrics"],
+    ):
+        assert metrics["grounding"] == 0
+        assert metrics["grounding_gate_passed"] is passes
+
+
+def scoring_examples():
+    """Generate reproducible finite cases spanning subnormals through maximum weights."""
+    yield pytest.param((sys.float_info.max,) * 4, (1.0,) * 4, id="overflowing-total")
+    yield pytest.param((4.0, 3.0, 2.0, 1.0), (0.9, 0.2, 0.75, 0.125), id="ordinary")
+    yield pytest.param((5e-324, 5e-324, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), id="subnormal")
+    for seed in range(100):
+        rng = random.Random(seed)  # nosec B311 - fixed seeds reproduce numerical test vectors
+        weights = [rng.choice((0.0, rng.random(), math.ldexp(rng.random(), rng.randint(-1074, 1024)))) for _ in KEYS]
+        if not any(weights):
+            weights[0] = 1.0
+        metrics = [rng.choice((0.0, 1.0, rng.random(), math.ldexp(rng.random(), rng.randint(-1074, 0)))) for _ in KEYS]
+        yield pytest.param(weights, metrics, id=f"finite-{seed}")
+
+
+@pytest.mark.parametrize(("raw", "metrics"), scoring_examples())
 def test_finite_weights_produce_the_same_bounded_scores_across_recipe_paths(raw, metrics):
     config = {**CONFIG, "weights": dict(zip(KEYS, raw))}
     admitted = RAGAnswerQualityRecipe().normalize_run_config(config)
