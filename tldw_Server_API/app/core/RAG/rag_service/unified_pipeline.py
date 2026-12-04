@@ -2448,7 +2448,7 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
 
             # ========== PRODUCTION DEFAULTS (env-based) ==========
             # If running in production, enable stricter guardrails by default
-            _query_prep.apply_guardrail_defaults(rcfg, state)
+            await _query_prep.apply_guardrail_defaults(rcfg, state)
 
             # ========== QUERY EXPANSION ==========
             await _query_prep.run_query_expansion(rcfg, state)
