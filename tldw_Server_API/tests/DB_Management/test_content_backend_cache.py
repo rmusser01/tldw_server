@@ -288,6 +288,8 @@ def test_content_backend_cache_includes_password_and_sslmode(monkeypatch) -> Non
         return obj
 
     monkeypatch.delenv("TLDW_CONTENT_DB_BACKEND", raising=False)
+    monkeypatch.delenv("TLDW_CONTENT_PG_DSN", raising=False)
+    monkeypatch.delenv("POSTGRES_TEST_DSN", raising=False)
     monkeypatch.delenv("TLDW_CONTENT_PG_PASSWORD", raising=False)
     monkeypatch.delenv("TLDW_PG_PASSWORD", raising=False)
     monkeypatch.delenv("POSTGRES_TEST_PASSWORD", raising=False)
