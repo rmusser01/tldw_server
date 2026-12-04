@@ -11,8 +11,13 @@ from pathlib import Path
 from typing import Dict, Any, List
 from unittest.mock import patch, MagicMock
 
-# Set test API key for single-user mode
-os.environ["SINGLE_USER_API_KEY"] = "test-api-key-that-is-long-enough"
+
+@pytest.fixture(scope="module", autouse=True)
+def _single_user_api_key():
+    """Test API key for single-user mode, restored when the module ends (TASK-13950.229)."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("SINGLE_USER_API_KEY", "test-api-key-that-is-long-enough")
+        yield
 
 from fastapi.testclient import TestClient
 from fastapi import FastAPI
