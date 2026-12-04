@@ -56,7 +56,16 @@ acp_prompt_only: true
 """
 TEXT = ("probe final ", "reply.")
 MARKERS = ("history-user-17379", "history-assistant-17379", "probe-prompt-17379")
-OBSERVATIONS = ("jobs_completed", "runner_created", "synthetic_text_received", "runner_close_ack", "container_absent")
+OBSERVATIONS = (
+    "jobs_completed",
+    "runner_created",
+    "synthetic_text_received",
+    "runner_close_ack",
+    "container_absent",
+    "authenticated_api_attach",
+    "authenticated_api_prompt",
+    "api_denied_untrusted_user",
+)
 PROTOCOL_FAILURES = frozenset(
     {
         "runner_attach_failed",
@@ -65,6 +74,7 @@ PROTOCOL_FAILURES = frozenset(
         "runner_prompt_failed",
         "runner_session_close_failed",
         "runner_detach_failed",
+        "owner_api_probe_failed",
     }
 )
 SessionProbe = Callable[["ACPStdioClient", str], Awaitable[None]]
@@ -395,6 +405,10 @@ def _stage_assets(root: Path) -> dict[str, str]:
 def _protocol_phase(reason: str) -> Iterator[None]:
     try:
         yield
+    except ProofBlocked as exc:
+        if str(exc) in PROTOCOL_FAILURES:
+            raise
+        raise ProofBlocked(reason) from None
     except Exception:  # noqa: BLE001 - discard all raw ACP and callback details at the proof boundary.
         raise ProofBlocked(reason) from None
 
@@ -432,6 +446,7 @@ async def _runner(
             session_id = result["sessionId"]
             if not isinstance(session_id, str) or not 0 < len(session_id) <= 256:
                 raise ProofBlocked("invalid_session_identity")
+            _write_new(root / "session.json", json.dumps({"session_id": session_id}))
         observations["runner_created"] = True
         prompted = False
         try:
@@ -466,6 +481,11 @@ async def _text_probe(client: ACPStdioClient, session_id: str) -> None:
     expected = "".join(TEXT)
     seen = ""
     valid = True
+    response_seen = False
+
+    def response_received() -> None:
+        nonlocal response_seen
+        response_seen = True
 
     async def observe(msg: ACPMessage) -> None:
         nonlocal seen, valid
@@ -477,27 +497,96 @@ async def _text_probe(client: ACPStdioClient, session_id: str) -> None:
             return
         content = update.get("content", {})
         text = content.get("text")
-        if content.get("type") != "text" or not isinstance(text, str) or len(seen) + len(text) > len(expected):
+        if (
+            response_seen
+            or content.get("type") != "text"
+            or not isinstance(text, str)
+            or len(seen) + len(text) > len(expected)
+        ):
             valid = False
         elif valid:
             seen += text
 
     client.set_notification_handler(observe)
-    response = await client.call(
-        "session/prompt",
-        {
-            "sessionId": session_id,
-            "prompt": [
-                {
-                    "type": "text",
-                    "text": "Synthetic history:\nUser: history-user-17379\nAssistant: history-assistant-17379",
-                },
-                {"type": "text", "text": "probe-prompt-17379: reply with text only, without tools."},
-            ],
-        },
-    )
-    if not valid or seen != expected or response.result.get("stopReason") != "end_turn":
-        raise ProofBlocked("unexpected_synthetic_turn")
+    try:
+        response = await client.call(
+            "session/prompt",
+            {
+                "sessionId": session_id,
+                "prompt": [
+                    {
+                        "type": "text",
+                        "text": "Synthetic history:\nUser: history-user-17379\nAssistant: history-assistant-17379",
+                    },
+                    {"type": "text", "text": "probe-prompt-17379: reply with text only, without tools."},
+                ],
+            },
+            on_response_received=response_received,
+        )
+        if not response_seen or not valid or seen != expected or response.result.get("stopReason") != "end_turn":
+            raise ProofBlocked("unexpected_synthetic_turn")
+    finally:
+        client.set_notification_handler(None)
+
+
+async def _authenticated_turn(
+    root: Path, client: ACPStdioClient, session_id: str, *, job_owner_id: int
+) -> dict[str, bool]:
+    from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+    from tldw_Server_API.app.core.Agent_Client_Protocol.owner_transport import OwnerCommand
+    from tldw_Server_API.tests.Chat_Macros.acp_proof_auth import ProbeRequestError, api_probe
+
+    prompted = False
+    receipt_path = root / "session.json"
+
+    async def current_owner(user_id: int, command: OwnerCommand) -> bool:
+        return (
+            user_id == job_owner_id
+            and client.is_running
+            and not command.params
+            and command.method in {"lookup", "prompt"}
+            and json.loads(_read(receipt_path)) == {"session_id": command.session_id}
+        )
+
+    async def dispatch(command: OwnerCommand) -> dict[str, object]:
+        nonlocal prompted
+        if command.method == "lookup":
+            return {"session_id": session_id}
+        if command.method != "prompt" or prompted:
+            raise LinkedACPError("unsupported_owner_command")
+        prompted = True
+        await _text_probe(client, session_id)
+        return {"expected_text_received": True}
+
+    with _protocol_phase("owner_api_probe_failed"):
+        async with api_probe(
+            root,
+            session_id,
+            current_owner=current_owner,
+            dispatch=dispatch,
+            owner_id=RuntimeReceipt.load(root).operation_id,
+        ) as api:
+            if api.api_pid == os.getpid() or api.owner_user_id != job_owner_id:
+                raise ProofBlocked("owner_api_probe_failed")
+            if await api.request("lookup", operation_id="lookup") != {"session_id": session_id}:
+                raise ProofBlocked("owner_api_probe_failed")
+            try:
+                await api.request("prompt", operation_id="wrong-user", access_token=api.issue_access(other_user=True))
+            except ProbeRequestError as exc:
+                if exc.status_code not in {401, 403}:
+                    raise
+            else:
+                raise ProofBlocked("owner_api_probe_failed")
+            if prompted or await api.request("prompt", operation_id="prompt") != {"expected_text_received": True}:
+                raise ProofBlocked("owner_api_probe_failed")
+            if not prompted:
+                raise ProofBlocked("owner_api_probe_failed")
+    return {
+        "authenticated_api_attach": True,
+        "authenticated_api_prompt": True,
+        "api_denied_untrusted_user": True,
+        "synthetic_text_received": True,
+    }
 
 
 async def run_proof_worker(root: Path, *, on_session: SessionProbe | None = None) -> None:
@@ -531,8 +620,12 @@ async def run_proof_worker(root: Path, *, on_session: SessionProbe | None = None
                 try:
                     async with _runner(root, docker, observations) as (client, session_id):
                         async with asyncio.timeout(30):
-                            await (on_session or _text_probe)(client, session_id)
-                        observations["synthetic_text_received"] = on_session is None
+                            if on_session is not None:
+                                await on_session(client, session_id)
+                            else:
+                                observations.update(
+                                    await _authenticated_turn(root, client, session_id, job_owner_id=1)
+                                )
                 except RuntimeRecoveryRequired:
                     reason = "runtime_recovery_required"
                     raise ProofBlocked(reason) from None
@@ -548,7 +641,11 @@ async def run_proof_worker(root: Path, *, on_session: SessionProbe | None = None
             stored = jm.get_job(job["id"], owner_user_id="1")
             if stored and stored.get("uuid") == job["uuid"] and stored.get("status") == "completed":
                 observations["jobs_completed"] = True
-                reason = "owner_proof_unimplemented"
+                reason = (
+                    "full_stage1_unqualified"
+                    if observations["authenticated_api_prompt"]
+                    else "owner_proof_unimplemented"
+                )
         except RuntimeRecoveryRequired:
             reason = "runtime_recovery_required"
         except ProofBlocked as exc:
@@ -651,6 +748,7 @@ def run_runtime_proof(profile_key: str, evidence_path: Path) -> dict[str, bool]:
         reason = result["reason"]
         if reason in PROTOCOL_FAILURES or reason in {
             "owner_proof_unimplemented",
+            "full_stage1_unqualified",
             "runtime_probe_failed",
             "runtime_recovery_required",
             "worker_outcome_unknown",

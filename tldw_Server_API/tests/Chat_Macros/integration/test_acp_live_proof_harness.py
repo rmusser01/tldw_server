@@ -350,6 +350,8 @@ async def test_runner_reports_only_primary_protocol_phase(tmp_path, monkeypatch,
     }[failure]
     with pytest.raises(h.ProofBlocked, match=f"^{phase}$"):
         async with h._runner(tmp_path, docker, observations) as (client, session_id):
+            receipt = json.loads((tmp_path / "session.json").read_text())
+            assert receipt == {"session_id": session_id}
             await client.call("session/prompt", {"sessionId": session_id})
 
     assert observations["runner_close_ack"] is False
@@ -382,3 +384,66 @@ async def test_real_jobs_worker_consumes_once_without_promoting_fake_session(tmp
     assert entered == [True]
     assert result["reason"] == "runtime_recovery_required"
     assert result["observations"]["synthetic_text_received"] is False
+
+
+async def test_jobs_worker_routes_the_created_session_through_the_authenticated_api(tmp_path, monkeypatch):
+    h = _harness()
+    docker = FakeDocker(tmp_path)
+    client = object()
+    (tmp_path / "assets").mkdir()
+    monkeypatch.setattr(h, "_validate_assets", lambda _assets: {})
+    monkeypatch.setattr(h.Docker, "from_environment", lambda _root: docker)
+
+    @asynccontextmanager
+    async def fake_runner(_root, _docker, _observations):
+        yield client, "existing-session"
+
+    async def authenticated_turn(root, owned_client, session_id, *, job_owner_id):
+        assert (root, owned_client, session_id) == (tmp_path, client, "existing-session")
+        assert job_owner_id == 1
+        return {"authenticated_api_attach": True, "authenticated_api_prompt": True}
+
+    monkeypatch.setattr(h, "_runner", fake_runner)
+    monkeypatch.setattr(h, "_authenticated_turn", authenticated_turn, raising=False)
+    await h.run_proof_worker(tmp_path)
+
+    result = json.loads((tmp_path / "worker-result.json").read_text())
+    assert result["observations"]["jobs_completed"] is True
+    assert result["observations"]["authenticated_api_attach"] is True
+    assert result["observations"]["authenticated_api_prompt"] is True
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_real_turn_probe_requires_all_text_before_response_frame(late):
+    h = _harness()
+
+    class Client:
+        def set_notification_handler(self, handler):
+            self.handler = handler
+
+        async def call(self, method, _params, *, on_response_received=None):
+            assert method == "session/prompt"
+            for index, text in enumerate(h.TEXT):
+                if index and late and on_response_received:
+                    on_response_received()
+                await self.handler(
+                    SimpleNamespace(
+                        method="session/update",
+                        params={
+                            "sessionId": "synthetic",
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": text},
+                            },
+                        },
+                    )
+                )
+            if not late and on_response_received:
+                on_response_received()
+            return SimpleNamespace(result={"stopReason": "end_turn"})
+
+    if late:
+        with pytest.raises(h.ProofBlocked, match="unexpected_synthetic_turn"):
+            await h._text_probe(Client(), "synthetic")
+    else:
+        await h._text_probe(Client(), "synthetic")

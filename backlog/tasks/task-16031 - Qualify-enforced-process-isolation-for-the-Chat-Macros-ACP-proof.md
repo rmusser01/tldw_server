@@ -1,7 +1,7 @@
 ---
 id: TASK-16031
 title: Qualify enforced process isolation for the Chat Macros ACP proof
-status: To Do
+status: In Progress
 labels:
 - acp
 - chat-macros
@@ -26,6 +26,8 @@ Stage 1 prerequisite for TASK-13379 under ADR-136. Native OpenCode 1.19.6 runs i
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR assessment: no new ADR for qualification against the existing ADR-136 isolation rules. Reassess if a candidate requires a durable new boundary.
+2026-12-04: requester authorized the next Stage 1 qualification attempt with subagent-driven development. Reuse the approved ADR-136 proof boundary, validate one pinned configuration, and keep Stage 2 unstarted until the full TASK-13379 runtime gate passes.
+Stopped at requester direction; draft handoff in Docs/Development/CHAT_MACROS_ACP_STAGE1_HANDOFF.md. Linux scratch turn succeeded with narrowly allowed process/cgroup metadata and trusted inline provider config. Authenticated composition failed with owner_api_probe_failed. Landlock integration is unfinished and review found proof-only AuthNZ configuration and lifecycle issues; no check certification or Stage 2.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

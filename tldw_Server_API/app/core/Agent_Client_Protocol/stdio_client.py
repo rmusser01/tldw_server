@@ -99,7 +99,7 @@ class ACPStdioClient:
     def set_request_handler(self, handler: RequestHandler) -> None:
         self._request_handler = handler
 
-    def set_notification_handler(self, handler: NotificationHandler) -> None:
+    def set_notification_handler(self, handler: NotificationHandler | None) -> None:
         self._notification_handler = handler
 
     @property
