@@ -872,7 +872,14 @@ def test_reprocess_embeddings_retries_mark_processed_conflicts(tmp_path, monkeyp
     assert not str(chunking_status).startswith("embeddings_error: ConflictError")
 
 
-def test_reprocess_refuses_an_unimplemented_provider_before_deleting(tmp_path, monkeypatch):
+def _reprocess_recording_writes(tmp_path, monkeypatch, *, provider: str, model: str, overrides=None):
+    """POST a reprocess with chunking and forced embeddings; return the response and the writes it made.
+
+    ``overrides`` replace the provider-override store after app startup, which loads the store itself.
+    """
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        set_llm_provider_overrides_cache_for_tests,
+    )
     from tldw_Server_API.app.main import app as fastapi_app
     from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
     from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
@@ -912,20 +919,48 @@ def test_reprocess_refuses_an_unimplemented_provider_before_deleting(tmp_path, m
 
     try:
         with TestClient(fastapi_app) as client:
+            if overrides is not None:
+                set_llm_provider_overrides_cache_for_tests(overrides)
             resp = client.post(
                 f"/api/v1/media/{media_id}/reprocess",
                 json={
                     "perform_chunking": True,
                     "generate_embeddings": True,
                     "force_regenerate_embeddings": True,
-                    "embedding_provider": "voyage",
-                    "embedding_model": "voyage-3",
+                    "embedding_provider": provider,
+                    "embedding_model": model,
                 },
             )
-            assert resp.status_code == 400, resp.text
-            assert resp.json()["detail"] == "Provider 'voyage' not implemented"
-            assert writes == []
     finally:
         fastapi_app.dependency_overrides.pop(get_request_user, None)
         fastapi_app.dependency_overrides.pop(get_auth_principal, None)
         fastapi_app.dependency_overrides.pop(get_media_db_for_user, None)
+    return resp, writes
+
+
+def test_reprocess_refuses_an_unimplemented_provider_before_deleting(tmp_path, monkeypatch):
+    resp, writes = _reprocess_recording_writes(tmp_path, monkeypatch, provider="voyage", model="voyage-3")
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"] == "Provider 'voyage' not implemented"
+    assert writes == []
+
+
+def test_reprocess_refuses_an_admin_denied_model_before_deleting(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverride
+
+    model = "sentence-transformers/all-MiniLM-L6-v2"
+    resp, writes = _reprocess_recording_writes(
+        tmp_path,
+        monkeypatch,
+        provider="huggingface",
+        model=model,
+        overrides={"huggingface": LLMProviderOverride(provider="huggingface", denied_models=[model])},
+    )
+
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == {
+        "error_code": "model_denied",
+        "message": "The selected model is disabled by administrator policy.",
+    }
+    assert writes == []
