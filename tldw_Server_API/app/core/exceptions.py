@@ -1405,6 +1405,15 @@ class RecipeEnqueueError(RuntimeError):
         self.error_code = error_code
 
 
+class RecipeGenerationConfigError(ValueError):
+    """Public validation error for unsupported RAG candidate generation settings."""
+
+    message = "run_config.candidates[].generation_config accepts only a finite numeric temperature from 0 to 2."
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
 class WritingAnnotationReviewEnqueueError(RuntimeError):
     """Raised when a manuscript scene annotation review cannot be queued."""
 
