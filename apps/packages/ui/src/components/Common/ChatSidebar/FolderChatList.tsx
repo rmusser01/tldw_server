@@ -16,7 +16,7 @@ import { useStoreMessageOption } from "@/store/option"
 import { useSelectServerChat } from "@/hooks/chat/useSelectServerChat"
 import { tldwClient, type ServerChatSummary } from "@/services/tldw/TldwApiClient"
 import { cn } from "@/libs/utils"
-import { describeChatFolderCreateRequestError, describeChatFolderOpenRequestError } from "@/utils/server-error-message"
+import { describeChatFolderCreateRequestError, describeChatFolderOpenRequestError, describeChatOrganizationLoadError } from "@/utils/server-error-message"
 
 interface FolderChatListProps {
   className?: string
@@ -50,6 +50,7 @@ export function FolderChatList({ className, onConversationSelected, owner,
   const [newFolderModalOpen, setNewFolderModalOpen] = useState(false)
   const [newFolderName, setNewFolderName] = useState("")
   const [isCreating, setIsCreating] = useState(false)
+  const [refusedOperation, setRefusedOperation] = useState<FolderOperation | null>(null)
   const selectServerChat = useSelectServerChat()
   const folderData = useFolderStore(useShallow(state => ({
       folders: state.folders, keywords: state.keywords, folderKeywordLinks: state.folderKeywordLinks,
@@ -89,7 +90,13 @@ export function FolderChatList({ className, onConversationSelected, owner,
   const refresh = React.useCallback(async () => {
     if (!operation?.isCurrent()) return
     const result = await refreshFromServer(operation)
-    if (result === "scope-changed" && operation.isCurrent()) onRetryVerification?.()
+    if (!operation.isCurrent()) return
+    if (result === "scope-changed") {
+      setRefusedOperation(operation)
+      onRetryVerification?.()
+    } else {
+      setRefusedOperation((refused) => refused === operation ? null : refused)
+    }
   }, [operation, refreshFromServer, onRetryVerification])
   useEffect(() => { void refresh() }, [refresh])
 
@@ -223,6 +230,11 @@ export function FolderChatList({ className, onConversationSelected, owner,
   }
   const organizationFailed = serverDataScope === operation && !!operation?.isCurrent() && !isLoading &&
     (error || folderApiAvailable === false)
+  const readError = (serverDataScope === operation && error) ||
+    (operation && refusedOperation === operation ? createServicePromptScopeChangedError() : null)
+  const organizationLoadCopy = readError
+    ? describeChatOrganizationLoadError(readError, t, "folders")
+    : t("common:chatSidebar.folderLoadError", "Unable to load folders for this account.")
 
   if (!isConnected) return <div className={cn("py-8 text-center", className)}>
     <Empty description={t("common:chatSidebar.foldersRequireConnection")} />
@@ -235,8 +247,8 @@ export function FolderChatList({ className, onConversationSelected, owner,
 
   return <div className={cn("flex flex-col", className)}>
     {organizationFailed || (!ready && !isLoading) ? <div className="space-y-2 px-3 py-4">
-      <p role="alert">{folderApiAvailable === false ? t("common:chatSidebar.foldersUnavailable", "Folders are unavailable on this server.")
-        : t("common:chatSidebar.folderLoadError", "Unable to load folders for this account.")}</p>
+      <p role="alert">{serverDataScope === operation && folderApiAvailable === false ? t("common:chatSidebar.foldersUnavailable", "Folders are unavailable on this server.")
+        : organizationLoadCopy}</p>
       <Button onClick={refresh}>{t("common:retry")}</Button>
     </div> : null}
     {isLoading && serverDataScope === operation ? <Skeleton active paragraph={{ rows: 4 }} /> : null}
@@ -265,7 +277,7 @@ export function FolderChatList({ className, onConversationSelected, owner,
       okButtonProps={{ loading: isCreating, disabled: !newFolderName.trim() || !canManage }} title={t("common:newFolder")}>
       <Input aria-label={t("common:folderName")} placeholder={t("common:folderName")} value={newFolderName}
         onChange={event => setNewFolderName(event.target.value)} onPressEnter={handleCreateFolder} autoFocus />
-      {!ready && !isLoading && !isCreating ? <div className="mt-3 space-y-2"><p role="alert">{t("common:chatSidebar.folderLoadError", "Unable to load folders for this account.")}</p>
+      {!ready && !isLoading && !isCreating ? <div className="mt-3 space-y-2"><p role="alert">{organizationLoadCopy}</p>
         <Button onClick={refresh}>{t("common:retry")}</Button></div> : null}
     </Modal>
   </div>

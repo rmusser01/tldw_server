@@ -479,6 +479,8 @@
     "checkDeviceHistory": "Check device history and try again.",
     "deviceChatLoadFailed": "Could not open this chat on this device.",
     "chatFolderOpenFailed": "Could not open this chat.",
+    "chatFoldersLoadFailed": "Could not load folders.",
+    "chatTagsLoadFailed": "Could not load tags.",
     "chatExportFailed": "Could not export this chat.",
     "chatExportAccountUnverified": "Could not verify the active account. Try exporting again.",
     "chatExportDeviceReadFailed": "Could not read this chat on this device. Check device history and try again.",

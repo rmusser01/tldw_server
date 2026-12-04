@@ -4,8 +4,9 @@ import type { TreeProps } from "antd"
 import { Folder, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useFolderStore, type FolderOperation } from "@/store/folder"
-import { describeChatFolderCreateRequestError, describeChatOrganizationRequestErrors } from "@/utils/server-error-message"
+import { describeChatFolderCreateRequestError, describeChatOrganizationLoadError, describeChatOrganizationRequestErrors } from "@/utils/server-error-message"
 import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import { useFolderPickerRead } from "./useFolderPickerRead"
 
 type FolderPickerModalProps = {
   open: boolean
@@ -67,15 +68,11 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
     createFolder,
     refreshFromServer
   } = useFolderStore()
+  const { refresh, scopeRefusal } = useFolderPickerRead({ open, operation: scopedOperation, isCurrent, refreshFromServer })
   // A captured picker works only on the snapshot it read for its account.
   const ready = scopedOperation
-    ? serverDataScope === scopedOperation && isCurrent() && !isLoading && !error && folderApiAvailable === true
+    ? serverDataScope === scopedOperation && isCurrent() && !isLoading && !error && !scopeRefusal && folderApiAvailable === true
     : !isLoading
-
-  // Read once per picker lifetime. A scoped refresh resets availability while loading.
-  React.useEffect(() => {
-    if (open && isCurrent()) void refreshFromServer(scopedOperation)
-  }, [open, refreshFromServer, scopedOperation, isCurrent])
 
   // Pre-select the folders that already contain this conversation, once their
   // memberships are known.
@@ -145,7 +142,7 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
     if (!isCurrent()) return
     const feedback = describeChatFolderCreateRequestError(failure, t)
     message.error(feedback.copy)
-    if (feedback.checkList) void refreshFromServer(scopedOperation)
+    if (feedback.checkList) void refresh()
   }
 
   const handleSave = async () => {
@@ -176,7 +173,7 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
       if (failures.length > 0) {
         const feedback = describeChatOrganizationRequestErrors(failures, t, "folders", { saved, total: changes.length })
         message.error(feedback.copy)
-        if (feedback.checkList) void refreshFromServer(scopedOperation)
+        if (feedback.checkList) void refresh()
         return
       }
       onSuccess?.()
@@ -188,14 +185,15 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
 
   const renderContent = () => {
     if (scopedOperation && !ready && !(serverDataScope === scopedOperation && folderApiAvailable === false)) {
-      if (isLoading) return <div className="flex items-center justify-center py-8"><Spin /></div>
+      if (serverDataScope === scopedOperation && isLoading) return <div className="flex items-center justify-center py-8"><Spin /></div>
+      const readError = scopeRefusal ?? (serverDataScope === scopedOperation ? error : null)
       return <div role="status" className="space-y-3">
-        <p>{error
-          ? t("sidepanel:multiSelect.organizationLoadError", "Unable to load folders and tags for this account.")
+        <p>{readError
+          ? describeChatOrganizationLoadError(readError, t, "folders")
           : t("sidepanel:multiSelect.organizationRefreshRequired", "Refresh folders and tags for this account.")}</p>
-        <Button onClick={() => { if (isCurrent()) void refreshFromServer(scopedOperation) }}>
+        {!scopeRefusal && <Button onClick={() => void refresh()}>
           {t("common:retry", "Retry")}
-        </Button>
+        </Button>}
       </div>
     }
     if (folderApiAvailable === false) {

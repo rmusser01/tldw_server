@@ -330,6 +330,17 @@ export const describeChatFolderCreateRequestError = (error: unknown, translate: 
   return { copy: `${summary} ${translateRequestRecovery(recovery, translate)}`, checkList: recovery === "reviewChatFolderCreate" }
 }
 
+export const describeChatOrganizationLoadError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  target: "folders" | "tags"
+): string => {
+  const summary = target === "folders"
+    ? translate("common:requestError.chatFoldersLoadFailed", { defaultValue: "Could not load folders." })
+    : translate("common:requestError.chatTagsLoadFailed", { defaultValue: "Could not load tags." })
+  return formatServerRequestErrorToast(error, summary, translate)
+}
+
 export const describeChatOrganizationRequestErrors = (
   errors: readonly unknown[],
   translate: RequestErrorTranslator,

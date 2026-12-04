@@ -5,7 +5,8 @@ import { Folder, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { shallow } from "zustand/shallow"
 import { useFolderStore, type FolderTreeNode, type FolderOperation } from "@/store/folder"
-import { describeChatFolderCreateRequestError, describeChatOrganizationRequestErrors, getOrganizationRequestFailures } from "@/utils/server-error-message"
+import { describeChatFolderCreateRequestError, describeChatOrganizationLoadError, describeChatOrganizationRequestErrors, getOrganizationRequestFailures } from "@/utils/server-error-message"
+import { useFolderPickerRead } from "./useFolderPickerRead"
 import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 type BulkFolderPickerModalProps = {
@@ -67,12 +68,10 @@ export const BulkFolderPickerModal: React.FC<BulkFolderPickerModalProps> = ({
     shallow
   )
 
-  React.useEffect(() => {
-    if (open && isCurrent()) void refreshFromServer(scopedOperation)
-  }, [open, scopedOperation, refreshFromServer, isCurrent])
+  const { refresh, scopeRefusal } = useFolderPickerRead({ open, operation: scopedOperation, isCurrent, refreshFromServer })
 
   const ready = !scopedOperation || (serverDataScope === scopedOperation &&
-    isCurrent() && !isLoading && !error && folderApiAvailable === true)
+    isCurrent() && !isLoading && !error && !scopeRefusal && folderApiAvailable === true)
 
   React.useEffect(() => {
     setIsSaving(false)
@@ -134,7 +133,7 @@ export const BulkFolderPickerModal: React.FC<BulkFolderPickerModalProps> = ({
     if (!isCurrent()) return
     const feedback = describeChatFolderCreateRequestError(failure, t)
     message.error(feedback.copy)
-    if (feedback.checkList) void refreshFromServer(scopedOperation)
+    if (feedback.checkList) void refresh()
   }
 
   const handleClose = () => {
@@ -171,7 +170,7 @@ export const BulkFolderPickerModal: React.FC<BulkFolderPickerModalProps> = ({
     if (failures.length > 0) {
       const feedback = describeChatOrganizationRequestErrors(failures, t, "folders", { saved: results.length - failures.length, total: tasks.length })
       message.error(feedback.copy)
-      if (feedback.checkList) void refreshFromServer(scopedOperation)
+      if (feedback.checkList) void refresh()
       return
     }
     message.success(t("sidepanel:multiSelect.folderApplySuccess", "Folders applied to selected chats."))
@@ -181,14 +180,15 @@ export const BulkFolderPickerModal: React.FC<BulkFolderPickerModalProps> = ({
 
   const renderContent = () => {
     if (scopedOperation && !ready && !(serverDataScope === scopedOperation && folderApiAvailable === false)) {
-      if (isLoading) return <div className="flex items-center justify-center py-8"><Spin /></div>
+      if (serverDataScope === scopedOperation && isLoading) return <div className="flex items-center justify-center py-8"><Spin /></div>
+      const readError = scopeRefusal ?? (serverDataScope === scopedOperation ? error : null)
       return <div role="status" className="space-y-3">
-        <p>{error
-          ? t("sidepanel:multiSelect.organizationLoadError", "Unable to load folders and tags for this account.")
+        <p>{readError
+          ? describeChatOrganizationLoadError(readError, t, "folders")
           : t("sidepanel:multiSelect.organizationRefreshRequired", "Refresh folders and tags for this account.")}</p>
-        <Button onClick={() => { if (isCurrent()) void refreshFromServer(scopedOperation) }}>
+        {!scopeRefusal && <Button onClick={() => void refresh()}>
           {t("common:retry", "Retry")}
-        </Button>
+        </Button>}
       </div>
     }
     if (folderApiAvailable === false) {
