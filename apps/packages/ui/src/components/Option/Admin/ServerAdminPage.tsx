@@ -32,6 +32,7 @@ import {
   sanitizeAdminErrorMessage
 } from "./admin-error-utils"
 import { AdminAudioInstallerCard } from "./AdminAudioInstallerCard"
+import { formatAdminDateTime } from "./admin-format"
 import {
   PermissionNotice,
   RecoveryCallout,
@@ -466,7 +467,12 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
               {" "}
               <Badge variant="danger">{t("settings:admin.users.lockedLabel", "Locked")}</Badge>
               <span className="sr-only">
-                {t("settings:admin.users.lockedSince", "since {{time}}", { time: record.security_locked_at })}
+                {t("settings:admin.users.lockedSince", "since {{time}}", {
+                  // Intl's formatter throws on an invalid date: an unreadable time is shown as it is.
+                  time: Number.isNaN(Date.parse(record.security_locked_at))
+                    ? record.security_locked_at
+                    : formatAdminDateTime(record.security_locked_at)
+                })}
               </span>
             </>
           ) : null}
