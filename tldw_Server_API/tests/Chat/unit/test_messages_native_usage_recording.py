@@ -196,7 +196,8 @@ async def test_mounted_native_stream_delivers_decoded_frames_incrementally(
         lambda _: httpx.Response(200, headers={"Content-Encoding": encoding}, stream=ProviderStream())
     )
     monkeypatch.setattr(
-        messages_endpoint._http_client, "create_async_client", lambda **_: httpx.AsyncClient(transport=provider)
+        "tldw_Server_API.app.core.http_client.create_async_client",
+        lambda **_: httpx.AsyncClient(transport=provider),
     )
     async def observe_send(scope, receive, send):
         async def observe(message):
@@ -218,7 +219,8 @@ async def test_mounted_native_stream_delivers_decoded_frames_incrementally(
 async def test_native_provider_rejection_precedes_sse_headers(rows, monkeypatch, messages_app, path):
     provider = httpx.MockTransport(lambda _: httpx.Response(429))
     monkeypatch.setattr(
-        messages_endpoint._http_client, "create_async_client", lambda **_: httpx.AsyncClient(transport=provider)
+        "tldw_Server_API.app.core.http_client.create_async_client",
+        lambda **_: httpx.AsyncClient(transport=provider),
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=messages_app), base_url="http://test") as client:
         response = await client.post(path, json=STREAM_REQUEST)
@@ -248,14 +250,13 @@ async def test_native_asgi_disconnect_releases_preflight_and_credentials(
             await asyncio.sleep(0)
             closed.append("upstream")
 
-    class Runtime(_Runtime):
-        async def close(self):
-            closed.append("credentials")
+    async def close_credentials(_self):
+        closed.append("credentials")
 
     transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=ProviderStream()))
     client = httpx.AsyncClient(transport=transport)
-    monkeypatch.setattr(messages_endpoint._http_client, "create_async_client", lambda **_: client)
-    monkeypatch.setattr(messages_endpoint, "ProviderCredentialRuntime", Runtime)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.create_async_client", lambda **_: client)
+    monkeypatch.setattr(_Runtime, "close", close_credentials)
 
     async def send(message):
         if message["type"] == disconnect_after:
