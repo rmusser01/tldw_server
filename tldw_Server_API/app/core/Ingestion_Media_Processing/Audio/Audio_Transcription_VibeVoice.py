@@ -33,10 +33,6 @@ from tldw_Server_API.app.core.exceptions import (
     STTTranscriptionError,
     TranscriptionCancelled,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.local_asr_waveform import (
-    load_mono_waveform,
-    maybe_resample_waveform,
-)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
     PLANNED_STT_TRANSCRIPTION_FAILURE,
     SttAudioEgress,
@@ -45,6 +41,10 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_con
     _normalize_audio_endpoint,
     actual_execution_from_route,
     raise_for_planned_stt_sentinel,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_local_waveform import (
+    load_mono_waveform,
+    maybe_resample_waveform,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
