@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import Form, HTTPException, status
 from loguru import logger
@@ -22,6 +22,27 @@ try:
     HTTP_422_UNPROCESSABLE = status.HTTP_422_UNPROCESSABLE_CONTENT
 except AttributeError:  # Starlette < 0.27
     HTTP_422_UNPROCESSABLE = status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+def _raise_add_media_validation_error(exc: ValidationError) -> NoReturn:
+    errors = exc.errors()
+    field_errors = set()
+    for error in errors:
+        ctx = error.get("ctx")
+        if isinstance(ctx, dict):
+            error["ctx"] = {
+                key: str(value) if isinstance(value, Exception) else value for key, value in ctx.items()
+            }
+        # Only the top-level form field and code are safe to log. Group
+        # repeated list-item errors and bound the number of diagnostics.
+        if len(field_errors) < 8:
+            location = error["loc"]
+            field_errors.add((location[0] if location else "form", error["type"]))
+    logger.warning("Media form validation failed (field, code): {}", sorted(field_errors))
+    raise HTTPException(
+        status_code=HTTP_422_UNPROCESSABLE,
+        detail=errors,
+    ) from exc
 
 
 async def get_add_media_form(
@@ -431,24 +452,7 @@ async def get_add_media_form(
         )
         return form_instance
     except ValidationError as exc:
-        errors = exc.errors()
-        field_errors = set()
-        for error in errors:
-            ctx = error.get("ctx")
-            if isinstance(ctx, dict):
-                error["ctx"] = {
-                    key: str(value) if isinstance(value, Exception) else value for key, value in ctx.items()
-                }
-            # Only the top-level form field and code are safe to log. Group
-            # repeated list-item errors and bound the number of diagnostics.
-            if len(field_errors) < 8:
-                location = error["loc"]
-                field_errors.add((location[0] if location else "form", error["type"]))
-        logger.warning("Media form validation failed (field, code): {}", sorted(field_errors))
-        raise HTTPException(
-            status_code=HTTP_422_UNPROCESSABLE,
-            detail=errors,
-        ) from exc
+        _raise_add_media_validation_error(exc)
     except HTTPException:
         raise
     except Exception as exc:
