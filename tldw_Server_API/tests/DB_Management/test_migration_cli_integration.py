@@ -8,6 +8,7 @@ import sys
 import uuid
 from collections.abc import Iterator
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -284,6 +285,17 @@ def sqlite_workflows_db(tmp_path: Path) -> Path:
     db_path = tmp_path / "workflows_source.db"
     wf_db = WorkflowsDatabase(str(db_path))
 
+    definition = {
+        "name": "Workflow Migration", "version": 1,
+        "steps": [{
+            "id": "step-1", "type": "deep_research_wait",
+            "config": {"run_id": "research-run", "save_artifact": False, "include_bundle": False},
+        }],
+    }
+    wait_payload = {
+        "__status__": "waiting_human", "reason": "research_checkpoint", "run_id": "research-run",
+        "research_checkpoint_id": "checkpoint", "research_checkpoint_type": "sources_review", "active_poll_seconds": 3.5,
+    }
     definition_id = wf_db.create_definition(
         tenant_id="tenant-wf",
         name="Workflow Migration",
@@ -292,7 +304,7 @@ def sqlite_workflows_db(tmp_path: Path) -> Path:
         visibility="private",
         description="Migrated definition",
         tags=["wf"],
-        definition={"name": "Workflow Migration", "version": 1, "steps": []},
+        definition=definition,
     )
 
     run_id = "wf-run-source"
@@ -303,7 +315,7 @@ def sqlite_workflows_db(tmp_path: Path) -> Path:
         inputs={},
         workflow_id=definition_id,
         definition_version=1,
-        definition_snapshot={"name": "Workflow Migration", "version": 1, "steps": []},
+        definition_snapshot=definition,
         idempotency_key="wf-idem",
         session_id="wf-session",
     )
@@ -320,13 +332,12 @@ def sqlite_workflows_db(tmp_path: Path) -> Path:
         run_id=run_id,
         step_id="step-1",
         name="Step",
-        step_type="prompt",
-        inputs={"config": {"prompt": "Hi"}},
+        step_type="deep_research_wait",
     )
     wf_db.complete_step_run(
         step_run_id="wf-step",
-        status="succeeded",
-        outputs={"response": "Hi"},
+        status="waiting_human",
+        outputs=wait_payload,
     )
     wf_db.add_artifact(
         artifact_id="wf-artifact",
@@ -336,6 +347,28 @@ def sqlite_workflows_db(tmp_path: Path) -> Path:
         type="text",
         uri="s3://bucket/wf.txt",
         metadata={"origin": "sqlite"},
+    )
+    for number in (1, 2):
+        attempt = wf_db.create_step_attempt(
+            tenant_id="tenant-wf", run_id=run_id, step_run_id="wf-step", step_id="step-1",
+            attempt_number=number, metadata={"attempt": number},
+        )
+        wf_db.complete_step_attempt(
+            attempt_id=attempt, status="failed" if number == 1 else "waiting_human",
+            retryable=number == 1, error_summary="timeout" if number == 1 else None,
+        )
+    wf_db.update_run_status(run_id, "waiting_human", status_reason="research_checkpoint", outputs=wait_payload)
+    wf_db.upsert_research_wait_link(
+        wait_id="wf-wait", tenant_id="tenant-wf", workflow_run_id=run_id, step_id="step-1",
+        research_run_id="research-run", checkpoint_id="checkpoint", checkpoint_type="sources_review",
+        wait_status="waiting", wait_payload=wait_payload, active_poll_seconds=3.5,
+    )
+    wf_db.enqueue_webhook_dlq(
+        tenant_id="tenant-wf", run_id=run_id, url="https://example.org/hook",
+        body={"event": "suspended"}, last_error="unavailable",
+    )
+    wf_db.update_webhook_dlq_failure(
+        dlq_id=1, last_error="retry", attempts=2, next_attempt_at_iso="2020-01-01T00:00:00+00:00",
     )
     wf_db.close_connection()
     return db_path
@@ -536,6 +569,7 @@ def workflow_target(temp_postgres_config: DatabaseConfig) -> Iterator[WorkflowTa
     [
         ("DROP TABLE workflow_artifacts", "workflow_artifacts"),
         ("ALTER TABLE workflow_runs RENAME COLUMN run_id TO old_id", "workflow_runs"),
+        ("ALTER TABLE workflow_research_waits RENAME COLUMN checkpoint_id TO old_id", "workflow_research_waits"),
     ],
 )
 def test_workflow_import_preflights_schema(
@@ -569,7 +603,7 @@ def test_workflow_import_preflights_schema(
 def _workflow_target_rows(backend: DatabaseBackend) -> dict[str, list[dict]]:
     tables = (
         "workflows", "workflow_runs", "workflow_step_runs", "workflow_events", "workflow_artifacts",
-        "workflow_step_attempts", "workflow_research_waits",
+        "workflow_step_attempts", "workflow_research_waits", "workflow_webhook_dlq", "workflow_event_counters",
     )
     return {
         table: backend.execute(f'SELECT * FROM "{table}" ORDER BY 1').rows  # nosec B608
@@ -604,14 +638,14 @@ def test_workflow_import_preserves_all_target_rows_on_failure(
         backend.execute(
             "INSERT INTO workflow_step_attempts "
             "(attempt_id,tenant_id,run_id,step_run_id,step_id,attempt_number,status,started_at) "
-            "VALUES ('attempt','tenant-wf','wf-run-source','wf-step','step-1',1,'succeeded',now())",
+            "VALUES ('attempt','tenant-wf','wf-run-source','wf-step','step-1',3,'succeeded',now())",
             connection=conn,
         )
         backend.execute(
             "INSERT INTO workflow_research_waits "
             "(wait_id,tenant_id,workflow_run_id,step_id,research_run_id,checkpoint_id,checkpoint_type,"
             "wait_status,wait_payload_json,created_at,updated_at) "
-            "VALUES ('wait','tenant-wf','wf-run-source','step-1','research','check','review','waiting','{}',now(),now())",
+            "VALUES ('wait','tenant-wf','wf-run-source','other-step','research','check','review','waiting','{}',now(),now())",
             connection=conn,
         )
         # Schema bootstrap would recreate this index. Its DDL must also roll back.
@@ -691,7 +725,10 @@ def test_workflow_import_excludes_concurrent_destination_writers(
 
     def check_writer_locks(self, query, params_list, connection=None):
         if not checked:
-            for table in ("workflows", "workflow_runs", "workflow_step_runs", "workflow_events", "workflow_artifacts"):
+            for table in (
+                "workflows", "workflow_runs", "workflow_step_runs", "workflow_events", "workflow_artifacts",
+                "workflow_step_attempts", "workflow_research_waits", "workflow_webhook_dlq", "workflow_event_counters",
+            ):
                 # Ordinary inserts, deletes and updates first acquire this lock.
                 with pytest.raises(driver.errors.LockNotAvailable):
                     with observer.transaction() as other, other.cursor() as cur:
@@ -701,4 +738,194 @@ def test_workflow_import_excludes_concurrent_destination_writers(
 
     monkeypatch.setattr(PostgreSQLBackend, "execute_many", check_writer_locks)
     migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config)
-    assert len(checked) == 5  # nosec B101
+    assert len(checked) == 9  # nosec B101
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_workflow_import_retains_history_and_resumes_wait_after_repeat(
+    sqlite_workflows_db: Path, workflow_target: WorkflowTarget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tldw_Server_API.app.core.Workflows import research_wait_bridge
+    from tldw_Server_API.app.core.Workflows.adapters.research import wait as research_adapter
+
+    config, backend = workflow_target
+    source = WorkflowsDatabase(str(sqlite_workflows_db))
+    run_id = "wf-run-source"
+    history = source.list_step_attempts(run_id=run_id)
+    source.close_connection()
+    backend.execute("CREATE TABLE unrelated (id SERIAL PRIMARY KEY)")
+    backend.execute("INSERT INTO unrelated DEFAULT VALUES")
+
+    migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config)
+    before = _workflow_target_rows(backend)
+    migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config, batch_size=1)
+    assert _workflow_target_rows(backend) == before  # nosec B101
+    target = WorkflowsDatabase(backend=backend)
+    fields = ("attempt_id", "step_run_id", "attempt_number", "status", "retryable", "error_summary", "metadata_json")
+    assert [tuple(row[f] for f in fields) for row in target.list_step_attempts(run_id=run_id)] == [  # nosec B101
+        tuple(row[f] for f in fields) for row in history
+    ]
+    assert target.get_run(run_id).status == "waiting_human"  # nosec B101
+    wait = target.get_research_wait_link(workflow_run_id=run_id, step_id="step-1")
+    assert (wait["wait_id"], wait["checkpoint_id"], wait["checkpoint_type"], wait["active_poll_seconds"]) == (  # nosec B101
+        "wf-wait", "checkpoint", "sources_review", 3.5,
+    )
+    assert json.loads(wait["wait_payload_json"])["research_checkpoint_id"] == "checkpoint"  # nosec B101
+
+    # A resolved checkpoint is the external input. Run the real resume bridge,
+    # engine, and wait adapter against the imported workflow until it finishes.
+    completed = SimpleNamespace(
+        id="research-run", status="completed", phase="completed", control_state="running", completed_at=None,
+    )
+    service = SimpleNamespace(get_session=lambda **_: completed)
+    monkeypatch.setattr(research_adapter, "_build_research_service", lambda: service)
+    monkeypatch.setattr(research_wait_bridge, "_build_workflows_db", lambda: target)
+    pending = []
+    schedule = research_wait_bridge._schedule_resume
+
+    def track_resume(**kwargs):
+        task = schedule(**kwargs)
+        pending.append(task)
+        return task
+
+    monkeypatch.setattr(research_wait_bridge, "_schedule_resume", track_resume)
+    checkpoint = {"research_run_id": "research-run", "checkpoint_id": "checkpoint"}
+    assert await research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(**checkpoint) == 1  # nosec B101
+    task, = pending
+    await task
+    assert target.get_run(run_id).status == "succeeded"  # nosec B101
+    assert await research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(**checkpoint) == 0  # nosec B101
+    restored_wait = target.get_research_wait_link(workflow_run_id=run_id, step_id="step-1")
+    assert restored_wait["wait_status"] == "resumed"  # nosec B101
+    delivery, = target.list_webhook_dlq_all()
+    assert (delivery["id"], delivery["run_id"], delivery["attempts"], delivery["last_error"]) == (  # nosec B101
+        1, run_id, 2, "retry",
+    )
+    assert delivery["next_attempt_at"] == datetime.fromisoformat("2020-01-01T00:00:00+00:00")  # nosec B101
+    assert json.loads(delivery["body_json"]) == {"event": "suspended"}  # nosec B101
+    assert backend.execute("SELECT id FROM unrelated").scalar == 1  # nosec B101
+    assert backend.execute("INSERT INTO unrelated DEFAULT VALUES RETURNING id").scalar == 2  # nosec B101
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("advanced", [False, True], ids=["fresh", "advanced"])
+def test_workflow_import_continues_ids_and_event_numbers(
+    sqlite_workflows_db: Path, workflow_target: WorkflowTarget, advanced: bool
+) -> None:
+    config, backend = workflow_target
+    target = WorkflowsDatabase(backend=backend)
+    with closing(sqlite3.connect(sqlite_workflows_db)) as source, source:
+        source.execute(
+            "INSERT INTO workflows "
+            "SELECT 42,tenant_id,'another',version,owner_id,visibility,description,tags,definition_json,"
+            "created_at,updated_at,is_active FROM workflows"
+        )
+        source.execute("UPDATE workflow_events SET event_id=45, event_seq=7")
+        # Allocated event numbers may be higher than retained events, or stale.
+        source.execute("UPDATE workflow_event_counters SET next_seq=?", (11 if advanced else 1,))
+        source.execute("UPDATE workflow_webhook_dlq SET id=63")
+    if advanced:
+        backend.execute("SELECT setval('workflows_id_seq', 102, true)")
+        backend.execute("ALTER SEQUENCE workflow_events_event_id_seq RESTART WITH 103")
+        backend.execute("ALTER SEQUENCE workflow_webhook_dlq_id_seq RESTART WITH 104")
+    backend.execute('ALTER SEQUENCE workflow_events_event_id_seq RENAME TO "Event Serial"')
+
+    migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config)
+    if advanced:
+        assert backend.execute("SELECT last_value, is_called FROM workflows_id_seq").one == {  # nosec B101
+            "last_value": 102, "is_called": True,
+        }
+    new_definition_id = target.create_definition("t", "new", 1, "owner", "private", None, [], {})
+    assert new_definition_id == (103 if advanced else 43)  # nosec B101
+    assert target.append_event("tenant-wf", "wf-run-source", "post_import") == (12 if advanced else 8)  # nosec B101
+    assert backend.execute("SELECT event_id FROM workflow_events WHERE event_type='post_import'").scalar == (  # nosec B101
+        103 if advanced else 46
+    )
+    target.enqueue_webhook_dlq(tenant_id="tenant-wf", run_id="wf-run-source", url="new")
+    new_delivery_id = backend.execute("SELECT id FROM workflow_webhook_dlq WHERE url='new'").scalar
+    assert new_delivery_id == (104 if advanced else 64)  # nosec B101
+
+
+@pytest.mark.integration
+def test_workflow_import_legacy_missing_history_replaces_delivery_and_rebuilds_counter(
+    sqlite_workflows_db: Path, workflow_target: WorkflowTarget
+) -> None:
+    config, backend = workflow_target
+    target = WorkflowsDatabase(backend=backend)
+    target.enqueue_webhook_dlq(tenant_id="previous", run_id="previous", url="previous")
+    backend.execute("INSERT INTO workflow_event_counters VALUES ('previous', 50)")
+    with closing(sqlite3.connect(sqlite_workflows_db)) as source, source:
+        for table in (
+            "workflow_step_attempts", "workflow_research_waits", "workflow_event_counters", "workflow_webhook_dlq",
+        ):
+            source.execute(f'DROP TABLE "{table}"')  # nosec B608
+    migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config)
+    assert target.list_webhook_dlq_all() == []  # nosec B101
+    counters = backend.execute("SELECT * FROM workflow_event_counters").rows
+    assert counters == [{"run_id": "wf-run-source", "next_seq": 1}]  # nosec B101
+    assert target.append_event("tenant-wf", "wf-run-source", "legacy") == 2  # nosec B101
+
+
+@pytest.mark.integration
+def test_workflow_import_empty_source_preserves_sequence_positions(tmp_path: Path, workflow_target: WorkflowTarget) -> None:
+    config, backend = workflow_target
+    path = tmp_path / "empty.db"
+    WorkflowsDatabase(str(path)).close_connection()
+    target = WorkflowsDatabase(backend=backend)
+    backend.execute("ALTER SEQUENCE workflow_webhook_dlq_id_seq RESTART WITH 119")
+    migration_tools.migrate_workflows_sqlite_to_postgres(path, config)
+    assert target.create_definition("t", "first", 1, "owner", "private", None, [], {}) == 1  # nosec B101
+    target.enqueue_webhook_dlq(tenant_id="t", run_id="r", url="new")
+    assert backend.execute("SELECT id FROM workflow_webhook_dlq").scalar == 119  # nosec B101
+
+
+@pytest.mark.integration
+def test_workflow_import_sequence_failure_rolls_back_rows_and_sequence_positions(
+    sqlite_workflows_db: Path, workflow_target: WorkflowTarget
+) -> None:
+    config, backend = workflow_target
+    migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config)
+    backend.execute("ALTER SEQUENCE workflow_webhook_dlq_id_seq MAXVALUE 5")
+    before = _workflow_target_rows(backend)
+    sequences = ("workflows_id_seq", "workflow_events_event_id_seq", "workflow_webhook_dlq_id_seq")
+
+    def positions() -> list[dict]:
+        return [backend.execute(f'SELECT last_value, is_called FROM "{seq}"').one for seq in sequences]  # nosec B608
+
+    before_sequences = positions()
+    with closing(sqlite3.connect(sqlite_workflows_db)) as source, source:
+        source.execute("UPDATE workflows SET id=20")
+        source.execute("UPDATE workflow_runs SET workflow_id=20")
+        source.execute("UPDATE workflow_events SET event_id=30")
+        source.execute("UPDATE workflow_webhook_dlq SET id=40")
+    with pytest.raises(DatabaseError):
+        migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config)
+    assert _workflow_target_rows(backend) == before  # nosec B101
+    assert positions() == before_sequences  # nosec B101
+
+
+@pytest.mark.integration
+def test_workflow_import_invalidates_cached_ids_and_skips_unowned_sequence(
+    sqlite_workflows_db: Path, workflow_target: WorkflowTarget
+) -> None:
+    config, backend = workflow_target
+    WorkflowsDatabase(backend=backend)
+    backend.execute("ALTER SEQUENCE workflows_id_seq CACHE 10")
+    backend.execute("ALTER TABLE workflow_webhook_dlq ALTER COLUMN id DROP DEFAULT")
+    backend.execute("ALTER SEQUENCE workflow_webhook_dlq_id_seq OWNED BY NONE")
+    with closing(sqlite3.connect(sqlite_workflows_db)) as source, source:
+        source.execute("UPDATE workflows SET id=2")
+        source.execute("UPDATE workflow_runs SET workflow_id=2")
+
+    # Keep a real app session alive across the import with 2..10 cached.
+    pool = backend.get_pool()
+    session = pool.get_connection()
+    try:
+        assert backend.execute("SELECT nextval('workflows_id_seq')", connection=session).scalar == 1  # nosec B101
+        session.commit()
+        migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config)
+        assert backend.execute("SELECT nextval('workflows_id_seq')", connection=session).scalar == 11  # nosec B101
+    finally:
+        pool.return_connection(session)
+    assert backend.execute("SELECT is_called FROM workflow_webhook_dlq_id_seq").scalar is False  # nosec B101
