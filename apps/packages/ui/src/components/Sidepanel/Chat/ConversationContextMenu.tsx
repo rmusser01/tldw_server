@@ -33,7 +33,7 @@ type DialogAction = void | boolean | Promise<void | boolean>
 export type ConversationContextMenuProps = {
   tab: SidepanelChatTab
   children: React.ReactNode
-  onRename: (tabId: string, newLabel: string) => DialogAction
+  onRename: (tabId: string, newLabel: string, editorIsMounted: () => boolean) => DialogAction
   /**
    * The conversation's full title for the Rename dialog to start from. The
    * tab label is truncated for display, so it is used only when this is
@@ -79,9 +79,15 @@ export const ConversationContextMenu: React.FC<
   const [renameTitleLoading, setRenameTitleLoading] = React.useState(false)
   const renameRequestRef = React.useRef(0)
   const renameInputRef = React.useRef<InputRef>(null)
+  const mountedRef = React.useRef(false)
   const [renaming, setRenaming] = React.useState(false)
   const deletingRef = React.useRef(false)
   const deletesServerChat = Boolean(tab.serverChatId)
+
+  React.useLayoutEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   const openRenameDialog = () => {
     const request = ++renameRequestRef.current
@@ -121,11 +127,13 @@ export const ConversationContextMenu: React.FC<
       setRenameModalOpen(false)
       return
     }
+    const request = renameRequestRef.current
     setRenaming(true)
     try {
-      if ((await onRename(tab.id, nextLabel)) !== false) setRenameModalOpen(false)
+      const renamed = await onRename(tab.id, nextLabel, () => mountedRef.current)
+      if (renamed !== false && mountedRef.current && request === renameRequestRef.current) closeRenameDialog()
     } finally {
-      setRenaming(false)
+      if (mountedRef.current) setRenaming(false)
     }
   }
 
@@ -278,7 +286,7 @@ export const ConversationContextMenu: React.FC<
         okText={t("common:save", "Save")}
         cancelText={t("common:cancel", "Cancel")}
         confirmLoading={renaming}
-        okButtonProps={{ disabled: renameTitleLoading }}
+        okButtonProps={{ disabled: renameTitleLoading || renaming }}
         destroyOnHidden
       >
         <Input
@@ -286,7 +294,7 @@ export const ConversationContextMenu: React.FC<
           value={renameValue}
           onChange={(e) => setRenameValue(e.target.value)}
           onPressEnter={() => void handleRenameSubmit()}
-          disabled={renameTitleLoading}
+          disabled={renameTitleLoading || renaming}
           placeholder={t(
             "sidepanel:contextMenu.renamePlaceholder",
             "Enter conversation name"

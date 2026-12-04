@@ -2,12 +2,27 @@ import { describe, expect, it } from "vitest"
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
   buildServerLogHint,
+  describeChatMetadataRequestError,
   describeChatRestoreRequestErrors,
   describeClipPlaybackError,
   extractServerCorrelationId,
   formatServerRequestErrorToast,
   sanitizeServerErrorMessage
 } from "../server-error-message"
+
+describe("describeChatMetadataRequestError", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it.each([
+    [{ status: 409 }, "This chat changed on the server. Refresh and try again."],
+    [{ status: 409, details: { detail: { error_code: "sync_server_frontend_client_private_disabled" } } }, "This chat cannot be edited with its current synchronization settings."],
+    [{ status: 503, details: { detail: { error_code: "sync_server_origin_materialization_failed" } } }, "The server accepted the chat change. Chat history could not be updated. Refresh Chat history and check the saved chat before trying again."],
+    [{ status: 409, details: { detail: { error_code: "sync_server_origin_idempotency_conflict" } } }, "Could not confirm the chat title change. Refresh Chat history and check the saved chat before trying again."],
+    [{ status: 401 }, "Could not confirm the chat title change. Sign in again or check your API key in Settings."]
+  ])("uses the recovery for a chat metadata response (%j)", (error, copy) => {
+    expect(describeChatMetadataRequestError(error, translate, "title")).toBe(copy)
+  })
+})
 
 describe("describeChatRestoreRequestErrors", () => {
   const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
