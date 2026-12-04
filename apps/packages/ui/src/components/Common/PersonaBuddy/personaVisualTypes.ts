@@ -4,7 +4,13 @@ export type PersonaVisualRenderError =
   | "unsupported_region"
   | "asset_load_failed"
   | "static_asset_unsupported"
+  | "video_playback_failed"
 
 export type PersonaVisualRenderErrorHandler = (
   error: PersonaVisualRenderError | null
 ) => void
+
+export type PersonaVisualVideoPresentation = {
+  durationMs: number
+  elapsedMs: number
+}

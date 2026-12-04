@@ -4,7 +4,7 @@
 **Date:** 2026-12-04
 **Decision owner:** Persona Visuals maintainers
 **Related task:** TASK-15058.1
-**Related spec:** [Persona ambient companion and transparent-video visual packs](../superpowers/specs/2026-08-23-persona-ambient-companion-transparent-video-design.md)
+**Related spec:** `Docs/superpowers/specs/2026-08-23-persona-ambient-companion-transparent-video-design.md`
 
 ## Decision
 
@@ -24,7 +24,3 @@ Browser codec support does not guarantee alpha compositing, and accessibility se
 ## Consequences
 
 The renderer presents raster first and upgrades to authenticated silent video after a browser alpha probe and a presented frame. The engine retains semantic state and movement authority. Chatbook export projects the reachable raster fallback into the current format. Local conversion uses owner-scoped storage and Jobs under ADR-003, ADR-020, ADR-080 and ADR-094. Publication creates an inactive revision for separate activation, and default source cleanup follows durable publication and Job completion.
-*** Update File: Docs/ADR/README.md
-@@
- | [ADR-120](120-backend-aware-evaluations-persistence.md) | Accepted | Keep Evaluations persistence backend-aware with SQLite TEXT, PostgreSQL JSONB, and DB-owned JSON conversion for primary CRUD. |
-+| [ADR-121](121-persona-video-packs-require-reviewed-raster-fallback.md) | Proposed | Require a reviewed raster and static fallback for each activated Persona video-pack revision. |

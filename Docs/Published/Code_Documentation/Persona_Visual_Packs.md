@@ -33,10 +33,10 @@ it. Generated or imported assets do not become live just because a job finished.
 Deactivation clears the active visual pack for that persona while leaving
 available packs in place for later editing or activation.
 
-## Stage 1 Companion Behavior
+## Companion Behavior
 
-An inactive `sprite_frames` pack may declare optional, deterministic Buddy
-behavior beside its manifest. The browser uses this metadata only while the
+An inactive visual pack may declare optional, deterministic Buddy behavior
+beside its manifest. The browser uses this metadata only while the
 Buddy is otherwise idle; it does not call a model, invent states, or grant a
 pack access to network APIs. Missing `companion_behavior` means base idle only.
 
@@ -76,6 +76,53 @@ asset loading. Technical validation establishes compatibility and integrity;
 it does not establish copyright, trademark, model-output, or other licensing
 rights. Authors remain responsible for every asset they import or activate.
 
+## Create a transparent-video pack
+
+In Persona Garden, open the Persona's **Visuals** page and select **Create
+transparent video pack**. Choose a local clip or a dsh-pet ZIP or gzip-compressed
+TAR archive. The creator requires FFmpeg and ffprobe on a Linux or macOS server,
+libvpx VP9-alpha encoding and decoding, and the Persona Visual Portability
+worker enabled with `PERSONA_VISUAL_PORTABILITY_WORKER_ENABLED=1`. Browser
+playback of a reviewed pack uses the browser's own alpha capability.
+
+1. Analyze the source. The server samples frames and proposes a key color,
+   crop, scale, and baseline. Review low-confidence proposals before continuing.
+2. Adjust the key color, tolerance, spill suppression, crop, scale, and
+   baseline. Baseline positions the image within available vertical space.
+   Generate the before and after preview and inspect the result.
+3. Review the state mapping. The creator uses a verified PNG still for all nine
+   built-in fallback states. A dsh-pet import also presents its proposed idle,
+   turn, move, click, drag, and category pools, weights, and motion clamps.
+   Review includes verified output dimensions, duration, and key or alpha
+   treatment for each distinct clip. The before and after images show the
+   idle clip. Secondary clips preserve their full frame within the output size
+   limit.
+4. Confirm the preview and save. The worker saves an inactive, reviewed
+   revision. Open it and select **Activate** to switch the live Buddy.
+
+Local video sources are limited to 64 MiB, 10 seconds, 60 fps, and 2,073,600
+pixels per frame. Output is silent VP9-alpha WebM, up to 64 MiB per clip,
+1024 pixels per side, 30 fps, and 300 frames. The server decodes representative
+frames to confirm visible and transparent pixels. A pack may reference up to
+128 distinct video clips and 100 MiB of reachable assets.
+
+The archive creator accepts one declarative dsh-pet configuration and reads
+referenced local clips only. Archive intake is limited to 100 MiB compressed,
+512 entries, 64 MiB per member, and 256 MiB expanded. The review shows ignored
+fields such as pet positions, multiplicity, and executable events. The first
+size value is a review hint. Buddy's scheduling and viewport bounds govern
+imported movement.
+
+Source files and temporary previews are removed after successful publication
+and recorded Job completion by default. Select **Retain source** to keep the
+source for reuse. Unpublished staging expires after 24 hours. Cancel or retry
+a conversion from the creator while its source is available.
+
+On SQLite, **Export** keeps the native video and embedded fallback. **Export Chatbook
+fallback** makes a separate raster-only `.tldw-persona-vpack` for the current
+Chatbook importer. The export report lists omitted states and actions. The
+server keeps the originating pack fingerprint in its export record.
+
 ## Generated Candidate Provenance
 
 Generated candidates are review artifacts. Their persisted
@@ -93,22 +140,19 @@ unknown provenance keys are dropped during candidate row normalization.
 
 ## Manifest-Backed Pack Format
 
-Packs are stored as manifests with referenced assets. The V1 renderer uses
-sprite/frame data, state mappings, fallbacks, authored triggers, and animation
-timing in the manifest while storing raster files through generated-file storage.
+Packs are stored as manifests with referenced assets. The `sprite_frames` v1
+renderer uses sprite frames, state mappings, fallbacks, authored triggers,
+and animation timing. The `video_clips` v1 renderer references WebM clips and
+embeds a complete `sprite_frames` v1 fallback.
 
 The manifest-backed format is the compatibility boundary for future portability
 work. It keeps today's pack attached to one persona while leaving room for later
 duplicate-to-persona, import/export, and shared-library workflows without
 changing the core pack format.
 
-V1 validation and Buddy runtime support are intentionally limited to
-`sprite_frames`. PR #1608 added the renderer capability contract and authenticated
-`GET /api/v1/persona/visual-renderers` endpoint, with `sprite_frames` as the only
-enabled V1 activatable and Buddy-runtime renderer. Reserved renderer labels in
-API/UI types are still not support claims until backend manifest validation,
-import preview, Buddy runtime rendering, and capability reporting all agree on
-that renderer.
+The authenticated `GET /api/v1/persona/visual-renderers` endpoint reports
+supported renderer and manifest versions. Both `sprite_frames` v1 and
+`video_clips` v1 support validation, activation, and Buddy rendering.
 
 Future renderer/provider adapter work is evaluated in
 `Docs/Design/2026-05-10-persona-visual-renderer-provider-adapter-evaluation.md`.
@@ -125,8 +169,7 @@ the original fields (`renderer_type`, `manifest_versions`, `can_validate`,
 metadata such as `renderer_contract_versions`, `supported_asset_roles`,
 `required_role_categories`, `role_category_map`, MIME/extension limits, texture
 limits, `setup_status`, `setup_blockers`, `requires_static_fallback`, and
-`requires_license_ack`. `sprite_frames` remains the only activatable
-Buddy-runtime renderer. A non-sprite renderer such as `live2d` can appear in the
+`requires_license_ack`. A planned renderer such as `live2d` can appear in the
 capability list with `can_validate: false`, `can_activate: false`,
 `buddy_runtime_supported: false`, and a blocker such as
 `runtime_adapter_not_implemented`; that is an explicit future/disabled state,

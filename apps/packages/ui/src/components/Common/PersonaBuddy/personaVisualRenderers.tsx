@@ -8,20 +8,24 @@ import type {
 
 import { getAssetsById, normalizeFrames } from "./personaVisualAssets"
 import { SpriteFrameRenderer } from "./SpriteFrameRenderer"
+import { VideoClipRenderer, videoManifestFor } from "./VideoClipRenderer"
 import type {
   PersonaVisualRenderError,
-  PersonaVisualRenderErrorHandler
+  PersonaVisualRenderErrorHandler,
+  PersonaVisualVideoPresentation
 } from "./personaVisualTypes"
 
 export type PersonaVisualRendererComponentProps = {
   pack: PersonaVisualPack
   requestedState: PersonaVisualStateId
   generation: number
+  actionToken?: number | null
   reducedMotion: boolean
   fallbackLabel: string
   className?: string
   onRenderError?: PersonaVisualRenderErrorHandler
   onReady?: () => void
+  onVideoPresented?: (presentation: PersonaVisualVideoPresentation) => void
   onFailure?: (error: PersonaVisualRenderError) => void
   onComplete?: () => void
 }
@@ -76,7 +80,12 @@ const SPRITE_FRAME_REGISTRATION: PersonaVisualRendererRegistration = {
 const RENDERERS: Partial<
   Record<PersonaVisualRendererType, PersonaVisualRendererRegistration>
 > = {
-  sprite_frames: SPRITE_FRAME_REGISTRATION
+  sprite_frames: SPRITE_FRAME_REGISTRATION,
+  video_clips: {
+    rendererType: "video_clips",
+    canRender: (pack) => !!videoManifestFor(pack),
+    Component: VideoClipRenderer
+  }
 }
 
 const isRegisteredRendererType = (

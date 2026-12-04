@@ -21,7 +21,7 @@ import {
   getPersonaVisualRenderer,
   PersonaVisualRendererHost
 } from "./personaVisualRenderers"
-import type { PersonaVisualRenderError } from "./personaVisualTypes"
+import type { PersonaVisualRenderError, PersonaVisualVideoPresentation } from "./personaVisualTypes"
 
 type BuddyShellDockProps = {
   buddySummary: PersonaBuddySummary
@@ -31,6 +31,7 @@ type BuddyShellDockProps = {
   visualPack?: PersonaVisualPack | null
   visualState?: PersonaVisualStateId
   visualGeneration?: number
+  visualActionToken?: number | null
   companionPhase?: PersonaCompanionSnapshot["phase"]
   companionSuspension?: PersonaCompanionSnapshot["suspension"]
   companionTransientOffsetX?: number
@@ -41,6 +42,7 @@ type BuddyShellDockProps = {
   liveControl?: PersonaBuddyLiveControlView | null
   onVisualRenderError?: (error: PersonaVisualRenderError | null) => void
   onVisualReady?: () => void
+  onVideoPresented?: (presentation: PersonaVisualVideoPresentation) => void
   onVisualFailure?: (error: PersonaVisualRenderError) => void
   onVisualComplete?: () => void
   position: PersonaBuddyShellPosition
@@ -71,6 +73,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
   visualPack = null,
   visualState = "idle",
   visualGeneration = 0,
+  visualActionToken = null,
   companionPhase = "idle",
   companionSuspension = "none",
   companionTransientOffsetX = 0,
@@ -81,6 +84,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
   liveControl = null,
   onVisualRenderError,
   onVisualReady,
+  onVideoPresented,
   onVisualFailure,
   onVisualComplete,
   position,
@@ -185,11 +189,13 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
               pack={visualPack}
               requestedState={visualState}
               generation={visualGeneration}
+              actionToken={visualActionToken}
               reducedMotion={reducedMotion}
               fallbackLabel={buddySummary.persona_name}
               className="max-h-10 max-w-10 object-contain"
               onRenderError={onVisualRenderError}
               onReady={onVisualReady}
+              onVideoPresented={onVideoPresented}
               onFailure={onVisualFailure}
               onComplete={onVisualComplete}
             />

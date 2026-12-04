@@ -36,6 +36,12 @@ _UNSET = object()
 _SEALED_VISUAL_PACK_STATUSES = frozenset({"active", "archived"})
 
 
+def _visual_pack_is_immutable(pack: Mapping[str, Any]) -> bool:
+    return pack["status"] in _SEALED_VISUAL_PACK_STATUSES or (
+        pack["renderer_type"] == "video_clips" and pack["status"] == "review"
+    )
+
+
 class PersonaStateStore:
     """Focused persistence seam for persona state and analytics operations."""
 
@@ -2812,7 +2818,7 @@ class PersonaStateStore:
                 )
             pack = dict(row)
             pack_status = str(pack["status"])
-            if pack_status in _SEALED_VISUAL_PACK_STATUSES:
+            if _visual_pack_is_immutable(pack):
                 raise InputError(f"{pack_status} visual pack payload is immutable")  # noqa: TRY003
             if int(pack["version"]) != expected:
                 raise ConflictError(
@@ -3029,7 +3035,7 @@ class PersonaStateStore:
                 user_id=user_id,
             )
             pack_status = str(pack["status"])
-            if pack_status in _SEALED_VISUAL_PACK_STATUSES:
+            if _visual_pack_is_immutable(pack):
                 raise InputError(f"{pack_status} visual pack is immutable")  # noqa: TRY003
             prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
             cursor = conn.execute(prepared_query, prepared_params or ())
@@ -3634,7 +3640,7 @@ class PersonaStateStore:
                 user_id=user_id,
             )
             pack_status = str(pack["status"])
-            if pack_status in _SEALED_VISUAL_PACK_STATUSES:
+            if _visual_pack_is_immutable(pack):
                 raise InputError(f"{pack_status} visual pack assets are immutable")  # noqa: TRY003
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             conn.execute(prepared_query, prepared_params or ())

@@ -1,5 +1,5 @@
 import React from "react"
-import { cleanup, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type {
@@ -14,12 +14,21 @@ import {
 } from "../personaVisualRenderers"
 
 const assetLoader = vi.hoisted(() => vi.fn())
+const videoPlayback = vi.hoisted(() => ({
+  probePersonaVideoAlpha: vi.fn(async () => true),
+  waitForPersonaVideoFrame: vi.fn()
+}))
+
+vi.mock("../personaVideoPlayback", () => videoPlayback)
 
 vi.mock("@/services/persona-visual-assets", () => ({
-  acquirePersonaVisualAsset: assetLoader
+  acquirePersonaVisualAsset: assetLoader,
+  PERSONA_VIDEO_MAX_BYTES: 64 * 1024 * 1024
 }))
 
 beforeEach(() => {
+  videoPlayback.probePersonaVideoAlpha.mockClear()
+  videoPlayback.waitForPersonaVideoFrame.mockReset().mockResolvedValue(undefined)
   assetLoader.mockReset().mockImplementation(async (asset: PersonaVisualAsset) => ({
     url: `blob:${asset.id}`,
     mimeType: asset.mime_type,
@@ -91,14 +100,16 @@ const buildPack = (
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
 })
 
 describe("persona visual renderer registry", () => {
-  it("registers sprite frame rendering only", () => {
+  it("registers sprites and reviewed transparent video", () => {
     expect(getPersonaVisualRenderer("sprite_frames")).toEqual(
       expect.objectContaining({ rendererType: "sprite_frames" })
     )
     expect(getPersonaVisualRenderer("live2d")).toBeNull()
+    expect(getPersonaVisualRenderer("video_clips")?.rendererType).toBe("video_clips")
     expect(getPersonaVisualRenderer("__proto__")).toBeNull()
   })
 
@@ -344,4 +355,172 @@ describe("persona visual renderer registry", () => {
     expect(screen.getByText("Buddy")).toBeInTheDocument()
     expect(screen.queryByTestId("persona-visual-frame")).not.toBeInTheDocument()
   })
+})
+
+const videoPack = () => {
+  const sprite = buildPack()
+  return buildPack({
+    renderer_type: "video_clips",
+    manifest: {
+      renderer_type: "video_clips",
+      manifest_version: 1,
+      states: { idle: { animation_id: "idle" } },
+      animations: { idle: { asset_id: "clip", loop: true, alignment: { baseline: 0.9 } } },
+      fallback_manifest: sprite.manifest
+    } as unknown as PersonaVisualPack["manifest"],
+    assets_by_id: {
+      ...sprite.assets_by_id,
+      clip: buildAsset("clip", { url: "/assets/clip.webm", mime_type: "video/webm" })
+    }
+  })
+}
+
+it("renders a sprite until the authenticated video presents a frame", async () => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+  let present!: () => void
+  videoPlayback.waitForPersonaVideoFrame.mockImplementation(() => new Promise<void>((resolve) => {
+    present = resolve
+  }))
+  render(<PersonaVisualRendererHost
+    pack={videoPack()} requestedState="idle" generation={1}
+    reducedMotion={false} fallbackLabel="Migu"
+  />)
+  await waitFor(() => expect(play).toHaveBeenCalledTimes(1))
+  expect(screen.getByRole("img", { name: "Migu" })).toBeVisible()
+  const video = screen.getByTestId("persona-buddy-video") as HTMLVideoElement
+  expect(video).not.toBeVisible()
+  expect(video.getAttribute("src")).toBe("blob:clip")
+  expect(video.muted && video.playsInline && !video.controls).toBe(true)
+  await act(async () => present())
+  expect(video).toBeVisible()
+})
+
+it("keeps the PNG and bypasses the probe and video fetch with reduced motion", async () => {
+  render(<PersonaVisualRendererHost
+    pack={videoPack()} requestedState="idle" generation={1}
+    reducedMotion fallbackLabel="Migu"
+  />)
+  expect(await screen.findByRole("img", { name: "Migu" })).toBeVisible()
+  expect(videoPlayback.probePersonaVideoAlpha).not.toHaveBeenCalled()
+  expect(assetLoader.mock.calls.every(([asset]) => asset.mime_type === "image/png")).toBe(true)
+  expect(screen.queryByTestId("persona-buddy-video")).toBeNull()
+})
+
+it("discards first-frame work from a previous generation even when the next action uses the same clip", async () => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+  const frames: { resolve: () => void; signal: AbortSignal }[] = []
+  videoPlayback.waitForPersonaVideoFrame.mockImplementation((_video, signal) => new Promise<void>((resolve) => {
+    frames.push({ resolve, signal })
+  }))
+  const pack = videoPack()
+  const firstPresentation = vi.fn()
+  const firstComplete = vi.fn()
+  const nextPresentation = vi.fn()
+  const nextComplete = vi.fn()
+  const view = render(<PersonaVisualRendererHost pack={pack} requestedState="idle" generation={1} actionToken={12}
+    reducedMotion={false} fallbackLabel="Migu" onVideoPresented={firstPresentation} onComplete={firstComplete} />)
+  await waitFor(() => expect(play).toHaveBeenCalledTimes(1))
+  const obsolete = screen.getByTestId("persona-buddy-video")
+  view.rerender(<PersonaVisualRendererHost pack={pack} requestedState="idle" generation={2} actionToken={13}
+    reducedMotion={false} fallbackLabel="Migu" onVideoPresented={nextPresentation} onComplete={nextComplete} />)
+  await waitFor(() => expect(play).toHaveBeenCalledTimes(2))
+  expect(frames[0].signal.aborted).toBe(true)
+  await act(async () => {
+    frames[0].resolve()
+    fireEvent.ended(obsolete)
+  })
+  expect(firstPresentation).not.toHaveBeenCalled()
+  expect(firstComplete).not.toHaveBeenCalled()
+  expect(nextPresentation).not.toHaveBeenCalled()
+  expect(nextComplete).not.toHaveBeenCalled()
+  const video = screen.getByTestId("persona-buddy-video")
+  expect(video).not.toBeVisible()
+  Object.defineProperties(video, {
+    duration: { value: 1.25 },
+    currentTime: { value: 0.1 }
+  })
+  await act(async () => frames[1].resolve())
+  expect(nextPresentation).toHaveBeenCalledExactlyOnceWith({ durationMs: 1250, elapsedMs: 100 })
+  expect(video).toBeVisible()
+  expect(video).not.toHaveAttribute("loop")
+  await act(async () => { fireEvent.ended(video) })
+  expect(nextComplete).toHaveBeenCalledTimes(1)
+})
+
+it("keeps an already presented semantic clip playing through a same-state generation change", async () => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+  const pack = videoPack()
+  const view = render(<PersonaVisualRendererHost pack={pack} requestedState="idle" generation={1}
+    reducedMotion={false} fallbackLabel="Migu" />)
+  await waitFor(() => expect(screen.getByTestId("persona-buddy-video")).toBeVisible())
+  const video = screen.getByTestId("persona-buddy-video")
+  view.rerender(<PersonaVisualRendererHost pack={pack} requestedState="idle" generation={2}
+    reducedMotion={false} fallbackLabel="Migu" />)
+  await act(async () => {})
+  expect(screen.getByTestId("persona-buddy-video")).toBe(video)
+  expect(video).toBeVisible()
+  expect(play).toHaveBeenCalledTimes(1)
+})
+
+it("keeps a previous painted clip visible without letting its end complete the next action", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+  const completePrevious = vi.fn()
+  const completeNext = vi.fn()
+  const releasePrevious = vi.fn()
+  const pack = videoPack()
+  const view = render(<PersonaVisualRendererHost pack={pack} requestedState="idle" generation={1} actionToken={42}
+    reducedMotion={false} fallbackLabel="Migu" onComplete={completePrevious} />)
+  await waitFor(() => expect(screen.getByTestId("persona-buddy-video")).toBeVisible())
+  const previous = screen.getByTestId("persona-buddy-video")
+  let presentRaster!: () => void
+  assetLoader.mockImplementationOnce(() => new Promise((resolve) => {
+    presentRaster = () => resolve({ url: "blob:next-fallback", mimeType: "image/png", release: releasePrevious })
+  }))
+  view.rerender(<PersonaVisualRendererHost pack={pack} requestedState="idle" generation={2} actionToken={43}
+    reducedMotion={false} fallbackLabel="Migu" onComplete={completeNext} />)
+  expect(previous).toBeVisible()
+  await act(async () => { fireEvent.ended(previous) })
+  expect(completePrevious).not.toHaveBeenCalled()
+  expect(completeNext).not.toHaveBeenCalled()
+
+  await act(async () => presentRaster())
+  const current = screen.getByTestId("persona-buddy-video")
+  expect(current).not.toBe(previous)
+  expect(current).toBeVisible()
+  await act(async () => { fireEvent.ended(current) })
+  expect(completeNext).toHaveBeenCalledTimes(1)
+})
+
+it("retries a retained same-state clip once and leaves the fallback visible after another stall", async () => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+  const pack = videoPack()
+  const failed = vi.fn()
+  const view = render(<PersonaVisualRendererHost pack={pack} requestedState="idle" generation={1}
+    reducedMotion={false} fallbackLabel="Migu" onFailure={failed} />)
+  await waitFor(() => expect(screen.getByTestId("persona-buddy-video")).toBeVisible())
+  const video = screen.getByTestId("persona-buddy-video")
+  view.rerender(<PersonaVisualRendererHost pack={pack} requestedState="idle" generation={2}
+    reducedMotion={false} fallbackLabel="Migu" onFailure={failed} />)
+  await act(async () => { fireEvent.stalled(video) })
+  expect(screen.getByTestId("persona-buddy-video")).toBe(video)
+  expect(play).toHaveBeenCalledTimes(2)
+
+  await act(async () => { fireEvent.stalled(video) })
+  expect(failed).toHaveBeenCalledExactlyOnceWith("video_playback_failed")
+  expect(screen.queryByTestId("persona-buddy-video")).not.toBeInTheDocument()
+  expect(screen.getByRole("img", { name: "Migu" })).toBeVisible()
+  view.rerender(<PersonaVisualRendererHost pack={pack} requestedState="idle" generation={3}
+    reducedMotion={false} fallbackLabel="Migu" onFailure={failed} />)
+  await act(async () => {})
+  expect(play).toHaveBeenCalledTimes(2)
 })

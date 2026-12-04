@@ -46,6 +46,8 @@ type PersonaVisualFetchInit = {
   method?: string
   body?: BodyInit | object | null
   headers?: Record<string, string>
+  signal?: AbortSignal
+  suppressBackendUnavailableEvent?: boolean
 }
 
 export class PersonaVisualApiError extends Error {
@@ -121,7 +123,9 @@ export async function fetchPersonaVisualJson<T>(
   const response = await tldwClient.fetchWithAuth(path as any, {
     method: init.method || "GET",
     headers,
-    body: normalizeBody(init.body, headers)
+    body: normalizeBody(init.body, headers),
+    ...(init.signal ? { signal: init.signal } : {}),
+    ...(init.suppressBackendUnavailableEvent ? { suppressBackendUnavailableEvent: true } : {})
   })
   const payload = await response.json().catch(() => null)
   if (!response.ok) {

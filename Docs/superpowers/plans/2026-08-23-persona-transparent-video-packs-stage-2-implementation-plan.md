@@ -10,7 +10,7 @@
 
 **Spec:** `Docs/superpowers/specs/2026-08-23-persona-ambient-companion-transparent-video-design.md`
 
-**Execution:** TASK-15058.1, refreshed 2026-12-04 against `dev` `b57e7aa8d5ef66c5ff7fb846c03559a43d5d9fa0` after Stage 1 merged in PR #2817.
+**Execution:** TASK-15058.1. Refreshed 2026-12-04 against `dev` `6115697339fcb01b6fc70faf492661295d0116b1` after Stage 1 merged in PR #2817. The upstream Jobs PostgreSQL startup serialization and SQLite startup changes leave the Persona migration slots and UI entry points available.
 
 **ADR check:** ADR required: yes. [ADR-121](../../ADR/121-persona-video-packs-require-reviewed-raster-fallback.md) records the renderer and fallback boundary. ADR-003, ADR-018, ADR-020, ADR-080 and ADR-094 govern Jobs, endpoint claims and admission, user storage, ChaCha checkout ownership and publication fencing.
 
@@ -18,16 +18,21 @@
 
 | Stage | Deliverable | Verification | Status |
 | --- | --- | --- | --- |
-| 1 | Native manifest, review and database compatibility | Strict fallback, asset traversal, migration and activation tests | In progress |
-| 2 | Authenticated fallback-first playback and bounded local media processing | Browser adapter tests and real FFmpeg alpha smoke | Not started |
-| 3 | Creator, private staging and conversion Jobs | Owner scope, preview fencing, publication replay and cleanup tests | Not started |
-| 4 | Declarative dsh-pet review import, Chatbook projection and qualification | Archive bounds, raster compatibility and end-to-end tests | Not started |
+| 1 | Native manifest, review and database compatibility | Strict fallback, asset traversal, migration and activation tests | Implemented. SQLite and live PostgreSQL checks passed. |
+| 2 | Authenticated fallback-first playback and bounded local media processing | Browser adapter tests and real FFmpeg alpha smoke | Verification in progress |
+| 3 | Creator, private staging and conversion Jobs | Owner scope, preview fencing, publication replay and cleanup tests | Verification in progress |
+| 4 | Declarative dsh-pet review import, Chatbook projection and qualification | Archive bounds, raster compatibility and end-to-end tests | Verification in progress |
 
 ## Current dev integration
 
 - Append SQLite `86→87` and PostgreSQL `92→93` for the native contract, then SQLite `87→88` and PostgreSQL `93→94` for conversion storage. Use `chacha/migrations/{sqlite_steps,postgres_steps}.py`, their registries, and `chacha/schema_sql.py` as applicable. Commit both SQLite and PostgreSQL changes with each release unit. Verify both fresh and upgrade paths, inbound pack foreign keys, indexes, existing review and activation data, and PostgreSQL owner policies. Keep historical DDL version semantics intact.
 - Use the existing shared UI package for WebUI and extension. Route playback through `personaVisualRenderers.tsx`, `SpriteFrameRenderer.tsx`, and the authenticated asset service with a media-specific cap. A browser session’s alpha result is independent of server conversion capability.
-- Reuse the Persona Visual Jobs worker/registration and `@owns_chacha_checkouts` for each non-HTTP DB unit. Apply the current exclusive resource and domain replay receipt pattern to output publication. Verify concrete claims and route-map coverage for every new endpoint. Refresh generated OpenAPI artifacts from the canonical exporter and the CI dependencies after the API stabilizes.
+- Reuse the Persona Visual Jobs worker and `@owns_chacha_checkouts` for each non-HTTP DB unit. Use an owner-scoped ChaCha checkout, Jobs admission and exact attempt checks, a per-source filesystem lock for media work and cleanup, and a transactionally stored publication receipt. The owner has one active Job per operation type and hourly analyze, preview, and publish admission caps. The shared Jobs exclusive-resource contract remains Claims-specific.
+- Verify clip bytes before opening the publication write transaction. Copy and fingerprint the verified bytes, seal the inactive revision, and commit the receipt together. Match the originating preview when confirming publication and recover a completed Job after its staging has been cleaned.
+- Share the source, preview, publish, and status routes between local video and dsh-pet. Archive preview validates every distinct clip with the same effective controls as publication. It shows the idle before and after plus the normalized dimensions, duration, and alpha treatment for all mapped clips.
+- Use the existing native portability Jobs for archive import/export and the explicit `chatbook_fallback` export option for the strict raster projection. The existing portability repository uses SQLite, while native pack persistence and the creator use the SQLite and PostgreSQL ChaCha paths.
+- Use FFmpeg's bounded POSIX worker process. Linux uses a hard address-space limit. macOS uses a resident-memory watchdog with the same CPU, wall-clock, input, output, thread, and allocation limits. Browser playback uses the nested fallback and its own alpha probe.
+- Refresh the committed path union and fingerprint with the canonical exporter and current declared schema dependencies. Compare the new paths and models against an independent export of the current `dev` tree.
 - Use the current shared environment for tests with this worktree first on `PYTHONPATH`; use the platform temp root and the official fixture for PostgreSQL. Preserve the original Stage 1 source and tests as a regression gate.
 
 ## Review Focus
@@ -803,7 +808,10 @@ Document FFmpeg/libvpx capability blockers, controls/bounds, default deletion/re
 
 Backend:
 
-`source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Persona/test_persona_visual_video.py tldw_Server_API/tests/Persona/test_persona_visual_media.py tldw_Server_API/tests/Persona/test_persona_visual_conversion.py tldw_Server_API/tests/Persona/test_persona_visual_subprocess.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_db.py tldw_Server_API/tests/Persona/test_persona_visual_conversion_worker.py tldw_Server_API/tests/Persona/test_persona_visual_safe_archive.py tldw_Server_API/tests/Persona/test_persona_visual_dsh_pet.py tldw_Server_API/tests/Persona/test_persona_visual_chatbook_export.py tldw_Server_API/tests/Persona/test_persona_visual_portability_worker.py tldw_Server_API/tests/Persona/test_persona_visuals_api.py tldw_Server_API/tests/DB_Management/test_chacha_migration_v87_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v93_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_migration_v88_persona_visual_conversion.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v94_persona_visual_conversion.py -v`
+`python -m pytest tldw_Server_API/tests/Persona tldw_Server_API/tests/DB_Management/test_chacha_migration_v87_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_postgres_migration_v93_persona_video.py tldw_Server_API/tests/DB_Management/test_chacha_structure_pins.py tldw_Server_API/tests/CodeGraph/test_codegraph_js_ts_imports.py tldw_Server_API/tests/Utils/test_jsonc.py`
+
+Activate the project venv first and run the structural tests under Python
+3.12. Use the native macOS temporary directory for database test paths.
 
 Frontend:
 

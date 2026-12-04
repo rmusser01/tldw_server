@@ -7,12 +7,13 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, StrictInt, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationInfo, field_validator, model_validator
 
 # Core-owned since TASK-13950.15; re-exported for the API layer.
 from tldw_Server_API.app.core.Persona.archetype_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
     PersonaConfirmationMode,
 )
+from tldw_Server_API.app.core.Persona.visual_media import VisualConversionControls
 from tldw_Server_API.app.core.Persona.visual_renderer_capabilities import (
     PersonaVisualRendererSetupStatus,
 )
@@ -36,8 +37,8 @@ PersonaSetupStep = Literal["archetype", "persona", "voice", "commands", "safety"
 PersonaSetupTestType = Literal["dry_run", "live_session"]
 PersonaVisualPackStatus = Literal["draft", "review", "active", "archived", "failed"]
 PersonaAmbientMode = Literal["off", "expressive", "roaming"]
-PersonaVisualRendererType = Literal["sprite_frames", "sprite_sheet", "static_image", "live2d"]
-PersonaVisualAssetRole = Literal["frame", "still_pose", "sprite_sheet", "preview", "generated_candidate"]
+PersonaVisualRendererType = Literal["sprite_frames", "sprite_sheet", "static_image", "live2d", "video_clips"]
+PersonaVisualAssetRole = Literal["frame", "still_pose", "sprite_sheet", "preview", "generated_candidate", "video_clip"]
 PersonaVisualStarterComplexityTier = Literal["basic", "intermediate", "intricate"]
 PersonaVisualStarterProductionStatus = Literal["scaffold", "art_ready"]
 PersonaVisualCandidateStatus = Literal["review", "accepted", "rejected", "failed"]
@@ -95,6 +96,47 @@ class PersonaVisualPackCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     manifest: dict[str, Any] = Field(default_factory=dict)
     companion_behavior: dict[str, Any] | None = None
+
+
+class PersonaVideoCapabilityResponse(BaseModel):
+    creator_enabled: bool
+    blockers: list[str]
+
+
+class PersonaVideoSourceResponse(BaseModel):
+    source_id: str
+    source_kind: Literal["video", "dsh_pet"]
+    sha256: str
+    byte_size: int
+    expires_at: str
+
+
+class PersonaVideoPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    controls: VisualConversionControls
+    generation: PersonaStrictVersion
+
+
+class PersonaVideoPublishRequest(PersonaVideoPreviewRequest):
+    title: str = Field(min_length=1, max_length=200)
+    confirmed: bool = Field(strict=True)
+    retain_source: bool = Field(default=False, strict=True)
+    preview_job_id: PersonaStrictVersion
+
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, title: str) -> str:
+        if not title.strip():
+            raise ValueError("title is required")
+        return title.strip()
+
+
+class PersonaVideoJobResponse(BaseModel):
+    job_id: int
+    status: str
+    operation: Literal["analyze", "preview", "publish"]
+    result: dict[str, Any] | None = None
+    error_code: str | None = None
 
 
 class PersonaBuddyPreferencesUpdate(BaseModel):
@@ -529,6 +571,7 @@ class PersonaVisualPackExportRequest(BaseModel):
     strict: bool = False
     include_full_provenance: bool = False
     warn_for_sharing: bool = True
+    chatbook_fallback: bool = Field(default=False, strict=True)
 
 
 class PersonaVisualPortabilityJobResponse(BaseModel):

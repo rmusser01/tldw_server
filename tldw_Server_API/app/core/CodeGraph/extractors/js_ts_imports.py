@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from tldw_Server_API.app.core.Utils.jsonc import strip_jsonc_comments
+
 _SOURCE_EXTENSIONS = (
     ".ts",
     ".tsx",
@@ -165,7 +167,7 @@ def _read_project_config(workspace_root: Path, config_path: Path) -> JsTsProject
         parsed: dict[str, Any] = json.loads(raw)
     except json.JSONDecodeError:
         try:
-            parsed = json.loads(_strip_jsonc_comments(raw))
+            parsed = json.loads(strip_jsonc_comments(raw))
         except json.JSONDecodeError:
             parsed = {}
     if not isinstance(parsed, dict):
@@ -275,46 +277,6 @@ def _is_under_workspace(workspace_root: Path, path: Path) -> bool:
 def _workspace_relative(workspace_root: Path, path: Path) -> str:
     """Render a resolved path as a POSIX workspace-relative path."""
     return path.resolve().relative_to(workspace_root.resolve()).as_posix()
-
-
-def _strip_jsonc_comments(text: str) -> str:
-    """Remove JSONC line and block comments while preserving string literal contents."""
-    result: list[str] = []
-    in_string = False
-    escape = False
-    index = 0
-    while index < len(text):
-        char = text[index]
-        next_char = text[index + 1] if index + 1 < len(text) else ""
-        if in_string:
-            result.append(char)
-            if escape:
-                escape = False
-            elif char == "\\":
-                escape = True
-            elif char == '"':
-                in_string = False
-            index += 1
-            continue
-        if char == '"':
-            in_string = True
-            result.append(char)
-            index += 1
-            continue
-        if char == "/" and next_char == "/":
-            index = text.find("\n", index)
-            if index == -1:
-                break
-            result.append("\n")
-            index += 1
-            continue
-        if char == "/" and next_char == "*":
-            end = text.find("*/", index + 2)
-            index = len(text) if end == -1 else end + 2
-            continue
-        result.append(char)
-        index += 1
-    return "".join(result)
 
 
 __all__ = [

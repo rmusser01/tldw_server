@@ -1,6 +1,7 @@
 import React from "react"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import { PersonaVisualAssetImage } from "@/components/Common/PersonaBuddy/usePersonaVisualAssetUrls"
+import { videoManifestFor } from "@/components/Common/PersonaBuddy/VideoClipRenderer"
 import { Button, Modal, Tag, Typography } from "antd"
 import {
   ArrowDown,
@@ -51,7 +52,8 @@ import {
   uploadPersonaVisualAsset,
   usePersonaVisualLibraryItem as copyPersonaVisualLibraryItem
 } from "@/services/persona-visuals"
-import { PERSONA_VISUAL_PACK_ACTIVATED_EVENT } from "@/types/persona-visuals"
+import type { PersonaVideoPublishResult } from "@/services/persona-video-conversions"
+import { PERSONA_VISUAL_BUILTIN_STATES, PERSONA_VISUAL_PACK_ACTIVATED_EVENT } from "@/types/persona-visuals"
 import type {
   PersonaVisualAnimation,
   PersonaVisualAsset,
@@ -105,6 +107,7 @@ import {
   VisualBuddySetupChoiceCard
 } from "./VisualBuddySetupChoiceCard"
 import { BuddyGuidedBuilder } from "./BuddyGuidedBuilder"
+import { PersonaVideoPackCreator } from "./PersonaVideoPackWizard"
 import { VisualPackReusePanel } from "./VisualPackReusePanel"
 import {
   BUDDY_IMPORT_ARCHIVE_ACCEPT,
@@ -1110,9 +1113,10 @@ const resolveAnimationForState = (
 }
 
 const validateManifestForActivation = (
-  manifest: PersonaVisualManifest
+  manifest: PersonaVisualManifest,
+  requiredStates: readonly PersonaVisualBuiltinStateId[] = REQUIRED_VISUAL_STATES
 ): string[] => {
-  const missing = REQUIRED_VISUAL_STATES.filter(
+  const missing = requiredStates.filter(
     (state) => !resolveAnimationForState(manifest, state)
   )
   return missing.length
@@ -1307,6 +1311,8 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
       null,
     [selectedPackId, visiblePacks]
   )
+  const selectedIsVideo = selectedPack?.renderer_type === "video_clips"
+  const selectedVideoManifest = videoManifestFor(selectedPack)
   const activePack = React.useMemo(
     () => visiblePacks.find((pack) => pack.id === activePackId) ?? null,
     [activePackId, visiblePacks]
@@ -1373,15 +1379,23 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
     () => normalizeFrames(selectedAnimation),
     [selectedAnimation]
   )
-  const validationErrors = React.useMemo(
-    () => validateManifestForActivation(draftManifest),
-    [draftManifest]
-  )
+  const validationErrors = React.useMemo(() => {
+    if (!selectedIsVideo) return validateManifestForActivation(draftManifest)
+    if (!selectedVideoManifest) return ["The video pack needs a valid raster fallback."]
+    const idleId = selectedVideoManifest.states.idle?.animation_id
+    const idleClip = idleId ? selectedVideoManifest.animations[idleId] : undefined
+    if (!idleClip || assetsById[idleClip.asset_id]?.mime_type !== "video/webm") {
+      return ["The video pack needs a transparent idle clip."]
+    }
+    return validateManifestForActivation(selectedVideoManifest.fallback_manifest, PERSONA_VISUAL_BUILTIN_STATES)
+  }, [assetsById, draftManifest, selectedIsVideo, selectedVideoManifest])
   const sharedStillStates = React.useMemo(() => {
     const byAsset = new Map<string, PersonaVisualBuiltinStateId[]>()
-    for (const state of REQUIRED_VISUAL_STATES) {
-      const animationId = draftManifest.states?.[state]?.animation_id
-      const animation = animationId ? draftManifest.animations?.[animationId] : null
+    const manifest = selectedVideoManifest?.fallback_manifest ?? draftManifest
+    const requiredStates = selectedIsVideo ? PERSONA_VISUAL_BUILTIN_STATES : REQUIRED_VISUAL_STATES
+    for (const state of requiredStates) {
+      const animationId = manifest.states?.[state]?.animation_id
+      const animation = animationId ? manifest.animations?.[animationId] : null
       const frames = normalizeFrames(animation)
       if (!animation || !frames.length) continue
       const previewIndex = typeof animation.preview_frame === "number"
@@ -1396,7 +1410,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
       byAsset.set(frame.asset_id, states)
     }
     return Array.from(byAsset.values()).filter((states) => states.length > 1)
-  }, [draftManifest])
+  }, [draftManifest, selectedIsVideo, selectedVideoManifest])
   const hasCurrentReview = Boolean(
     selectedPack?.review?.fingerprint &&
     selectedPack.review.pack_version === selectedPack.version
@@ -1407,12 +1421,13 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
         ? getPrimaryPersonaVisualDiagnostic({
             pack: {
               ...selectedPack,
-              manifest: draftManifest
+              renderer_type: selectedVideoManifest ? "sprite_frames" : selectedPack.renderer_type,
+              manifest: selectedVideoManifest?.fallback_manifest ?? draftManifest
             },
             visualState: "idle"
           })
         : null,
-    [draftManifest, selectedPack]
+    [draftManifest, selectedPack, selectedVideoManifest]
   )
   const generationReadinessView = React.useMemo(
     () =>
@@ -1459,6 +1474,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
       options: {
         preferredPackId?: string
         fallbackPack?: PersonaVisualPack
+        expectedVideoReview?: PersonaVideoPublishResult
       } = {}
     ): Promise<boolean> => {
       if (!isActive || !selectedPersonaId) {
@@ -1494,6 +1510,22 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
           listedPacks.find((pack) => pack.status === "active") ??
           null
         const nextPacks = activePack ? mergePack(listedPacks, activePack) : listedPacks
+        if (options.expectedVideoReview) {
+          const expected = options.expectedVideoReview
+          const converted = nextPacks.find((pack) => pack.id === expected.pack_id)
+          if (
+            !converted ||
+            converted.persona_id !== targetPersonaId ||
+            converted.renderer_type !== "video_clips" ||
+            converted.version !== expected.version ||
+            converted.review?.id !== expected.review_id ||
+            converted.review.pack_version !== expected.version ||
+            converted.review.fingerprint !== expected.fingerprint
+          ) {
+            setPacksLoaded(true)
+            return false
+          }
+        }
         setActivePackId(activePack?.id || "")
         setPacks(nextPacks)
         const preferred =
@@ -1569,7 +1601,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
 
   const loadCandidates = React.useCallback(async () => {
     const packId = selectedPack?.id || ""
-    if (!isActive || !selectedPersonaId || !packId) {
+    if (!isActive || !selectedPersonaId || !packId || selectedIsVideo) {
       candidatesRequestIdRef.current += 1
       setCandidates([])
       setCandidatesLoading(false)
@@ -1601,11 +1633,11 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
     } finally {
       if (isCurrentCandidatesRequest()) setCandidatesLoading(false)
     }
-  }, [isActive, selectedPersonaId, selectedPack?.id])
+  }, [isActive, selectedIsVideo, selectedPersonaId, selectedPack?.id])
 
   const loadGenerationReadiness = React.useCallback(async () => {
     const packId = selectedPack?.id || ""
-    if (!isActive || !selectedPersonaId || !packId) {
+    if (!isActive || !selectedPersonaId || !packId || selectedIsVideo) {
       generationReadinessRequestIdRef.current += 1
       setGenerationReadiness(null)
       setGenerationReadinessError(null)
@@ -1640,7 +1672,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
     } finally {
       if (isLatestRequest()) setGenerationReadinessLoading(false)
     }
-  }, [isActive, selectedPersonaId, selectedPack?.id])
+  }, [isActive, selectedIsVideo, selectedPersonaId, selectedPack?.id])
 
   const loadDuplicateTargets = React.useCallback(async () => {
     if (!isActive || !selectedPersonaId) {
@@ -1754,7 +1786,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
       setSelectedAnimationId("")
       return
     }
-    const nextManifest = normalizeManifest(selectedPack.manifest)
+    const nextManifest = normalizeManifest(selectedIsVideo ? selectedVideoManifest?.fallback_manifest : selectedPack.manifest)
     setDraftManifest(nextManifest)
     const ids = getAnimationIds(nextManifest)
     setSelectedAnimationId((current) =>
@@ -2049,12 +2081,14 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
     }
   }
 
-  const handleStartExport = async () => {
+  const handleStartExport = async (chatbookFallback = false) => {
     if (!selectedPersonaId || !selectedPack) return
     setExportingPack(true)
     setError(null)
     try {
-      const job = await startPersonaVisualPackExport(selectedPersonaId, selectedPack.id)
+      const job = chatbookFallback
+        ? await startPersonaVisualPackExport(selectedPersonaId, selectedPack.id, { chatbook_fallback: true })
+        : await startPersonaVisualPackExport(selectedPersonaId, selectedPack.id)
       setExportJob(job)
       setStatusMessage("Export job queued.")
     } catch (exportError) {
@@ -2454,7 +2488,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
   }
 
   const handleSaveManifest = async () => {
-    if (!selectedPersonaId || !selectedPack) return
+    if (!selectedPersonaId || !selectedPack || selectedIsVideo) return
     const targetPersonaId = selectedPersonaId
     const targetPackId = selectedPack.id
     const requestId = manifestSaveRequestIdRef.current + 1
@@ -3081,6 +3115,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
     exportJob && "warnings" in exportJob && Array.isArray(exportJob.warnings)
       ? exportJob.warnings
       : []
+  const exportProgress = exportJob && "progress" in exportJob ? exportJob.progress : undefined
   const fullImportPreview = isFullImportPreview(importPreview) ? importPreview : null
   const importPreviewFileError = getImportPreviewFileError(selectedImportPreviewFile, t)
   const importPreviewJobCopy = getImportPreviewJobCopy(importPreview, t)
@@ -3620,7 +3655,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
           requestedSource={builderSourceRequest?.source ?? null}
           requestedSourceRequestId={builderSourceRequest?.requestId ?? 0}
           importPreviewPanel={importPreviewPanel}
-          draftManifest={selectedPack ? draftManifest : null}
+          draftManifest={selectedPack && !selectedIsVideo ? draftManifest : null}
           assetsById={assetsById}
           importPreview={fullImportPreview}
           activationBlockers={validationErrors}
@@ -3632,8 +3667,13 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
           onOpenLibrary={focusLibraryPanel}
           onOpenDuplicate={focusDuplicateControls}
           onContinueToActivation={focusActivationControls}
-          onSaveManifest={() => void handleSaveManifest()}
+          onSaveManifest={selectedIsVideo ? undefined : () => void handleSaveManifest()}
         />
+      ) : null}
+
+      {isActive && selectedPersonaId ? (
+        <PersonaVideoPackCreator key={selectedPersonaId} personaId={selectedPersonaId}
+          onOpenDraft={(result) => loadPacks({ preferredPackId: result.pack_id, expectedVideoReview: result })} />
       ) : null}
 
       {showSetupChoices && !showGuidedBuilder ? (
@@ -4024,9 +4064,11 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
           >
             <VisualWorkspaceSectionHeading
               title="Assets"
-              description="Upload and review the image assets referenced by this pack."
+              description={selectedIsVideo
+                ? "Video and raster fallback assets in this revision."
+                : "Upload and review the image assets referenced by this pack."}
             />
-            <div className="flex flex-wrap items-end gap-2">
+            {!selectedIsVideo ? <div className="flex flex-wrap items-end gap-2">
               <label className="text-xs text-text-muted">
                 <span className="mb-1 block">Asset role</span>
                 <select
@@ -4064,7 +4106,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
               >
                 Upload
               </Button>
-            </div>
+            </div> : null}
             <div className="mt-3 grid gap-2 md:grid-cols-2">
               {assets.map((asset) => (
                 <div
@@ -4197,6 +4239,11 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
                     >
                       Export
                     </Button>
+                    {selectedIsVideo ? (
+                      <Button size="small" loading={exportingPack} onClick={() => void handleStartExport(true)}>
+                        Export Chatbook fallback
+                      </Button>
+                    ) : null}
                     <Button
                       data-testid="persona-visual-export-refresh-button"
                       size="small"
@@ -4233,6 +4280,12 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
                     {exportWarnings.length ? (
                       <div>{formatPreviewList(exportWarnings)}</div>
                     ) : null}
+                    {Array.isArray(exportProgress?.omitted_states) && exportProgress.omitted_states.length > 0 ? (
+                      <div>Omitted states — {formatPreviewList(exportProgress.omitted_states)}</div>
+                    ) : null}
+                    {Array.isArray(exportProgress?.omitted_actions) && exportProgress.omitted_actions.length > 0 ? (
+                      <div>Omitted actions — {formatPreviewList(exportProgress.omitted_actions)}</div>
+                    ) : null}
                   </div>
                 ) : (
                   <div className="mt-2 text-xs text-text-muted">No export job.</div>
@@ -4243,6 +4296,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
             </div>
           </section>
 
+          {!selectedIsVideo ? <>
           <section
             data-testid="persona-visual-section-state-mapping"
             className="rounded-lg border border-border bg-surface p-3"
@@ -4656,6 +4710,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
               </div>
             ) : null}
           </section>
+          </> : null}
 
           <section
             data-testid="persona-visual-section-validation-activation"
@@ -4666,7 +4721,9 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
               <div>
                 <VisualWorkspaceSectionHeading
                   title="Validation and activation"
-                  description="Save manifest changes and explicitly activate only valid packs."
+                  description={selectedIsVideo
+                    ? "Activate this reviewed video revision when ready."
+                    : "Save manifest changes and explicitly activate only valid packs."}
                 />
                 {validationErrors.length ? (
                   <div
@@ -4696,7 +4753,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
                 className="flex flex-wrap gap-2"
                 tabIndex={-1}
               >
-                <Button
+                {!selectedIsVideo ? <Button
                   data-testid="persona-visual-save-manifest"
                   size="small"
                   type="primary"
@@ -4705,7 +4762,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
                   onClick={() => void handleSaveManifest()}
                 >
                   Save manifest
-                </Button>
+                </Button> : null}
                 <Button
                   data-testid="persona-visual-review-button"
                   size="small"
@@ -4748,7 +4805,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
             </div>
           </section>
 
-          <section
+          {!selectedIsVideo ? <section
             ref={jobsReviewSectionRef}
             data-testid="persona-visual-section-jobs-review"
             className="rounded-lg border border-border bg-surface p-3"
@@ -4919,7 +4976,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
                 </div>
               )}
             </div>
-          </section>
+          </section> : null}
         </>
       ) : null}
         </div>
