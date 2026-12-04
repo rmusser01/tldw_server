@@ -118,6 +118,7 @@ class AuthorityHarness:
                 metadata={
                     "personal_context": {
                         "profile_id": self.manifest.profile_id,
+                        "authority_id": self.service.personal_context_authority_id,
                         "integrity_key_id": key_id,
                         "purge_generation": 0,
                         "link_state": "complete",

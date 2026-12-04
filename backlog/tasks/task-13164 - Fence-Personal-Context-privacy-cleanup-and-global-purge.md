@@ -1,21 +1,20 @@
 ---
 id: TASK-13164
 title: Fence Personal Context privacy cleanup and global purge
-status: To Do
+status: In Progress
 assignee:
-  - '@codex'
-created_date: '2026-09-03 13:40'
+- '@codex'
+created_date: 2026-09-03 13:40
 labels:
-  - personal-context
-  - sync
-  - privacy
-  - deletion
+- personal-context
+- sync
+- privacy
+- deletion
 dependencies:
-  - TASK-13162
+- TASK-13162
 references:
-  - >-
-    backlog/decisions/002-personal-context-profile-authority-sync-and-encryption.md
-  - Docs/superpowers/specs/2026-09-02-personal-context-ongoing-sync-design.md
+- backlog/decisions/002-personal-context-profile-authority-sync-and-encryption.md
+- Docs/superpowers/specs/2026-09-02-personal-context-ongoing-sync-design.md
 priority: high
 ---
 
@@ -45,3 +44,10 @@ Make restrictive Personal Context mutations immediately authoritative at every s
 - [ ] #5 Final summary added
 - [ ] #6 Known skips or blockers documented
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Current-dev integration candidate at 5fa4312345. Plan: verify explicit confirmed server deletion originates one content-free canonical publication; reconcile the exact authenticated Sync delivery and ACK against this base; qualify both peers. Preserve the direct-only erase capability from TASK-13169 while the signed-device authorization decision is open. ADR required: no for the confirmed-delete publication slice under the accepted Personal Context authority ADR and 2026-09-02 spec. A signed erase policy change would require a separate decision.
+Owner authorized signed linked-device purge on 2026-12-04; ADR required: Docs/ADR/121-signed-personal-context-purge-authority.md. Keep the original confirmed endpoint and its direct cleanup unchanged. Exact signed requests commit a separate journal; Sync history cleanup must require exact applied control and all eligible linked-device ACKs.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->

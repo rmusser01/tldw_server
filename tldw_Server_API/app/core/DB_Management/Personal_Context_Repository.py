@@ -86,6 +86,51 @@ _DIRECT_PURGE_CAPABILITY_SIGNING_KEY = secrets.token_bytes(32)
 
 
 @dataclass(frozen=True, slots=True)
+class PurgeRequestIdentity:
+    """The six fields bound by a registered device's delete-everywhere signature."""
+
+    dataset_id: str
+    device_id: str
+    request_id: str
+    expected_purge_generation: int
+    expected_manifest_version: str
+    idempotency_key: str
+
+    def canonical_bytes(self) -> bytes:
+        """Serialize the version-one signature fields in canonical order."""
+
+        return canonical_json_bytes(asdict(self))
+
+
+@dataclass(frozen=True, slots=True)
+class PurgeRequestReceipt:
+    """Content-free durable result of an exact signed purge request."""
+
+    request_id: str
+    profile_id: str
+    purge_generation: int
+    barrier_envelope_id: str
+    state: Literal["barrier_pending", "acknowledged"]
+
+
+@dataclass(frozen=True, slots=True)
+class SignedPurgeBarrierState:
+    """Exact committed signed barrier, with a cursor only after relay acknowledgment."""
+
+    profile_id: str
+    purge_generation: int
+    envelope_id: str
+    server_cursor: int | None
+    initiating_dataset_id: str
+    initiating_device_id: str
+    request_id: str
+
+
+class PurgeIdentityConflictError(ValueError):
+    """An existing request or idempotency key was reused with changed proof."""
+
+
+@dataclass(frozen=True, slots=True)
 class DirectPurgeCleanupIntent:
     """Content-free authority for one direct-purge retention cleanup."""
 
@@ -109,6 +154,7 @@ class _VerifiedDirectPurgeCleanupClaim:
     _database: object
     _provenance: object
     _authentication_tag: bytes
+    _signed_barrier: SignedPurgeBarrierState | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +167,7 @@ class _DirectPurgeCleanupExecution:
     dataset_id: str
     store: object
     database: object
+    signed_barrier: SignedPurgeBarrierState | None = None
 
     @property
     def profile_id(self) -> str:
@@ -143,6 +190,7 @@ def _direct_purge_capability_tag(
     dataset_id: str,
     store: object,
     database: object,
+    signed_barrier: SignedPurgeBarrierState | None = None,
 ) -> bytes:
     """Authenticate every scalar and object-identity cleanup target."""
 
@@ -161,6 +209,7 @@ def _direct_purge_capability_tag(
             "purge_generation": intent.purge_generation,
             "state": intent.state,
             "owner_token": intent.owner_token,
+            "signed_barrier": None if signed_barrier is None else asdict(signed_barrier),
         }
     )
     return hmac.new(
@@ -188,6 +237,7 @@ def _validate_direct_purge_cleanup_claim(
     database = object.__getattribute__(claim, "_database")
     provenance = object.__getattribute__(claim, "_provenance")
     authentication_tag = object.__getattribute__(claim, "_authentication_tag")
+    signed_barrier = object.__getattribute__(claim, "_signed_barrier")
     if (
         type(repository) is not PersonalContextRepository
         or type(raw_intent) is not DirectPurgeCleanupIntent
@@ -212,6 +262,7 @@ def _validate_direct_purge_cleanup_claim(
         or raw_intent.state != "claimed"
         or type(raw_intent.owner_token) is not str
         or not raw_intent.owner_token
+        or (signed_barrier is not None and type(signed_barrier) is not SignedPurgeBarrierState)
     ):
         raise PermissionError("direct purge execution target is invalid")
     intent = DirectPurgeCleanupIntent(
@@ -222,6 +273,16 @@ def _validate_direct_purge_cleanup_claim(
         state=raw_intent.state,
         owner_token=raw_intent.owner_token,
     )
+    if signed_barrier is not None:
+        signed_barrier = SignedPurgeBarrierState(
+            profile_id=signed_barrier.profile_id,
+            purge_generation=signed_barrier.purge_generation,
+            envelope_id=signed_barrier.envelope_id,
+            server_cursor=signed_barrier.server_cursor,
+            initiating_dataset_id=signed_barrier.initiating_dataset_id,
+            initiating_device_id=signed_barrier.initiating_device_id,
+            request_id=signed_barrier.request_id,
+        )
     expected_tag = _direct_purge_capability_tag(
         repository=repository,
         intent=intent,
@@ -229,13 +290,16 @@ def _validate_direct_purge_cleanup_claim(
         dataset_id=dataset_id,
         store=store,
         database=database,
+        signed_barrier=signed_barrier,
     )
     if not hmac.compare_digest(authentication_tag, expected_tag):
         raise PermissionError("direct purge execution capability was modified")
-    PersonalContextRepository._require_live_direct_purge_cleanup_claim(
-        repository,
-        intent,
-    )
+    if signed_barrier is None:
+        PersonalContextRepository._require_live_direct_purge_cleanup_claim(repository, intent)
+    else:
+        PersonalContextRepository._require_live_signed_purge_cleanup_claim(
+            repository, intent, signed_barrier, dataset_id=dataset_id
+        )
     return _DirectPurgeCleanupExecution(
         repository=repository,
         intent=intent,
@@ -243,6 +307,7 @@ def _validate_direct_purge_cleanup_claim(
         dataset_id=dataset_id,
         store=store,
         database=database,
+        signed_barrier=signed_barrier,
     )
 
 
@@ -284,6 +349,7 @@ class PersonalContextRepository:
             "personal_context_publication_rows",
             "personal_context_ingress_receipts",
             "personal_context_purge_cleanup_intents",
+            "personal_context_purge_requests",
         }
         with self._database.transaction() as connection:
             tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -3566,18 +3632,117 @@ class PersonalContextRepository:
             ):
                 raise ProfileSemanticKeyCollisionError("active semantic key already exists")
 
+    @staticmethod
+    def _signed_purge_request_row(
+        connection: sqlite3.Connection,
+        profile_id: str,
+        identity: PurgeRequestIdentity,
+        signature_digest: str,
+    ) -> sqlite3.Row | None:
+        if (
+            type(identity) is not PurgeRequestIdentity
+            or type(signature_digest) is not str
+            or len(signature_digest) != 64
+            or any(digit not in "0123456789abcdef" for digit in signature_digest)
+        ):
+            raise PermissionError("verified purge signature proof is invalid")
+        rows = connection.execute(
+            """SELECT * FROM personal_context_purge_requests
+               WHERE profile_id = ? AND (request_id = ? OR idempotency_digest = ?)""",
+            (profile_id, identity.request_id, hashlib.sha256(identity.idempotency_key.encode()).hexdigest()),
+        ).fetchall()
+        if not rows:
+            return None
+        row = rows[0]
+        if (
+            len(rows) != 1
+            or row["dataset_id"] != identity.dataset_id
+            or row["device_id"] != identity.device_id
+            or row["purge_generation"] != identity.expected_purge_generation + 1
+            or not hmac.compare_digest(row["request_digest"], hashlib.sha256(identity.canonical_bytes()).hexdigest())
+            or not hmac.compare_digest(row["verified_signature_digest"], signature_digest)
+        ):
+            raise PurgeIdentityConflictError("purge request identity reused with different proof")
+        return row
+
+    @staticmethod
+    def _signed_purge_receipt(row: sqlite3.Row) -> PurgeRequestReceipt:
+        return PurgeRequestReceipt(
+            request_id=row["request_id"],
+            profile_id=row["profile_id"],
+            purge_generation=row["purge_generation"],
+            barrier_envelope_id=row["barrier_envelope_id"],
+            state="barrier_pending" if row["cleanup_completed_at"] is None else "acknowledged",
+        )
+
+    def matches_purge_request_signature(
+        self, profile_id: str, identity: PurgeRequestIdentity, signature_digest: str,
+    ) -> bool:
+        """Check durable proof for an exact committed request without its old device key."""
+
+        try:
+            return self.read_verified_purge_request(profile_id, identity, signature_digest) is not None
+        except (PurgeIdentityConflictError, PermissionError):
+            return False
+
+    def read_verified_purge_request(
+        self, profile_id: str, identity: PurgeRequestIdentity, signature_digest: str,
+    ) -> PurgeRequestReceipt | None:
+        """Return only the exact committed signed request, rejecting reused proof."""
+
+        with self._database.transaction() as connection:
+            row = self._signed_purge_request_row(connection, profile_id, identity, signature_digest)
+            return None if row is None else self._signed_purge_receipt(row)
+
+    @staticmethod
+    def _signed_purge_barrier_state(
+        connection: sqlite3.Connection, profile_id: str, purge_generation: int,
+    ) -> SignedPurgeBarrierState | None:
+        row = connection.execute(
+            """SELECT request.*, publication.row_state, publication.sync_server_cursor
+               FROM personal_context_purge_requests AS request
+               JOIN personal_context_publication_rows AS publication
+                 ON publication.profile_id = request.profile_id
+                AND publication.deterministic_envelope_id = request.barrier_envelope_id
+                AND publication.purge_generation = request.purge_generation
+               WHERE request.profile_id = ? AND request.purge_generation = ?
+                 AND publication.role = 'purge_barrier' AND publication.operation = 'tombstone'
+                 AND publication.batch_ordinal = 0 AND publication.batch_size = 1""",
+            (profile_id, purge_generation),
+        ).fetchone()
+        if row is None:
+            return None
+        return SignedPurgeBarrierState(
+            profile_id=profile_id,
+            purge_generation=purge_generation,
+            envelope_id=row["barrier_envelope_id"],
+            server_cursor=row["sync_server_cursor"] if row["row_state"] == "acknowledged" else None,
+            initiating_dataset_id=row["dataset_id"],
+            initiating_device_id=row["device_id"],
+            request_id=row["request_id"],
+        )
+
+    def current_signed_purge_barrier(
+        self, profile_id: str, *, purge_generation: int,
+    ) -> SignedPurgeBarrierState | None:
+        """Resolve an exact signed barrier; do not infer authority from a tombstone."""
+
+        with self._database.transaction() as connection:
+            return self._signed_purge_barrier_state(connection, profile_id, purge_generation)
+
     def purge_profile(
         self,
         manifest: ProfileManifest,
         *,
         expected_manifest_version: str,
         journal_destruction_authorization: object | None = None,
-    ) -> None:
+        request_identity: PurgeRequestIdentity | None = None,
+        verified_signature_digest: str | None = None,
+    ) -> PurgeRequestReceipt | None:
         """Advance the purge barrier and remove every readable profile body.
 
-        Only the service's confirmed direct full-profile purge may pass the
-        private authorization capability that destroys old journal DEKs.
-        Replica/materializer purge application deliberately omits it.
+        Direct confirmation and verified signed requests shred canonical journal
+        bodies. Only direct confirmation mints the immediate Sync cleanup intent.
         """
 
         if journal_destruction_authorization not in (
@@ -3585,11 +3750,21 @@ class PersonalContextRepository:
             _DIRECT_CONFIRMED_FULL_PROFILE_PURGE,
         ):
             raise PermissionError("direct purge authorization is invalid")
-        destroy_journal_bodies = (
+        direct = (
             journal_destruction_authorization is _DIRECT_CONFIRMED_FULL_PROFILE_PURGE
         )
+        signed = request_identity is not None and verified_signature_digest is not None
+        if (request_identity is None) != (verified_signature_digest is None) or (direct and signed):
+            raise PermissionError("purge authorization paths must be separate")
+        destroy_journal_bodies = direct or signed
 
         with self._database.transaction(immediate=True) as connection:
+            if request_identity is not None and verified_signature_digest is not None:
+                replay = self._signed_purge_request_row(
+                    connection, manifest.profile_id, request_identity, verified_signature_digest
+                )
+                if replay is not None:
+                    return self._signed_purge_receipt(replay)
             if destroy_journal_bodies and not self._database.retention_prerequisites_verified(
                 connection
             ):
@@ -3606,12 +3781,31 @@ class PersonalContextRepository:
             if lease is not None:
                 raise ConcurrentProfileUpdateError("Personal context relay is active")
             keys = self._keys.load(manifest.profile_id, connection=connection)
-            _row, current = self._read_manifest_for_update(
-                connection,
-                manifest.profile_id,
-                expected_manifest_version,
-                keys,
-            )
+            if request_identity is None:
+                _, current = self._read_manifest_for_update(
+                    connection, manifest.profile_id, expected_manifest_version, keys
+                )
+            else:
+                head = self._head_row(connection, manifest.profile_id, "manifest", manifest.profile_id)
+                if head is None:
+                    raise ProfileIntegrityError("Canonical purge manifest is missing")
+                _, current = self._read_manifest_for_update(
+                    connection, manifest.profile_id, str(head["version_id"]), keys
+                )
+                if current.purge_generation != request_identity.expected_purge_generation:
+                    raise ConcurrentProfileUpdateError("personal_context_purge_generation_stale")
+                if (
+                    current.current_version_id != request_identity.expected_manifest_version
+                    or current.current_version_id != expected_manifest_version
+                ):
+                    raise ConcurrentProfileUpdateError("personal_context_purge_reconfirmation_required")
+                scope = connection.execute(
+                    """SELECT 1 FROM personal_context_object_heads
+                       WHERE profile_id = ? AND object_type = 'scope' LIMIT 1""",
+                    (manifest.profile_id,),
+                ).fetchone()
+                if scope is None:
+                    raise ConcurrentProfileUpdateError("personal_context_purge_generation_stale")
             self._validate_manifest_transition(
                 current,
                 manifest,
@@ -3624,8 +3818,41 @@ class PersonalContextRepository:
                 manifest,
                 expected_version_id=expected_manifest_version,
             )
-            self._append_publication(connection, keys, manifest=manifest)
             if destroy_journal_bodies:
+                publication = PersonalContextPublicationJournal(keys).append_batch(
+                    connection,
+                    profile_id=manifest.profile_id,
+                    purge_generation=manifest.purge_generation,
+                    objects=(
+                        self._publication_object(
+                            {
+                                "schema_version": 1,
+                                "profile_id": manifest.profile_id,
+                                "purge_generation": manifest.purge_generation,
+                            },
+                            domain="personal_context.purge",
+                            object_id=manifest.profile_id,
+                            version_id=manifest.current_version_id,
+                            role="purge_barrier",
+                            operation="tombstone",
+                        ),
+                    ),
+                    now=_now_text(),
+                )
+                if request_identity is not None and verified_signature_digest is not None:
+                    connection.execute(
+                        """INSERT INTO personal_context_purge_requests(
+                               profile_id, request_id, dataset_id, device_id, request_digest,
+                               verified_signature_digest, idempotency_digest, purge_generation, barrier_envelope_id
+                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            manifest.profile_id, request_identity.request_id, request_identity.dataset_id,
+                            request_identity.device_id, hashlib.sha256(request_identity.canonical_bytes()).hexdigest(),
+                            verified_signature_digest, hashlib.sha256(request_identity.idempotency_key.encode()).hexdigest(),
+                            manifest.purge_generation,
+                            PersonalContextPublicationJournal._envelope_id(publication.publication_batch_id, 0),
+                        ),
+                    )
                 old_ingress_receipts = connection.execute(
                     """
                     SELECT DISTINCT receipts.dataset_id, receipts.device_id,
@@ -3675,7 +3902,7 @@ class PersonalContextRepository:
                     )
                     if deleted.rowcount != 1:
                         raise ProfileIntegrityError(
-                            "Canonical ingress receipt changed during direct purge"
+                            "Canonical ingress receipt changed during purge"
                         )
                 old_publication_rows = connection.execute(
                     """
@@ -3693,6 +3920,9 @@ class PersonalContextRepository:
                         connection,
                         publication_row,
                     )
+            else:
+                self._append_publication(connection, keys, manifest=manifest)
+            if direct:
                 now = _now_text()
                 inserted = connection.execute(
                     """
@@ -3764,6 +3994,168 @@ class PersonalContextRepository:
                 "DELETE FROM personal_context_activations WHERE profile_id = ? AND purge_generation < ?",
                 (manifest.profile_id, manifest.purge_generation),
             )
+            if request_identity is not None and verified_signature_digest is not None:
+                committed = self._signed_purge_request_row(
+                    connection, manifest.profile_id, request_identity, verified_signature_digest
+                )
+                if committed is None:
+                    raise ProfileIntegrityError("Signed purge receipt was not committed")
+                return self._signed_purge_receipt(committed)
+            return None
+
+    def _require_live_signed_purge_cleanup_claim(
+        self,
+        intent: DirectPurgeCleanupIntent,
+        barrier: SignedPurgeBarrierState,
+        *,
+        dataset_id: str,
+    ) -> None:
+        if (
+            intent.profile_id != barrier.profile_id
+            or intent.intent_id != barrier.request_id
+            or intent.purge_generation != barrier.purge_generation
+            or dataset_id != barrier.initiating_dataset_id
+        ):
+            raise PermissionError("signed purge cleanup scope is invalid")
+        with self._database.transaction() as connection:
+            live = connection.execute(
+                """SELECT 1 FROM personal_context_purge_requests
+                   WHERE profile_id = ? AND request_id = ? AND cleanup_owner_token = ?
+                     AND cleanup_claim_expires_at_ns > ? AND cleanup_completed_at IS NULL""",
+                (intent.profile_id, intent.intent_id, intent.owner_token, time.time_ns()),
+            ).fetchone()
+            if live is None or barrier != self._signed_purge_barrier_state(
+                connection, intent.profile_id, intent.purge_generation
+            ):
+                raise PermissionError("signed purge cleanup claim is not live")
+
+    def claim_signed_purge_cleanup(
+        self,
+        identity: PurgeRequestIdentity | None,
+        *,
+        verified_signature_digest: str | None,
+        barrier: SignedPurgeBarrierState,
+        owner_token: str,
+        user_id: str,
+        dataset_id: str,
+        store: object,
+        database: object,
+    ) -> tuple[PurgeRequestReceipt, _VerifiedDirectPurgeCleanupClaim | None]:
+        """Lease an exact signed request once transport has verified barrier ACKs."""
+
+        if (
+            type(barrier) is not SignedPurgeBarrierState
+            or type(barrier.purge_generation) is not int
+            or type(barrier.server_cursor) is not int
+            or barrier.server_cursor < 1
+            or (identity is None) != (verified_signature_digest is None)
+            or (identity is not None and dataset_id != identity.dataset_id)
+            or dataset_id != barrier.initiating_dataset_id
+            or not owner_token
+            or not user_id
+            or not dataset_id
+            or store is None
+            or database is None
+        ):
+            raise PermissionError("signed purge cleanup target is invalid")
+        with self._database.transaction(immediate=True) as connection:
+            if identity is not None and verified_signature_digest is not None:
+                row = self._signed_purge_request_row(
+                    connection, barrier.profile_id, identity, verified_signature_digest,
+                )
+            else:
+                row = connection.execute(
+                    """SELECT * FROM personal_context_purge_requests
+                       WHERE profile_id = ? AND request_id = ? AND dataset_id = ?
+                         AND device_id = ? AND purge_generation = ?
+                         AND barrier_envelope_id = ?""",
+                    (
+                        barrier.profile_id, barrier.request_id, dataset_id,
+                        barrier.initiating_device_id, barrier.purge_generation,
+                        barrier.envelope_id,
+                    ),
+                ).fetchone()
+            if (
+                row is None
+                or row["purge_generation"] != barrier.purge_generation
+                or row["request_id"] != barrier.request_id
+                or barrier != self._signed_purge_barrier_state(
+                    connection, barrier.profile_id, barrier.purge_generation
+                )
+            ):
+                raise PermissionError("signed purge cleanup requires the exact relayed barrier")
+            receipt = self._signed_purge_receipt(row)
+            now_ns = time.time_ns()
+            updated = connection.execute(
+                """UPDATE personal_context_purge_requests
+                   SET cleanup_owner_token = ?, cleanup_claim_expires_at_ns = ?
+                   WHERE profile_id = ? AND request_id = ? AND cleanup_completed_at IS NULL
+                     AND (cleanup_owner_token IS NULL OR cleanup_claim_expires_at_ns <= ?)""",
+                (
+                    owner_token, now_ns + (_DIRECT_PURGE_CLAIM_SECONDS * 1_000_000_000),
+                    receipt.profile_id, receipt.request_id, now_ns,
+                ),
+            )
+            if updated.rowcount != 1:
+                return receipt, None
+        intent = DirectPurgeCleanupIntent(
+            intent_id=receipt.request_id,
+            profile_id=receipt.profile_id,
+            old_generation_through=barrier.purge_generation - 1,
+            purge_generation=receipt.purge_generation,
+            state="claimed",
+            owner_token=owner_token,
+        )
+        return receipt, _VerifiedDirectPurgeCleanupClaim(
+            _repository=self,
+            _intent=intent,
+            _user_id=user_id,
+            _dataset_id=dataset_id,
+            _store=store,
+            _database=database,
+            _provenance=_VERIFIED_DIRECT_PURGE_EXECUTION,
+            _authentication_tag=_direct_purge_capability_tag(
+                repository=self,
+                intent=intent,
+                user_id=user_id,
+                dataset_id=dataset_id,
+                store=store,
+                database=database,
+                signed_barrier=barrier,
+            ),
+            _signed_barrier=barrier,
+        )
+
+    def settle_signed_purge_cleanup(
+        self,
+        claim: _VerifiedDirectPurgeCleanupClaim,
+        *,
+        completed: bool,
+    ) -> None:
+        """Record successful retention cleanup or release a failed signed lease."""
+
+        if type(claim) is not _VerifiedDirectPurgeCleanupClaim or claim._repository is not self:
+            raise PermissionError("signed purge cleanup lease owner is invalid")
+        if (barrier := claim._signed_barrier) is None:
+            raise PermissionError("signed purge cleanup requires a signed lease")
+        if completed:
+            _validate_direct_purge_cleanup_claim(claim)
+        with self._database.transaction(immediate=True) as connection:
+            updated = connection.execute(
+                """UPDATE personal_context_purge_requests
+                   SET cleanup_owner_token = NULL, cleanup_claim_expires_at_ns = NULL,
+                       cleanup_completed_at = ?
+                   WHERE profile_id = ? AND request_id = ? AND cleanup_owner_token = ?
+                     AND dataset_id = ? AND purge_generation = ? AND barrier_envelope_id = ?
+                     AND cleanup_claim_expires_at_ns > ? AND cleanup_completed_at IS NULL""",
+                (
+                    _now_text() if completed else None, claim._intent.profile_id,
+                    claim._intent.intent_id, claim._intent.owner_token, barrier.initiating_dataset_id,
+                    barrier.purge_generation, barrier.envelope_id, time.time_ns(),
+                ),
+            )
+            if completed and updated.rowcount != 1:
+                raise ProfileIntegrityError("Signed purge cleanup completion lost ownership")
 
     @staticmethod
     def _direct_purge_cleanup_intent(row: sqlite3.Row) -> DirectPurgeCleanupIntent:
