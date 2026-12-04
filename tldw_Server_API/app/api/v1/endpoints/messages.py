@@ -1289,7 +1289,8 @@ async def _prepare_native_stream_iterator(
                 if chunk:
                     yield chunk
         finally:
-            await await_owned_worker(upstream.aclose())
+            with contextlib.suppress(Exception):
+                await await_owned_worker(upstream.aclose())
 
     stream = _iter()
     try:
@@ -1320,9 +1321,11 @@ class _NativeMessagesResponse(StreamingResponse):
             try:
                 close = getattr(self.body_iterator, "aclose", None)
                 if callable(close):
-                    await await_owned_worker(close())
+                    with contextlib.suppress(Exception):
+                        await await_owned_worker(close())
             finally:
-                await await_owned_worker(self._resources.aclose())
+                with contextlib.suppress(Exception):
+                    await await_owned_worker(self._resources.aclose())
 
 
 class _MessagesSSEState:
