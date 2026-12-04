@@ -1770,16 +1770,14 @@ def _managed_llamacpp_profile_metadata_entries(supervisor: Any | None) -> list[d
         return []
 
     asset_scan_warnings: list[str] = []
+    assets = llamacpp_inventory_service.AssetResolutionContext()
     try:
-        asset_scan = llamacpp_inventory_service.scan_assets()
-        assets = asset_scan.assets
-        if asset_scan.scan_limited:
+        if assets.scan():
             asset_scan_warnings.append(
                 "Managed llama.cpp asset inventory scan was truncated; capability metadata may be incomplete."
             )
     except _LLAMACPP_METADATA_EXCEPTIONS:
         logger.debug("Failed to scan llama.cpp assets for model metadata", exc_info=True)
-        assets = []
         asset_scan_warnings.append("Managed llama.cpp asset scan failed; capability metadata may be incomplete.")
 
     entries: list[dict[str, Any]] = []
