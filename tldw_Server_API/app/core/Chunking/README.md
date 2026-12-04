@@ -219,6 +219,8 @@ In both cases, the boundary join uses a method-aware separator to avoid token fr
 
 These hints choose sensible tokenizers/splitters for strategies. You can always set `language` explicitly per call.
 
+Sentence chunking uses PyThaiNLP for Thai and PySBD when available for other languages. If the tokenizer is unavailable, fails, or returns sentences that cannot be matched to the complete source in order, the strategy splits on the configured punctuation and keeps those marks. In the fallback, `|` ends a Hindi sentence and stays inside an English sentence. Metadata offsets refer to the original source.
+
 ### Configuration (config.txt)
 Add these optional keys under a new `[Chunking]` section. Environment variables with the same names in UPPERCASE override file values.
 
