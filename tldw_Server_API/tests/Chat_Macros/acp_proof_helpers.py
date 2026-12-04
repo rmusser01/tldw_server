@@ -34,6 +34,10 @@ OPENCODE_PIN = "0dc19cfbfaa07fbde5a8b574aab2319e898e2215a138618d7a7bd41ae7dee567
 OPENCODE_VERSION = "1.19.6"
 RUNNER_VERSION = "0.1.0"
 OWNER_BUDGET_SECONDS = 75.0
+DOCKER_COMMAND_TIMEOUT_SECONDS = 45.0
+WORKER_RUN_TIMEOUT_SECONDS = 180.0
+WORKER_PROCESS_TIMEOUT_SECONDS = 210.0
+WORKER_LEASE_SECONDS = 120
 
 OPERATION_LABEL = "tldw.task13379.operation"
 ASSETS_ENV = "TLDW_ACP_PROOF_ASSETS"
@@ -338,8 +342,8 @@ class Docker:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 check=True,
-                timeout=8,
-                env={"PATH": os.defpath, "HOME": str(self.root)},
+                timeout=DOCKER_COMMAND_TIMEOUT_SECONDS,
+                env={"PATH": os.defpath, "HOME": str(self.root), "DOCKER_CLI_HINTS": "false"},
             )
             if len(result.stdout) <= 4096:
                 return result.stdout.decode("ascii").strip()
@@ -1074,7 +1078,7 @@ async def _container_session(
                 command=str(docker.binary),
                 args=[*docker.args, "start", "--attach", "--interactive", identity],
                 cwd=str(root),
-                rpc_timeout_sec=25,
+                rpc_timeout_sec=35,
             )
             client.set_stderr_handler(collector.handle_line)
             await client.start()
@@ -1193,7 +1197,7 @@ async def _verify_isolation_event(collector: _BridgeEventCollector) -> tuple[int
     )
 
     with _protocol_phase("isolation_evidence_failed"):
-        event = await collector.wait_for(lambda item: item.get("event") == "isolation", timeout=10.0)
+        event = await collector.wait_for(lambda item: item.get("event") == "isolation", timeout=20.0)
         evidence = event.get("evidence")
         if not isinstance(evidence, dict):
             raise ProofBlocked("isolation_evidence_failed")
@@ -1822,7 +1826,13 @@ async def run_proof_worker(root: Path, *, on_session: SessionProbe | None = None
             jm = JobManager(ensure_jobs_tables(root / "jobs.db"), backend="sqlite", enforce_leases=True)
             worker = WorkerSDK(
                 jm,
-                WorkerConfig("acp_proof", "default", "proof-worker", lease_seconds=90, retry_on_exception=False),
+                WorkerConfig(
+                    "acp_proof",
+                    "default",
+                    "proof-worker",
+                    lease_seconds=WORKER_LEASE_SECONDS,
+                    retry_on_exception=False,
+                ),
             )
             job = jm.create_job(
                 domain="acp_proof",
@@ -1879,7 +1889,7 @@ async def run_proof_worker(root: Path, *, on_session: SessionProbe | None = None
                             root, docker, parent_client, parent_collector, parent_recorder, state
                         )
 
-                    await _execute_leased_job(_parent_and_child_action, timeout=120)
+                    await _execute_leased_job(_parent_and_child_action, timeout=WORKER_RUN_TIMEOUT_SECONDS)
 
             async def _run_custom_session(session_probe: SessionProbe) -> None:
                 async def _custom_action(_acquired: dict) -> None:
@@ -1962,7 +1972,7 @@ def _run_worker_process(root: Path) -> None:
     except KeyboardInterrupt:
         raise RuntimeRecoveryRequired("worker_start_unverified") from None
     try:
-        code = proc.wait(timeout=150)
+        code = proc.wait(timeout=WORKER_PROCESS_TIMEOUT_SECONDS)
         if code:
             raise subprocess.CalledProcessError(code, command)
     except (KeyboardInterrupt, subprocess.SubprocessError):

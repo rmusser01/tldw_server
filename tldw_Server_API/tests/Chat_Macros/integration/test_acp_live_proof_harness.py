@@ -2115,3 +2115,34 @@ async def test_parent_post_check_failure_sanitizes_jobs_db_and_preserves_phase(
     with sqlite3.connect(tmp_path / "jobs.db") as conn:
         row = conn.execute("SELECT status, error_message FROM jobs LIMIT 1").fetchone()
     assert row == ("failed", expected_phase)
+
+
+def test_docker_run_uses_pinned_timeout_and_cli_hints_without_leaking_host_env(tmp_path, monkeypatch):
+    h = _harness()
+    assert h.DOCKER_COMMAND_TIMEOUT_SECONDS == 45.0
+    assert h.WORKER_RUN_TIMEOUT_SECONDS == 180.0
+    assert h.WORKER_PROCESS_TIMEOUT_SECONDS == 210.0
+    assert h.WORKER_LEASE_SECONDS == 120
+
+    monkeypatch.setenv("HOST_DOCKER_ENV_SHOULD_DROP", "leaked")
+    monkeypatch.setenv("DOCKER_CONTEXT", "leaked-context")
+    monkeypatch.setenv("DOCKER_CLI_HINTS", "true")
+
+    captured: dict[str, object] = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured.update(kwargs)
+        return SimpleNamespace(stdout=b"ok\n")
+
+    monkeypatch.setattr(h.subprocess, "run", fake_run)
+    docker = h.Docker(tmp_path, Path("/trusted/docker"), tmp_path / "docker.sock")
+    assert docker.run("image", "inspect", "img") == "ok"
+    assert captured["timeout"] == h.DOCKER_COMMAND_TIMEOUT_SECONDS
+    assert captured["env"] == {
+        "PATH": h.os.defpath,
+        "HOME": str(tmp_path),
+        "DOCKER_CLI_HINTS": "false",
+    }
+    assert "HOST_DOCKER_ENV_SHOULD_DROP" not in captured["env"]
+    assert "DOCKER_CONTEXT" not in captured["env"]
