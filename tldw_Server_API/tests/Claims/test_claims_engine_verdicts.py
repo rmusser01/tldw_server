@@ -125,14 +125,14 @@ async def test_document_only_missing_evidence_never_runs_judges(mode, documents)
 
 
 @pytest.mark.parametrize(
-    "text,source,status",
+    "text,source,status,label",
     [
-        ('She said "the lake froze".', "Notes say the lake froze yesterday.", VerificationStatus.VERIFIED),
-        ('She said "the lake froze".', "Notes say it was warm.", VerificationStatus.MISQUOTED),
-        ("The cost increased by 80%.", "The cost increased by 20%.", VerificationStatus.NUMERICAL_ERROR),
+        ('She said "the lake froze".', "Notes say the lake froze yesterday.", VerificationStatus.VERIFIED, "supported"),
+        ('She said "the lake froze".', "Notes say it was warm.", VerificationStatus.MISQUOTED, "refuted"),
+        ("The cost increased by 80%.", "The cost increased by 20%.", VerificationStatus.NUMERICAL_ERROR, "refuted"),
     ],
 )
-async def test_deterministic_checks_survive_an_unavailable_judge(text, source, status):
+async def test_deterministic_checks_survive_an_unavailable_judge(text, source, status, label):
     row = await verify(
         ClaimsEngine(Mock(side_effect=RuntimeError("offline"))),
         [document(content=source)],
@@ -140,6 +140,9 @@ async def test_deterministic_checks_survive_an_unavailable_judge(text, source, s
         claim=Claim("check", text),
     )
     assert row.status is status
+    assert row.label == label
+    assert [cite["doc_id"] for cite in row.citations] == ["doc-0"]
+    assert row.rationale and "unavailable" not in row.rationale.lower()
 
 
 @pytest.mark.parametrize("shape", ["flat", "nested"])
