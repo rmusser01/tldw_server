@@ -72,7 +72,11 @@ def test_media_source_falls_back_to_transcript_when_chunk_lookup_raises_database
         resolver.resolve([StudySourceSelection(
             source_type="media", source_id="9", locator={"chunk_index": 4, "chunk_id": "saved-chunk"},
         )])
-    assert calls == ["get_media_by_id", "get_unvectorized_chunks_in_range"]
+    _expect_equal(
+        calls,
+        ["get_media_by_id", "get_unvectorized_chunks_in_range"],
+        "expected saved chunk lookup to fail without transcript fallback",
+    )
 
 
 def test_saved_chunk_uuid_picks_its_row_when_chunk_types_share_an_index(monkeypatch: pytest.MonkeyPatch) -> None:
