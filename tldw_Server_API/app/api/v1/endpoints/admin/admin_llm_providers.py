@@ -238,9 +238,9 @@ async def admin_llm_providers_health(
     """
     await _get_ensure_sqlite_authnz_ready_if_test_mode()()
 
-    configured_providers, discovery = await _configured_provider_inventory()
-    # Listing once refreshes the shared override snapshot for the whole batch.
+    # Listing once refreshes the shared override snapshot before discovery and probing.
     overrides = await admin_llm_providers_service.list_overrides(None)
+    configured_providers, discovery = await _configured_provider_inventory()
     disabled_providers = set(
         _dedupe_provider_names(
             [
