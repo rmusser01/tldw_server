@@ -463,71 +463,83 @@ def test_rag_search_endpoint_rejects_research_loop_without_classification(client
     assert resp.status_code == 422
 
 
-def test_final_search_response_links_chain_only_to_matching_chunk(client_with_overrides, monkeypatch):
-    from unittest.mock import AsyncMock
-
-    from tldw_Server_API.app.api.v1.endpoints import rag_unified
+def test_final_search_response_links_chain_only_to_matching_chunk(client_with_overrides, monkeypatch, tmp_path):
+    from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user as _get_media_db
     from tldw_Server_API.app.core.Chat import chat_service
-    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
-    from tldw_Server_API.app.core.RAG.rag_service.types import Document
     from tldw_Server_API.tests.RAG_NEW.unit.test_generation_executor import _RecordingCredentialRuntime
 
     fact = "Copper conducts electricity efficiently."
-    documents = [
-        Document(id="copper", content=fact, source_document_id="guide", metadata={}, score=0.9),
-        Document(id="unrelated", content="Maps depict mountains and rivers.", source_document_id="guide", metadata={}, score=0.8),
-    ]
+    unrelated = "Maps depict mountains and rivers."
 
-    class Retriever:
-        def __init__(self, *args, **kwargs):
-            pass
+    class _ClosableCredentialRuntime(_RecordingCredentialRuntime):
+        def __init__(self, *args, **kwargs):  # noqa: ARG002
+            super().__init__()
 
-        async def retrieve(self, *args, **kwargs):
-            return documents
+        async def close(self) -> None:
+            return None
 
     async def answer(**kwargs):
         prompt = kwargs["messages"][0]["content"]
         if "atomic facts" in prompt:
-            return "- " + (fact if fact in prompt else documents[1].content)
+            return "- " + (fact if fact in prompt else unrelated)
         return fact + " " + "Whales migrate across distant oceans."
 
-    runtime = _RecordingCredentialRuntime()
-    runtime.close = AsyncMock()
-    monkeypatch.setattr(rag_unified, "_build_credential_runtime", lambda *_: runtime)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", answer)
-    monkeypatch.setattr(rag_unified, "MultiDatabaseRetriever", Retriever)
-    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", Retriever)
-    http = client_with_overrides.post("/api/v1/rag/search", json={
-        "query": "copper conductivity",
-        "sources": ["media_db"],
-        "search_mode": "fts",
-        "enable_cache": False,
-        "enable_citations": True,
-        "enable_chunk_citations": True,
-        "enable_evidence_chains": True,
-        "enable_generation": True,
-        "generation_provider": "anthropic",
-        "generation_model": "claude-test",
-        "enable_query_classification": False,
-        "enable_pre_retrieval_clarification": False,
-        "enable_reranking": False,
-        "debug_mode": True,
-    })
-    assert http.status_code == 200, http.text
-    response = http.json()
-    chains = response["metadata"]["evidence_chains"]
-    assert chains["total_claims"] == 2
-    assert chains["total_chains"] == chains["supported_claims"] == 1
-    assert chains["chains"][0]["source_documents"] == ["guide"]
-    assert chains["overall_confidence"] == pytest.approx(0.7)
-    assert not response["metadata"]["evidence_chains_full"]["claims"][1]["is_supported"]
-    chunk_views = [
-        response["chunk_citations"],
-        response["metadata"]["chunk_citations"],
-        [c for c in response["citations"] if c.get("type") == "chunk"],
-    ]
-    for view in chunk_views:
-        by_id = {c["chunk_id"]: c["usage_context"] for c in view}
-        assert "Supports 1 claim(s)" in by_id["copper"]
-        assert fact in by_id["copper"]
-        assert "Supports" not in by_id["unrelated"]
+    media_db = MediaDatabase(db_path=str(tmp_path / "media.db"), client_id="chain-link")
+    media_db.initialize_db()
+
+    try:
+        media_id, _, _ = media_db.add_media_with_keywords(
+            title="Conductivity Guide",
+            media_type="document",
+            content=f"{fact}\n\n{unrelated}",
+            keywords=["copper", "conductivity"],
+        )
+
+        async def _override_media_db():
+            return media_db
+
+        monkeypatch.setitem(fastapi_app.dependency_overrides, _get_media_db, _override_media_db)
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
+            _ClosableCredentialRuntime,
+        )
+        monkeypatch.setattr(chat_service, "perform_chat_api_call_async", answer)
+        http = client_with_overrides.post("/api/v1/rag/search", json={
+            "query": "copper conductivity",
+            "sources": ["media_db"],
+            "search_mode": "fts",
+            "fts_level": "chunk",
+            "enable_cache": False,
+            "enable_citations": True,
+            "enable_chunk_citations": True,
+            "enable_evidence_chains": True,
+            "enable_generation": True,
+            "generation_provider": "anthropic",
+            "generation_model": "claude-test",
+            "enable_query_classification": False,
+            "enable_pre_retrieval_clarification": False,
+            "enable_reranking": False,
+            "debug_mode": True,
+        })
+        assert http.status_code == 200, http.text
+        response = http.json()
+        chains = response["metadata"]["evidence_chains"]
+        assert chains["total_claims"] == 2
+        assert chains["total_chains"] == chains["supported_claims"] == 1
+        assert chains["chains"][0]["source_documents"] == [str(media_id)]
+        assert chains["overall_confidence"] == pytest.approx(0.7)
+        assert not response["metadata"]["evidence_chains_full"]["claims"][1]["is_supported"]
+        copper_chunk_id = f"late_chunk:{media_id}:0"
+        unrelated_chunk_id = f"late_chunk:{media_id}:1"
+        chunk_views = [
+            response["chunk_citations"],
+            response["metadata"]["chunk_citations"],
+            [c for c in response["citations"] if c.get("type") == "chunk"],
+        ]
+        for view in chunk_views:
+            by_id = {c["chunk_id"]: c["usage_context"] for c in view}
+            assert "Supports 1 claim(s)" in by_id[copper_chunk_id]
+            assert fact in by_id[copper_chunk_id]
+            assert "Supports" not in by_id[unrelated_chunk_id]
+    finally:
+        media_db.close_connection()
