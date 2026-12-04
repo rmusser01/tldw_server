@@ -33,6 +33,8 @@ const requestRecoveryCopy = {
   chatDeleteSyncUnavailable: "Permanent deletion is unavailable while chat synchronization is active on this server.",
   reviewChatMetadata: "Refresh Chat history and check the saved chat before trying again.",
   reviewShareLinks: "Refresh the share links and check what changed before trying again.",
+  reviewChatFolderCreate: "Check the folder list before trying again.",
+  reviewChatFolderOpen: "Check whether the chat is still in History.",
   reviewWikilinks: "Check the renamed note and its links before trying again.",
   wikilinksAlreadyResolve: "The note still has this title, so links to it already resolve.",
   chooseUniqueNoteTitle: "Another note has the same title. Choose a unique title and try again.",
@@ -272,6 +274,21 @@ export const describeChatShareLinkRequestError = (
     ? translate("common:requestError.chatShareCreateUnconfirmed", { defaultValue: "Could not confirm that a share link was created." })
     : translate("common:requestError.chatShareRevokeUnconfirmed", { defaultValue: "Could not confirm that the share link was revoked." })
   return formatServerRequestErrorToast(error, summary, translate, "reviewShareLinks", { connectionRecovery: "reviewShareLinks" })
+}
+
+export const describeChatFolderOpenRequestError = (error: unknown, translate: RequestErrorTranslator): string => {
+  const { status } = classifyBackendUnreachableError(error)
+  return formatServerRequestErrorToast(error, translate("common:requestError.chatFolderOpenFailed", {
+    defaultValue: "Could not open this chat."
+  }), translate, status === 404 || status === 410 ? "reviewChatFolderOpen" : "retry")
+}
+
+export const describeChatFolderCreateRequestError = (error: unknown, translate: RequestErrorTranslator) => {
+  const recovery = getRequestRecovery(error, "reviewChatFolderCreate", "reviewChatFolderCreate")
+  const summary = translate("common:requestError.chatFolderCreateUnconfirmed", {
+    defaultValue: "Could not confirm that the folder was created."
+  })
+  return { copy: `${summary} ${translateRequestRecovery(recovery, translate)}`, checkList: recovery === "reviewChatFolderCreate" }
 }
 
 // Older servers send these fixed wikilink refusals as plain HTTP details.

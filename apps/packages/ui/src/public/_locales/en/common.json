@@ -869,6 +869,18 @@
   "requestError_chatShareManualCopyLabel": {
     "message": "Share link to copy"
   },
+  "requestError_reviewChatFolderCreate": {
+    "message": "Check the folder list before trying again."
+  },
+  "requestError_reviewChatFolderOpen": {
+    "message": "Check whether the chat is still in History."
+  },
+  "requestError_chatFolderOpenFailed": {
+    "message": "Could not open this chat."
+  },
+  "requestError_chatFolderCreateUnconfirmed": {
+    "message": "Could not confirm that the folder was created."
+  },
   "requestError_reviewWikilinks": {
     "message": "Check the renamed note and its links before trying again."
   },

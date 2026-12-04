@@ -45,6 +45,8 @@ import { useFolderStore } from "@/store/folder"
 import { useStoreMessageOption } from "@/store/option"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { FolderTree } from "@/components/Folders/FolderTree"
+import { FolderPickerModal } from "@/components/Sidepanel/Chat/FolderPickerModal"
+import { BulkFolderPickerModal } from "@/components/Sidepanel/Chat/BulkFolderPickerModal"
 import { FolderChatList } from "../FolderChatList"
 
 const translations = i18next.createInstance()
@@ -136,8 +138,64 @@ describe("actual Folders discovery retains its verified account and view", () =>
     await user.type(input, "Keep this name"); await user.click(screen.getByRole("button", { name: "Create" }))
     await waitFor(() => expect(api.createFolder).toHaveBeenCalledTimes(1))
     expect(message.success).not.toHaveBeenCalled()
-    await waitFor(() => expect(message.error).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(
+      "Could not confirm that the folder was created. Check the folder list before trying again."
+    ))
+    await waitFor(() => expect(api.fetchFolders).toHaveBeenCalledTimes(2))
+    expect(api.createFolder).toHaveBeenCalledOnce()
     expect(input).toBeVisible(); expect(input).toHaveValue("Keep this name")
+  })
+
+  it("reports permission recovery when opening a current saved chat from its folder", async () => {
+    const user = userEvent.setup()
+    const accepted = vi.fn()
+    renderView(list(owner(), { onConversationSelected: accepted }))
+    const row = await screen.findByText("Owned chat")
+    io.getChat.mockRejectedValueOnce(Object.assign(new Error("private backend text"), { status: 403 }))
+
+    await user.click(row)
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(
+      "Could not open this chat. Your account does not have permission for this action."
+    ))
+    expect(io.select).not.toHaveBeenCalled()
+    expect(accepted).not.toHaveBeenCalled()
+    expect(row).toBeVisible()
+  })
+
+  it("reports a scoped creation refusal and requests the existing account recheck", async () => {
+    const user = userEvent.setup()
+    const retry = vi.fn()
+    vi.mocked(api.createFolder).mockResolvedValue({ ok: false, status: 412, error: "private account text" })
+    renderView(list(owner(), { onRetryVerification: retry }))
+    const input = await openCreate(user)
+    await user.type(input, "Keep this name")
+    await user.click(screen.getByRole("button", { name: "Create" }))
+
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(
+      "Could not confirm that the folder was created. The active server or account changed. Reopen the page and try again."
+    ))
+    expect(retry).toHaveBeenCalledOnce()
+    expect(message.success).not.toHaveBeenCalled()
+    expect(input).toHaveValue("Keep this name")
+  })
+
+  it.each(["single", "bulk"])("keeps the new folder name when the %s picker is rate limited", async (picker) => {
+    const user = userEvent.setup()
+    const account = owner()
+    vi.mocked(api.createFolder).mockResolvedValue({ ok: false, status: 429, error: "private limit detail" })
+    renderView(picker === "single"
+      ? <FolderPickerModal open operation={account} conversationId="owned-chat" onClose={vi.fn()} />
+      : <BulkFolderPickerModal open operation={account} conversationIds={["owned-chat"]} onClose={vi.fn()} />)
+    const input = await screen.findByPlaceholderText("New folder name")
+    await user.type(input, "Trip plans")
+    await user.click(screen.getByRole("button", { name: "Add" }))
+
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(
+      "Could not confirm that the folder was created. Wait a moment and try again."
+    ))
+    expect(input).toHaveValue("Trip plans")
+    expect(api.fetchFolders).toHaveBeenCalledOnce()
+    expect(api.createFolder).toHaveBeenCalledWith("Trip plans", undefined, expect.objectContaining({ requestScope: account.requestScope }))
   })
   it("Temporary disables keyboard management while leaving owned history readable", async () => {
     useStoreMessageOption.setState({ temporaryChat: true }); renderView(list(owner(), { readOnly: true }))
@@ -152,8 +210,9 @@ describe("actual Folders discovery retains its verified account and view", () =>
     fireEvent.click(screen.getByRole("button", { name: "Create" }))
     expect(api.createFolder).not.toHaveBeenCalled()
   })
-  it("Cancel and reopening do not let an old create ACK close or clear the newer form", async () => {
-    const user = userEvent.setup(); const held = deferred<ReturnType<typeof ok<typeof folder>>>()
+  it.each(["acknowledgement", "failure"])("Cancel and reopening keep the newer form after an old create %s", async (outcome) => {
+    const user = userEvent.setup()
+    const held = deferred<ReturnType<typeof ok<typeof folder>> | { ok: false; status: number; error: string }>()
     vi.mocked(api.createFolder).mockReturnValueOnce(held.promise as never)
     renderView(list(owner())); const first = await openCreate(user)
     await user.type(first, "Old request")
@@ -166,8 +225,12 @@ describe("actual Folders discovery retains its verified account and view", () =>
     // CSS-motion close/focus geometry. Native default-motion is a later gate.
     await waitFor(() => expect(io.modalOpen).toBe(false))
     const next = await openCreate(user); await user.type(next, "New request")
-    await act(async () => held.resolve(ok({ ...folder, id: 2, name: "Old request" })))
+    await act(async () => held.resolve(outcome === "acknowledgement"
+      ? ok({ ...folder, id: 2, name: "Old request" })
+      : { ok: false, status: 503, error: "retired create request" }))
     expect(io.modalOpen).toBe(true); expect(next).toHaveValue("New request"); expect(message.success).not.toHaveBeenCalled()
+    expect(message.error).not.toHaveBeenCalled()
+    expect(api.fetchFolders).toHaveBeenCalledOnce()
   })
   it("the actual tree rejects a visible stale conversation handler imperatively", async () => {
     const account = owner(); const operation = { requestScope: account.requestScope, isCurrent: account.isCurrent }

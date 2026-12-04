@@ -26,6 +26,7 @@ const io = vi.hoisted(() => ({
   messageInfo: vi.fn(),
   messageSuccess: vi.fn(),
   messageWarning: vi.fn(),
+  folderApiAvailable: false,
   exportServerChat: vi.fn()
 }))
 vi.mock("@/services/chat-transcript-export", () => ({
@@ -97,15 +98,23 @@ vi.mock("@/store/ui-mode", () => ({
     typeof select === "function" ? select({ mode: "pro" }) : { mode: "pro" }
 }))
 vi.mock("@/store/folder", () => {
-  const state = { getFoldersForConversation: () => [], uiPrefs: {}, folderApiAvailable: false }
   return {
-    useFolderStore: (select?: (value: typeof state) => unknown) =>
-      typeof select === "function" ? select(state) : state
+    useFolderStore: (select?: (value: { getFoldersForConversation: () => []; uiPrefs: object; folderApiAvailable: boolean }) => unknown) => {
+      const state = { getFoldersForConversation: (): [] => [], uiPrefs: {}, folderApiAvailable: io.folderApiAvailable }
+      return typeof select === "function" ? select(state) : state
+    }
   }
 })
 vi.mock("@plasmohq/storage/hook", () => ({ useStorage: () => [288, vi.fn()] }))
 vi.mock("../ModeToggle", () => ({ ModeToggle: () => null }))
-vi.mock("../FolderPickerModal", () => ({ FolderPickerModal: () => null }))
+vi.mock("../FolderPickerModal", () => ({
+  FolderPickerModal: ({ open, conversationId, operation }: { open: boolean; conversationId: string; operation?: { requestScope: { userId: number }; isCurrent: () => boolean } }) =>
+    open ? <div data-testid="folder-picker-target" data-account={operation?.requestScope.userId} data-current={operation?.isCurrent()}>{conversationId}</div> : null
+}))
+vi.mock("../BulkFolderPickerModal", () => ({
+  default: ({ open, conversationIds, operation }: { open: boolean; conversationIds: string[]; operation?: { requestScope: { userId: number }; isCurrent: () => boolean } }) =>
+    open ? <div data-testid="bulk-folder-picker-target" data-account={operation?.requestScope.userId} data-current={operation?.isCurrent()}>{conversationIds.join(",")}</div> : null
+}))
 vi.mock("@/hooks/useConnectionState", () => ({
   useConnectionState: () => ({ isConnected: true })
 }))
@@ -199,6 +208,7 @@ const openRenameDialog = async (label: string) => {
 
 describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
   beforeEach(() => {
+    io.folderApiAvailable = false
     io.deleteChat.mockReset().mockResolvedValue(undefined)
     io.updateChat.mockReset().mockImplementation(async (_id: string, data: { title: string }) => ({ id: "chat-1", title: data.title, version: 3 }))
     io.restoreChat.mockReset().mockResolvedValue({ id: "chat-1", title: "Quarterly plan", created_at: "2026-10-01T00:00:00Z" })
@@ -778,7 +788,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     expect(io.messageError).not.toHaveBeenCalled()
   })
 
-  it("ignores a rename acknowledgement after the same tab is rebound", async () => {
+  it("ignores a rename acknowledgement after the same tab is rebound and returned", async () => {
     let acknowledge!: (updated: { title: string }) => void
     io.updateChat.mockImplementationOnce(() => new Promise((resolve) => { acknowledge = resolve }))
     const { client, view, ...props } = renderSidebar()
@@ -791,11 +801,53 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
         <SidepanelChatSidebar {...props} tabs={[{ ...serverTab, serverChatId: "chat-2", historyId: "mirror-2" }, localTab]} />
       </QueryClientProvider>
     )
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <SidepanelChatSidebar {...props} />
+      </QueryClientProvider>
+    )
 
     await act(async () => acknowledge({ title: "Retired draft" }))
     expect(io.updateHistory).not.toHaveBeenCalled()
     expect(io.renameTab).not.toHaveBeenCalled()
     expect(io.messageWarning).not.toHaveBeenCalled()
+  })
+
+  it("opens the single folder picker for the verified tab and retires it on rebind", async () => {
+    const { client, view, ...props } = renderSidebar()
+    await chooseTabMenuItem("Quarterly plan", "Add to folder...")
+    const picker = await screen.findByTestId("folder-picker-target")
+    expect(picker).toHaveTextContent("chat-1")
+    expect(picker).toHaveAttribute("data-account", "1")
+    expect(picker).toHaveAttribute("data-current", "true")
+
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <SidepanelChatSidebar {...props} tabs={[{ ...serverTab, serverChatId: "chat-2", historyId: "mirror-2" }, localTab]} />
+      </QueryClientProvider>
+    )
+    expect(screen.queryByTestId("folder-picker-target")).not.toBeInTheDocument()
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <SidepanelChatSidebar {...props} />
+      </QueryClientProvider>
+    )
+    expect(screen.queryByTestId("folder-picker-target")).not.toBeInTheDocument()
+  })
+
+  it("opens the bulk folder picker for just the verified saved chats in the selection", async () => {
+    io.folderApiAvailable = true
+    renderSidebar()
+    fireEvent.click(screen.getByRole("button", { name: "Select chats" }))
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }))
+    fireEvent.click(screen.getByRole("button", { name: "Add to folders" }))
+
+    const picker = await screen.findByTestId("bulk-folder-picker-target")
+    expect(picker).toHaveTextContent("chat-1")
+    expect(picker).toHaveAttribute("data-account", "1")
+    expect(picker).toHaveAttribute("data-current", "true")
+    fireEvent.click(screen.getByRole("button", { name: "Exit selection" }))
+    expect(screen.queryByTestId("bulk-folder-picker-target")).not.toBeInTheDocument()
   })
 
   it("renames a local-only conversation's saved history and its tab", async () => {
