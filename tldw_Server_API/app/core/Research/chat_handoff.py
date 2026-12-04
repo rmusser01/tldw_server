@@ -4,31 +4,23 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
-    InputError,
 )
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
-
-_CHAT_UNAVAILABLE_EXCEPTIONS = (
-    CharactersRAGDBError,
-    InputError,
-    FileNotFoundError,
-    KeyError,
-    LookupError,
-    OSError,
-    PermissionError,
-    RuntimeError,
-    TypeError,
-    ValueError,
+from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
+    ResearchChatHandoffRow,
+    ResearchSessionRow,
+    ResearchSessionsDB,
 )
+from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
 
 
 class ChatUnavailableError(RuntimeError):
@@ -60,6 +52,61 @@ def _build_completion_message(*, query: str, session_id: str, bundle: dict[str, 
     )
 
 
+def _store_chat_completion(
+    chat_db: CharactersRAGDB,
+    *,
+    session: ResearchSessionRow,
+    handoff: ResearchChatHandoffRow,
+    message_content: str,
+) -> str:
+    """Commit one completion before acknowledging its delivery in Research."""
+    message_id = str(uuid5(NAMESPACE_URL, f"research-chat-completion-v1:{session.owner_user_id}:{session.id}"))
+    message = {
+        "id": message_id,
+        "conversation_id": handoff.chat_id,
+        "sender": "assistant",
+        "content": message_content,
+        "client_id": session.owner_user_id,
+    }
+    completion = {
+        "deep_research_completion": {
+            "run_id": session.id,
+            "query": session.query,
+            "kind": "completion_handoff",
+        }
+    }
+    chat_db.ensure_message_metadata_table()
+    with chat_db.transaction() as conn:
+        try:
+            chat_db.message_store._lock_history_owner(conn, handoff.chat_id, session.owner_user_id)
+        except NotFoundError as exc:
+            if chat_db.get_message_conversation_id(message_id, include_deleted=True, conn=conn) is not None:
+                raise CharactersRAGDBError("research_chat_completion_replay_mismatch") from exc
+            raise ChatUnavailableError("originating chat is unavailable to the research run owner") from exc
+
+        existing = chat_db.get_message_by_id(message_id, include_deleted=True, strict_images=True)
+        if existing is not None:
+            metadata = chat_db.get_message_metadata(message_id, conn=conn, strict=True)
+            if (
+                any(existing.get(key) != value for key, value in message.items())
+                or existing["deleted"]
+                or existing["images"]
+                or any(
+                    existing[key] is not None
+                    for key in ("parent_message_id", "ranking", "image_data", "image_mime_type")
+                )
+                or metadata is None
+                or metadata["tool_calls"] is not None
+                or metadata["extra"] != completion
+            ):
+                raise CharactersRAGDBError("research_chat_completion_replay_mismatch")
+        elif chat_db.add_message(message, conn=conn) != message_id or not chat_db.set_message_metadata_extra(
+            message_id, completion, merge=True, conn=conn
+        ):
+            raise CharactersRAGDBError("research_chat_completion_write_failed")
+    return message_id
+
+
 def deliver_research_chat_handoff(
     *,
     db: ResearchSessionsDB,
@@ -87,32 +134,10 @@ def deliver_research_chat_handoff(
     chat_db = None
     try:
         chat_db = (chat_db_factory or _open_chat_db_for_user)(session.owner_user_id)
-        conversation = chat_db.get_conversation_by_id(handoff.chat_id)
-        if conversation is None:
-            raise ChatUnavailableError("originating chat no longer exists")
-        if str(conversation.get("client_id") or "").strip() != session.owner_user_id:
-            raise ChatUnavailableError("originating chat is not owned by the research run owner")
-        message_id = chat_db.add_message(
-            {
-                "conversation_id": handoff.chat_id,
-                "sender": "assistant",
-                "content": message_content,
-                "client_id": session.owner_user_id,
-            }
-        )
-        if not message_id:
-            raise RuntimeError("failed to insert research completion chat message")
-        chat_db.set_message_metadata_extra(
-            message_id,
-            {
-                "deep_research_completion": {
-                    "run_id": session.id,
-                    "query": session.query,
-                    "kind": "completion_handoff",
-                }
-            },
-            merge=True,
-        )
+        message_id = _store_chat_completion(chat_db, session=session, handoff=handoff, message_content=message_content)
+    except ChatUnavailableError as exc:
+        logger.info("research chat handoff falling back to notification for session {}: {}", session_id, exc)
+    else:
         db.mark_chat_handoff_chat_inserted(
             session_id,
             delivered_chat_message_id=message_id,
@@ -121,10 +146,6 @@ def deliver_research_chat_handoff(
             "delivery": "chat_inserted",
             "message_id": message_id,
         }
-    except ChatUnavailableError as exc:
-        logger.info("research chat handoff falling back to notification for session {}: {}", session_id, exc)
-    except _CHAT_UNAVAILABLE_EXCEPTIONS as exc:
-        logger.warning("research chat handoff unavailable for session {}: {}", session_id, exc)
     finally:
         if chat_db is not None:
             try:
