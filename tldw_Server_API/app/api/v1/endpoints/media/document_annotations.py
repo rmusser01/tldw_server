@@ -392,12 +392,23 @@ async def sync_annotations(
             )
 
         repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
-        synced_rows = repo.sync_annotations(
-            media_id=media_id,
-            user_id=user_id,
-            annotation_rows=annotation_rows,
-            allow_replay=body.client_ids is not None,
-        )
+        # Validate the whole acknowledgement before committing. An ID-free retry
+        # creates new rows, so even a response conversion error must roll back.
+        with db.transaction():
+            synced_rows = repo.sync_annotations(
+                media_id=media_id,
+                user_id=user_id,
+                annotation_rows=annotation_rows,
+                allow_replay=body.client_ids is not None,
+            )
+            synced_annotations = [_row_to_response(row, media_id) for row in synced_rows]
+            id_mapping = {row["client_id"]: row["id"] for row in synced_rows if row.get("client_id")}
+            return AnnotationSyncResponse(
+                media_id=media_id,
+                synced_count=len(synced_annotations),
+                annotations=synced_annotations,
+                id_mapping=id_mapping or None,
+            )
 
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail="Annotation creation intent changed or is no longer active") from exc
@@ -407,16 +418,6 @@ async def sync_annotations(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to sync annotations",
         ) from e
-
-    synced_annotations = [_row_to_response(dict(row), media_id) for row in synced_rows]
-    id_mapping = {row["client_id"]: row["id"] for row in map(dict, synced_rows) if row.get("client_id")}
-
-    return AnnotationSyncResponse(
-        media_id=media_id,
-        synced_count=len(synced_annotations),
-        annotations=synced_annotations,
-        id_mapping=id_mapping if id_mapping else None,
-    )
 
 
 __all__ = ["router"]
