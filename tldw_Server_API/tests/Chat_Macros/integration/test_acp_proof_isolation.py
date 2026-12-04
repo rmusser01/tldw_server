@@ -777,7 +777,16 @@ def test_parse_isolation_evidence_rejects_token_mismatch_without_leaking_secret(
         f"ACP_PROOF_ISOLATION_V1 {'a' * 64} "
         + json.dumps({k: v for k, v in _complete_evidence().items() if k != "landlock_abi"}),
         f"ACP_PROOF_ISOLATION_V1 {'a' * 64} "
-        + '{"landlock_abi":4,"unrelated_read_denied":true,"unrelated_read_denied":false}',
+        + '{"unrelated_read_denied":false,'
+        + json.dumps(_complete_evidence())[1:],
+        f"ACP_PROOF_ISOLATION_V1 {'a' * 64} "
+        + json.dumps(_complete_evidence()).replace('"landlock_abi": 4', '"landlock_abi": NaN'),
+        f"ACP_PROOF_ISOLATION_V1 {'a' * 64} "
+        + json.dumps(_complete_evidence()).replace('"landlock_abi": 4', '"landlock_abi": Infinity'),
+        f"ACP_PROOF_ISOLATION_V1 {'a' * 64} "
+        + json.dumps(_complete_evidence()).replace('"landlock_abi": 4', '"landlock_abi": -Infinity'),
+        f"ACP_PROOF_ISOLATION_V1 {'a' * 64} {json.dumps(_complete_evidence())}\nextra",
+        f"ACP_PROOF_ISOLATION_V1 {'a' * 64} " + json.dumps(_complete_evidence()).replace(",", ",\n", 1),
     ],
 )
 def test_parse_isolation_evidence_rejects_malformed_and_invalid_payloads(bad_line):
@@ -785,6 +794,40 @@ def test_parse_isolation_evidence_rejects_malformed_and_invalid_payloads(bad_lin
 
     with pytest.raises(ValueError):
         isolation.parse_isolation_evidence(bad_line, "a" * 64)
+
+
+def test_parse_isolation_evidence_isolates_duplicate_key_and_constant_rejections():
+    isolation = _isolation()
+    token = "a" * 64
+    complete_json = json.dumps(_complete_evidence())
+
+    duplicate_line = f"ACP_PROOF_ISOLATION_V1 {token} " + '{"unrelated_read_denied":false,' + complete_json[1:]
+    with pytest.raises(ValueError, match="duplicate isolation evidence key"):
+        isolation.parse_isolation_evidence(duplicate_line, token)
+
+    nan_line = f"ACP_PROOF_ISOLATION_V1 {token} " + complete_json.replace('"landlock_abi": 4', '"landlock_abi": NaN')
+    with pytest.raises(ValueError, match="unsupported JSON constant"):
+        isolation.parse_isolation_evidence(nan_line, token)
+
+
+@pytest.mark.parametrize(
+    ("submitted_token", "expected_token"),
+    [
+        ("café", "a" * 64),
+        ("a" * 64, "café"),
+        ("café", "café"),
+        ("\ud800", "a" * 64),
+        ("a" * 64, "\ud800"),
+    ],
+)
+def test_parse_isolation_evidence_rejects_non_ascii_and_surrogate_tokens_with_value_error(
+    submitted_token, expected_token
+):
+    isolation = _isolation()
+    line = f"ACP_PROOF_ISOLATION_V1 {submitted_token} {json.dumps(_complete_evidence())}"
+
+    with pytest.raises(ValueError):
+        isolation.parse_isolation_evidence(line, expected_token)
 
 
 @pytest.mark.parametrize("required_key", sorted(_complete_evidence().keys() - {"landlock_abi"}))

@@ -240,8 +240,13 @@ def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def parse_isolation_evidence(line: str, expected_token: str) -> dict[str, int | bool] | None:
     """Parse and authenticate one stderr ACP_PROOF_ISOLATION_V1 evidence line."""
-    if not isinstance(expected_token, str) or not expected_token or any(ch.isspace() for ch in expected_token):
-        raise ValueError("expected isolation token must be a non-empty token")
+    if (
+        not isinstance(expected_token, str)
+        or not expected_token
+        or not expected_token.isascii()
+        or any(ch.isspace() for ch in expected_token)
+    ):
+        raise ValueError("expected isolation token must be a non-empty ASCII token")
     if not isinstance(line, str) or not line.startswith(EVIDENCE_PREFIX):
         return None
     stripped = line.rstrip("\r\n")
@@ -251,7 +256,7 @@ def parse_isolation_evidence(line: str, expected_token: str) -> dict[str, int | 
     if " " not in rest:
         raise ValueError("malformed isolation evidence line")
     token, raw_payload = rest.split(" ", 1)
-    if not token or not hmac.compare_digest(token, expected_token):
+    if not token or not hmac.compare_digest(token.encode("utf-8"), expected_token.encode("utf-8")):
         raise ValueError("isolation evidence token mismatch")
     try:
         payload = json.loads(
