@@ -396,20 +396,9 @@ async def test_mounted_upload_reports_sanitized_durable_failure(stores, test_cli
         assert not source.parent.exists()  # nosec B101
 
 
-@pytest.mark.parametrize("response", [404, 429, 503, "timeout"])
-async def test_real_document_download_errors_have_safe_dispositions(stores, monkeypatch, response):
+def _install_offline_document_download(monkeypatch, upstream):
     from tldw_Server_API.app.core import http_client
     from tldw_Server_API.app.core.Ingestion_Media_Processing import download_utils
-
-    manager, collections, _ = stores
-    job, item = queue(stores, media_type="document", source=f"https://example.org/notes.txt?token={REDACTION_PROBE}")
-    attempts = []
-
-    def upstream(request):
-        attempts.append(request.url.path)
-        if response == "timeout":
-            raise httpx.ReadTimeout("Fixture timeout", request=request)
-        return httpx.Response(response, headers={"Content-Type": "text/plain"}, content=b"Local fixture")
 
     async def afetch(**kwargs):
         kwargs["retry"] = http_client.RetryPolicy(attempts=1)
@@ -421,6 +410,21 @@ async def test_real_document_download_errors_have_safe_dispositions(stores, monk
         download_utils, "_create_async_client", lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(upstream))
     )
     monkeypatch.setattr(download_utils, "_m_afetch", afetch)
+
+
+@pytest.mark.parametrize("response", [404, 429, 503, "timeout"])
+async def test_real_document_download_errors_have_safe_dispositions(stores, monkeypatch, response):
+    manager, collections, _ = stores
+    job, item = queue(stores, media_type="document", source=f"https://example.org/notes.txt?token={REDACTION_PROBE}")
+    attempts = []
+
+    def upstream(request):
+        attempts.append(request.url.path)
+        if response == "timeout":
+            raise httpx.ReadTimeout("Fixture timeout", request=request)
+        return httpx.Response(response, headers={"Content-Type": "text/plain"}, content=b"Local fixture")
+
+    _install_offline_document_download(monkeypatch, upstream)
     await run_one_attempt(manager, monkeypatch)
     first = manager.get_job(job["id"])
     assert attempts == ["/notes.txt"]  # nosec B101
