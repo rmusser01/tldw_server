@@ -12,8 +12,8 @@ from loguru import logger
 #
 # Local Imports
 try:
-    from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
     from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
     from tldw_Server_API.app.core.DB_Management.media_db.errors import (
         ConflictError,
         DatabaseError,
@@ -21,6 +21,9 @@ try:
     )
 except ImportError:
     logger.error("Could not import the 'Media_DB' library. Make sure Media_DB.py is accessible.")
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
+    index_replayed_version_metadata,
+)
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError, RetryExhaustedError
 from tldw_Server_API.app.core.http_client import fetch
 from tldw_Server_API.app.core.Sync.sync_contract import (
@@ -88,6 +91,14 @@ def _extract_http_status_error(exc: Exception) -> Optional[tuple[int, str]]:
         status_int = 0
     text = getattr(resp, "text", "No response body")
     return status_int, str(text)
+
+
+def _decode_sync_payload(raw: str | dict) -> dict:
+    """Accept both the cursor's decoded object and the serialized wire representation."""
+    value = raw if isinstance(raw, dict) else json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("Sync payload must be an object.")
+    return value
 
 
 def _validate_sync_entity_operation(entity: str, operation: str) -> Optional[str]:
@@ -541,13 +552,13 @@ class ClientSyncEngine:
         operation = str(change['operation'])
         remote_version = change['version']
         remote_client_id = change['client_id']
-        # Use server's timestamp; fall back to original if missing (shouldn't happen ideally)
-        authoritative_timestamp = change.get('server_timestamp', change['timestamp'])
-        payload_str = change.get('payload')
+        # SyncLogEntry may serialize its optional server timestamp as null.
+        authoritative_timestamp = change.get('server_timestamp') or change['timestamp']
+        raw_payload = change.get('payload')
         validation_error = _validate_sync_entity_operation(entity, operation)
         if validation_error:
             raise ValueError(validation_error)
-        if not payload_str:
+        if not raw_payload:
              # Handle link/unlink which might not have payload in simple cases
              if entity == "MediaKeywords" and operation in ['link', 'unlink']:
                   payload = {} # Or handle based on uuids if needed
@@ -555,7 +566,7 @@ class ClientSyncEngine:
                   logger.error(f"Missing payload for change ID {change['change_id']} ({entity} {operation})")
                   raise ValueError("Change record missing payload")
         else:
-            payload = json.loads(payload_str)
+            payload = _decode_sync_payload(raw_payload)
 
         # MediaKeywords is non-versioned and idempotent (`link` is INSERT OR IGNORE,
         # `unlink` is DELETE). Apply directly and skip generic uuid/version checks.
@@ -636,9 +647,9 @@ class ClientSyncEngine:
         operation = str(change['operation'])
         remote_version = change['version']
         remote_client_id = change['client_id']
-        authoritative_timestamp = change.get('server_timestamp', change['timestamp'])
-        payload_str = change.get('payload')
-        payload = json.loads(payload_str) if payload_str else {}
+        authoritative_timestamp = change.get('server_timestamp') or change['timestamp']
+        raw_payload = change.get('payload')
+        payload = _decode_sync_payload(raw_payload) if raw_payload else {}
 
         validation_error = _validate_sync_entity_operation(entity, operation)
         if validation_error:
@@ -925,6 +936,9 @@ class ClientSyncEngine:
                 elif not force_apply and operation == 'create' and rows_affected == 0:
                     logger.warning(
                         f"'Create' operation for {entity} UUID {uuid} affected 0 rows (INSERT OR IGNORE). Likely benign duplicate.")
+
+                if entity == "DocumentVersions" and operation == "update" and rows_affected and "safe_metadata" in payload:
+                    index_replayed_version_metadata(self.db, uuid, payload["safe_metadata"], cursor.connection)
 
                 # --- Execute FTS INSERT (AFTER main operation succeeds) ---
                 if operation == 'create' and rows_affected > 0 and fts_insert_sql:
