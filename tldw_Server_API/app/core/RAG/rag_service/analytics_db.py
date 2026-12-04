@@ -90,14 +90,6 @@ class AnalyticsDatabase:
     ensure all large-scale deployments avoid SQLite.
     """
 
-    _bootstrapped_backend_targets: set[str] = set()
-    _REQUIRED_BOOTSTRAP_TABLES: tuple[str, ...] = (
-        "search_analytics",
-        "document_performance",
-        "feedback_analytics",
-        "analytics_events",
-    )
-
     # Compare historic SQLite ISO and SQL timestamps as Unix seconds plus the
     # original fraction. Passing only whole seconds to SQLite's clock functions
     # avoids their millisecond rounding at the retention boundary.
@@ -106,6 +98,14 @@ class AnalyticsDatabase:
         "CAST(strftime('%s', substr(timestamp, 1, 19) || "
         "ltrim(substr(timestamp, 20), '.0123456789')) AS INTEGER) * 1000000 + "
         "CAST(round(CAST('0' || substr(timestamp, 20) AS REAL) * 1000000) AS INTEGER) END)"
+    )
+
+    _bootstrapped_backend_targets: set[str] = set()
+    _REQUIRED_BOOTSTRAP_TABLES: tuple[str, ...] = (
+        "search_analytics",
+        "document_performance",
+        "feedback_analytics",
+        "analytics_events",
     )
 
     _SCHEMA_SQLITE = """
