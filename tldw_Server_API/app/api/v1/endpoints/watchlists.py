@@ -6158,7 +6158,10 @@ async def get_run_audio(
                 user_id=int(resolved_user_id),
             )
             if not mirrored:
-                latest = get_mirrored_audio_projection(await run_in_threadpool(target_db.get_run, run_id))
+                try:
+                    latest = get_mirrored_audio_projection(await run_in_threadpool(target_db.get_run, run_id))
+                except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _DatabaseError):
+                    latest = None
                 if latest is not None and latest != mirrored_projection:
                     return _audio_projection_response(latest, run_id=run_id, task_id=latest.get("task_id"))
         return _audio_projection_response(projection, run_id=run_id, task_id=task_id, queue_name=queue_name)
