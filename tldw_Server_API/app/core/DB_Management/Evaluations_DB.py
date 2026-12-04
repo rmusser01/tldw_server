@@ -21,6 +21,7 @@ from typing import Any, Literal, NotRequired, Optional, TypedDict
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import DELETE_SCORE_RUNS, SCORE_RUNS_DDL, update_score_run
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     ConfidenceSummary,
     RecommendationSlot,
@@ -670,6 +671,8 @@ class EvaluationsDatabase:
                 )
             """)
 
+            cursor.execute(SCORE_RUNS_DDL)
+
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS embedding_abtest_arms (
                     arm_id TEXT PRIMARY KEY,
@@ -1012,7 +1015,7 @@ class EvaluationsDatabase:
         );
         """
         with self.backend.transaction() as conn:
-            self.backend.create_tables(ddl, connection=conn)
+            self.backend.create_tables(ddl + SCORE_RUNS_DDL + ";", connection=conn)
 
     def _apply_migrations(self):
         """Apply database migrations including the unified schema."""
@@ -1504,17 +1507,38 @@ class EvaluationsDatabase:
             conn.commit()
         return ids
 
-    def set_abtest_status(self, test_id: str, status: str, stats_json: Optional[dict[str, Any]] = None, *, created_by: Optional[str] = None):
+    def set_abtest_status(
+        self, test_id: str, status: str, stats_json: Optional[dict[str, Any]] = None, *,
+        created_by: Optional[str] = None, score_run: str | None = None, admit_run: bool = False,
+    ) -> bool:
         if self._abtest_store:
-            self._abtest_store.set_abtest_status(test_id, status, stats_json, created_by=created_by)
-            return
+            return self._abtest_store.set_abtest_status(
+                test_id, status, stats_json, created_by=created_by, score_run=score_run, admit_run=admit_run,
+            )
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            query = "UPDATE embedding_abtests SET status = ?, stats_json = COALESCE(?, stats_json) WHERE test_id = ?"
-            params: list[Any] = [status, json.dumps(stats_json) if stats_json else None, test_id]
-            query, params = self._append_user_filter(query, params, "created_by", created_by)
-            cursor.execute(query, params)
+            if score_run is not None:
+                # The first write serializes receipt admission and publication for this test.
+                lock, params = self._append_user_filter(
+                    "UPDATE embedding_abtests SET status = status WHERE test_id = ?", [test_id], "created_by", created_by,
+                )
+                try:
+                    locked = conn.execute(lock, params).rowcount
+                    changed = bool(locked) and update_score_run(
+                        conn.execute, test_id, score_run, status, stats_json, admit=admit_run,
+                    )
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+                return changed
+            encoded = json.dumps(stats_json) if stats_json is not None else None
+            query, params = self._append_user_filter(
+                "UPDATE embedding_abtests SET status = ?, stats_json = COALESCE(?, stats_json) WHERE test_id = ?",
+                [status, encoded, test_id], "created_by", created_by,
+            )
+            changed = conn.execute(query, params).rowcount
             conn.commit()
+            return bool(changed)
 
     def insert_abtest_result(
         self,
@@ -1529,9 +1553,12 @@ class EvaluationsDatabase:
         ranked_metadatas: Optional[list[dict[str, Any]]] = None,
         ranked_documents: Optional[list[str]] = None,
         rerank_scores: Optional[list[float]] = None,
+        *,
+        result_id: str | None = None,
     ) -> str:
         if self._abtest_store:
             return self._abtest_store.insert_abtest_result(
+                result_id=result_id,
                 test_id=test_id,
                 arm_id=arm_id,
                 query_id=query_id,
@@ -1544,17 +1571,20 @@ class EvaluationsDatabase:
                 ranked_documents=ranked_documents,
                 rerank_scores=rerank_scores,
             )
-        rid = f"res_{uuid.uuid4().hex[:12]}"
+        rid = result_id or f"res_{uuid.uuid4().hex[:12]}"
+        sql = """
+            INSERT INTO embedding_abtest_results (
+                result_id, test_id, arm_id, query_id, ranked_ids, scores, metrics_json, latency_ms,
+                ranked_distances, ranked_metadatas, ranked_documents, rerank_scores
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        if result_id is not None:
+            sql += " ON CONFLICT (result_id) DO NOTHING"
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """
-                INSERT INTO embedding_abtest_results (
-                    result_id, test_id, arm_id, query_id, ranked_ids, scores, metrics_json, latency_ms,
-                    ranked_distances, ranked_metadatas, ranked_documents, rerank_scores
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
+                sql,
                 (
                     rid, test_id, arm_id, query_id, json.dumps(ranked_ids),
                     json.dumps(scores) if scores else None,
@@ -1657,6 +1687,19 @@ class EvaluationsDatabase:
                 cursor.execute("SELECT * FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
             return [dict(r) for r in cursor.fetchall()]
 
+    def get_abtest_run_scores(self, test_id: str, result_prefix: str) -> list[dict[str, Any]]:
+        """Load measured pairs from one scoring execution without their retrieval payloads."""
+        if self._abtest_store:
+            return self._abtest_store.get_abtest_run_scores(test_id, result_prefix)
+        with self.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT arm_id, query_id, metrics_json, latency_ms FROM embedding_abtest_results "
+                "WHERE test_id = ? AND substr(result_id, 1, ?) = ?",
+                (test_id, len(result_prefix), result_prefix),
+            )
+            return [dict(row) for row in cur.fetchall()]
+
     def list_abtest_results(self, test_id: str, limit: int = 100, offset: int = 0, *, created_by: Optional[str] = None) -> tuple[list[dict[str, Any]], int]:
         if self._abtest_store:
             return self._abtest_store.list_abtest_results(test_id, limit, offset, created_by=created_by)
@@ -1664,7 +1707,7 @@ class EvaluationsDatabase:
             cursor = conn.cursor()
             if created_by:
                 count_query = (
-                    "SELECT COUNT(*) FROM embedding_abtest_results r "
+                    "SELECT COUNT(*) AS total FROM embedding_abtest_results r "
                     "JOIN embedding_abtests t ON t.test_id = r.test_id "
                     "WHERE r.test_id = ?"
                 )
@@ -1673,10 +1716,10 @@ class EvaluationsDatabase:
                 cursor.execute(count_query, count_params)
             else:
                 cursor.execute(
-                    "SELECT COUNT(*) FROM embedding_abtest_results WHERE test_id = ?",
+                    "SELECT COUNT(*) AS total FROM embedding_abtest_results WHERE test_id = ?",
                     (test_id,)
                 )
-            total = cursor.fetchone()[0] or 0
+            total = cursor.fetchone()["total"] or 0
             if created_by:
                 list_query = (
                     "SELECT r.* FROM embedding_abtest_results r "
@@ -1685,14 +1728,14 @@ class EvaluationsDatabase:
                 )
                 list_params: list[Any] = [test_id]
                 list_query, list_params = self._append_user_filter(list_query, list_params, "t.created_by", created_by)
-                list_query += " ORDER BY r.created_at ASC LIMIT ? OFFSET ?"
+                list_query += " ORDER BY r.created_at ASC, r.result_id ASC LIMIT ? OFFSET ?"
                 list_params.extend([limit, offset])
                 cursor.execute(list_query, list_params)
             else:
                 cursor.execute(
                     """
                     SELECT * FROM embedding_abtest_results WHERE test_id = ?
-                    ORDER BY created_at ASC LIMIT ? OFFSET ?
+                    ORDER BY created_at ASC, result_id ASC LIMIT ? OFFSET ?
                     """,
                     (test_id, limit, offset)
                 )
@@ -1709,6 +1752,7 @@ class EvaluationsDatabase:
 
     def _delete_abtest_rows(self, conn, test_id: str, delete_idempotency: bool, owner: str | None) -> int:
         """Delete children first for historic foreign keys without ON DELETE CASCADE."""
+        conn.execute(DELETE_SCORE_RUNS, (test_id,))
         children = conn.execute("DELETE FROM embedding_abtest_results WHERE test_id = ?", (test_id,)).rowcount
         children += conn.execute("DELETE FROM embedding_abtest_queries WHERE test_id = ?", (test_id,)).rowcount
         children += conn.execute("DELETE FROM embedding_abtest_arms WHERE test_id = ?", (test_id,)).rowcount
