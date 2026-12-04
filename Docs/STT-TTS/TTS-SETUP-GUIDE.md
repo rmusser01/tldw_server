@@ -204,6 +204,78 @@ reusable audio caching for explicit gateway requests in this release because a
 safe cache key must include opaque credential revision and server configuration
 generation.
 
+#### Opt-in OpenRouter certification
+
+This check makes one short, potentially billed speech request. Before running
+it, verify the exact model and voice advertise native MP3 in the [official
+speech model catalog](https://openrouter.ai/api/v1/audio/speech/models), then get
+approval for that pair and the spend limit on a dedicated OpenRouter test key.
+Do not use a production key or a running shared server. The example pair below
+is a candidate, not a pre-approved budget or a verified run.
+
+1. Use a disposable checkout and a separate `TLDW_CONFIG_DIR` with its own
+   `config.txt` and `tts_providers_config.yaml`. Use fresh local storage, including
+   a separate SQLite `DATABASE_URL` and `USER_DB_BASE_DIR`. Provision a temporary
+   single-user `SINGLE_USER_API_KEY` through the usual server setup. Supply the
+   OpenRouter test key as `OPENROUTER_TTS_TEST_API_KEY` in the server environment;
+   leave ordinary provider credentials and overrides out of that environment.
+2. In the isolated YAML, configure `providers.openrouter` as follows. Disable
+   any other enabled gateways. Leave `voices` unset so provider suggestions are
+   visible and use only the approved model as the allowlist.
+
+   ```yaml
+   providers:
+     openrouter:
+       enabled: true
+       api_key: ${OPENROUTER_TTS_TEST_API_KEY}
+       allow_user_api_key: false
+       default_model: "mistralai/voxtral-mini-tts-2603"
+       default_voice: "en_paul_neutral"
+       allowed_models: ["mistralai/voxtral-mini-tts-2603"]
+       discovery:
+         enabled: true
+         models_path: "models"
+         query: {output_modalities: "speech"}
+       capability_defaults:
+         formats: ["mp3"]
+         max_input_characters: 100
+         max_response_bytes: 2097152
+       fallback: {"on": [], max_attempts: 1, targets: []}
+       conversion: {enabled: false}
+   ```
+
+3. From the isolated checkout, activate its `.venv` and run one worker bound
+   to loopback on the dedicated port. Disconnect any UI or monitoring clients
+   that might warm the catalog. Do not query tldw's audio provider or voice
+   catalog before the probe. Keep server logs private.
+
+   ```bash
+   AUTH_MODE=single_user python -m uvicorn tldw_Server_API.app.main:app \
+     --host 127.0.0.1 --port "$TLDW_OPENROUTER_TTS_SMOKE_PORT" --workers 1 --no-access-log
+   ```
+
+4. In the test shell, activate the virtual environment and ensure FFmpeg is on
+   `PATH`. Supply `TLDW_OPENROUTER_TTS_SMOKE_PORT`, the same temporary tldw key
+   as `TLDW_OPENROUTER_TTS_SMOKE_SERVER_KEY`, and the exact approved IDs as
+   `TLDW_OPENROUTER_TTS_SMOKE_MODEL` and `TLDW_OPENROUTER_TTS_SMOKE_VOICE`.
+   The provider key stays on the isolated server. Run once, without retry flags:
+
+   ```bash
+   TLDW_OPENROUTER_TTS_SMOKE=1 python -m pytest -q -rP -m external_api \
+     tldw_Server_API/tests/TTS_NEW/integration/test_openrouter_tts_live.py
+   ```
+
+Without the opt-in flag the live test reports **skipped**, which is not a
+certification. An explicit run needs a fresh discovery timestamp and the exact
+OpenRouter-suggested voice before it sends speech. A pass produces a JSON receipt
+with `status: "passed"`, the **requested** model and voice, the observed tldw
+backend, `fallback_used: false`, native MP3, byte count, and UTC timestamp. It
+does not prove OpenRouter's internal route or the acoustic identity of the voice.
+Retain the receipt and server commit SHA in the Backlog task; do not attach audio,
+headers, credentials, or raw logs. A failed run reports a category (and HTTP
+status when available); a failure after submission can still have incurred a
+charge. Investigate before authorizing a separate run.
+
 ### ElevenLabs
 ```bash
 # Add to config.txt or environment
