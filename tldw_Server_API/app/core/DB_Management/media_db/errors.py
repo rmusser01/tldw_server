@@ -17,6 +17,13 @@ class InputError(ValueError):
     """Custom exception for input validation errors."""
 
 
+class TemplateNameConflict(InputError):
+    """An active chunking template already owns this name."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"Template with name '{name}' already exists")
+
+
 class ConflictError(DatabaseError):
     """Indicates a conflict due to concurrent modification (version mismatch)."""
 
