@@ -24,6 +24,7 @@ from tldw_Server_API.app.api.v1.schemas.research_runs_schemas import (
 )
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import LockAcquisitionError
 from tldw_Server_API.app.core.Research.artifact_store import ResearchCleanupPending
+from tldw_Server_API.app.core.Research.handoff_authority import accept_original_research_chat, presented_research_chat
 from tldw_Server_API.app.core.Research.service import ResearchService
 from tldw_Server_API.app.core.Research.streaming import (
     diff_stream_events,
@@ -65,6 +66,11 @@ async def create_research_run(
     service: ResearchService = Depends(get_research_service),
 ) -> ResearchRunResponse:
     try:
+        chat_authority = (
+            await accept_original_research_chat(current_user.id, payload.chat_handoff.chat_id)
+            if payload.chat_handoff is not None
+            else None
+        )
         session = await asyncio.to_thread(
             service.create_session,
             owner_user_id=str(current_user.id),
@@ -74,6 +80,7 @@ async def create_research_run(
             limits_json=payload.limits_json,
             provider_overrides=payload.provider_overrides,
             chat_handoff=payload.chat_handoff.model_dump() if payload.chat_handoff is not None else None,
+            chat_authority=chat_authority,
             follow_up=payload.follow_up.model_dump() if payload.follow_up is not None else None,
         )
     except (KeyError, ValueError) as exc:
@@ -120,7 +127,14 @@ async def get_research_run(
         )
     except (KeyError, ValueError) as exc:
         _raise_research_http_error(exc)
-    return ResearchWorkspaceRunResponse.model_validate(session)
+    handoff = await asyncio.to_thread(
+        service.get_session_chat_handoff,
+        owner_user_id=str(current_user.id),
+        session_id=session_id,
+    )
+    return ResearchWorkspaceRunResponse.model_validate(session).model_copy(
+        update={"chat_id": await presented_research_chat(handoff)}
+    )
 
 
 @router.delete("/runs/{session_id}", response_model=ResearchRunDeleteResponse, summary="Delete a deep research run")
