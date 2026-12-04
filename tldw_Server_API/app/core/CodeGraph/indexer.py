@@ -18,6 +18,7 @@ from .extractors.c_family_extractor import CppTreeSitterExtractor, CTreeSitterEx
 from .extractors.csharp_extractor import CSharpTreeSitterExtractor
 from .extractors.java_extractor import JavaTreeSitterExtractor
 from .extractors.javascript_extractor import JavaScriptTreeSitterExtractor
+from .extractors.js_ts_imports import cache_project_configs
 from .extractors.kotlin_extractor import KotlinTreeSitterExtractor
 from .extractors.python_extractor import PythonAstExtractor
 from .extractors.tree_sitter_loader import load_parser
@@ -139,6 +140,7 @@ class CodeGraphIndexer:
             max_files=max_files,
         )
 
+    @cache_project_configs()
     def _run(
         self,
         workspace_root: Path,
