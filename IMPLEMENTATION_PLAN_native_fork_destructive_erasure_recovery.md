@@ -12,7 +12,7 @@
 
 ## December continuation
 
-Pinned dev: `467058b81036a3810d745f30004153eedc274d38`. The October worktree and its Task 8 changes remain intact. Tasks 1–7 are accepted on the October tree; the December port must revalidate the changed seams. TASK-13261.4.3.2 tracks this port and TASK-13261.4.3.10 tracks Task 8.
+The initial December pin was `467058b81036a3810d745f30004153eedc274d38`. The local restack now uses verified dev `4daaea061dd72ac719111a258eb42af6fb73d278`. The October worktree and its Task 8 changes remain intact. Tasks 1–7 are accepted on the October tree. The December port must revalidate the changed seams. TASK-13261.4.3.2 tracks the port and TASK-13261.4.3.10 tracks Task 8.
 
 - Keep December's native fork/retention, quota accounting, core wire contracts, forward-only PostgreSQL sequence initialization, Research phase lease, and Sync savepoint behavior. Use the actual current entry points. The old commit range is reference material, not a sequence to replay in full.
 - Frozen AuthNZ receipts and permanent account binding are ported and independently verified on current dev, with additive SQLite migration 112. Next qualify the current ChaCha catalogs and restore original writer admission. December ChaCha migration predecessors are SQLite 86 and PostgreSQL 92. Allocate additive slots and verify predecessor upgrades. Previously deployed migrations retain their semantics.
@@ -485,7 +485,7 @@ The existing ChatMacroRepository already stores its DB as `self.db`; use that co
 
 ### Task 8: Shared chat, research handoff, enrichment and maintenance
 
-**Task 8 status (2026-12-04):** In Progress (TASK-13261.4.3.10). Current-dev Research handoff schema and PostgreSQL cluster transaction fixes passed independent review and focused tests and are committed locally. Current dev still recreates missing shared-chat receipt storage. The remaining publication paths depend on the permanent owner and original-admission port.
+**Task 8 status (2026-12-04):** In Progress (TASK-13261.4.3.10). The local restack preserves Research connection cleanup and commits linked sessions and handoffs together. Independent review and 187 Research and Streaming checks passed. The PostgreSQL cluster transaction fix was also restacked. SQLite startup qualifies deployed shared-chat tables and indexes before any migration can repair catalog damage, including when surviving objects contradict an older version marker. The shared receipt original, PostgreSQL catalog checks, and remaining publication paths depend on the permanent owner and original-admission port.
 
 **Files:** `api/v1/endpoints/sharing.py:959`, `core/DB_Management/chacha/shared_workspace_chat_store.py:142,239,409,1036`, `core/Research/service.py:281`, `chat_handoff.py:63`, `jobs.py:887`, `core/DB_Management/ResearchSessionsDB.py:226,385,542` handoff storage schema, `core/Chat/conversation_enrichment.py:138,209,355,390`, `chat_history.py:44`, `api/v1/endpoints/notes.py:3991,4057`, `ChaChaNotes_DB.py:26320,27737`, `services/admin_e2e_support_service.py:347` only if its existing support gate permits live writes. Test new `tests/Chat/test_ancillary_original_admission.py` and existing sharing/research/enrichment/batch tests.
 
