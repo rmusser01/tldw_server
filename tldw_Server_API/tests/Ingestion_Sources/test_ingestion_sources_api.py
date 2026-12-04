@@ -103,7 +103,7 @@ def test_manual_sync_endpoint_enqueues_job(ingestion_sources_client, monkeypatch
     async def _fake_ensure_schema(_db):
         return None
 
-    async def _fake_get_source_by_id(_db, *, source_id, user_id=None):
+    async def _fake_get_source_by_id(_db, *, source_id, user_id=None, for_update=False):
         return {
             "id": source_id,
             "user_id": 1 if user_id is None else user_id,
