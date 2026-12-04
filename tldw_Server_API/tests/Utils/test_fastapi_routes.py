@@ -8,6 +8,7 @@ than every route-walking feature and middleware silently losing included routers
 
 from __future__ import annotations
 
+import asyncio
 import tempfile
 from types import SimpleNamespace
 
@@ -152,3 +153,84 @@ def test_router_routes_version_changes_on_include() -> None:
 
     app.include_router(extra)
     assert isinstance(app.router._routes_version, int) and app.router._routes_version != before
+
+
+@pytest.mark.parametrize("protocol", ["http", "websocket"])
+def test_native_telemetry_logs_without_the_keyword_only_factory_break(protocol: str) -> None:
+    """Our allowed dependency pair must retain actual HTTP/WS native logging."""
+    from fastapi import __version__
+    from fastapi.telemetry._asgi import NativeTelemetry
+
+    class MemoryLogger:
+        def __init__(self) -> None:
+            self.records: list[dict] = []
+
+        def emit(self, **record) -> None:
+            self.records.append(record)
+
+    class OwnedProvider:
+        def __init__(self) -> None:
+            self.logger = MemoryLogger()
+            self.scopes: list[tuple] = []
+
+        def get_logger(self, name, version=None, schema_url=None, attributes=None):
+            self.scopes.append((name, version, schema_url, attributes))
+            return self.logger
+
+    provider = OwnedProvider()
+    middleware = NativeTelemetry(
+        {
+            "logger_provider": provider,
+            "tracer_provider": None,
+            "meter_provider": None,
+            "tracing": False,
+            "metrics": False,
+            "logs": True,
+            "operation_spans": False,
+            "auto_configure": False,
+            "exclude": None,
+        }
+    )
+    failure = ValueError("synthetic native logging failure")
+    scope = {
+        "type": protocol,
+        "asgi": {"version": "3.0"},
+        "scheme": "http" if protocol == "http" else "ws",
+        "method": "GET",
+        "path": "/probe",
+        "raw_path": b"/probe",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 80),
+        "subprotocols": [],
+    }
+    messages = []
+
+    async def producer(_scope, _receive, send):
+        await send(
+            {"type": "http.response.start", "status": 500} if protocol == "http" else {"type": "websocket.accept"}
+        )
+        raise failure
+
+    async def receive():
+        return {"type": "http.request", "body": b""} if protocol == "http" else {"type": "websocket.connect"}
+
+    async def send(message):
+        messages.append(message)
+
+    with pytest.raises(ValueError) as raised:
+        asyncio.run(middleware(app=producer, scope=scope, receive=receive, send=send))
+
+    assert raised.value is failure
+    assert messages == (
+        [{"type": "http.response.start", "status": 500}] if protocol == "http" else [{"type": "websocket.accept"}]
+    )
+    assert [(name, version) for name, version, _schema, _attributes in provider.scopes] == [("fastapi", __version__)]
+    assert len(provider.logger.records) == 1
+    assert provider.logger.records[0]["exception"] is failure
+    assert provider.logger.records[0]["event_name"] == (
+        "http.server.request.exception" if protocol == "http" else "fastapi.websocket.exception"
+    )
+    assert "fastapi.telemetry" not in scope
