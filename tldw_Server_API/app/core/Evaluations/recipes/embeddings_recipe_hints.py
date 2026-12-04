@@ -464,6 +464,9 @@ def _classify_candidate(
     if policy_enforced and allowed_models is not None and not _model_allowed(model, allowed_models):
         return "disallowed_model", f"Model '{model}' is not allowed by embedding policy."
 
+    if provider_config is not None and not provider_config.get("enabled", True):
+        return "disallowed_provider", f"Provider '{provider}' is disabled in embedding configuration."
+
     if _remote_provider_requires_key(provider) and not _provider_has_key(provider, provider_config):
         return "missing_key", f"Provider '{provider}' requires an API key."
 

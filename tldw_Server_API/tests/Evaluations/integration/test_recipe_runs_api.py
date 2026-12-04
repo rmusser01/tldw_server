@@ -465,6 +465,50 @@ async def test_embeddings_recipe_run_create_persists_inline_dataset(async_api_cl
     assert body["metadata"]["run_config"]["media_ids"] == [1, 2]
 
 
+@pytest.mark.parametrize(("current_provider", "current_model"), [("local", "small"), ("jina", "retired")])
+@pytest.mark.asyncio
+async def test_embeddings_recipe_reports_disabled_providers(
+    async_api_client, auth_headers, monkeypatch, current_provider, current_model,
+) -> None:
+    from tldw_Server_API.app.core.Embeddings import simplified_config
+    from tldw_Server_API.app.core.Evaluations.recipes import embeddings_recipe_hints as hints
+
+    config = simplified_config.EmbeddingsConfig(
+        default_provider=current_provider,
+        default_model=current_model,
+        providers=[
+            simplified_config.ProviderConfig(name="local", models=["small"], enabled=False),
+            simplified_config.ProviderConfig(name="jina", models=["small"], enabled=False, api_key="fixture-key"),
+            simplified_config.ProviderConfig(name="local_api", models=["small"]),
+            simplified_config.ProviderConfig(name="openai", models=["small"], api_key="fixture-key"),
+            simplified_config.ProviderConfig(name="cohere", models=["small"]),
+        ],
+    )
+    monkeypatch.setattr(simplified_config, "get_config", lambda: config)
+    monkeypatch.delenv("COHERE_API_KEY", raising=False)
+    monkeypatch.setattr(hints, "get_allowed_embedding_providers", lambda: None)
+    monkeypatch.setattr(hints, "get_allowed_embedding_models", lambda: None)
+    response = await async_api_client.get(
+        "/api/v1/evaluations/recipes/embeddings_model_selection/candidates", headers=auth_headers,
+    )
+    assert response.status_code == 200
+    body = response.json()
+    current = body["current"]
+    assert current == body["candidates"][0]
+    assert (current["provider"], current["model"], current["default"]) == (current_provider, current_model, True)
+    candidates = {(item["provider"], item["model"]): item for item in body["candidates"]}
+    assert len(candidates) == len(body["candidates"])
+    for key, item in candidates.items():
+        if key[0] in {"local", "jina"}:
+            assert item["status"] == "disallowed_provider"
+            assert "disabled" in item["status_reason"].lower()
+    assert {key for key, item in candidates.items() if item["status"] == "ready"} == {
+        ("local_api", "small"), ("openai", "small"),
+    }
+    assert candidates[("cohere", "small")]["status"] == "missing_key"
+    assert "fixture-key" not in response.text
+
+
 @pytest.mark.asyncio
 async def test_embeddings_recipe_candidates_endpoint_returns_current_model(
     async_api_client,
