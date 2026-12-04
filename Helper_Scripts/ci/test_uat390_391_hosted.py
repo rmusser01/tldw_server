@@ -27,6 +27,11 @@ def driver():
     return module
 
 
+def fixture_source_root():
+    """Read application fixtures from the explicitly bound frozen checkout."""
+    return Path(os.environ.get("UAT_SOURCE_ROOT", Path(__file__).resolve().parents[2])).resolve()
+
+
 def report():
     names = [
         (
@@ -320,8 +325,7 @@ def observe_actual_configuration(tmp_path, monkeypatch, requests):
     from mock_openai import server
 
     configuration = config_module.MockConfig.from_file(
-        Path(__file__).resolve().parents[2]
-        / "apps/tldw-frontend/e2e/onboarding-uat/mock-openai/configs/ci-journeys.json"
+        fixture_source_root() / "apps/tldw-frontend/e2e/onboarding-uat/mock-openai/configs/ci-journeys.json"
     )
 
     def target(endpoint):
@@ -357,6 +361,12 @@ def observe_actual_configuration(tmp_path, monkeypatch, requests):
         server.get_config_instance.cache_clear()
     assert returned == expected
     return module, [json.loads(line) for line in counter.read_text(encoding="utf-8").splitlines()]
+
+
+def test_declared_frozen_fixture_root_does_not_fall_back_to_the_observer(tmp_path, monkeypatch):
+    monkeypatch.setenv("UAT_SOURCE_ROOT", str(tmp_path / "missing-frozen-source"))
+    with pytest.raises(FileNotFoundError):
+        observe_actual_configuration(tmp_path, monkeypatch, configured_requests())
 
 
 def test_actual_configured_embeddings_are_separate_from_strict_chat_operations(tmp_path, monkeypatch):
@@ -451,8 +461,7 @@ def test_matcher_error_identity_is_preserved_and_the_recorded_error_is_fatal(tmp
     from mock_openai import server
 
     configuration = config_module.MockConfig.from_file(
-        Path(__file__).resolve().parents[2]
-        / "apps/tldw-frontend/e2e/onboarding-uat/mock-openai/configs/ci-journeys.json"
+        fixture_source_root() / "apps/tldw-frontend/e2e/onboarding-uat/mock-openai/configs/ci-journeys.json"
     )
     failure = RuntimeError("synthetic private matcher failure")
     counter = tmp_path / "private-provider-events.jsonl"
@@ -593,7 +602,7 @@ print("TASK115_SELECTION " + json.dumps({"postgres": pool._should_use_postgres()
 """
     output = module.command(
         [sys.executable, "-c", script],
-        cwd=Path(__file__).resolve().parents[2],
+        cwd=fixture_source_root(),
         env=env,
         timeout=20,
     )
@@ -634,8 +643,23 @@ def test_owned_graceful_shutdown_is_distinct_from_test_completion():
     )
 
 
+def compatible_runtime_fields():
+    """Synthetic metadata for lifecycle-only controls, never a hosted receipt."""
+    return {
+        "runtime": {"opentelemetry-api": "1.45.3", "opentelemetry-sdk": "1.45.3"},
+        "runtimeCompatibility": {
+            "api": "1.45.3",
+            "sdk": "1.45.3",
+            "constraintSha256": "6447368379830a3164f4b2b726ce6ad3731e3d988fc8f55a712c9a6ace0800c6",
+            "constraintApplied": True,
+            "compatible": True,
+        },
+    }
+
+
 def qualification():
     return {
+        **compatible_runtime_fields(),
         "browserQualified": True,
         "sourceCleanBefore": True,
         "sourceCleanAfter": True,
@@ -646,6 +670,129 @@ def qualification():
 
 def test_final_verdict_waits_for_official_fixture_teardown():
     assert driver().is_qualified(qualification(), 0)
+
+
+def test_keyword_only_otel_pair_cannot_qualify_an_otherwise_positive_state():
+    state = qualification()
+    state["runtime"] = {"opentelemetry-api": "1.46.0", "opentelemetry-sdk": "1.46.0"}
+    state["runtimeCompatibility"] = {
+        "api": "1.46.0",
+        "sdk": "1.46.0",
+        "constraintSha256": "6447368379830a3164f4b2b726ce6ad3731e3d988fc8f55a712c9a6ace0800c6",
+        "constraintApplied": True,
+        "compatible": True,
+    }
+    assert driver().is_qualified(state, 0) is False
+
+
+@pytest.mark.parametrize("api,sdk", [("1.44.0", "1.44.0"), ("1.45.1", "1.45.1"), ("1.45.3", "1.45.3")])
+def test_compatible_metadata_is_recorded_without_importing_the_sdk(tmp_path, monkeypatch, api, sdk):
+    module = driver()
+    constraint = tmp_path / "constraints.txt"
+    constraint.write_bytes(b"opentelemetry-api>=1.44.0,<1.46.0\n")
+    for name in ("UV_CONSTRAINT", "PIP_CONSTRAINT"):
+        monkeypatch.setenv(name, str(constraint))
+    versions = {"opentelemetry-api": api, "opentelemetry-sdk": sdk}
+    monkeypatch.setattr(module.importlib.metadata, "version", versions.__getitem__)
+    module.record_runtime_compatibility(constraint)
+    assert module.STATE["runtime"] == versions
+    assert module.STATE["runtimeCompatibility"] == {
+        "api": api,
+        "sdk": sdk,
+        "constraintSha256": "6447368379830a3164f4b2b726ce6ad3731e3d988fc8f55a712c9a6ace0800c6",
+        "constraintApplied": True,
+        "compatible": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "api,sdk",
+    [
+        ("1.43.9", "1.43.9"),
+        ("1.46.0", "1.46.0"),
+        ("2.0.0", "2.0.0"),
+        ("1.45.3", "1.45.2"),
+        ("1.45.3rc1", "1.45.3rc1"),
+        (None, "1.45.3"),
+        ("1.45.3", None),
+        ("PRIVATE_VALUE", "1.45.3"),
+        ("1.45.3", "PRIVATE_VALUE"),
+    ],
+)
+def test_missing_invalid_or_mismatched_metadata_refuses_before_runtime(tmp_path, monkeypatch, api, sdk):
+    module = driver()
+    constraint = tmp_path / "constraints.txt"
+    constraint.write_bytes(b"opentelemetry-api>=1.44.0,<1.46.0\n")
+    for name in ("UV_CONSTRAINT", "PIP_CONSTRAINT"):
+        monkeypatch.setenv(name, str(constraint))
+    private = "private-" + os.urandom(16).hex()
+    versions = {"opentelemetry-api": api, "opentelemetry-sdk": sdk}
+
+    def metadata(name):
+        value = versions[name]
+        if value is None:
+            raise module.importlib.metadata.PackageNotFoundError(name)
+        return private if value == "PRIVATE_VALUE" else value
+
+    monkeypatch.setattr(module.importlib.metadata, "version", metadata)
+    with pytest.raises(ValueError, match="^Incompatible FastAPI OpenTelemetry runtime$"):
+        module.record_runtime_compatibility(constraint)
+    assert module.STATE["runtimeCompatibility"]["compatible"] is False
+    assert private not in json.dumps(module.STATE)
+    state = qualification()
+    state.update(runtime=module.STATE["runtime"], runtimeCompatibility=module.STATE["runtimeCompatibility"])
+    assert module.is_qualified(state, 0) is False
+
+
+@pytest.mark.parametrize(
+    "defect", ["missing", "wrong", "oversized", "uv-missing", "pip-missing", "uv-wrong", "pip-wrong"]
+)
+def test_unproved_initial_constraint_never_qualifies(tmp_path, monkeypatch, defect):
+    module = driver()
+    constraint = tmp_path / "constraints.txt"
+    if defect != "missing":
+        content = b"opentelemetry-api>=1.44.0,<1.46.0\n"
+        if defect == "wrong":
+            content = b"opentelemetry-api>=1.44.0\n"
+        elif defect == "oversized":
+            content += b"PRIVATE_VALUE" * 100
+        constraint.write_bytes(content)
+    for tool in ("UV", "PIP"):
+        name = tool + "_CONSTRAINT"
+        if defect == tool.lower() + "-missing":
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(
+                name, str(tmp_path / "other.txt") if defect == tool.lower() + "-wrong" else str(constraint)
+            )
+    monkeypatch.setattr(module.importlib.metadata, "version", lambda _name: "1.45.3")
+    with pytest.raises(ValueError, match="^Incompatible FastAPI OpenTelemetry runtime$"):
+        module.record_runtime_compatibility(constraint)
+    assert module.STATE["runtimeCompatibility"]["compatible"] is False
+    assert "PRIVATE_VALUE" not in json.dumps(module.STATE)
+
+
+@pytest.mark.parametrize("defect", ["missing", "false", "extra", "unapplied", "digest", "api", "sdk", "runtime"])
+def test_positive_lifecycle_cannot_bypass_runtime_compatibility(defect):
+    state = qualification()
+    receipt = state["runtimeCompatibility"]
+    if defect == "missing":
+        del state["runtimeCompatibility"]
+    elif defect == "false":
+        receipt["compatible"] = False
+    elif defect == "extra":
+        receipt["unowned"] = "value"
+    elif defect == "unapplied":
+        receipt["constraintApplied"] = False
+    elif defect == "digest":
+        receipt["constraintSha256"] = "0" * 64
+    elif defect == "api":
+        receipt["api"] = "1.46.0"
+    elif defect == "sdk":
+        receipt["sdk"] = "1.45.2"
+    else:
+        state["runtime"]["opentelemetry-api"] = "1.46.0"
+    assert driver().is_qualified(state, 0) is False
 
 
 @pytest.mark.parametrize(
@@ -697,6 +844,7 @@ def test_real_pytest_plugin_observes_fixture_teardown(tmp_path, teardown_fails):
         + "def test_controlled_journeys(lifecycle):\n"
         "    d.STATE.update(browserQualified=True, sourceCleanBefore=True, sourceCleanAfter=True,\n"
         "      cleanup=[dict(returncode=0, escalated=False, groupGone=True)])\n"
+        + f"    d.STATE.update({compatible_runtime_fields()!r})\n"
     )
     env = {key: os.environ[key] for key in ("PATH", "HOME") if key in os.environ}
     env.update(
@@ -957,6 +1105,7 @@ OWNED_PATHS = {
     ".github/workflows/uat390-391-controlled-qualification.yml",
     "Helper_Scripts/ci/uat390_391_hosted.py",
     "Helper_Scripts/ci/test_uat390_391_hosted.py",
+    "Helper_Scripts/ci/uat390_391_constraints.txt",
 }
 
 
@@ -981,7 +1130,7 @@ def frozen_frontend_scripts():
         raise RuntimeError("Git is required to inspect the frozen package")
     manifest = subprocess.check_output(
         [git, "show", f"{source_sha}:apps/tldw-frontend/package.json"],
-        cwd=Path(__file__).resolve().parents[2],
+        cwd=fixture_source_root(),
         text=True,
         timeout=10,
     )
@@ -1029,10 +1178,12 @@ def trigger_selected(event, branch, changed):
 
 def test_first_push_admits_only_the_two_owned_cells():
     document = workflow()
+    assert set(document["jobs"]) == {"diagnostic-controls", "journeys"}
     assert set(document["on"]) == {"push"}
     assert document["on"]["push"]["branches"] == [BRANCH]
     assert set(document["on"]["push"]["paths"]) == OWNED_PATHS
     job = document["jobs"]["journeys"]
+    assert job["needs"] == "diagnostic-controls"
     assert set(job["strategy"]["matrix"]["cell"]) == {"sqlite-single", "pg-single"}
     assert job["strategy"]["fail-fast"] is False
     assert document["permissions"] == {"contents": "read"}
@@ -1040,6 +1191,70 @@ def test_first_push_admits_only_the_two_owned_cells():
         f"github.event_name == 'push' && github.ref == 'refs/heads/{BRANCH}' && github.run_attempt == 1"
     )
     assert all(trigger_selected("push", BRANCH, path) for path in OWNED_PATHS)
+
+
+def test_workflow_initial_constraint_reaches_the_actual_metadata_preflight(tmp_path, monkeypatch):
+    document = workflow()
+    job = document["jobs"]["journeys"]
+    steps = job["steps"]
+    checkout = next(step for step in steps if step.get("name") == "Checkout only the reviewed diagnostic")
+    root = Path(__file__).resolve().parents[2]
+    for name in checkout["with"]["sparse-checkout"].splitlines():
+        target = tmp_path / checkout["with"]["path"] / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((root / name).read_bytes())
+    for key in ("UV_CONSTRAINT", "PIP_CONSTRAINT"):
+        monkeypatch.setenv(key, job["env"].get(key, "").replace("${{ github.workspace }}", str(tmp_path)))
+    setup = next(step for step in steps if step.get("name") == "Python 3.12 and ordinary backend dependencies")
+    assert setup["uses"] == "./.github/actions/setup-python-deps"
+    assert setup["with"] == {"python-version": "3.12", "extras": "dev", "use-uv": "true"}
+    module = driver()
+    monkeypatch.setattr(module.importlib.metadata, "version", lambda _name: "1.45.3")
+    module.record_runtime_compatibility(
+        tmp_path / checkout["with"]["path"] / "Helper_Scripts/ci/uat390_391_constraints.txt"
+    )
+    assert module.STATE["runtimeCompatibility"]["compatible"] is True
+
+
+def test_hosted_controls_qualify_the_entire_helper_before_journey_runtime():
+    controls = workflow()["jobs"].get("diagnostic-controls")
+    assert controls is not None
+    assert " ".join(controls["if"].split()) == (
+        f"github.event_name == 'push' && github.ref == 'refs/heads/{BRANCH}' && github.run_attempt == 1"
+    )
+    assert controls["runs-on"] == "ubuntu-latest" and controls["timeout-minutes"] == 15
+    assert "services" not in controls and "strategy" not in controls
+    steps = controls["steps"]
+    assert len(steps) == 6
+    assert steps[0]["with"]["ref"] == "5ed9317ce0a8b82dd20a65cf2ecff777718ca963"
+    assert steps[1]["with"]["ref"] == "${{ github.sha }}"
+    assert set(steps[1]["with"]["sparse-checkout"].splitlines()) == {
+        "Helper_Scripts/ci/uat390_391_hosted.py",
+        "Helper_Scripts/ci/test_uat390_391_hosted.py",
+        "Helper_Scripts/ci/uat390_391_constraints.txt",
+        ".github/workflows/uat390-391-controlled-qualification.yml",
+    }
+    assert controls["env"]["UAT_SOURCE_ROOT"] == "${{ github.workspace }}"
+    assert controls["env"]["UV_CONSTRAINT"] == controls["env"]["PIP_CONSTRAINT"]
+    assert controls["env"]["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
+    assert "OTEL_SDK_DISABLED" not in controls["env"]
+    argv = shlex.split(steps[-1]["run"].split(" || task177_status=$?", 1)[0].replace("\\\n", ""))
+    assert argv == [
+        "python",
+        "-m",
+        "pytest",
+        "--noconftest",
+        "-p",
+        "pytest_timeout",
+        "--timeout=300",
+        "--timeout-method=thread",
+        "-p",
+        "no:cacheprovider",
+        "--tb=no",
+        "--show-capture=no",
+        "-q",
+        ".uat390-391-diagnostic/Helper_Scripts/ci/test_uat390_391_hosted.py",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1098,6 +1313,7 @@ def test_same_driver_plugin_and_collection_share_state(tmp_path, mode, teardown_
         "    def synthetic(request, tmp_path):\n"
         "        collected.STATE.update(browserQualified=True, sourceCleanBefore=True,\n"
         "            sourceCleanAfter=True, cleanup=[dict(returncode=0, escalated=False, groupGone=True)])\n"
+        + f"        collected.STATE.update({compatible_runtime_fields()!r})\n"
         "        def fail_teardown():\n            raise ValueError('deliberate teardown failure')\n"
         "        if os.environ['PROBE_TEARDOWN'] == 'fail':\n"
         "            request.addfinalizer(fail_teardown)\n"
@@ -1126,7 +1342,7 @@ def test_same_driver_plugin_and_collection_share_state(tmp_path, mode, teardown_
         PROBE_IDENTITY=str(marker),
         PROBE_TEARDOWN="fail" if teardown_fails else "pass",
     )
-    repo = Path(__file__).resolve().parents[2]
+    repo = fixture_source_root()
     result = subprocess.run(
         [
             sys.executable,

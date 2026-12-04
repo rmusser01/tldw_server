@@ -7,6 +7,7 @@ on:
       - .github/workflows/uat390-391-controlled-qualification.yml
       - Helper_Scripts/ci/uat390_391_hosted.py
       - Helper_Scripts/ci/test_uat390_391_hosted.py
+      - Helper_Scripts/ci/uat390_391_constraints.txt
 
 permissions:
   contents: read
@@ -16,7 +17,92 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  diagnostic-controls:
+    name: Diagnostic helper controls
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/uat390-391-controlled-qualification-20261203' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UAT_SOURCE_ROOT: ${{ github.workspace }}
+      UV_CONSTRAINT: ${{ github.workspace }}/.uat390-391-diagnostic/Helper_Scripts/ci/uat390_391_constraints.txt
+      PIP_CONSTRAINT: ${{ github.workspace }}/.uat390-391-diagnostic/Helper_Scripts/ci/uat390_391_constraints.txt
+      PYTHONPATH: ${{ github.workspace }}/.uat390-391-diagnostic/Helper_Scripts/ci:${{ github.workspace }}:${{ github.workspace }}/mock_openai_server
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      TLDW_TEST_NO_DOCKER: '1'
+      AUTO_DOWNLOAD_MODELS: 'false'
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+    steps:
+      - name: Checkout frozen application
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 5ed9317ce0a8b82dd20a65cf2ecff777718ca963
+          persist-credentials: false
+      - name: Checkout reviewed controls
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          path: .uat390-391-diagnostic
+          persist-credentials: false
+          sparse-checkout: |
+            Helper_Scripts/ci/uat390_391_hosted.py
+            Helper_Scripts/ci/test_uat390_391_hosted.py
+            Helper_Scripts/ci/uat390_391_constraints.txt
+            .github/workflows/uat390-391-controlled-qualification.yml
+          sparse-checkout-cone-mode: false
+      - name: Native backend prerequisites
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'false'
+          install-portaudio: 'true'
+      - name: Python 3.12 and ordinary backend dependencies
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: '3.12'
+          extras: dev
+          use-uv: 'true'
+      - name: Bind source and resolved runtime
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          import uat390_391_hosted as driver
+          driver.require_run_context(os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF'], os.environ['GITHUB_RUN_ATTEMPT'])
+          driver.check_source(Path(os.environ['UAT_SOURCE_ROOT']))
+          observer = Path(driver.__file__).resolve().parents[2]
+          env = {'PATH': os.environ['PATH']}
+          if driver.command(['git', 'rev-parse', 'HEAD'], cwd=observer, env=env).strip() != os.environ['GITHUB_SHA']:
+              raise ValueError('Diagnostic checkout is not the workflow head')
+          if driver.command(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=observer, env=env).strip():
+              raise ValueError('Diagnostic tracked bytes changed')
+          driver.record_runtime_compatibility(Path(driver.__file__).with_name('uat390_391_constraints.txt'))
+          print(json.dumps({'sourceHead': driver.SOURCE_SHA, 'diagnosticHead': os.environ['GITHUB_SHA'], 'runtimeCompatibility': driver.STATE['runtimeCompatibility']}, sort_keys=True))
+          PY
+      - name: Run complete diagnostic controls and recheck sources
+        run: |
+          python -m pytest --noconftest -p pytest_timeout --timeout=300 --timeout-method=thread \
+            -p no:cacheprovider --tb=no --show-capture=no -q \
+            .uat390-391-diagnostic/Helper_Scripts/ci/test_uat390_391_hosted.py || task177_status=$?
+          task177_status=${task177_status:-0}
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import uat390_391_hosted as driver
+          driver.check_source(Path(os.environ['UAT_SOURCE_ROOT']))
+          observer = Path(driver.__file__).resolve().parents[2]
+          env = {'PATH': os.environ['PATH']}
+          if driver.command(['git', 'rev-parse', 'HEAD'], cwd=observer, env=env).strip() != os.environ['GITHUB_SHA']:
+              raise ValueError('Diagnostic checkout is not the workflow head')
+          if driver.command(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=observer, env=env).strip():
+              raise ValueError('Diagnostic tracked bytes changed')
+          PY
+          exit "$task177_status"
   journeys:
+    needs: diagnostic-controls
     name: Controlled journeys (${{ matrix.cell }})
     if: >-
       github.event_name == 'push' &&
@@ -41,6 +127,8 @@ jobs:
           --health-cmd "pg_isready -U uat_fixture_admin -d postgres"
           --health-interval 10s --health-timeout 5s --health-retries 5
     env:
+      UV_CONSTRAINT: ${{ github.workspace }}/.uat390-391-diagnostic/Helper_Scripts/ci/uat390_391_constraints.txt
+      PIP_CONSTRAINT: ${{ github.workspace }}/.uat390-391-diagnostic/Helper_Scripts/ci/uat390_391_constraints.txt
       SKIP_WXT_PREPARE: '1'
       PUPPETEER_SKIP_DOWNLOAD: 'true'
       NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE: advanced
@@ -60,7 +148,9 @@ jobs:
           ref: ${{ github.sha }}
           path: .uat390-391-diagnostic
           persist-credentials: false
-          sparse-checkout: Helper_Scripts/ci/uat390_391_hosted.py
+          sparse-checkout: |
+            Helper_Scripts/ci/uat390_391_hosted.py
+            Helper_Scripts/ci/uat390_391_constraints.txt
           sparse-checkout-cone-mode: false
 
       - name: Native backend prerequisites

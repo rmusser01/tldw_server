@@ -15,6 +15,7 @@ import importlib.metadata
 import json
 import os
 import platform
+import re
 import signal
 import socket
 import subprocess
@@ -42,6 +43,9 @@ CASES = {
     ),
 }
 STATE: dict = {"qualified": False, "phases": []}
+OTEL_CONSTRAINT = b"opentelemetry-api>=1.44.0,<1.46.0\n"
+OTEL_CONSTRAINT_SHA256 = hashlib.sha256(OTEL_CONSTRAINT).hexdigest()
+RELEASE_VERSION = r"(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}"
 CHAT_STREAM_MODES = {
     "chat/ci-rowan-facts.json": True,
     "chat/ci-rowan-price-rewrite.json": False,
@@ -288,6 +292,15 @@ def is_qualified(state: dict, exitstatus: int) -> bool:
     """Keep fixture teardown and runtime cleanup in the final acceptance boundary."""
     if "commandFailure" in state:
         return False
+    compatibility = state.get("runtimeCompatibility")
+    runtime = state.get("runtime", {})
+    if (
+        not runtime_compatible(compatibility)
+        or not isinstance(runtime, dict)
+        or runtime.get("opentelemetry-api") != compatibility["api"]
+        or runtime.get("opentelemetry-sdk") != compatibility["sdk"]
+    ):
+        return False
     try:
         validate_cleanup(state.get("cleanup", []))
     except ValueError:
@@ -306,6 +319,61 @@ def is_qualified(state: dict, exitstatus: int) -> bool:
         and all(row.get("outcome") == "passed" and row.get("xfail") is False for row in phases)
         and all(state.get(key) is True for key in ("browserQualified", "sourceCleanBefore", "sourceCleanAfter"))
     )
+
+
+def runtime_compatible(receipt) -> bool:
+    """Require proved initial constraints and matching stable API/SDK releases."""
+    if not isinstance(receipt, dict) or set(receipt) != {
+        "api",
+        "sdk",
+        "constraintSha256",
+        "constraintApplied",
+        "compatible",
+    }:
+        return False
+    api = receipt["api"]
+    return (
+        isinstance(api, str)
+        and re.fullmatch(RELEASE_VERSION, api) is not None
+        and (1, 44, 0) <= tuple(map(int, api.split("."))) < (1, 46, 0)
+        and receipt["sdk"] == api
+        and receipt["constraintSha256"] == OTEL_CONSTRAINT_SHA256
+        and receipt["constraintApplied"] is True
+        and receipt["compatible"] is True
+    )
+
+
+def record_runtime_compatibility(constraint_path: Path) -> None:
+    """Read bounded metadata only, before any official fixture/runtime provision."""
+    receipt = {
+        "api": "missing",
+        "sdk": "missing",
+        "constraintSha256": "missing",
+        "constraintApplied": False,
+        "compatible": False,
+    }
+    STATE["runtimeCompatibility"] = receipt
+    runtime = STATE.setdefault("runtime", {})
+    for key, distribution in (("api", "opentelemetry-api"), ("sdk", "opentelemetry-sdk")):
+        try:
+            version = importlib.metadata.version(distribution)
+        except importlib.metadata.PackageNotFoundError:
+            version = "missing"
+        closed = version if isinstance(version, str) and re.fullmatch(RELEASE_VERSION, version) else "invalid"
+        receipt[key] = "missing" if version == "missing" else closed
+        runtime[distribution] = receipt[key]
+    try:
+        with constraint_path.open("rb") as stream:
+            content = stream.read(len(OTEL_CONSTRAINT) + 1)
+        receipt["constraintSha256"] = hashlib.sha256(content).hexdigest() if content == OTEL_CONSTRAINT else "invalid"
+    except OSError:
+        receipt["constraintSha256"] = "unreadable"
+    receipt["constraintApplied"] = all(
+        os.environ.get(name) == str(constraint_path.resolve()) for name in ("UV_CONSTRAINT", "PIP_CONSTRAINT")
+    )
+    receipt["compatible"] = runtime_compatible({**receipt, "compatible": True})
+    if not receipt["compatible"]:
+        raise ValueError("Incompatible FastAPI OpenTelemetry runtime")
 
 
 def observe_pg_cleanup(request, module) -> None:
@@ -612,6 +680,7 @@ def test_controlled_journeys(request, tmp_path) -> None:
         },
         github={key: os.environ[key] for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_WORKFLOW_REF")},
     )
+    record_runtime_compatibility(Path(__file__).with_name("uat390_391_constraints.txt"))
     # The official fixture, not this driver, creates/drops the database and role.
     restricted = None
     if cell == "pg-single":
