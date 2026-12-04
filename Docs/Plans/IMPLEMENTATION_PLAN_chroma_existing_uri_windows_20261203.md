@@ -36,14 +36,18 @@ Primary contracts:
 **Goal**: Change only strict SQLite URI construction.
 **Success Criteria**: Causal GREEN, exact unrelated source/locking/identity/budget/destruction preservation, scoped static/Bandit, independent actual and staged review.
 **Tests**: New pure/SQLite controls plus existing relevant no-create, identity and lifetime tests where allowed. Real SDK/native execution remains hosted; no local runtime or model starts.
-**Status**: In Progress
+**Status**: Complete
 
 ## Stage 4: Real hosted qualification and normal publication
 **Goal**: Exercise the original real Windows SDK and connected Claims scopes at the reviewed repair.
 **Success Criteria**: Exact-head/run/attempt/runner/actual-step binding; audit missing-file refusal and inventory/ownership/order controls; normal hooks/commit/exact-lease publication. Do not close native acceptance or the original full matrix from local controls.
 **Tests**: Genuine Windows 3.12/3.13 current repair qualification, original tests/assertions/deadlines retained.
-**Status**: Not Started
+**Status**: In Progress
 
 Historical provider inputs remain unavailable. Historical original causes beyond the observed constructor failure remain unknown. No Windows/native/release completion claim.
 
 Local evidence: original factory produced 3 failures and 3 passes in 3.74 seconds, natural exit1; the changed factory passed the same 6 controls in 4.96 seconds, natural exit0. Actual SQLite controls retain exact existing bytes and refuse missing files and parents. Windows drive and UNC checks are pure pathname representations only. Whole production AST inversion is exact; no locking, validation, resource budgets or SDK destruction code changed. Ruff/Black pass after correcting the new test's import ordering/formatting. Raw Bandit production baseline=current0; new tests contain11LOW B101 assertions only, with no suppressions or errors. Independent review and real hosted SDK/native acceptance remain open.
+
+## Verified publication at 8d514d3150
+
+Verified normal publication to existing PR4264: commit8d514d31507b574dd660caec65c5a59bac4dc219, parent15f1138c906d4e4581bd50553090f1acf879651b, treec1603ba482d7e27ea3e446000fbcf72a9d887593. Exact34-file/218173-byte reviewed staged and committed patch SHA2563e09dcf763a40df8e3bd7c5b5df58e60dd1f0cc3c88a0b2dac2f2d3b861d1e21. Independent actual/source/security and FINALSTAGED reviews CLEAR; normal cached hooks pass (one Chroma-plan final-LF correction), no bypass. Normal commit and exact15f lease fast-forward push exit0; fresh local/remote/REST/GQL head exact8d, own basee08e, OPEN/ready/unarmed/not merged. Fresh complete new-head census9checks4QUEUED4SKIP1NEUTRAL, no executable failure; review0/inline0/threads0 with complete pagination. Body update changed only known AI intro and added seven-unit description, full existing suffix preserved SHA1fd31b718f331c5a8077a82baec64322c2bbefc45c8e98514781bf80030bd2c2; bodySHA56b44f4aaa04e6e5c0006c215ab696199ca11af15ce9f6ee5182d4a2f0347ea3. Publication and local evidence do not qualify repaired-head Windows/IOCP/Chroma/PG/provider/full1210 native execution. All outstanding native acceptance stays OPEN; no unavailable historical input/cause inferred.

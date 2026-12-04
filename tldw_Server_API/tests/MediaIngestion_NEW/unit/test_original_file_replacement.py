@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Iterator
-from pathlib import Path
+from collections.abc import Callable, Iterator
+from contextvars import Context, ContextVar
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -21,6 +22,97 @@ from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorag
 Replacement = tuple[MediaDatabase, FileSystemStorage, int]
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+def _cleanup_path_namespace(path: PurePath) -> str:
+    """Describe path spelling with a closed label, without exposing any component."""
+    if isinstance(path, PureWindowsPath):
+        drive = path.drive
+        if drive.startswith("\\\\?\\UNC\\"):
+            return "extended_unc"
+        if drive.startswith("\\\\?\\"):
+            return "extended_drive" if drive[4:].endswith(":") else "other"
+        if drive.startswith("\\\\.\\"):
+            return "other"
+        if drive.startswith("\\\\"):
+            return "unc"
+        return "drive" if drive.endswith(":") else "other"
+    return "posix" if isinstance(path, PurePath) else "other"
+
+
+def _cleanup_validation_metadata(
+    candidate: PurePath,
+    normalizations: list[tuple[PurePath, PurePath]],
+    returned: bool,
+) -> dict[str, str | bool]:
+    """Describe the exact observed comparison using only closed labels and booleans."""
+    metadata: dict[str, str | bool] = {
+        "validation_returned": returned,
+        "comparison_observed": len(normalizations) == 2,
+    }
+    if len(normalizations) != 2:
+        return metadata
+    (raw_resolved, resolved), (raw_base, base) = normalizations
+    for label, path in (("input", candidate), ("resolved", raw_resolved), ("base", raw_base)):
+        kind = type(path).__name__
+        metadata[f"{label}_class"] = (
+            kind if kind in {"WindowsPath", "PureWindowsPath", "PosixPath", "PurePosixPath"} else "other"
+        )
+        metadata[f"{label}_namespace"] = _cleanup_path_namespace(path)
+    metadata.update(
+        normalized_resolved_namespace=_cleanup_path_namespace(resolved),
+        normalized_base_namespace=_cleanup_path_namespace(base),
+        resolved_windows_instance=isinstance(raw_resolved, PureWindowsPath),
+        normalization_changed=str(raw_resolved) != str(resolved),
+        input_under_base=candidate.is_relative_to(base),
+        resolved_under_base=resolved.is_relative_to(base),
+        resolved_parent_under_base=resolved.parent.is_relative_to(base),
+        anchor_matches=(
+            resolved.anchor.casefold() == base.anchor.casefold()
+            if isinstance(resolved, PureWindowsPath) and isinstance(base, PureWindowsPath)
+            else resolved.anchor == base.anchor
+        ),
+        resolved_matches_input=resolved == candidate,
+    )
+    return metadata
+
+
+def _cleanup_validation_probe(
+    validate: Callable[[PurePath], PurePath],
+    normalize: Callable[[PurePath], PurePath],
+) -> tuple[
+    Callable[[PurePath], PurePath],
+    Callable[[PurePath], PurePath],
+    Callable[[], list[dict[str, str | bool]]],
+]:
+    """Delegate unchanged calls and retain two context-local comparison observations."""
+    observations: list[tuple[PurePath, list[tuple[PurePath, PurePath]], bool]] = []
+    active: ContextVar[list[tuple[PurePath, PurePath]] | None] = ContextVar("cleanup_validation", default=None)
+
+    def observe_normalization(path: PurePath) -> PurePath:
+        result = normalize(path)
+        samples = active.get()
+        if samples is not None:
+            samples.append((path, result))
+        return result
+
+    def observe_validation(path: PurePath) -> PurePath:
+        samples: list[tuple[PurePath, PurePath]] = []
+        token = active.set(samples)
+        returned = False
+        try:
+            result = validate(path)
+            returned = True
+            return result
+        finally:
+            active.reset(token)
+            if len(observations) < 2:
+                observations.append((path, samples, returned))
+
+    def diagnostics() -> list[dict[str, str | bool]]:
+        return [_cleanup_validation_metadata(*observation) for observation in observations[:2]]
+
+    return observe_validation, observe_normalization, diagnostics
 
 
 @pytest.fixture
@@ -109,6 +201,14 @@ async def test_overlapping_cleaners_are_idempotent(replacement: Replacement, mon
     db, storage, media_id = replacement
     old_path = await _store_original(replacement, "old.pdf")
     new_path = await _store_original(replacement, "new.pdf")
+    from tldw_Server_API.app.core.Storage import filesystem_storage
+
+    validate_spy, normalize_spy, diagnostics = _cleanup_validation_probe(
+        storage._validate_path,
+        filesystem_storage._ordinary_windows_path,
+    )
+    monkeypatch.setattr(storage, "_validate_path", validate_spy)
+    monkeypatch.setattr(filesystem_storage, "_ordinary_windows_path", normalize_spy)
     delete = storage.delete
     both_started = asyncio.Event()
     calls = 0
@@ -127,7 +227,7 @@ async def test_overlapping_cleaners_are_idempotent(replacement: Replacement, mon
         cleanup_superseded_original_files(db, storage, media_id),
         cleanup_superseded_original_files(db, storage, media_id),
     )
-    assert warnings == [[], []]
+    assert warnings == [[], []], diagnostics()
     assert not (storage.base_path / old_path).exists()
     assert (storage.base_path / new_path).exists()
     assert len(db.get_media_files(media_id, include_deleted=True)) == 1
@@ -372,3 +472,190 @@ async def test_cleanup_warning_preserves_the_failure_traceback(
         record["exception"] and record["exception"].value is failure and record["exception"].traceback is not None
         for record in records
     )
+
+
+@pytest.mark.parametrize(
+    ("base", "resolved", "normalized", "namespace", "contained"),
+    [
+        (
+            "C:/private_store",
+            "C:/private_store/owner/original.pdf",
+            "C:/private_store/owner/original.pdf",
+            "drive",
+            True,
+        ),
+        (
+            "C:/private_store",
+            "//?/C:/private_store/owner/original.pdf",
+            "C:/private_store/owner/original.pdf",
+            "extended_drive",
+            True,
+        ),
+        (
+            "C:/private_store",
+            "//?/C:/private_store_evil/owner/original.pdf",
+            "C:/private_store_evil/owner/original.pdf",
+            "extended_drive",
+            False,
+        ),
+        (
+            "C:/private_store",
+            "//./C:/private_store/owner/original.pdf",
+            "//./C:/private_store/owner/original.pdf",
+            "other",
+            False,
+        ),
+        (
+            "//server/share/private_store",
+            "//server/share/private_store/owner/original.pdf",
+            "//server/share/private_store/owner/original.pdf",
+            "unc",
+            True,
+        ),
+        (
+            "//server/share/private_store",
+            "//?/UNC/server/share/private_store/owner/original.pdf",
+            "//server/share/private_store/owner/original.pdf",
+            "extended_unc",
+            True,
+        ),
+        (
+            "//server/share/private_store",
+            "//?/UNC/server/share/private_store_evil/owner/original.pdf",
+            "//server/share/private_store_evil/owner/original.pdf",
+            "extended_unc",
+            False,
+        ),
+    ],
+)
+async def test_cleanup_validation_diagnostic_distinguishes_containment(
+    base: str, resolved: str, normalized: str, namespace: str, contained: bool
+) -> None:
+    """The observer distinguishes namespace spelling from a genuine sibling escape."""
+    base_path = PureWindowsPath(base)
+    candidate = base_path / "owner" / "original.pdf"
+    metadata = _cleanup_validation_metadata(
+        candidate,
+        [(PureWindowsPath(resolved), PureWindowsPath(normalized)), (base_path, base_path)],
+        False,
+    )
+    assert metadata["resolved_namespace"] == namespace
+    assert metadata["comparison_observed"] is True
+    assert metadata["input_under_base"] is True
+    assert metadata["resolved_under_base"] is contained
+    assert metadata["resolved_parent_under_base"] is contained
+    assert metadata["resolved_matches_input"] is contained
+
+
+async def test_cleanup_validation_diagnostic_is_bounded_and_content_free() -> None:
+    """Repeated observations cannot emit path content or more than two closed records."""
+    base = PureWindowsPath("C:/PRIVATE_PATH_SENTINEL")
+    candidate = base / "PRIVATE_NAME_SENTINEL.pdf"
+
+    def normalize(path: PurePath) -> PurePath:
+        return path
+
+    def validate(path: PurePath) -> PurePath:
+        normalize_spy(path)
+        normalize_spy(base)
+        return path
+
+    validate_spy, normalize_spy, diagnostics = _cleanup_validation_probe(validate, normalize)
+    for _ in range(3):
+        validate_spy(candidate)
+    records = diagnostics()
+    allowed = {
+        "drive",
+        "extended_drive",
+        "unc",
+        "extended_unc",
+        "posix",
+        "other",
+        "WindowsPath",
+        "PureWindowsPath",
+        "PosixPath",
+        "PurePosixPath",
+    }
+    assert len(records) == 2
+    assert all(type(value) is bool or value in allowed for record in records for value in record.values())
+    assert "PRIVATE_" not in str(records)
+
+
+async def test_cleanup_validation_spies_preserve_calls_and_result_identity() -> None:
+    """Observing a validation forwards each argument once and preserves both result objects."""
+    base = PureWindowsPath("C:/store")
+    candidate = base / "original.pdf"
+    resolved = PureWindowsPath("//?/C:/store/original.pdf")
+    normalized = PureWindowsPath("C:/store/original.pdf")
+    validate_calls: list[PurePath] = []
+    normalize_calls: list[PurePath] = []
+
+    def normalize(path: PurePath) -> PurePath:
+        normalize_calls.append(path)
+        return normalized if path is resolved else path
+
+    def validate(path: PurePath) -> PurePath:
+        validate_calls.append(path)
+        assert normalize_spy(resolved) is normalized
+        assert normalize_spy(base) is base
+        return normalized
+
+    validate_spy, normalize_spy, diagnostics = _cleanup_validation_probe(validate, normalize)
+    assert validate_spy(candidate) is normalized
+    assert len(validate_calls) == 1 and validate_calls[0] is candidate
+    assert len(normalize_calls) == 2 and normalize_calls[0] is resolved and normalize_calls[1] is base
+    assert diagnostics()[0]["validation_returned"] is True
+
+
+@pytest.mark.parametrize("failure_in", ["validator", "normalizer"])
+async def test_cleanup_validation_spies_preserve_failure_identity(failure_in: str) -> None:
+    """Neither spy replaces, swallows or retries an exception from its delegate."""
+    base = PureWindowsPath("C:/store")
+    candidate = base / "original.pdf"
+    failure = RuntimeError("PRIVATE_EXCEPTION_SENTINEL")
+    calls = {"validator": 0, "normalizer": 0}
+
+    def normalize(path: PurePath) -> PurePath:
+        calls["normalizer"] += 1
+        if failure_in == "normalizer":
+            raise failure
+        return path
+
+    def validate(path: PurePath) -> PurePath:
+        calls["validator"] += 1
+        normalize_spy(path)
+        normalize_spy(base)
+        raise failure
+
+    validate_spy, normalize_spy, diagnostics = _cleanup_validation_probe(validate, normalize)
+    caught = None
+    try:
+        validate_spy(candidate)
+    except RuntimeError as exc:
+        caught = exc
+    assert caught is failure
+    assert calls == {"validator": 1, "normalizer": 1 if failure_in == "normalizer" else 2}
+    assert diagnostics()[0]["validation_returned"] is False
+    assert diagnostics()[0]["comparison_observed"] is (failure_in == "validator")
+    assert "PRIVATE_" not in str(diagnostics())
+
+
+async def test_cleanup_validation_spies_ignore_unrelated_contexts() -> None:
+    """Unrelated normalizer calls cannot enter the active validation comparison."""
+    base = PureWindowsPath("C:/store")
+    candidate = base / "original.pdf"
+
+    def normalize(path: PurePath) -> PurePath:
+        return path
+
+    def validate(path: PurePath) -> PurePath:
+        normalize_spy(path)
+        Context().run(normalize_spy, PureWindowsPath("D:/PRIVATE_OTHER_CONTEXT"))
+        normalize_spy(base)
+        return path
+
+    validate_spy, normalize_spy, diagnostics = _cleanup_validation_probe(validate, normalize)
+    validate_spy(candidate)
+    normalize_spy(PureWindowsPath("D:/PRIVATE_AFTER_VALIDATION"))
+    assert diagnostics()[0]["comparison_observed"] is True
+    assert diagnostics()[0]["resolved_matches_input"] is True

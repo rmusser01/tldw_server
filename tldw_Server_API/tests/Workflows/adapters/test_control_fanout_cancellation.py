@@ -3,8 +3,6 @@
 import asyncio
 import contextlib
 import functools
-import os
-import signal
 import sys
 from unittest.mock import MagicMock, call, patch
 
@@ -52,7 +50,9 @@ def _recording_substep(log: list[tuple[str, int]], error: Exception, release: as
     return substep
 
 
-async def _run_then_release(log: list[tuple[str, int]], error: Exception, release: asyncio.Event, call_step) -> Exception:
+async def _run_then_release(
+    log: list[tuple[str, int]], error: Exception, release: asyncio.Event, call_step
+) -> Exception:
     """Run the step, mark when it raised, then release any sibling still waiting and let it run.
 
     The 5 s bound only matters on dev, where a parallel step without fail_fast waits for its siblings,
@@ -181,8 +181,12 @@ async def test_a_cancelled_media_ingest_terminates_its_download(tmp_path, monkey
     monkeypatch.setenv("WORKFLOWS_TMP", str(tmp_path))
     started = asyncio.Event()
     download = SubprocessTask(
-        cmd=["yt-dlp"], workdir=tmp_path, stdout_path=tmp_path / "stdout.log", stderr_path=tmp_path / "stderr.log",
-        pid=4242, pgid=4242,
+        cmd=["yt-dlp"],
+        workdir=tmp_path,
+        stdout_path=tmp_path / "stdout.log",
+        stderr_path=tmp_path / "stderr.log",
+        pid=4242,
+        pgid=4242,
     )
 
     def fake_start_process(_cmd, workdir, log_dir):
@@ -191,10 +195,11 @@ async def test_a_cancelled_media_ingest_terminates_its_download(tmp_path, monkey
 
     terminate = MagicMock(return_value=(True, False))
     config = {"sources": [{"uri": "https://media.example.com/clip"}], "timeout_seconds": 60}
-    with patch.object(ingest, "is_test_mode", return_value=False), patch.object(
-        ingest, "is_url_allowed_for_tenant", return_value=True
-    ), patch.object(ingest, "start_process", side_effect=fake_start_process), patch.object(
-        ingest, "terminate_process", terminate
+    with (
+        patch.object(ingest, "is_test_mode", return_value=False),
+        patch.object(ingest, "is_url_allowed_for_tenant", return_value=True),
+        patch.object(ingest, "start_process", side_effect=fake_start_process),
+        patch.object(ingest, "terminate_process", terminate),
     ):
         step = asyncio.create_task(ingest.run_media_ingest_adapter(config, {"tenant_id": "default"}))
         await started.wait()  # the adapter is now in its poll's sleep
@@ -254,9 +259,11 @@ def _fake_yt_dlp(script: str):
         started.append(subprocess_utils.start_process([sys.executable, "-c", script], workdir, log_dir))
         return started[-1]
 
-    with patch.object(ingest, "is_test_mode", return_value=False), patch.object(
-        ingest, "is_url_allowed_for_tenant", return_value=True
-    ), patch.object(ingest, "start_process", side_effect=start):
+    with (
+        patch.object(ingest, "is_test_mode", return_value=False),
+        patch.object(ingest, "is_url_allowed_for_tenant", return_value=True),
+        patch.object(ingest, "start_process", side_effect=start),
+    ):
         yield started
 
 
@@ -269,12 +276,15 @@ async def _ingest_with_fake_yt_dlp(script: str, timeout_seconds: int, context=No
 
 
 def _stop(download: SubprocessTask) -> bool:
-    """Kill the download if it is still running (dev leaves it), and say whether it was there to kill."""
-    try:
-        os.kill(download.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return False
-    return True
+    """Reap the owned download, reporting whether it was running before cleanup."""
+    proc = download.proc
+    if proc is None:
+        pytest.fail("The download did not retain its owned child process")
+    was_running = proc.poll() is None
+    if was_running:
+        proc.kill()
+    proc.wait()
+    return was_running
 
 
 async def test_media_ingest_returns_only_after_yt_dlp_has_exited(tmp_path, monkeypatch) -> None:
@@ -358,8 +368,14 @@ async def test_a_download_that_outlasts_the_steps_timeout_fails_the_step(tmp_pat
     try:
         run = db.get_run("run")
         assert (run.status, run.error) == ("failed", "")
-        assert [event["event_type"] for event in db.get_events("run")][-3:] == ["step_timeout", "step_failed", "run_failed"]
-        assert sorted(path.name for path in started[0].workdir.glob("*.*")) == ["clip.mp4.part"]  # yt-dlp never finished
+        assert [event["event_type"] for event in db.get_events("run")][-3:] == [
+            "step_timeout",
+            "step_failed",
+            "run_failed",
+        ]
+        assert sorted(path.name for path in started[0].workdir.glob("*.*")) == [
+            "clip.mp4.part"
+        ]  # yt-dlp never finished
         assert started[0].proc.poll() is not None  # the download was stopped, not left running
     finally:
         _stop(started[0])
