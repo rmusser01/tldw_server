@@ -1,0 +1,70 @@
+name: Hosted Windows storage capability probe
+
+on:
+  push:
+    branches: [codex/uat390-391-controlled-qualification-20261203]
+    paths:
+      - .github/workflows/windows-storage-capability-probe.yml
+      - Helper_Scripts/ci/windows_storage_capability_probe.py
+      - Helper_Scripts/ci/test_windows_storage_capability_probe.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-storage-capability-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/uat390-391-controlled-qualification-20261203' &&
+      github.run_attempt == 1
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13']
+    steps:
+      - name: Checkout frozen application
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 5ed9317ce0a8b82dd20a65cf2ecff777718ca963
+          persist-credentials: false
+      - name: Checkout only the probe
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          path: .windows-storage-observer
+          persist-credentials: false
+          sparse-checkout: Helper_Scripts/ci/windows_storage_capability_probe.py
+          sparse-checkout-cone-mode: false
+      - name: Setup ordinary Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Probe synthetic primitives
+        shell: pwsh
+        run: |
+          python .windows-storage-observer/Helper_Scripts/ci/windows_storage_capability_probe.py
+          exit $LASTEXITCODE
+      - name: Frozen tracked source guard
+        if: always()
+        shell: pwsh
+        run: |
+          $actualHead = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actualHead -ne '5ed9317ce0a8b82dd20a65cf2ecff777718ca963') { throw 'Frozen source identity changed' }
+          git diff --quiet HEAD --
+          exit $LASTEXITCODE
+      - name: Publish only closed receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: windows-storage-capability-${{ matrix.python }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/windows-storage-capability-metadata/receipts.jsonl
+            ${{ runner.temp }}/windows-storage-capability-metadata/capsule.json
+          if-no-files-found: error
+          retention-days: 7
