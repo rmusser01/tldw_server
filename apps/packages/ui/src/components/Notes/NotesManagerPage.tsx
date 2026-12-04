@@ -41,6 +41,8 @@ import { watchServerChatLoadAuthority } from "@/services/server-chat-load-author
 import { fetchAllServerChatMessages, mapServerChatMessagesToPlaygroundMessages, resolveServerChatAssistantIdentity } from "@/hooks/chat/useServerChatLoader"
 import { serverChatActivePath } from "@/utils/newest-leaf-path"
 import NotesEditorPane from "@/components/Notes/NotesEditorPane"
+import { NotesAttachmentDialog } from "@/components/Notes/NotesAttachmentDialog"
+import { useNotesAttachments } from "@/components/Notes/hooks/useNotesAttachments"
 import NotesGraphWorkspace, { type NotesGraphPersistedState } from "@/components/Notes/NotesGraphWorkspace"
 import NotesTasksWorkspace from "@/components/Notes/NotesTasksWorkspace"
 import NotesAttachmentsPanel from "@/components/Notes/NotesAttachmentsPanel"
@@ -95,7 +97,6 @@ import { getDefaultStudioPaperSizeFromLocale } from './export-utils'
 import {
   normalizeConversationId,
   toConversationLabel,
-  toAttachmentMarkdown,
   formatSourceNodeLabel,
   normalizeGraphNoteId,
   getNotesGraphEdgeLabel,
@@ -2288,86 +2289,15 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     [ed, editorDisabled]
   )
 
-  const openAttachmentPicker = React.useCallback(() => {
-    if (editorDisabled) return
-    if (ed.selectedId == null) {
-      message.warning(t('option:notesSearch.attachmentSaveFirstWarning', {
-        defaultValue: 'Save this note once before adding attachments.'
-      }))
-      return
-    }
-    ed.attachmentInputRef.current?.click()
-  }, [ed, editorDisabled, message, t])
-
-  const handleAttachmentInputChange = React.useCallback(
-    (event: React.ChangeEvent<HTMLInputElement>) => {
-      const files = event.target.files
-      if (!files || files.length === 0) return
-      const inputElement = event.target
-      if (ed.selectedId == null) { inputElement.value = ''; return }
-      const noteId = String(ed.selectedId)
-      const selectedFiles = Array.from(files)
-      void (async () => {
-        const uploadedMarkdown: string[] = []
-        let failedUploads = 0
-        for (const file of selectedFiles) {
-          const formData = new FormData()
-          formData.append('file', file)
-          try {
-            const result = await bgRequest<any>({
-              path: `/api/v1/notes/${encodeURIComponent(noteId)}/attachments` as any,
-              method: 'POST' as any,
-              body: formData
-            })
-            const attachmentUrl = String(result?.url || '').trim()
-            if (!attachmentUrl) { failedUploads += 1; continue }
-            const attachmentName = String(result?.file_name || file.name || '').trim() || file.name
-            const attachmentContentType = typeof result?.content_type === 'string' ? result.content_type : file.type
-            uploadedMarkdown.push(toAttachmentMarkdown(attachmentName, attachmentUrl, attachmentContentType))
-          } catch { failedUploads += 1 }
-        }
-        if (uploadedMarkdown.length === 0) {
-          message.error(t('option:notesSearch.attachmentUploadFailed', { defaultValue: 'Attachment upload failed. Please try again.' }))
-          return
-        }
-        const markdown = uploadedMarkdown.join('\n')
-        if (ed.editorInputMode === 'wysiwyg') {
-          const nextContent = ed.content.trim().length > 0 ? `${ed.content}\n${markdown}` : markdown
-          ed.setContentDirty(nextContent)
-          ed.replaceWysiwygHtml(markdownToWysiwygHtml(nextContent))
-          ed.setWysiwygSessionDirty(true)
-        } else {
-          const activeTextarea = ed.contentTextareaRef.current
-          if (!activeTextarea) return
-          activeTextarea.focus()
-          const start = activeTextarea.selectionStart ?? ed.content.length
-          const end = activeTextarea.selectionEnd ?? start
-          const nextContent = `${ed.content.slice(0, start)}${markdown}${ed.content.slice(end)}`
-          ed.setContentDirty(nextContent)
-          const cursor = start + markdown.length
-          window.requestAnimationFrame(() => {
-            const refreshedTextarea = ed.contentTextareaRef.current
-            if (!refreshedTextarea) return
-            refreshedTextarea.focus()
-            refreshedTextarea.setSelectionRange(cursor, cursor)
-            ed.setEditorCursorIndex(cursor)
-            ed.resizeEditorTextarea()
-          })
-        }
-        if (failedUploads > 0) {
-          message.warning(t('option:notesSearch.attachmentUploadPartial', {
-            defaultValue: 'Uploaded {{uploaded}} attachment(s); {{failed}} failed.',
-            uploaded: uploadedMarkdown.length, failed: failedUploads
-          }))
-        } else {
-          message.success(t('option:notesSearch.attachmentUploadSuccess', {
-            defaultValue: 'Uploaded {{count}} attachment(s).', count: uploadedMarkdown.length
-          }))
-        }
-      })().finally(() => { inputElement.value = '' })
-    },
-    [ed, message, t]
-  )
+  const editorInteractionDisabled = editorDisabled || ed.loadingSelection || preparingDraft
+  const attachments = useNotesAttachments({
+    editor: ed,
+    authorityScope: notesGraphAuthorityScope,
+    editorDisabled: editorInteractionDisabled,
+    beginNoteMutation,
+    message,
+    t
+  })
 
   // WYSIWYG handlers
   const enterWysiwygMode = React.useCallback(() => {
@@ -3391,7 +3321,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         showEmptyState={showEditorEmptyState}
         title={ed.title}
         content={ed.content}
-        editorDisabled={editorDisabled || ed.loadingSelection || preparingDraft}
+        editorDisabled={editorInteractionDisabled}
         saveUnavailableReason={!notesGraphAuthorityScope || !canonicalConnectionConfig
           ? t('option:notesSearch.saveOwnerUnverified', {
               defaultValue: 'Saving is unavailable until your account is verified'
@@ -3501,8 +3431,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
             <NotesAttachmentsPanel
               noteId={ed.selectedId}
               isOnline={isOnline}
-              disabled={editorDisabled}
-              onUploadAttachment={openAttachmentPicker}
+              disabled={editorInteractionDisabled}
+              onUploadAttachment={attachments.openAttachmentPicker}
             />
           ) : null
         }
@@ -3562,8 +3492,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         handleEditorInputModeChange={handleEditorInputModeChange}
         applyMarkdownToolbarAction={applyMarkdownToolbarAction}
         captureToolbarSelection={captureToolbarSelection}
-        openAttachmentPicker={openAttachmentPicker}
-        handleAttachmentInputChange={handleAttachmentInputChange}
+        openAttachmentPicker={attachments.openAttachmentPicker}
+        openUploadedAttachments={attachments.openUploadedAttachments}
+        handleAttachmentInputChange={attachments.handleAttachmentInputChange}
         runAssistAction={ed.runAssistAction}
         switchStudioNoticeToMarkdown={switchNotesStudioToMarkdown}
         dismissStudioMarkdownOnlyNotice={() => setNotesStudioMarkdownOnlyNoticeOpen(false)}
@@ -3578,6 +3509,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         applyWikilinkSuggestion={wl.applyWikilinkSuggestion}
       />
       )}
+      {attachments.attachmentDialog && <NotesAttachmentDialog {...attachments.attachmentDialog} />}
       <NotesStudioCreateModal
         open={notesStudioCreateOpen}
         excerptText={notesStudioExcerptText}

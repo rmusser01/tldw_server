@@ -1301,6 +1301,48 @@
   "notesSearch_requestErrors_collectionRefreshFailed": {
     "message": "{{confirmation}}. Reload Collections to see the latest changes."
   },
+  "notesSearch_insertUploadedAttachment": {
+    "message": "Insert uploaded attachment"
+  },
+  "notesSearch_attachmentListLoading": {
+    "message": "Loading uploaded attachments…"
+  },
+  "notesSearch_attachmentListEmpty": {
+    "message": "No uploaded attachments."
+  },
+  "notesSearch_attachmentListFailed": {
+    "message": "Could not load uploaded attachments."
+  },
+  "notesSearch_attachmentListMore": {
+    "message": "Load more files"
+  },
+  "notesSearch_attachmentUploadStartFailed": {
+    "message": "Could not start the attachment upload."
+  },
+  "notesSearch_attachmentUploadComplete_one": {
+    "message": "Uploaded one attachment."
+  },
+  "notesSearch_attachmentUploadComplete_other": {
+    "message": "Uploaded {{count}} attachments."
+  },
+  "notesSearch_attachmentUploadStored_one": {
+    "message": "Uploaded one attachment to \"{{title}}\". Open that note and choose Insert uploaded attachment to add its link."
+  },
+  "notesSearch_attachmentUploadStored_other": {
+    "message": "Uploaded {{count}} attachments to \"{{title}}\". Open that note and choose Insert uploaded attachment to add their links."
+  },
+  "notesSearch_attachmentUploadRejected_one": {
+    "message": "Could not upload one attachment."
+  },
+  "notesSearch_attachmentUploadRejected_other": {
+    "message": "Could not upload {{count}} attachments."
+  },
+  "notesSearch_attachmentUploadUnconfirmed_one": {
+    "message": "Could not confirm one upload."
+  },
+  "notesSearch_attachmentUploadUnconfirmed_other": {
+    "message": "Could not confirm {{count}} uploads."
+  },
   "notesSearch_undoTagsRestored_one": {
     "message": "Restored tags on {{count}} note."
   },

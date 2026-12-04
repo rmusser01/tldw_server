@@ -48,6 +48,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_request_user,
     rbac_rate_limit,
     require_expected_user,
+    require_expected_user_if_present,
 )
 
 # Dependency to get user-specific ChaChaNotes_DB instance
@@ -6146,6 +6147,7 @@ async def get_note(
     "/{note_id}/attachments",
     response_model=NoteAttachmentResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_expected_user_if_present)],
     summary="Upload an attachment for a note",
     tags=["notes"],
 )
@@ -6387,6 +6389,7 @@ async def upload_note_attachment(
 @router.get(
     "/{note_id}/attachments",
     response_model=NoteAttachmentsListResponse,
+    dependencies=[Depends(require_expected_user_if_present)],
     summary="List attachments for a note",
     tags=["notes"],
 )
@@ -6469,6 +6472,7 @@ async def list_note_attachments(
 @router.get(
     "/{note_id}/attachments/canonical",
     response_model=NotesAttachmentPage,
+    dependencies=[Depends(require_expected_user_if_present)],
     summary="List canonical attachments for a note",
     tags=["notes"],
 )
