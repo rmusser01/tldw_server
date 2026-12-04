@@ -1,11 +1,14 @@
 """Reference parsing and external enrichment must preserve order and charge only actual calls."""
 
+import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from tldw_Server_API.app.api.v1.endpoints.media import document_references as refs
 from tldw_Server_API.app.api.v1.schemas.document_references import ReferenceEntry
+from tldw_Server_API.app.api.v1.utils import cache as api_cache
 from tldw_Server_API.app.core.Third_Party import Arxiv, Crossref, Semantic_Scholar
 
 
@@ -53,10 +56,14 @@ def test_sparse_bibliography_preserves_fallback_and_order(valid_count):
 
 @pytest.fixture
 def external_cache(monkeypatch):
-    cache = {}
-    monkeypatch.setattr(refs, "_get_cached_external", cache.get)
-    monkeypatch.setattr(refs, "_set_cached_external", lambda key, data, err: cache.update({key: (data, err)}))
-    return cache
+    store: dict[str, str] = {}
+    client = SimpleNamespace(
+        get=store.get,
+        setex=lambda key, _ttl, value: store.__setitem__(key, value),
+    )
+    monkeypatch.setattr(api_cache, "_REDIS_ENABLED", True)
+    monkeypatch.setattr(api_cache, "_CACHE_CLIENT", client)
+    return store
 
 
 @pytest.mark.parametrize("provider", ["semantic_scholar", "crossref", "arxiv"])
@@ -80,7 +87,7 @@ async def test_enrichment_paces_only_actual_requests(monkeypatch, external_cache
         paper = {"title": identifier, "paperId": identifier}
         return ({"data": [paper]} if provider == "semantic_scholar" else paper), None
 
-    monkeypatch.setattr(refs.asyncio, "sleep", sleep)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
     monkeypatch.setattr(Semantic_Scholar, "search_papers_semantic_scholar", fetch)
     monkeypatch.setattr(Crossref, "get_crossref_by_doi", fetch)
     monkeypatch.setattr(Arxiv, "get_arxiv_by_id", fetch)
@@ -99,7 +106,7 @@ async def test_enrichment_paces_only_actual_requests(monkeypatch, external_cache
             key = refs._make_external_cache_key("arxiv", f"id:{name}")
             data = {"title": name}
         if i not in [0, 2, 4][:misses]:
-            external_cache[key] = data, None
+            refs._set_cached_external(key, data, None)
         entries.append(entry)
 
     enriched, performed = await getattr(refs, "_enrich_with_" + provider)(entries)
@@ -112,8 +119,12 @@ async def test_enrichment_paces_only_actual_requests(monkeypatch, external_cache
 async def test_mixed_scholar_fallback_paces_uncached_identifiers_only(monkeypatch, external_cache):
     first = ReferenceEntry(raw_text="first", doi="known", arxiv_id="missing", title="Fallback title")
     second = ReferenceEntry(raw_text="second", doi="other", arxiv_id="found")
-    external_cache[refs._make_external_cache_key("semantic_scholar", "doi:known")] = None, "No match"
-    external_cache[refs._make_external_cache_key("semantic_scholar", "arxiv:found")] = {"paperId": "two"}, None
+    refs._set_cached_external(refs._make_external_cache_key("semantic_scholar", "doi:known"), None, "No match")
+    refs._set_cached_external(
+        refs._make_external_cache_key("semantic_scholar", "arxiv:found"),
+        {"paperId": "two"},
+        None,
+    )
     calls = []
 
     def details(identifier, **options):
@@ -125,7 +136,7 @@ async def test_mixed_scholar_fallback_paces_uncached_identifiers_only(monkeypatc
         return {"data": [{"title": title, "paperId": "one"}]}, None
 
     pause = AsyncMock()
-    monkeypatch.setattr(refs.asyncio, "sleep", pause)
+    monkeypatch.setattr(asyncio, "sleep", pause)
     monkeypatch.setattr(Semantic_Scholar, "get_paper_details_semantic_scholar", details)
     monkeypatch.setattr(Semantic_Scholar, "search_papers_semantic_scholar", search)
     enriched, _ = await refs._enrich_with_semantic_scholar([first, second])
@@ -157,7 +168,8 @@ def test_provider_only_fills_missing_identifiers(doi, arxiv, external, expected)
 async def test_doi_lookup_can_supply_next_provider_with_arxiv_id(monkeypatch, external_cache):
     doi = "10.1234/source"
     entry = ReferenceEntry(raw_text="reference", doi=doi)
-    external_cache[refs._make_external_cache_key("semantic_scholar", f"doi:{doi}")] = (
+    refs._set_cached_external(
+        refs._make_external_cache_key("semantic_scholar", f"doi:{doi}"),
         {"paperId": "x", "externalIds": {"DOI": "other", "ArXiv": "2401.12345"}},
         None,
     )

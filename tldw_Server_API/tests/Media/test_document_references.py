@@ -324,10 +324,18 @@ async def test_large_parsed_reference_page_matches_legacy_cache(mock_user, mock_
             assert [row["raw_text"] for row in page["references"]] == papers[4997:4999]
             write, = [kwargs for name, _, kwargs in repo.calls if name == "upsert_parsed_references_cache"]
             repo.cached_result = write["references"], write["total_detected"]
-            with patch.object(refs_mod, "_split_references_with_meta", side_effect=AssertionError("cached")):
-                cached = await client.get(path)
+            mock_db.get_media_by_id.return_value = {
+                "id": 1,
+                "content": "Abstract\nReferences\n[1] Sentinel, S. 2024. Unparsed sentinel.",
+            }
+            cached = await client.get(path)
             assert cached.status_code == 200
             assert cached.json() == page
+            assert [name for name, _, _ in repo.calls if name != "from_media_db"] == [
+                "get_parsed_references_cache",
+                "upsert_parsed_references_cache",
+                "get_parsed_references_cache",
+            ]
 
 
 @pytest.mark.asyncio
