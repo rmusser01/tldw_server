@@ -1027,3 +1027,53 @@ async def test_protocol_rejects_unknown_codegraph_search_arguments(tmp_path: Pat
             {"name": "codegraph.search", "arguments": {"query": "helper", "unknown": "boom"}},
             _context(),
         )
+
+
+@pytest.mark.asyncio
+async def test_codegraph_searches_guarded_and_unguarded_header_declarations(tmp_path: Path) -> None:
+    """Find guarded symbols, their alternate locations and ordinary header declarations."""
+    if not load_parser("c").available:
+        pytest.skip("tree-sitter-c parser is not available")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "guarded.h").write_text(
+        "#ifndef DATA_H\n#define DATA_H\nstruct Data { int value; };\n"
+        "#if FEATURE\nstatic inline int read_data(void) { return 1; }\n"
+        "#else\nstatic inline int read_data(void) { return 2; }\n#endif\n#endif\n",
+        encoding="utf-8",
+    )
+    (workspace / "plain.h").write_text("struct PlainData { int value; };\n", encoding="utf-8")
+    module = _module(tmp_path, workspace)
+
+    index = await module.execute_tool("codegraph.index", {"mode": "foreground"}, context=_context())
+    assert index["status"] == "complete"  # nosec B101
+    structs = await module.execute_tool("codegraph.search", {"query": "Data", "kind": "struct"}, context=_context())
+    assert {(item["file_path"], item["name"]) for item in structs["results"]} == {  # nosec B101
+        ("guarded.h", "Data"), ("plain.h", "PlainData"),
+    }
+    functions = await module.execute_tool(
+        "codegraph.search", {"query": "read_data", "kind": "function"}, context=_context(),
+    )
+    assert sorted(item["start_line"] for item in functions["results"]) == [5, 7]  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_codegraph_indexes_calls_from_both_csharp_method_bodies(tmp_path: Path) -> None:
+    """Return the target and source location for both forms of C# method calls."""
+    _require_csharp_parser()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "Service.cs").write_text(
+        "class Service {\n    int Arrow() => Helper();\n    int Block() { return Helper(); }\n"
+        "    int Helper() => 1;\n}\n",
+        encoding="utf-8",
+    )
+    module = _module(tmp_path, workspace)
+
+    index = await module.execute_tool("codegraph.index", {"mode": "foreground"}, context=_context())
+    assert index["status"] == "complete"  # nosec B101
+    callers = await module.execute_tool("codegraph.callers", {"symbol": "Service.Helper"}, context=_context())
+    assert {  # nosec B101
+        (edge["source"]["name"], edge["target"]["qualified_name"], edge["line"], edge["column"])
+        for edge in callers["relationships"]
+    } == {("Arrow", "Service.Helper", 2, 20), ("Block", "Service.Helper", 3, 26)}
