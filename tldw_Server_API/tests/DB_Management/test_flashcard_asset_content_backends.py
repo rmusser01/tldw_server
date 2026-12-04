@@ -173,10 +173,10 @@ def test_duplicate_claim_in_bulk_creates_no_cards_or_ownership(asset_db):
     assert store.get_flashcard_asset(asset)["card_uuid"] is None
 
 
+@pytest.mark.unit
 def test_postgres_lost_claim_uses_owner_and_card_guards_then_rolls_back(monkeypatch):
     """Drive the PostgreSQL branch through its real statement translation without a server."""
     from contextlib import contextmanager
-    from unittest.mock import Mock
 
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
 
@@ -184,16 +184,24 @@ def test_postgres_lost_claim_uses_owner_and_card_guards_then_rolls_back(monkeypa
     db.client_id = "owner"
     monkeypatch.setattr(CharactersRAGDB, "backend_type", property(lambda _: BackendType.POSTGRESQL))
     executed = []
-    conn = Mock()
-    conn.execute.side_effect = [
-        Mock(),  # savepoint in the caller's transaction
-        Mock(fetchone=lambda: {"id": 1}),  # owned card
-        Mock(fetchall=lambda: []),  # previous attachments
-        Mock(rowcount=0),  # competing writer claimed it
-        Mock(fetchone=lambda: {"card_id": 2}),
-        Mock(),  # rollback to the savepoint
-        Mock(),  # release it
-    ]
+    calls = []
+    responses = iter(
+        [
+            SimpleNamespace(),  # savepoint in the caller's transaction
+            SimpleNamespace(fetchone=lambda: {"id": 1}),  # owned card
+            SimpleNamespace(fetchall=lambda: []),  # previous attachments
+            SimpleNamespace(rowcount=0),  # competing writer claimed it
+            SimpleNamespace(fetchone=lambda: {"card_id": 2}),
+            SimpleNamespace(),  # rollback to the savepoint
+            SimpleNamespace(),  # release it
+        ]
+    )
+
+    def execute(*args):
+        calls.append(args)
+        return next(responses)
+
+    conn = SimpleNamespace(execute=execute)
 
     @contextmanager
     def transaction(*, preserve_existing):
@@ -209,7 +217,6 @@ def test_postgres_lost_claim_uses_owner_and_card_guards_then_rolls_back(monkeypa
     store = FlashcardStore(db.ctx)
     with pytest.raises(ConflictError):
         store.reconcile_flashcard_asset_refs("card", front="![x](flashcard-asset://asset)", back="", extra="", notes="")
-    calls = [call.args for call in conn.execute.call_args_list]
     assert [args[0] for args in calls if len(args) == 1] == [
         "SAVEPOINT flashcard_write",
         "ROLLBACK TO SAVEPOINT flashcard_write",
