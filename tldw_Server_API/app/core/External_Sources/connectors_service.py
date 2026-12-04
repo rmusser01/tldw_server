@@ -10,7 +10,8 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
-from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables, fetch_owner_source_health
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_source_health
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
 from tldw_Server_API.app.core.External_Sources.google_drive import GoogleDriveConnector
 from tldw_Server_API.app.core.External_Sources.notion import NotionConnector
