@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -168,8 +169,10 @@ def test_reader_checks_visibility_without_returning_extracted_text(reader, monke
     full_read = Mock(wraps=db.get_media_by_id)
     monkeypatch.setattr(db, "get_media_by_id", full_read)
     # No PDF file is registered, so parser availability is immaterial to this visibility check.
-    monkeypatch.setattr(document_figures, "_check_pymupdf_available", lambda: True)
-    monkeypatch.setattr(document_outline, "_check_pymupdf_available", lambda: True)
+    try:
+        import pymupdf  # noqa: F401
+    except ImportError:
+        monkeypatch.setitem(sys.modules, "pymupdf", SimpleNamespace())
     for method, endpoint, body, success in (
         ("GET", "figures", None, 200),
         ("GET", "outline", None, 200),
