@@ -99,7 +99,7 @@ Keep route changes as thin delegates to the focused service.
 
 | Stage | Tasks | Success Criteria | Status |
 | --- | --- | --- | --- |
-| 1: Real Runtime Feasibility | 1-2 | One actual pinned profile proves isolation, cross-process control, bootstrap/capture/barrier and child-only teardown | In Progress: real proof pending |
+| 1: Real Runtime Feasibility | 1-2 | One actual pinned profile proves isolation, cross-process control, bootstrap/capture/barrier and child-only teardown | Blocked: TASK-16031 and integrated real proof pending |
 | 2: Durable Lifecycle And Capacity | 3-4 | Migrations, fences, receipts, finite storage/runtime reservations and safe GC survive races/restarts | Not Started |
 | 3: Prompt Capture And Macro Execution | 5-6 | Linked ingress is idempotent; ACP attempts genuinely execute and finalize without unsafe retries | Not Started |
 | 4: Governed Restore And Reads | 7-8 | Reopen converges; auth/expiry guards all linked content; generic forks deny | Not Started |
@@ -115,7 +115,7 @@ shared schema/lifecycle files.
 **Goal:** Prove the bounded runtime/control/isolation path before broad product work.
 **Tests:** Profile invalidation, denied RPC/process/egress attempts, separate Jobs/
 API processes, stream-only text, bootstrap, owner loss and scoped stop.
-**Status:** In Progress: Task 1 offline prerequisite; Task 2 real proof pending
+**Status:** Blocked at Task 2. Task 1 offline prerequisite is complete.
 
 ### Task 1: Pin A Candidate And Add Offline Eligibility
 
@@ -353,6 +353,18 @@ Run scoped Ruff/Bandit, gofmt/tests where touched and diff checks. Commit:
 Record exact profile/versions/fingerprint and all nine measured checks. At least
 one real profile must pass before Stage 2. If not, document failure and split/review
 the bounded prerequisite; do not broaden infrastructure or call zero profiles done.
+
+2026-12-04 checkpoint: the prompt-only Go runner passed local builds, tests,
+and a real held-stream cancellation preflight. It does not provide OS-level
+process isolation. The pinned candidate did not initialize under the attempted
+enforced launches; [TASK-16031](../../../backlog/tasks/task-16031%20-%20Qualify-enforced-process-isolation-for-the-Chat-Macros-ACP-proof.md)
+tracks that prerequisite. The certification command must remain nonzero until
+a single configuration passes all nine checks. The separate Jobs worker
+smoke completed an actual OpenCode text turn and verified exact container
+absence, but did not attach a real authenticated API process or certify
+any check. See the
+[runtime proof record](../../Development/CHAT_MACROS_ACP_RUNTIME_PROOF_TASK_13379.md)
+for measured results and remaining Jobs/API proof work.
 
 ## Stage 2: Durable Lifecycle And Capacity
 
