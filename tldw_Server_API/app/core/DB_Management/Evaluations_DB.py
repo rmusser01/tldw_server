@@ -2435,21 +2435,37 @@ class EvaluationsDatabase:
         )
         metadata_payload = self._json_dump_mapping(metadata) if metadata is not None else None
 
+        # Run metadata can be replaced from a public view that omits a stored
+        # dataset's rows. Preserve the original array atomically on every write.
+        if metadata is None:
+            metadata_update = "?"
+        elif self.backend_type == BackendType.POSTGRESQL:
+            metadata_update = """?::jsonb || CASE
+                WHEN jsonb_typeof(metadata_json -> 'inline_dataset') = 'array'
+                THEN jsonb_build_object('inline_dataset', metadata_json -> 'inline_dataset')
+                ELSE '{}'::jsonb END"""
+        else:
+            metadata_update = """json_patch(?, CASE
+                WHEN json_valid(metadata_json) AND json_type(metadata_json, '$.inline_dataset') = 'array'
+                THEN json_object('inline_dataset', json_extract(metadata_json, '$.inline_dataset'))
+                ELSE '{}' END)"""
+
+        update_sql = """
+        UPDATE evaluation_recipe_runs
+        SET
+            status = COALESCE(?, status),
+            review_state = COALESCE(?, review_state),
+            confidence_summary_json = COALESCE(?, confidence_summary_json),
+            recommendation_slots_json = COALESCE(?, recommendation_slots_json),
+            metadata_json = COALESCE({metadata_update}, metadata_json),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE run_id = ?
+        """
         with self.get_connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
-                    """
-                    UPDATE evaluation_recipe_runs
-                    SET
-                        status = COALESCE(?, status),
-                        review_state = COALESCE(?, review_state),
-                        confidence_summary_json = COALESCE(?, confidence_summary_json),
-                        recommendation_slots_json = COALESCE(?, recommendation_slots_json),
-                        metadata_json = COALESCE(?, metadata_json),
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE run_id = ?
-                    """,
+                    update_sql.format(metadata_update=metadata_update),
                     (
                         status_value,
                         review_value,

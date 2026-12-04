@@ -317,7 +317,7 @@ class RecipeRunsService:
             "reuse_hash": reuse_hash,
             "dataset_mode": validation["dataset_mode"],
             "dataset_id": dataset_id,
-            "inline_dataset": samples if dataset_id is None else None,
+            "inline_dataset": samples,
             "owner_user_id": self.user_id,
             "recipe_validation": validation_metadata,
             "review_sample": validation_metadata.get("review_sample"),
@@ -456,7 +456,7 @@ class RecipeRunsService:
                 "dataset_content_hash": None,
             }
         if dataset_id:
-            dataset_row = self.db.get_dataset(dataset_id, created_by=self.user_id or None)
+            dataset_row = self.db.get_dataset(dataset_id, created_by=self.user_id) if self.user_id else None
             if not dataset_row:
                 errors.append(f"Dataset '{dataset_id}' was not found.")
                 return {
@@ -619,6 +619,8 @@ class RecipeRunsService:
 
     def _public_record(self, record: RecipeRunRecord) -> RecipeRunRecord:
         metadata = dict(record.metadata or {})
+        if record.dataset_snapshot_ref and "inline_dataset" in metadata:
+            metadata["inline_dataset"] = None
         metadata.pop("run_config_internal", None)
         metadata.pop(RUN_CONFIG_ENCRYPTED_METADATA_KEY, None)
         return record.model_copy(update={"metadata": metadata})

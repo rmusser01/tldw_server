@@ -57,18 +57,25 @@ def resolve_run_dataset(
     if not isinstance(rows, list) and record.recipe_id == "rag_answer_quality":
         rows = record.metadata.get("dataset")  # historical answer-quality inline payload
 
+    expected_source_hash = None
     if not isinstance(rows, list):
+        expected_source_hash = record.dataset_content_hash
         dataset_id = record.metadata.get("dataset_id")
-        if not dataset_id:
-            raise ValueError("Recipe run requires an inline dataset or a stored dataset ID.")
-        source = db.get_dataset(str(dataset_id).strip(), created_by=user_id or None)
+        if not dataset_id or not expected_source_hash:
+            raise ValueError("Recipe dataset snapshot is unavailable and cannot be verified.")
+        if not user_id:
+            raise ValueError("Recipe dataset lookup requires a run owner.")
+        source = db.get_dataset(str(dataset_id).strip(), created_by=user_id)
         if source is None:
             raise ValueError("Recipe dataset was not found for this owner.")
         rows = source.get("samples") or []
 
     if check_work is not None:
         check_work(rows)
-    return [dict(sample) for sample in rows]
+    samples = approved_dataset_samples(rows)
+    if expected_source_hash and build_dataset_content_hash(samples) != expected_source_hash:
+        raise ValueError("Recipe dataset content does not match its validated snapshot.")
+    return samples
 
 
 def _normalize_json_payload(value: Any, *, path: str = "payload") -> Any:
