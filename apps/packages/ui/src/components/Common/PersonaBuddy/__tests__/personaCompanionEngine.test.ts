@@ -1202,6 +1202,29 @@ describe("createPersonaCompanionEngine", () => {
     expect(engine.react("click")).toBe(true)
   })
 
+  it("switches a video action that never presents to its authored raster at the deadline", () => {
+    const fake = createFakeCompanionRuntime()
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      behavior: { schema_version: 1, entries: [{ state: click, trigger: "click", category: "reaction" }] },
+      availableStates: [click],
+      videoDurations: { [click]: 2_000 },
+      videoRasterStates: [click]
+    }))
+    expect(engine.react("click")).toBe(true)
+    const initial = engine.getSnapshot()
+    fake.advanceBy(8_000)
+    const fallback = engine.getSnapshot()
+    expect(fallback).toMatchObject({ phase: "action", requestedState: click, rasterFallback: true })
+    expect(fallback.actionToken).not.toBe(initial.actionToken)
+
+    engine.videoActionPresented(initial.generation, initial.actionToken!, { durationMs: 2_000, elapsedMs: 0 })
+    completeActionToken(engine, initial.actionToken!, true)
+    expect(engine.getSnapshot().actionToken).toBe(fallback.actionToken)
+    completeActionToken(engine, fallback.actionToken!, true)
+    expect(engine.getSnapshot().phase).toBe("idle")
+  })
+
   it("ends a late retry at its original retry deadline even after duplicate retry signals", () => {
     const fake = createFakeCompanionRuntime([0, 0])
     const engine = createPersonaCompanionEngine(fake.runtime)

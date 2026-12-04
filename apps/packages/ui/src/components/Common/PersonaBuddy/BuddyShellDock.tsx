@@ -32,6 +32,7 @@ type BuddyShellDockProps = {
   visualState?: PersonaVisualStateId
   visualGeneration?: number
   visualActionToken?: number | null
+  visualRasterFallback?: boolean
   companionPhase?: PersonaCompanionSnapshot["phase"]
   companionSuspension?: PersonaCompanionSnapshot["suspension"]
   companionTransientOffsetX?: number
@@ -76,6 +77,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
   visualState = "idle",
   visualGeneration = 0,
   visualActionToken = null,
+  visualRasterFallback = false,
   companionPhase = "idle",
   companionSuspension = "none",
   companionTransientOffsetX = 0,
@@ -194,6 +196,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
               requestedState={visualState}
               generation={visualGeneration}
               actionToken={visualActionToken}
+              rasterFallback={visualRasterFallback}
               reducedMotion={reducedMotion}
               fallbackLabel={buddySummary.persona_name}
               className="max-h-10 max-w-10 object-contain"

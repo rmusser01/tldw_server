@@ -229,20 +229,21 @@ export const VideoClipRenderer = (props: PersonaVisualRendererComponentProps) =>
     desired.mediaKey === previous.mediaKey ? previous : null
   const candidate = retained ?? desired
   const allowed = candidate && failureKey(candidate) !== failed && !corruptAssets.current.has(corruptKey(candidate))
-  const rasterSelected = rasterAction === transition
+  const { rasterFallback, onVideoFallback, onFailure, onRenderError } = props
+  const rasterSelected = rasterFallback || rasterAction === transition
   const failedVideoAction = !reducedMotion && actionToken !== null && desired !== null && !allowed
-  const hasRasterAction = Boolean(manifest && resolveSpriteAnimationForState(manifest.fallback_manifest, requestedState, false))
-  const { onVideoFallback, onFailure, onRenderError } = props
+  const hasRasterAction = Boolean((failedVideoAction || rasterSelected) && manifest &&
+    resolveSpriteAnimationForState(manifest.fallback_manifest, requestedState, false))
   React.useEffect(() => {
-    if (!failedVideoAction || rasterSelected) return
+    if (rasterAction === transition || (!failedVideoAction && !rasterFallback)) return
     setRasterAction(transition)
     if (hasRasterAction) {
-      onVideoFallback?.()
+      if (!rasterFallback) onVideoFallback?.()
       onRenderError?.("video_playback_failed")
     } else {
       onFailure?.("video_playback_failed")
     }
-  }, [failedVideoAction, hasRasterAction, onFailure, onRenderError, onVideoFallback, rasterSelected, transition])
+  }, [failedVideoAction, hasRasterAction, onFailure, onRenderError, onVideoFallback, rasterAction, rasterFallback, transition])
   const ownedLayer = !reducedMotion && !rasterSelected && allowed && (currentFallback || retained) ? candidate : null
   const ownedKey = ownedLayer?.key
   const ownedKeyRef = React.useRef<string>()
@@ -250,7 +251,7 @@ export const VideoClipRenderer = (props: PersonaVisualRendererComponentProps) =>
     ownedKeyRef.current = ownedKey
     return () => { ownedKeyRef.current = undefined }
   }, [ownedKey])
-  const layer = reducedMotion ? null : ownedLayer ??
+  const layer = reducedMotion || rasterSelected ? null : ownedLayer ??
     (!currentFallback && previous?.packKey === packKey ? previous : null)
   const videoVisible = Boolean(painted?.visible && layer?.key === previous?.key)
 

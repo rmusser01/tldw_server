@@ -47,6 +47,7 @@ export type PersonaCompanionInput = {
   availableStates?: Iterable<PersonaVisualStateId>
   mirrorSafeStates?: Iterable<PersonaVisualStateId>
   videoDurations?: Partial<Record<PersonaVisualStateId, number>>
+  videoRasterStates?: readonly PersonaVisualStateId[]
   horizontalBounds?: { min: number; max: number }
   timing?: PersonaCompanionTiming
 }
@@ -58,6 +59,7 @@ export type PersonaCompanionSnapshot = {
   requestedState: PersonaVisualStateId
   facing: "left" | "right"
   turnPresentationFacing?: "left" | "right"
+  rasterFallback?: true
   transientOffsetX: number
   suspension:
     | "none"
@@ -140,7 +142,7 @@ type ActiveAction = {
   trigger: "ambient" | "click" | "drag"
   pendingMove?: PreparedMove
   targetOffsetX?: number
-  video?: "waiting" | "presented" | "retrying" | "resumed"
+  video?: "waiting" | "presented" | "retrying" | "resumed" | "fallback"
   motion?: {
     startOffsetX: number
     targetOffsetX: number
@@ -391,9 +393,10 @@ export const createPersonaCompanionEngine = (
   }
 
   const notifySnapshot = (
-    next: Omit<PersonaCompanionSnapshot, "generation" | "actionToken">
+    next: Omit<PersonaCompanionSnapshot, "generation" | "actionToken" | "rasterFallback">
   ) => {
     const actionToken = currentAction?.token ?? null
+    const rasterFallback = currentAction?.video === "fallback" ? true : undefined
     const changed =
       snapshot.generation !== generation ||
       snapshot.phase !== next.phase ||
@@ -401,10 +404,11 @@ export const createPersonaCompanionEngine = (
       snapshot.requestedState !== next.requestedState ||
       snapshot.facing !== next.facing ||
       snapshot.turnPresentationFacing !== next.turnPresentationFacing ||
+      snapshot.rasterFallback !== rasterFallback ||
       snapshot.transientOffsetX !== next.transientOffsetX ||
       snapshot.suspension !== next.suspension
     if (!changed) return
-    snapshot = { generation, actionToken, ...next }
+    snapshot = { generation, actionToken, ...next, ...(rasterFallback ? { rasterFallback } : {}) }
     listeners.forEach((listener) => listener())
   }
 
@@ -637,6 +641,14 @@ export const createPersonaCompanionEngine = (
     startEntry(selected, "ambient")
   }
 
+  const startRasterFallback = (action: ActiveAction, now: number) => {
+    applyMotion(now)
+    action.video = "fallback"
+    const duration = input.timing.actionDurationMs
+    actionDueAt = now + duration
+    startMotion(action, now, duration)
+  }
+
   const finishAction = (actionToken: number, succeeded: boolean) => {
     if (!currentAction || currentAction.token !== actionToken) {
       diagnose({ event: "stale_generation", failureClass: "stale_action" })
@@ -691,10 +703,19 @@ export const createPersonaCompanionEngine = (
       if (expireLeases()) advanceGeneration()
       if (motionDueAt !== null && motionDueAt <= now) applyMotion(now)
       if (actionDueAt !== null && actionDueAt <= now) {
+        const video = currentAction?.video
         if (scheduledActionToken === null) {
           diagnose({ event: "stale_generation", failureClass: "stale_timer" })
+        } else if (
+          currentAction?.token === scheduledActionToken && video && video !== "fallback" &&
+          input.videoRasterStates?.includes(currentAction.entry.state)
+        ) {
+          // A late native callback must not complete the new raster action.
+          currentAction.token = ++nextActionToken
+          startRasterFallback(currentAction, now)
+          advanceGeneration()
         } else {
-          finishAction(scheduledActionToken, !currentAction?.pendingMove && !currentAction?.video)
+          finishAction(scheduledActionToken, !currentAction?.pendingMove && (!video || video === "fallback"))
         }
       }
       if (ambientDueAt !== null && ambientDueAt <= now && !currentAction) {
@@ -901,14 +922,10 @@ export const createPersonaCompanionEngine = (
         diagnose({ event: "stale_generation", failureClass: "stale_action" })
         return
       }
-      if (!currentAction.video) return
+      if (!currentAction.video || currentAction.video === "fallback") return
       const now = runtime.now()
       if (actionDueAt === null || now >= actionDueAt) return
-      applyMotion(now)
-      currentAction.video = undefined
-      const duration = input.timing.actionDurationMs
-      actionDueAt = now + duration
-      startMotion(currentAction, now, duration)
+      startRasterFallback(currentAction, now)
       settle()
     },
     getSnapshot: () => snapshot,

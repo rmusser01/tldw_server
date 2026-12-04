@@ -575,6 +575,28 @@ it("reports a video-only action as failed while keeping the idle raster visible"
   expect(screen.getByRole("img", { name: "Migu" })).toBeVisible()
 })
 
+it("stops waiting for a native frame when the engine requests the raster action", async () => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+  let frameSignal: AbortSignal | undefined
+  videoPlayback.waitForPersonaVideoFrame.mockImplementation((_video, signal) => {
+    frameSignal = signal
+    return new Promise<void>(() => undefined)
+  })
+  const pack = videoPack()
+  const onComplete = vi.fn()
+  const view = render(<PersonaVisualRendererHost pack={pack} requestedState="idle" generation={1}
+    actionToken={1} reducedMotion={false} fallbackLabel="Migu" onComplete={onComplete} />)
+  await waitFor(() => expect(frameSignal).toBeDefined())
+  view.rerender(<PersonaVisualRendererHost pack={pack} requestedState="idle" generation={2} actionToken={2}
+    rasterFallback reducedMotion={false} fallbackLabel="Migu" onComplete={onComplete} />)
+  await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+  expect(frameSignal?.aborted).toBe(true)
+  expect(screen.queryByTestId("persona-buddy-video")).not.toBeInTheDocument()
+  expect(play).toHaveBeenCalledTimes(1)
+})
+
 it("reports a late native retry and the first frame of the resumed action", async () => {
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)

@@ -51,7 +51,7 @@ import {
   type PersonaVisualDiagnosticCode
 } from "./personaVisualDiagnostics"
 import { resolvePersonaVisualState } from "./personaVisualState"
-import { getAssetsById, videoManifestFor } from "./personaVisualAssets"
+import { getAssetsById, resolveSpriteAnimationForState, videoManifestFor } from "./personaVisualAssets"
 import type { PersonaVisualVideoPresentation } from "./personaVisualTypes"
 import { resolveEffectiveAmbientMode } from "./personaCompanionPolicy"
 import { usePersonaCompanion } from "./usePersonaCompanion"
@@ -705,7 +705,8 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
   const videoTiming = React.useMemo(() => {
     const mirrorSafeStates: PersonaVisualStateId[] = []
     const videoDurations: Partial<Record<PersonaVisualStateId, number>> = {}
-    if (!videoManifest) return { mirrorSafeStates, videoDurations }
+    const videoRasterStates: PersonaVisualStateId[] = []
+    if (!videoManifest) return { mirrorSafeStates, videoDurations, videoRasterStates }
     const assets = getAssetsById(visualPack)
     for (const state of availableStates) {
       const mapping = videoManifest.states[state]
@@ -714,9 +715,12 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
       if (!clip) continue
       if (clip.mirror_safe) mirrorSafeStates.push(state)
       const asset = assets[clip.asset_id]
-      if (asset?.mime_type === "video/webm") videoDurations[state] = asset.duration_ms ?? 0
+      if (asset?.mime_type === "video/webm") {
+        videoDurations[state] = asset.duration_ms ?? 0
+        if (resolveSpriteAnimationForState(videoManifest.fallback_manifest, state, false)) videoRasterStates.push(state)
+      }
     }
-    return { mirrorSafeStates, videoDurations }
+    return { mirrorSafeStates, videoDurations, videoRasterStates }
   }, [availableStates, videoManifest, visualPack])
   const companion = usePersonaCompanion({
     personaId: resolvedPersona.activePersonaId,
@@ -1092,6 +1096,7 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
       visualState={companionSnapshot.requestedState}
       visualGeneration={companionSnapshot.generation}
       visualActionToken={companionSnapshot.actionToken}
+      visualRasterFallback={companionSnapshot.rasterFallback}
       companionPhase={companionSnapshot.phase}
       companionSuspension={companionSnapshot.suspension}
       companionTransientOffsetX={companionSnapshot.transientOffsetX}

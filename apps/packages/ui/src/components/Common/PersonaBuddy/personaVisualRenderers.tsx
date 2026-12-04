@@ -20,6 +20,7 @@ export type PersonaVisualRendererComponentProps = {
   requestedState: PersonaVisualStateId
   generation: number
   actionToken?: number | null
+  rasterFallback?: boolean
   reducedMotion: boolean
   fallbackLabel: string
   className?: string
