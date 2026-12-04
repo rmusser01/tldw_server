@@ -81,7 +81,9 @@ signals and evidence while an answer is being produced.
 `POST /api/v1/rag/search/stream` accepts `enable_claims`, `claim_extractor`,
 `claim_verifier`, the confidence threshold and the normal evidence/concurrency
 settings. Its optional claims calls use the claims provider/model and the
-request owner's credential runtime. One response shares one claims job budget,
+request owner's credential runtime. Credentials are resolved on the first admitted
+gateway call. Local-only extraction and verification can run when the cloud
+provider is unavailable. One response shares one claims job budget,
 including APS windows. Provider accounting records the actual gateway calls.
 
 The stream considers the newest two sentence fragments after more than 200

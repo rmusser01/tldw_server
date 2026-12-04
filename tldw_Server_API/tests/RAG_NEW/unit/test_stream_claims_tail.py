@@ -176,3 +176,64 @@ async def test_failed_attempt_advances_monotonic_and_character_thresholds(monkey
     assert [piece async for piece in response.stream_generator] == chunks  # nosec B101 - pytest assertion
     assert attempts == ["".join(chunks[:2]), "".join(chunks)]  # nosec B101 - pytest assertion
     assert context.metadata["claims_overlay"]["failure_code"] == "claims_unavailable"  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+async def test_closing_claims_cancels_pending_owner_lookup_before_dispatch(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.core.Claims_Extraction import claims_engine, provider_adapter
+    from tldw_Server_API.app.core.RAG.rag_service import generation
+
+    entered = asyncio.Event()
+    released = asyncio.Event()
+    pieces = ["A detailed observation about the observatory. " * 6, "final delta"]
+
+    async def resolve(*args, **kwargs):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            released.set()
+
+    class Answers:
+        async def generate_stream(self, *_args, **_kwargs):
+            yield pieces[0]
+            await asyncio.wait_for(entered.wait(), 5)
+            yield pieces[1]
+
+    runtime = SimpleNamespace(resolve=AsyncMock(side_effect=resolve), mark_used=AsyncMock())
+    gateway = Mock(side_effect=AssertionError("unresolved request attempted paid dispatch"))
+    monkeypatch.setattr(provider_adapter, "claims_chat_call", gateway)
+    monkeypatch.setattr(generation, "create_generator", lambda _: Answers())
+    monkeypatch.setattr(stream_claims, "FINAL_OVERLAY_GRACE", 0.01)
+    monkeypatch.setattr(claims_engine, "should_throttle_claims_provider", lambda **_: (False, None))
+    context = SimpleNamespace(config={"generation": {}}, query="q", metadata={}, documents=[], credential_runtime=runtime)
+    response = await generation.generate_streaming_response(context, enable_claims=True, claim_extractor="claimify")
+    async with asyncio.timeout(6):
+        assert [piece async for piece in response.stream_generator] == pieces  # nosec B101
+    assert context.metadata["claims_overlay"]["failure_code"] == "claims_timeout"  # nosec B101
+    assert released.is_set()  # nosec B101
+    gateway.assert_not_called()
+    runtime.mark_used.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_credential_usage_can_be_marked_on_a_later_overlay():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    handle = object()
+    runtime = SimpleNamespace(mark_used=AsyncMock(side_effect=[False, True]))
+    context = SimpleNamespace(query="q", documents=[], metadata={}, credential_runtime=runtime)
+    engine = Mock(return_value=SimpleNamespace(run=AsyncMock(return_value={"claims": []})))
+    claims = stream_claims.StreamClaims(context, engine, {})
+    claims.handle = handle
+    claims.used = True
+    for text in ("first", "second", "third"):
+        claims.pending = text
+        await claims.run_pending()
+    assert runtime.mark_used.await_count == 2  # nosec B101
+    runtime.mark_used.assert_awaited_with(handle)

@@ -1284,12 +1284,12 @@ def test_streamed_claims_use_scoped_provider_and_actual_judgment(
     if judge == "disabled":
         assert not (calls or resolved or marked or overlays)  # nosec B101 - pytest assertion
         return
-    assert resolved == [("openai", 1)]  # nosec B101 - pytest assertion
     if judge == "aps_budget":
-        assert not (calls or usage or marked)  # nosec B101 - pytest assertion
+        assert not (resolved or calls or usage or marked)  # nosec B101 - pytest assertion
         assert overlays[-1]["failure_code"] == "claims_budget_exhausted"  # nosec B101 - pytest assertion
         assert overlays[-1]["summary"]["budget"]["exhausted"] is True  # nosec B101 - pytest assertion
         return
+    assert resolved == [("openai", 1)]  # nosec B101 - pytest assertion
     assert len(calls) == 2  # nosec B101 - pytest assertion
     assert all(  # nosec B101 - pytest assertion
         k["api_endpoint"] == "openai"
@@ -1313,7 +1313,7 @@ def test_streamed_claims_use_scoped_provider_and_actual_judgment(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("finish", ["eof", "disconnect"])
+@pytest.mark.parametrize("finish", ["eof", "disconnect", "late_failure"])
 async def test_slow_claims_worker_releases_credentials_after_the_last_answer_delta(monkeypatch, finish):
     import asyncio
     import threading
@@ -1385,6 +1385,8 @@ async def test_slow_claims_worker_releases_credentials_after_the_last_answer_del
                 if not release_judge.wait(8):
                     raise RuntimeError("test judge did not receive release")
                 lifecycle.append("judge_returned")
+                if finish == "late_failure":
+                    raise RuntimeError("private late provider error")
                 reply = {"label": "refuted", "confidence": 0.99}
             return {
                 "choices": [{"message": {"content": json.dumps(reply)}}],
@@ -1434,7 +1436,7 @@ async def test_slow_claims_worker_releases_credentials_after_the_last_answer_del
             events.append(json.loads(await asyncio.wait_for(lines.__anext__(), 6)))
         assert judge_started.is_set() and "judge_returned" not in lifecycle  # nosec B101 - pytest assertion
         assert SYNC_ADAPTER_CALL_POOL.active_count > initial_capacity  # nosec B101 - pytest assertion
-        if finish == "eof":
+        if finish != "disconnect":
             while events[-1]["type"] != "complete":
                 events.append(json.loads(await asyncio.wait_for(lines.__anext__(), 1)))
             assert events[-2]["type"] == "final_claims" and events[-2]["failure_code"] == "claims_timeout"  # nosec B101 - pytest assertion
@@ -1450,5 +1452,57 @@ async def test_slow_claims_worker_releases_credentials_after_the_last_answer_del
     assert [event["text"] for event in events if event["type"] == "delta"] == answer  # nosec B101 - pytest assertion
     assert lifecycle.count("judge") == lifecycle.count("extract") == lifecycle.count("marked") == 1  # nosec B101 - pytest assertion
     assert lifecycle[-1] == "runtime_closed" and lifecycle.index("judge_returned") < lifecycle.index("marked")  # nosec B101 - pytest assertion
-    assert usage == [(1, "user", 6), (1, "user", 6)]  # nosec B101 - pytest assertion
+    assert usage == [(1, "user", 6)] * (1 if finish == "late_failure" else 2)  # nosec B101 - pytest assertion
+    assert "private late provider error" not in json.dumps(events)  # nosec B101 - pytest assertion
     assert SYNC_ADAPTER_CALL_POOL.active_count == initial_capacity  # nosec B101 - pytest assertion
+
+
+def test_stream_local_claims_ignore_unavailable_cloud_credentials(monkeypatch, client_with_stream_overrides):
+    from unittest.mock import AsyncMock, Mock
+
+    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.Claims_Extraction import claims_engine
+    from tldw_Server_API.app.core.RAG.rag_service import generation
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    # Automatic extraction for this no-space language uses the real sentence heuristic.
+    claim = "天文台位于北部并持续观测星空。"
+    pieces = [(claim * 16) + ". ", "结束。"]
+    runtime = Mock()
+    runtime.resolve = AsyncMock(side_effect=RuntimeError("claims cloud provider disabled"))
+    runtime.close = AsyncMock()
+    runtime.mark_used = AsyncMock()
+    local_nli = Mock(return_value=[[{"label": "entailment", "score": 0.99}]])
+
+    async def retrieve(**kwargs):
+        docs = [Document(id="d", content=claim, metadata={}, source=DataSource.MEDIA_DB, score=0.99)]
+        return rag_ep.UnifiedSearchResult(documents=docs, query=kwargs["query"])
+
+    class Answers:
+        async def generate_stream(self, *_args, **_kwargs):
+            for piece in pieces:
+                yield piece
+
+    monkeypatch.setattr(rag_ep, "_build_credential_runtime", lambda *_: runtime)
+    monkeypatch.setattr(rag_ep._unified_pipeline, "unified_rag_pipeline", retrieve)
+    monkeypatch.setattr(generation, "create_generator", lambda _: Answers())
+    monkeypatch.setattr(claims_engine.HybridClaimVerifier, "_get_nli", AsyncMock(return_value=local_nli))
+    response = client_with_stream_overrides.post(
+        "/api/v1/rag/search/stream",
+        json={
+            "query": "在哪里？",
+            "enable_generation": True,
+            "enable_claims": True,
+            "claim_extractor": "auto",
+            "claim_verifier": "nli",
+            "claims_max": 1,
+        },
+    )
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert [event["text"] for event in events if event["type"] == "delta"] == pieces  # nosec B101
+    assert [event["type"] for event in events[-3:]] == ["claims_overlay", "final_claims", "complete"]  # nosec B101
+    assert events[-2]["claims"][0]["status"] == "verified"  # nosec B101
+    local_nli.assert_called_once()
+    runtime.resolve.assert_not_awaited()
+    runtime.mark_used.assert_not_awaited()
+    runtime.close.assert_awaited_once()

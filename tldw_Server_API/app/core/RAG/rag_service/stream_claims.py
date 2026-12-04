@@ -76,6 +76,8 @@ class StreamClaims:
         self.provider, self.model, _ = self.provider_config
         self.runtime = getattr(context, "credential_runtime", None)
         self.handle = None
+        self._owner_loop = asyncio.get_running_loop()
+        self._resolution: asyncio.Task | None = None
         self.used = False
         self.marked = False
         self.failed = False
@@ -96,6 +98,16 @@ class StreamClaims:
         self.engine = engine_type(self.analyze)
         self.pending: str | None = None
         self.task: asyncio.Task | None = None
+
+    async def _resolve_for_call(self) -> None:
+        """Resolve once on the request's event loop for an admitted gateway call."""
+        if self.stopped:
+            raise asyncio.CancelledError
+        if self._resolution is None:
+            self._resolution = asyncio.create_task(self.runtime.resolve(self.provider, model=self.model))
+        self.handle = await self._resolution
+        if self.handle is None:
+            raise RuntimeError("Claims credentials unavailable")
 
     def analyze(
         self,
@@ -130,8 +142,18 @@ class StreamClaims:
         ):
             raise RuntimeError("Claims budget exhausted")
         try:
-            # The recorder around the actual provider owns usage even if the stream is canceled.
-            with llm_call_context(records_itself=False, operation="rag_claims_stream"):
+            # ClaimsEngine runs gateway adapters in owned, bounded worker threads.
+            # Local NER/NLI and rejected budget reservations never need a credential.
+            if self.runtime is not None and self.handle is None:
+                asyncio.run_coroutine_threadsafe(self._resolve_for_call(), self._owner_loop).result()
+            if self.stopped:
+                raise asyncio.CancelledError
+            with llm_call_context(
+                records_itself=False,
+                operation="rag_claims_stream",
+                provider_credentials=self.handle,
+                credential_source=getattr(self.handle, "credential_source", None),
+            ):
                 text = claims_chat_call(
                     provider=self.provider,
                     model=self.model,
@@ -167,15 +189,11 @@ class StreamClaims:
 
     async def run_pending(self) -> None:
         try:
-            if self.runtime is not None and self.handle is None:
-                self.handle = await self.runtime.resolve(self.provider, model=self.model)
             with (
                 claims_llm_scope(self.provider_config),
                 llm_call_context(
                     user_id=self.job.user_id,
                     endpoint=self.job.endpoint,
-                    provider_credentials=self.handle,
-                    credential_source=getattr(self.handle, "credential_source", None),
                 ),
             ):
                 while self.pending is not None and not self.stopped:
@@ -206,8 +224,8 @@ class StreamClaims:
                         result = self.unavailable("claims_unavailable")
                     finally:
                         if self.used and not self.marked and self.handle is not None:
-                            await self.runtime.mark_used(self.handle)
-                            self.marked = True
+                            persisted = await self.runtime.mark_used(self.handle)
+                            self.marked = persisted is not False
                     if not self.stopped:
                         self.context.metadata["claims_overlay"] = result
         except Exception:  # noqa: BLE001 - resolution and usage-mark failures cannot terminate the answer
@@ -244,6 +262,8 @@ class StreamClaims:
         finally:
             self.stopped = True
             self.pending = None
+            if self._resolution is not None and not self._resolution.done():
+                self._resolution.cancel()
             try:
                 await close_provider_stream(base_stream)
             finally:
