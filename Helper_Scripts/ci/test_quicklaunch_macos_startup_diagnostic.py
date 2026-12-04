@@ -221,6 +221,32 @@ def test_workflow_retains_frozen_case_and_original_budgets():
     assert "timeout_method=signal" in step["run"]
 
 
+def test_portaudio_prerequisite_matches_frozen_mac_owners_before_python_dependencies():
+    """Build PyAudio with the existing native recipe before installing Python deps."""
+    module = driver()
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((root / ".github/workflows/quicklaunch-macos-startup-diagnostic.yml").read_text())
+    steps = workflow["jobs"]["startup"]["steps"]
+    native = [step for step in steps if step.get("uses") == "./.github/actions/setup-ffmpeg"]
+    assert len(native) == 1, "The frozen PortAudio prerequisite is required"
+    assert native[0]["with"] == {"install-ffmpeg": "false", "install-portaudio": "true"}
+    dependencies = next(step for step in steps if step.get("name") == "Ordinary Python dependencies")
+    assert steps.index(steps[0]) < steps.index(native[0]) < steps.index(dependencies)
+    git = module.shutil.which("git")
+    if git is None:
+        raise RuntimeError("Read-only frozen source check requires Git")
+    frozen = yaml.safe_load(
+        subprocess.check_output(
+            [git, "show", f"{module.SOURCE_SHA}:.github/workflows/ci.yml"], cwd=root, text=True, timeout=10
+        )
+    )
+    for name in ("full-suite-macos-312-shards", "full-suite-os-313-release-shards"):
+        owner = frozen["jobs"][name]["steps"]
+        prerequisite = next(step for step in owner if step.get("uses") == native[0]["uses"])
+        python = next(step for step in owner if step.get("uses") == dependencies["uses"])
+        assert prerequisite["with"]["install-portaudio"] == "true" and owner.index(prerequisite) < owner.index(python)
+
+
 def test_frozen_mac_owners_override_the_project_thread_default():
     """Both original hosted owners select signal despite the project default."""
     module = driver()

@@ -1,0 +1,85 @@
+name: Frozen Windows TCP retirement diagnostic
+
+on:
+  push:
+    branches: [codex/uat390-391-controlled-qualification-20261203]
+    paths:
+      - .github/workflows/windows-tcp-retirement-diagnostic.yml
+      - Helper_Scripts/ci/windows_tcp_retirement_diagnostic.py
+      - Helper_Scripts/ci/test_windows_tcp_retirement_diagnostic.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-tcp-diagnostic-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  transport:
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/uat390-391-controlled-qualification-20261203' &&
+      github.run_attempt == 1
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13']
+    env:
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      TEST_MODE: 'true'
+      DISABLE_HEAVY_STARTUP: '1'
+      TLDW_TEST_NO_DOCKER: '1'
+      AUTO_DOWNLOAD_MODELS: 'false'
+    steps:
+      - name: Checkout frozen application
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 5ed9317ce0a8b82dd20a65cf2ecff777718ca963
+          persist-credentials: false
+      - name: Checkout only the observer
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          path: .windows-tcp-observer
+          persist-credentials: false
+          sparse-checkout: Helper_Scripts/ci/windows_tcp_retirement_diagnostic.py
+          sparse-checkout-cone-mode: false
+      - name: Ordinary Python dependencies
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: ${{ matrix.python }}
+          extras: dev
+          use-uv: 'true'
+      - name: Observe the three original cases
+        env:
+          WINDOWS_TCP_REPORT_DIR: ${{ runner.temp }}/windows-tcp-retirement-metadata
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "$env:GITHUB_WORKSPACE\.windows-tcp-observer\Helper_Scripts\ci;$env:GITHUB_WORKSPACE"
+          python -m pytest -p no:cacheprovider -p pytest_asyncio.plugin -p pytest_timeout -p pytest_mock -p windows_tcp_retirement_diagnostic `
+            'tldw_Server_API/tests/http_client/test_http_client_pinned_address_fallback.py::test_localhost_answering_ipv6_first_reaches_an_ipv4_only_server_once' `
+            'tldw_Server_API/tests/unit/test_llamacpp_strict_async_transport.py::test_strict_deadline_retires_socket_without_a_retry' `
+            'tldw_Server_API/tests/unit/test_llamacpp_strict_async_transport.py::test_raw_route_disconnect_retires_runtime_operation_monitor_and_real_socket[False]' `
+            --import-mode=prepend -o timeout=300 -o timeout_method=thread --tb=no --show-capture=no --disable-warnings -q
+          exit $LASTEXITCODE
+      - name: Frozen tracked source guard
+        if: always()
+        shell: pwsh
+        run: |
+          $actualHead = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actualHead -ne '5ed9317ce0a8b82dd20a65cf2ecff777718ca963') { throw 'Frozen source identity changed' }
+          git diff --quiet HEAD --
+          exit $LASTEXITCODE
+      - name: Publish only closed metadata
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: windows-tcp-retirement-${{ matrix.python }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/windows-tcp-retirement-metadata/capsule.json
+            ${{ runner.temp }}/windows-tcp-retirement-metadata/phases.txt
+          if-no-files-found: error
+          retention-days: 7

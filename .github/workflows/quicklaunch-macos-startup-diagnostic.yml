@@ -48,6 +48,11 @@ jobs:
           persist-credentials: false
           sparse-checkout: Helper_Scripts/ci/quicklaunch_macos_startup_diagnostic.py
           sparse-checkout-cone-mode: false
+      - name: Native PortAudio build prerequisite
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'false'
+          install-portaudio: 'true'
       - name: Ordinary Python dependencies
         uses: ./.github/actions/setup-python-deps
         with:

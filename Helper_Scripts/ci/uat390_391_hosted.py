@@ -42,6 +42,44 @@ CASES = {
     ),
 }
 STATE: dict = {"qualified": False, "phases": []}
+CHAT_RESPONSES = {
+    "chat/ci-rowan-facts.json",
+    "chat/ci-rowan-price-rewrite.json",
+    "chat/ci-rowan-price.json",
+    "chat/ci-biology-cards.json",
+    "chat/ci-biology-supported.json",
+}
+DIAGNOSTIC_PHASES = {
+    "source-admission",
+    "official-provision",
+    "profile",
+    "provider-readiness",
+    "auth-initialize",
+    "backend-readiness",
+    "backend-engine",
+    "frontend-readiness",
+    "browser-run",
+    "browser-report",
+    "journey-evidence",
+    "provider-validation",
+    "engine-probe",
+    "cleanup",
+    "source-final",
+    "cleanup-validation",
+}
+
+
+def mark_phase(phase: str) -> None:
+    """Retain only a closed execution label, including before a validator can fail."""
+    if phase not in DIAGNOSTIC_PHASES:
+        raise ValueError("Unknown diagnostic phase")
+    STATE["diagnosticPhase"] = phase
+    STATE.setdefault("diagnosticPhases", []).append(phase)
+
+
+def record_backend_engine(value) -> None:
+    """Retain the observed engine label without copying an arbitrary health response."""
+    STATE["backendEngine"] = value if value in ("sqlite", "postgresql") else "unknown"
 
 
 def require_run_context(event: str, ref: str, attempt: str) -> None:
@@ -105,18 +143,47 @@ def validate_report(report: dict, frontend: Path) -> list[dict]:
     return rows
 
 
-def validate_provider_events(events: list[dict]) -> dict:
-    """Require actual fixture operations rather than model-catalog readiness."""
-    allowed = {
-        "chat/ci-rowan-facts.json",
-        "chat/ci-rowan-price-rewrite.json",
-        "chat/ci-rowan-price.json",
-        "chat/ci-biology-cards.json",
-        "chat/ci-biology-supported.json",
+def provider_histogram(events: list[dict]) -> dict:
+    """Publish closed counters, never request/model text or an unknown response path."""
+    chat, embeddings, facts_streams = Counter(), Counter(), Counter()
+    unknown = errors = foreign_models = 0
+    for event in events:
+        endpoint, response = event.get("endpoint"), event.get("response")
+        errors += bool(event.get("error"))
+        if endpoint == "chat_completions":
+            label = response if isinstance(response, str) and response in CHAT_RESPONSES else "unowned"
+            chat[label] += 1
+            foreign_models += event.get("model") != MODEL
+            if response == "chat/ci-rowan-facts.json":
+                stream = event.get("stream")
+                facts_streams["streaming" if stream is True else "nonStreaming" if stream is False else "invalid"] += 1
+        elif endpoint == "embeddings":
+            embeddings["configuredDefault" if response == "embeddings/default.json" else "unowned"] += 1
+        else:
+            unknown += 1
+    return {
+        "chat": dict(chat),
+        "embeddings": dict(embeddings),
+        "factsStreams": dict(facts_streams),
+        "unknown": unknown,
+        "errors": errors,
+        "foreignChatModels": foreign_models,
     }
-    if any(e.get("error") or e.get("model") != MODEL or e.get("response") not in allowed for e in events):
+
+
+def validate_provider_events(events: list[dict]) -> dict:
+    """Keep exact owned chat operations separate from configured embedding calls."""
+    if any(
+        event.get("error")
+        or event.get("endpoint") not in {"chat_completions", "embeddings"}
+        or (event["endpoint"] == "embeddings" and event.get("response") != "embeddings/default.json")
+        for event in events
+    ):
+        raise ValueError("Provider used an unknown endpoint or failed operation")
+    chat = [event for event in events if event["endpoint"] == "chat_completions"]
+    if any(e.get("model") != MODEL or e.get("response") not in CHAT_RESPONSES for e in chat):
         raise ValueError("Provider used a default, foreign model or failed operation")
-    counts = Counter(e["response"] for e in events)
+    counts = Counter(e["response"] for e in chat)
     expected = {
         "chat/ci-rowan-facts.json": 2,
         "chat/ci-rowan-price-rewrite.json": 1,
@@ -125,10 +192,19 @@ def validate_provider_events(events: list[dict]) -> dict:
     }
     if any(counts[name] != count for name, count in expected.items()):
         raise ValueError("Missing or duplicated owned provider operations")
-    facts = [e for e in events if e["response"] == "chat/ci-rowan-facts.json"]
+    facts = [e for e in chat if e["response"] == "chat/ci-rowan-facts.json"]
     if sorted(e.get("stream") for e in facts) != [False, True]:
         raise ValueError("Missing actual QA or streaming Chat provider dispatch")
+    if any(e.get("stream") is not False for e in chat if e["response"] != "chat/ci-rowan-facts.json"):
+        raise ValueError("Unexpected streaming fixture chat operation")
     return dict(counts)
+
+
+def audit_provider_events(events: list[dict]) -> None:
+    """Keep bounded counts even when strict validation rejects the observed calls."""
+    STATE.pop("providerOperations", None)
+    STATE["providerHistogram"] = provider_histogram(events)
+    STATE["providerOperations"] = validate_provider_events(events)
 
 
 def child_env(parent: dict, home: Path) -> dict[str, str]:
@@ -147,6 +223,22 @@ def child_env(parent: dict, home: Path) -> dict[str, str]:
         TOKENIZERS_PARALLELISM="false",
     )
     return env
+
+
+def postgres_cell_env(cfg) -> dict[str, str]:
+    """Give runtime children only the official fixture's restricted PostgreSQL role."""
+    dsn = (
+        f"postgresql://{quote(cfg.pg_user, safe='')}:{quote(cfg.pg_password, safe='')}"
+        f"@{cfg.pg_host}:{cfg.pg_port}/{quote(cfg.pg_database, safe='')}"
+    )
+    return {
+        "DATABASE_URL": dsn,
+        "TLDW_USER_DB_BACKEND": "postgresql",
+        "TLDW_CONTENT_DB_BACKEND": "postgresql",
+        "CONTENT_DB_MODE": "postgres",
+        "TLDW_CONTENT_PG_DSN": dsn,
+        "JOBS_DB_URL": dsn,
+    }
 
 
 def validate_cleanup(records: list[dict]) -> None:
@@ -324,17 +416,32 @@ def attachment(row: dict, name: str, output: Path) -> dict:
 def provider_main() -> None:
     """Observe the unchanged mock matcher; never replace its request or result."""
     from mock_openai.config import ResponseConfig
-    from mock_openai.server import main
+    from mock_openai.server import get_config_instance, main
 
     original = ResponseConfig.find_matching_response
     counter = Path(os.environ["UAT_PROVIDER_COUNTER"])
 
     def observed(self, request_data):
-        result = original(self, request_data)
-        event = {"model": request_data.get("model"), "stream": bool(request_data.get("stream")), "response": result}
-        with counter.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(event) + "\n")
-        return result
+        endpoints = [name for name, configured in get_config_instance().responses.items() if configured is self]
+        endpoint = (
+            endpoints[0] if len(endpoints) == 1 and endpoints[0] in {"chat_completions", "embeddings"} else "unknown"
+        )
+        event = {
+            "endpoint": endpoint,
+            "model": request_data.get("model"),
+            "stream": bool(request_data.get("stream")),
+            "response": None,
+        }
+        try:
+            result = original(self, request_data)
+            event["response"] = result
+            return result
+        except Exception:
+            event["error"] = True
+            raise
+        finally:
+            with counter.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(event) + "\n")
 
     ResponseConfig.find_matching_response = observed
     sys.argv = [
@@ -435,6 +542,7 @@ def test_controlled_journeys(request, tmp_path) -> None:
     cell = os.environ["UAT_CELL"]
     if cell not in {"sqlite-single", "pg-single"} or sys.platform != "linux" or sys.version_info[:2] != (3, 12):
         raise ValueError("This driver requires its declared hosted Linux cell")
+    mark_phase("source-admission")
     check_source(source)
     diag_sha = command(["git", "rev-parse", "HEAD"], cwd=diagnostic, env={"PATH": os.environ["PATH"]}).strip()
     if diag_sha != os.environ["UAT_DIAGNOSTIC_SHA"]:
@@ -461,8 +569,10 @@ def test_controlled_journeys(request, tmp_path) -> None:
     if cell == "pg-single":
         from tldw_Server_API.tests._plugins import postgres
 
+        mark_phase("official-provision")
         observe_pg_cleanup(request, postgres)
         restricted = request.getfixturevalue("pg_restricted_backend")
+    mark_phase("profile")
     env = child_env(os.environ, tmp_path)
     env["PYTHONPATH"] = os.pathsep.join((str(source), str(source / "mock_openai_server")))
     # Match the production build's fixed API origin on an isolated hosted VM.
@@ -514,18 +624,7 @@ def test_controlled_journeys(request, tmp_path) -> None:
     )
     env["PLAYWRIGHT_BROWSERS_PATH"] = os.environ["UAT_BROWSER_PATH"]
     if restricted is not None:
-        cfg = restricted.config
-        dsn = (
-            f"postgresql://{quote(cfg.pg_user, safe='')}:{quote(cfg.pg_password, safe='')}"
-            f"@{cfg.pg_host}:{cfg.pg_port}/{quote(cfg.pg_database, safe='')}"
-        )
-        env.update(
-            DATABASE_URL=dsn,
-            TLDW_CONTENT_DB_BACKEND="postgresql",
-            CONTENT_DB_MODE="postgres",
-            TLDW_CONTENT_PG_DSN=dsn,
-            JOBS_DB_URL=dsn,
-        )
+        env.update(postgres_cell_env(restricted.config))
     parser = configparser.ConfigParser(strict=False, interpolation=None)
     parser.read(profile["configPath"])
     parser.set("Setup", "enable_first_time_setup", "false")
@@ -544,6 +643,7 @@ def test_controlled_journeys(request, tmp_path) -> None:
         return process
 
     try:
+        mark_phase("provider-readiness")
         provider_env = child_env(os.environ, tmp_path)
         provider_env.update(
             {
@@ -553,12 +653,14 @@ def test_controlled_journeys(request, tmp_path) -> None:
         )
         provider = start("provider", [sys.executable, str(Path(__file__).resolve()), "provider"], provider_env)
         wait_ready(f"http://127.0.0.1:{provider_port}/v1/models", provider, PROVIDER_KEY)
+        mark_phase("auth-initialize")
         command(
             [sys.executable, "-m", "tldw_Server_API.app.core.AuthNZ.initialize", "--non-interactive"],
             cwd=runtime,
             env=env,
             timeout=180,
         )
+        mark_phase("backend-readiness")
         backend = start(
             "backend",
             [
@@ -574,9 +676,12 @@ def test_controlled_journeys(request, tmp_path) -> None:
             env,
         )
         health = wait_ready(f"http://127.0.0.1:{backend_port}/api/v1/health", backend, API_KEY)
+        mark_phase("backend-engine")
+        record_backend_engine(health.get("checks", {}).get("database", {}).get("type"))
         expected_auth = "postgresql" if restricted else "sqlite"
         if health.get("checks", {}).get("database", {}).get("type") != expected_auth:
             raise ValueError("Live backend AuthNZ engine does not match the cell")
+        mark_phase("frontend-readiness")
         web_env = dict(
             child_env(os.environ, tmp_path),
             PORT=str(web_port),
@@ -585,6 +690,7 @@ def test_controlled_journeys(request, tmp_path) -> None:
         )
         web = start("frontend", ["node", str(frontend / ".next/standalone/apps/tldw-frontend/server.js")], web_env)
         wait_ready(f"http://127.0.0.1:{web_port}", web, API_KEY)
+        mark_phase("browser-run")
         browser_env = dict(
             child_env(os.environ, tmp_path),
             PLAYWRIGHT_BROWSERS_PATH=env["PLAYWRIGHT_BROWSERS_PATH"],
@@ -625,9 +731,11 @@ def test_controlled_journeys(request, tmp_path) -> None:
         browser = start("browser", args, browser_env, cwd=frontend, expected_running=False)
         if browser.wait(timeout=700) != 0:
             raise ValueError("Original browser journeys did not exit naturally with zero")
+        mark_phase("browser-report")
         report = json.loads((runtime / "playwright.json").read_text())
         STATE["browserReportSha256"] = hashlib.sha256((runtime / "playwright.json").read_bytes()).hexdigest()
         rows = validate_report(report, frontend)
+        mark_phase("journey-evidence")
         by_file = {row["file"]: row for row in rows}
         evidence = {
             "rowan": attachment(by_file["ingest-search-chat.spec.ts"], "uat390-linked-evidence.json", output),
@@ -645,8 +753,10 @@ def test_controlled_journeys(request, tmp_path) -> None:
             "cards": [card["uuid"] for card in evidence["study"]["savedCards"]],
             "sessions": [item["id"] for item in evidence["study"]["sessions"]],
         }
+        mark_phase("provider-validation")
         provider_events = [json.loads(line) for line in Path(env["UAT_PROVIDER_COUNTER"]).read_text().splitlines()]
-        STATE["providerOperations"] = validate_provider_events(provider_events)
+        audit_provider_events(provider_events)
+        mark_phase("engine-probe")
         probe_path = runtime / "engine-probe.json"
         command(
             [sys.executable, str(Path(__file__).resolve()), "probe", str(evidence_path), str(probe_path)],
@@ -662,8 +772,10 @@ def test_controlled_journeys(request, tmp_path) -> None:
         )
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         STATE["failureType"] = type(exc).__name__
+        STATE["failurePhase"] = STATE["diagnosticPhase"]
         raise ValueError("Hosted qualification failed; private output was not published") from None
     finally:
+        mark_phase("cleanup")
         cleanup = []
         for process, expected_running in reversed(processes):
             try:
@@ -673,8 +785,10 @@ def test_controlled_journeys(request, tmp_path) -> None:
         for stream in handles:
             stream.close()
         STATE["cleanup"] = cleanup
+        mark_phase("source-final")
         check_source(source)
         STATE["sourceCleanAfter"] = True
+        mark_phase("cleanup-validation")
         validate_cleanup(cleanup)
 
 

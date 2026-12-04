@@ -139,7 +139,7 @@ def test_green_summary_cannot_hide_unqualified_cases(defect):
 
 def events():
     return [
-        {"model": "gpt-4.1-mini", "stream": streaming, "response": response}
+        {"endpoint": "chat_completions", "model": "gpt-4.1-mini", "stream": streaming, "response": response}
         for response, streaming in [
             ("chat/ci-rowan-facts.json", False),
             ("chat/ci-rowan-facts.json", True),
@@ -165,7 +165,9 @@ def test_provider_readiness_or_generic_answers_do_not_qualify(defect):
     elif defect == "missing_chat":
         value.pop(1)
     elif defect == "default":
-        value.append({"model": "gpt-4.1-mini", "stream": False, "response": "chat/default.json"})
+        value.append(
+            {"endpoint": "chat_completions", "model": "gpt-4.1-mini", "stream": False, "response": "chat/default.json"}
+        )
     elif defect == "model":
         value[0]["model"] = "unowned-model"
     elif defect == "duplicate_generation":
@@ -174,6 +176,241 @@ def test_provider_readiness_or_generic_answers_do_not_qualify(defect):
         value[0]["error"] = "ValueError"
     with pytest.raises(ValueError):
         driver().validate_provider_events(value)
+
+
+def configured_requests():
+    """Requests that the actual unchanged journey configuration matches."""
+    facts = "Rowan Observatory Mira Vale Cedar Ridge 18:00"
+    rewrite = (
+        "Rowan Observatory\n\nFollow-up question: What is the ticket price at Rowan Observatory? "
+        "Use only the source; state when it does not provide the answer.\n\nStandalone reformulation:"
+    )
+    return [
+        (
+            "chat_completions",
+            {"model": "gpt-4.1-mini", "stream": streaming, "messages": [{"role": "user", "content": facts}]},
+        )
+        for streaming in (False, True)
+    ] + [
+        (
+            "chat_completions",
+            {
+                "model": "gpt-4.1-mini",
+                "stream": False,
+                "messages": [
+                    {"role": "system", "content": "You are a query reformulation assistant."},
+                    {"role": "user", "content": rewrite},
+                ],
+            },
+        ),
+        (
+            "chat_completions",
+            {
+                "model": "gpt-4.1-mini",
+                "stream": False,
+                "messages": [
+                    {"role": "user", "content": "Rowan Observatory What is the ticket price at Rowan Observatory"},
+                ],
+            },
+        ),
+        (
+            "chat_completions",
+            {
+                "model": "gpt-4.1-mini",
+                "stream": False,
+                "messages": [
+                    {"role": "system", "content": "Generate 5 flashcards"},
+                    {"role": "user", "content": "DNA stands for deoxyribonucleic acid"},
+                ],
+            },
+        ),
+        ("embeddings", {"model": "text-embedding-3-small", "input": ["owned fixture content"]}),
+    ]
+
+
+def observe_actual_configuration(tmp_path, monkeypatch, requests):
+    """Run the real configured matcher through provider_main without starting a server."""
+    from mock_openai import config as config_module
+    from mock_openai import server
+
+    configuration = config_module.MockConfig.from_file(
+        Path(__file__).resolve().parents[2]
+        / "apps/tldw-frontend/e2e/onboarding-uat/mock-openai/configs/ci-journeys.json"
+    )
+
+    def target(endpoint):
+        return configuration.responses[endpoint] if isinstance(endpoint, str) else endpoint
+
+    expected = [target(endpoint).find_matching_response(data) for endpoint, data in requests]
+    returned = []
+
+    def run_matchers():
+        actual = server.get_config_instance()
+        assert actual is configuration
+        for endpoint, data in requests:
+            returned.append(target(endpoint).find_matching_response(data))
+
+    module = driver()
+    counter = tmp_path / "private-provider-events.jsonl"
+    try:
+        with monkeypatch.context() as private:
+            private.setattr(config_module, "_config", configuration)
+            private.setattr(
+                config_module.ResponseConfig,
+                "find_matching_response",
+                config_module.ResponseConfig.find_matching_response,
+            )
+            private.setattr(server, "main", run_matchers)
+            private.setattr(sys, "argv", sys.argv[:])
+            private.setenv("UAT_PROVIDER_COUNTER", str(counter))
+            private.setenv("UAT_PROVIDER_CONFIG", "unused-by-the-pure-matcher-control")
+            private.setenv("UAT_PROVIDER_PORT", "8101")
+            server.get_config_instance.cache_clear()
+            module.provider_main()
+    finally:
+        server.get_config_instance.cache_clear()
+    assert returned == expected
+    return module, [json.loads(line) for line in counter.read_text(encoding="utf-8").splitlines()]
+
+
+def test_actual_configured_embeddings_are_separate_from_strict_chat_operations(tmp_path, monkeypatch):
+    module, observed = observe_actual_configuration(tmp_path, monkeypatch, configured_requests())
+    assert [event["response"] for event in observed] == [
+        "chat/ci-rowan-facts.json",
+        "chat/ci-rowan-facts.json",
+        "chat/ci-rowan-price-rewrite.json",
+        "chat/ci-rowan-price.json",
+        "chat/ci-biology-cards.json",
+        "embeddings/default.json",
+    ]
+    counts = module.validate_provider_events(observed)
+    assert counts == {
+        "chat/ci-rowan-facts.json": 2,
+        "chat/ci-rowan-price-rewrite.json": 1,
+        "chat/ci-rowan-price.json": 1,
+        "chat/ci-biology-cards.json": 1,
+    }
+    assert module.provider_histogram(observed)["embeddings"] == {"configuredDefault": 1}
+
+
+@pytest.mark.parametrize("defect", ["model", "default", "missing", "duplicate", "facts_stream", "cards_stream"])
+def test_configured_embeddings_cannot_exempt_unqualified_real_chat_matches(tmp_path, monkeypatch, defect):
+    requests = configured_requests()
+    if defect == "model":
+        requests[0][1]["model"] = "unowned-chat-model"
+    elif defect == "default":
+        requests.append(
+            ("chat_completions", {"model": "gpt-4.1-mini", "messages": [{"role": "user", "content": "unmatched"}]})
+        )
+    elif defect == "missing":
+        requests.pop(2)
+    elif defect == "duplicate":
+        requests.append(copy.deepcopy(requests[4]))
+    elif defect == "facts_stream":
+        requests[0][1]["stream"] = True
+    else:
+        requests[4][1]["stream"] = True
+    module, observed = observe_actual_configuration(tmp_path, monkeypatch, requests)
+    with pytest.raises(ValueError):
+        module.validate_provider_events(observed)
+
+
+def test_an_unconfigured_response_object_cannot_impersonate_the_embedding_endpoint(tmp_path, monkeypatch):
+    from mock_openai.config import ResponseConfig
+
+    foreign = ResponseConfig(default="embeddings/default.json")
+    module, observed = observe_actual_configuration(
+        tmp_path,
+        monkeypatch,
+        configured_requests() + [(foreign, {"model": "private-unowned-model"})],
+    )
+    assert observed[-1]["endpoint"] == "unknown"
+    histogram = module.provider_histogram(observed)
+    assert histogram["unknown"] == 1
+    assert "private-unowned-model" not in json.dumps(histogram)
+    with pytest.raises(ValueError):
+        module.validate_provider_events(observed)
+
+
+def test_matcher_error_identity_is_preserved_and_the_recorded_error_is_fatal(tmp_path, monkeypatch):
+    from mock_openai import config as config_module
+    from mock_openai import server
+
+    configuration = config_module.MockConfig.from_file(
+        Path(__file__).resolve().parents[2]
+        / "apps/tldw-frontend/e2e/onboarding-uat/mock-openai/configs/ci-journeys.json"
+    )
+    failure = RuntimeError("synthetic private matcher failure")
+    counter = tmp_path / "private-provider-events.jsonl"
+
+    def original_failure(self, request_data):
+        raise failure
+
+    def no_server():
+        with pytest.raises(RuntimeError) as caught:
+            server.get_config_instance().responses["chat_completions"].find_matching_response({"model": "gpt-4.1-mini"})
+        assert caught.value is failure
+
+    try:
+        with monkeypatch.context() as private:
+            private.setattr(config_module, "_config", configuration)
+            private.setattr(config_module.ResponseConfig, "find_matching_response", original_failure)
+            private.setattr(server, "main", no_server)
+            private.setattr(sys, "argv", sys.argv[:])
+            for name, value in {
+                "UAT_PROVIDER_COUNTER": str(counter),
+                "UAT_PROVIDER_CONFIG": "unused",
+                "UAT_PROVIDER_PORT": "8101",
+            }.items():
+                private.setenv(name, value)
+            server.get_config_instance.cache_clear()
+            module = driver()
+            module.provider_main()
+    finally:
+        server.get_config_instance.cache_clear()
+    (event,) = [json.loads(line) for line in counter.read_text(encoding="utf-8").splitlines()]
+    assert event["endpoint"] == "chat_completions" and event["error"] is True
+    histogram = module.provider_histogram([event])
+    assert histogram["errors"] == 1
+    assert str(failure) not in json.dumps(histogram)
+    with pytest.raises(ValueError):
+        module.validate_provider_events(events() + [event])
+
+
+def test_provider_histogram_precedes_validation_failure_without_private_values():
+    module = driver()
+    invalid = {"endpoint": "private-unknown-endpoint", "model": "private-model", "response": "private-response"}
+    module.mark_phase("provider-validation")
+    with pytest.raises(ValueError):
+        module.audit_provider_events(events() + [invalid])
+    assert module.STATE["diagnosticPhase"] == "provider-validation"
+    assert module.STATE["providerHistogram"]["unknown"] == 1
+    assert "providerOperations" not in module.STATE
+    assert "private-" not in json.dumps(module.STATE)
+
+
+def test_phase_labels_cannot_publish_unclosed_private_output():
+    module = driver()
+    module.mark_phase("browser-report")
+    with pytest.raises(ValueError):
+        module.mark_phase("private request or path")
+    assert module.STATE["diagnosticPhase"] == "browser-report"
+    assert "private" not in json.dumps(module.STATE)
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("sqlite", "sqlite"),
+        ("postgresql", "postgresql"),
+        ("private-engine", "unknown"),
+        ({"private": "value"}, "unknown"),
+    ],
+)
+def test_backend_engine_receipts_only_publish_closed_enums(value, expected):
+    module = driver()
+    module.record_backend_engine(value)
+    assert module.STATE["backendEngine"] == expected
 
 
 def test_admin_and_external_secrets_never_reach_children(tmp_path):
@@ -186,6 +423,7 @@ def test_admin_and_external_secrets_never_reach_children(tmp_path):
             "OPENAI_API_KEY": external,
             "AWS_SECRET_ACCESS_KEY": external,
             "PYTEST_CURRENT_TEST": "parent",
+            "TLDW_USER_DB_BACKEND": "postgresql",
             "HOME": "/unowned",
         },
         tmp_path,
@@ -195,6 +433,62 @@ def test_admin_and_external_secrets_never_reach_children(tmp_path):
     assert "PYTEST_CURRENT_TEST" not in env
     assert env["HOME"] == str(tmp_path)
     assert env["AUTO_DOWNLOAD_MODELS"] == "false"
+    assert "TLDW_USER_DB_BACKEND" not in env
+
+
+@pytest.mark.parametrize("cell,expected", [("pg-single", True), ("incidental-dsn", False), ("sqlite-single", False)])
+def test_actual_authnz_backend_selection_outside_pytest_without_any_connection(tmp_path, cell, expected):
+    module = driver()
+    profile = module.child_env(os.environ, tmp_path)
+    profile.update(AUTH_MODE="single_user", DATABASE_URL=f"sqlite:///{tmp_path / 'users.db'}")
+    restricted = SimpleNamespace(
+        pg_user="restricted_fixture",
+        pg_password=os.urandom(16).hex(),
+        pg_host="127.0.0.1",
+        pg_port=5432,
+        pg_database="owned_fixture",
+    )
+    if cell == "pg-single":
+        profile.update(module.postgres_cell_env(restricted))
+    elif cell == "incidental-dsn":
+        profile["DATABASE_URL"] = module.postgres_cell_env(restricted)["DATABASE_URL"]
+    # Exercise the real scrubbed child profile with this same APPENV's approved
+    # dependency overlay; no reconstructed dependency environment or test flags.
+    env = dict(profile, PYTHONPATH=os.environ["PYTHONPATH"])
+    script = """
+import json, os, socket, sqlite3, sys
+def refuse(*args, **kwargs):
+    raise AssertionError("backend selection must not connect or bind")
+sqlite3.connect = refuse
+socket.socket.connect = refuse
+socket.socket.bind = refuse
+socket.create_connection = refuse
+import aiosqlite, asyncpg
+aiosqlite.connect = refuse
+asyncpg.connect = refuse
+asyncpg.create_pool = refuse
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.settings import Settings
+from tldw_Server_API.app.core.testing import is_test_mode, is_explicit_pytest_runtime
+settings = Settings(_env_file=None, AUTH_MODE="single_user", DATABASE_URL=os.environ["DATABASE_URL"],
+                    SINGLE_USER_API_KEY="task115-synthetic-no-connect")
+pool = DatabasePool(settings)
+assert "pytest" not in sys.modules and not is_test_mode() and not is_explicit_pytest_runtime()
+assert pool.pool is None and not pool._initialized
+print("TASK115_SELECTION " + json.dumps({"postgres": pool._should_use_postgres(), "pytest": False, "testMode": False}))
+"""
+    output = module.command(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[2],
+        env=env,
+        timeout=20,
+    )
+    (row,) = [
+        json.loads(line.removeprefix("TASK115_SELECTION "))
+        for line in output.splitlines()
+        if line.startswith("TASK115_SELECTION ")
+    ]
+    assert row == {"postgres": expected, "pytest": False, "testMode": False}
 
 
 @pytest.mark.parametrize("head,dirty", [("wrong-head", ""), ("5ed9317ce0a8b82dd20a65cf2ecff777718ca963", " M app.py")])
