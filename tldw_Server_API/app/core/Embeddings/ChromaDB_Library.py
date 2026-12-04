@@ -2067,6 +2067,11 @@ class ChromaDBManager:
                 # Depending on severity, either return 0 or raise
                 raise RuntimeError(f"Failed to count items in collection: {e}") from e
 
+    @property
+    def is_persistent(self) -> bool:
+        """Whether projection writes survive the lifetime of this process."""
+        return self._persistent_client_cache_key is not None
+
     def storage_access(self):
         """Hold a complete session across related validation/read/write operations.
 
