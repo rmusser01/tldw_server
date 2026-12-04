@@ -6,13 +6,15 @@ the canonical implementation used by the FastAPI endpoints and the public
 facade.
 """
 
+import asyncio
 import base64
 import re
+import sqlite3
 import threading
 import time
 import weakref
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Optional, Union
@@ -20,15 +22,19 @@ from typing import Any, Optional, Union
 from loguru import logger
 from PIL import Image
 
-from tldw_Server_API.app.core.Character_Chat.constants import MAX_PERSIST_CONTENT_LENGTH
 from tldw_Server_API.app.core.Character_Chat.character_limits import check_message_limit
+from tldw_Server_API.app.core.Character_Chat.constants import MAX_PERSIST_CONTENT_LENGTH
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    DatabaseError as BackendDatabaseError,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import project_assistant_startup
 
 _CHAR_CHAT_NONCRITICAL_EXCEPTIONS = (
@@ -45,14 +51,14 @@ _CHAR_CHAT_NONCRITICAL_EXCEPTIONS = (
     InputError,
 )
 
-_MESSAGE_LIMIT_LOCKS: dict[str, threading.Lock] = {}
+_MESSAGE_LIMIT_LOCKS: dict[str, threading.RLock] = {}
 _MESSAGE_LIMIT_LOCKS_GUARD = threading.Lock()
 
 
-def _get_message_limit_lock(conversation_id: str) -> threading.Lock:
+def _get_message_limit_lock(conversation_id: str) -> threading.RLock:
     """Serialize per-conversation message-limit preflight and insert in this process."""
     with _MESSAGE_LIMIT_LOCKS_GUARD:
-        return _MESSAGE_LIMIT_LOCKS.setdefault(str(conversation_id), threading.Lock())
+        return _MESSAGE_LIMIT_LOCKS.setdefault(str(conversation_id), threading.RLock())
 
 
 from .character_db import load_character_and_image
@@ -716,6 +722,24 @@ def process_db_messages_to_rich_ui_history(
     return rich_history
 
 
+def load_owned_global_chat_and_character(
+    db: CharactersRAGDB, conversation_id_str: str, owner_id: str, user_name: Optional[str],
+) -> tuple[Optional[dict[str, Any]], list[tuple[Optional[str], Optional[str]]], Optional[Image.Image]]:
+    """Read the owner's default-scope history while its conversation remains in scope."""
+    try:
+        with db.transaction() as conn:
+            if not db.conversation_store.lock_owned_global_conversation(conversation_id_str, owner_id, conn=conn):
+                return None, [], None
+            return load_chat_and_character(db=db, conversation_id_str=conversation_id_str, user_name=user_name)
+    except (sqlite3.Error, BackendDatabaseError) as exc:
+        logger.error(
+            "Database error loading owned global chat {}: {}",
+            conversation_id_str,
+            exc,
+        )
+        raise CharactersRAGDBError("Failed to load conversation") from exc
+
+
 def load_chat_and_character(
     db: CharactersRAGDB,
     conversation_id_str: str,
@@ -853,6 +877,8 @@ def start_new_chat_session(
     custom_title: Optional[str] = None,
     greeting_strategy: Optional[str] = None,
     alternate_index: Optional[int] = None,
+    *,
+    source: str | None = None,
 ) -> tuple[
     Optional[str],
     Optional[dict[str, Any]],
@@ -901,6 +927,9 @@ def start_new_chat_session(
             "title": conv_title,
             "client_id": str(db.client_id),
         }
+        if source is not None:
+            conv_payload["source"] = source
+
         def _restore_first_message_template(text: str) -> str:
             restored = text
             user_token = str(user_name).strip() if user_name is not None else ""
@@ -1252,6 +1281,50 @@ def _bump_conversation_metadata(
                 conv_exc,
             )
             return
+
+
+class CharacterTurnWriteError(CharactersRAGDBError):
+    """Identify the failed half of a character exchange without exposing database details."""
+
+    def __init__(self, role: str):
+        super().__init__(f"Failed to save the {role} message")
+        self.role = role
+
+
+def post_character_turn(
+    db: CharactersRAGDB, conversation_id: str, character_name: str,
+    user_message: str, assistant_message: str, is_cancelled: Callable[[], bool], owner_id: str,
+) -> None:
+    """Publish a linked user/assistant pair or roll back the complete exchange."""
+    role = "user"
+    try:
+        # Take the quota lock before the database write lock, as standalone user posts do.
+        # The user writer below re-enters the same lock.
+        with _get_message_limit_lock(conversation_id), db.transaction() as conn:
+            if is_cancelled():
+                raise asyncio.CancelledError
+            if not db.conversation_store.lock_owned_global_conversation(conversation_id, owner_id, conn=conn):
+                raise NotFoundError("Conversation not found")
+            user_id = post_message_to_conversation(
+                db=db, conversation_id=conversation_id, character_name=character_name,
+                message_content=user_message, is_user_message=True,
+            )
+            if not user_id:
+                raise CharacterTurnWriteError(role)
+            check_message_limit(conversation_id, db.count_messages_for_conversation(conversation_id) + 1)
+            role = "assistant"
+            assistant_id = post_message_to_conversation(
+                db=db, conversation_id=conversation_id, character_name=character_name,
+                message_content=assistant_message, is_user_message=False, parent_message_id=user_id,
+            )
+            if not assistant_id:
+                raise CharacterTurnWriteError(role)
+            if is_cancelled():
+                raise asyncio.CancelledError
+    except CharacterTurnWriteError:
+        raise
+    except (*_CHAR_CHAT_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as exc:
+        raise CharacterTurnWriteError(role) from exc
 
 
 def post_message_to_conversation(
