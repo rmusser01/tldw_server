@@ -22,6 +22,7 @@ from typing import Any, Literal, NotRequired, Optional, TypedDict
 from loguru import logger
 
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
+    EMBEDDING_APPLY_AUDIT_KEY,
     ConfidenceSummary,
     RecommendationSlot,
     RecipeRunRecord,
@@ -2319,6 +2320,51 @@ class EvaluationsDatabase:
 
     # ============= Recipe Run CRUD Operations =============
 
+    def record_embedding_apply_audit(
+        self,
+        run_id: str,
+        audit: dict[str, Any],
+        *,
+        owner_user_id: str,
+        allow_legacy_unowned: bool,
+    ) -> bool:
+        """Replace the audit field only while the stored recipe run belongs to the caller."""
+        owner = (owner_user_id or "").strip()
+        if not owner:
+            return False
+        if self.backend_type == BackendType.POSTGRESQL:
+            update = """COALESCE(NULLIF(metadata_json, 'null'::jsonb), '{}'::jsonb)
+                        || jsonb_build_object(?::text, ?::jsonb)"""
+            valid_owner_type = "jsonb_typeof(metadata_json -> 'owner_user_id') IN ('string', 'number')"
+            stored_owner = "trim(metadata_json ->> 'owner_user_id')"
+            key = EMBEDDING_APPLY_AUDIT_KEY
+        else:
+            update = "json_set(COALESCE(NULLIF(metadata_json, 'null'), '{}'), ?, json(?))"
+            valid_owner_type = "json_type(metadata_json, '$.owner_user_id') IN ('text', 'integer', 'real')"
+            stored_owner = "trim(CAST(json_extract(metadata_json, '$.owner_user_id') AS TEXT))"
+            key = f"$.{EMBEDDING_APPLY_AUDIT_KEY}"
+
+        sql = """
+            UPDATE evaluation_recipe_runs
+            SET metadata_json = {update}, updated_at = CURRENT_TIMESTAMP
+            WHERE run_id = ?
+              AND (({valid_owner_type} AND {stored_owner} = ?)
+                   OR (? AND NULLIF({stored_owner}, '') IS NULL))
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    sql.format(update=update, stored_owner=stored_owner, valid_owner_type=valid_owner_type),
+                    (key, self._json_dump_mapping(audit), run_id, owner, allow_legacy_unowned),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception:
+                with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
+                    conn.rollback()
+                raise
+
     def create_recipe_run(
         self,
         *,
@@ -2580,7 +2626,9 @@ class EvaluationsDatabase:
         params = [payload]
         if payload is None:
             return expression, params
-        for key, kind in fields:
+        # The dedicated apply writer owns this field even if an unrelated caller
+        # took its metadata copy before the latest audit transition.
+        for key, kind in (*fields, (EMBEDDING_APPLY_AUDIT_KEY, "object")):
             if self.backend_type == BackendType.POSTGRESQL:
                 expression = f"""({expression})::jsonb || CASE
                     WHEN jsonb_typeof(metadata_json -> CAST(? AS text)) = ?

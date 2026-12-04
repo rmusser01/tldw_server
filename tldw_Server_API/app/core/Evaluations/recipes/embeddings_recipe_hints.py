@@ -11,10 +11,12 @@ from typing import Any, Callable
 from loguru import logger
 
 from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
+from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
+    EMBEDDING_APPLY_AUDIT_KEY as APPLY_AUDIT_METADATA_KEY,
+)
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 
 RECIPE_ID = "embeddings_model_selection"
-APPLY_AUDIT_METADATA_KEY = "embedding_recipe_apply_audit"
 ConfigUpdater = Callable[..., object]
 _EMBEDDING_POLICY_HELPER_MODULE = (
     "tldw_Server_API.app.core.Embeddings.request_policy"
@@ -328,7 +330,7 @@ def apply_embedding_recipe_recommendation(
         "backup_path": None,
         "status": "pending",
     }
-    _persist_embedding_apply_audit(service, run_id, audit)
+    service.record_embedding_apply_audit(run_id, audit)
 
     try:
         backup_path = config_updater(updates, create_backup=True)
@@ -339,7 +341,7 @@ def apply_embedding_recipe_recommendation(
             "failed_at": datetime.now(UTC).isoformat(),
             "failure": "config_update_failed",
         }
-        _persist_embedding_apply_audit(service, run_id, failed_audit)
+        service.record_embedding_apply_audit(run_id, failed_audit)
         raise
 
     backup_path_str = str(backup_path) if backup_path is not None else None
@@ -350,7 +352,7 @@ def apply_embedding_recipe_recommendation(
         "status": "applied",
         "applied_at": datetime.now(UTC).isoformat(),
     }
-    _persist_embedding_apply_audit(service, run_id, final_audit)
+    service.record_embedding_apply_audit(run_id, final_audit)
 
     logger.info(
         "Applied embeddings recipe recommendation run_id={} slot={} candidate_run_id={}",
@@ -366,19 +368,6 @@ def apply_embedding_recipe_recommendation(
         }
     )
     return preview
-
-
-def _persist_embedding_apply_audit(
-    service: object,
-    run_id: str,
-    audit: dict[str, object],
-) -> None:
-    record = service.get_run(run_id)
-    metadata = dict(getattr(record, "metadata", {}) or {})
-    metadata[APPLY_AUDIT_METADATA_KEY] = audit
-    updated = getattr(service, "db").update_recipe_run(run_id, metadata=metadata)
-    if not updated:
-        raise RuntimeError("Failed to record embeddings recommendation apply audit metadata.")
 
 
 def get_embedding_config_override_env_keys() -> list[str]:

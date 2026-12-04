@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -369,22 +368,10 @@ def test_apply_recommendation_updates_only_embedding_defaults_and_audits(monkeyp
     )
     update_config_spy = MagicMock(return_value=Path("/tmp/config.txt.pre-setup-test.bak"))
 
-    class FakeDB:
-        def __init__(self) -> None:
-            self.metadata: dict[str, object] | None = None
-
-        def update_recipe_run(self, run_id: str, *, metadata: dict[str, object]) -> bool:
-            assert run_id == "recipe-run-1"
-            self.metadata = metadata
-            return True
-
     class FakeService:
-        def __init__(self) -> None:
-            self.db = FakeDB()
-            self.run = SimpleNamespace(metadata={"owner_user_id": "user_123"})
-
-        def get_run(self, _run_id: str):
-            return self.run
+        def record_embedding_apply_audit(self, run_id, audit):
+            assert run_id == "recipe-run-1"
+            self.audit = audit
 
         def get_report(self, _run_id: str):
             return {
@@ -428,7 +415,7 @@ def test_apply_recommendation_updates_only_embedding_defaults_and_audits(monkeyp
     assert result["applied"] is True
     assert Path(result["backup_path"]) == update_config_spy.return_value
     assert result["audit_ref"] == "embedding_recipe_apply_audit"
-    audit = service.db.metadata["embedding_recipe_apply_audit"]
+    audit = service.audit
     assert audit["slot"] == "best_overall"
     assert audit["candidate_run_id"] == "arm-1"
     assert audit["previous"] == {
@@ -456,19 +443,11 @@ def test_apply_recommendation_requires_pending_audit_before_config_mutation(monk
     )
     update_config_spy = MagicMock(return_value=Path("/tmp/config.txt.pre-setup-test.bak"))
 
-    class FailingDB:
-        def update_recipe_run(self, run_id: str, *, metadata: dict[str, object]) -> bool:
-            assert run_id == "recipe-run-1"
-            assert metadata["embedding_recipe_apply_audit"]["status"] == "pending"
-            return False
-
     class FakeService:
-        def __init__(self) -> None:
-            self.db = FailingDB()
-            self.run = SimpleNamespace(metadata={"owner_user_id": "user_123"})
-
-        def get_run(self, _run_id: str):
-            return self.run
+        def record_embedding_apply_audit(self, run_id, audit):
+            assert run_id == "recipe-run-1"
+            assert audit["status"] == "pending"
+            raise RuntimeError("Failed to persist audit metadata.")
 
         def get_report(self, _run_id: str):
             return {
