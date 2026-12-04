@@ -10,7 +10,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
-from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables, fetch_owner_source_health
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
 from tldw_Server_API.app.core.External_Sources.google_drive import GoogleDriveConnector
 from tldw_Server_API.app.core.External_Sources.notion import NotionConnector
@@ -2309,6 +2309,15 @@ async def list_sources(db, user_id: int) -> list[dict[str, Any]]:
     )
     rows = await cur.fetchall()
     return [_source_row(r) for r in rows]
+
+
+async def list_sources_with_health(db: Any, user_id: int) -> list[dict[str, Any]]:
+    """Return owner-scoped listing rows with the same normalized values as detail reads."""
+    await _ensure_tables(db)
+    rows = await fetch_owner_source_health(db, user_id, is_postgres=_is_postgres_connection(db))
+    for row in rows:
+        row["needs_full_rescan"] = _normalize_bool(row.get("needs_full_rescan"))
+    return [_source_row(row) for row in rows]
 
 
 async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:

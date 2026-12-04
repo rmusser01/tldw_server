@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -243,40 +244,49 @@ def _summarize_job(job: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def _load_active_job(sync_state: dict[str, Any] | None) -> dict[str, Any] | None:
-    active_job_id = str((sync_state or {}).get("active_job_id") or "").strip() or None
-    if not active_job_id:
-        return None
+def _load_active_jobs(job_ids: list[str | None], user_id: int) -> dict[str, dict[str, Any]]:
+    """Load owned connector jobs, ignoring invalid or stale source reservations."""
+    numeric_ids = {}
+    for raw in job_ids:
+        if not raw:
+            continue
+        try:
+            job_id = int(raw)
+        except ValueError:
+            continue
+        if 0 < job_id <= 2**63 - 1:
+            numeric_ids[raw] = job_id
+    if not numeric_ids:
+        return {}
     try:
         from tldw_Server_API.app.core.Jobs.manager import JobManager
 
-        return JobManager().get_job(int(active_job_id))
+        jobs = JobManager().get_jobs_by_ids(list(numeric_ids.values()), domain="connectors", owner_user_id=str(user_id))
     except Exception:
-        logger.warning("Failed to load active connectors job")
-        return None
+        logger.warning("Failed to load active connectors jobs")
+        return {}
+    return {raw: jobs[job_id] for raw, job_id in numeric_ids.items() if job_id in jobs}
 
 
 def _build_source_sync_summary(
-    sync_state: dict[str, Any] | None,
-    binding_health: dict[str, int] | None = None,
+    source: dict[str, Any],
+    active_job: dict[str, Any] | None,
 ) -> ConnectorSourceSyncSummary | None:
-    if not sync_state:
+    if source["sync_source_id"] is None:
         return None
-    active_job = _load_active_job(sync_state)
-    binding_health = binding_health or {}
     return ConnectorSourceSyncSummary(
-        state=_derive_sync_state(sync_state, active_job),
-        sync_mode=str(sync_state.get("sync_mode") or "manual"),
-        last_sync_succeeded_at=_as_str_or_none(sync_state.get("last_sync_succeeded_at")),
-        last_sync_failed_at=_as_str_or_none(sync_state.get("last_sync_failed_at")),
-        last_error=sync_state.get("last_error"),
-        webhook_status=sync_state.get("webhook_status"),
-        needs_full_rescan=bool(sync_state.get("needs_full_rescan")),
-        active_job_id=str(sync_state.get("active_job_id") or "").strip() or None,
-        tracked_item_count=int(binding_health.get("tracked_item_count") or 0),
-        degraded_item_count=int(binding_health.get("degraded_item_count") or 0),
-        duplicate_count=int(binding_health.get("duplicate_count") or 0),
-        metadata_only_count=int(binding_health.get("metadata_only_count") or 0),
+        state=_derive_sync_state(source, active_job),
+        sync_mode=str(source.get("sync_mode") or "manual"),
+        last_sync_succeeded_at=_as_str_or_none(source.get("last_sync_succeeded_at")),
+        last_sync_failed_at=_as_str_or_none(source.get("last_sync_failed_at")),
+        last_error=source.get("last_error"),
+        webhook_status=source.get("webhook_status"),
+        needs_full_rescan=bool(source.get("needs_full_rescan")),
+        active_job_id=str(source.get("active_job_id") or "").strip() or None,
+        tracked_item_count=int(source.get("tracked_item_count") or 0),
+        degraded_item_count=int(source.get("degraded_item_count") or 0),
+        duplicate_count=int(source.get("duplicate_count") or 0),
+        metadata_only_count=int(source.get("metadata_only_count") or 0),
     )
 
 
@@ -827,11 +837,11 @@ async def get_sources(
     db=Depends(get_db_transaction), principal: AuthPrincipal = Depends(get_auth_principal)
 ) -> list[ConnectorSource]:
     user_id = _get_user_id(principal)
-    rows = await _connectors_service.list_sources(db, user_id)
+    rows = await _connectors_service.list_sources_with_health(db, user_id)
+    job_ids = [row["active_job_id"] for row in rows if row["active_job_id"]]
+    active_jobs = await asyncio.to_thread(_load_active_jobs, job_ids, user_id) if job_ids else {}
     out: list[ConnectorSource] = []
     for r in rows:
-        sync_state = await _connectors_service.get_source_sync_state(db, source_id=int(r.get("id")))
-        binding_health = await _connectors_service.get_source_binding_health(db, source_id=int(r.get("id")))
         out.append(
             ConnectorSource(
                 id=int(r.get("id")),
@@ -843,7 +853,7 @@ async def get_sources(
                 options=SyncOptions(**(r.get("options") or {})),
                 enabled=bool(r.get("enabled", True)),
                 last_synced_at=str(r.get("last_synced_at")) if r.get("last_synced_at") else None,
-                sync=_build_source_sync_summary(sync_state, binding_health),
+                sync=_build_source_sync_summary(r, active_jobs.get(r["active_job_id"])),
             )
         )
     return out
@@ -913,8 +923,9 @@ async def get_source_sync_status(
 
     sync_state = await _connectors_service.get_source_sync_state(db, source_id=source_id) or {}
     binding_health = await _connectors_service.get_source_binding_health(db, source_id=source_id)
-    active_job = _load_active_job(sync_state)
     active_job_id = str(sync_state.get("active_job_id") or "").strip() or None
+    jobs = await asyncio.to_thread(_load_active_jobs, [active_job_id], user_id) if active_job_id else {}
+    active_job = jobs.get(active_job_id)
 
     return ConnectorSourceSyncStatus(
         source_id=int(source_id),
