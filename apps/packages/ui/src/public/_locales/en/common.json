@@ -842,6 +842,33 @@
   "requestError_chatTitleDeviceCopyFailed": {
     "message": "Chat title saved. The copy on this device could not be updated."
   },
+  "requestError_reviewShareLinks": {
+    "message": "Refresh the share links and check what changed before trying again."
+  },
+  "requestError_shareLinksLoadFailed": {
+    "message": "Could not load share links."
+  },
+  "requestError_chatShareCreateUnconfirmed": {
+    "message": "Could not confirm that a share link was created."
+  },
+  "requestError_chatShareRevokeUnconfirmed": {
+    "message": "Could not confirm that the share link was revoked."
+  },
+  "requestError_chatShareCreatedAddressUnavailable": {
+    "message": "Share link created. Refresh the share links to find it."
+  },
+  "requestError_chatShareCopyAddressUnavailable": {
+    "message": "Could not find the link to copy. Refresh the share links and try again."
+  },
+  "requestError_chatShareCreatedCopyFailed": {
+    "message": "Share link created. Select the link below to copy it manually."
+  },
+  "requestError_chatShareCopyFailed": {
+    "message": "Select the link below to copy it manually."
+  },
+  "requestError_chatShareManualCopyLabel": {
+    "message": "Share link to copy"
+  },
   "requestError_reviewWikilinks": {
     "message": "Check the renamed note and its links before trying again."
   },

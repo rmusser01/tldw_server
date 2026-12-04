@@ -306,6 +306,7 @@ describe("TldwApiClient captured request scope", () => {
     ["getChat", ["owned"], "GET"],
     ["updateChat", ["owned", { title: "Own renamed title" }], "PUT"],
     ["deleteChat", ["owned"], "DELETE"],
+    ["listConversationShareLinks", ["owned"], "GET"],
     ["createConversationShareLink", ["owned", { ttl_seconds: 300 }], "POST"],
     ["revokeConversationShareLink", ["owned", "share"], "DELETE"],
     ["exportChatbook", [{ name: "Own export", description: "Own", content_selections: { chats: ["owned"] } }], "POST"],
@@ -334,6 +335,7 @@ describe("TldwApiClient captured request scope", () => {
       servicePromptConfig: { ...requestScope.config, expectedUserId: 42 },
     })
     expect(outbound.body ?? {}).not.toHaveProperty("requestScope")
+    if (method === "listConversationShareLinks") expect(isServicePromptRequestPath(outbound.path, "GET")).toBe(true)
   })
 
   it("does not treat the DELETE request's expected version as evidence of a conflict", async () => {
