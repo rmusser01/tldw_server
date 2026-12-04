@@ -1401,6 +1401,10 @@ curl -X POST http://localhost:8000/api/v1/audio/speech \
 
 ## Performance Optimization
 
+The resource manager reads its performance settings and detects the automatic
+model-cache limit when it first starts. Synthesis requests reuse those settings.
+Restart the service to apply changes to the resource manager.
+
 ### GPU Acceleration
 
 For best performance with local models:
