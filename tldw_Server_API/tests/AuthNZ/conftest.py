@@ -631,8 +631,12 @@ async def reset_singletons(request):
         except Exception:
             _ = None
 
-        # Restore original CSRF setting
-        if original_csrf_setting is not None:
+        # Restore original CSRF setting. If the settings cache was cleared since setup (the root conftest's
+        # per-test clear_config_cache), the override is already gone, and touching `settings` would reload
+        # config through a config-loader stub the test's monkeypatch still holds (TASK-13400).
+        if object.__getattribute__(settings, "_data") is None:
+            pass
+        elif original_csrf_setting is not None:
             settings['CSRF_ENABLED'] = original_csrf_setting
         else:
             settings.pop('CSRF_ENABLED', None)

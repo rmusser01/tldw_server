@@ -498,3 +498,46 @@ async def test_optional_audit_service_routes_system_id_to_default(monkeypatch):
 
     assert svc is sentinel
     assert called["default"] is True
+
+
+class _SettingsReads:
+    """Records the settings keys shutdown reads; raises when reading is forbidden."""
+
+    def __init__(self, *, forbid: bool) -> None:
+        self.keys: list[str] = []
+        self.forbid = forbid
+
+    def get(self, key, default=None):
+        self.keys.append(key)
+        if self.forbid:
+            raise AssertionError("settings must not be read")
+        return default
+
+
+@pytest.mark.asyncio
+async def test_shutdown_with_nothing_to_stop_does_not_read_settings(monkeypatch):
+    """Test teardowns run this while a test's config-loader stub is still patched in (TASK-13400)."""
+    reads = _SettingsReads(forbid=True)
+    monkeypatch.setattr(deps, "settings", reads)
+    monkeypatch.setattr(deps, "_scheduled_stop_futures", set())
+    monkeypatch.setattr(deps, "_all_loop_states", lambda: [deps._LoopState(cache={}, loop=asyncio.get_running_loop())])
+
+    summary = await deps.shutdown_all_audit_services()
+
+    assert (summary.requested, summary.stopped, summary.error_count, summary.timeout_count) == (0, 0, 0, 0)
+    assert reads.keys == []
+
+
+@pytest.mark.asyncio
+async def test_shutdown_with_a_cached_service_reads_the_timeout_once(monkeypatch):
+    reads = _SettingsReads(forbid=False)
+    service = _StoppingService(asyncio.get_running_loop())
+    monkeypatch.setattr(deps, "settings", reads)
+    monkeypatch.setattr(deps, "_scheduled_stop_futures", set())
+    monkeypatch.setattr(deps, "_all_loop_states", lambda: [deps._LoopState(cache={1: service}, loop=asyncio.get_running_loop())])
+
+    summary = await deps.shutdown_all_audit_services()
+
+    assert (summary.requested, summary.stopped) == (1, 1)
+    assert service.stopped
+    assert reads.keys == ["AUDIT_SHUTDOWN_TIMEOUT_SECONDS"]
