@@ -1882,9 +1882,8 @@ class VNAssetPacksRepository:
             """WITH legacy_holds AS (
                  SELECT b.id, CASE
                      WHEN b.id = ? THEN b.total_variants
-                     WHEN b.legacy_reserved_count IS NOT NULL THEN b.legacy_reserved_count
-                     WHEN b.status = 'failed' THEN b.enqueued_count
-                     ELSE MAX(b.planned_count, b.total_variants) END AS reserved,
+                     WHEN b.status = 'failed' THEN COALESCE(b.legacy_reserved_count, b.enqueued_count)
+                     ELSE MAX(COALESCE(b.legacy_reserved_count, 0), b.planned_count, b.total_variants) END AS reserved,
                      b.completed_count, b.failed_count
                  FROM vn_asset_batches b WHERE b.pack_id = ? AND b.recipe_version = 0
                    AND b.status NOT IN ('completed', 'cancelled')
@@ -2352,12 +2351,13 @@ class VNAssetPacksRepository:
                              AND enqueue_error IS NOT NULL AND failed_count = 0)
                        THEN 'enqueued' ELSE status END,
                        planned_count = ?, enqueued_count = ?,
+                       legacy_reserved_count = CASE WHEN recipe_version = 0 THEN ? ELSE legacy_reserved_count END,
                        enqueue_error = CASE
                            WHEN recipe_version = 1 AND status IN ('failed', 'cancelled')
                            THEN enqueue_error ELSE NULL END,
                        total_slots = ?, total_variants = ?, updated_at = CURRENT_TIMESTAMP
                    WHERE id = ?""",
-                (planned_count, enqueued_count, total_slots, planned_count, batch_id),
+                (planned_count, enqueued_count, planned_count, total_slots, planned_count, batch_id),
             )
             conn.execute(
                 """UPDATE vn_asset_batches
