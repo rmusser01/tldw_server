@@ -7849,7 +7849,8 @@
             "user_id": null,
             "api_key_id": null,
             "request_id": null,
-            "endpoint": "rag_claims"
+            "endpoint": "rag_claims",
+            "account_at_provider": false
           }
         }
       },
