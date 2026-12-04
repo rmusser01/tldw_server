@@ -125,6 +125,7 @@ from tldw_Server_API.app.core.exceptions import (  # noqa: E402
     EgressPolicyError,
     JSONDecodeError,
     NetworkError,
+    ResponseTooLargeError,
     RetryExhaustedError,
     StreamingProtocolError,
     raise_detached_error,
@@ -1350,6 +1351,7 @@ _SENSITIVE_HEADER_KEYS = {
     "x-api-key",
     "api-key",
     "x-auth-token",
+    "zotero-api-key",
 }
 _TELEGRAM_BOT_PATH_PATTERN = re.compile(r"^/bot[^/]+(?P<suffix>/.*)?$")
 
@@ -2158,6 +2160,7 @@ SENSITIVE_REDIRECT_HEADERS: frozenset[str] = frozenset({
     "x-api-key",
     "api-key",
     "x-auth-token",
+    "zotero-api-key",
 })
 
 
@@ -3285,7 +3288,7 @@ async def _httpx_arequest_io(
                     async for chunk in chunks:
                         _observe_response_chunk(on_response_chunk, len(chunk))
                         if len(body) + len(chunk) > bound:
-                            raise NetworkError(
+                            raise ResponseTooLargeError(
                                 "Response exceeds max_response_bytes limit"
                             )
                         body.extend(chunk)
@@ -3452,7 +3455,7 @@ async def _aiohttp_request_io(
                             break
                         _observe_response_chunk(on_response_chunk, len(chunk))
                         if len(bounded_body) + len(chunk) > max_response_bytes:
-                            raise NetworkError(
+                            raise ResponseTooLargeError(
                                 "Response exceeds max_response_bytes limit"
                             )
                         bounded_body.extend(chunk)
@@ -3846,7 +3849,7 @@ async def _afetch_httpx(
                 **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
             )
             return r, "ok", None  # noqa: TRY300
-        except EgressPolicyError:
+        except (EgressPolicyError, ResponseTooLargeError):
             raise
         except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
             # Let callers see HTTPStatusError directly so that adapters/tests
@@ -4276,7 +4279,7 @@ async def _afetch_aiohttp(
                 **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
             )
             return resp, "ok", None  # noqa: TRY300
-        except EgressPolicyError:
+        except (EgressPolicyError, ResponseTooLargeError):
             raise
         except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
             with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
