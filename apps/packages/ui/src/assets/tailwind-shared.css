@@ -229,7 +229,11 @@ body {
 }
 
 @layer components {
-  @media (width < 400px) {
+  .markdown-table-scroll-region {
+    container: markdown-table / inline-size;
+  }
+
+  @container markdown-table (width < 400px) {
     .markdown-table[data-stackable],
     .markdown-table[data-stackable] > caption,
     .markdown-table[data-stackable] > tbody,
