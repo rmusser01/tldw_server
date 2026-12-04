@@ -11,10 +11,13 @@ export type InlineUndoOffer = {
   key: string
   /** What happened, for example `Moved "Plan" to Trash.` */
   message: string
+  /** Recovery guidance after a partial Undo left this offer available. */
+  recoveryMessage?: string
   /**
    * Puts the deleted item back. Resolve `false` (or throw) when nothing was
    * restored: the offer stays, says so, and the user can try again or
-   * dismiss it. Resolve a string to announce what was restored, for example
+   * dismiss it. Throw `UndoOutcomeError` for specific recovery guidance.
+   * Resolve a string to announce what was restored, for example
    * "Restored 1 of 2 notes." when part of a bulk Undo failed.
    */
   onUndo: () => Promise<UndoOutcome> | UndoOutcome

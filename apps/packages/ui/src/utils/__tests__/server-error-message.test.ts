@@ -2,11 +2,30 @@ import { describe, expect, it } from "vitest"
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
   buildServerLogHint,
+  describeBatchUndoRequestError,
   describeClipPlaybackError,
   extractServerCorrelationId,
   formatServerRequestErrorToast,
   sanitizeServerErrorMessage
 } from "../server-error-message"
+
+describe("describeBatchUndoRequestError", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it("keeps the shared sign-in guidance when several restores were refused for the same reason", () => {
+    const errors = [{ status: 401, message: "first response" }, { status: 401, message: "second response" }]
+    expect(describeBatchUndoRequestError(errors, translate)).toBe(
+      "Could not confirm the undo. Sign in again or check your API key in Settings."
+    )
+  })
+
+  it("asks the user to check the outcome when the failures have different recovery steps", () => {
+    const errors = [{ status: 401 }, new TypeError("Failed to fetch")]
+    expect(describeBatchUndoRequestError(errors, translate)).toBe(
+      "Could not confirm the undo. Check what was restored before trying again."
+    )
+  })
+})
 
 describe("local audio recovery", () => {
   const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue

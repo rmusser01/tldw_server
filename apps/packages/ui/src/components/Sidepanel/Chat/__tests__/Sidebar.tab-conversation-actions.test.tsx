@@ -627,6 +627,69 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     await waitFor(() => expect(within(offer).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument())
   })
 
+  it("explains a failed restore inline and lets the user retry the same saved chat", async () => {
+    io.restoreChat.mockRejectedValueOnce(Object.assign(new Error("private server detail"), { status: 401 }))
+    const props = renderSidebar()
+    await chooseTabMenuItem("Quarterly plan", "Move to Trash")
+
+    const offer = await screen.findByTestId("sidepanel-chat-undo")
+    const undo = await within(offer).findByRole("button", { name: "Undo" })
+    fireEvent.click(undo)
+
+    const status = within(offer).getByRole("status")
+    await waitFor(() => expect(status).toHaveTextContent("Sign in again or check your API key in Settings."))
+    expect(status).not.toHaveTextContent("private server detail")
+    expect(io.messageError).not.toHaveBeenCalled()
+    expect(props.onOpenServerChat).not.toHaveBeenCalled()
+
+    fireEvent.click(undo)
+    await waitFor(() => expect(status).toHaveTextContent("Chat restored."))
+    expect(props.onOpenServerChat).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports confirmed bulk restores and retries only the other side-panel chat", async () => {
+    io.restoreChat.mockImplementation(async (id: string) => {
+      if (id === "chat-long") throw new Error("Failed to fetch")
+      return { id }
+    })
+    const props = renderSidebar({ tabs: [serverTab, longTab] })
+    deleteAllSelected()
+
+    const offer = await screen.findByTestId("sidepanel-chat-undo")
+    fireEvent.click(await within(offer).findByRole("button", { name: "Undo" }))
+
+    const status = within(offer).getByRole("status")
+    await waitFor(() =>
+      expect(status).toHaveTextContent(`Restored 1 of 2 chats. Could not confirm the restore of "${longTab.label}". Check what was restored before trying again.`)
+    )
+    expect(props.onOpenServerChat).toHaveBeenCalledTimes(1)
+    expect(props.onOpenServerChat).toHaveBeenCalledWith(expect.objectContaining({ id: "chat-1" }))
+
+    io.restoreChat.mockReset().mockResolvedValue({ id: "chat-long" })
+    fireEvent.click(within(offer).getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(status).toHaveTextContent("Chats restored."))
+    expect(io.restoreChat.mock.calls.map(([id]) => id)).toEqual(["chat-long"])
+  })
+
+  it("does not reopen a side-panel chat after its pending Undo was dismissed", async () => {
+    let finishRestore!: (chat: { id: string }) => void
+    io.restoreChat.mockImplementationOnce(
+      () => new Promise<{ id: string }>((resolve) => { finishRestore = resolve })
+    )
+    const props = renderSidebar()
+    await chooseTabMenuItem("Quarterly plan", "Move to Trash")
+
+    const offer = await screen.findByTestId("sidepanel-chat-undo")
+    fireEvent.click(await within(offer).findByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(io.restoreChat).toHaveBeenCalledTimes(1))
+    fireEvent.click(within(offer).getByRole("button", { name: "Dismiss" }))
+
+    await act(async () => finishRestore({ id: "chat-1" }))
+
+    expect(props.onOpenServerChat).not.toHaveBeenCalled()
+    expect(within(offer).getByRole("status")).toBeEmptyDOMElement()
+  })
+
   it("keeps the tab and offers no Undo when the server cannot move the chat to Trash", async () => {
     io.deleteChat.mockRejectedValue(new Error("HTTP 500"))
     const props = renderSidebar()

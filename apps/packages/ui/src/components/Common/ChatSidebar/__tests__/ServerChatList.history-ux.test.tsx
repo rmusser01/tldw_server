@@ -2,6 +2,7 @@
 import React from "react"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { useChatSurfaceCoordinatorStore } from "@/store/chat-surface-coordinator"
 
 const historyState = vi.hoisted(() => ({
@@ -438,32 +439,86 @@ describe("Server chat history list (CS-08, CS-10)", () => {
 
     expect(mocks.setPinnedChatIds).not.toHaveBeenCalled()
     expect(antdMessage.success).not.toHaveBeenCalledWith("Chat restored.")
+    expect(within(offer).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
   })
 
-  it("offers Undo again for the chats a partial bulk Undo left in Trash", async () => {
+  it("explains a refused Trash Undo in the history offer", async () => {
+    mocks.restoreChat.mockRejectedValueOnce(createServicePromptScopeChangedError("internal request data"))
+    showHistory([createChat()])
+    render(<ServerChatList searchQuery="" />)
+
+    fireEvent.click(screen.getByRole("button", { name: "delete" }))
+    const offer = await screen.findByTestId("server-chat-undo")
+    fireEvent.click(await within(offer).findByRole("button", { name: "Undo" }))
+
+    const status = within(offer).getByRole("status")
+    await waitFor(() => expect(status).toHaveTextContent("The active server or account changed. Reopen the page and try again."))
+    expect(status).not.toHaveTextContent("internal request data")
+    expect(antdMessage.error).not.toHaveBeenCalled()
+    expect(within(offer).getByRole("button", { name: "View Trash" })).toBeInTheDocument()
+  })
+
+  it("keeps the confirmed count and retries only chats without a confirmed restore", async () => {
     showHistory([
       createChat({ id: "chat-1", title: "First chat" }),
-      createChat({ id: "chat-2", title: "Second chat" })
+      createChat({ id: "chat-2", title: "Second chat" }),
+      createChat({ id: "chat-3", title: "Third chat" })
     ])
     mocks.restoreChat.mockImplementation(async (id: string) => {
-      if (id === "chat-2") throw new Error("HTTP 500")
+      if (id !== "chat-1") throw new Error("HTTP 500")
     })
     render(<ServerChatList searchQuery="" selectionMode />)
     fireEvent.click(screen.getByRole("button", { name: "Select all" }))
     fireEvent.click(screen.getByRole("button", { name: "Move to trash" }))
     const offer = await screen.findByTestId("server-chat-undo")
-    await waitFor(() => expect(offer).toHaveTextContent("Moved 2 chats to Trash."))
+    await waitFor(() => expect(offer).toHaveTextContent("Moved 3 chats to Trash."))
 
     fireEvent.click(within(offer).getByRole("button", { name: "Undo" }))
 
+    const status = within(offer).getByRole("status")
     await waitFor(() =>
-      expect(offer).toHaveTextContent('Restored 1 of 2 chats. "Second chat" is still in Trash.')
+      expect(status).toHaveTextContent("Restored 1 of 3 chats. Could not confirm the undo. Check what was restored before trying again.")
     )
+    expect(status).not.toHaveTextContent("still in Trash")
+    mocks.restoreChat.mockReset()
+    mocks.restoreChat.mockImplementation(async (id: string) => {
+      if (id === "chat-3") throw Object.assign(new Error("private server detail"), { status: 403 })
+    })
+    fireEvent.click(within(offer).getByRole("button", { name: "Undo" }))
+    await waitFor(() =>
+      expect(status).toHaveTextContent('Restored 2 of 3 chats. Could not confirm the restore of "Third chat". Your account does not have permission for this action.')
+    )
+    expect(mocks.restoreChat.mock.calls.map(([id]) => id).sort()).toEqual(["chat-2", "chat-3"])
+
     mocks.restoreChat.mockReset()
     mocks.restoreChat.mockResolvedValue(undefined)
     fireEvent.click(within(offer).getByRole("button", { name: "Undo" }))
-    await waitFor(() => expect(mocks.restoreChat).toHaveBeenCalledWith("chat-2", expect.any(Object)))
-    expect(mocks.restoreChat).not.toHaveBeenCalledWith("chat-1", expect.any(Object))
+    await waitFor(() => expect(status).toHaveTextContent("Chats restored."))
+    expect(mocks.restoreChat.mock.calls.map(([id]) => id)).toEqual(["chat-3"])
+  })
+
+  it("keeps a newer Trash offer in control while the previous Undo settles", async () => {
+    storeState.value.serverChatId = "chat-1"
+    let finishRestore!: () => void
+    mocks.restoreChat.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finishRestore = resolve })
+    )
+    showHistory([createChat(), createChat({ id: "chat-2", title: "Other chat" })])
+    render(<ServerChatList searchQuery="" />)
+
+    fireEvent.click(screen.getAllByRole("button", { name: "delete" })[0])
+    const offer = await screen.findByTestId("server-chat-undo")
+    fireEvent.click(await within(offer).findByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(mocks.restoreChat).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getAllByRole("button", { name: "delete" })[1])
+    const status = within(offer).getByRole("status")
+    await waitFor(() => expect(status).toHaveTextContent('Moved "Other chat" to Trash.'))
+
+    await act(async () => finishRestore())
+
+    expect(mocks.selectServerChat).not.toHaveBeenCalled()
+    expect(antdMessage.success).not.toHaveBeenCalled()
+    expect(status).toHaveTextContent('Moved "Other chat" to Trash.')
   })
 
   it("asks before a permanent bulk delete only", async () => {

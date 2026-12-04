@@ -5,7 +5,7 @@ import type { VoiceConversationRuntimeError } from "@/services/tldw/voice-conver
 import { formatErrorMessage } from "@/utils/format-error-message"
 
 const MAX_ERROR_LENGTH = 220
-type RequestErrorTranslator = (key: string, options: { defaultValue: string; count?: number }) => string
+type RequestErrorTranslator = (key: string, options: { defaultValue: string; count?: number; title?: string }) => string
 
 const requestRecoveryCopy = {
   signInAgain: "Sign in again or check your API key in Settings.",
@@ -131,6 +131,23 @@ export const describeUndoRequestError = (
   translate: RequestErrorTranslator,
   summary = translate("common:requestError.undoUnconfirmed", { defaultValue: "Could not confirm the undo." })
 ): string => formatServerRequestErrorToast(error, summary, translate, "reviewUndo", { connectionRecovery: "reviewUndo" })
+
+export const describeBatchUndoRequestError = (
+  errors: readonly unknown[],
+  translate: RequestErrorTranslator,
+  remainingTitle?: string
+): string => {
+  const [first, ...others] = errors
+  const title = remainingTitle?.trim()
+  const summary = title ? translate("common:chatSidebar.undoNamedUnconfirmed", {
+    defaultValue: 'Could not confirm the restore of "{{title}}".',
+    title
+  }) : undefined
+  const guidance = describeUndoRequestError(first, translate, summary)
+  return others.every((error) => describeUndoRequestError(error, translate, summary) === guidance)
+    ? guidance
+    : describeUndoRequestError(undefined, translate, summary)
+}
 
 // Older servers send these fixed wikilink refusals as plain HTTP details.
 const wikilinkRecoveryByDetail = new Map<string, RequestRecovery>([
