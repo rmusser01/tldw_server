@@ -28,6 +28,7 @@ const io = vi.hoisted(() => ({
   sequence: 0,
   data: new Map<string, unknown>(),
   server: vi.fn(),
+  openError: vi.fn(),
   updateChat: vi.fn(),
   getChat: vi.fn(),
   updateHistory: vi.fn(),
@@ -78,6 +79,7 @@ vi.mock("@/hooks/chat/useHistorySelection", async () => {
     capture: Capture | null
     view: Capture["view"] | null
     status: "idle" | "ready"
+    error?: string
   }
   const empty = (): Live => ({ owner: null, capture: null, view: null, status: "idle" })
   return {
@@ -123,7 +125,7 @@ vi.mock("@/hooks/chat/useHistorySelection", async () => {
             await io.load(chatId)
             if (token !== epoch || target.isCurrent?.() === false) return false
             if (!chatId || io.failCapture.has(chatId)) {
-              live = empty()
+              live = { ...empty(), error: chatId ? "server_chat_not_found" : undefined }
               return false
             }
             const capture = captureFor(chatId)
@@ -233,7 +235,7 @@ vi.mock("@/hooks/useConnectionState", () => ({
 }))
 vi.mock("@/hooks/useServerOnline", () => ({ useServerOnline: io.noop }))
 vi.mock("@/hooks/useAntdNotification", () => ({
-  useAntdNotification: () => ({ warning: io.noop, error: io.noop })
+  useAntdNotification: () => ({ warning: io.noop, error: io.openError })
 }))
 vi.mock("@/hooks/useCharacterGreeting", () => ({
   useCharacterGreeting: io.noop
@@ -457,6 +459,7 @@ describe("side-panel tabs when opening a past chat (XS-01)", () => {
     vi.restoreAllMocks()
     io.manifest.mockReset().mockImplementation(async (owner: { conversation_id: string }) => captureFor(owner.conversation_id))
     io.server.mockReset().mockImplementation(async (chatId: string) => serverMessages(chatId))
+    io.openError.mockReset()
     window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed"))
     useSidepanelChatTabsStore.getState().clear()
     useStoreMessageOption.setState({ messages: [], history: [], historyId: null, serverChatId: null })
@@ -470,6 +473,23 @@ describe("side-panel tabs when opening a past chat (XS-01)", () => {
     render(<SidepanelChat />)
     await screen.findByText("chat-1 answer")
     expect(useStoreMessageOption.getState().selectedQuickPrompt).toBeNull()
+  })
+
+  it("explains a failed History read and keeps the current tab available while the user retries", async () => {
+    io.server.mockRejectedValueOnce(Object.assign(new Error("GET /api/v1/chats/chat-2/messages"), { status: 429 }))
+    render(<SidepanelChat />)
+    await screen.findByText("chat-1 answer")
+    fireEvent.click(await screen.findByRole("button", { name: "Open chat-2" }))
+    await waitFor(() => expect(io.openError).toHaveBeenCalledWith(expect.objectContaining({
+      message: "Could not load this chat.",
+      description: "Wait a moment and try again."
+    })))
+    expect(screen.getByText("chat-1 answer")).toBeInTheDocument()
+    expect(tabHolding("chat-2")).toEqual([])
+
+    fireEvent.click(screen.getByRole("button", { name: "Open chat-2" }))
+    expect(await screen.findByText("chat-2 answer")).toBeInTheDocument()
+    expect(io.openError).toHaveBeenCalledOnce()
   })
 
   it("keeps the current tab's conversation while the opened chat loads, then opens it in its own tab", async () => {
@@ -543,6 +563,24 @@ describe("side-panel tabs when opening a past chat (XS-01)", () => {
     await waitFor(() => expect(savedTabs().activeTabId).toBe("tab-a"))
     expect(savedTabs().tabs).toHaveLength(2)
     expect(io.server).not.toHaveBeenCalled()
+  })
+
+  it("explains why an already-open chat cannot be selected without switching tabs", async () => {
+    render(<SidepanelChat />)
+    await screen.findByText("chat-1 answer")
+    fireEvent.click(await screen.findByRole("button", { name: "Open chat-2" }))
+    await screen.findByText("chat-2 answer")
+    fireEvent.click(screen.getByRole("button", { name: "Title chat-1" }))
+    await screen.findByText("chat-1 answer")
+
+    io.failCapture.add("chat-2")
+    fireEvent.click(await screen.findByRole("button", { name: "Open chat-2" }))
+    await waitFor(() => expect(io.openError).toHaveBeenCalledWith({
+      message: "Could not load this chat.",
+      description: "Check whether the chat is still in History."
+    }))
+    expect(savedTabs().activeTabId).toBe("tab-a")
+    expect(tabHolding("chat-2")).toHaveLength(1)
   })
 
   it("returns to the previous tab and drops the new one when the chat cannot be opened", async () => {
