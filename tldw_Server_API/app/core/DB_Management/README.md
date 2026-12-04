@@ -63,6 +63,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - SQLite: WAL mode, busy_timeout, thread-local pooled connections; memory DBs keep a persistent connection to retain state.
   - Postgres: pooled connections via backend factory; transactions via context managers.
   - FTS: SQLite FTS5 with translator; Postgres FTS/ranking via backend support.
+  - PostgreSQL provisioning checks the vector column, GIN index and maintenance trigger. Healthy mappings retain the same trigger and existing row versions. When indexed columns change, the owner installs the new trigger before backfilling historical vectors. An explicit ChaCha or Claims rebuild refreshes each indexed source row once.
 - Error Handling & Security:
   - Custom `DatabaseError`/`ConflictError`/`InputError` in content DBs; exceptions surface as HTTP errors in endpoints.
   - Parameterized queries throughout; strict path handling in `db_path_utils`; row-level scope (`scope_context`) feeds RLS.
