@@ -18,12 +18,13 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
     update_version_safe_metadata_in_transaction,
 )
-from tldw_Server_API.app.core.exceptions import ReferenceImportError, ResponseTooLargeError
+from tldw_Server_API.app.core.exceptions import ReferenceImportError
 from tldw_Server_API.app.core.External_Sources.connectors_service import (
     get_reference_item_binding,
     upsert_reference_item_binding,
 )
 from tldw_Server_API.app.core.External_Sources.policy import file_policy_skip_reason
+from tldw_Server_API.app.core.External_Sources.reference_manager_adapter import ResponseTooLargeError
 from tldw_Server_API.app.core.External_Sources.reference_manager_dedupe import (
     build_metadata_fingerprint,
     rank_reference_item_match,
