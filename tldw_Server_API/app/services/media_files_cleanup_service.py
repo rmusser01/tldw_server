@@ -15,23 +15,34 @@ This helps reclaim disk space from files that were:
   - Orphaned by database corruption/restore
   - Created but never linked to a media record
 """
+
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import os
+import stat
 import time
+import unicodedata
+from collections.abc import Iterator
 from pathlib import Path
 from sqlite3 import Error as SQLiteError
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db import api as media_db
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_files_repository import MediaFilesRepository
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
+from tldw_Server_API.app.core.Storage import FileSystemStorage, get_storage_backend
 
 _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
+    BackendError,
+    media_db.DatabaseError,
     ImportError,
     LookupError,
     OSError,
@@ -52,229 +63,207 @@ _cleanup_task: asyncio.Task | None = None
 
 
 def _get_storage_base_path() -> Path | None:
-    """Get the storage base path from config."""
-    try:
-        from tldw_Server_API.app.core.config import load_comprehensive_config
-        config = load_comprehensive_config()
-        storage_path = config.get("media_storage_path") or config.get("storage_path")
-        if storage_path:
-            return Path(storage_path)
-    except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
-        logger.bind(error_type=type(exc).__name__).debug(
-            "media_files_cleanup: failed to read storage path from config"
-        )
-
-    # Fallback to default location
-    project_root = Path(__file__).resolve().parents[3]
-    return project_root / "Databases" / "media_storage"
+    """Resolve the current writer's canonical filesystem root."""
+    backend = get_storage_backend()
+    return backend.base_path if isinstance(backend, FileSystemStorage) else None
 
 
-def _enumerate_user_ids() -> list[int]:
-    """Get list of user IDs from user database directories."""
-    try:
-        base = DatabasePaths.get_user_db_base_dir()
-    except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
-        logger.bind(error_type=type(exc).__name__).debug(
-            "media_files_cleanup: failed to resolve user db base dir"
-        )
-        return []
-
-    uids: list[int] = []
-    for p in base.iterdir():
-        if p.is_dir():
-            try:
-                uids.append(int(p.name))
-            except (TypeError, ValueError):
-                continue
-
-    if not uids:
-        try:
-            uids = [DatabasePaths.get_single_user_id()]
-        except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS:
-            uids = []
-
-    return sorted(set(uids))
+def _canonical_id(name: str) -> bool:
+    return name.isascii() and name.isdecimal() and not name.startswith("0")
 
 
-def _collect_known_storage_paths(user_id: int) -> set[str]:
-    """Collect all storage_path values from a user's MediaFiles table."""
-    known_paths: set[str] = set()
-    try:
-        db_path = DatabasePaths.get_media_db_path(user_id)
-        if not Path(db_path).exists():
-            return known_paths
-
-        with managed_media_database(
-            "cleanup_service",
-            db_path=str(db_path),
-            initialize=False,
-        ) as db:
-            # Query all MediaFiles records (including soft-deleted)
-            conn = db.get_connection()
-            cursor = conn.execute("SELECT storage_path FROM MediaFiles WHERE storage_path IS NOT NULL")
-            for row in cursor.fetchall():
-                path = row[0] if isinstance(row, (list, tuple)) else row.get("storage_path")
-                if path:
-                    known_paths.add(path)
-    except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
-        logger.bind(error_type=type(exc).__name__).warning(
-            "media_files_cleanup: failed to query MediaFiles for user {user_id}",
-            user_id=user_id,
-        )
-
-    return known_paths
+def _enumerate_user_ids(shared: bool) -> set[int]:
+    """Complete discovery or raise. A blob directory alone cannot establish an owner."""
+    if shared:
+        with media_db.managed_media_database("cleanup_service", existing_only=True) as db:
+            if db.backend_type != BackendType.POSTGRESQL:
+                raise RuntimeError("Content backend changed during cleanup")
+            with db.transaction(immediate=False) as conn:
+                return MediaFilesRepository(db).shared_storage_owner_ids(conn)
+    base = DatabasePaths.resolve_user_db_base_dir()
+    return {
+        int(entry.name) for entry in base.iterdir() if _canonical_id(entry.name) and stat.S_ISDIR(entry.lstat().st_mode)
+    }
 
 
-def _find_orphaned_files(storage_base: Path, known_paths: set[str], grace_days: int) -> list[Path]:
-    """
-    Find files on disk that are not in the known paths set
-    and are older than the grace period.
-    """
-    orphaned: list[Path] = []
-    grace_seconds = grace_days * 24 * 60 * 60
-    now = time.time()
-
-    if not storage_base.exists():
-        return orphaned
-
-    # Walk through storage structure: {base}/{user_id}/media/{media_id}/{filename}
-    for user_dir in storage_base.iterdir():
-        if not user_dir.is_dir():
-            continue
-
-        media_dir = user_dir / "media"
-        if not media_dir.exists():
-            continue
-
-        for media_id_dir in media_dir.iterdir():
-            if not media_id_dir.is_dir():
-                continue
-
-            for file_path in media_id_dir.iterdir():
-                if not file_path.is_file():
-                    continue
-
-                # Build relative path as stored in database
-                try:
-                    rel_path = str(file_path.relative_to(storage_base))
-                except ValueError:
-                    continue
-
-                # Check if path is known
-                if rel_path in known_paths:
-                    continue
-
-                # Check grace period (file age)
-                try:
-                    mtime = file_path.stat().st_mtime
-                    age_seconds = now - mtime
-                    if age_seconds < grace_seconds:
-                        continue
-                except OSError:
-                    continue
-
-                orphaned.append(file_path)
-
-    return orphaned
+def _storage_key(path: str) -> str:
+    """An equivalent spelling can name the same file on a case-insensitive volume."""
+    return unicodedata.normalize("NFC", path).casefold()
 
 
-async def cleanup_orphaned_files() -> dict:
-    """
-    Main cleanup routine. Finds and removes orphaned media files.
-
-    Returns:
-        Dict with cleanup statistics
-    """
-    storage_base = _get_storage_base_path()
-    if not storage_base or not storage_base.exists():
-        logger.debug("media_files_cleanup: storage base path does not exist, skipping")
-        return {"status": "skipped", "reason": "storage_path_not_found"}
-
-    # Collect all known paths from all user databases
-    all_known_paths: set[str] = set()
-    user_ids = _enumerate_user_ids()
-
-    for user_id in user_ids:
-        paths = _collect_known_storage_paths(user_id)
-        all_known_paths.update(paths)
-
-    logger.info(
-        f"media_files_cleanup: collected {len(all_known_paths)} known paths "
-        f"from {len(user_ids)} users"
-    )
-
-    # Find orphaned files (run in thread pool to avoid blocking)
-    orphaned = await asyncio.to_thread(
-        _find_orphaned_files,
-        storage_base,
-        all_known_paths,
-        GRACE_PERIOD_DAYS
-    )
-
-    if not orphaned:
-        logger.info("media_files_cleanup: no orphaned files found")
-        return {"status": "completed", "files_removed": 0, "bytes_freed": 0}
-
-    # Remove orphaned files
-    files_removed = 0
-    bytes_freed = 0
-    errors = []
-
-    for file_path in orphaned:
-        try:
-            file_size = file_path.stat().st_size
-            file_path.unlink()
-            files_removed += 1
-            bytes_freed += file_size
-            logger.debug(f"media_files_cleanup: removed orphan {file_path}")
-
-            # Try to clean up empty parent directories
-            try:
-                parent = file_path.parent
-                while parent != storage_base:
-                    if parent.exists() and not any(parent.iterdir()):
-                        parent.rmdir()
-                        parent = parent.parent
-                    else:
-                        break
-            except OSError:
-                pass
-
-        except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
-            logger.bind(error_type=type(exc).__name__).warning(
-                "media_files_cleanup: failed to remove orphaned media file"
+@contextlib.contextmanager
+def _owner_references(user_id: int, shared: bool, *, for_removal: bool = False) -> Iterator[set[str]]:
+    """Keep the final inventory transaction open until the owner's removals finish."""
+    db_path = None
+    if not shared:
+        owner = DatabasePaths.resolve_user_db_base_dir() / str(user_id)
+        path = owner / DatabasePaths.MEDIA_DB_NAME
+        if not stat.S_ISDIR(owner.lstat().st_mode) or not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError("Unverified media database")
+        db_path = str(path)
+    with media_db.managed_media_database("cleanup_service", db_path=db_path, existing_only=True) as db:
+        if (db.backend_type == BackendType.POSTGRESQL) != shared:
+            raise RuntimeError("Content backend changed during cleanup")
+        with db.transaction(immediate=for_removal) as conn:
+            paths = MediaFilesRepository(db).storage_references(
+                conn, shared_owner=user_id if shared else None, for_removal=for_removal
             )
-            errors.append(str(file_path))
+            yield {_storage_key(path) for path in paths}
 
-    # Record metrics
+
+@contextlib.contextmanager
+def _directory(name: str | Path, *, parent: int | None = None) -> Iterator[int]:
+    """Open one directory component without traversing an alias."""
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _file_identity(info: os.stat_result) -> tuple[int, int, int, int]:
+    return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+
+
+def _find_orphaned_files(
+    media: int, owner: int, known: set[str], cutoff: float
+) -> dict[tuple[str, str], tuple[int, int, int, int]]:
+    """Materialize candidates only after a complete scan of this owner's media."""
+    candidates = {}
+    for item in os.listdir(media):
+        if not _canonical_id(item):
+            continue
+        if not stat.S_ISDIR(os.stat(item, dir_fd=media, follow_symlinks=False).st_mode):
+            continue
+        with _directory(item, parent=media) as directory:
+            for name in os.listdir(directory):
+                info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                if (
+                    stat.S_ISREG(info.st_mode)
+                    and info.st_mtime <= cutoff
+                    and _storage_key(f"{owner}/media/{item}/{name}") not in known
+                ):
+                    candidates[item, name] = _file_identity(info)
+    return candidates
+
+
+def _cleanup_owner(root: int, owner: int, shared: bool, known: set[str], cutoff: float, stats: dict) -> None:
+    with _directory(str(owner), parent=root) as owner_dir:
+        try:
+            media_dir = os.stat("media", dir_fd=owner_dir, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(media_dir.st_mode):
+            raise ValueError("Unverified media directory")
+        with _directory("media", parent=owner_dir) as media:
+            candidates = _find_orphaned_files(media, owner, known, cutoff)
+            scanned = os.fstat(media)
+    if not candidates:
+        return
+    # Resolve the owner again after selection. A directory may have moved to another owner.
+    with _directory(str(owner), parent=root) as owner_dir, _directory("media", parent=owner_dir) as media:
+        if not os.path.samestat(scanned, os.fstat(media)):
+            raise ValueError("Media directory changed after selection")
+        with _owner_references(owner, shared, for_removal=not stats["dry_run"]) as current:
+            for (item, name), identity in candidates.items():
+                key = f"{owner}/media/{item}/{name}"
+                if _storage_key(key) in current:
+                    continue
+                try:
+                    with _directory(item, parent=media) as directory:
+                        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                        if not stat.S_ISREG(info.st_mode) or _file_identity(info) != identity:
+                            continue
+                        stats["files_selected"] += 1
+                        if not stats["dry_run"]:
+                            os.unlink(name, dir_fd=directory)
+                            stats["files_removed"] += 1
+                            stats["bytes_freed"] += info.st_size
+                except FileNotFoundError:
+                    continue
+                except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.bind(error_type=type(exc).__name__).warning(
+                        "media_files_cleanup: failed to remove orphaned media file"
+                    )
+                    stats["status"] = "degraded"
+                    stats["errors"].append(key)
+
+
+def _cleanup_files(dry_run: bool) -> dict:
+    stats = {
+        "status": "completed", "dry_run": dry_run, "files_selected": 0, "files_removed": 0,
+        "bytes_freed": 0, "owners_skipped": 0, "errors": [],
+    }
+    try:
+        base = _get_storage_base_path()
+        if base is None:
+            raise ValueError("Filesystem storage unavailable")
+        try:
+            base.stat()
+        except FileNotFoundError:
+            return dict(stats, status="skipped", reason="storage_path_not_found")
+        with _directory(base) as root, scoped_context(user_id=None, is_admin=True):
+            # Finish both enumerations before any destruction; discard partial results.
+            shared = media_db.build_media_runtime_config().postgres_content_mode
+            owners = _enumerate_user_ids(shared)
+            physical = set()
+            for name in os.listdir(root):
+                mode = os.stat(name, dir_fd=root, follow_symlinks=False).st_mode
+                if stat.S_ISLNK(mode) and _canonical_id(name):
+                    stats["owners_skipped"] += 1
+                    continue
+                if not stat.S_ISDIR(mode):
+                    continue
+                if not _canonical_id(name) or int(name) not in owners:
+                    stats["owners_skipped"] += 1
+                    continue
+                physical.add(int(name))
+            known: set[str] = set()
+            complete: set[int] = set()
+            for owner in sorted(owners):
+                try:
+                    with _owner_references(owner, shared) as refs:
+                        known.update(refs)
+                    complete.add(owner)
+                except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:  # Any incomplete inventory withholds this owner.
+                    logger.bind(error_type=type(exc).__name__).warning(
+                        "media_files_cleanup: owner inventory unavailable for user {}", owner
+                    )
+                    stats["owners_skipped"] += 1
+            cutoff = time.time() - GRACE_PERIOD_DAYS * 86400
+            for owner in sorted(complete & physical):
+                try:
+                    _cleanup_owner(root, owner, shared, known, cutoff, stats)
+                except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.bind(error_type=type(exc).__name__).warning(
+                        "media_files_cleanup: owner cleanup unavailable for user {}", owner
+                    )
+                    stats["owners_skipped"] += 1
+            if stats["owners_skipped"]:
+                stats["status"] = "degraded"
+    except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:  # A storage, platform or database discovery failure is never an empty inventory.
+        logger.bind(error_type=type(exc).__name__).warning("media_files_cleanup: inventory unavailable")
+        stats.update(status="degraded", reason="inventory_unavailable")
+    if stats["errors"]:
+        stats["errors"] = [str(base / key) for key in stats["errors"]]
+    return stats
+
+
+async def cleanup_orphaned_files(*, dry_run: bool = False) -> dict:
+    """Select or remove confirmed old files and report any incomplete owner scopes."""
+    stats = await asyncio.to_thread(_cleanup_files, dry_run)
     try:
         metrics = get_metrics_registry()
         metrics.increment(
             "media_files_cleanup_runs_total",
-            labels={"status": "success"}
+            labels={"status": "success" if stats["status"] == "completed" else stats["status"]},
         )
-        metrics.observe(
-            "media_files_cleanup_files_removed",
-            files_removed
-        )
-        metrics.observe(
-            "media_files_cleanup_bytes_freed",
-            bytes_freed
-        )
-    except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS:
-        pass
-
-    logger.info(
-        f"media_files_cleanup: removed {files_removed} orphaned files, "
-        f"freed {bytes_freed / (1024*1024):.2f} MB"
-    )
-
-    return {
-        "status": "completed",
-        "files_removed": files_removed,
-        "bytes_freed": bytes_freed,
-        "errors": errors if errors else None
-    }
+        metrics.observe("media_files_cleanup_files_removed", stats["files_removed"])
+        metrics.observe("media_files_cleanup_bytes_freed", stats["bytes_freed"])
+    except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
+        logger.bind(error_type=type(exc).__name__).debug("media_files_cleanup: metrics unavailable")
+    stats["errors"] = stats["errors"] or None
+    return stats
 
 
 async def _cleanup_loop():
