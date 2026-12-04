@@ -320,6 +320,25 @@ async def test_revoked_actor_invalidates_existing_preview_grant(repo, prototype_
 
 
 @pytest.mark.asyncio
+async def test_preview_rollback_leaves_inactive_session_handle_retired(repo, prototype_db):
+    workspace, _actor, session = await _seed_preview_scope(repo, prototype_db)
+    handle = await repo.replace_active_preview_handle_record(
+        preview_handle="retired",
+        preview_scope="session",
+        scope_id=session["id"],
+        prototype_workspace_id=workspace["id"],
+        prototype_session_id=session["id"],
+        actor_key="test",
+        target_ref="test",
+        runtime_policy_profile="test",
+    )
+    await repo.revoke_preview_handle_record(handle["id"])
+    await repo.update_session_state(session["id"], revoked_at=datetime.now(timezone.utc).isoformat())
+    assert await repo.restore_preview_handle_record_if_scope_unclaimed(handle["id"]) is None
+    assert await repo.get_active_preview_handle_for_scope(session["id"]) is None
+
+
+@pytest.mark.asyncio
 async def test_failed_preview_persistence_restores_previous_active_handle(
     repo,
     prototype_db,
@@ -338,7 +357,8 @@ async def test_failed_preview_persistence_restores_previous_active_handle(
     exp = int(query["exp"][0])
     original_update = repo.update_session_state
 
-    async def fail_update(*args, **kwargs):
+    async def fail_update(*args, require_active, **kwargs):
+        assert require_active
         return None
 
     monkeypatch.setattr(repo, "update_session_state", fail_update)
