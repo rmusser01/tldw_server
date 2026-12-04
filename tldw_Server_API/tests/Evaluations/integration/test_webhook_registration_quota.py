@@ -11,6 +11,7 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.Evaluations import webhook_manager, webhook_security
 from tldw_Server_API.app.core.Evaluations.db_adapter import create_adapter_from_backend
 from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookEvent, WebhookManager
@@ -55,9 +56,10 @@ def managers(request, tmp_path, monkeypatch):
             pg_user=pg["user"],
             pg_password=pg["password"],
         )
+        backend = DatabaseBackendFactory.create_backend(cfg)
     else:
-        cfg = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path))
-    backend = DatabaseBackendFactory.create_backend(cfg)
+        # pytest may reuse a path after teardown. This fixture owns and closes its pool.
+        backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path)))
     try:
         yield [WebhookManager(adapter=create_adapter_from_backend(backend)) for _ in range(2)]
     finally:
