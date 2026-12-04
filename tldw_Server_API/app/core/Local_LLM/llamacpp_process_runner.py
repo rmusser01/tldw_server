@@ -11,6 +11,7 @@ import signal
 
 # Used without shell for managed llama-server process control.
 import subprocess  # nosec B404
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from uuid import uuid4
 from loguru import logger
 
 from tldw_Server_API.app.core.Local_LLM import handler_utils, http_utils
+from tldw_Server_API.app.core.Local_LLM.llamacpp_metrics import new_llamacpp_metrics
 from tldw_Server_API.app.core.Local_LLM.llamacpp_provider_service import _redact_log_line
 from tldw_Server_API.app.core.Local_LLM.llamacpp_runtime_models import (
     LlamaCppPortPolicy,
@@ -154,6 +156,7 @@ class LlamaCppProcessRunner:
     def __init__(self, config: LlamaCppConfig, profile_id: str):
         self.config = config
         self.profile_id = profile_id
+        self.metrics = new_llamacpp_metrics()
         self.models_dir = Path(config.models_dir)
         self._process: asyncio.subprocess.Process | None = None
         self._profile: LlamaCppProfile | None = None
@@ -255,10 +258,15 @@ class LlamaCppProcessRunner:
             process = await self._spawn(command, stdout_target=stdout_target, stderr_target=stderr_target)
             self._adopt_process(process)
             readiness_timeout = getattr(self.config, "readiness_timeout", 30.0) or 30.0
+            readiness_started = time.monotonic()
             is_ready = await wait_for_http_ready(base_url, timeout_total=readiness_timeout, interval=0.5)
             if process.returncode is not None or not is_ready:
                 raise ServerError("Llama.cpp server failed to start or become ready.")
+            self.metrics["readiness_time_sum"] += time.monotonic() - readiness_started
+            self.metrics["readiness_count"] += 1
+            self.metrics["starts"] += 1
         except BaseException as exc:
+            self.metrics["start_errors"] += 1
             child = self._process
             if child is not None:
                 try:
@@ -320,6 +328,8 @@ class LlamaCppProcessRunner:
         self._health = {"ready": False}
         await asyncio.gather(*self._stop_stream_drainers(), return_exceptions=True)
         self._close_log_handle()
+        if self._process is not None and not self._launch_pending:
+            self.metrics["stops"] += 1
         self._process = None
         self._failed = False
         self._stopped_at = _utc_now()
