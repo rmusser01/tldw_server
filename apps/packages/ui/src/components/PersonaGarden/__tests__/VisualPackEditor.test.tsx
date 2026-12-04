@@ -577,6 +577,98 @@ describe("VisualPackEditor", () => {
     expect(screen.getByTestId("persona-visual-activate-button")).toBeDisabled()
   })
 
+  it("uses the refreshed archived video version and the sealed review fingerprint for reactivation", async () => {
+    const { pack, assetResponses } = makeImportedVideoPack()
+    const review = { id: "sealed-review", fingerprint: "e".repeat(64), pack_version: 1 }
+    const archived = { ...pack, status: "archived", version: 4, review }
+    const activationPath = `${importedVideoPackPath}/activate`
+    let listedPack = { ...pack, version: 2, review }
+
+    mocks.fetchWithAuth.mockImplementation((path: string, init?: { method?: string }) => {
+      const bytes = assetResponses.get(path)
+      if (bytes) return okBinaryResponse(bytes)
+      if (path === visualPacksPath) return okResponse([listedPack])
+      if (path === activationPath) return okResponse({ ...archived, status: "active", version: 5 })
+      return mockVisualPackBackgroundGet(path, init?.method || "GET") ?? okResponse([])
+    })
+
+    render(<VisualPackEditor selectedPersonaId="persona-1" selectedPersonaName="Garden Helper" isActive />)
+    const activate = await screen.findByTestId("persona-visual-activate-button")
+    expect(activate).toBeDisabled()
+    listedPack = archived
+    fireEvent.click(screen.getByTestId("persona-visual-pack-refresh-button"))
+    await waitFor(() => expect(screen.getByTestId("persona-visual-pack-status")).toHaveTextContent("archived"))
+
+    expect(activate).toBeEnabled()
+    expect(screen.getByTestId("persona-visual-review-button")).toHaveTextContent("Reviewed")
+    expect(mocks.fetchWithAuth.mock.calls.some(([path]) => path === activationPath)).toBe(false)
+    fireEvent.click(activate)
+    await waitFor(() => expect(screen.getByTestId("persona-visual-pack-status")).toHaveTextContent("active"))
+    expect(parseJsonBody(mocks.fetchWithAuth.mock.calls.find(([path]) => path === activationPath)?.[1]?.body)).toEqual({
+      expected_version: 4, reviewed_fingerprint: review.fingerprint
+    })
+    expect(mocks.fetchWithAuth.mock.calls.some(([path]) => path.endsWith("/video-review-jobs"))).toBe(false)
+  })
+
+  it.each(["deactivation", "replacement"])("refreshes an archived video before same-session reactivation after %s", async (action) => {
+    const { pack, assetResponses } = makeImportedVideoPack()
+    const review = { id: "sealed-review", fingerprint: "e".repeat(64), pack_version: 1 }
+    const activeVideo = { ...pack, status: "active", version: 2, review }
+    const sprite = {
+      ...makeVisualPack({ id: "sprite-draft", status: "review" }),
+      review: { id: "sprite-review", fingerprint: "f".repeat(64), pack_version: 3 }
+    }
+    const archivedRead = deferredResponse<Awaited<ReturnType<typeof okResponse>>>()
+    const activationPath = `${importedVideoPackPath}/activate`
+    let videoArchived = false
+    let listRequests = 0
+
+    mocks.fetchWithAuth.mockImplementation((path: string, init?: { method?: string }) => {
+      const bytes = assetResponses.get(path)
+      if (bytes) return okBinaryResponse(bytes)
+      if (path === visualPacksPath) {
+        listRequests += 1
+        return videoArchived ? archivedRead.promise : okResponse([activeVideo, sprite])
+      }
+      if (path === `${visualPacksPath}/deactivate`) {
+        videoArchived = true
+        return okResponse({ status: "deactivated", persona_id: pack.persona_id })
+      }
+      if (path === `${visualPacksPath}/${sprite.id}/activate`) {
+        videoArchived = true
+        return okResponse({ ...sprite, status: "active", version: 4 })
+      }
+      if (path === activationPath) return okResponse({ ...activeVideo, version: 4 })
+      return mockVisualPackBackgroundGet(path, init?.method || "GET") ?? okResponse([])
+    })
+
+    render(<VisualPackEditor selectedPersonaId="persona-1" selectedPersonaName="Garden Helper" isActive />)
+    const packPicker = screen.getByTestId("persona-visual-pack-select")
+    const activate = await screen.findByTestId("persona-visual-activate-button")
+    if (action === "deactivation") {
+      fireEvent.click(screen.getByTestId("persona-visual-deactivate-button"))
+    } else {
+      fireEvent.change(packPicker, { target: { value: sprite.id } })
+      await waitFor(() => expect(activate).toBeEnabled())
+      fireEvent.click(activate)
+    }
+    await waitFor(() => expect(listRequests).toBe(2))
+    if (action === "replacement") fireEvent.change(packPicker, { target: { value: pack.id } })
+    expect(screen.getByTestId("persona-visual-pack-status")).toHaveTextContent("archived")
+    expect(activate).toBeDisabled()
+
+    await act(async () => archivedRead.resolve(await okResponse([
+      { ...activeVideo, status: "archived", version: 3 },
+      action === "replacement" ? { ...sprite, status: "active", version: 4 } : sprite
+    ])))
+    await waitFor(() => expect(activate).toBeEnabled())
+    fireEvent.click(activate)
+    await waitFor(() => expect(screen.getByTestId("persona-visual-pack-status")).toHaveTextContent("active"))
+    expect(parseJsonBody(mocks.fetchWithAuth.mock.calls.find(([path]) => path === activationPath)?.[1]?.body)).toEqual({
+      expected_version: 3, reviewed_fingerprint: review.fingerprint
+    })
+  })
+
   it("retries a failed bundled catalog without replacing the active Buddy", async () => {
     const pack = makeVisualPack({ status: "active" })
     const retry = deferredResponse<Awaited<ReturnType<typeof okResponse>>>()

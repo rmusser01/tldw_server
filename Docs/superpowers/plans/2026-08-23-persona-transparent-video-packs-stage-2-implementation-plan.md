@@ -159,3 +159,10 @@ All 217 focused Buddy, Persona Garden, and client tests passed with the
 existing timeout after the concurrent typecheck finished. Both WebUI
 typechecks, the published guide byte comparison, strict MkDocs, and the
 scoped Bandit scan passed.
+
+The re-review reproduced a video startup deadline that could preempt the
+renderer before it reported its fallback. The engine now hands that action
+to the authored raster on timeout with a fresh token. The editor also reloads
+archived video revisions to reuse the server's durable review and current
+activation version. The five focused Buddy suites passed 118 tests, and six
+targeted editor cases covered new, imported, archived, and sprite revisions.

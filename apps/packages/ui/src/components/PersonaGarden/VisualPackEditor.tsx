@@ -1098,6 +1098,13 @@ const mergePack = (
   return packs.map((pack) => (pack.id === nextPack.id ? nextPack : pack))
 }
 
+const markPackArchived = (pack: PersonaVisualPack): PersonaVisualPack => ({
+  ...pack,
+  status: "archived",
+  // Wait for the server-bumped version before using the video review again.
+  review: pack.renderer_type === "video_clips" ? null : pack.review
+})
+
 const resolveAnimationForState = (
   manifest: PersonaVisualManifest,
   state: PersonaVisualStateId,
@@ -1434,8 +1441,10 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
   }, [draftManifest, selectedIsVideo, selectedVideoManifest])
   const hasCurrentReview = Boolean(
     selectedPack?.review?.fingerprint &&
-    selectedPack.review.pack_version === selectedPack.version
+    (selectedPack.review.pack_version === selectedPack.version ||
+      (selectedIsVideo && selectedPack.status === "archived"))
   )
+  const videoReviewAllowed = selectedPack?.status === "draft" || selectedPack?.status === "review"
   const packHealthDiagnostic: PersonaVisualDiagnostic | null = React.useMemo(
     () =>
       selectedPack
@@ -2570,7 +2579,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
 
   const handleReviewRevision = async () => {
     if (!selectedPersonaId || !selectedPack || validationErrors.length) return
-    if (selectedIsVideo && !videoReviewConfirmed) return
+    if (selectedIsVideo && (!videoReviewAllowed || !videoReviewConfirmed)) return
     const targetPersonaId = selectedPersonaId
     const targetPackId = selectedPack.id
     const expectedVersion = selectedPack.version
@@ -2644,7 +2653,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
           pack.id === active.id
             ? { ...active, assets: getPackAssets(active).length ? getPackAssets(active) : assets }
             : pack.status === "active"
-              ? { ...pack, status: "archived" }
+              ? markPackArchived(pack)
               : pack
         )
       )
@@ -2664,6 +2673,9 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
             }
           })
         )
+      }
+      if (activePack?.renderer_type === "video_clips" && activePack.id !== active.id) {
+        await loadPacks()
       }
     } catch (activateError) {
       if (
@@ -2698,7 +2710,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
       if (selectedPersonaIdRef.current !== targetPersonaId) return
       setPacks((current) =>
         current.map((pack) =>
-          pack.status === "active" ? { ...pack, status: "archived" } : pack
+          pack.status === "active" ? markPackArchived(pack) : pack
         )
       )
       setActivePackId("")
@@ -2707,6 +2719,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
           defaultValue: "Active visual pack deactivated."
         })
       )
+      if (activePack?.renderer_type === "video_clips") await loadPacks()
     } catch (deactivateError) {
       if (selectedPersonaIdRef.current === targetPersonaId) {
         setError(
@@ -4768,7 +4781,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
           {isActive && selectedVideoManifest && videoReviewRevision ? (
             <PersonaVideoPackReview key={videoReviewRevision} pack={selectedPack} manifest={selectedVideoManifest}
               sectionRef={videoReviewSectionRef}
-              confirmation={!hasCurrentReview && selectedPack.status !== "active" ? {
+              confirmation={!hasCurrentReview && videoReviewAllowed ? {
                 checked: videoReviewConfirmed,
                 disabled: reviewingRevision || validationErrors.length > 0,
                 onChange: (checked) => setConfirmedVideoReview(checked ? videoReviewRevision : null)
@@ -4843,7 +4856,7 @@ export const VisualPackEditor: React.FC<VisualPackEditorProps> = ({
                     validationErrors.length > 0 ||
                     selectedPack?.status === "active" ||
                     hasCurrentReview ||
-                    (selectedIsVideo && !videoReviewConfirmed)
+                    (selectedIsVideo && (!videoReviewAllowed || !videoReviewConfirmed))
                   }
                   loading={reviewingRevision}
                   onClick={() => void handleReviewRevision()}
