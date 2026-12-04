@@ -3701,7 +3701,7 @@ class ManuscriptDBHelper:
                   FROM manuscript_ai_analyses
                  WHERE project_id = ?
                    AND deleted = 0
-                   AND (? = 1 OR stale = FALSE)
+                   AND (? OR stale = FALSE)
                    AND (CAST(? AS TEXT) IS NULL OR scope_type = ?)
                    AND (CAST(? AS TEXT) IS NULL OR scope_id = ?)
                    AND (CAST(? AS TEXT) IS NULL OR analysis_type = ?)
@@ -3746,7 +3746,7 @@ class ManuscriptDBHelper:
                 """,
                 (
                     project_id,
-                    1 if include_stale else 0,
+                    include_stale,
                     scope_type,
                     scope_type,
                     scope_id,
@@ -3767,15 +3767,8 @@ class ManuscriptDBHelper:
 
         Returns the count of rows updated.
         """
-        now = self._now()
         with self.db.transaction() as conn:
-            cur = conn.execute(
-                "UPDATE manuscript_ai_analyses "
-                "SET stale = TRUE, last_modified = ?, version = version + 1, client_id = ? "
-                "WHERE scope_type = ? AND scope_id = ? AND stale = FALSE AND deleted = 0",
-                (now, self._client_id, scope_type, scope_id),
-            )
-            return cur.rowcount
+            return self._mark_analyses_stale_in_txn(conn, scope_type, scope_id)
 
     def _mark_analyses_stale_in_txn(self, conn: Any, scope_type: str, scope_id: str) -> int:
         """Mark analyses stale within an existing transaction (no new txn opened)."""
