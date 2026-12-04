@@ -5,11 +5,13 @@ import os
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from tldw_Server_API.app.core.CodeGraph import incremental
+from tldw_Server_API.app.core.CodeGraph import incremental, indexer as codegraph_indexer
 from tldw_Server_API.app.core.CodeGraph.config import CodeGraphSettings
 from tldw_Server_API.app.core.CodeGraph.indexer import CodeGraphIndexer
 from tldw_Server_API.app.core.CodeGraph.language_registry import CodeGraphLanguageRegistry
@@ -177,6 +179,71 @@ def test_preserved_mtime_does_not_hide_same_length_source_edit(tmp_path):
     sync(indexer, root, repo)
     assert repo.find_nodes_by_file_and_name(file_path="code.py", name="new")
     assert not repo.find_nodes_by_file_and_name(file_path="code.py", name="old")
+
+
+def test_racy_stat_margin_defers_stat_key_until_aged(tmp_path, monkeypatch):
+    root = tmp_path / "source"
+    root.mkdir()
+    path = root / "code.py"
+    path.write_text("def old(): pass\n")
+    original = path.stat()
+    tick_ns = 1_700_000_000_000_000_123
+    now_ns = tick_ns + 1_000_000  # 1ms into the same coarse kernel tick
+    path_stat = Path.stat
+    fd_stat = os.fstat
+
+    def coarse_stat(stat):
+        if (stat.st_dev, stat.st_ino) != (original.st_dev, original.st_ino):
+            return stat
+        return SimpleNamespace(
+            st_dev=stat.st_dev,
+            st_ino=original.st_ino or 42,
+            st_size=stat.st_size,
+            st_mode=stat.st_mode,
+            st_mtime=tick_ns / 1_000_000_000,
+            st_mtime_ns=tick_ns,
+            st_ctime_ns=tick_ns,
+        )
+
+    monkeypatch.setattr(Path, "stat", lambda self, **kwargs: coarse_stat(path_stat(self, **kwargs)))
+    monkeypatch.setattr(os, "fstat", lambda fd: coarse_stat(fd_stat(fd)))
+    monkeypatch.setattr(codegraph_indexer.time, "time_ns", lambda: now_ns)
+
+    repo = CodeGraphRepository(tmp_path / "graph.db")
+    indexer = make_indexer()
+    sync(indexer, root, repo)
+    assert repo.cached_extractions(["code.py"])["code.py"].stat_key == ""
+
+    # Same-length in-place edit within the same coarse tick keeps identical stat fields and non-zero ns remainder.
+    path.write_text("def new(): pass\n")
+    sync(indexer, root, repo)
+    assert repo.find_nodes_by_file_and_name(file_path="code.py", name="new")
+    assert not repo.find_nodes_by_file_and_name(file_path="code.py", name="old")
+    assert repo.cached_extractions(["code.py"])["code.py"].stat_key == ""
+
+    # Once aged beyond the racy-stat margin, an unchanged sync hashes once, persists stat_key via
+    # refresh_file_observation (without reparsing or replacing the graph), and enables the stat fast path.
+    now_ns = tick_ns + codegraph_indexer._RACY_STAT_MARGIN_NS + 1
+    parse = Mock(wraps=indexer._extract)
+    replace_graph = Mock(wraps=repo.upsert_file_and_replace_graph)
+    refresh = Mock(wraps=repo.refresh_file_observation)
+    hash_bytes = Mock(wraps=CodeGraphIndexer._hash_bytes)
+    monkeypatch.setattr(indexer, "_extract", parse)
+    monkeypatch.setattr(repo, "upsert_file_and_replace_graph", replace_graph)
+    monkeypatch.setattr(repo, "refresh_file_observation", refresh)
+    monkeypatch.setattr(CodeGraphIndexer, "_hash_bytes", staticmethod(hash_bytes))
+
+    aged = sync(indexer, root, repo)
+    assert aged.counters["files_unchanged"] == 1
+    assert (parse.call_count, replace_graph.call_count, refresh.call_count, hash_bytes.call_count) == (0, 0, 1, 1)
+    assert repo.cached_extractions(["code.py"])["code.py"].stat_key
+
+    # Subsequent sync uses the persisted stat_key fast path without hashing or rewriting observations.
+    settled = sync(indexer, root, repo)
+    assert settled.counters["files_unchanged"] == 1
+    assert (parse.call_count, replace_graph.call_count, refresh.call_count) == (0, 0, 1)
+    if os.name == "posix":
+        assert hash_bytes.call_count == 1
 
 
 def test_new_module_shadows_existing_symbol_for_an_unchanged_python_importer(tmp_path):
