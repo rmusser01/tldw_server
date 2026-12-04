@@ -738,6 +738,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     [markGeneratedEdit, markManualEdit, setIsDirty, setMonitoringNotice]
   )
 
+  const readContent = React.useCallback(() => contentRef.current, [])
+
   const clearTaskState = React.useCallback(() => {
     setNoteTasks([])
     setTaskReconciliation(null)
@@ -754,12 +756,14 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     let revision = editRevisionRef.current.revision
     const dirtyRevision = dirtyRevisionRef.current
     const isOwnerCurrent = () => authorityEpochRef.current === epoch && authorityScopeRef.current === scope
+    const isSelectionCurrent = () => isOwnerCurrent() && noteSelectionEpochRef.current === selection
     return {
       scope, config,
       get editRevision() { return revision },
       isOwnerCurrent,
-      isEditorCurrent: () => isOwnerCurrent() && noteSelectionEpochRef.current === selection &&
-        editRevisionRef.current.revision === revision && dirtyRevisionRef.current === dirtyRevision,
+      isSelectionCurrent,
+      isEditorCurrent: () => isSelectionCurrent() && editRevisionRef.current.revision === revision &&
+        dirtyRevisionRef.current === dirtyRevision,
       acceptSavedDraft: () => {
         if (isOwnerCurrent() && dirtyRevisionRef.current === dirtyRevision) {
           selection = noteSelectionEpochRef.current
@@ -3429,6 +3433,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     markGeneratedEdit,
     restoreFocusAfterOverlayClose,
     setContentDirty,
+    readContent,
     resizeEditorTextarea,
     loadDetail,
     refreshTaskStateForNote,

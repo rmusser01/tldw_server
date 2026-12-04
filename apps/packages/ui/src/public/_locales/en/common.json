@@ -809,6 +809,15 @@
   "requestError_reviewNoteCollectionChange": {
     "message": "Reload Collections and check what changed before trying again."
   },
+  "requestError_chooseSmallerNoteAttachment": {
+    "message": "Choose a smaller file."
+  },
+  "requestError_chooseNoteAttachment": {
+    "message": "Check the file or choose a different one."
+  },
+  "requestError_reviewNoteAttachmentUpload": {
+    "message": "Use Insert uploaded attachment to check before uploading again."
+  },
   "requestError_allowMicrophone": {
     "message": "Allow microphone access in your browser, then try again."
   },

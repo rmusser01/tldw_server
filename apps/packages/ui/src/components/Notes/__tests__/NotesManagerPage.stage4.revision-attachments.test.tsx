@@ -1,6 +1,6 @@
 import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NotesManagerPage from '../NotesManagerPage'
 
@@ -35,6 +35,7 @@ vi.mock('@/components/Notes/hooks/useNotesGraphAuthorityScope', async (importOri
 
 const {
   mockBgRequest,
+  mockBgUpload,
   mockMessageSuccess,
   mockMessageError,
   mockMessageWarning,
@@ -46,6 +47,7 @@ const {
 } = vi.hoisted(() => {
   return {
     mockBgRequest: vi.fn(),
+    mockBgUpload: vi.fn(),
     mockMessageSuccess: vi.fn(),
     mockMessageError: vi.fn(),
     mockMessageWarning: vi.fn(),
@@ -69,7 +71,11 @@ vi.mock('react-i18next', () => ({
           }
     ) => {
       if (typeof defaultValueOrOptions === 'string') return defaultValueOrOptions
-      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
+      if (defaultValueOrOptions?.defaultValue) {
+        return defaultValueOrOptions.defaultValue.replace(/\{\{(\w+)\}\}/g, (placeholder, name) =>
+          String(defaultValueOrOptions[name] ?? placeholder)
+        )
+      }
       return key
     }
   })
@@ -80,7 +86,8 @@ vi.mock('react-router-dom', () => ({
 }))
 
 vi.mock('@/services/background-proxy', () => ({
-  bgRequest: mockBgRequest
+  bgRequest: mockBgRequest,
+  bgUpload: mockBgUpload
 }))
 
 vi.mock('@/hooks/useServerOnline', () => ({
@@ -134,7 +141,8 @@ vi.mock('@/store/option', () => ({
 vi.mock('@/store/tutorials', () => ({
   useTutorialStore: {
     getState: () => ({
-      startTutorial: vi.fn()
+      startTutorial: vi.fn(),
+      endTutorial: vi.fn()
     })
   }
 }))
@@ -167,18 +175,49 @@ vi.mock('@/components/Notes/NotesListPanel', () => ({
   default: () => <div data-testid='notes-list-panel' />
 }))
 
-const renderPage = () => {
+const renderPage = (sourceNoteId?: string) => {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
       mutations: { retry: false }
     }
   })
-  return render(
+  const page = (note?: string) => (
     <QueryClientProvider client={queryClient}>
-      <NotesManagerPage />
+      <NotesManagerPage sourceNoteId={note} />
     </QueryClientProvider>
   )
+  const view = render(page(sourceNoteId))
+  return { ...view, openNote: (note: string) => view.rerender(page(note)) }
+}
+
+const pngResponse = {
+  file_name: 'diagram.png',
+  original_file_name: 'diagram.png',
+  content_type: 'image/png',
+  url: '/api/v1/notes/22/attachments/diagram.png'
+}
+const diagramLink = '![diagram.png](/api/v1/notes/22/attachments/diagram.png)'
+const noteBody = () =>
+  screen.getByPlaceholderText('Write your note here... (Markdown supported)') as HTMLTextAreaElement
+
+function chooseFiles(...files: File[]) {
+  fireEvent.click(screen.getByTestId('notes-toolbar-attachment'))
+  fireEvent.change(screen.getByTestId('notes-attachment-input'), { target: { files } })
+}
+
+async function openUploadedAttachments() {
+  fireEvent.click(screen.getByTestId('notes-overflow-menu-button'))
+  fireEvent.click(await screen.findByText('Insert uploaded attachment'))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText('Insert uploaded attachment')).toBeInTheDocument()
+  return dialog
+}
+
+const pendingUpload = () => {
+  let resolve!: (value: typeof pngResponse) => void
+  const promise = new Promise<typeof pngResponse>((done) => { resolve = done })
+  return { promise, resolve }
 }
 
 const createCalls = () =>
@@ -194,6 +233,8 @@ describe('NotesManagerPage stage 4 revision and attachments groundwork', () => {
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
     mockClearSetting.mockResolvedValue(undefined)
+    mockBgUpload.mockReset()
+    mockBgUpload.mockResolvedValue(pngResponse)
 
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       const path = String(request.path || '')
@@ -221,6 +262,10 @@ describe('NotesManagerPage stage 4 revision and attachments groundwork', () => {
         }
       }
 
+      if (path === '/api/v1/notes/23' && method === 'GET') {
+        return { id: 23, title: 'Other note', content: 'Other body', version: 1 }
+      }
+
       if (path === '/api/v1/notes/22' && method === 'PUT') {
         return {
           id: 22,
@@ -229,15 +274,8 @@ describe('NotesManagerPage stage 4 revision and attachments groundwork', () => {
         }
       }
 
-      if (path === '/api/v1/notes/22/attachments' && method === 'POST') {
-        return {
-          file_name: 'diagram.png',
-          original_file_name: 'diagram.png',
-          content_type: 'image/png',
-          size_bytes: 11,
-          uploaded_at: '2026-02-18T10:06:00.000Z',
-          url: '/api/v1/notes/22/attachments/diagram.png'
-        }
+      if (path === '/api/v1/notes/22/attachments' && method === 'GET') {
+        return { note_id: '22', attachments: [pngResponse], count: 1 }
       }
 
       return {}
@@ -282,9 +320,8 @@ describe('NotesManagerPage stage 4 revision and attachments groundwork', () => {
     ) as HTMLTextAreaElement
     textarea.setSelectionRange(textarea.value.length, textarea.value.length)
 
-    const input = screen.getByTestId('notes-attachment-input')
     const image = new File(['image-bytes'], 'diagram.png', { type: 'image/png' })
-    fireEvent.change(input, { target: { files: [image] } })
+    chooseFiles(image)
 
     await waitFor(() => {
       expect(textarea.value).toContain(
@@ -297,13 +334,176 @@ describe('NotesManagerPage stage 4 revision and attachments groundwork', () => {
     expect(mockMessageInfo).not.toHaveBeenCalledWith(
       expect.stringContaining('POST /api/v1/notes/{id}/attachments')
     )
-    const uploadCalls = mockBgRequest.mock.calls.filter(([request]) => {
-      const path = String(request?.path || '')
-      const method = String(request?.method || 'GET').toUpperCase()
-      return path === '/api/v1/notes/22/attachments' && method === 'POST'
+    expect(mockBgUpload).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/api/v1/notes/22/attachments',
+      directFile: image,
+      fileFieldName: 'file',
+      headers: { 'X-TLDW-Expected-User-ID': '1' },
+      servicePromptConfig: expect.objectContaining({ serverUrl: 'https://notes.example.test', expectedUserId: 1 }),
+      abortSignal: expect.any(AbortSignal)
+    }))
+  })
+
+  it('keeps edits made while a confirmed attachment is uploading', async () => {
+    const upload = pendingUpload()
+    mockBgUpload.mockReturnValueOnce(upload.promise)
+    renderPage('22')
+    await waitFor(() => expect(noteBody()).toHaveValue('Existing body'))
+    noteBody().setSelectionRange(0, 8)
+    chooseFiles(new File(['image'], 'diagram.png', { type: 'image/png' }))
+    await waitFor(() => expect(mockBgUpload).toHaveBeenCalledTimes(1))
+    fireEvent.change(noteBody(), { target: { value: 'Edited while uploading' } })
+
+    await act(async () => upload.resolve(pngResponse))
+
+    expect(noteBody()).toHaveValue(`Edited while uploading\n${diagramLink}`)
+  })
+
+  it('keeps successful links and explains rejected and unconfirmed files in a partial upload', async () => {
+    mockBgUpload
+      .mockResolvedValueOnce(pngResponse)
+      .mockRejectedValueOnce(Object.assign(new Error('Internal size diagnostic'), { status: 413 }))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    renderPage('22')
+    await waitFor(() => expect(noteBody()).toHaveValue('Existing body'))
+    chooseFiles(
+      new File(['image'], 'diagram.png', { type: 'image/png' }),
+      new File(['large'], 'large.txt'),
+      new File(['unknown'], 'unknown.txt')
+    )
+
+    await waitFor(() => expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('Uploaded one attachment.')))
+    expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('Choose a smaller file.'))
+    expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('before uploading again.'))
+    expect(mockMessageWarning).not.toHaveBeenCalledWith(expect.stringContaining('Internal size diagnostic'))
+    expect(noteBody().value).toContain(diagramLink)
+  })
+
+  it('reports a stored file on the original note without inserting it into the new note', async () => {
+    const upload = pendingUpload()
+    mockBgUpload.mockReturnValueOnce(upload.promise)
+    const view = renderPage('22')
+    await waitFor(() => expect(noteBody()).toHaveValue('Existing body'))
+    chooseFiles(new File(['image'], 'diagram.png', { type: 'image/png' }))
+    await waitFor(() => expect(mockBgUpload).toHaveBeenCalledTimes(1))
+    view.openNote('23')
+    await waitFor(() => expect(noteBody()).toHaveValue('Other body'))
+
+    await act(async () => upload.resolve(pngResponse))
+
+    expect(noteBody()).toHaveValue('Other body')
+    expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('Stage 4 note'))
+    expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('Insert uploaded attachment'))
+  })
+
+  it('does not upload files chosen for a note after switching to another note', async () => {
+    const view = renderPage('22')
+    await waitFor(() => expect(noteBody()).toHaveValue('Existing body'))
+    fireEvent.click(screen.getByTestId('notes-toolbar-attachment'))
+    view.openNote('23')
+    await waitFor(() => expect(noteBody()).toHaveValue('Other body'))
+
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('notes-attachment-input'), {
+        target: { files: [new File(['image'], 'diagram.png', { type: 'image/png' })] }
+      })
     })
-    expect(uploadCalls.length).toBeGreaterThan(0)
-    expect(uploadCalls[0][0]?.body).toBeInstanceOf(FormData)
+
+    expect(mockBgUpload).not.toHaveBeenCalled()
+    expect(mockBgRequest.mock.calls.some(([request]) =>
+      request.method === 'POST' && request.path.endsWith('/attachments')
+    )).toBe(false)
+  })
+
+  it('aborts a pending upload and drops its completion when the account is retired', async () => {
+    const upload = pendingUpload()
+    mockBgUpload.mockReturnValueOnce(upload.promise)
+    renderPage('22')
+    await waitFor(() => expect(noteBody()).toHaveValue('Existing body'))
+    chooseFiles(new File(['image'], 'diagram.png', { type: 'image/png' }))
+    await waitFor(() => expect(mockBgUpload).toHaveBeenCalledTimes(1))
+    const signal = mockBgUpload.mock.calls[0][0].abortSignal
+
+    act(() => {
+      window.dispatchEvent(new Event('tldw:auth-principal-changed'))
+    })
+    await act(async () => upload.resolve(pngResponse))
+
+    expect(signal.aborted).toBe(true)
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
+    expect(mockMessageWarning).not.toHaveBeenCalled()
+    expect(mockMessageError).not.toHaveBeenCalled()
+  })
+
+  it('inserts a previously saved attachment through the note menu', async () => {
+    renderPage('22')
+    await waitFor(() => expect(noteBody()).toHaveValue('Existing body'))
+    noteBody().setSelectionRange(noteBody().value.length, noteBody().value.length)
+    const dialog = await openUploadedAttachments()
+    fireEvent.click(await dialog.findByRole('button', { name: 'diagram.png' }))
+
+    expect(noteBody().value).toContain(diagramLink)
+    expect(mockBgUpload).not.toHaveBeenCalled()
+    expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/api/v1/notes/22/attachments',
+      method: 'GET',
+      headers: { 'X-TLDW-Expected-User-ID': '1' }
+    }))
+  })
+
+  it('offers Retry after a refused attachment list request', async () => {
+    const original = mockBgRequest.getMockImplementation()!
+    let refuseRead = true
+    mockBgRequest.mockImplementation(async (request) => {
+      if (refuseRead && request.path === '/api/v1/notes/22/attachments' && request.method === 'GET') {
+        throw Object.assign(new Error('Private attachment list error'), { status: 403 })
+      }
+      return original(request)
+    })
+    renderPage('22')
+    await waitFor(() => expect(noteBody()).toHaveValue('Existing body'))
+    const dialog = await openUploadedAttachments()
+    const error = await dialog.findByRole('alert')
+    expect(error).toHaveTextContent('Could not load uploaded attachments. Your account does not have permission for this action.')
+    expect(error).not.toHaveTextContent('Private attachment list error')
+    expect(dialog.queryByText('No uploaded attachments.')).not.toBeInTheDocument()
+
+    refuseRead = false
+    fireEvent.click(dialog.getByRole('button', { name: 'Retry' }))
+
+    expect(await dialog.findByRole('button', { name: 'diagram.png' })).toBeEnabled()
+  })
+
+  it('uses the canonical pages when the compatibility list exceeds its limit', async () => {
+    const original = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async (request) => {
+      const path = String(request.path)
+      if (path === '/api/v1/notes/22/attachments') {
+        throw Object.assign(new Error('Private pagination detail'), {
+          status: 409, details: { detail: { error_code: 'notes_attachment_list_requires_pagination' } }
+        })
+      }
+      if (path.startsWith('/api/v1/notes/22/attachments/canonical')) {
+        const cursor = new URL(path, 'https://notes.example.test').searchParams.get('cursor')
+        return cursor
+          ? {
+              items: [{ note_id: '22', file_name: 'report (1).pdf', original_file_name: 'Report.pdf', content_type: 'application/pdf' }],
+              next_cursor: null,
+              has_more: false
+            }
+          : { items: [{ note_id: '22', ...pngResponse }], next_cursor: 'next-page', has_more: true }
+      }
+      return original(request)
+    })
+    renderPage('22')
+    await waitFor(() => expect(noteBody()).toHaveValue('Existing body'))
+    const dialog = await openUploadedAttachments()
+    expect(await dialog.findByRole('button', { name: 'diagram.png' })).toBeEnabled()
+    fireEvent.click(dialog.getByRole('button', { name: 'Load more files' }))
+    fireEvent.click(await dialog.findByRole('button', { name: 'Report.pdf' }))
+
+    expect(noteBody().value).toContain('[Report.pdf](/api/v1/notes/22/attachments/report%20%281%29.pdf)')
+    expect(screen.queryByText(/Private pagination detail/)).not.toBeInTheDocument()
   })
 
   it('saves inserted image attachment markdown with the backend version header', async () => {
@@ -326,9 +526,8 @@ describe('NotesManagerPage stage 4 revision and attachments groundwork', () => {
     ) as HTMLTextAreaElement
     textarea.setSelectionRange(textarea.value.length, textarea.value.length)
 
-    const input = screen.getByTestId('notes-attachment-input')
     const image = new File(['image-bytes'], 'diagram.png', { type: 'image/png' })
-    fireEvent.change(input, { target: { files: [image] } })
+    chooseFiles(image)
 
     await waitFor(() => {
       expect(textarea.value).toContain(

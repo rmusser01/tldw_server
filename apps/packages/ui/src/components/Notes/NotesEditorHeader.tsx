@@ -61,6 +61,7 @@ interface NotesEditorHeaderProps {
   onGenerateFlashcards: () => void
   onCreateStudyPack?: () => void
   onOpenNotesStudio?: () => void
+  onInsertUploadedAttachment?: () => void
   onExport: (format: 'md' | 'json' | 'print') => void
   onSave: () => void
   onSaveAndNew?: () => void
@@ -105,6 +106,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   onGenerateFlashcards,
   onCreateStudyPack,
   onOpenNotesStudio,
+  onInsertUploadedAttachment,
   onExport,
   onSave,
   onSaveAndNew,
@@ -234,6 +236,16 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             defaultValue: 'Open linked conversation'
           }),
           icon: (<LinkIcon className="w-4 h-4" />)
+        })
+      }
+
+      if (onInsertUploadedAttachment) {
+        organizeChildren.push({
+          key: 'insert-uploaded-attachment',
+          label: t('option:notesSearch.insertUploadedAttachment', {
+            defaultValue: 'Insert uploaded attachment'
+          }),
+          disabled: selectedId == null
         })
       }
 
@@ -369,6 +381,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     onSaveAndNew,
     onApplyTemplate,
     onTogglePin,
+    onInsertUploadedAttachment,
+    selectedId,
     t
   ])
 
@@ -403,6 +417,9 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         break
       case 'notes-studio':
         onOpenNotesStudio?.()
+        break
+      case 'insert-uploaded-attachment':
+        onInsertUploadedAttachment?.()
         break
       case 'copy-content':
         onCopy('content')

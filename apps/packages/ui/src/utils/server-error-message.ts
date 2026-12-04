@@ -5,7 +5,7 @@ import type { VoiceConversationRuntimeError } from "@/services/tldw/voice-conver
 import { formatErrorMessage } from "@/utils/format-error-message"
 
 const MAX_ERROR_LENGTH = 220
-type RequestErrorTranslator = (key: string, options: { defaultValue: string }) => string
+type RequestErrorTranslator = (key: string, options: { defaultValue: string; count?: number }) => string
 
 const requestRecoveryCopy = {
   signInAgain: "Sign in again or check your API key in Settings.",
@@ -33,6 +33,9 @@ const requestRecoveryCopy = {
   checkNoteAvailability: "Reload Notes and check whether this note is still available.",
   reloadNoteCollections: "Reload Collections before trying again.",
   reviewNoteCollectionChange: "Reload Collections and check what changed before trying again.",
+  chooseSmallerNoteAttachment: "Choose a smaller file.",
+  chooseNoteAttachment: "Check the file or choose a different one.",
+  reviewNoteAttachmentUpload: "Use Insert uploaded attachment to check before uploading again.",
   allowMicrophone: "Allow microphone access in your browser, then try again.",
   chooseMicrophone: "Connect a microphone or choose another input, then try again.",
   checkMicrophone: "Check the microphone in your device settings, then try again.",
@@ -171,6 +174,36 @@ export const describeAttachmentCheckError = (error: unknown, translate: RequestE
   formatServerRequestErrorToast(error, translate("common:requestError.attachmentCheckFailed", {
     defaultValue: "Could not check this attachment."
   }), translate, "reattach")
+
+const noteAttachmentRefusals = new Set([400, 401, 403, 404, 413, 415, 422, 429])
+
+export const describeNotesAttachmentUploadFailures = (
+  failures: readonly unknown[],
+  translate: RequestErrorTranslator
+): string => {
+  const groups = new Map<RequestRecovery, number>()
+  for (const error of failures) {
+    const { status } = classifyBackendUnreachableError(error)
+    let recovery: RequestRecovery = 'reviewNoteAttachmentUpload'
+    if (status === 413) {
+      recovery = 'chooseSmallerNoteAttachment'
+    } else if (noteAttachmentRefusals.has(status ?? 0) || isRequestConfigScopeChangedError(error)) {
+      const fallback = status === 404 ? 'checkNoteAvailability' : 'chooseNoteAttachment'
+      recovery = getRequestRecovery(error, fallback)
+    }
+    groups.set(recovery, (groups.get(recovery) ?? 0) + 1)
+  }
+  return Array.from(groups, ([recovery, count]) => {
+    const summary = recovery === 'reviewNoteAttachmentUpload'
+      ? translate('option:notesSearch.attachmentUploadUnconfirmed', {
+          count, defaultValue: count === 1 ? 'Could not confirm one upload.' : 'Could not confirm {{count}} uploads.'
+        })
+      : translate('option:notesSearch.attachmentUploadRejected', {
+          count, defaultValue: count === 1 ? 'Could not upload one attachment.' : 'Could not upload {{count}} attachments.'
+        })
+    return `${summary} ${translateRequestRecovery(recovery, translate)}`
+  }).join(' ')
+}
 
 export const describeChatReplySaveError = (
   error: unknown,
