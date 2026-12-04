@@ -73,6 +73,14 @@ offline or self-hosted model deployments.
   `tests/LLM_Local/test_llamacpp_acquisition_api.py`, and
   `tests/LLM_Local/test_llamacpp_acquisition_jobs_worker.py`.
 
+## Local Hugging Face models
+
+`download_model("huggingface", "organization/model")` returns the installed directory. The default directory includes a digest of the full repository identifier. The model list exposes that identifier for inference. Explicit allowed destinations and complete older model directories remain available by path. A qualified Hub name resolves only to its own validated source. Use an absolute or explicitly relative path such as `./group/model` for a nested unmanaged directory.
+
+A download uses a private sibling directory and publishes the complete tokenizer, configuration and weights together. An existing empty destination is accepted when its parent is an allowed staging location. A complete managed installation for the same source is reused. An occupied unmanaged directory, a partial managed installation or a different recorded source produces a download error. Choose a fresh destination to install alongside those files. When a bare managed source shares a name with an older local folder, the list displays the local folder by its absolute path. Native file locks serialize publishers for one destination. A waiter that reaches the lock timeout may retry.
+
+The durable format and legacy adoption policy are recorded in [ADR-122](../../../../Docs/ADR/122-local-hugging-face-model-publication.md).
+
 ## Gotchas
 
 - Local process management is OS- and port-sensitive. Tests should use fakes or
