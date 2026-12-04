@@ -271,3 +271,58 @@ def test_host_respects_runtime_legacy_key_policy(tmp_path, runtime, legacy_allow
     assert (result.returncode == 0) is ok
     assert _value(dest, "SINGLE_USER_API_KEY") == key
     assert key not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("quote", ["", "'", '"'])
+@pytest.mark.parametrize("value", ["canonical", "placeholder"])
+def test_commented_auth_assignments_match_dotenv_at_host_and_entrypoint(tmp_path, monkeypatch, quote, value):
+    from dotenv import dotenv_values
+
+    canonical = "tldw_0123456789ab.fixture-existing-canonical-value"
+    configured = canonical if value == "canonical" else "CHANGE_ME_TO_SECURE_API_KEY"
+    auth_line = (
+        "AUTH_MODE=single_user"
+        if value == "canonical"
+        else f"AUTH_MODE={quote}single_user{quote}  # mode chosen by operator"
+    )
+    key_line = f'SINGLE_USER_API_KEY={quote}{configured}{quote}  # operator\'s "quoted note"'
+    retained_line = "OTHER_SETTING=arbitrary # keep unrelated text"
+    source = f"{auth_line}\n{key_line}\nDATABASE_URL=existing\nTLDW_PRODUCTION=true\n{retained_line}\n"
+    host, entry = tmp_path / "host.env", tmp_path / "entry.env"
+    host.write_text(source)
+    entry.write_text(source)
+    original = dotenv_values(host, interpolate=False)
+    assert original["SINGLE_USER_API_KEY"] == configured and original["AUTH_MODE"] == "single_user"
+    result = _run(_command(host, tmp_path / "missing"), _tools(tmp_path, "python"), tmp_path)
+    assert result.returncode == 0, result.stderr
+    secret = dotenv_values(host, interpolate=False)["SINGLE_USER_API_KEY"]
+    if value == "canonical":
+        assert host.read_text() == source and secret == canonical
+    else:
+        _production_accepts(secret, monkeypatch)
+        assert key_line.replace(configured, secret) in host.read_text()
+    assert auth_line in host.read_text() and retained_line in host.read_text()
+    assert secret not in result.stdout + result.stderr
+    # The probe compares the process credential privately with the dotenv value.
+    process_check = (
+        "import os,sys; from dotenv import dotenv_values; "
+        "from tldw_Server_API.app.core.AuthNZ.api_key_crypto import parse_api_key; "
+        "stored=dotenv_values(os.environ['TLDW_ENV_FILE'],interpolate=False)['SINGLE_USER_API_KEY']; "
+        "sys.exit(0 if os.environ['AUTH_MODE']=='single_user' and parse_api_key(stored) "
+        "and os.environ['SINGLE_USER_API_KEY']==stored else 1)"
+    )
+    child = {
+        "PATH": os.defpath,
+        "HOME": str(tmp_path),
+        "PYTHON_BIN": sys.executable,
+        "TLDW_ENV_FILE": str(entry),
+        "TLDW_RUN_AUTH_INIT_ON_START": "0",
+        "TLDW_AUTH_MARKER_DIR": str(tmp_path / "markers"),
+    }
+    started = _run([shutil.which("sh"), str(ENTRYPOINT), sys.executable, "-c", process_check], child, ROOT)
+    assert started.returncode == 0, started.stderr
+    content = entry.read_text()
+    assert auth_line in content and retained_line in content
+    if value == "canonical":
+        assert key_line in content
+    assert dotenv_values(entry, interpolate=False)["SINGLE_USER_API_KEY"] not in started.stdout + started.stderr
