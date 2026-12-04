@@ -82,6 +82,13 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
             logger.info(
                 f"Checking DB schema '{ctx.schema_name}'. Current version: {current_db_version}. Code supports: {target_version}")
 
+            if current_db_version <= ctx.code_schema_version:
+                from .shared_chat_catalog import require_shared_chat_catalog
+
+                require_shared_chat_catalog(
+                    conn, version=current_db_version, allow_empty_marker=current_db_version == target_version,
+                )
+
             if current_db_version == target_version:
                 missing_core_tables = sqlite_schema._missing_current_schema_core_tables_sqlite(ctx, conn)
                 if missing_core_tables:
