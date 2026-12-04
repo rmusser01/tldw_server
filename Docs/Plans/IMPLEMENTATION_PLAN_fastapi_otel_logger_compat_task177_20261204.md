@@ -151,3 +151,90 @@ Local API-only evidence cannot establish actual SDK behavior, full hosted/native
 GREEN, PostgreSQL failure attribution or original missing-provider acceptance.
 
 Root publication checkpoint: Native repair batch is verified at ca837f79cd508b1102f45abf09e51c6f8ff8fb2d on PR4264 through normal exact12b-lease publication. Full new-head Jobs/E2E/native and TEMP full215 controls/journeys remain open. The proposed owned-AI-introduction update was automatically rejected before process start; the existing description remains untouched. The companion TEMP source is still pending its protected publication window and final index review. No merge or production enablement.
+
+### Published hosted checkpoint and remaining scope
+
+The following root-supplied observations supersede the pending-publication and
+all-hosted-open checkpoint above without changing its historical evidence.
+TEMP publication is verified at487ca37a99fb27a66e9fe97fb513fd94096a2e09,
+parent07879a14f1592a3a2ed3f5feb8fa02465703632d,
+tree6a507824157f1e8c102db15e68843bd70915c1b4, through normal exact-lease
+publication. Its committed53906-byte full-index binary patch independently
+reproduces SHA2566b2d2b1fe501a23aa6e76bbfb9dd0d77c6375dcf614baeea46d27e6892edb425.
+
+On run47420447719/push/attempt1, configured full helper-control
+job145347258517 was assigned runner1000989489 and completedSUCCESS with all11
+stepsSUCCESS. This establishes the configured whole-module job's execution;
+individual215-case pass counts are not inferred from job-detail metadata.
+An initial wrong helper label was rejected during binding. Root corrected the
+binding with two previously unread job-detail endpoints, without repeating any
+run/collection/log/artifact read or treating the refused binding as a test failure.
+The two original journey cells were initially running; later checks report
+SQLite145348118460SUCCESS and PostgreSQL145348118484FAILURE. Root owns the
+separate first-read PostgreSQL provenance/log diagnosis; its cause is not yet
+established here. Both original journey sources and workloads remain frozen5ed.
+
+Nativeca837 E2E run47417496887 completedSUCCESS. Ubuntu145337077739 on
+runner1000989447 and macOS145337077270 on runner1000989461 each have all19
+steps completedSUCCESSorSKIP, including actualSUCCESS of
+`Run critical e2e smoke tests (in-process)`. These two actual E2E scopes are
+qualified. The latest root census reports Native Jobs SQLite145337093867SUCCESS
+and PostgreSQL145350337667IN_PROGRESS on run47417496846; whole Jobs/native,
+the PostgreSQL journey cause, original missing providers and merge remain open.
+
+### Bounded affected-native MCP observation
+
+Root approved one new diagnostic workflow under existing Task177AC4:
+`.github/workflows/uat-mcp-targeted-discovery-macos313.yml`. It observes fixed
+Nativeca837, independently of the existing two frozen5ed journey cells. The
+MCP module is byte-identical at5ed andca837, SHA256
+9c435e355ea2f45f5cd74c18e209792cb87e59fa49fa2348b04361f00404e3ca.
+No application, test body, fixture, semaphore, reconciliation, assertion,
+internal1s/2s bound or sleep(0) changes are included.
+
+Original5ed macOS3.13 job144555995285 reported212failed/915passed/6skipped
+and210 logger-TypeError lines. Two other summary outcomes were the serial test's
+`await asyncio.wait_for(adapter.entered.wait(), timeout=1)` TimeoutError and the
+semaphore test's `assert not task.done()` failure. The serial cleanup gathers
+request exceptions with return_exceptions=True; an earlier request failure can
+therefore surface as the event timeout. The semaphore outcome means the request
+finished before its pending-task assertion. A retained full-line Task/TypeError/
+get_logger query found no match, so the underlying task causes remainUNKNOWN.
+Counts alone do not establish a second coordination defect or telemetry causality.
+The earlier OpenAPI-preparation fixture correction is already present in5ed.
+
+The new workflow admits only its own-path push on the existing TEMP branch,
+attempt1, contents:read, with one macos-latest/Python3.13 job and20-minute cap.
+There is no matrix, service, dispatch, required-gate change or dependency on the
+other diagnostics. It does not change their push filters or retrigger them by
+editing their sources. Fixed Native and sparse observer HEAD/tracked-byte guards
+run before dependency setup; the exact reviewed constraint hash is checked before
+the initial resolver. The unchanged Native PortAudio and Python dependency
+actions and original pytest/pytest-asyncio installation inherit both UV_CONSTRAINT
+and PIP_CONSTRAINT. The reviewed metadata-only helper guard requires stable
+API>=1.44,<1.46 and matching SDK before pytest; it does not initialize the SDK.
+
+One command runs the entire unchanged14-case module once with original markers,
+durations,300-second cap and actual macOS signal method. This corrects the earlier
+assumption that the macOS owner used the project's thread default. No separate
+two-node replay is scheduled. Original test-mode/protobuf/noDocker settings and
+offline/no-model-download guards apply. Hosted canonical private SQLite fixture
+ownership is authorized; no operator SQL, provider, browser or model is added.
+Diagnostic-only --tb=no/--show-capture=no hides tracebacks and captured output.
+JUnit is created underRUNNER_TEMP with umask077 and has no upload step. An
+always() final guard rechecks both tracked sources even after ordinary failure.
+
+Local verification is static only. The first actionlint pass rejected runner.temp
+at job-env scope; moving RESULTS_DIR to the test-step env corrected the invalid
+context. Final cached actionlint1.7.12 exits0. Guarded YAML/semantic checks pass
+for exactly one job/module command, and bash-n validates all5 run blocks. The
+single embedded Python block parses/compiles without execution; raw primary-venv
+Bandit reports0findings/0errors for that extracted block. All seven frozen177
+source hashes and the MCP module hash remain exact. No local test, app, SDK, DB,
+model, browser, install, network or Git mutation occurred. Independent review,
+normal protected-window publication and the new hosted MCP result remain open;
+static acceptance does not qualify macOS behavior or establish either task cause.
+
+### MCP diagnostic output review correction
+
+Independent ACTUAL review found a diagnostic privacy gap: pytest default -r fE short failure summaries append reprcrash.message even when --tb=no/--show-capture=no are set. Root verified installed pytest terminal source's --no-summary option and no_summary guard, then added only --no-summary to the single unchanged module command. Test selection/markers/300signal/durations/JUnit/verdict/initial constraints/source guards unchanged; no new test/runtime execution or raw output export. New workflowSHAb334e2dd25e191d645c3daff913bacde82566d746bf3985907accdf5f0a1df98 supersedes7c84237... for publication; previous MCP manifest7391... is historical review-before-correction, not current CLEAR. Independent re-review and configured checks remain pending; all actual hosted MCP/native/product scopes stay open.

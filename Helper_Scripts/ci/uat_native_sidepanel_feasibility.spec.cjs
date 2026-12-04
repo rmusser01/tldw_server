@@ -9,6 +9,12 @@ const frontendRequire = createRequire(path.join(source, 'apps/tldw-frontend/pack
 const { test, expect, chromium } = frontendRequire('@playwright/test')
 const title = 'opens an actual docked sidepanel through the existing Settings button'
 
+function closedLaunchExceptionClass(error) {
+  let name
+  try { name = error?.name } catch { return 'unclassified' }
+  return ['Error', 'TimeoutError', 'TypeError', 'SyntaxError'].includes(name) ? name : 'unclassified'
+}
+
 test(title, async () => {
   test.setTimeout(180_000)
   const { createArtifactSeal, verifyArtifactSeal } = await import(pathToFileURL(
@@ -28,14 +34,20 @@ test(title, async () => {
     nativeContexts: [], sameUrlTabContexts: 0, nativePageCount: 0, resourceReadbacks: [],
     artifactVerifiedAfter: false, contextClosed: false, pageErrors: 0,
     phase: 'extension-launch',
+    launchObservation: {
+      checkpoint: 'not-started', outcome: 'pending', exceptionClass: 'none', contextReturned: false,
+    },
   }
   let context
   try {
+    receipt.launchObservation.checkpoint = 'persistent-context'
     context = await chromium.launchPersistentContext(process.env.UAT_NATIVE_PROFILE, {
       channel: 'chromium', headless: false, viewport: null,
       ignoreDefaultArgs: ['--disable-extensions'],
       args: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`],
     })
+    receipt.launchObservation.contextReturned = true
+    receipt.launchObservation.checkpoint = 'page-observers'
     const observedPages = new WeakSet()
     const observeErrors = page => {
       if (observedPages.has(page)) return
@@ -44,15 +56,24 @@ test(title, async () => {
     }
     context.pages().forEach(observeErrors)
     context.on('page', observeErrors)
+    receipt.launchObservation.checkpoint = 'extension-worker'
     const worker = context.serviceWorkers().find(row => row.url().startsWith('chrome-extension://')) ||
       await context.waitForEvent('serviceworker', { timeout: 30_000 })
+    receipt.launchObservation.checkpoint = 'extension-identity'
     const extensionId = new URL(worker.url()).host
     expect(extensionId).toMatch(/^[a-p]{32}$/)
     receipt.extensionId = extensionId
     const origin = `chrome-extension://${extensionId}`
+    receipt.launchObservation.checkpoint = 'manifest-file'
     const manifest = JSON.parse(readFileSync(path.join(extensionDir, 'manifest.json'), 'utf8'))
-    expect(await worker.evaluate(() => chrome.runtime.getManifest())).toEqual(manifest)
+    receipt.launchObservation.checkpoint = 'manifest-readback'
+    const observedManifest = await worker.evaluate(() => chrome.runtime.getManifest())
+    receipt.launchObservation.checkpoint = 'manifest-match'
+    expect(observedManifest).toEqual(manifest)
+    receipt.launchObservation.checkpoint = 'options-page'
     const options = await context.newPage()
+    receipt.launchObservation.checkpoint = 'ready'
+    receipt.launchObservation.outcome = 'passed'
     receipt.phase = 'settings-ui'
     await options.goto(`${origin}/options.html#/settings`, { waitUntil: 'domcontentloaded', timeout: 15_000 })
     const button = options.getByRole('button', { name: 'Switch to Sidebar', exact: true })
@@ -121,6 +142,12 @@ test(title, async () => {
     receipt.resourceReadbacks = readbacks
     expect(receipt.pageErrors).toBe(0)
     receipt.phase = 'complete'
+  } catch (error) {
+    if (receipt.launchObservation.outcome !== 'passed') {
+      receipt.launchObservation.outcome = 'failed'
+      receipt.launchObservation.exceptionClass = closedLaunchExceptionClass(error)
+    }
+    throw error
   } finally {
     try {
       if (context) await context.close()

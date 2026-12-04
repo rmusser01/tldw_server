@@ -20,6 +20,42 @@ SOURCE_SHA = "5ed9317ce0a8b82dd20a65cf2ecff777718ca963"
 DIAGNOSTIC_REF = "refs/heads/codex/uat390-391-controlled-qualification-20261203"
 CASE_FILE = "uat_native_sidepanel_feasibility.spec.cjs"
 CASE_TITLE = "opens an actual docked sidepanel through the existing Settings button"
+LAUNCH_CHECKPOINTS = {
+    "not-started",
+    "persistent-context",
+    "page-observers",
+    "extension-worker",
+    "extension-identity",
+    "manifest-file",
+    "manifest-readback",
+    "manifest-match",
+    "options-page",
+    "ready",
+}
+LAUNCH_EXCEPTION_CLASSES = {"none", "Error", "TimeoutError", "TypeError", "SyntaxError", "unclassified"}
+
+
+def public_launch_observation(data: object) -> dict:
+    """Project only finite launch labels; never copy private error details."""
+    if not isinstance(data, dict):
+        return {"availability": "invalid"}
+    if "launchObservation" not in data:
+        return {"availability": "missing"}
+    observed = data["launchObservation"]
+    if (
+        not isinstance(observed, dict)
+        or set(observed) != {"checkpoint", "outcome", "exceptionClass", "contextReturned"}
+        or type(observed["contextReturned"]) is not bool
+    ):
+        return {"availability": "invalid"}
+    for field, allowed in (
+        ("checkpoint", LAUNCH_CHECKPOINTS),
+        ("outcome", {"pending", "passed", "failed"}),
+        ("exceptionClass", LAUNCH_EXCEPTION_CLASSES),
+    ):
+        if not isinstance(observed[field], str) or observed[field] not in allowed:
+            return {"availability": "invalid"}
+    return {"availability": "present", **observed}
 
 
 def validate_admission(event: str, ref: str, attempt: str, head: str, dirty: str) -> None:
@@ -78,8 +114,17 @@ def validate_native(data: dict) -> None:
         "pageErrors",
         "phase",
         "nativePageCount",
+        "launchObservation",
     }:
         raise ValueError("Unexpected native receipt fields")
+    if public_launch_observation(data) != {
+        "availability": "present",
+        "checkpoint": "ready",
+        "outcome": "passed",
+        "exceptionClass": "none",
+        "contextReturned": True,
+    }:
+        raise ValueError("Native launch did not prove a returned context and completed setup")
     extension = data.get("extensionId", "")
     if not re.fullmatch("[a-p]{32}", extension):
         raise ValueError("Invalid extension identity")
@@ -159,6 +204,7 @@ def main() -> None:
         "certifiesRelease": False,
         "feasibilityPassed": False,
         "sourceSha": SOURCE_SHA,
+        "launchObservation": {"availability": "missing"},
     }
     output = Path(os.environ["UAT_CAPSULE_DIR"]).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -237,7 +283,11 @@ def main() -> None:
             exitcode = process.wait(timeout=240)
             capsule["browserExit"] = exitcode
             if receipt.is_file():
+                capsule["launchObservation"] = {"availability": "invalid"}
                 raw = json.loads(receipt.read_text(encoding="utf-8"))
+                capsule["launchObservation"] = public_launch_observation(raw)
+                if not isinstance(raw, dict):
+                    raise ValueError("Invalid native receipt")
                 stages = {
                     "extension-launch",
                     "settings-ui",

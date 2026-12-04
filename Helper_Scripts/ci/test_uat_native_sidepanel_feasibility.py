@@ -3,6 +3,7 @@
 import copy
 import importlib.util
 import itertools
+import json
 import unittest
 from pathlib import Path
 
@@ -10,6 +11,11 @@ DRIVER = Path(__file__).with_name("uat_native_sidepanel_feasibility.py")
 SPEC = importlib.util.spec_from_file_location("native_sidepanel_gate", DRIVER)
 gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(gate)
+
+
+def launch_observation():
+    """Return synthetic completed setup metadata, never a native-run claim."""
+    return {"checkpoint": "ready", "outcome": "passed", "exceptionClass": "none", "contextReturned": True}
 
 
 def native_receipt():
@@ -50,6 +56,7 @@ def native_receipt():
         "contextClosed": True,
         "pageErrors": 0,
         "phase": "complete",
+        "launchObservation": launch_observation(),
     }
 
 
@@ -199,6 +206,145 @@ class NativeAdmissionTests(unittest.TestCase):
             data["resourceReadbacks"].append({"path": bad_path, "sha256": "d" * 64})
             with self.assertRaises(ValueError):
                 gate.validate_native(data)
+
+
+class NativeLaunchObservationTests(unittest.TestCase):
+    def test_completed_launch_observation_preserves_native_admission(self):
+        data = native_receipt()
+        gate.validate_native(data)
+        self.assertEqual(gate.public_launch_observation(data), {"availability": "present", **launch_observation()})
+
+    def test_native_completion_requires_a_launch_observation(self):
+        data = native_receipt()
+        del data["launchObservation"]
+        with self.assertRaises(ValueError):
+            gate.validate_native(data)
+
+    def test_missing_and_malformed_observations_have_closed_dispositions(self):
+        self.assertEqual(gate.public_launch_observation({}), {"availability": "missing"})
+        for value in [None, False, [], "private-value", {}, {"checkpoint": "ready"}]:
+            with self.subTest(value=value):
+                self.assertEqual(
+                    gate.public_launch_observation({"launchObservation": value}), {"availability": "invalid"}
+                )
+        for receipt in [None, False, [], "private-value"]:
+            with self.subTest(receipt=receipt):
+                self.assertEqual(gate.public_launch_observation(receipt), {"availability": "invalid"})
+
+    def test_unknown_private_fields_and_invalid_types_are_never_copied(self):
+        private = "synthetic-private-message-stack-path-and-arguments"
+        for field, value in [
+            ("checkpoint", private),
+            ("outcome", private),
+            ("exceptionClass", private),
+            ("exceptionClass", private * 1024),
+            ("contextReturned", private),
+            ("contextReturned", 1),
+            ("contextReturned", None),
+            ("checkpoint", []),
+            ("outcome", {}),
+            ("exceptionClass", []),
+            ("privateBody", private),
+        ]:
+            with self.subTest(field=field):
+                data = native_receipt()
+                data["launchObservation"][field] = value
+                observed = gate.public_launch_observation(data)
+                self.assertEqual(observed, {"availability": "invalid"})
+                self.assertNotIn(private, json.dumps(observed))
+                with self.assertRaises(ValueError):
+                    gate.validate_native(data)
+
+    def test_failed_checkpoints_remain_closed_observations_and_cannot_qualify(self):
+        for checkpoint in [
+            "not-started",
+            "persistent-context",
+            "page-observers",
+            "extension-worker",
+            "extension-identity",
+            "manifest-file",
+            "manifest-readback",
+            "manifest-match",
+            "options-page",
+        ]:
+            for exception in ["Error", "TimeoutError", "TypeError", "SyntaxError", "unclassified"]:
+                with self.subTest(checkpoint=checkpoint, exception=exception):
+                    observed = {
+                        "checkpoint": checkpoint,
+                        "outcome": "failed",
+                        "exceptionClass": exception,
+                        "contextReturned": checkpoint not in {"not-started", "persistent-context"},
+                    }
+                    data = native_receipt()
+                    data["launchObservation"] = observed
+                    self.assertEqual(gate.public_launch_observation(data), {"availability": "present", **observed})
+                    with self.assertRaises(ValueError):
+                        gate.validate_native(data)
+
+    def test_native_completion_requires_every_success_observation(self):
+        for field, value in [
+            ("checkpoint", "options-page"),
+            ("outcome", "pending"),
+            ("outcome", "failed"),
+            ("exceptionClass", "Error"),
+            ("exceptionClass", "unclassified"),
+            ("contextReturned", False),
+        ]:
+            with self.subTest(field=field, value=value):
+                data = native_receipt()
+                data["launchObservation"][field] = value
+                with self.assertRaises(ValueError):
+                    gate.validate_native(data)
+
+    def test_actual_spec_records_operation_boundaries_and_rethrows_without_private_output(self):
+        source = DRIVER.with_suffix(".spec.cjs").read_text(encoding="utf-8")
+        operations = [
+            "checkpoint = 'persistent-context'",
+            "context = await chromium.launchPersistentContext(",
+            "contextReturned = true",
+            "checkpoint = 'page-observers'",
+            "context.pages().forEach(observeErrors)",
+            "checkpoint = 'extension-worker'",
+            "const worker = context.serviceWorkers()",
+            "checkpoint = 'extension-identity'",
+            "const extensionId = new URL(worker.url()).host",
+            "checkpoint = 'manifest-file'",
+            "const manifest = JSON.parse(",
+            "checkpoint = 'manifest-readback'",
+            "const observedManifest = await worker.evaluate(",
+            "checkpoint = 'manifest-match'",
+            "expect(observedManifest).toEqual(manifest)",
+            "checkpoint = 'options-page'",
+            "const options = await context.newPage()",
+            "checkpoint = 'ready'",
+            "receipt.launchObservation.outcome = 'passed'",
+            "receipt.phase = 'settings-ui'",
+        ]
+        positions = [source.index(operation) for operation in operations]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(source.count("contextReturned = true"), 1)
+        self.assertIn("if (receipt.launchObservation.outcome !== 'passed')", source)
+        self.assertIn("receipt.launchObservation.exceptionClass = closedLaunchExceptionClass(error)", source)
+        self.assertIn("throw error\n  } finally {", source)
+        self.assertNotRegex(source, r"\.(?:message|stack)\b")
+
+    def test_wrapper_projects_before_nonzero_refusal_and_keeps_original_runtime_contract(self):
+        source = DRIVER.read_text(encoding="utf-8")
+        self.assertLess(
+            source.index('capsule["launchObservation"] = public_launch_observation(raw)'),
+            source.index("if exitcode != 0:"),
+        )
+        self.assertIn('"launchObservation": {"availability": "missing"}', source)
+        self.assertIn('capsule["launchObservation"] = {"availability": "invalid"}', source)
+        self.assertIn("exitcode = process.wait(timeout=240)", source)
+        spec = DRIVER.with_suffix(".spec.cjs").read_text(encoding="utf-8")
+        self.assertEqual(spec.count("chromium.launchPersistentContext("), 1)
+        self.assertIn("channel: 'chromium', headless: false, viewport: null", spec)
+        self.assertIn("ignoreDefaultArgs: ['--disable-extensions']", spec)
+        self.assertIn("test.setTimeout(180_000)", spec)
+        self.assertNotIn("context.addInitScript(", spec)
+        self.assertNotIn("chrome.storage.", spec)
+        self.assertNotIn("sidePanel.open(", spec)
 
 
 if __name__ == "__main__":

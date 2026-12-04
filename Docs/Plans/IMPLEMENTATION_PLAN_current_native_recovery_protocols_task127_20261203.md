@@ -12,6 +12,8 @@
 
 **First-gate source checkpoint:** The bounded unit now exists in four disjoint files: .github/workflows/uat-native-sidepanel-feasibility.yml; Helper_Scripts/ci/uat_native_sidepanel_feasibility.py; Helper_Scripts/ci/uat_native_sidepanel_feasibility.spec.cjs; Helper_Scripts/ci/test_uat_native_sidepanel_feasibility.py. It uses the existing Playwright framework and artifact-integrity API with a stdlib-only ownership/receipt wrapper patterned on the existing hosted diagnostic. It does not import/start the application, provider or official database fixtures. The source checkout is exact5ed; the diagnostic is separately pinned to its push SHA and the existing temporary branch, with disjoint paths/concurrency. One case, workers1/retries0,180000ms, headed Chromium/Xvfb; no private Playwright API or tab/storage/config fallback.
 
+**Current addendum:** The original first hosted feasibility attempt failed. Root has approved only the bounded closed launch-observation repair below; the original source review/hashes remain historical. New independent review and a genuinely new semantic hosted diagnostic are required. Later provider/protocol implementation remains held.
+
 ## ADR check
 
 ADR required: no. This adds bounded test evidence without a new durable architecture or admission rule. Preserve ADR-025/030 provider/egress boundaries, ADR-049 history ownership and ADR-059/084 official task editing/unique IDs. Original UAT261/352/375/413/415 findings and full release requirements keep their existing acceptance criteria.
@@ -48,7 +50,7 @@ Official documentation:
 
 The final source audit confirms build-with-profile.mjs selects .output/chrome-mv3 as its canonical Chrome artifact and exports it to build/chrome-mv3. The actual Settings button awaits three setSetting writes, then openSidepanel uses tabs.query before sidePanel.open. User-gesture survival is therefore a real unexecuted feasibility risk; no production patch, direct evaluate opening or gesture workaround is included. Missing Settings or actionable SIDE_PANEL fails honestly. Read-only manifest/resource byte matching and before/after seals are artifact integrity evidence, not proof of every executed module or any application/model workflow.
 
-### Local evidence and independent-review boundary
+### Original first-unit local evidence and independent review (historical)
 
 - APPENV Python3.12.13 stdlib unittest:8tests PASS in0.001s, natural0; no app imports, browser, server, service, model, database or listener. The initial preimplementation command failed because the new module did not yet exist; this is new-module readiness RED, not an application/native causal failure.
 - Actual in-memory guard removals independently fail the retained controls: native SIDE_PANEL-kind removal1failure; source-clean completion guard removal1failure; skipped/failed result-status removal2failures. Each mutation naturally exits1. These overlap the same tests and are not additional native cases.
@@ -61,6 +63,121 @@ Frozen runtime scope before final review (SHA256): workflow2733746a05eca17101395
 Root independent actual source/security review of this first unit is now **CLEAR** on those four hashes. Root read the complete helper/spec/tests/workflow and connected production Settings/sidebar/build/artifact sources, and verified the official Chrome SIDE_PANEL context/document/window schema and supported Playwright bundled-Chromium/persistent/headed APIs. Actual Page exposure and user-gesture survival remain unobserved and fail closed. The five raw LOW Bandit subprocess findings are reviewed expected bounded findings, with no MEDIUM/HIGH/errors/suppressions; no zero-finding claim. Root started no backend/provider/runtime/OS setting/local browser. Readback/seal limits remain explicit and do not establish original-model or whole-application acceptance.
 
 This review authorizes handoff of the first feasibility unit for root staging/publication only. All actual hosted/protocol ACs remain open; later /props and four-scene implementation remain held until an actual native feasibility result and further root authorization. The plan remains retained and no stage depending on those outcomes is marked complete. No additional runtime source edit or test run is requested after this review.
+
+### Retained hosted failure and approved closed launch-observation repair
+
+The official Task127 record retains the first genuine failure without rereading
+its logs or artifact: run47279842275/head953660261d0694298811387723dcbd499f3801cb,
+push/attempt1, application5ed, job144862477447/runner1000986117. The actual native
+case failed07:23:05–07:23:10UTC. Complete2annotations/1page SHA256
+`7cc32c8c5fc7ce1ba8363e382ab98b052c244aa9a49104b06042f1b198cab84b`;
+once-consumed436807B/2493-line log SHA256
+`d31f28bff56b25c96c3ea9fd2c001a06121f6828feb05990ff3aff18330b7d9e`;
+artifact15819800864 ZIP513B SHA256
+`e1abfe9fe0035052538fe656cd8bc14bfe3e9936bad469595cc3018de96555ca`;
+601B capsule SHA256 `e048c1a8e9ebe79a17bdae9f5a23c14746f30ef5d294d0662261dda07f840767`.
+These identities are reused from the canonical record, not newly fetched evidence.
+
+That capsule reports browserExit1, browser/ValueError failure, extension-launch,
+zero SIDE_PANEL contexts/pages, contextClosed/artifactVerifiedAfter/groupGone and
+both source-clean flags true; feasibility/native-UAT/release flags remain false.
+The old phase covered persistent launch, page observers, worker discovery,
+extension identity, local manifest parsing, runtime manifest readback/comparison
+and Options-page creation. `contextClosed=true` was also set when no context had
+returned. Neither a successful browser-context return nor the underlying failure
+mechanism can be inferred. The private launch cause remains **UNKNOWN**. No old
+private output is recovered, and no browser-policy, tab or production workaround
+is introduced.
+
+Root approved this observability-only source scope: the existing browser spec,
+Python helper and pure tests, this own plan and the official task. The surface
+workflow remains byte exact. No later scenes, provider fixture, dependency,
+application or durable architecture rule changes; the ADR assessment above holds.
+
+The existing receipt now adds exactly four closed `launchObservation` fields:
+
+- `checkpoint`: `not-started`, `persistent-context`, `page-observers`,
+  `extension-worker`, `extension-identity`, `manifest-file`, `manifest-readback`,
+  `manifest-match`, `options-page` or `ready`.
+- `outcome`: `pending`, `passed` or `failed`.
+- `exceptionClass`: `none`, `Error`, `TimeoutError`, `TypeError`, `SyntaxError`
+  or `unclassified`.
+- `contextReturned`: an actual boolean, initialized false and set true only
+  immediately after the unchanged `launchPersistentContext` call resolves.
+
+Source checkpoints surround only the existing setup operations. Manifest readback
+is assigned to one local value before the same equality assertion so evaluation
+and comparison failures have separate labels. A catch records a closed exception
+name only while setup is incomplete and rethrows the exact error. Its classifier
+reads only the error name, catches an unsafe name getter as unclassified, and
+never inspects message, stack, private output, paths or arguments. Errors after
+setup retain the passed launch observation and the existing later-phase label.
+The original context-close/seal/final-receipt logic remains unchanged.
+
+Python projects only exact field sets, finite string labels and a real boolean.
+The public form adds `availability=present`; absent fields instead produce only
+`availability=missing`, and malformed/unknown/private/extra fields produce only
+`availability=invalid`. The capsule begins missing and becomes invalid before
+JSON parsing, so a missing or malformed final receipt cannot imply a returned
+context. A non-object JSON receipt raises a constant failure without copying it.
+Projection occurs before the original nonzero-exit refusal. Native validation
+additionally requires ready/passed/true/none, plus every existing native, Page,
+no-TAB, report, identity, artifact, source and owned-cleanup requirement.
+
+No launch option, profile, environment allowlist, user gesture, browser API,
+artifact or loaded-source assertion is replaced. Keep one case/workers1/retries0,
+the180000ms case/240s wrapper, existing30s worker and15s UI waits,6-minute step,
+35-minute job and original10s cleanup/group checks. There is no new wait,
+deadline, retry, backend, sidepanel-tab, storage/config injection, fallback or
+private Playwright driver. Context return alone never proves a native panel.
+
+Bounded local evidence under `/private/tmp/task127-launch-observation.XWT0iW/`:
+
+- Original stdlib unittest scope:8PASS/0.003s/natural0. Two new actual-validator
+  receipt-contract controls then give genuine RED:2tests,1FAIL+1ERROR/0.001s/
+  natural1. The old helper accepted absent launch proof and rejected the new
+  completed-observation format. The latter is a real validator error, not a
+  missing-module readiness failure or reproduction of the old browser cause.
+- Final entire pure module:16PASS/0.007s/natural0, no skips. These are the original
+  eight test methods plus eight launch-contract/privacy/source controls, not
+  sixteen native cases. They cover every success field, failed checkpoints,
+  closed exception classes, absent/null/false/malformed receipts, unhashable or
+  oversized private labels, extra fields and no context-return implication.
+- Two controls statically inspect the actual spec/wrapper for operation order,
+  exact rethrow, name-only privacy and retained runtime constraints. They do not
+  execute JavaScript or establish Playwright/native behavior. Node `--check`
+  parses the CJS only; no SDK, application, browser, backend, service, listener,
+  dependency installation, download or model runtime was started.
+- APPENV Python3.12 compilation without source imports, scoped Ruff, single-file
+  Black120 checks and Node syntax all exit0. One new long test assertion was
+  formatted before the final16-case verification. Workflow unchanged, so no new
+  workflow/actionlint claim is made.
+- Raw Bandit baseline/current both exit1 with the same5LOW findings:1B404 import
+  and4B603 existing shell-free owned Git/node calls. Fingerprints match after
+  line-offset normalization; new findings, MEDIUM/HIGH, errors, nosec and skipped
+  checks all zero. Pure tests have zero findings. No suppression was introduced.
+- Exact whole-byte inverses restore all three original runtime sources. The
+  original eight-method admission class and unchanged admission/report/completion
+  helper ASTs are exact. The same14 CJS `expect` calls remain; reversing only the
+  temporary manifest-value factoring restores its original inline comparison.
+  Original launch arguments, source5ed, budgets, verdicts and workflow are exact.
+
+Final candidate source hashes (SHA256): helper
+`6ea5854f61a381a6d42ca0e8d940f8f6e8fcaf224fe645b7aa019f28e85652bd`;
+spec `9984e116a3876cf197f94671750e8f17639eac009a5dafce44159e86eeea2974`;
+pure tests `bd255e30e90556016d471281a2f9ef3e0d696732830d2ef027cf3208bfe9fd46`.
+Unchanged workflow remains `2733746a05eca171013958468a92d09cac4845f396b8ea5e7fbe240927070bc1`.
+Independent actual/index review, normal new-head diagnostic publication and the
+actual new hosted native feasibility case remain root-owned and pending. This
+candidate does not convert the retained failure into a pass or qualify any later
+scene, original unavailable provider/input or full release outcome.
+
+Task177 integration is held for future backend-bearing Task127 publication:
+initial normal frozen-source resolution must consume its reviewed
+`opentelemetry-api>=1.44.0,<1.46.0` constraint and reject incompatible/mismatched
+actual API/SDK metadata before official provisioning. Do not post-install
+downgrade or edit application5ed. The current surface-only workflow installs no
+backend and needs no such change; no Task177 file was edited for this repair.
 
 ## Stage 2: Add focused fixture/admission controls after approval
 **Goal:** Establish independently named current fixtures and meaningful failure controls without weakening application boundaries.
