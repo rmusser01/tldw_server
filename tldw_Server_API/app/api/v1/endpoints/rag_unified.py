@@ -1466,11 +1466,6 @@ async def source_health_endpoint(
 
     Simply set any feature parameter to enable it. All parameters are optional
     except the query itself.
-
-    Agentic search returns an empty document list and no answer when the selected sources have no matches.
-    A retrieval failure with no usable evidence returns HTTP 503 with error code `document_retrieval_failed`.
-    If some sources return evidence, the response retains their results and reports failed sources in
-    `metadata.source_status`.
     """,
     response_description="Search results with all requested features applied",
     dependencies=[
