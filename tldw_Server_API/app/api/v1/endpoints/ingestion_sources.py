@@ -43,7 +43,6 @@ from tldw_Server_API.app.core.Ingestion_Sources.service import (
     list_sources_by_user,
     list_source_items,
     update_source_item_state,
-    update_source_snapshot,
     validate_source_sink_pair,
 )
 from tldw_Server_API.app.core.exceptions import IngestionSourceValidationError
@@ -598,7 +597,7 @@ async def _commit_archive_upload(db_pool, *, user_id, source_id, staged_upload, 
                 checksum=str(staged_upload["checksum"]),
             )
             artifact_storage_path = str(artifact.get("storage_path") or "")
-            await update_source_snapshot(
+            await _service.update_source_snapshot(
                 db,
                 snapshot_id=int(snapshot["id"]),
                 summary={"artifact_id": int(artifact["id"])},

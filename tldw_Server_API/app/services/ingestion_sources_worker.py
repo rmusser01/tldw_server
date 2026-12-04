@@ -612,19 +612,21 @@ async def _process_archive_job(jm, *, pool, source, snapshot_id, jid, lease_id, 
         raise
     except _NONCRITICAL_EXCEPTIONS:
         if stage:
-            async with pool.transaction() as db:
-                current = await lock_archive_source(db, source_id=source_id, user_id=user_id)
-                owned = await _owned_archive_snapshot(db, source_id, stage["id"])
-                if current and owned["status"] in {"staged", "pending_enqueue"}:
-                    await update_source_snapshot(db, snapshot_id=stage["id"], status="failed",
-                                                 summary={"error": _SYNC_FAILURE_ERROR_LABEL})
-                    if artifact:
-                        await update_source_artifact(db, artifact_id=artifact["id"], status="failed")
-                    if (current.get("active_job_id") in (None, "", str(jid))
-                            and stage["id"] > (current.get("last_successful_snapshot_id") or 0)):
-                        await start_source_sync_job(db, source_id=source_id, job_id=str(jid))
-                        await finish_source_sync_job(db, source_id=source_id, job_id=str(jid), outcome="failure",
-                                                     error=_SYNC_FAILURE_ERROR_LABEL)
+            with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
+                async with pool.transaction() as db:
+                    current = await lock_archive_source(db, source_id=source_id, user_id=user_id)
+                    if current:
+                        owned = await _owned_archive_snapshot(db, source_id, stage["id"])
+                        if owned["status"] in {"staged", "pending_enqueue"}:
+                            await update_source_snapshot(db, snapshot_id=stage["id"], status="failed",
+                                                         summary={"error": _SYNC_FAILURE_ERROR_LABEL})
+                            if artifact:
+                                await update_source_artifact(db, artifact_id=artifact["id"], status="failed")
+                            if (current.get("active_job_id") in (None, "", str(jid))
+                                    and stage["id"] > (current.get("last_successful_snapshot_id") or 0)):
+                                await start_source_sync_job(db, source_id=source_id, job_id=str(jid))
+                                await finish_source_sync_job(db, source_id=source_id, job_id=str(jid), outcome="failure",
+                                                             error=_SYNC_FAILURE_ERROR_LABEL)
         jm.fail_job(jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, **ack)
         return
     # A lost queue acknowledgement never invalidates an already committed receipt.
