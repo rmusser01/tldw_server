@@ -2947,6 +2947,42 @@ async def bulk_entry_operations(
 # ========================================================================
 
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_TEXT_CHUNK_TYPES = frozenset({b"tEXt", b"zTXt", b"iTXt"})
+_PNG_CARD_TEXT_KEYWORDS = frozenset({"chara", "character", "ccv3"})
+
+
+def _rewrite_png_with_chara_chunk(image_data: bytes, text_chunk: bytes) -> Optional[bytes]:
+    """Strip prior character-card text chunks and insert *text_chunk* before IEND."""
+    if not image_data.startswith(_PNG_SIGNATURE):
+        return None
+    chunks = [_PNG_SIGNATURE]
+    pos = len(_PNG_SIGNATURE)
+    total = len(image_data)
+    while pos + 8 <= total:
+        length = struct.unpack(">I", image_data[pos : pos + 4])[0]
+        chunk_type = image_data[pos + 4 : pos + 8]
+        data_start = pos + 8
+        data_end = data_start + length
+        chunk_end = data_end + 4
+        if chunk_end > total:
+            return None
+        if chunk_type == b"IEND":
+            if length != 0:
+                return None
+            chunks.append(text_chunk)
+            chunks.append(image_data[pos:chunk_end])
+            return b"".join(chunks)
+        if chunk_type in _PNG_TEXT_CHUNK_TYPES:
+            keyword = image_data[data_start:data_end].partition(b"\x00")[0].decode("latin-1").lower()
+            if keyword in _PNG_CARD_TEXT_KEYWORDS:
+                pos = chunk_end
+                continue
+        chunks.append(image_data[pos:chunk_end])
+        pos = chunk_end
+    return None
+
+
 def _encode_png_with_chara_metadata(
     image_data: Optional[bytes],
     card_json: str,
@@ -2968,7 +3004,7 @@ def _encode_png_with_chara_metadata(
 
     # Public avatar ingestion normally stores WebP. Preserve its pixels when
     # the requested card carrier is PNG, retaining the fallback for invalid images.
-    if image_data and not image_data.startswith(b"\x89PNG\r\n\x1a\n"):
+    if image_data and not image_data.startswith(_PNG_SIGNATURE):
         try:
             with Image.open(io.BytesIO(image_data)) as source, io.BytesIO() as converted:
                 with source.convert("RGBA") as rgba:
@@ -2977,15 +3013,13 @@ def _encode_png_with_chara_metadata(
         except (OSError, ValueError, Image.DecompressionBombError):
             image_data = None
 
-    if image_data and image_data[:8] == b"\x89PNG\r\n\x1a\n":
-        # Insert tEXt chunk before the IEND chunk (last 12 bytes of a valid PNG).
-        iend_pos = image_data.rfind(b"IEND")
-        if iend_pos >= 4:
-            iend_start = iend_pos - 4  # length field is 4 bytes before type
-            return image_data[:iend_start] + text_chunk + image_data[iend_start:]
+    if image_data:
+        rewritten = _rewrite_png_with_chara_chunk(image_data, text_chunk)
+        if rewritten is not None:
+            return rewritten
 
     # Fallback: generate a minimal 1x1 transparent PNG.
-    png_header = b"\x89PNG\r\n\x1a\n"
+    png_header = _PNG_SIGNATURE
 
     # IHDR chunk
     ihdr_data = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)  # 1x1 RGBA

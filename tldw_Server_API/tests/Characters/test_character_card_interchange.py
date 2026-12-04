@@ -249,7 +249,8 @@ def test_png_export_preserves_normal_uploaded_carrier_and_is_importable(database
         other.close_all_connections()
 
 
-def test_reexported_png_import_reads_the_current_card(database, tmp_path):
+@pytest.mark.parametrize("prior_key", ["chara", "character"])
+def test_reexported_png_import_reads_the_current_card(database, tmp_path, prior_key):
     from PIL.PngImagePlugin import PngInfo
 
     previous = {
@@ -257,8 +258,10 @@ def test_reexported_png_import_reads_the_current_card(database, tmp_path):
         "spec_version": "2.0",
         "data": {"name": "Previous", "description": "Old", "first_mes": "Before"},
     }
+    previous_b64 = base64.b64encode(json.dumps(previous).encode()).decode()
     metadata = PngInfo()
-    metadata.add_text("chara", base64.b64encode(json.dumps(previous).encode()).decode())
+    metadata.add_text(prior_key, previous_b64)
+    metadata.add_itxt("CCV3", previous_b64)
     metadata.add_text("Attribution", "Artist")
     buf = io.BytesIO()
     with Image.new("RGB", (3, 2), (24, 72, 162)) as image:
@@ -269,12 +272,55 @@ def test_reexported_png_import_reads_the_current_card(database, tmp_path):
         with _client(database) as old, _client(other) as fresh:
             response = old.get(f"{PREFIX}/{cid}/export", params={"format": "png"})
             assert response.status_code == 200, response.text  # nosec B101 - pytest assertion
+            assert previous_b64.encode("ascii") not in response.content  # nosec B101 - pytest assertion
+            assert _embedded(response.content)["data"]["name"] == "Current"  # nosec B101 - pytest assertion
             new_id = _import(fresh, response.content, "edited.png", "image/png")
             assert fresh.get(f"{PREFIX}/{new_id}").json()["name"] == "Current"  # nosec B101 - pytest assertion
             with Image.open(io.BytesIO(response.content)) as image:
                 assert image.info["Attribution"] == "Artist"  # nosec B101 - pytest assertion
+                assert "character" not in image.info and "CCV3" not in image.info  # nosec B101 - pytest assertion
     finally:
         other.close_all_connections()
+
+
+def test_png_encoder_strips_card_text_chunks_and_falls_back_on_malformed_png():
+    import struct
+
+    from PIL.PngImagePlugin import PngInfo
+
+    stale = base64.b64encode(json.dumps({"data": {"name": "StaleSecret"}}).encode()).decode()
+    metadata = PngInfo()
+    metadata.add_text("Chara", stale)
+    metadata.add_text("Character", stale, zip=True)
+    metadata.add_itxt("ccv3", stale)
+    metadata.add_text("Attribution", "Artist")
+    buf = io.BytesIO()
+    with Image.new("RGB", (3, 2), (24, 72, 162)) as image:
+        image.save(buf, format="PNG", pnginfo=metadata)
+
+    card_json = json.dumps({"spec": "chara_card_v2", "spec_version": "2.0", "data": {"name": "Fresh"}})
+    reencoded = endpoint._encode_png_with_chara_metadata(buf.getvalue(), card_json)
+    assert stale.encode("ascii") not in reencoded  # nosec B101 - pytest assertion
+
+    # Walk PNG chunks to verify only one card text chunk remains and non-card text is kept.
+    text_keywords = []
+    pos = 8
+    while pos + 8 <= len(reencoded):
+        length = struct.unpack(">I", reencoded[pos : pos + 4])[0]
+        ctype = reencoded[pos + 4 : pos + 8]
+        cdata = reencoded[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if ctype in {b"tEXt", b"zTXt", b"iTXt"}:
+            text_keywords.append(cdata.partition(b"\x00")[0].decode("latin-1"))
+    assert text_keywords == ["Attribution", "chara"]  # nosec B101 - pytest assertion
+    assert _embedded(reencoded)["data"]["name"] == "Fresh"  # nosec B101 - pytest assertion
+
+    # Truncated PNG (missing IEND) falls back to a valid 1x1 PNG carrier.
+    truncated = buf.getvalue()[:-12]
+    fallback = endpoint._encode_png_with_chara_metadata(truncated, card_json)
+    assert _embedded(fallback)["data"]["name"] == "Fresh"  # nosec B101 - pytest assertion
+    with Image.open(io.BytesIO(fallback)) as image:
+        assert image.size == (1, 1)  # nosec B101 - pytest assertion
 
 
 def test_imported_link_hints_do_not_override_scoped_live_attachments(database, tmp_path):
