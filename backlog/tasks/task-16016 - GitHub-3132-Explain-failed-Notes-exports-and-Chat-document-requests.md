@@ -66,6 +66,7 @@ Report a first-page Notes export request failure as an error in Markdown, CSV, a
 - [x] #48 Bulk Tags capture the selected chats and account, keep confirmed tag creations and links when another change fails, and give shared recovery without repeating confirmed writes.
 - [x] #49 Chat transcript exports stay with the verified conversation and account, stop before handing a retired export to the browser, and explain whether to reopen the chat, verify the account, or retry the download.
 - [x] #50 Full-page and side-panel Chat History failures give shared, cause-specific guidance in the alert, notification, and session summary. Technical text stays behind the existing details disclosure, Retry stays available, and failed opens preserve the current chat.
+- [x] #51 Chat folder and tag lists preserve server read status for shared recovery, distinguish access and rate limits from an unavailable feature, and retire an account-refused picker without exposing cached options.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -151,6 +152,8 @@ Chat transcript exports capture the verified initiating account and conversation
 Seventeen related branch trials passed. The armed live-announcer PR #3769 overlaps the shared export action, its test, and the three Chat export entry points. Resolve those together when the merge queue lands #3769. The existing #3226 structured Notes conflict counts are unchanged.
 CS-06 Chat History load recovery reuses the native selection and account contracts in Docs/ADR/049-chat-history-selection-ownership.md and Docs/ADR/044-cookie-session-governance-owner-preflight.md. No new ADR is required. The focused plan is recorded in IMPLEMENTATION_PLAN_issue_3132.md.
 CS-06 Chat History keeps technical detail in the existing disclosure and shows shared cause-specific recovery in the transcript, toast, and session summary. A side-panel History read, saved selection, or tab reopen that fails keeps the current chat available. Browser-account and conversation leases suppress failures after retirement. Verification against dev 2cebaf5cf4 passed 3,260 tests in 129 suites, including all 22 side-panel opening tests and 39 cockpit tests. The 201 changed English values match their extension mirrors. Copy lint, shared UI lint and imports passed. TypeScript matched the 12 existing dev diagnostics. No Python changed in this slice.
+Chat organization read recovery keeps the existing scoped membership snapshot, account policy, and read-only cache boundaries in Docs/ADR/044-cookie-session-governance-owner-preflight.md. No new durable contract or ADR is needed. The focused plan is recorded in IMPLEMENTATION_PLAN_issue_3132.md.
+Chat Folders and Tags now keep the failed read status for localized shared guidance. A picker refuses further reads after the server changes its account scope and shows no cached options. A fresh picker can read under its verified account. The broader Folders view uses its existing account recheck. Verification against dev 2cebaf5cf4 passed 94 focused tests and 3,301 in 133 combined suites. The 203 changed English values match their extension mirrors. Copy lint, shared UI lint and imports passed. TypeScript matched the 12 existing dev diagnostics. No Python changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

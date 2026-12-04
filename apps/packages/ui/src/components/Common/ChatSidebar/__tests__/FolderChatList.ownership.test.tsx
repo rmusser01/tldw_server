@@ -106,9 +106,11 @@ describe("actual Folders discovery retains its verified account and view", () =>
   })
   it("a failed fresh read shows Retry without another account's cached names", async () => {
     io.cachedFolders = [{ ...folder, id: 42, name: "Cached private folder" }]
-    vi.mocked(api.fetchFolders).mockResolvedValue({ ok: false, status: 503, error: "Offline" } as never)
+    vi.mocked(api.fetchFolders).mockResolvedValue({ ok: false, status: 429, error: "Private request detail" } as never)
     renderView(list(owner()))
-    await waitFor(() => expect(useFolderStore.getState().error).toBe("Offline"))
+    expect(await screen.findByText("Could not load folders. Wait a moment and try again.")).toBeVisible()
+    expect(useFolderStore.getState().error).toMatchObject({ status: 429 })
+    expect(screen.queryByText("Private request detail")).not.toBeInTheDocument()
     expect(screen.queryByText("Cached private folder")).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled()
     expect(db.folders.toArray).not.toHaveBeenCalled()
@@ -391,6 +393,9 @@ describe("actual Folders discovery retains its verified account and view", () =>
     await waitFor(() => expect(verify).toHaveBeenCalledTimes(1))
     expect(screen.queryByText("Adventure")).not.toBeInTheDocument(); expect(io.getChat).not.toHaveBeenCalled()
     expect(useFolderStore.getState().serverDataScope).toBeNull(); expect(db.folders.toArray).not.toHaveBeenCalled()
+    expect(await screen.findByText(
+      "Could not load folders. The active server or account changed. Reopen the page and try again."
+    )).toBeVisible()
   })
   it("a fresh current creation uses captured transport and reports its ACK", async () => {
     const user = userEvent.setup(); const account = owner()

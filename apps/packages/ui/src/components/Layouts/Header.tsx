@@ -44,7 +44,7 @@ import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import type { FolderOperation } from "@/store/folder"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { resolveChatPersistenceKind } from "@/utils/chat-persistence-status"
-import { describeChatShareLinkRequestError, describeChatTitleDeviceCopyFailure, describeChatTitleRequestError } from "@/utils/server-error-message"
+import { describeChatOrganizationLoadError, describeChatShareLinkRequestError, describeChatTitleDeviceCopyFailure, describeChatTitleRequestError } from "@/utils/server-error-message"
 
 const FolderPickerModal = React.lazy(
   () => import("@/components/Sidepanel/Chat/FolderPickerModal")
@@ -201,9 +201,7 @@ export const Header: React.FC<Props> = ({
       if (source.isCurrent())
         setFolderPicker({ chatId: savedChatId, operation: { requestScope, isCurrent: source.isCurrent } })
     } catch (error) {
-      console.warn("[chat-header] Could not open the folder picker", error)
-      if (source.isCurrent())
-        message.error(t("sidepanel:multiSelect.organizationLoadError", "Unable to load folders and tags for this account."))
+      if (source.isCurrent()) message.error(describeChatOrganizationLoadError(error, t, "folders"))
     }
   }, [savedChatId, t])
   const exportOpenChat = React.useCallback(

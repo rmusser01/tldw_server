@@ -71,6 +71,8 @@ const organizationRequestError = ({ error, status }: ApiResult<unknown>) => stat
   ? createServicePromptScopeChangedError()
   : Object.assign(new Error(error || "Organization change was not acknowledged"), { status })
 
+type FolderReadFailure = Readonly<{ message: string; status?: number }>
+
 interface FolderState {
   // Server data (cached)
   folders: Folder[]
@@ -85,7 +87,7 @@ interface FolderState {
   // Loading state
   isLoading: boolean
   lastSynced: number | null
-  error: string | null
+  error: FolderReadFailure | null
 
   // Feature availability (cached to avoid repeated 404s)
   folderApiAvailable: boolean | null // null = unknown, true/false = checked
@@ -472,7 +474,7 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
             folderKeywordLinksRes,
             conversationKeywordLinksRes
           ]
-          const anyError = responses.some((res) => !res.ok)
+          const failedResponse = responses.find((res) => !res.ok)
           const hasNotFound = responses.some((res) => res.status === 404)
 
           if (operation && responses.some(res => res.status === 412)) {
@@ -491,13 +493,10 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
             return
           }
 
-          if (anyError) {
-            const firstError =
-              foldersRes.error ||
-              keywordsRes.error ||
-              folderKeywordLinksRes.error ||
-              conversationKeywordLinksRes.error
-            throw new Error(firstError || 'Failed to sync')
+          if (failedResponse) {
+            throw Object.assign(new Error(failedResponse.error || "Failed to load chat organization"), {
+              status: failedResponse.status
+            })
           }
 
           const folders = foldersRes.data || []
@@ -617,7 +616,7 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
             get().releaseServerData(operation)
             return "scope-changed"
           }
-          const is404 = errorStatus === 404 || errorMsg.includes('404')
+          const is404 = errorStatus === 404 || (!Number.isFinite(errorStatus) && errorMsg.includes('404'))
 
           if (is404) {
             // Folder API not available (404) - disabling folder sync
@@ -632,7 +631,7 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
 
           console.error('Failed to refresh folders from server:', error)
           set({
-            error: errorMsg,
+            error: { message: errorMsg, ...(Number.isFinite(errorStatus) ? { status: errorStatus } : {}) },
             isLoading: false,
             serverDataScope: operation ?? null
           })
@@ -1053,7 +1052,7 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
       // the default shallow merge otherwise.
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Partial<FolderState>
-        const { folderApiAvailable: _legacyFolderApiAvailable, serverDataScope: _transientServerDataScope, ...rest } =
+        const { folderApiAvailable: _legacyFolderApiAvailable, serverDataScope: _transientServerDataScope, error: _transientReadError, ...rest } =
           persisted
         return {
           ...currentState,
