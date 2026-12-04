@@ -209,3 +209,41 @@ async def test_list_providers_includes_onedrive() -> None:
     names = {item.name for item in providers}
 
     assert "onedrive" in names
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "facet, is_deleted, is_folder",
+    [
+        ({}, False, False),
+        ({"deleted": None, "folder": None}, False, False),
+        ({"deleted": {}}, True, False),
+        ({"deleted": {"state": "deleted"}}, True, False),
+        ({"folder": {}}, False, True),
+        ({"folder": {"childCount": 2}}, False, True),
+        ({"folder": {}, "deleted": {}}, True, True),
+    ],
+)
+async def test_onedrive_item_facets_across_reads(monkeypatch, facet, is_deleted, is_folder):
+    from tldw_Server_API.app.core.External_Sources import onedrive
+
+    item = {"id": "report", "name": "Report", **facet}
+
+    async def fetch(*, url, params, **kwargs):
+        assert "deleted" in params["$select"].split(",")
+        return _Resp({"value": [item]} if url.endswith(("/children", "/delta")) else item)
+
+    monkeypatch.setattr(onedrive, "afetch", fetch)
+    connector = OneDriveConnector()
+    account = {"access_token": "test"}
+    listing, _ = await connector.list_files(account, "root")
+    changes, _, _ = await connector.list_changes(account)
+    metadata = await connector.get_item_metadata(account, "report")
+    assert [row["id"] for row in listing] == ([] if is_deleted else ["report"])
+    if listing:
+        assert listing[0]["is_folder"] is is_folder
+    assert changes[0].event_type == ("deleted" if is_deleted else "content_updated")
+    if not is_deleted:
+        assert changes[0].metadata["is_folder"] is is_folder
+    assert metadata["deleted"] is is_deleted
+    assert metadata["is_folder"] is is_folder
