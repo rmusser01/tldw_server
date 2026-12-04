@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+const preferences = vi.hoisted(() => ({
+  captureTtsPreferenceScope: vi.fn(async () => null as readonly [number, string, string] | null),
+  removeCurrentTtsBackendPreferences: vi.fn(async () => undefined)
+}))
+
+vi.mock("@/services/settings/tts-backend-preferences", async (original) => ({
+  ...await original<typeof import("@/services/settings/tts-backend-preferences")>(),
+  ...preferences
+}))
+
 const browserStorage = vi.hoisted(() => {
   const listeners = new Set<
     (changes: Record<string, { newValue?: unknown }>, area: string) => void
@@ -936,6 +946,8 @@ describe("connection store stability", () => {
       hasCompletedFirstRun: true
     })
     localStorage.setItem("__tldw_first_run_complete", "true")
+    const outgoing = [0, "opaque-owner", "auth-revision"] as const
+    preferences.captureTtsPreferenceScope.mockResolvedValueOnce(outgoing)
 
     await (useConnectionStore.getState() as any).restartOnboarding()
 
@@ -945,6 +957,9 @@ describe("connection store stability", () => {
     expect(state.hasCompletedFirstRun).toBe(false)
     expect(localStorage.getItem("__tldw_first_run_complete")).toBeNull()
     expect(mockedConfigService.clearManualSingleUserCredentials).toHaveBeenCalledOnce()
+    expect(preferences.removeCurrentTtsBackendPreferences).toHaveBeenCalledWith(outgoing)
+    expect(preferences.removeCurrentTtsBackendPreferences.mock.invocationCallOrder[0])
+      .toBeLessThan(mockedConfigService.clearManualSingleUserCredentials.mock.invocationCallOrder[0])
   })
 
   it("revokes readiness immediately on onboarding restart and discards its pending health check", async () => {

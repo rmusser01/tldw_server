@@ -21,6 +21,7 @@ import {
   verifiedPrincipalKey
 } from "@/services/tldw/verified-principal-reuse"
 import { deriveScopedUserId, deriveTokenOrgId } from "@/utils/media-navigation-scope"
+import { captureTtsPreferenceScope, removeCurrentTtsBackendPreferences } from "@/services/settings/tts-backend-preferences"
 
 export interface LoginCredentials {
   username: string
@@ -387,16 +388,22 @@ export class TldwAuthService {
   }
 
   private async performLogout(): Promise<void | "unconfirmed"> {
+    const revision = getAuthConnectionRevision()
     const config = await tldwClient.getConfig()
     if (!config) {
       return
     }
+    const outgoing = await captureTtsPreferenceScope().catch(() => null)
+    if (revision !== getAuthConnectionRevision()) return
+    if (outgoing) await removeCurrentTtsBackendPreferences(outgoing).catch(() => undefined)
+    if (revision !== getAuthConnectionRevision()) return
     if (config.authMode === 'single-user') {
       if (config.authSource === 'cookie-session') {
         await bgRequest<any>({
           path: '/api/v1/auth/single-user/session',
           method: 'DELETE'
         })
+        if (revision !== getAuthConnectionRevision()) return
         await tldwClient.clearCookieSingleUserSession()
         emitLogoutPrincipalBoundary()
         return
@@ -417,6 +424,7 @@ export class TldwAuthService {
       console.warn('Server logout unavailable; continuing local sign-out without confirmed remote revocation.')
     }
 
+    if (revision !== getAuthConnectionRevision()) return
     clearSourceReviewHandoffs()
 
     // Clear local tokens

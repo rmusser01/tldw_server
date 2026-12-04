@@ -8,7 +8,15 @@ const mocks = vi.hoisted(() => ({
   updateConfig: vi.fn(),
   commitTokenRefresh: vi.fn(),
   invalidateRefreshSession: vi.fn(),
-  getCurrentUserProfile: vi.fn()
+  getCurrentUserProfile: vi.fn(),
+  captureTtsPreferenceScope: vi.fn(),
+  removeCurrentTtsBackendPreferences: vi.fn()
+}))
+
+vi.mock("@/services/settings/tts-backend-preferences", async (original) => ({
+  ...await original<typeof import("@/services/settings/tts-backend-preferences")>(),
+  captureTtsPreferenceScope: mocks.captureTtsPreferenceScope,
+  removeCurrentTtsBackendPreferences: mocks.removeCurrentTtsBackendPreferences
 }))
 
 vi.mock("@/services/background-proxy", () => ({
@@ -44,6 +52,8 @@ describe("TldwAuthService session identity", () => {
     mocks.commitTokenRefresh.mockResolvedValue(true)
     mocks.invalidateRefreshSession.mockResolvedValue(true)
     mocks.initialize.mockResolvedValue(undefined)
+    mocks.captureTtsPreferenceScope.mockResolvedValue(null)
+    mocks.removeCurrentTtsBackendPreferences.mockResolvedValue(undefined)
     mocks.getConfig.mockResolvedValue({
       serverUrl: "http://localhost:8000",
       authMode: "multi-user",
@@ -146,6 +156,15 @@ describe("TldwAuthService session identity", () => {
       "@/services/tldw/session-identity"
     )
     expect(hasSessionReplacedNotice()).toBe(false)
+  })
+
+  it("removes the outgoing owner's speech settings before discarding credentials on explicit logout", async () => {
+    const outgoing = [0, "opaque-owner", "auth-revision"] as const
+    mocks.captureTtsPreferenceScope.mockResolvedValueOnce(outgoing)
+    await (await makeAuth()).logout()
+    expect(mocks.removeCurrentTtsBackendPreferences).toHaveBeenCalledWith(outgoing)
+    expect(mocks.removeCurrentTtsBackendPreferences.mock.invocationCallOrder[0])
+      .toBeLessThan(mocks.updateConfig.mock.invocationCallOrder[0])
   })
 
   it("clears a notice set while the remote logout was in flight", async () => {

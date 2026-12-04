@@ -21,6 +21,8 @@ export type VoiceSelection = {
   backend?: string
   voice: string
   model?: string
+  format?: string
+  allowFallback?: boolean
 }
 
 type VoicePickerModalProps = {
@@ -33,6 +35,7 @@ type VoicePickerModalProps = {
   backend?: string
   model?: string
   allowFallback?: boolean
+  scopedRecentVoices?: VoiceSelection[]
 }
 
 const RECENT_VOICES_KEY = "tts-recent-voices"
@@ -43,7 +46,7 @@ const getRecentVoices = (): VoiceSelection[] => {
     const stored = localStorage.getItem(RECENT_VOICES_KEY)
     const parsed = stored ? JSON.parse(stored) : []
     return Array.isArray(parsed)
-      ? parsed.filter((entry) => entry && !isTtsGatewayBackend(entry.backend))
+      ? parsed.filter((entry) => entry && entry.provider !== "tldw" && !isTtsGatewayBackend(entry.backend))
       : []
   } catch {
     return []
@@ -51,7 +54,7 @@ const getRecentVoices = (): VoiceSelection[] => {
 }
 
 const saveRecentVoice = (selection: VoiceSelection) => {
-  if (isTtsGatewayBackend(selection.backend)) return
+  if (selection.provider === "tldw" || isTtsGatewayBackend(selection.backend)) return
   try {
     const existing = getRecentVoices()
     const filtered = existing.filter(
@@ -98,7 +101,8 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
   providersLoading = false,
   backend: selectedBackend,
   model: selectedModel,
-  allowFallback = true
+  allowFallback = true,
+  scopedRecentVoices = []
 }) => {
   const [searchQuery, setSearchQuery] = React.useState("")
   const [previewingVoice, setPreviewingVoice] = React.useState<string | null>(null)
@@ -122,7 +126,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
   const isLoading = standalone ? open && (!catalogScope.ready || fetchingProviders) : providersLoading
   const providersInfo = standalone ? fetchedProvidersInfo : externalProvidersInfo
 
-  const recentVoices = open ? getRecentVoices() : []
+  const recentVoices = open ? [...scopedRecentVoices, ...getRecentVoices()].slice(0, MAX_RECENT) : []
 
   // Build provider groups
   const providerGroups = React.useMemo((): ProviderGroup[] => {

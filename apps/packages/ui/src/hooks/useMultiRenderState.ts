@@ -42,7 +42,7 @@ const configToOverrides = (config: RenderStripConfig): TtsProviderOverrides => {
   if (config.provider === "tldw") {
     overrides.tldwModel = config.model
     overrides.tldwVoice = config.voice
-    overrides.tldwBackend = config.backend
+    overrides.tldwBackend = config.backend ?? ""
     overrides.tldwAllowFallback = config.allowFallback
     overrides.tldwResponseFormat = config.format
     overrides.tldwSpeed = config.speed
@@ -174,7 +174,7 @@ export const useMultiRenderState = (catalog?: TldwTtsProvidersInfo | null) => {
 
         if (controller.signal.aborted) return
 
-        const audio = await context.synthesize(context.utterance)
+        const audio = await context.synthesize(context.utterance, { signal: controller.signal })
         const clientLatencyMs = performance.now() - start
 
         if (controller.signal.aborted) return

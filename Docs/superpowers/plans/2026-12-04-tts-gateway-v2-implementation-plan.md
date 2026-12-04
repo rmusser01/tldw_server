@@ -322,7 +322,10 @@ validates the same enum and numeric bounds before forwarding a quote.
 
 ## Task 3: Stage 3 — Remember selections per backend and owner
 
-**Status** Not started.
+**Status** Complete (TASK-13140.4). Verified by 441 UI tests and a Chromium
+test using two backends, two accounts, two servers, and competing tabs.
+Scoped ESLint passed. The full UI typecheck reports exactly the 12 pre-existing
+diagnostics from the Stage 2 baseline. No Python files changed (Bandit not applicable).
 
 **Success criteria** Switching A → B → A restores a valid backend selection
 including fallback choice. Settings Save commits defaults and history together.
@@ -357,7 +360,7 @@ The auth/config revision guards an operation. The stable owner locator keys
 `{version: 1, active: TtsBackendSelection, entries: TtsBackendSelection[]}`
 records across reloads. Settings' active selection and history are indivisible.
 
-- [ ] **Add failing tests.** Test a saved selection such as
+- [x] **Add failing tests.** Test a saved selection such as
   `{backend:"openrouter", model:"Vendor/Exact", voice:"Guide", voiceMode:"catalog",
   format:"mp3", allowFallback:false}`. Assert a matching selection restores
   exactly, an unauthorized model resets model-dependent values, and a manual
@@ -370,7 +373,7 @@ records across reloads. Settings' active selection and history are indivisible.
   and assert B uses safe defaults and has no A history. Simulate a static-only
   outage and later fresh absence for the same scope. In Playground test reload,
   an explicit preset render, and that a local switch leaves Settings unchanged.
-- [ ] **Verify RED.** From `apps/packages/ui` run:
+- [x] **Verify RED.** From `apps/packages/ui` run:
 
   ```bash
   bun run test src/services/settings/__tests__/tts-backend-preferences.test.ts \
@@ -379,7 +382,7 @@ records across reloads. Settings' active selection and history are indivisible.
     src/hooks/__tests__/useTtsProviderData.test.tsx
   ```
 
-- [ ] **Implement the local store and selection rules.** Use the existing
+- [x] **Implement the local store and selection rules.** Use the existing
   storage bucket and owner resolution used by local prompt ownership. Persist
   `{version:1, active, entries:[...]}` as one bounded keyed record per owner and surface.
   Cap the encoded record at 256 KiB and individual model/voice IDs at 512
@@ -391,8 +394,9 @@ records across reloads. Settings' active selection and history are indivisible.
   owner, keep session memory only and clear it on the next authority change.
   On a user-driven account removal or onboarding reset, capture the outgoing
   owner before clearing credentials, retire pending selections, and remove
-  only that owner's two selection records. Ordinary session refresh and account
-  switching do not purge durable history.
+  only that owner's two selection records. Leave empty revision markers under
+  the same lock so a first save in an old tab cannot recreate a removed record.
+  Ordinary session refresh and account switching do not purge durable history.
 
   ```typescript
   const owner = await resolveRecipePersistenceOwnerView()
@@ -408,7 +412,7 @@ records across reloads. Settings' active selection and history are indivisible.
   selections after a failed request. Retain exact valid model and voice
   IDs, restore defaults when the model disappears, and use the existing
   response-format resolver and server fallback availability.
-- [ ] **Connect Settings and Playground.** Replace the unconditional defaults
+- [x] **Connect Settings and Playground.** Replace the unconditional defaults
   write in `handleTldwBackendChange` with capture-and-restore in one form update.
   Persist active selection and history together in the current owner's record on
   Save. `setTTSSettings` may continue to write unrelated settings; do not send
@@ -424,8 +428,11 @@ records across reloads. Settings' active selection and history are indivisible.
   preset to that render without updating the default history record. Audit the
   existing calls to `setTTSSettings` in Playground preset and current-selection
   handlers so model, voice, backend, format, and fallback changes use the
-  Playground store. Send the same explicit synthesis overrides as before.
-- [ ] **Verify and commit.** Re-run the RED suite and relevant TTS provider and
+  Playground store. Send the same explicit synthesis overrides as before. Job
+  submission, progress, and artifact requests share one captured authority.
+  Legacy-only callers use the same owner's legacy record even when an explicit
+  gateway is active; a stored explicit chapter or strip still renders as saved.
+- [x] **Verify and commit.** Re-run the RED suite and relevant TTS provider and
   render strip tests. Use the two-backend browser fixture to exercise switching,
   reload, discard/Save, account/server changes, and competing Saves. Run the browser case with
   `bunx playwright test e2e/workflows/tier-2-features/speech-playground.spec.ts
