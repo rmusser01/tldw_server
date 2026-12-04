@@ -4,7 +4,7 @@ title: Implement Chat Macros ACP fork execution and retention
 status: In Progress
 assignee: []
 created_date: '2026-09-27 15:14'
-updated_date: '2026-09-27 21:15'
+updated_date: '2026-09-27 22:54'
 labels:
   - chat-macros
   - follow-up
@@ -45,7 +45,7 @@ Execute Docs/superpowers/plans/2026-09-27-chat-macros-acp-retention-implementati
 
 ## Implementation Notes
 
-<!-- SECTION:NOTES:BEGIN -->
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Architectural brainstorming started 2026-09-27. Baseline origin/dev 9668e1454b. Context inspection found acp_adapter currently selects strategy metadata only; Jobs constructs ChatMacroLLMBranchRunner even for available ACP. Models already expose retain_scratch_branches, retained and acp_child_session_id, but real fork lifecycle is not wired. Preserve the existing default scratch cleanup unless explicitly retained. ADR assessment: ADR-003 governs Jobs ownership; ADR-016 governs ACP persistence. ADR-050 governs separate native chat fork receipts, not permission to reuse unfinished public native forking. New ADR determination remains a design review item for any new durable retention/recovery rule.
 
 2026-09-27 brainstorming decision: the requester wants retained ACP macro forks to reopen and continue with the agent, not only expose saved transcripts/output. Design and implementation approval are still pending. Next clarify runtime lifetime versus persisted continuation, constrained by existing ACP inactivity and retention policy.
@@ -77,7 +77,10 @@ Documentation verification: both new documents passed relative-link existence ch
 2026-09-27 requester explicitly approved the revised written spec and Proposed ADR-051 after the third review (documentation commit 3e31e2484e). Written-spec/ADR gate is satisfied and acceptance criterion 1 is complete. Proceed with implementation planning only, record ADR-051 as Accepted and retain the first-stage non-vacuous real-runtime proof gate. No application implementation or runtime certification is claimed. Plan will use five staged checkpoints, TDD, scoped security checks and repository workflows, and be presented for execution choice before code work.
 
 2026-09-27 implementation plan written and self-reviewed against approved spec: Docs/superpowers/plans/2026-09-27-chat-macros-acp-retention-implementation-plan.md. ADR-051 and ADR index now Accepted; design records written-spec approval and links plan. Planning self-review tightened shared receipt-bound create_child for macro/reopen Jobs, transport create/lookup authority, fake/real transport contract, exact parser presence signature and typed branch context. Five stages, ten tasks and fifty unchecked implementation steps; no application execution started. Fresh verification passed: quoted global constraints match approved spec, relative links exist, ASCII/placeholder/code-fence checks, expected stage/task/step counts, tracked and new-plan git diff whitespace checks. Documentation/task records only: pytest, frontend builds and Bandit are not applicable and were not run; no runtime/provider calls or adapter proof performed. Acceptance criterion 1 remains complete; all implementation criteria and DoD remain open. Next gate: requester chooses Subagent-Driven or Inline execution before application file edits.
-<!-- SECTION:NOTES:END -->
+
+2026-09-27 Task 1 preflight in codex/chat-macros-acp-retention: pinned installed registry candidate opencode 1.15.7 (native acp_downstream), but no eligible profile certified. Runner is configured as go run with source-declared 0.1.0, not a measured binary; ACP sandbox disabled; prompt-only tool/process/egress isolation and cross-process owner attach/recovery are not established. No provider installed/downloaded and no model call made. Added fail-closed MacroRuntimeProfile/is_macro_runtime_eligible, LinkedACPError, red-green tests, and candidate/blocker document; bounded proof harness and smoke integration remain incomplete. RED missing-module import; GREEN 29 focused tests passed including existing ACP adapter slice, Ruff clean, Bandit production 0 findings (test asserts B101 only). Stage 1 blocked pending reviewed isolation/control prerequisites and approval for any paid call. See Docs/Development/CHAT_MACROS_ACP_RUNTIME_PROOF_TASK_13379.md and task-1-report.md. No public linked dispatch or Task 2+ work.
+2026-12-04 Task 1 review follow-up (offline only): supersedes the historical 29-test result and stage wording above. Eligibility rejects matching values unless the actual fingerprint is exactly 64 lowercase SHA-256 hex characters; positive and missing-check fixtures use the builder. LinkedACPError accepts only runtime_unavailable and rejects every other code with a fixed message. Python 3.12.13 RED: 7 failed, 36 deselected, 6 warnings (six invalid matching fingerprints accepted and one synthetic token not rejected); GREEN proof + adapter: 47 passed, 6 warnings (43 proof, 4 adapter). Ruff format/check and Bandit passed; Bandit ran in the project Python 3.11.13 venv, with B101 excluded only for pytest assertions. ADR check: no new ADR required; Docs/ADR/051-chat-macros-acp-history-only-restore.md still governs the unchanged retention and runtime boundaries. TASK-13379 and Stage 1 remain In Progress; Task 2 and the live proof gate are pending. No actual eligible profile, runtime launch, provider call or linked dispatch.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->

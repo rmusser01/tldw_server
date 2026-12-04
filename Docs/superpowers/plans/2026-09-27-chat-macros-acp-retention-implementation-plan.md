@@ -18,8 +18,8 @@ Zustand UI, pytest/Hypothesis and Vitest. No new dependency is planned.
 **Spec:** [Approved design](../../Design/2026-09-27-chat-macros-acp-retention-design.md)
 and [Accepted ADR-051](../../ADR/051-chat-macros-acp-history-only-restore.md).
 
-**Tracking:** TASK-13379. Written-spec/ADR approval: 2026-09-27. Application execution
-has not started. Document approval does not certify a runtime.
+**Tracking:** TASK-13379. Written-spec/ADR approval: 2026-09-27. Task 1 is offline
+only; no live execution or runtime certification has taken place.
 
 ## Global Constraints
 
@@ -99,7 +99,7 @@ Keep route changes as thin delegates to the focused service.
 
 | Stage | Tasks | Success Criteria | Status |
 | --- | --- | --- | --- |
-| 1: Real Runtime Feasibility | 1-2 | One actual pinned profile proves isolation, cross-process control, bootstrap/capture/barrier and child-only teardown | Not Started |
+| 1: Real Runtime Feasibility | 1-2 | One actual pinned profile proves isolation, cross-process control, bootstrap/capture/barrier and child-only teardown | In Progress: real proof pending |
 | 2: Durable Lifecycle And Capacity | 3-4 | Migrations, fences, receipts, finite storage/runtime reservations and safe GC survive races/restarts | Not Started |
 | 3: Prompt Capture And Macro Execution | 5-6 | Linked ingress is idempotent; ACP attempts genuinely execute and finalize without unsafe retries | Not Started |
 | 4: Governed Restore And Reads | 7-8 | Reopen converges; auth/expiry guards all linked content; generic forks deny | Not Started |
@@ -115,16 +115,14 @@ shared schema/lifecycle files.
 **Goal:** Prove the bounded runtime/control/isolation path before broad product work.
 **Tests:** Profile invalidation, denied RPC/process/egress attempts, separate Jobs/
 API processes, stream-only text, bootstrap, owner loss and scoped stop.
-**Status:** Not Started
+**Status:** In Progress: Task 1 offline prerequisite; Task 2 real proof pending
 
-### Task 1: Pin A Candidate And Add A Bounded Proof Harness
+### Task 1: Pin A Candidate And Add Offline Eligibility
 
 **Files:**
 - Create: `core/Agent_Client_Protocol/macro_runtime_eligibility.py`.
 - Create: `core/Agent_Client_Protocol/linked_models.py` (typed error only initially).
 - Create: `tldw_Server_API/tests/Chat_Macros/integration/test_acp_runtime_proof.py`.
-- Create: `tldw_Server_API/tests/Chat_Macros/acp_proof_helpers.py`.
-- Modify: `Helper_Scripts/Testing-related/acp_certification_smoke.py`.
 - Create: `Docs/Development/CHAT_MACROS_ACP_RUNTIME_PROOF_TASK_13379.md`.
 
 **Interfaces:**
@@ -133,16 +131,20 @@ API processes, stream-only text, bootstrap, owner loss and scoped stop.
 - Produces strict `MacroRuntimeProfile` with nonempty strings `profile_key`,
   `agent_version`, `runner_version`, `backend`, `launch_fingerprint`, `proof_ref`
   and `verified_checks: frozenset[str]`.
+- Produces `build_launch_fingerprint(...) -> str` binding profile, agent/runner
+  versions, backend and a trusted complete launch-config fingerprint. The output
+  is exactly 64 lowercase SHA-256 hex characters. An absent or unknown input is
+  unavailable, not a default.
 - Produces `is_macro_runtime_eligible(profile: MacroRuntimeProfile | None,
-  actual_launch_fingerprint: str) -> bool`;
-  `run_runtime_proof(profile_key: str, evidence_path: Path) -> dict[str, bool]`;
-  `LinkedACPError(code: str)` with a stable `.code` and sanitized exception message.
+  actual_launch_fingerprint: str) -> bool`, which rejects non-digests even if values
+  match; `LinkedACPError(code: str)` exposes only `runtime_unavailable` in Task 1
+  and rejects other codes without echoing them.
 - Required checks: `cross_process_control`, `prompt_only`, `process_io_isolation`,
   `egress_isolation`, `turn_barrier`, `history_bootstrap`, `scoped_teardown`,
   `owner_loss`, `parent_isolation`. Only trusted server config/reviewed evidence
   supplies profiles; browser/YAML hints cannot certify them.
 
-- [ ] **Step 1: Add red eligibility tests.**
+- [x] **Step 1: Add red eligibility tests.**
 
 ```python
 from tldw_Server_API.app.core.Agent_Client_Protocol.macro_runtime_eligibility import (
@@ -150,13 +152,14 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.macro_runtime_eligibility im
 )
 
 def test_eligibility_rejects_snapshot_hint():
-    assert is_macro_runtime_eligible(None, "launch-v1") is False
+    assert is_macro_runtime_eligible(None, "0" * 64) is False
 ```
 
-Test changed agent/runner/config fingerprint and each missing required check.
-Unknown versions/configurations are unavailable, not permissive defaults.
+Test changed agent/runner/config fingerprint, each missing required check,
+matching non-digests and unknown error codes. Unknown versions/configurations
+are unavailable, not permissive defaults.
 
-- [ ] **Step 2: Run the red slice in the project venv.**
+- [x] **Step 2: Run the red slice in the project venv.**
 
 ```bash
 source .venv/bin/activate
@@ -166,7 +169,7 @@ python -m pytest tldw_Server_API/tests/Chat_Macros/integration/test_acp_runtime_
 Expected initial failure: missing new module/function. Resolve unrelated dependency
 collection errors before accepting a meaningful red/green cycle.
 
-- [ ] **Step 3: Implement strict eligibility and the isolated proof harness.**
+- [x] **Step 3: Implement strict offline eligibility and launch fingerprint.**
 
 ```python
 REQUIRED_CHECKS = frozenset({
@@ -177,19 +180,20 @@ REQUIRED_CHECKS = frozenset({
 
 def is_macro_runtime_eligible(profile, actual_launch_fingerprint):
     return bool(
-        profile is not None
+        isinstance(profile, MacroRuntimeProfile)
+        and isinstance(actual_launch_fingerprint, str)
+        and re.fullmatch(r"[0-9a-f]{64}", actual_launch_fingerprint)
         and profile.launch_fingerprint == actual_launch_fingerprint
         and REQUIRED_CHECKS <= profile.verified_checks
     )
 ```
 
-Use the typed signature above and Pydantic field validation. The harness has an
-isolated ACP DB/workspace, one child at a time and finite buffers. Persist scoped
-non-sensitive create/control handles before prompting and verify teardown on all
-exits; uncertain creation must reconcile, not launch again. No public linked
-dispatch or retained-session UI is enabled in Stage 1. No proof PASS from stubs.
+Use the typed signature above and Pydantic field validation. Test each missing
+proof check and changed profile/agent/runner/backend/config fingerprint. This
+offline predicate does not load reviewed profiles, run a child, or certify an
+adapter. No public linked dispatch or retained-session UI is enabled in Stage 1.
 
-- [ ] **Step 4: Inventory the concrete local candidate and record prerequisites.**
+- [x] **Step 4: Inventory the concrete local candidate and record prerequisites.**
 
 ```bash
 source .venv/bin/activate
@@ -197,17 +201,32 @@ python Helper_Scripts/Testing-related/acp_certification_smoke.py --agent-profile
 ```
 
 Set `ACP_AGENT_PROFILE` to an installed concrete trusted registry profile. Record
-measured binary/adapter/backend versions, supported tool-disable configuration and
-workspace/provider assumptions. Do not download/register arbitrary executables or
-infer flags. Existing compatibility matrix evidence is not macro restriction proof.
-Missing binary/key/runtime requires an explicit prerequisite/user action, not a
-fake substitute. Record environment variable names only, never secret values/text.
+measured binary/adapter/backend values where available and explicitly mark
+unmeasured runner version, tool-disable configuration, isolated workspace/provider
+assumptions and owner transport as prerequisites. Do not download/register arbitrary
+executables or infer flags. Existing compatibility matrix evidence is not macro
+restriction proof. Record environment variable names only, never secret values/text.
 
-- [ ] **Step 5: Green eligibility tests, scoped lint/security and commit.**
+- [x] **Step 5: Green eligibility tests, scoped lint/security and commit.**
 
-Rerun the red command, Ruff and project-venv Bandit on the new modules/touched
-helper. Commit only harness/modules/tests/evidence, TASK-13379 and plan progress:
-`test(chat-macros): add bounded ACP runtime proof (TASK-13379)`.
+Task 1 offline inventory (2026-09-27): `opencode` 1.15.7 is installed and its
+native ACP entrypoint is in the trusted registry. The configured host runner has
+no verified prompt-only process/egress isolation or cross-process owner transport;
+its version is source-declared, not measured from a launch. See
+`Docs/Development/CHAT_MACROS_ACP_RUNTIME_PROOF_TASK_13379.md`. These are explicit
+Task 2 prerequisites, not a Task 1 proof claim. Do not advance Stage 1 or enable
+linked dispatch until a real candidate passes all nine checks.
+
+Task 1 review verification (2026-12-04): Python 3.12.13 RED selected seven cases
+(six matching non-digests and one unknown code); all failed as expected.
+The offline proof and ACP adapter tests then reported 47 passed (43 proof, 4
+adapter; six warnings). Ruff format/check, Bandit (Python 3.11.13; B101 excluded
+only for test assertions) and Git whitespace checks passed. This commit contains
+only offline modules/tests/inventory, TASK-13379 and plan progress:
+`test(chat-macros): add offline ACP eligibility gate (TASK-13379)`.
+
+ADR check: no new ADR required; the offline preflight does not change the
+runtime ownership or retention rules governed by [ADR-051](../../ADR/051-chat-macros-acp-history-only-restore.md).
 
 ### Task 2: Prove Owner Routing, Restrictions And Turn Capture
 
@@ -218,10 +237,18 @@ helper. Commit only harness/modules/tests/evidence, TASK-13379 and plan progress
   `tools/tldw-agent/internal/acp/runner.go`, `runner_test.go`, `terminal_test.go`.
 - Modify: `services/chat_macros_jobs_worker.py` (process-lifetime owner service).
 - Create: `tldw_Server_API/tests/Agent_Client_Protocol/test_acp_owner_transport.py`.
-- Modify: Task 1 proof helpers/tests/evidence document.
+- Create: `tldw_Server_API/tests/Chat_Macros/acp_proof_helpers.py`.
+- Modify: `Helper_Scripts/Testing-related/acp_certification_smoke.py`.
+- Modify: Task 1 tests/evidence document.
 
 **Interfaces:**
-- Consumes Task 1's actual profile, typed error and adapter create/prompt/cancel/close.
+- Consumes Task 1's candidate inventory, eligibility model, typed error and
+  adapter create/prompt/cancel/close; no runtime is yet certified.
+- Produces `run_runtime_proof(profile_key: str, evidence_path: Path) -> dict[str,
+  bool]` using an isolated ACP DB/workspace, one child at a time and finite
+  buffers. Persist scoped non-sensitive create/control handles before prompting
+  and verify teardown on all exits; uncertain creation must reconcile, not
+  relaunch. Fake transport tests cannot produce a proof PASS.
 - Produces strict `OwnerCommand`: owner/session/generation/epoch, operation ID,
   supported method, bounded params and short-lived delegated authorization.
 - Async `OwnerTransport.request(command: OwnerCommand) -> dict[str, object]`
@@ -304,8 +331,8 @@ owner-side end-of-turn barrier; an empty queue or prompt result is not a barrier
 
 - [ ] **Step 4: Run the actual cross-process proof and impacted Go tests.**
 
-Add smoke options `--macro-runtime-proof` and `--evidence-output`, invoking Task 1's
-function. Run in the project venv:
+Add smoke options `--macro-runtime-proof` and `--evidence-output`, invoking this
+task's proof function. Run in the project venv:
 
 ```bash
 source .venv/bin/activate
