@@ -211,7 +211,7 @@ def finish_publication(
     with _lock(final):
         _require_attempt(jobs, job, cancelled)
         if identity is None or _regular_identity(source) != identity:
-            raise ServerError("The verified acquisition file changed during validation.")
+            raise RuntimeError("The verified acquisition file changed during validation.")
         if record is None:
             previous = _regular_identity(final)
             if previous is not None and not validated.overwrite:
