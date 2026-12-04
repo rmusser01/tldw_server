@@ -907,13 +907,14 @@ def _load_parakeet_onnx_uncached(
                     model_dir = snapshot(offline=True)
                 except FileNotFoundError:
                     model_dir = None
+            hub_cached = model_dir is not None
             if model_dir is None and legacy_key_safe and legacy_dir.is_dir():
                 model_dir = legacy_dir
 
             if model_dir is None or _remote_parakeet_cache_needs_refresh(model_dir):
                 if download_fn is None:
                     raise _ArtifactError("Incomplete Parakeet cache; install the complete model locally")
-                model_dir = snapshot()
+                model_dir = snapshot(repair=hub_cached)
                 repair_attempted = True
                 if _remote_parakeet_cache_needs_refresh(model_dir):
                     logger.error("Remote Parakeet ONNX cache remains incomplete after refresh")
