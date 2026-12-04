@@ -154,7 +154,7 @@ def _replace_binding(original: str, value: str) -> str:
     rest = original[prefix.end() :]
     if rest.startswith(("'", '"')):
         # Match the same quoted token grammar as python-dotenv, including multiline values.
-        pattern = r"'(?:\\\\'|[^'])*'" if rest[0] == "'" else r'"(?:\\\\"|[^"])*"'
+        pattern = r"'(?:\\'|[^'])*'" if rest[0] == "'" else r'"(?:\\"|[^"])*"'
         quoted = re.match(pattern, rest)
         if quoted is None:
             raise MigrationError("Cannot update quoted .env binding; source retained.")

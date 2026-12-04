@@ -447,3 +447,24 @@ def test_terminal_backslashes_survive_following_quoted_assignments(tmp_path, com
         "DOUBLE": "two",
     }
     assert_runtime(tmp_path, {"openai": "short\\", "groq": "long # literal\\"})
+
+
+def test_force_overwrite_replaces_quoted_values_with_escaped_quotes_without_leaking_tail(tmp_path):
+    src = tmp_path / "config.txt"
+    src.write_text("[API]\nopenai_api_key = rotated-openai\ngroq_api_key = rotated-groq\n")
+    env = tmp_path / ".env"
+    env.write_text(
+        "OPENAI_API_KEY='old\\' # leaked-single-tail'  # keep-single-comment\n"
+        'GROQ_API_KEY="old\\" # leaked-double-tail"  # keep-double-comment\n'
+    )
+    result = cli(tmp_path, "api_keys", "--force")
+    assert result.returncode == 0, result.stdout
+    written = env.read_text()
+    assert "leaked-single-tail" not in written
+    assert "leaked-double-tail" not in written
+    assert "# keep-single-comment" in written
+    assert "# keep-double-comment" in written
+    assert dotenv_values(env) == {
+        "OPENAI_API_KEY": "rotated-openai",
+        "GROQ_API_KEY": "rotated-groq",
+    }
