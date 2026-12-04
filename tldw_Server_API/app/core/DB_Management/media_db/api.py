@@ -1230,7 +1230,7 @@ def lookup_section_for_offset(
                     "SELECT id, title, level, start_char, end_char FROM DocumentStructureIndex "
                     "WHERE media_id = ? AND deleted = ? AND kind IN ('section','header') "
                     "AND start_char <= ? AND end_char > ? "
-                    "ORDER BY COALESCE(level, 0) DESC, start_char DESC LIMIT 1",
+                    "ORDER BY COALESCE(level, 0) DESC, start_char DESC, id ASC LIMIT 1",
                     (media_id, _deleted_false_value(db_instance), char_offset, char_offset),
                 )
                 row = cur.fetchone()

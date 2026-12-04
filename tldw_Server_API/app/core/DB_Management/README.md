@@ -51,6 +51,8 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Backends: `backends.sqlite_backend`, `backends.postgresql_backend`, helpers `tldw_Server_API/app/core/DB_Management/backends/fts_translator.py`, `tldw_Server_API/app/core/DB_Management/backends/query_utils.py`, and `tldw_Server_API/app/core/DB_Management/backends/pg_rls_policies.py`.
 - Data Models & DB:
   - Media v2 tables include `Media`, `Keywords`, `MediaKeywords`, `Transcripts`, `MediaChunks`, `UnvectorizedMediaChunks`, `DocumentVersions`, `DocumentStructureIndex`, `ChunkingTemplates`, `sync_log`, `Claims`, plus indices and FTS tables.
+  - With `RAG_ENABLE_STRUCTURE_INDEX` enabled, ingesting or replacing a document’s complete chunk list publishes its sections and paragraphs in the same transaction. Omitting chunks preserves the existing navigation. An explicit empty list clears it. The Media reprocess endpoint also replaces the complete list. Paragraphs belong to the deepest section covering their start offset, with later section starts and then earlier row IDs breaking ties. Section ends are exclusive.
+  - Structured heading lists preserve literal punctuation in titles. Stored parent IDs identify the hierarchy even when two display paths look alike. Positioned plain text, quotations, lists and code can each supply paragraph navigation.
   - Prompt Studio migrations under `app/core/DB_Management/migrations/` (schema, indices, FTS, templates, watchlists, scope columns).
   - For Postgres content mode, RLS policies are expected (see `tldw_Server_API/app/core/DB_Management/backends/pg_rls_policies.py`) and validated by `validate_postgres_content_backend()`.
 - Configuration:
