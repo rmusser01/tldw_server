@@ -33,6 +33,7 @@ const requestRecoveryCopy = {
   chatDeleteSyncUnavailable: "Permanent deletion is unavailable while chat synchronization is active on this server.",
   reviewChatMetadata: "Refresh Chat history and check the saved chat before trying again.",
   reviewShareLinks: "Refresh the share links and check what changed before trying again.",
+  reviewContextSelection: "Check the selected options before trying again.",
   reviewChatFolderCreate: "Check the folder list before trying again.",
   checkChatAvailability: "Check whether the chat is still in History.",
   checkDeviceHistory: "Check device history and try again.",
