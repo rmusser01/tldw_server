@@ -5147,5 +5147,11 @@
   },
   "drop_busy": {
     "message": "Wait for this drop to finish, then try {{names}} again."
+  },
+  "acp_verifyingOwner": {
+    "message": "Verifying your server account…"
+  },
+  "acp_ownerUnavailable": {
+    "message": "Connect to your server account to open its agent sessions."
   }
 }
