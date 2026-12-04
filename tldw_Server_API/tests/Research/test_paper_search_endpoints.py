@@ -53,7 +53,7 @@ async def test_paper_search_arxiv_success(monkeypatch, paper_search_app):
 @pytest.mark.asyncio
 async def test_paper_search_biorxiv_success(monkeypatch, paper_search_app):
 
-    def _fake_bio(q, server, f, t, category, offset, limit, recent_days=None, recent_count=None):
+    def _fake_bio(q, server, f, t, category, offset, limit, recent_days=None, recent_count=None, lookahead=False):
 
         items = [
             {
@@ -900,7 +900,7 @@ async def test_pubmed_by_id_not_found(monkeypatch, paper_search_app):
 
 @pytest.mark.asyncio
 async def test_biorxiv_pubs_search_success(monkeypatch, paper_search_app):
-    def _fake_pubs(server, f, t, offset, limit, recent_days, recent_count, q):
+    def _fake_pubs(server, f, t, offset, limit, recent_days, recent_count, q, lookahead=False):
 
         items = [{
             "biorxiv_doi": "10.1101/2021.11.09.467936",
@@ -989,7 +989,7 @@ async def test_biorxiv_pubs_by_doi_success(monkeypatch, paper_search_app):
 
 @pytest.mark.asyncio
 async def test_biorxiv_funder_search_success(monkeypatch, paper_search_app):
-    def _fake_funder(server, ror_id, from_date, to_date, offset, limit, recent_days, recent_count, category):
+    def _fake_funder(server, ror_id, from_date, to_date, offset, limit, recent_days, recent_count, category, lookahead=False):
 
         items = [{
             "doi": "10.1101/2024.01.01.123456",
@@ -1030,7 +1030,7 @@ async def test_biorxiv_funder_search_success(monkeypatch, paper_search_app):
 
 @pytest.mark.asyncio
 async def test_biorxiv_publisher_search_success(monkeypatch, paper_search_app):
-    def _fake_publisher(publisher_prefix, from_date, to_date, offset, limit, recent_days, recent_count):
+    def _fake_publisher(publisher_prefix, from_date, to_date, offset, limit, recent_days, recent_count, lookahead=False):
 
         items = [{
             "biorxiv_doi": "10.1101/2024.02.02.234567",
@@ -1070,7 +1070,7 @@ async def test_biorxiv_publisher_search_success(monkeypatch, paper_search_app):
 
 @pytest.mark.asyncio
 async def test_biorxiv_pub_search_success(monkeypatch, paper_search_app):
-    def _fake_pub(from_date, to_date, offset, limit, recent_days, recent_count):
+    def _fake_pub(from_date, to_date, offset, limit, recent_days, recent_count, lookahead=False):
 
         items = [{
             "biorxiv_doi": "10.1101/2024.04.04.456789",
