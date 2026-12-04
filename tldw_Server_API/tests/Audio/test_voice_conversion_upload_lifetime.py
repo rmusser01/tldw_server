@@ -34,13 +34,8 @@ def mounted(tmp_path, monkeypatch):
     app.dependency_overrides[voice.get_request_user] = lambda: SimpleNamespace(id=7)
     convert = AsyncMock()
     app.dependency_overrides[voice.get_tts_service] = lambda: SimpleNamespace(convert_chatterbox_voice=convert)
-    monkeypatch.setattr(
-        voice,
-        "tempfile",
-        SimpleNamespace(
-            NamedTemporaryFile=partial(tempfile.NamedTemporaryFile, dir=tmp_path),
-        ),
-    )
+    orig_ntf = tempfile.NamedTemporaryFile
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", partial(orig_ntf, dir=tmp_path))
     other = tmp_path / "chatterbox_vc_target_other-request.wav"
     other.write_bytes(b"other request")
     return app, convert, other
@@ -52,13 +47,12 @@ async def test_cancelled_multipart_read_reclaims_its_partial_recording(mounted, 
     app, convert, other = mounted
     reading = asyncio.Event()
     read = UploadFile.read
-    monkeypatch.setattr(voice, "_VOICE_CONVERSION_UPLOAD_CHUNK_BYTES", 4)
 
     async def pause_mid_read(upload, size):
         if upload.filename == filename and upload.file.tell() == 4:
             reading.set()
             await asyncio.Event().wait()
-        return await read(upload, size)
+        return await read(upload, 4 if upload.filename == filename else size)
 
     monkeypatch.setattr(UploadFile, "read", pause_mid_read)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -86,8 +80,19 @@ async def test_upload_errors_keep_http_contract_and_reclaim_owned_files(mounted,
     files = dict(FILES)
     name, data, mime = files[role]
     if problem == "oversize":
-        monkeypatch.setattr(voice, "_MAX_VOICE_CONVERSION_UPLOAD_BYTES", len(FILES["source_audio"][1]))
-        data *= 2
+        read = UploadFile.read
+        seen = 0
+
+        async def oversize_read(upload, size):
+            nonlocal seen
+            if upload.filename == name:
+                seen += 1
+                if seen == 1:
+                    return b"x"
+                return b"x" * voice._MAX_VOICE_CONVERSION_UPLOAD_BYTES
+            return await read(upload, size)
+
+        monkeypatch.setattr(UploadFile, "read", oversize_read)
     elif problem == "empty":
         data = b""
     else:
