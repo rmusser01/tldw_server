@@ -23,6 +23,35 @@ async def _no_configured_providers() -> tuple[list[str], str]:
     return [], "complete"
 
 
+def _patch_authnz_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        admin_llm_providers,
+        "_get_ensure_sqlite_authnz_ready_if_test_mode",
+        lambda: _ready,
+    )
+
+
+def _patch_configured_inventory(
+    monkeypatch: pytest.MonkeyPatch,
+    inventory: Any = _no_configured_providers,
+) -> None:
+    monkeypatch.setattr(
+        admin_llm_providers,
+        "_configured_provider_inventory",
+        inventory,
+    )
+
+
+def _patch_configured_providers_async(
+    monkeypatch: pytest.MonkeyPatch,
+    inventory: Any,
+) -> None:
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.endpoints.llm_providers.get_configured_providers_async",
+        inventory,
+    )
+
+
 class _ExplodingProviderHealthService:
     def __init__(self) -> None:
         self.refresh_flags: list[bool] = []
@@ -154,17 +183,9 @@ class _LoggerStub:
 async def test_admin_llm_provider_health_sanitizes_provider_failure(monkeypatch):
     logger_stub = _LoggerStub()
     service = _ExplodingProviderHealthService()
-    monkeypatch.setattr(
-        admin_llm_providers,
-        "_get_ensure_sqlite_authnz_ready_if_test_mode",
-        lambda: _ready,
-    )
+    _patch_authnz_ready(monkeypatch)
     monkeypatch.setattr(admin_llm_providers, "logger", logger_stub)
-    monkeypatch.setattr(
-        admin_llm_providers,
-        "_configured_provider_inventory",
-        _no_configured_providers,
-    )
+    _patch_configured_inventory(monkeypatch)
     result = await admin_llm_providers.admin_llm_providers_health(
         admin_llm_providers_service=service,
     )
@@ -182,16 +203,8 @@ async def test_admin_llm_provider_health_sanitizes_provider_failure(monkeypatch)
 @pytest.mark.asyncio
 async def test_admin_llm_provider_health_uses_response_schemas(monkeypatch):
     service = _HealthyProviderHealthService()
-    monkeypatch.setattr(
-        admin_llm_providers,
-        "_get_ensure_sqlite_authnz_ready_if_test_mode",
-        lambda: _ready,
-    )
-    monkeypatch.setattr(
-        admin_llm_providers,
-        "_configured_provider_inventory",
-        _no_configured_providers,
-    )
+    _patch_authnz_ready(monkeypatch)
+    _patch_configured_inventory(monkeypatch)
     result = await admin_llm_providers.admin_llm_providers_health(
         admin_llm_providers_service=service,
     )
@@ -219,16 +232,8 @@ async def test_admin_llm_provider_health_includes_configured_provider_without_ov
     async def configured_providers() -> tuple[list[str], str]:
         return [" OpenAI ", "openai"], "complete"
 
-    monkeypatch.setattr(
-        admin_llm_providers,
-        "_get_ensure_sqlite_authnz_ready_if_test_mode",
-        lambda: _ready,
-    )
-    monkeypatch.setattr(
-        admin_llm_providers,
-        "_configured_provider_inventory",
-        configured_providers,
-    )
+    _patch_authnz_ready(monkeypatch)
+    _patch_configured_inventory(monkeypatch, configured_providers)
 
     result = await admin_llm_providers.admin_llm_providers_health(
         admin_llm_providers_service=service,
@@ -266,16 +271,8 @@ async def test_admin_llm_provider_health_never_dispatches_disabled_override(
         return ["openai", "vllm"], "complete"
 
     service.list_overrides = list_overrides  # type: ignore[method-assign]
-    monkeypatch.setattr(
-        admin_llm_providers,
-        "_get_ensure_sqlite_authnz_ready_if_test_mode",
-        lambda: _ready,
-    )
-    monkeypatch.setattr(
-        admin_llm_providers,
-        "_configured_provider_inventory",
-        configured_providers,
-    )
+    _patch_authnz_ready(monkeypatch)
+    _patch_configured_inventory(monkeypatch, configured_providers)
 
     result = await admin_llm_providers.admin_llm_providers_health(
         admin_llm_providers_service=service,
@@ -302,10 +299,7 @@ async def test_configured_provider_discovery_includes_only_genuine_runtime_confi
             ]
         }
 
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.llm_providers.get_configured_providers_async",
-        configured_status,
-    )
+    _patch_configured_providers_async(monkeypatch, configured_status)
 
     assert await admin_llm_providers._configured_provider_inventory() == (["openai", "vllm"], "complete")
 
@@ -343,16 +337,8 @@ async def test_admin_health_checks_real_override_despite_more_than_twenty_discov
     async def configured_providers() -> tuple[list[str], str]:
         return [f"custom-openai-api-{number}" for number in range(3, 28)], "complete"
 
-    monkeypatch.setattr(
-        admin_llm_providers,
-        "_get_ensure_sqlite_authnz_ready_if_test_mode",
-        lambda: _ready,
-    )
-    monkeypatch.setattr(
-        admin_llm_providers,
-        "_configured_provider_inventory",
-        configured_providers,
-    )
+    _patch_authnz_ready(monkeypatch)
+    _patch_configured_inventory(monkeypatch, configured_providers)
 
     result = await admin_llm_providers.admin_llm_providers_health(
         admin_llm_providers_service=service,
@@ -370,16 +356,8 @@ async def test_admin_health_ignores_retired_worker_knob_and_preserves_contract(
 ) -> None:
     providers = ("openai", "anthropic")
     service = _BoundedProviderHealthService(providers)
-    monkeypatch.setattr(
-        admin_llm_providers,
-        "_get_ensure_sqlite_authnz_ready_if_test_mode",
-        lambda: _ready,
-    )
-    monkeypatch.setattr(
-        admin_llm_providers,
-        "_configured_provider_inventory",
-        _no_configured_providers,
-    )
+    _patch_authnz_ready(monkeypatch)
+    _patch_configured_inventory(monkeypatch)
     monkeypatch.setenv("ADMIN_LLM_PROVIDER_HEALTH_MAX_WORKERS", "1")
     monkeypatch.setattr(
         admin_llm_providers,
@@ -428,7 +406,7 @@ _PRIVATE_DETAIL = "fixture-private-inventory-detail"
 
 
 def _admin_health_client(monkeypatch, service):
-    monkeypatch.setattr(admin_llm_providers, "_get_ensure_sqlite_authnz_ready_if_test_mode", lambda: _ready)
+    _patch_authnz_ready(monkeypatch)
     app = FastAPI()
     app.include_router(admin_llm_providers.router, prefix="/api/v1/admin")
     app.dependency_overrides[admin_llm_providers.get_auth_principal] = _ready
@@ -457,15 +435,13 @@ def _admin_health_client(monkeypatch, service):
 def test_provider_health_reports_inventory_completeness_at_admin_route(
     monkeypatch, listing, overrides, http_status, complete, checked,
 ):
-    from tldw_Server_API.app.api.v1.endpoints import llm_providers
-
     async def inventory(*, include_deprecated):
         assert include_deprecated is False
         if isinstance(listing, Exception):
             raise listing
         return listing
 
-    monkeypatch.setattr(llm_providers, "get_configured_providers_async", inventory)
+    _patch_configured_providers_async(monkeypatch, inventory)
     service = _RecordingProviderHealthService(overrides)
     with _admin_health_client(monkeypatch, service) as client:
         response = client.get("/api/v1/admin/llm/providers/health")
@@ -482,8 +458,6 @@ def test_provider_health_reports_inventory_completeness_at_admin_route(
 
 
 def test_admin_health_separates_known_probe_failures_from_discovery(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import llm_providers
-
     async def inventory(**kwargs):
         return {"providers": [_VALID_ROW, _DISABLED_ROW], "warnings": [_PRIVATE_DETAIL]}
 
@@ -495,7 +469,7 @@ def test_admin_health_separates_known_probe_failures_from_discovery(monkeypatch)
                 raise RuntimeError(_PRIVATE_DETAIL)
             return result
 
-    monkeypatch.setattr(llm_providers, "get_configured_providers_async", inventory)
+    _patch_configured_providers_async(monkeypatch, inventory)
     service = HealthService(("openai",))
     with _admin_health_client(monkeypatch, service) as client:
         response = client.get("/api/v1/admin/llm/providers/health")
@@ -511,11 +485,7 @@ def test_admin_health_separates_known_probe_failures_from_discovery(monkeypatch)
 
 @pytest.mark.parametrize("failure_stage", ["refresh", "snapshot"])
 def test_admin_health_stops_before_probing_when_disable_policy_is_unavailable(monkeypatch, failure_stage):
-    from tldw_Server_API.app.api.v1.endpoints import llm_providers
     from tldw_Server_API.app.services import admin_llm_providers_service as service
-
-    async def inventory(*, include_deprecated):
-        return {"providers": [_VALID_ROW]}
 
     async def refresh(**kwargs):
         if failure_stage == "refresh":
@@ -525,8 +495,9 @@ def test_admin_health_stops_before_probing_when_disable_policy_is_unavailable(mo
         # The cache can become unavailable between a completed refresh and this read.
         raise service.ByokResolutionError("credential_store_unavailable", "provider-overrides")
 
+    inventory = AsyncMock(return_value={"providers": [_VALID_ROW]})
     probe = AsyncMock()
-    monkeypatch.setattr(llm_providers, "get_configured_providers_async", inventory)
+    _patch_configured_providers_async(monkeypatch, inventory)
     monkeypatch.setattr(service, "refresh_llm_provider_overrides", refresh)
     monkeypatch.setattr(service, "get_llm_provider_overrides_snapshot", snapshot)
     monkeypatch.setattr(service, "test_provider", probe)
@@ -534,4 +505,50 @@ def test_admin_health_stops_before_probing_when_disable_policy_is_unavailable(mo
         response = client.get("/api/v1/admin/llm/providers/health")
     assert response.status_code == 503
     assert response.json() == {"detail": "Provider credential storage is temporarily unavailable"}
+    inventory.assert_not_awaited()
     probe.assert_not_awaited()
+
+
+def test_admin_health_refreshes_cold_override_cache_before_catalog_discovery(monkeypatch):
+    from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides
+    from tldw_Server_API.app.services import admin_llm_providers_service as service
+
+    events: list[str] = []
+
+    async def refresh(**kwargs):
+        events.append("refresh")
+        llm_provider_overrides.set_llm_provider_overrides_cache_for_tests({}, healthy=True)
+
+    async def inventory(*, include_deprecated):
+        assert include_deprecated is False
+        events.append("inventory")
+        try:
+            llm_provider_overrides.get_llm_provider_overrides_snapshot()
+        except service.ByokResolutionError:
+            return {"providers": [], "error": "Provider credential store is unavailable."}
+        return {"providers": [{"name": "openai", "is_configured": True}]}
+
+    async def probe(payload, **kwargs):
+        events.append("probe")
+        return LLMProviderTestResponse(
+            provider=payload.provider,
+            status="valid",
+            model="gpt-4o-mini",
+        )
+
+    llm_provider_overrides.set_llm_provider_overrides_cache_for_tests(None, healthy=False)
+    try:
+        _patch_configured_providers_async(monkeypatch, inventory)
+        monkeypatch.setattr(service, "refresh_llm_provider_overrides", refresh)
+        monkeypatch.setattr(service, "test_provider", probe)
+        with _admin_health_client(monkeypatch, service) as client:
+            response = client.get("/api/v1/admin/llm/providers/health")
+    finally:
+        llm_provider_overrides.set_llm_provider_overrides_cache_for_tests({})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["inventory_complete"] is True
+    assert (body["total"], body["healthy"], body["unhealthy"]) == (1, 1, 0)
+    assert [row["provider"] for row in body["providers"]] == ["openai"]
+    assert events == ["refresh", "inventory", "probe"]
