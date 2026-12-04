@@ -10,13 +10,17 @@ import json
 import os
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 _SCHEMA_VERSION = 16
 
@@ -243,6 +247,31 @@ def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _session_expired(
+    created_at: str, last_activity_at: str | None, now_iso: str, ttl: int, max_duration: int,
+) -> bool:
+    """Check a candidate row with the full precision and formats of historical ACP timestamps."""
+    created = parse_iso_utc(created_at)
+    if created is None:
+        return False
+    now = datetime.fromisoformat(now_iso)
+    if (now - created).total_seconds() >= max_duration:
+        return True
+    last_active = parse_iso_utc(last_activity_at) or created
+    return (now - last_active).total_seconds() >= ttl
+
+
+def _message_dict(row: sqlite3.Row) -> dict[str, Any]:
+    """Decode stored message JSON, retaining non-JSON legacy values."""
+    message = dict(row)
+    if message.get("raw_data"):
+        try:
+            message["raw_data"] = json.loads(message["raw_data"])
+        except (json.JSONDecodeError, TypeError):
+            pass
+    return message
+
+
 def _ensure_column(
     conn: sqlite3.Connection,
     table_name: str,
@@ -315,9 +344,24 @@ class ACPSessionsDB:
             conn = sqlite3.connect(self._db_path, timeout=10)
             conn.row_factory = sqlite3.Row
             configure_sqlite_connection(conn)
+            conn.create_function("acp_session_expired", 5, _session_expired, deterministic=True)
             self._conn_local.conn = conn
         self._ensure_schema()
         return conn
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        """Commit this operation on its own, or nest it in the caller's transaction."""
+        conn = self._get_conn()
+        conn.execute("SAVEPOINT acp_session_operation")
+        try:
+            yield conn
+            conn.execute("RELEASE acp_session_operation")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK TO acp_session_operation")
+                conn.execute("RELEASE acp_session_operation")
+            raise
 
     def _ensure_schema(self) -> None:
         """Create tables if needed (idempotent, double-checked locking)."""
@@ -837,12 +881,11 @@ class ACPSessionsDB:
 
     def set_bootstrap_ready(self, session_id: str, ready: bool) -> None:
         """Set the bootstrap_ready flag for a session."""
-        conn = self._get_conn()
-        conn.execute(
-            "UPDATE sessions SET bootstrap_ready = ? WHERE session_id = ?",
-            (int(ready), session_id),
-        )
-        conn.commit()
+        with self._transaction() as conn:
+            conn.execute(
+                "UPDATE sessions SET bootstrap_ready = ? WHERE session_id = ?",
+                (int(ready), session_id),
+            )
 
     def clear_needs_bootstrap(self, session_id: str) -> None:
         """Clear the needs_bootstrap flag and update activity timestamp."""
@@ -1282,17 +1325,8 @@ class ACPSessionsDB:
             sql += " LIMIT -1 OFFSET ?"
             params.append(offset)
 
-        rows = conn.execute(sql, params).fetchall()
-        results: list[dict[str, Any]] = []
-        for r in rows:
-            d = dict(r)
-            if d.get("raw_data"):
-                try:
-                    d["raw_data"] = json.loads(d["raw_data"])
-                except (json.JSONDecodeError, TypeError):
-                    pass
-            results.append(d)
-        return results
+        with closing(conn.execute(sql, params)) as rows:
+            return [_message_dict(row) for row in rows]
 
     def get_messages_for_sessions(
         self,
@@ -1304,43 +1338,25 @@ class ACPSessionsDB:
         if not session_ids:
             return {}
 
-        conn = self._get_conn()
         grouped: dict[str, list[dict[str, Any]]] = {
             session_id: [] for session_id in session_ids
         }
+        unique_ids = list(grouped)
         safe_chunk_size = max(1, int(chunk_size))
-        conn.execute(
-            "CREATE TEMP TABLE IF NOT EXISTS temp_acp_message_session_ids "
-            "(session_id TEXT PRIMARY KEY)"
-        )
-
-        for start in range(0, len(session_ids), safe_chunk_size):
-            chunk = session_ids[start:start + safe_chunk_size]
-            conn.execute("DELETE FROM temp_acp_message_session_ids")
-            conn.executemany(
-                "INSERT INTO temp_acp_message_session_ids(session_id) VALUES (?)",
-                [(session_id,) for session_id in chunk],
-            )
-            rows = conn.execute(
-                """
-                SELECT m.session_id, m.role, m.content, m.timestamp, m.raw_data
-                FROM session_messages AS m
-                JOIN temp_acp_message_session_ids AS ids
-                  ON ids.session_id = m.session_id
-                ORDER BY m.session_id, m.message_index
-                """
-            ).fetchall()
-            for row in rows:
-                d = dict(row)
-                session_id = str(d.pop("session_id"))
-                if d.get("raw_data"):
-                    try:
-                        d["raw_data"] = json.loads(d["raw_data"])
-                    except (json.JSONDecodeError, TypeError):
-                        pass
-                grouped.setdefault(session_id, []).append(d)
-
-        conn.execute("DELETE FROM temp_acp_message_session_ids")
+        sql = """
+            SELECT session_id, role, content, timestamp, raw_data
+            FROM session_messages
+            WHERE session_id IN (SELECT value FROM json_each(?))
+            ORDER BY session_id, message_index
+        """
+        # All batches share a read snapshot, including when an export spans a heartbeat or prompt.
+        with self._transaction() as conn:
+            for start in range(0, len(unique_ids), safe_chunk_size):
+                chunk = unique_ids[start:start + safe_chunk_size]
+                with closing(conn.execute(sql, (json.dumps(chunk),))) as rows:
+                    for row in rows:
+                        message = _message_dict(row)
+                        grouped[message.pop("session_id")].append(message)
         return grouped
 
     def update_token_usage(
@@ -1450,54 +1466,55 @@ class ACPSessionsDB:
         Returns the new session dict, or None if the source does not exist
         or is not owned by *user_id*.
         """
-        source = self.get_session(source_session_id)
-        if source is None or source["user_id"] != user_id:
-            return None
+        with self.fork_session_transaction(
+            source_session_id, new_session_id, message_index, user_id, name,
+        ) as child:
+            return child
 
-        # Create new session copying key fields from source
-        self.register_session(
-            session_id=new_session_id,
-            user_id=user_id,
-            agent_type=source.get("agent_type", "custom"),
-            name=name or source.get("name", ""),
-            cwd=source.get("cwd", ""),
-            tags=source.get("tags"),
-            mcp_servers=source.get("mcp_servers"),
-            persona_id=source.get("persona_id"),
-            workspace_id=source.get("workspace_id"),
-            workspace_group_id=source.get("workspace_group_id"),
-            scope_snapshot_id=source.get("scope_snapshot_id"),
-            forked_from=source_session_id,
-            needs_bootstrap=True,
-            model=source.get("model"),
-        )
-
-        # Copy messages from source up to message_index (inclusive)
-        conn = self._get_conn()
-        rows = conn.execute(
-            "SELECT message_index, role, content, timestamp, raw_data"
-            " FROM session_messages WHERE session_id = ? AND message_index <= ?"
-            " ORDER BY message_index",
-            (source_session_id, message_index),
-        ).fetchall()
-
-        for r in rows:
-            conn.execute(
-                "INSERT INTO session_messages (session_id, message_index, role, content, timestamp, raw_data)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (new_session_id, r["message_index"], r["role"], r["content"],
-                 r["timestamp"], r["raw_data"]),
+    @contextmanager
+    def fork_session_transaction(
+        self,
+        source_session_id: str,
+        new_session_id: str,
+        message_index: int,
+        user_id: int,
+        name: str | None = None,
+    ) -> Iterator[dict[str, Any] | None]:
+        """Keep the child uncommitted while the caller loads its transcript and sets readiness."""
+        now = _utcnow_iso()
+        with self._transaction() as conn:
+            child = conn.execute(
+                """
+                INSERT INTO sessions (
+                    session_id, user_id, agent_type, name, cwd, created_at, last_activity_at,
+                    tags, mcp_servers, persona_id, workspace_id, workspace_group_id,
+                    scope_snapshot_id, forked_from, needs_bootstrap, model
+                )
+                SELECT ?, user_id, agent_type, COALESCE(?, name), cwd, ?, ?,
+                       tags, mcp_servers, persona_id, workspace_id, workspace_group_id,
+                       scope_snapshot_id, session_id, 1, model
+                FROM sessions WHERE session_id = ? AND user_id = ?
+                """,
+                (new_session_id, name or None, now, now, source_session_id, user_id),
             )
+            if not child.rowcount:
+                yield None
+                return
 
-        # Update message_count on the new session
-        if rows:
+            copied = conn.execute(
+                """
+                INSERT INTO session_messages (session_id, message_index, role, content, timestamp, raw_data)
+                SELECT ?, message_index, role, content, timestamp, raw_data
+                FROM session_messages WHERE session_id = ? AND message_index <= ?
+                ORDER BY message_index
+                """,
+                (new_session_id, source_session_id, message_index),
+            )
             conn.execute(
                 "UPDATE sessions SET message_count = ? WHERE session_id = ?",
-                (len(rows), new_session_id),
+                (copied.rowcount, new_session_id),
             )
-            conn.commit()
-
-        return self.get_session(new_session_id)
+            yield self.get_session(new_session_id)
 
     def get_fork_lineage(
         self,
@@ -1632,47 +1649,28 @@ class ACPSessionsDB:
         ttl = getattr(self, "_session_ttl_seconds", 86400)
         max_dur = getattr(self, "_max_session_duration_seconds", 14400)
 
-        conn = self._get_conn()
-        now = datetime.now(timezone.utc)
-
-        # Fetch active sessions and check expiry in Python
-        rows = conn.execute(
-            "SELECT session_id, created_at, last_activity_at FROM sessions WHERE status = 'active'"
-        ).fetchall()
-
-        expired_ids: list[str] = []
-        for r in rows:
-            try:
-                created = datetime.fromisoformat(r["created_at"])
-            except (ValueError, TypeError):
-                continue
-            # Check max duration (time since creation)
-            age = (now - created).total_seconds()
-            if age >= max_dur:
-                expired_ids.append(r["session_id"])
-                continue
-            # Check TTL (time since last activity, fall back to creation)
-            activity_ts = r["last_activity_at"] or r["created_at"]
-            try:
-                last_active = datetime.fromisoformat(activity_ts)
-            except (ValueError, TypeError):
-                last_active = created
-            idle = (now - last_active).total_seconds()
-            if idle >= ttl:
-                expired_ids.append(r["session_id"])
-
-        if not expired_ids:
-            return 0
-
-        now_iso = _utcnow_iso()
-        for sid in expired_ids:
-            conn.execute(
-                "UPDATE sessions SET status = 'closed', last_activity_at = ? WHERE session_id = ?",
-                (now_iso, sid),
+        with self._transaction() as conn:
+            # If activity is invalid, creation also controls idle expiry. Rule out
+            # fresh rows in SQLite, then confirm candidates at ISO microsecond precision.
+            cursor = conn.execute(
+                """
+                UPDATE sessions SET status = 'closed', last_activity_at = :now
+                WHERE status = 'active'
+                  AND (COALESCE(julianday(created_at) <= julianday(:now, :creation_window), 1)
+                       OR COALESCE(julianday(last_activity_at) <= julianday(:now, :idle_window), 1))
+                  AND acp_session_expired(created_at, last_activity_at, :now, :ttl, :max_duration)
+                """,
+                {
+                    "now": _utcnow_iso(),
+                    "creation_window": f"{-min(ttl, max_dur)} seconds",
+                    "idle_window": f"{-ttl} seconds",
+                    "ttl": ttl,
+                    "max_duration": max_dur,
+                },
             )
-        conn.commit()
-        logger.info("Evicted {} expired ACP sessions", len(expired_ids))
-        return len(expired_ids)
+        if cursor.rowcount:
+            logger.info("Evicted {} expired ACP sessions", cursor.rowcount)
+        return cursor.rowcount
 
     def purge_retained_sessions(
         self,
@@ -2192,24 +2190,23 @@ class ACPSessionsDB:
         config_json: str = "{}",
     ) -> int:
         """Insert a new config template. Returns the new row ID."""
-        conn = self._get_conn()
         now = _utcnow_iso()
         try:
-            cursor = conn.execute(
-                """
-                INSERT INTO config_templates
-                    (name, description, scope, scope_id, base_template_id,
-                     schema_version, config_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    name, description, scope, scope_id, base_template_id,
-                    schema_version, config_json, now, now,
-                ),
-            )
+            with self._transaction() as conn:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO config_templates
+                        (name, description, scope, scope_id, base_template_id,
+                         schema_version, config_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        name, description, scope, scope_id, base_template_id,
+                        schema_version, config_json, now, now,
+                    ),
+                )
         except sqlite3.IntegrityError as exc:
             raise ValueError("Config template already exists for this scope") from exc
-        conn.commit()
         return cursor.lastrowid  # type: ignore[return-value]
 
     def get_config_template(self, template_id: int) -> dict[str, Any] | None:
@@ -2268,15 +2265,14 @@ class ACPSessionsDB:
         updates["updated_at"] = _utcnow_iso()
         set_clause = ", ".join(f"{col} = ?" for col in updates)
         values = list(updates.values()) + [template_id]
-        conn = self._get_conn()
         try:
-            cursor = conn.execute(
-                f"UPDATE config_templates SET {set_clause} WHERE id = ?",  # nosec B608
-                values,
-            )
+            with self._transaction() as conn:
+                cursor = conn.execute(
+                    f"UPDATE config_templates SET {set_clause} WHERE id = ?",  # nosec B608
+                    values,
+                )
         except sqlite3.IntegrityError as exc:
             raise ValueError("Config template already exists for this scope") from exc
-        conn.commit()
         return cursor.rowcount > 0
 
     def delete_config_template(self, template_id: int) -> bool:
