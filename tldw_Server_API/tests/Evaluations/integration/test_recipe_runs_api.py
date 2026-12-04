@@ -652,6 +652,7 @@ async def test_embeddings_recipe_reports_disabled_providers(
     from tldw_Server_API.app.core.Embeddings import simplified_config
     from tldw_Server_API.app.core.Evaluations.recipes import embeddings_recipe_hints as hints
 
+    monkeypatch.delenv("COHERE_API_KEY", raising=False)
     config = simplified_config.EmbeddingsConfig(
         default_provider=current_provider,
         default_model=current_model,
@@ -664,9 +665,7 @@ async def test_embeddings_recipe_reports_disabled_providers(
         ],
     )
     monkeypatch.setattr(simplified_config, "get_config", lambda: config)
-    monkeypatch.delenv("COHERE_API_KEY", raising=False)
-    monkeypatch.setattr(hints, "get_allowed_embedding_providers", lambda: None)
-    monkeypatch.setattr(hints, "get_allowed_embedding_models", lambda: None)
+    monkeypatch.setattr(hints, "should_enforce_embedding_policy", lambda _user=None: False)
     response = await async_api_client.get(
         "/api/v1/evaluations/recipes/embeddings_model_selection/candidates", headers=auth_headers,
     )
