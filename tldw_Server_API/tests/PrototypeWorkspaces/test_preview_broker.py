@@ -443,3 +443,62 @@ async def test_failed_preview_persistence_does_not_restore_previous_after_concur
 
     assert broker_cls._active_scope_handles[scope_id] == "pph_concurrent_active"
     assert broker_cls._records[first["preview_handle"]].is_active is False
+
+
+@pytest.mark.asyncio
+async def test_failed_preview_persistence_does_not_resurrect_handle_revoked_in_db(
+    repo,
+    prototype_db,
+    preview_broker,
+    monkeypatch,
+):
+    models_module = importlib.import_module("tldw_Server_API.app.core.Prototype_Workspaces.models")
+    preview_scope_id = _load_attr(models_module, "preview_scope_id")
+    broker_module = importlib.import_module("tldw_Server_API.app.core.Prototype_Workspaces.preview_broker")
+    broker_cls = _load_attr(broker_module, "PrototypePreviewBroker", "PrototypeWorkspacePreviewBroker")
+    workspace, _actor, session = await _seed_preview_scope(repo, prototype_db)
+
+    first = await preview_broker.issue_preview_grant(
+        prototype_workspace_id=workspace["id"],
+        prototype_session_id=session["id"],
+        snapshot_id="snap_preview_base",
+        runtime_target_url="http://127.0.0.1:9022",
+    )
+    parsed = urlparse(first["preview_url"])
+    exp = int(parse_qs(parsed.query)["exp"][0])
+    scope_id = preview_scope_id(
+        preview_scope="session",
+        prototype_workspace_id=workspace["id"],
+        prototype_session_id=session["id"],
+    )
+
+    assert await repo.revoke_preview_handle_record(first["preview_handle"]) is True
+    assert broker_cls._active_scope_handles.get(scope_id) == first["preview_handle"]
+
+    async def fail_update(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(repo, "update_session_state", fail_update)
+
+    with pytest.raises(RuntimeError, match="failed to persist preview handle"):
+        await preview_broker.issue_preview_grant(
+            prototype_workspace_id=workspace["id"],
+            prototype_session_id=session["id"],
+            snapshot_id="snap_preview_base",
+            runtime_target_url="http://127.0.0.1:9023",
+        )
+
+    persisted = await repo.get_preview_handle_record(first["preview_handle"])
+    assert persisted is not None
+    assert persisted["is_active"] is False
+    assert await repo.get_active_preview_handle_for_scope(scope_id) is None
+    assert broker_cls._active_scope_handles.get(scope_id) is None
+    assert (
+        await preview_broker.validate_preview_grant(
+            preview_handle=first["preview_handle"],
+            token=first["token"],
+            exp=exp,
+            actor_key=f"shared_actor:{session['actor_shared_actor_id']}",
+        )
+        is None
+    )
