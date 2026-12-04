@@ -398,7 +398,8 @@ def test_commit_transfers_one_buffer_and_releases_it_before_tts(monkeypatch, req
     _send_pcm(ws, struct.pack("<f", 0.25))
     _send_pcm(ws, struct.pack("<f", -0.5))
     ws.send_json({"type": "commit"})
-    _until_config_ack(ws)
+    events = _until_config_ack(ws)
+    assert [e["text"] for e in events if e["type"] == "transcription"] == ["open notes"]
     assert released == [True]
 
 
