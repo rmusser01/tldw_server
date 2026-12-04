@@ -238,20 +238,22 @@ async def update_annotation(
             detail="Annotation not found",
         )
 
-    row_dict = dict(row)
-    if body.text is None and body.color is None and body.note is None:
-        return _row_to_response(row_dict, media_id)
+    # Legacy clients can send null for required values. Only note is clearable.
+    changes = {
+        key: value
+        for key, value in body.model_dump(exclude_unset=True, mode="json").items()
+        if value is not None or key == "note"
+    }
+    if not changes:
+        return _row_to_response(dict(row), media_id)
 
-    now = _now_iso()
     try:
         updated = repo.update_annotation(
             annotation_id=annotation_id,
             media_id=media_id,
             user_id=user_id,
-            text=body.text,
-            color=body.color.value if body.color is not None else None,
-            note=body.note,
-            updated_at=now,
+            updated_at=_now_iso(),
+            **changes,
         )
     except Exception as e:
         logger.error("Error updating annotation")
