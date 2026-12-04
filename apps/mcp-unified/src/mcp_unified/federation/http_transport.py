@@ -375,8 +375,8 @@ class StreamableHttpExternalTransport(_HttpExternalTransportBase):
                 if isinstance(negotiated, str) and negotiated.strip():
                     self._protocol_version = negotiated.strip()
                 await self._notify("notifications/initialized", {})
-            except Exception:
-                await self._close_client()
+            except (Exception, asyncio.CancelledError):
+                await asyncio.shield(self._close_client())
                 raise
             self._initialized = True
 
@@ -773,8 +773,8 @@ class SseExternalTransport(_HttpExternalTransportBase):
             except httpx.HTTPError as exc:
                 await self._teardown()
                 raise self._transport_error(exc, "connect") from exc
-            except Exception:
-                await self._teardown()
+            except (Exception, asyncio.CancelledError):
+                await asyncio.shield(self._teardown())
                 raise
             self._initialized = True
 
