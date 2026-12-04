@@ -20,6 +20,7 @@ import importlib
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -651,17 +652,19 @@ async def test_websub_unsubscribe_sanitizes_request_failure_log(monkeypatch):
 
     logger_stub = _LoggerStub()
 
-    class _Sub:
-        id = 12
-        callback_token = "callback-token"  # nosec B105
-        user_id = 711
-        hub_url = "https://hub.example.com/"
-        topic_url = "https://example.com/feed.atom"
-        secret = "secret"  # nosec B105
+    sub = SimpleNamespace(
+        id=12,
+        callback_token="callback-token",  # nosec B105
+        user_id=711,
+        hub_url="https://hub.example.com/",
+        topic_url="https://example.com/feed.atom",
+        secret="secret",  # nosec B105
+        state="active",
+    )
 
     class _DB:
         def __init__(self):
-            self.sub = _Sub()
+            self.sub = sub
 
         def request_websub_cancellation(self, feed_id, retry_before):
             self.sub.state = "unsubscribing"
