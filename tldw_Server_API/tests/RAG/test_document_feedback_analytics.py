@@ -5,7 +5,6 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -53,24 +52,43 @@ def rows(db):
         return db._fetchall(conn, "SELECT * FROM document_performance ORDER BY id")
 
 
+def _record_write_activity(db, monkeypatch):
+    loop = asyncio.get_running_loop()
+    activity = SimpleNamespace(handoffs=0, transactions=0, statements=[])
+    run_in_executor = loop.run_in_executor
+    transaction = db.transaction
+    execute = db._execute
+
+    def wrapped_run_in_executor(*args, **kwargs):
+        activity.handoffs += 1
+        return run_in_executor(*args, **kwargs)
+
+    def wrapped_transaction(*args, **kwargs):
+        activity.transactions += 1
+        return transaction(*args, **kwargs)
+
+    def wrapped_execute(conn, query, params=None):
+        activity.statements.append((query, params))
+        return execute(conn, query, params)
+
+    monkeypatch.setattr(loop, "run_in_executor", wrapped_run_in_executor)
+    monkeypatch.setattr(db, "transaction", wrapped_transaction)
+    monkeypatch.setattr(db, "_execute", wrapped_execute)
+    return activity
+
+
 @pytest.mark.parametrize(("size", "writes"), [(1, 1), (100, 1), (1000, 4)])
 async def test_feedback_batches_real_executor_transactions_and_statements(db, system, monkeypatch, size, writes):
     document_ids = [f"private-source-{i}" for i in range(size)]
-    loop = asyncio.get_running_loop()
-    handoff = Mock(wraps=loop.run_in_executor)
-    transaction = Mock(wraps=db.transaction)
-    execute = Mock(wraps=db._execute)
-    monkeypatch.setattr(loop, "run_in_executor", handoff)
-    monkeypatch.setattr(db, "transaction", transaction)
-    monkeypatch.setattr(db, "_execute", execute)
+    activity = _record_write_activity(db, monkeypatch)
     await system.submit_feedback("", "query", document_ids, [], relevance_score=4, helpful=True)
 
     # Each submission also writes a quality event, feedback summary, and feedback event.
-    assert handoff.call_count == 4
-    assert transaction.call_count == 4
-    document_calls = [call for call in execute.call_args_list if "document_performance" in call.args[1]]
+    assert activity.handoffs == 4
+    assert activity.transactions == 4
+    document_calls = [(query, params) for query, params in activity.statements if "document_performance" in query]
     assert len(document_calls) == writes
-    assert all(len(call.args[2]) <= 999 for call in document_calls)
+    assert all(len(params) <= 999 for _, params in document_calls)
     found = rows(db)
     assert {row["document_hash"] for row in found} == {document_hash(i) for i in document_ids}
     assert all(
