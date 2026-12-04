@@ -606,7 +606,9 @@ describe("per-chat Export and Move to folder (CS-09)", () => {
       expect(mocks.exportServerChat).toHaveBeenCalledWith(
         "chat-1",
         "markdown",
-        expect.objectContaining({ title: "Trip plan", requestScope: expect.objectContaining({ userId: "A" }) })
+        expect.objectContaining({
+          title: "Trip plan", requestScope: expect.objectContaining({ userId: "A" }), isCurrent: expect.any(Function)
+        })
       )
     )
     await waitFor(() => expect(antdMessage.success).toHaveBeenCalledWith(expect.objectContaining({ content: "Chat exported." })))
@@ -617,7 +619,26 @@ describe("per-chat Export and Move to folder (CS-09)", () => {
     showHistory([createChat({ id: "chat-1", title: "Trip plan" })])
     render(<ServerChatList searchQuery="" />)
     fireEvent.click(screen.getByRole("button", { name: "export Trip plan" }))
-    await waitFor(() => expect(antdMessage.error).toHaveBeenCalledWith(expect.objectContaining({ content: "Couldn't export this chat. Try again." })))
+    await waitFor(() => expect(antdMessage.error).toHaveBeenCalledWith(expect.objectContaining({ content: "Could not export this chat. Try again." })))
+  })
+
+  it("keeps the export current through a result refresh and retires it when leaving that History view", async () => {
+    showHistory([createChat({ id: "chat-1", title: "Trip plan" })])
+    let finish!: () => void
+    mocks.exportServerChat.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve }))
+    const view = render(<ServerChatList searchQuery="" />)
+    fireEvent.click(screen.getByRole("button", { name: "export Trip plan" }))
+    const { isCurrent } = mocks.exportServerChat.mock.calls[0][2]
+    try {
+      showHistory([createChat({ id: "chat-1", title: "Updated trip plan" })])
+      view.rerender(<ServerChatList searchQuery="" />)
+      expect(isCurrent()).toBe(true)
+      view.rerender(<ServerChatList searchQuery="different" />)
+      expect(isCurrent()).toBe(false)
+    } finally {
+      await act(async () => finish())
+    }
+    expect(antdMessage.success).not.toHaveBeenCalled()
   })
 
   it("edits one chat's folders with the membership picker, for the captured account", async () => {

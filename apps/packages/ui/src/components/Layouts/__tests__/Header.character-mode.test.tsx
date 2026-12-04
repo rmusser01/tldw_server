@@ -22,6 +22,12 @@ const messageOptionState = {
 let selectedCharacter: { id: string; name: string } | null = null
 const forkParent = vi.hoisted(() => ({ value: null as { id: string; title: string } | null, requested: [] as unknown[] }))
 const chatFiles = vi.hoisted(() => ({ exportServerChat: vi.fn(), success: vi.fn(), error: vi.fn(), loading: vi.fn(), destroy: vi.fn() }))
+const exportOwner = vi.hoisted(() => ({
+  requestScope: { config: { serverUrl: "https://chat.test", authMode: "multi-user" }, userId: "U1" },
+  isCurrent: vi.fn(() => true),
+  retryVerification: vi.fn()
+}))
+vi.mock("@/hooks/useChatDraftOwner", () => ({ useVerifiedChatOwner: () => exportOwner }))
 const chatTitle = vi.hoisted(() => ({
   owner: { saving: false, serverChatId: "chat-1" },
   isCurrent: vi.fn(() => true),
@@ -242,6 +248,7 @@ describe("Header branch lineage (CM-12)", () => {
 describe("Header per-chat Export and Move to folder (CS-09)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    exportOwner.isCurrent.mockReturnValue(true)
     messageOptionState.serverChatId = "saved-chat"
     messageOptionState.temporaryChat = false
     forkParent.value = null
@@ -253,7 +260,9 @@ describe("Header per-chat Export and Move to folder (CS-09)", () => {
     render(<Header />)
     fireEvent.click(screen.getByRole("button", { name: "Export JSON" }))
     await vi.waitFor(() =>
-      expect(chatFiles.exportServerChat).toHaveBeenCalledWith("saved-chat", "json", expect.any(Object))
+      expect(chatFiles.exportServerChat).toHaveBeenCalledWith("saved-chat", "json", expect.objectContaining({
+        title: "Saved title", requestScope: exportOwner.requestScope, isCurrent: expect.any(Function)
+      }))
     )
     await vi.waitFor(() => expect(chatFiles.success).toHaveBeenCalledWith(expect.objectContaining({ content: "Chat exported." })))
   })
@@ -262,7 +271,16 @@ describe("Header per-chat Export and Move to folder (CS-09)", () => {
     chatFiles.exportServerChat.mockRejectedValue(new Error("HTTP 503"))
     render(<Header />)
     fireEvent.click(screen.getByRole("button", { name: "Export JSON" }))
-    await vi.waitFor(() => expect(chatFiles.error).toHaveBeenCalledWith(expect.objectContaining({ content: "Couldn't export this chat. Try again." })))
+    await vi.waitFor(() => expect(chatFiles.error).toHaveBeenCalledWith(expect.objectContaining({ content: "Could not export this chat. Try again." })))
+  })
+
+  it("asks to verify the active account before exporting a saved chat", () => {
+    exportOwner.isCurrent.mockReturnValue(false)
+    render(<Header />)
+    fireEvent.click(screen.getByRole("button", { name: "Export JSON" }))
+    expect(chatFiles.exportServerChat).not.toHaveBeenCalled()
+    expect(chatFiles.error).toHaveBeenCalledWith("Could not verify the active account. Try exporting again.")
+    expect(exportOwner.retryVerification).toHaveBeenCalledOnce()
   })
 
   it("edits the open saved chat's folders for the current account", async () => {

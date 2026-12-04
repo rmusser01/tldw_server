@@ -52,8 +52,8 @@ import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { CHAT_RECENCY_GROUP_LABELS, groupChatsByRecency } from "./chat-history-groups"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
 import { removeLocalCopyOfServerChat } from "@/components/Sidepanel/Chat/tab-conversation-actions"
-import { useChatAttentionStore } from "@/store/chat-attention"
 import { describeChatDeleteRequestErrors, describeChatMetadataRequestError, describeChatRestoreRequestErrors, UndoOutcomeError } from "@/utils/server-error-message"
+import { useChatAttentionStore } from "@/store/chat-attention"
 
 const FolderPickerModal = React.lazy(
   () => import("@/components/Sidepanel/Chat/FolderPickerModal")
@@ -1384,11 +1384,13 @@ export function ServerChatList({
       await runChatExport({
         chatId: chat.id,
         t,
+        requestScope: action.requestScope,
+        isCurrent: action.isViewCurrent,
         announce,
-        isCurrent: action.isCurrent,
         run: () => exportServerChat(chat.id, format, {
           title: chat.title,
-          requestScope: action.requestScope
+          requestScope: action.requestScope,
+          isCurrent: action.isViewCurrent
         })
       })
     },

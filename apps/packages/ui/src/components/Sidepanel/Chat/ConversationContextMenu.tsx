@@ -18,6 +18,7 @@ import {
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { SidepanelChatTab } from "@/store/sidepanel-chat-tabs"
+import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { ConversationMenuContext } from "./ConversationMenuButton"
 
 export type ConversationStatus =
@@ -43,8 +44,7 @@ export type ConversationContextMenuProps = {
   onTogglePin: (tabId: string) => void
   onSetStatus: (tabId: string, status: ConversationStatus) => void
   onAddToFolder: (tabId: string) => void
-  onExportJSON: (tabId: string) => void
-  onExportMarkdown: (tabId: string) => void
+  onExport: (tabId: string, format: TranscriptFormat, menuIsMounted: () => boolean) => void
   /**
    * Move the tab's server chat to Trash; offered only for a tab bound to one.
    * It runs at once, with no dialog: the caller offers Undo (XP-17).
@@ -65,8 +65,7 @@ export const ConversationContextMenu: React.FC<
   onTogglePin,
   onSetStatus,
   onAddToFolder,
-  onExportJSON,
-  onExportMarkdown,
+  onExport,
   onDelete,
   onCloseTab,
   currentStatus
@@ -186,13 +185,13 @@ export const ConversationContextMenu: React.FC<
       key: "export-json",
       icon: <FileJson className="size-3" />,
       label: t("sidepanel:contextMenu.exportJSON", "Export as JSON"),
-      onClick: () => onExportJSON(tab.id)
+      onClick: () => onExport(tab.id, "json", () => mountedRef.current)
     },
     {
       key: "export-md",
       icon: <FileText className="size-3" />,
       label: t("sidepanel:contextMenu.exportMarkdown", "Export as Markdown"),
-      onClick: () => onExportMarkdown(tab.id)
+      onClick: () => onExport(tab.id, "markdown", () => mountedRef.current)
     }
   ]
 

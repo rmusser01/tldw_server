@@ -41,7 +41,7 @@ import { ConversationContextMenu } from "./ConversationContextMenu"
 import { FolderPickerModal } from "./FolderPickerModal"
 import { exportTabToJSON, exportTabToMarkdown } from "@/utils/conversation-export"
 import { exportServerChat } from "@/services/chat-transcript-export"
-import { runChatExport } from "@/components/Common/chat-export-action"
+import { describeUnverifiedChatExport, runChatExport } from "@/components/Common/chat-export-action"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { toChatMatchPreview } from "@/utils/plain-text-preview"
 import { ConversationMenuButton } from "./ConversationMenuButton"
@@ -800,34 +800,37 @@ export const SidepanelChatSidebar = ({
   // saved only there (most chats since D7) can be exported; a device-only tab
   // exports its saved history.
   const exportTab = React.useCallback(
-    async (tabId: string, format: TranscriptFormat) => {
-      const tab = tabs.find((t) => t.id === tabId)
-      if (!tab?.serverChatId && !tab?.historyId) {
+    async (tabId: string, format: TranscriptFormat, menuIsMounted: () => boolean) => {
+      const tab = tabs.find((item) => item.id === tabId)
+      if (!tab || !menuIsMounted()) return
+      const { serverChatId, historyId } = tab
+      const chatId = serverChatId || historyId
+      if (!chatId) {
         showAnnouncedMessage(message, "error", t(
           "sidepanel:contextMenu.exportUnsaved",
           "This chat isn't saved yet, so there is nothing to export."
         ), announce)
         return
       }
-      const serverChatId = tab.serverChatId
-      const historyId = tab.historyId
+      const requestScope = owner?.isCurrent() ? owner.snapshot.requestScope : undefined
+      if (serverChatId && !requestScope) {
+        showAnnouncedMessage(message, "error", describeUnverifiedChatExport(t), announce)
+        return
+      }
+      const isCurrent = () => menuIsMounted() && tabIsCurrent(tab)
       await runChatExport({
-        chatId: serverChatId || historyId!,
+        chatId,
         t,
+        requestScope,
+        isCurrent,
         announce,
-        isCurrent: () => mountedRef.current && (owner?.isCurrent() ?? true),
         run: () => serverChatId
-          ? exportServerChat(serverChatId, format, {
-              title: tab.label,
-              requestScope: owner?.isCurrent() ? owner.snapshot.requestScope : undefined
-            })
-          : format === "json" ? exportTabToJSON(historyId) : exportTabToMarkdown(historyId)
+          ? exportServerChat(serverChatId, format, { title: tab.label, requestScope, isCurrent })
+          : format === "json" ? exportTabToJSON(historyId, isCurrent) : exportTabToMarkdown(historyId, isCurrent)
       })
     },
-    [announce, owner, tabs, t]
+    [announce, owner, tabIsCurrent, tabs, t]
   )
-  const handleExportJSON = React.useCallback((tabId: string) => void exportTab(tabId, "json"), [exportTab])
-  const handleExportMarkdown = React.useCallback((tabId: string) => void exportTab(tabId, "markdown"), [exportTab])
   const isPro = uiMode === "pro"
   const itemClass = isPro ? "px-2 py-1 text-caption" : "px-3 py-2 text-body"
   const groupGap = isPro ? "gap-1" : "gap-2"
@@ -945,8 +948,7 @@ export const SidepanelChatSidebar = ({
           onTogglePin={togglePinned}
           onSetStatus={handleSetStatus}
           onAddToFolder={handleAddToFolder}
-          onExportJSON={handleExportJSON}
-          onExportMarkdown={handleExportMarkdown}
+          onExport={exportTab}
           onDelete={handleDeleteTab}
           onCloseTab={onCloseTab}
           currentStatus={tab.status}
@@ -971,8 +973,7 @@ export const SidepanelChatSidebar = ({
       handleLoadRenameTitle,
       handleSetStatus,
       handleAddToFolder,
-      handleExportJSON,
-      handleExportMarkdown
+      exportTab
     ]
   )
 

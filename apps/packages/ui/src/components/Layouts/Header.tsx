@@ -2,7 +2,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 import { useLocation, useNavigate } from "react-router-dom"
 import { Button, Input, InputNumber, Modal, Tooltip, message } from "antd"
-import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
+import { showAnnouncedMessage, useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import { isMac } from "@/hooks/keyboard/useKeyboardShortcuts"
 import { useActiveChatTitle } from "@/hooks/useActiveChatTitle"
 import { useVerifiedChatOwner } from "@/hooks/useChatDraftOwner"
@@ -39,7 +39,7 @@ import { useServerChatSaveStatus } from "@/hooks/chat/useServerChatSaveStatus"
 import { useForkParentChat } from "@/hooks/chat/useForkParentChat"
 import { buildServerChatPath } from "@/hooks/chat/server-chat-route"
 import { exportServerChat } from "@/services/chat-transcript-export"
-import { runChatExport } from "@/components/Common/chat-export-action"
+import { describeUnverifiedChatExport, runChatExport } from "@/components/Common/chat-export-action"
 import { loadServicePromptSnapshot, resolveServicePromptScope } from "@/services/service-prompts"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import type { FolderOperation } from "@/store/folder"
@@ -133,11 +133,11 @@ export const Header: React.FC<Props> = ({
   // CS-09: the open saved chat can be exported (read from the server) and filed.
   const savedChatId = isChatRoute && !temporaryChat ? serverChatId : null
   const shareChatId = historyId === "temp" ? null : savedChatId
-  const { requestScope: shareRequestScope, isCurrent: shareOwnerIsCurrent } = useVerifiedChatOwner({
+  const { requestScope: savedChatRequestScope, isCurrent: savedChatOwnerIsCurrent, retryVerification } = useVerifiedChatOwner({
     enabled: Boolean(shareChatId),
     verifyBrowserPrincipal: true
   })
-  const shareContext = React.useMemo(() => ({ chatId: shareChatId, requestScope: shareRequestScope }), [shareChatId, shareRequestScope])
+  const shareContext = React.useMemo(() => ({ chatId: shareChatId, requestScope: savedChatRequestScope }), [shareChatId, savedChatRequestScope])
   const shareContextRef = React.useRef(shareContext)
   shareContextRef.current = shareContext
   const shareController = React.useRef<AbortController | null>(null)
@@ -147,8 +147,8 @@ export const Header: React.FC<Props> = ({
   const shareContextIsCurrent = React.useCallback(() =>
     shareContextRef.current === shareContext &&
     shareController.current?.signal.aborted === false &&
-    Boolean(shareContext.chatId && shareContext.requestScope && shareOwnerIsCurrent()),
-    [shareContext, shareOwnerIsCurrent]
+    Boolean(shareContext.chatId && shareContext.requestScope && savedChatOwnerIsCurrent()),
+    [shareContext, savedChatOwnerIsCurrent]
   )
 
   const closeShareModal = React.useCallback(() => {
@@ -210,17 +210,25 @@ export const Header: React.FC<Props> = ({
   }, [savedChatId, t])
   const exportOpenChat = React.useCallback(
     async (format: TranscriptFormat) => {
-      if (!savedChatId) return
-      const source = captureChatDraftSource()
+      const { chatId, requestScope } = shareContext
+      if (!chatId) return
+      if (!requestScope || !shareContextIsCurrent()) {
+        retryVerification()
+        showAnnouncedMessage(message, "error", describeUnverifiedChatExport(t), announce)
+        return
+      }
+      const { isCurrent } = captureChatDraftSource(shareContextIsCurrent)
+      const signal = shareController.current?.signal
       await runChatExport({
-        chatId: savedChatId,
+        chatId,
         t,
+        requestScope,
+        isCurrent,
         announce,
-        isCurrent: source.isCurrent,
-        run: () => exportServerChat(savedChatId, format, { title: activeTitle })
+        run: () => exportServerChat(chatId, format, { title: activeTitle, requestScope, signal, isCurrent })
       })
     },
-    [activeTitle, announce, savedChatId, t]
+    [activeTitle, announce, retryVerification, shareContext, shareContextIsCurrent, t]
   )
 
   const isEditingTitle = titleReady && titleEdit?.owner === titleOwner
@@ -527,7 +535,7 @@ export const Header: React.FC<Props> = ({
         persistenceKind={persistenceKind}
         parentChatTitle={forkParent?.title ?? null}
         onOpenParentChat={forkParent ? () => navigate(buildServerChatPath(forkParent.id)) : undefined}
-        onExportChat={savedChatId ? (format) => void exportOpenChat(format) : undefined}
+        onExportChat={shareChatId ? (format) => void exportOpenChat(format) : undefined}
         onEditFolders={savedChatId ? () => void openFolderPicker() : undefined}
         shortcutsExpanded={headerShortcutsExpanded}
         onToggleShortcuts={toggleHeaderShortcuts}
