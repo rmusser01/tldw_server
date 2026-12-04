@@ -332,7 +332,7 @@ async def test_provider_alias_and_gateway_use_their_own_configured_model(workflo
 
 
 async def test_legacy_error_closes_the_physical_provider_stream_before_returning(workflow, monkeypatch):
-    run, _, _, _ = workflow
+    run, artifacts, _, _ = workflow
     closed = []
 
     class Service:
@@ -347,6 +347,7 @@ async def test_legacy_error_closes_the_physical_provider_stream_before_returning
     monkeypatch.setattr(tts_service_v2, "get_tts_service_v2", AsyncMock(return_value=Service()))
     with pytest.raises(AdapterError, match="no_sections_generated"):
         await run([("Host", "turn")])
+    assert artifacts == []
     assert closed == ["kokoro"]
 
 
