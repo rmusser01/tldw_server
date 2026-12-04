@@ -12,6 +12,7 @@ import {
 import { useIngestionSourcesQuery } from "@/hooks/use-ingestion-sources"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { SourcesAvailabilityGate } from "./SourcesAvailabilityGate"
+import { SourceCursorPagination, useSourcePageHistory } from "./SourceCursorPagination"
 import { SourceListTable } from "./SourceListTable"
 
 type SourcesWorkspacePageProps = {
@@ -24,7 +25,9 @@ export const SourcesWorkspacePage: React.FC<SourcesWorkspacePageProps> = ({
   const { t } = useTranslation(["sources", "common", "option"])
   const navigate = useNavigate()
   const capabilityState = useServerCapabilities()
+  const history = useSourcePageHistory()
   const sourcesQuery = useIngestionSourcesQuery(undefined, {
+    cursor: history.cursor,
     enabled:
       !capabilityState.loading &&
       capabilityState.capabilities?.hasIngestionSources !== false
@@ -129,6 +132,11 @@ export const SourcesWorkspacePage: React.FC<SourcesWorkspacePageProps> = ({
         (sourcesQuery.data?.sources?.length ?? 0) > 0 ? (
           <SourceListTable sources={sourcesQuery.data?.sources ?? []} />
         ) : null}
+        <SourceCursorPagination
+          history={history}
+          nextCursor={sourcesQuery.data?.next_cursor}
+          empty={sourcesQuery.data?.sources.length === 0}
+        />
       </PageShell>
     </SourcesAvailabilityGate>
   )

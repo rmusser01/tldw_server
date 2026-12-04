@@ -973,9 +973,9 @@ export const collectionsMethods = {
 
   // ── Ingestion Sources ──
 
-  async listIngestionSources(this: TldwApiClientCore): Promise<IngestionSourceListResponse> {
+  async listIngestionSources(this: TldwApiClientCore, cursor?: string): Promise<IngestionSourceListResponse> {
     const response = await this.request<any>({
-      path: "/api/v1/ingestion-sources/",
+      path: `/api/v1/ingestion-sources/${buildQuery({ limit: 50, cursor })}`,
       method: "GET"
     })
     return normalizeIngestionSourceListResponse(response)
@@ -996,7 +996,7 @@ export const collectionsMethods = {
     filters?: IngestionSourceItemFilters
   ): Promise<IngestionSourceItemsListResponse> {
     const encodedSourceId = encodeURIComponent(sourceId)
-    const query = buildQuery(filters as Record<string, any> | undefined)
+    const query = buildQuery({ limit: 50, ...filters })
     const response = await this.request<any>({
       path: `/api/v1/ingestion-sources/${encodedSourceId}/items${query}`,
       method: "GET"

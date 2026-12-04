@@ -2,7 +2,7 @@
 
 Ingestion Sources provides a generic sync/import API for filesystem-backed content. A source can point at a local directory or a staged archive snapshot and sync into either the `media` sink or the `notes` sink.
 
-This API is ingest-only. It defines sources, stages archive refreshes, and enqueues sync jobs. It does not currently ship a dedicated WebUI.
+The Sources workspace uses this API to manage sources, browse tracked paths, stage archive refreshes, and enqueue sync jobs.
 
 See `Docs/Plans/2026-03-08-ingestion-source-sync-design.md` for the original design and tradeoffs.
 
@@ -135,7 +135,19 @@ Example response:
 
 `GET /api/v1/ingestion-sources`
 
-Returns all sources owned by the authenticated user.
+The shared WebUI and extension request one owner-scoped page at a time. Start with
+`?paged=true` (50 rows) or `?limit=25` (1–200 rows). Sources are ordered by ascending
+ID. A paged response has the shape `{"sources": [...], "next_cursor": 12}`. Pass the
+returned cursor and the same limit to the next request, such as
+`?limit=25&cursor=12`. Stop when `next_cursor` is null. A cursor alone starts a
+50-row page immediately after that key. Subsequent requests see current catalog
+state, so new keys before a cursor require a fresh traversal.
+
+During the v1 transition, omitting `paged`, `limit`, and `cursor` returns the
+complete JSON array in its original order. The server streams large legacy arrays
+in bounded database batches. Clients migrating from arrays should first support
+the page envelope, then opt in and follow cursors. Older servers ignore the page
+parameters and return their complete array.
 
 Example response:
 
@@ -220,7 +232,11 @@ Response:
 }
 ```
 
-This only enqueues work. Sync execution runs through the Jobs worker path.
+Both manual sync and archive upload return HTTP 409 for a disabled source and
+HTTP 404 for an unknown or unowned source. Re-enable the source with
+`PATCH {"enabled": true}` before retrying. HTTP 202 means Jobs accepted the work. Manual sync decides eligibility at the
+locked owner read and then releases the catalog transaction for Jobs. A disable
+after that decision is enforced by the worker.
 
 ## Archive refresh
 
@@ -243,13 +259,23 @@ Response:
 Notes:
 - archive upload is only valid for `archive_snapshot` sources
 - the uploaded archive is persisted as a source artifact
+- an upload disabled during transfer receives HTTP 409 before its snapshot or artifact is committed
+- if the source is disabled after acceptance, the worker checks again before claiming work and before writing to the sink. The job fails with a disabled-source message. An already staged snapshot and artifact remain staged and the last successful snapshot stays available. Re-enable and trigger manual sync to process the latest staged archive without uploading it again
 - a failed candidate refresh does not replace the prior successful snapshot
 
 ## Items
 
 `GET /api/v1/ingestion-sources/{source_id}/items`
 
-Returns tracked items for the source.
+Use the same page controls as the source list. Item pages have the shape
+`{"items": [...], "next_cursor": "docs/a #1.md"}` and are ordered by
+`normalized_relative_path`. Pass the returned path verbatim through your query
+encoder (for example `?limit=25&cursor=docs%2Fa%20%231.md`). Keep filters and
+page size consistent across requests. Omit `present_in_source` to browse all
+retained history, use `true` for current paths or `false` for absent paths.
+`sync_status` accepts an exact status or `degraded` for ingestion and sink
+errors. Filters apply before the page limit. Existing unpaged requests receive
+the complete array, including historical items.
 
 Example response:
 
@@ -298,7 +324,6 @@ Successful items in the same run still apply, and the last successful snapshot s
 
 ## Current limitations
 
-- No dedicated WebUI yet.
 - Archive refresh is snapshot-based; archive item rename continuity is still `delete + create`.
 - Notes sync is latest-state sync, not full note-history preservation.
 - The public API currently exposes source and item state, but not a dedicated job-status endpoint for ingestion sources beyond the shared Jobs system.
