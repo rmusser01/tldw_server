@@ -777,7 +777,7 @@ def test_rag_agentic_search_verification_flags(client_with_agentic_overrides, mo
             pass
 
         async def generate(self, *, query: str, context: str, prompt_template=None, max_tokens=None, temperature=None):  # noqa: ARG002
-            return {"answer": "We ran 42 experiments. The findings were consistent."}
+            return {"answer": "We ran 42 experiments and observed consistent results."}
 
     import tldw_Server_API.app.core.RAG.rag_service.generation as gen_mod
     monkeypatch.setattr(gen_mod, "AnswerGenerator", FakeAnswerGenerator, raising=False)
@@ -794,9 +794,7 @@ def test_rag_agentic_search_verification_flags(client_with_agentic_overrides, mo
     }
 
     resp = client.post("/api/v1/rag/search", json=payload)
-    if resp.status_code != 200:
-        import pytest as _pytest
-        _pytest.skip(f"agentic verification flags skipped due to server error: {resp.status_code}")
+    assert resp.status_code == 200, resp.text
     out = resp.json()
     md = out.get("metadata", {})
     # Hard citations should be attached
