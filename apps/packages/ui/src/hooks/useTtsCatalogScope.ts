@@ -66,6 +66,8 @@ export function useTtsProvidersCatalog(scope: ReturnType<typeof useTtsCatalogSco
     queryFn: () => readTtsCatalog(scope.revision, () => fetchTtsProviders({ throwOnError: true })),
     enabled: scope.ready,
     retry: false,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
     placeholderData: undefined
   })
 }

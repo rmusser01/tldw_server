@@ -1028,6 +1028,32 @@
       "saveAsNew": "Save as new",
       "starters": "Starter mixes",
       "mine": "My mixes"
+    },
+    "pricing": {
+      "heading": "Speech pricing comparison",
+      "refresh": "Refresh speech catalog",
+      "explainer": "Current character rates are sorted lowest first. Estimates cover one attempt; routing, fallback, and provider billing can change the actual cost.",
+      "model": "Backend / model",
+      "rate": "Published rate",
+      "estimate": "Single-attempt estimate",
+      "noEstimate": "Not estimated",
+      "source": "Source and freshness",
+      "unknown": "Price unknown",
+      "unavailable": "Unavailable",
+      "unconfirmed": "Price unknown: billing unit unconfirmed",
+      "additionalCharge": "Not comparable: additional or conditional charges",
+      "zero": "Published zero rate: {{rate}}",
+      "characters": "{{amount}} per {{quantity}} characters",
+      "audioSecond": "{{amount}} per audio second",
+      "audioSeconds": "{{amount}} per {{quantity}} audio seconds",
+      "inputToken": "{{amount}} per input token",
+      "inputTokens": "{{amount}} per {{quantity}} input tokens",
+      "admin": "Administrator configuration",
+      "openrouter": "OpenRouter published top-provider rate",
+      "configured": "Configured",
+      "fresh": "Fresh",
+      "staleAge": "Stale · {{age}} min old",
+      "showMore": "Show more rates"
     }
   },
   "tldwState": {

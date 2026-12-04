@@ -203,11 +203,18 @@ UI data. Task 3 uses it to decide whether a missing model can be reconciled.
 
 ## Task 2: Stage 2 — Compare published speech rates
 
-**Status** Not started.
+**Status** Complete (TASK-13140.3). Verified with 321 backend and 260 UI
+tests, scoped Ruff, ESLint, and Bandit. The package typecheck reports the same
+12 unrelated test diagnostics as the Stage 1 baseline.
 
 **Success criteria** The comparison ranks fresh USD character rates on a
 common basis. It shows unit, source, and freshness. Zero, missing, mixed, and
 stale prices remain distinguishable at both the API and UI.
+
+**ADR assessment** No new ADR. [ADR-011](../../ADR/011-audio-api-semantics.md)
+and [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) govern
+the existing Audio API and discovery egress. Pricing is advisory metadata on
+the same catalog; it creates no routing, credential, or persistence decision.
 
 **Files**
 
@@ -236,7 +243,7 @@ optional fixed reason code.
 No tariff fields are required for unavailable pricing. TypeScript's normalizer
 validates the same enum and numeric bounds before forwarding a quote.
 
-- [ ] **Add failing tests.** Use these inputs with a speech row
+- [x] **Add failing tests.** Use these inputs with a speech row
   (`architecture.output_modalities: ["speech"]`) and a documented unit for the
   exact ID `mistralai/voxtral-mini-tts-2603`:
 
@@ -261,9 +268,9 @@ validates the same enum and numeric bounds before forwarding a quote.
   leaves discovery, gateway admission, and preflight unchanged. For the UI,
   assert USD 0.016 per 1,000 characters and that unknown rates never render as
   free. If shown, the estimate for `"A😀"` counts two code points.
-- [ ] **Verify RED.** Run the Stage 1 backend and UI checks with the new cases.
+- [x] **Verify RED.** Run the Stage 1 backend and UI checks with the new cases.
   They fail before pricing appears in the model capabilities and UI.
-- [ ] **Implement conservative pricing.** Use bounded fixed-point rate strings
+- [x] **Implement conservative pricing.** Use bounded fixed-point rate strings
   validated before constructing `Decimal`: at most 32 characters, no sign or
   exponent, and at most 12 fractional digits after dividing by `per`. Cap the
   normalized per-unit amount at USD 1,000. Reject booleans and raw floating-point
@@ -293,7 +300,7 @@ validates the same enum and numeric bounds before forwarding a quote.
   Config-only per-token and per-second tariffs may show their stated units.
   Use the discovery cache deadlines for live pricing, with
   `configured` and null discovery timestamps for admin rates.
-- [ ] **Render and verify.** Reuse the Speech Playground comparison region
+- [x] **Render and verify.** Reuse the Speech Playground comparison region
   and the selected model row in Settings, with localized labels and accessible
   headers. Build rows from the authorized backend/model pairs already returned
   by the catalog. Sort only comparable fresh/configured rows by
@@ -308,7 +315,7 @@ validates the same enum and numeric bounds before forwarding a quote.
   Re-run the Stage 1 tests plus `bun run test` from
   `apps/packages/ui` for `src/utils/__tests__/tts-pricing.test.ts` and
   `src/components/Option/Speech/__tests__/TtsPriceComparison.test.tsx`.
-- [ ] **Document and commit.** Document the rate schema and quotes in
+- [x] **Document and commit.** Document the rate schema and quotes in
   `Docs/API-related/TTS_API.md` and a quoted YAML config example in
   `Docs/STT-TTS/TTS-SETUP-GUIDE.md`. Run scoped Bandit, UI typecheck, and
   lint. Commit `feat(tts): compare published gateway speech rates`.

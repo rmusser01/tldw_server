@@ -60,6 +60,49 @@ def test_explicit_empty_voice_overlay_survives_typed_and_yaml_round_trip():
 
 
 @pytest.mark.unit
+def test_pricing_override_and_explicit_null_survive_config_manager_serialization():
+    model = "Vendor/Expressive-TTS"
+    tariff = {"currency": "USD", "basis": "audio_second", "rate": "0.005500", "per": 1}
+    manager = TTSConfigManager.__new__(TTSConfigManager)
+    manager._sources = {}
+    generations = set()
+    for model_prices, expected in [
+        ({}, {}),
+        ({model: None}, {model: None}),
+        ({model: tariff}, {model: {**tariff, "rate": "0.0055"}}),
+    ]:
+        gateway = GatewayConfig.model_validate(_gateway(model_prices=model_prices))
+        manager._config = TTSConfig(gateways={"company": gateway})
+        manager._gateway_specs = None
+        serialized = manager.to_dict()
+        assert serialized["gateways"]["company"]["model_prices"] == expected
+        reloaded = TTSConfig.model_validate(yaml.safe_load(yaml.safe_dump(serialized)))
+        spec = normalize_gateway_specs(reloaded.providers, reloaded.gateways)["gateway:company"]
+        assert spec.config_generation == manager.get_gateway_specs()["gateway:company"].config_generation
+        assert model in spec.model_prices if expected else model not in spec.model_prices
+        if model_prices == {model: None}:
+            assert spec.model_prices[model] is None
+        with pytest.raises(TypeError):
+            spec.model_prices["Vendor/Missing"] = None
+        generations.add(spec.config_generation)
+
+    assert len(generations) == 3
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("overrides", [
+    {"rate": True}, {"rate": 0.015}, {"rate": "0.015e0"}, {"rate": "+1"}, {"rate": " 1"},
+    {"rate": "0." + "0" * 12 + "1", "per": 1}, {"rate": "0.0000001", "per": 1000000},
+    {"rate": "1000000000.000001", "per": 1000000}, {"rate": "1000.000000000001", "per": 1},
+    {"per": True}, {"per": 1000.0}, {"per": 10}, {"currency": "EUR"}, {"basis": "output_token"},
+])
+def test_invalid_admin_tariff_is_not_coerced(overrides):
+    tariff = {"currency": "USD", "basis": "input_character", "rate": "0.016", "per": 1000}
+    with pytest.raises(ValidationError, match="model_prices"):
+        GatewayConfig.model_validate(_gateway(model_prices={"Vendor/Expressive-TTS": {**tariff, **overrides}}))
+
+
+@pytest.mark.unit
 def test_checked_in_tts_gateway_examples_parse_without_environment_keys():
     config_path = (
         Path(__file__).resolve().parents[3]
