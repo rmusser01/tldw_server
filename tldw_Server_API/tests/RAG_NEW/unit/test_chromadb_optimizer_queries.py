@@ -17,6 +17,7 @@ class RecordingCollection:
     def __init__(self):
         self.id = uuid4()
         self.queries = []
+        self.add_threads = []
         self.fail_next = False
         self.rows = {}
 
@@ -31,7 +32,7 @@ class RecordingCollection:
         return len(self.rows)
 
     def add(self, *, ids, embeddings, metadatas, documents):
-        assert threading.current_thread() is not threading.main_thread()
+        self.add_threads.append(threading.current_thread())
         self.rows.update(zip(ids, zip(embeddings, metadatas, documents, strict=True), strict=True))
 
     def get(self, **kwargs):
@@ -44,6 +45,15 @@ def optimizer(monkeypatch):
     instance = chroma.ChromaDBOptimizer(chroma.ChromaDBOptimizationConfig(prefetch_size=110))
     yield instance
     instance.executor.shutdown()
+
+
+@pytest.fixture
+def recording_store(optimizer):
+    store = chroma.OptimizedChromaStore.__new__(chroma.OptimizedChromaStore)
+    store.optimizer = optimizer
+    store.config = optimizer.config
+    store.collection = RecordingCollection()
+    return store
 
 
 @pytest.mark.asyncio
@@ -91,18 +101,18 @@ async def test_failed_search_at_normal_limit_is_retried(optimizer):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("count", "batch_size"), [(7, 3), (10_001, 5_000)])
-async def test_store_adds_corresponding_named_fields_across_batches(optimizer, count, batch_size):
-    optimizer.config.batch_size = batch_size
-    store = chroma.OptimizedChromaStore.__new__(chroma.OptimizedChromaStore)
-    store.optimizer = optimizer
-    store.config = optimizer.config
-    store.collection = RecordingCollection()
+async def test_store_adds_corresponding_named_fields_across_batches(recording_store, count, batch_size):
+    recording_store.config.batch_size = batch_size
     ids = [f"id-{i}" for i in range(count)]
     embeddings = [[float(i), 1.0] for i in range(count)]
     metadatas = [{"index": i} for i in range(count)]
     documents = [f"row {i}" for i in range(count)]
-    assert await store.add_documents(documents, embeddings, metadatas, ids)
-    assert store.collection.rows == dict(zip(ids, zip(embeddings, metadatas, documents, strict=True), strict=True))
+    assert await recording_store.add_documents(documents, embeddings, metadatas, ids)
+    assert recording_store.collection.add_threads
+    assert all(t is not threading.main_thread() for t in recording_store.collection.add_threads)
+    assert recording_store.collection.rows == dict(
+        zip(ids, zip(embeddings, metadatas, documents, strict=True), strict=True)
+    )
 
 
 @pytest.mark.asyncio
