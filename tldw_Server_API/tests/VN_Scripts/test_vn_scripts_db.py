@@ -62,6 +62,34 @@ def test_initialized_creates_script_tables_and_profile_snapshot_table(chacha_db:
     assert script["draft"]["revision"] == 0
 
 
+@pytest.mark.parametrize("named_count", [15, 16, 17])
+def test_repository_accepts_matching_stored_default_outside_alias_budget(chacha_db, named_count):
+    repo = VNScriptsRepository.initialized(chacha_db)
+    fields = {
+        "owner_user_id": 42,
+        "title": "Canonical map",
+        "primary_asset_pack_id": 7,
+        "policy_profile_id": "local_default",
+        "generation_profile_id": "story_default",
+    }
+    canonical = {"default": "story_default", **{f"alias_{n}": f"profile_{n}" for n in range(named_count)}}
+    if named_count > 16:
+        with pytest.raises(ValueError, match="^generation_profile_map_too_large$"):
+            repo.create_script(**fields, generation_profiles=canonical)
+        assert repo.list_scripts(owner_user_id=42)[1] == 0
+        return
+
+    script = repo.create_script(**fields, generation_profiles=canonical)
+    assert script["generation_profiles"] == canonical
+    with pytest.raises(ValueError, match="^generation_profile_default_reserved$"):
+        repo.update_script(
+            script["id"],
+            owner_user_id=42,
+            fields={"title": "Rejected", "generation_profiles": {**canonical, "default": "other"}},
+        )
+    assert repo.get_script(script["id"], owner_user_id=42) == script
+
+
 def test_draft_replacement_enforces_if_revision(chacha_db: CharactersRAGDB) -> None:
     repo = VNScriptsRepository.initialized(chacha_db)
     script = repo.create_script(
