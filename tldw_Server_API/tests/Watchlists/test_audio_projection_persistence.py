@@ -2,13 +2,13 @@
 
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import watchlists
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
@@ -103,13 +103,23 @@ def test_exact_and_legacy_output_identity(stores, requested, tags, expected):
     assert getattr(match, "id", None) == (rows[expected].id if expected is not None else None)
 
 
+def _patch_workflows_db(monkeypatch, factory):
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.DB_Manager.get_content_backend_instance",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.DB_Manager.create_workflows_database",
+        lambda backend=None: factory(),
+    )
+
+
 @pytest.mark.asyncio
 async def test_retry_and_delayed_poll_keep_current_run_and_output(stores, monkeypatch):
     db, outputs, captured = stores
     user = SimpleNamespace(id=1, role="admin", tenant_id="default")
     exact = output(outputs, captured.id, {"audio_request_id": "A"})
     wrong = output(outputs, captured.id, {"audio_request_id": "other"})
-    monkeypatch.setattr(watchlists, "_resolve_target_watchlists_context", AsyncMock(return_value=(1, db)))
 
     concurrent_outputs = CollectionsDatabase(user_id=1, backend=db.backend)
 
@@ -142,7 +152,7 @@ async def test_retry_and_delayed_poll_keep_current_run_and_output(stores, monkey
 
     # The next GET can repair both mirrors even before B creates a Workflow run.
     wf_db = SimpleNamespace(list_runs=lambda **kwargs: [])
-    monkeypatch.setattr(watchlists, "_get_watchlists_workflow_db", lambda: wf_db)
+    _patch_workflows_db(monkeypatch, lambda: wf_db)
 
     async def poll():
         return await watchlists.get_run_audio(
@@ -218,7 +228,6 @@ async def test_poll_returns_superseding_request_after_workflow_lookup(stores, mo
             )
         ]
 
-    monkeypatch.setattr(watchlists, "_resolve_target_watchlists_context", AsyncMock(return_value=(1, db)))
     wf = SimpleNamespace(
         run_id="workflow-A",
         status="completed",
@@ -229,10 +238,11 @@ async def test_poll_returns_superseding_request_after_workflow_lookup(stores, mo
             }
         ),
     )
-    monkeypatch.setattr(
-        watchlists, "_get_watchlists_workflow_db", lambda: SimpleNamespace(list_runs=lambda **kwargs: [wf])
+    wf_db = SimpleNamespace(
+        list_runs=lambda **kwargs: [wf],
+        list_artifacts=lambda run_id=None: artifacts(run_id),
     )
-    monkeypatch.setattr(watchlists, "_list_workflow_audio_artifacts", artifacts)
+    _patch_workflows_db(monkeypatch, lambda: wf_db)
     response = await watchlists.get_run_audio(
         run_id=run.id,
         target_user_id=None,
@@ -327,3 +337,57 @@ def test_failed_run_update_rolls_back_the_output_and_next_poll_repairs_both(stor
     assert mirror_audio_projection(db, outputs, run, graph, user_id=1)
     assert json.loads(db.get_run(run.id).stats_json)["audio"] == graph
     assert json.loads(outputs.get_output_artifact(row.id).metadata_json)["audio"] == graph
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refresh_error", [DatabaseError("transient db error"), KeyError("run_deleted")])
+@pytest.mark.parametrize("workflow_fails", [False, True])
+async def test_get_run_audio_returns_projection_when_mirror_and_refresh_fail(
+    stores, monkeypatch, refresh_error, workflow_fails
+):
+    db, outputs, run = stores
+    if workflow_fails:
+        run = db.update_run(
+            run.id,
+            stats_json=json.dumps({**json.loads(run.stats_json), "audio": projection(run.id, "A")}),
+        )
+        _patch_workflows_db(monkeypatch, Mock(side_effect=RuntimeError("workflows unavailable")))
+    else:
+        wf = SimpleNamespace(
+            run_id="workflow-A",
+            status="completed",
+            metadata_json=json.dumps({"watchlist_run_id": run.id, "audio_request_id": "A"}),
+        )
+        final_artifact = SimpleNamespace(
+            id="final-A",
+            type="tts_audio",
+            metadata_json=json.dumps({"watchlist_run_id": run.id, "audio_request_id": "A", "final_artifact": True}),
+        )
+        wf_db = SimpleNamespace(
+            list_runs=lambda **kwargs: [wf],
+            list_artifacts=lambda run_id=None: [final_artifact],
+        )
+        _patch_workflows_db(monkeypatch, lambda: wf_db)
+
+    real_get_run = db.get_run
+    calls = 0
+
+    def flaky_get_run(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return real_get_run(*args, **kwargs)
+        raise refresh_error
+
+    monkeypatch.setattr(db, "get_run", flaky_get_run)
+    response = await watchlists.get_run_audio(
+        run_id=run.id,
+        target_user_id=None,
+        current_user=SimpleNamespace(id=1, role="admin", tenant_id="default"),
+        db=db,
+        collections_db=outputs,
+    )
+    assert calls == 3
+    assert response["audio_request_id"] == "A"
+    assert response["status"] == "completed"
+    assert response["final_artifact"]["artifact_id"] == "final-A"
