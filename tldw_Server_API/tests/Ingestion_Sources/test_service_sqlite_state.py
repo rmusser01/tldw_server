@@ -410,3 +410,27 @@ async def test_sqlite_source_schema_and_generated_id_lifecycle_are_idempotent(tm
         assert len(items) == 1
         assert items[0]["binding"] == {"media_id": 2}
         assert items[0]["present_in_source"] is False
+
+
+@pytest.mark.asyncio
+async def test_archive_cursor_includes_largest_sqlite_snapshot_id(tmp_path: Path) -> None:
+    """First and subsequent pages cover the full positive SQLite ROWID range."""
+    from tldw_Server_API.app.core.Ingestion_Sources import service
+
+    async with aiosqlite.connect(str(tmp_path / "catalog.db")) as db:
+        db.row_factory = aiosqlite.Row
+        await service.ensure_ingestion_sources_schema(db)
+        source = await service.create_source(
+            db, user_id=7, payload={"source_type": "archive_snapshot", "sink_type": "notes", "config": {}}
+        )
+        stage = {"source_id": source["id"], "snapshot_kind": "archive_snapshot", "status": "staged"}
+        first = await service.create_source_snapshot(db, **stage)
+        last = await service.create_source_snapshot(db, **stage)
+        largest = 2**63 - 1
+        await db.execute("UPDATE ingestion_source_snapshots SET id = ? WHERE id = ?", (largest, last["id"]))
+        legacy = await service.get_latest_legacy_archive_stage(db, source_id=source["id"])
+        assert legacy["id"] == largest
+        newest = await service.archive_uploads_for_reconciliation(db, before_id=None, limit=1)
+        assert [row["snapshot_id"] for row in newest] == [largest]
+        older = await service.archive_uploads_for_reconciliation(db, before_id=largest, limit=1)
+        assert [row["snapshot_id"] for row in older] == [first["id"]]
