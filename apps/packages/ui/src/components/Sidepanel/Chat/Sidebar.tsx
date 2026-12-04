@@ -44,8 +44,9 @@ import { runChatExport } from "@/components/Common/chat-export-action"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { ConversationMenuButton } from "./ConversationMenuButton"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
-import { describeChatDeleteRequestErrors, describeChatRestoreRequestErrors, UndoOutcomeError } from "@/utils/server-error-message"
+import { describeChatDeleteRequestErrors, describeChatRestoreRequestErrors, describeChatTitleDeviceCopyFailure, describeChatTitleRequestError, UndoOutcomeError } from "@/utils/server-error-message"
 import {
+  isSameTabConversation,
   moveServerChatToTrash,
   readTabConversationTitle,
   removeLocalCopyOfServerChat,
@@ -468,50 +469,55 @@ export const SidepanelChatSidebar = ({
   )
   offerTabUndoRef.current = offerTabUndo
 
+  const renameTargetIsCurrent = React.useCallback((tab: SidepanelChatTab) =>
+    mountedRef.current &&
+    (!owner || owner.isCurrent()) &&
+    tabsRef.current.some((current) => isSameTabConversation(tab, current)), [owner])
+
   const handleLoadRenameTitle = React.useCallback(
     async (tabId: string): Promise<string | null> => {
       const tab = tabs.find((item) => item.id === tabId)
-      if (!tab) return null
-      return readTabConversationTitle(
+      if (!tab || !renameTargetIsCurrent(tab)) return null
+      const title = await readTabConversationTitle(
         tab,
         owner?.isCurrent() ? owner.snapshot.requestScope : undefined
       )
+      return renameTargetIsCurrent(tab) ? title : null
     },
-    [owner, tabs]
+    [owner, renameTargetIsCurrent, tabs]
   )
 
   const handleRename = React.useCallback(
-    async (tabId: string, newLabel: string): Promise<boolean> => {
+    async (tabId: string, newLabel: string, editorIsMounted: () => boolean): Promise<boolean> => {
       const tab = tabs.find((item) => item.id === tabId)
       if (!tab) return true
-      if (tab.serverChatId && !owner?.isCurrent()) {
+      if ((tab.serverChatId || owner) && !owner?.isCurrent()) {
         message.error(unverifiedAccountMessage)
         return false
       }
+      const isCurrent = () => editorIsMounted() && renameTargetIsCurrent(tab)
       try {
-        const title = await renameTabConversation(
+        const result = await renameTabConversation(
           tab,
           newLabel,
-          owner?.snapshot.requestScope
+          owner?.snapshot.requestScope,
+          isCurrent
         )
-        if (tab.serverChatId) {
-          void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
-          if (!owner?.isCurrent()) return true
-        }
-        renameTab(tabId, title)
+        if (!result || !isCurrent()) return true
+        renameTab(tabId, result.title)
+        if (result.deviceCopyFailed) message.warning(describeChatTitleDeviceCopyFailure(t))
         return true
       } catch (error) {
-        console.error("[sidepanel] Failed to rename chat", error)
-        message.error(
-          t(
-            "sidepanel:contextMenu.renameFailed",
-            "Couldn't rename this conversation. Its name is unchanged."
-          )
-        )
+        if (!isCurrent()) return true
+        message.error(describeChatTitleRequestError(error, t, Boolean(tab.serverChatId)))
         return false
+      } finally {
+        if (tab.serverChatId && owner?.isCurrent()) {
+          void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
+        }
       }
     },
-    [owner, queryClient, renameTab, t, tabs, unverifiedAccountMessage]
+    [owner, queryClient, renameTab, renameTargetIsCurrent, t, tabs, unverifiedAccountMessage]
   )
 
   const handleDeleteTab = React.useCallback(
@@ -820,7 +826,7 @@ export const SidepanelChatSidebar = ({
       const isSelected = selectedTabIds.includes(tab.id)
       const row = (
         <div
-          key={tab.id}
+          key={JSON.stringify([tab.id, tab.serverChatId, tab.historyId, owner?.ownerKey])}
           className={classNames(
             "flex items-center justify-between rounded-md",
             itemClass,

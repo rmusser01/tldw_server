@@ -73,6 +73,9 @@ vi.mock("@/db/dexie/helpers", () => ({
   updateHistory: (...args: unknown[]) => io.updateHistory(...args),
   getTitleById: (...args: unknown[]) => io.getTitleById(...args)
 }))
+vi.mock("@/db/dexie/chat-persistence-transaction", () => ({
+  runChatPersistenceTransaction: (_signal: unknown, operation: () => Promise<unknown>) => operation()
+}))
 vi.mock("@/db/dexie/chat", () => ({
   watchOnDeviceHistoryChanges: () => () => {},
   PageAssistDatabase: vi.fn(function MockPageAssistDatabase(this: Record<string, unknown>) {
@@ -729,17 +732,70 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     expect(io.updateHistory).toHaveBeenCalledWith("mirror-1", "Q4 plan")
   })
 
-  it("keeps the old name when the server rename fails", async () => {
-    io.updateChat.mockRejectedValue(new Error("HTTP 409"))
+  it("keeps the draft editable when the server rename is unconfirmed", async () => {
+    io.updateChat.mockRejectedValue(Object.assign(new Error("private transport detail"), { status: 504 }))
     renderSidebar()
     const { dialog, textbox } = await openRenameDialog("Quarterly plan")
     fireEvent.change(textbox, { target: { value: "Q4 plan" } })
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }))
 
-    await waitFor(() => expect(io.messageError).toHaveBeenCalled())
+    await waitFor(() => expect(io.messageError).toHaveBeenCalledWith(
+      "Could not confirm the chat title change. Refresh Chat history and check the saved chat before trying again."
+    ))
     expect(io.renameTab).not.toHaveBeenCalled()
     expect(io.updateHistory).not.toHaveBeenCalled()
     expect(isClosing(screen.getByRole("dialog", { name: "Rename conversation" }))).toBe(false)
+    expect(textbox).toHaveValue("Q4 plan")
+    expect(textbox).toBeEnabled()
+  })
+
+  it("keeps a local-only draft available when its saved title cannot be updated", async () => {
+    io.updateHistory.mockRejectedValue(new Error("private device failure"))
+    renderSidebar()
+    const { dialog, textbox } = await openRenameDialog("Scratch notes")
+    fireEvent.change(textbox, { target: { value: "Ideas" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(io.messageError).toHaveBeenCalledWith(
+      "Could not confirm the title on this device. Reopen the chat and try again."
+    ))
+    expect(io.renameTab).not.toHaveBeenCalled()
+    expect(textbox).toHaveValue("Ideas")
+    expect(textbox).toBeEnabled()
+  })
+
+  it("reflects the acknowledged server title when its device copy fails", async () => {
+    io.updateHistory.mockResolvedValueOnce(0)
+    renderSidebar()
+    const { dialog, textbox } = await openRenameDialog("Quarterly plan")
+    fireEvent.change(textbox, { target: { value: "Q4 plan" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(io.messageWarning).toHaveBeenCalledWith(
+      "Chat title saved. The copy on this device could not be updated."
+    ))
+    expect(io.renameTab).toHaveBeenCalledWith(serverTab.id, "Q4 plan")
+    expect(io.messageError).not.toHaveBeenCalled()
+  })
+
+  it("ignores a rename acknowledgement after the same tab is rebound", async () => {
+    let acknowledge!: (updated: { title: string }) => void
+    io.updateChat.mockImplementationOnce(() => new Promise((resolve) => { acknowledge = resolve }))
+    const { client, view, ...props } = renderSidebar()
+    const { dialog, textbox } = await openRenameDialog("Quarterly plan")
+    fireEvent.change(textbox, { target: { value: "Retired draft" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(io.updateChat).toHaveBeenCalled())
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <SidepanelChatSidebar {...props} tabs={[{ ...serverTab, serverChatId: "chat-2", historyId: "mirror-2" }, localTab]} />
+      </QueryClientProvider>
+    )
+
+    await act(async () => acknowledge({ title: "Retired draft" }))
+    expect(io.updateHistory).not.toHaveBeenCalled()
+    expect(io.renameTab).not.toHaveBeenCalled()
+    expect(io.messageWarning).not.toHaveBeenCalled()
   })
 
   it("renames a local-only conversation's saved history and its tab", async () => {

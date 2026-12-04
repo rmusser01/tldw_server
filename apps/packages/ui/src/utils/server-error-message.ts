@@ -31,6 +31,7 @@ const requestRecoveryCopy = {
   chatTrashSyncUnavailable: "This chat cannot be moved to Trash with its current synchronization settings.",
   chatTrashSyncNotApplied: "The server accepted the move to Trash. Chat history could not be updated. Refresh Chat history and Trash before trying again.",
   chatDeleteSyncUnavailable: "Permanent deletion is unavailable while chat synchronization is active on this server.",
+  reviewChatMetadata: "Refresh Chat history and check the saved chat before trying again.",
   reviewWikilinks: "Check the renamed note and its links before trying again.",
   wikilinksAlreadyResolve: "The note still has this title, so links to it already resolve.",
   chooseUniqueNoteTitle: "Another note has the same title. Choose a unique title and try again.",
@@ -211,6 +212,50 @@ export const describeChatDeleteRequestErrors = (
     }) : translate("common:requestError.chatTrashUnconfirmed", { defaultValue: "Could not confirm the move to Trash." }))
   return describeChatHistoryRequestErrors(errors, translate, summary, "reviewChatRemoval")
 }
+
+export const describeChatMetadataRequestError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  field: "title" | "topic" | "status"
+): string => {
+  if (!isRequestConfigScopeChangedError(error)) {
+    const code = getStructuredApiErrorCode(error)
+    if (code === "sync_server_frontend_client_private_disabled") {
+      return translate("common:requestError.chatMetadataSyncUnavailable", {
+        defaultValue: "This chat cannot be edited with its current synchronization settings."
+      })
+    }
+    if (code === "sync_server_origin_materialization_failed") {
+      const summary = translate("common:requestError.chatMetadataSyncNotApplied", {
+        defaultValue: "The server accepted the chat change. Chat history could not be updated."
+      })
+      return `${summary} ${translateRequestRecovery("reviewChatMetadata", translate)}`
+    }
+    if (classifyBackendUnreachableError(error).status === 409 && code !== "sync_server_origin_idempotency_conflict") {
+      return translate("common:chatChangedRetryFailed", {
+        defaultValue: "This chat changed on the server. Refresh and try again."
+      })
+    }
+  }
+  const summary = field === "title"
+    ? translate("common:requestError.chatTitleChangeUnconfirmed", { defaultValue: "Could not confirm the chat title change." })
+    : field === "topic"
+      ? translate("common:requestError.chatTopicChangeUnconfirmed", { defaultValue: "Could not confirm the chat topic change." })
+      : translate("common:requestError.chatStatusChangeUnconfirmed", { defaultValue: "Could not confirm the chat status change." })
+  return formatServerRequestErrorToast(error, summary, translate, "reviewChatMetadata", { connectionRecovery: "reviewChatMetadata" })
+}
+
+export const describeChatTitleRequestError = (error: unknown, translate: RequestErrorTranslator, isServerChat: boolean): string =>
+  isServerChat
+    ? describeChatMetadataRequestError(error, translate, "title")
+    : translate("common:requestError.localChatTitleChangeUnconfirmed", {
+      defaultValue: "Could not confirm the title on this device. Reopen the chat and try again."
+    })
+
+export const describeChatTitleDeviceCopyFailure = (translate: RequestErrorTranslator): string =>
+  translate("common:requestError.chatTitleDeviceCopyFailed", {
+    defaultValue: "Chat title saved. The copy on this device could not be updated."
+  })
 
 // Older servers send these fixed wikilink refusals as plain HTTP details.
 const wikilinkRecoveryByDetail = new Map<string, RequestRecovery>([

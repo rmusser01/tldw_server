@@ -818,6 +818,30 @@
   "requestError_chatDeleteSyncUnavailable": {
     "message": "Permanent deletion is unavailable while chat synchronization is active on this server."
   },
+  "requestError_reviewChatMetadata": {
+    "message": "Refresh Chat history and check the saved chat before trying again."
+  },
+  "requestError_chatMetadataSyncUnavailable": {
+    "message": "This chat cannot be edited with its current synchronization settings."
+  },
+  "requestError_chatMetadataSyncNotApplied": {
+    "message": "The server accepted the chat change. Chat history could not be updated."
+  },
+  "requestError_chatTitleChangeUnconfirmed": {
+    "message": "Could not confirm the chat title change."
+  },
+  "requestError_chatTopicChangeUnconfirmed": {
+    "message": "Could not confirm the chat topic change."
+  },
+  "requestError_chatStatusChangeUnconfirmed": {
+    "message": "Could not confirm the chat status change."
+  },
+  "requestError_localChatTitleChangeUnconfirmed": {
+    "message": "Could not confirm the title on this device. Reopen the chat and try again."
+  },
+  "requestError_chatTitleDeviceCopyFailed": {
+    "message": "Chat title saved. The copy on this device could not be updated."
+  },
   "requestError_reviewWikilinks": {
     "message": "Check the renamed note and its links before trying again."
   },

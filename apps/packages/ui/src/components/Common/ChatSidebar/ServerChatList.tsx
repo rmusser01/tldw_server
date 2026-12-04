@@ -37,7 +37,6 @@ import {
 import { updatePageTitle } from "@/utils/update-page-title"
 import { cn } from "@/libs/utils"
 import { normalizeConversationState } from "@/utils/conversation-state"
-import { isDictionaryVersionConflictError } from "@/components/Option/Dictionaries/listUtils"
 import { useDataTablesStore } from "@/store/data-tables"
 import { queueDataTablesPrefill } from "@/utils/data-tables-prefill"
 import { startCreateTableFromChat } from "@/utils/data-tables-create-flow"
@@ -52,7 +51,7 @@ import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { CHAT_RECENCY_GROUP_LABELS, groupChatsByRecency } from "./chat-history-groups"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
 import { removeLocalCopyOfServerChat } from "@/components/Sidepanel/Chat/tab-conversation-actions"
-import { describeChatDeleteRequestErrors, describeChatRestoreRequestErrors, UndoOutcomeError } from "@/utils/server-error-message"
+import { describeChatDeleteRequestErrors, describeChatMetadataRequestError, describeChatRestoreRequestErrors, UndoOutcomeError } from "@/utils/server-error-message"
 
 const FolderPickerModal = React.lazy(
   () => import("@/components/Sidepanel/Chat/FolderPickerModal")
@@ -99,15 +98,16 @@ type ServerHistoryAction = {
   serverScopeKey: string
   requestScope: ServicePromptRequestScope
   isCurrent: () => boolean
+  isViewCurrent: () => boolean
 }
 
 type UpdateChatRequestPayload = {
   action: ServerHistoryAction
   chatId: string
   data:
-    | { title?: string }
-    | { topic_label?: string | null }
-    | { state?: ConversationState }
+    | { title: string }
+    | { topic_label: string | null }
+    | { state: ConversationState }
   expectedVersion?: number | null
 }
 
@@ -142,22 +142,7 @@ export function ServerChatList({
   )
   const isTrashView = chatTypeFilter === "trash"
 
-  const {
-    serverChatId,
-    setServerChatTitle,
-    setServerChatState,
-    setServerChatVersion,
-    setServerChatTopic
-  } = useStoreMessageOption(
-    (state) => ({
-      serverChatId: state.serverChatId,
-      setServerChatTitle: state.setServerChatTitle,
-      setServerChatState: state.setServerChatState,
-      setServerChatVersion: state.setServerChatVersion,
-      setServerChatTopic: state.setServerChatTopic
-    }),
-    shallow
-  )
+  const serverChatId = useStoreMessageOption((state) => state.serverChatId)
   const selectServerChat = useSelectServerChat()
   const clearChat = useClearChat()
   const { resetWizard, addSource, setWizardStep } = useDataTablesStore(
@@ -169,13 +154,15 @@ export function ServerChatList({
     shallow
   )
   const [openMenuFor, setOpenMenuFor] = React.useState<string | null>(null)
-  const [renamingChat, setRenamingChat] =
-    React.useState<ServerChatHistoryItem | null>(null)
+  const [renamingChat, setRenamingChat] = React.useState<{ id: string } | null>(null)
   const [renameValue, setRenameValue] = React.useState("")
   const [renameError, setRenameError] = React.useState<string | null>(null)
-  const [editingTopicChat, setEditingTopicChat] =
-    React.useState<ServerChatHistoryItem | null>(null)
+  const [editingTopicChat, setEditingTopicChat] = React.useState<{ id: string } | null>(null)
   const [topicValue, setTopicValue] = React.useState("")
+  const renamingChatRef = React.useRef(renamingChat)
+  const editingTopicChatRef = React.useRef(editingTopicChat)
+  renamingChatRef.current = renamingChat
+  editingTopicChatRef.current = editingTopicChat
   const restoreRevision = usePlaygroundSessionStore(
     (state) => state.restoreRevision
   )
@@ -325,38 +312,29 @@ export function ServerChatList({
     queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
   }, [queryClient])
 
-  const { mutate: updateChatMetadata } = useMutation<
+  const { mutateAsync: updateChatMetadata } = useMutation<
     ServerChatSummary,
     Error,
     UpdateChatRequestPayload
   >({
     mutationKey: ["updateChatMetadata"],
-    mutationFn: updateChatRequest,
-    onSettled: (_data, _error, payload) => {
-      if (payload.action.isCurrent()) invalidateServerChatHistory()
-    }
+    mutationFn: updateChatRequest
   })
-  const { mutate: renameChat, isPending: renameLoading } = useMutation<
+  const { mutateAsync: renameChat, isPending: renameLoading } = useMutation<
     ServerChatSummary,
     Error,
     UpdateChatRequestPayload
   >({
     mutationKey: ["renameChat"],
-    mutationFn: updateChatRequest,
-    onSettled: (_data, _error, payload) => {
-      if (payload.action.isCurrent()) invalidateServerChatHistory()
-    }
+    mutationFn: updateChatRequest
   })
-  const { mutate: updateChatTopic, isPending: topicLoading } = useMutation<
+  const { mutateAsync: updateChatTopic, isPending: topicLoading } = useMutation<
     ServerChatSummary,
     Error,
     UpdateChatRequestPayload
   >({
     mutationKey: ["updateChatTopic"],
-    mutationFn: updateChatRequest,
-    onSettled: (_data, _error, payload) => {
-      if (payload.action.isCurrent()) invalidateServerChatHistory()
-    }
+    mutationFn: updateChatRequest
   })
 
   const {
@@ -406,22 +384,6 @@ export function ServerChatList({
       markPanelEngaged("server-history")
     }
   }, [hasSearchQuery, markPanelEngaged])
-  const getChatVersionConflictMessage = React.useCallback(
-    () =>
-      t("common:chatChangedRetryFailed", {
-        defaultValue: "This chat changed on the server. Refresh and try again."
-      }),
-    [t]
-  )
-  const resolveChatMutationErrorMessage = React.useCallback(
-    (error: unknown, fallbackKey: string, fallbackDefaultValue: string) =>
-      isDictionaryVersionConflictError(error)
-        ? getChatVersionConflictMessage()
-        : t(fallbackKey, {
-            defaultValue: fallbackDefaultValue
-          }),
-    [getChatVersionConflictMessage, t]
-  )
   const filteredChatsByType = React.useMemo(() => {
     if (chatTypeFilter === "trash") return serverChats
     if (chatTypeFilter === "all") return serverChats
@@ -540,6 +502,20 @@ export function ServerChatList({
   }, [onVisibleChatsChange, visibleReceipt])
   const readOnlyNow = React.useRef(readOnly)
   readOnlyNow.current = readOnly
+  // History refreshes retire the dispatch receipt and keep editors in this view.
+  const historyView = React.useMemo(() => ({}), [
+    searchQuery,
+    chatTypeFilter,
+    currentPageSafe,
+    historyOwnerKey,
+    historyServerScopeKey,
+    historyRequestScope,
+    readOnly,
+    restoreRevision,
+    sourceSelectionRevision,
+    chatDraftRevision
+  ])
+  const historyViewRef = React.useRef<typeof historyView | null>(null)
   const managementAction = React.useRef<ServerHistoryAction | null>(null)
   const captureAction = React.useCallback(
     (ids: string[]): ServerHistoryAction | null => {
@@ -554,26 +530,29 @@ export function ServerChatList({
         return null
       const session = usePlaygroundSessionStore.getState()
       const draftRevision = useStoreMessageOption.getState().chatDraftRevision
+      const isViewCurrent = () => {
+        const current = usePlaygroundSessionStore.getState()
+        return (
+          historyViewRef.current === historyView &&
+          !readOnlyNow.current &&
+          historyOwnerCurrent() &&
+          session.restoreRevision === current.restoreRevision &&
+          session.sourceSelectionRevision === current.sourceSelectionRevision &&
+          draftRevision === useStoreMessageOption.getState().chatDraftRevision
+        )
+      }
       return {
         serverScopeKey: receipt.serverScopeKey,
         requestScope: historyRequestScope,
-        isCurrent: () =>
-          !readOnlyNow.current &&
-          receipt.isCurrent() &&
-          session.restoreRevision ===
-            usePlaygroundSessionStore.getState().restoreRevision &&
-          session.sourceSelectionRevision ===
-            usePlaygroundSessionStore.getState().sourceSelectionRevision &&
-          draftRevision === useStoreMessageOption.getState().chatDraftRevision
+        isCurrent: () => isViewCurrent() && receipt.isCurrent(),
+        isViewCurrent
       }
     },
-    [historyRequestScope]
+    [historyOwnerCurrent, historyRequestScope, historyView]
   )
   React.useLayoutEffect(() => {
     managementAction.current = null
     setOpenMenuFor(null)
-    setRenamingChat(null)
-    setEditingTopicChat(null)
     setBulkFolderPickerOpen(false)
     setFolderChatId(null)
     setBulkTagPickerOpen(false)
@@ -586,20 +565,13 @@ export function ServerChatList({
     sourceSelectionRevision,
     chatDraftRevision
   ])
-  // A refetch keeps selections on rows still visible in the current view.
   React.useLayoutEffect(() => {
+    historyViewRef.current = historyView
+    setRenamingChat(null)
+    setEditingTopicChat(null)
     setSelectedChatIds([])
-  }, [
-    searchQuery,
-    chatTypeFilter,
-    currentPageSafe,
-    historyOwnerKey,
-    historyServerScopeKey,
-    readOnly,
-    restoreRevision,
-    sourceSelectionRevision,
-    chatDraftRevision
-  ])
+    return () => { historyViewRef.current = null }
+  }, [historyView])
   // The Undo offer survives refetches and chat switches: it belongs to the
   // account that trashed the chats, and ends only when that account, the
   // server or read-only mode changes.
@@ -806,11 +778,47 @@ export function ServerChatList({
     setCurrentPage(clamped)
   }, [currentPageSafe, pageJumpValue, totalPages])
 
-  const handleRenameSubmit = () => {
+  const submitChatMetadata = React.useCallback(async (
+    payload: UpdateChatRequestPayload,
+    save: (payload: UpdateChatRequestPayload) => Promise<ServerChatSummary>,
+    isEditorCurrent?: () => boolean
+  ) => {
+    const { action, chatId, data } = payload
+    try {
+      const updated = await save(payload)
+      if (!action.isViewCurrent()) return false
+      const state = useStoreMessageOption.getState()
+      if (state.serverChatId === chatId &&
+          (state.serverChatVersion == null || (updated.version ?? 0) >= state.serverChatVersion)) {
+        if ("title" in data) {
+          const title = updated.title || data.title
+          state.setServerChatTitle(title)
+          updatePageTitle(title)
+        } else if ("topic_label" in data) {
+          state.setServerChatTopic(updated.topic_label ?? data.topic_label)
+        } else {
+          state.setServerChatState(normalizeConversationState(updated.state ?? data.state))
+        }
+        state.setServerChatVersion(updated.version ?? null)
+      }
+      return true
+    } catch (error) {
+      if (action.isViewCurrent() && isEditorCurrent?.() !== false) {
+        const field = "title" in data ? "title" : "topic_label" in data ? "topic" : "status"
+        message.error(describeChatMetadataRequestError(error, t, field))
+      }
+      return false
+    } finally {
+      if (action.isViewCurrent()) invalidateServerChatHistory()
+    }
+  }, [invalidateServerChatHistory, t])
+
+  const handleRenameSubmit = async () => {
     if (renameLoading) return
     if (!renamingChat) return
-    const action = managementAction.current
-    if (!action?.isCurrent()) return
+    const chat = chatById.get(renamingChat.id)
+    const action = captureAction([renamingChat.id])
+    if (!chat || !action) return
 
     const newTitle = renameValue.trim()
     if (!newTitle) {
@@ -823,121 +831,54 @@ export function ServerChatList({
     }
 
     setRenameError(null)
-    renameChat(
+    const saved = await submitChatMetadata(
       {
         action,
-        chatId: renamingChat.id,
+        chatId: chat.id,
         data: { title: newTitle },
-        expectedVersion: renamingChat.version ?? null
+        expectedVersion: chat.version ?? null
       },
-      {
-        onSuccess: (updated) => {
-          if (!action.isCurrent()) return
-          const resolvedTitle = updated?.title || newTitle
-          if (serverChatId === renamingChat.id) {
-            setServerChatTitle(resolvedTitle)
-            setServerChatVersion(updated?.version ?? null)
-            updatePageTitle(resolvedTitle)
-          }
-          setRenamingChat(null)
-          setRenameValue("")
-        },
-        onError: (error) => {
-          if (!action.isCurrent()) return
-          message.error(
-            resolveChatMutationErrorMessage(
-              error,
-              "common:renameChatError",
-              "Failed to rename chat."
-            )
-          )
-        }
-      }
+      renameChat,
+      () => renamingChatRef.current === renamingChat
     )
+    if (saved) setRenamingChat((editor) => editor === renamingChat ? null : editor)
   }
 
-  const handleTopicSubmit = () => {
+  const handleTopicSubmit = async () => {
     if (topicLoading) return
     if (!editingTopicChat) return
-    const action = managementAction.current
-    if (!action?.isCurrent()) return
+    const chat = chatById.get(editingTopicChat.id)
+    const action = captureAction([editingTopicChat.id])
+    if (!chat || !action) return
 
-    const nextTopic = topicValue.trim()
-    updateChatTopic(
+    const saved = await submitChatMetadata(
       {
         action,
-        chatId: editingTopicChat.id,
-        data: { topic_label: nextTopic || null },
-        expectedVersion: editingTopicChat.version ?? null
+        chatId: chat.id,
+        data: { topic_label: topicValue.trim() || null },
+        expectedVersion: chat.version ?? null
       },
-      {
-        onSuccess: (updated) => {
-          if (!action.isCurrent()) return
-          const resolvedTopic = updated?.topic_label ?? (nextTopic || null)
-          if (serverChatId === editingTopicChat.id) {
-            setServerChatTopic(resolvedTopic)
-            setServerChatVersion(updated?.version ?? null)
-          }
-          setEditingTopicChat(null)
-          setTopicValue("")
-        },
-        onError: (error) => {
-          if (!action.isCurrent()) return
-          message.error(
-            resolveChatMutationErrorMessage(
-              error,
-              "common:updateChatTopicError",
-              "Failed to update chat topic."
-            )
-          )
-        }
-      }
+      updateChatTopic,
+      () => editingTopicChatRef.current === editingTopicChat
     )
+    if (saved) setEditingTopicChat((editor) => editor === editingTopicChat ? null : editor)
   }
 
   const handleUpdateState = React.useCallback(
     (chat: ServerChatHistoryItem, nextState: ConversationState) => {
       const action = captureAction([chat.id])
       if (!action) return
-      updateChatMetadata(
+      void submitChatMetadata(
         {
           action,
           chatId: chat.id,
           data: { state: nextState },
           expectedVersion: chat.version ?? null
         },
-        {
-          onSuccess: (updated) => {
-            if (!action.isCurrent()) return
-            const resolvedState = normalizeConversationState(
-              updated?.state ?? nextState
-            )
-            if (serverChatId === chat.id) {
-              setServerChatState(resolvedState)
-              setServerChatVersion(updated?.version ?? null)
-            }
-          },
-          onError: (error) => {
-            if (!action.isCurrent()) return
-            message.error(
-              resolveChatMutationErrorMessage(
-                error,
-                "common:updateChatStateError",
-                "Failed to update chat status."
-              )
-            )
-          }
-        }
+        updateChatMetadata
       )
     },
-    [
-      captureAction,
-      serverChatId,
-      setServerChatState,
-      setServerChatVersion,
-      t,
-      updateChatMetadata
-    ]
+    [captureAction, submitChatMetadata, updateChatMetadata]
   )
 
   // An Undo that returns after the account changed must not re-pin, reopen or
@@ -1250,10 +1191,8 @@ export function ServerChatList({
 
   const handleRenameChat = React.useCallback(
     (chat: ServerChatHistoryItem) => {
-      const action = captureAction([chat.id])
-      if (!action) return
-      managementAction.current = action
-      setRenamingChat(chat)
+      if (!captureAction([chat.id])) return
+      setRenamingChat({ id: chat.id })
       setRenameValue(chat.title || "")
       setRenameError(null)
     },
@@ -1262,10 +1201,8 @@ export function ServerChatList({
 
   const handleEditTopic = React.useCallback(
     (chat: ServerChatHistoryItem) => {
-      const action = captureAction([chat.id])
-      if (!action) return
-      managementAction.current = action
-      setEditingTopicChat(chat)
+      if (!captureAction([chat.id])) return
+      setEditingTopicChat({ id: chat.id })
       setTopicValue(chat.topic_label || "")
     },
     [captureAction]
@@ -1742,7 +1679,7 @@ export function ServerChatList({
           onOk={handleRenameSubmit}
           confirmLoading={renameLoading}
           okButtonProps={{
-            disabled: renameLoading || !renameValue.trim()
+            disabled: renameLoading || !freshResults || !visibleChatIdSet.has(renamingChat.id) || !renameValue.trim()
           }}>
           <Input
             autoFocus
@@ -1775,7 +1712,7 @@ export function ServerChatList({
           }}
           onOk={handleTopicSubmit}
           confirmLoading={topicLoading}
-          okButtonProps={{ disabled: topicLoading }}>
+          okButtonProps={{ disabled: topicLoading || !freshResults || !visibleChatIdSet.has(editingTopicChat.id) }}>
           <Input
             autoFocus
             value={topicValue}

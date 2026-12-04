@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => ({
   deleteChat: vi.fn(),
   removeMirror: vi.fn(),
   restoreChat: vi.fn(),
+  updateChat: vi.fn(),
   confirmDanger: vi.fn(),
   clearChat: vi.fn(),
   selectServerChat: vi.fn(),
@@ -72,15 +73,15 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
-vi.mock("@tanstack/react-query", () => ({
-  useMutation: () => ({
-    mutate: vi.fn(),
-    isPending: false
-  }),
-  useQueryClient: () => ({
-    invalidateQueries: mocks.invalidateQueries
-  })
-}))
+vi.mock("@tanstack/react-query", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-query")>()
+  const client = new actual.QueryClient()
+  return {
+    ...actual,
+    useMutation: (options: Parameters<typeof actual.useMutation>[0]) => actual.useMutation(options, client),
+    useQueryClient: () => ({ invalidateQueries: mocks.invalidateQueries })
+  }
+})
 
 vi.mock("antd", async (importOriginal) => ({
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -92,7 +93,13 @@ vi.mock("antd", async (importOriginal) => ({
   Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => (
     <input {...props} />
   ),
-  Modal: ({ open, children, title, onOk, onCancel }: { open?: boolean; children?: React.ReactNode; title?: string; onOk?: () => void; onCancel?: () => void }) => open ? <div role="dialog" aria-label={title}>{children}<button onClick={onOk}>Confirm deletion</button><button onClick={onCancel}>Cancel</button></div> : null,
+  Modal: ({ open, children, title, onOk, onCancel, okButtonProps }: { open?: boolean; children?: React.ReactNode; title?: string; onOk?: () => void; onCancel?: () => void; okButtonProps?: { disabled?: boolean } }) => open ? (
+    <div role="dialog" aria-label={title}>
+      {children}
+      <button onClick={onOk} disabled={okButtonProps?.disabled}>{title?.includes("Delete") ? "Confirm deletion" : "Save"}</button>
+      <button onClick={onCancel}>Cancel</button>
+    </div>
+  ) : null,
   Select: () => <div data-testid="chat-filter-select" />,
   message: antdMessage
 }))
@@ -187,7 +194,7 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
       (mocks.deleteChat as (...args: unknown[]) => unknown)(...args),
     restoreChat: (...args: unknown[]) =>
       (mocks.restoreChat as (...args: unknown[]) => unknown)(...args),
-    updateChat: vi.fn()
+    updateChat: (...args: unknown[]) => mocks.updateChat(...args)
   }
 }))
 
@@ -251,6 +258,104 @@ const createChat = (
   createdAtMs: Date.parse("2026-03-08T00:00:00.000Z"),
   updatedAtMs: Date.parse("2026-03-08T00:01:00.000Z"),
   ...overrides
+})
+
+describe("Chat history metadata recovery", () => {
+  const first = createChat()
+  const second = createChat({ id: "chat-2", title: "Second chat", version: 7 })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.realRow = true
+    mocks.chatTypeFilter = "all"
+    mocks.updateChat.mockReset()
+    storeState.value.serverChatId = first.id
+    historyState.value = {
+      ...historyState.value,
+      data: [first, second],
+      total: 2,
+      status: "success",
+      sidebarRefreshState: "ready",
+      hasUsableData: true,
+      isShowingStaleData: false,
+      isServerPagedResult: true,
+      isFetching: false
+    }
+  })
+
+  const openRowMenu = async (title: string) => {
+    const trigger = screen.getByRole("button", { name: `More actions: ${title}` })
+    fireEvent.click(trigger)
+    return waitFor(() => {
+      const menu = document.getElementById(trigger.getAttribute("aria-controls") ?? "")
+      expect(menu).toHaveAttribute("role", "menu")
+      return within(menu!)
+    })
+  }
+
+  const openEditor = async (title: string, menuItem: string, dialogTitle: string) => {
+    const rowMenu = await openRowMenu(title)
+    fireEvent.click(rowMenu.getByRole("menuitem", { name: menuItem }))
+    return within(screen.getByRole("dialog", { name: dialogTitle }))
+  }
+
+  it.each([
+    { field: "title", menuItem: "Rename", dialogTitle: "Rename chat", data: { title: "My draft" } },
+    { field: "topic", menuItem: "Topic label (optional)", dialogTitle: "Topic label (optional)", data: { topic_label: "My draft" } }
+  ])("keeps a failed $field edit through a same-view refresh and retries at the observed version", async ({ field, menuItem, dialogTitle, data }) => {
+    mocks.updateChat.mockRejectedValueOnce(Object.assign(new Error("private response detail"), { status: 504 }))
+    mocks.updateChat.mockResolvedValueOnce({ ...first, ...data, version: 6 })
+    const view = render(<ServerChatList searchQuery="needle" />)
+    const editor = await openEditor(first.title, menuItem, dialogTitle)
+    fireEvent.change(editor.getByRole("textbox"), { target: { value: "My draft" } })
+    fireEvent.click(editor.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(antdMessage.error).toHaveBeenCalledWith(
+      `Could not confirm the chat ${field} change. Refresh Chat history and check the saved chat before trying again.`
+    ))
+    historyState.value = { ...historyState.value, isFetching: true }
+    view.rerender(<ServerChatList searchQuery="needle" />)
+    expect(editor.getByRole("textbox")).toHaveValue("My draft")
+    expect(editor.getByRole("button", { name: "Save" })).toBeDisabled()
+
+    historyState.value = { ...historyState.value, data: [{ ...first, version: 5 }, second], isFetching: false }
+    view.rerender(<ServerChatList searchQuery="needle" />)
+    fireEvent.click(editor.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: dialogTitle })).not.toBeInTheDocument())
+    expect(mocks.updateChat).toHaveBeenNthCalledWith(1, first.id, data, expect.objectContaining({ expectedVersion: 4, requestScope: expect.objectContaining({ userId: "A" }) }))
+    expect(mocks.updateChat).toHaveBeenNthCalledWith(2, first.id, data, expect.objectContaining({ expectedVersion: 5 }))
+  })
+
+  it("reports a current status refusal with shared recovery during a refresh", async () => {
+    let fail!: (error: Error) => void
+    mocks.updateChat.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const view = render(<ServerChatList searchQuery="needle" />)
+    const rowMenu = await openRowMenu(first.title)
+    fireEvent.mouseEnter(rowMenu.getByText("Status"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "resolved" }))
+    await waitFor(() => expect(mocks.updateChat).toHaveBeenCalledWith(first.id, { state: "resolved" }, expect.objectContaining({ expectedVersion: 4 })))
+    historyState.value = { ...historyState.value, isFetching: true }
+    view.rerender(<ServerChatList searchQuery="needle" />)
+    await act(async () => fail(createServicePromptScopeChangedError("private account detail")))
+    expect(antdMessage.error).toHaveBeenCalledWith(
+      "Could not confirm the chat status change. The active server or account changed. Reopen the page and try again."
+    )
+    expect(storeState.value.setServerChatState).not.toHaveBeenCalled()
+  })
+
+  it("keeps a new rename dialog open when a canceled edit is acknowledged", async () => {
+    let acknowledge!: (updated: typeof first) => void
+    mocks.updateChat.mockImplementationOnce(() => new Promise((resolve) => { acknowledge = resolve }))
+    render(<ServerChatList searchQuery="needle" />)
+    const oldEditor = await openEditor(first.title, "Rename", "Rename chat")
+    fireEvent.change(oldEditor.getByRole("textbox"), { target: { value: "First edit" } })
+    fireEvent.click(oldEditor.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(mocks.updateChat).toHaveBeenCalled())
+    fireEvent.click(oldEditor.getByRole("button", { name: "Cancel" }))
+    const newEditor = await openEditor(second.title, "Rename", "Rename chat")
+    await act(async () => acknowledge({ ...first, title: "First edit", version: 5 }))
+    expect(screen.getByRole("dialog", { name: "Rename chat" })).toBeInTheDocument()
+    expect(newEditor.getByRole("textbox")).toHaveValue(second.title)
+  })
 })
 
 describe("Chat Trash Restore", () => {

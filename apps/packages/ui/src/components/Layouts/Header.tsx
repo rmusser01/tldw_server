@@ -42,6 +42,7 @@ import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import type { FolderOperation } from "@/store/folder"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { resolveChatPersistenceKind } from "@/utils/chat-persistence-status"
+import { describeChatTitleDeviceCopyFailure, describeChatTitleRequestError } from "@/utils/server-error-message"
 
 const FolderPickerModal = React.lazy(
   () => import("@/components/Sidepanel/Chat/FolderPickerModal")
@@ -98,12 +99,13 @@ export const Header: React.FC<Props> = ({
   )
   const navigate = useNavigate()
   const location = useLocation()
-  const { title: activeTitle, renameTitle, owner: titleOwner, ready: titleReady } = useActiveChatTitle()
-  const [titleEdit, setTitleEdit] = React.useState<{
+  const { title: activeTitle, renameTitle, owner: titleOwner, ready: titleReady, isCurrent: titleIsCurrent } = useActiveChatTitle()
+  type TitleEdit = {
     owner: typeof titleOwner
     value: string
-  } | null>(null)
-  const [titleFailure, setTitleFailure] = React.useState<typeof titleEdit>(null)
+  }
+  const [titleEdit, setTitleEdit] = React.useState<TitleEdit | null>(null)
+  const [titleFailure, setTitleFailure] = React.useState<(TitleEdit & { feedback: string }) | null>(null)
   const [ttsClipsOpen, setTtsClipsOpen] = React.useState(false)
   const [shareModalOpen, setShareModalOpen] = React.useState(false)
   const [shareLinks, setShareLinks] = React.useState<ConversationShareLinkSummary[]>([])
@@ -188,13 +190,15 @@ export const Header: React.FC<Props> = ({
       setTitleEdit(null)
       setTitleFailure(null)
       try {
-        await renameTitle(value)
+        const result = await renameTitle(value)
+        if (result?.deviceCopyFailed && titleIsCurrent()) message.warning(describeChatTitleDeviceCopyFailure(t))
       } catch (error) {
-        setTitleFailure({ owner: titleOwner, value })
-        console.error("Failed to update chat title", error)
+        if (titleIsCurrent()) {
+          setTitleFailure({ owner: titleOwner, value, feedback: describeChatTitleRequestError(error, t, Boolean(titleOwner.serverChatId)) })
+        }
       }
     },
-    [renameTitle, titleOwner]
+    [renameTitle, t, titleIsCurrent, titleOwner]
   )
 
   const startSavedChat = React.useCallback(() => {
@@ -480,7 +484,7 @@ export const Header: React.FC<Props> = ({
       ) : null}
       {titleReady && titleFailure?.owner === titleOwner && headerActionPolicy.showChatTitle ? (
         <div role="alert" className="px-3 py-1 text-sm text-danger">
-          {t("playground:header.titleSaveError", "Could not rename this conversation.")}{" "}
+          {titleFailure.feedback}{" "}
           <button type="button" className="underline" onClick={() => {
             setTitleEdit(titleFailure)
             setTitleFailure(null)
