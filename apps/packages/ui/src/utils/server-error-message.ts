@@ -32,6 +32,7 @@ const requestRecoveryCopy = {
   chatTrashSyncNotApplied: "The server accepted the move to Trash. Chat history could not be updated. Refresh Chat history and Trash before trying again.",
   chatDeleteSyncUnavailable: "Permanent deletion is unavailable while chat synchronization is active on this server.",
   reviewChatMetadata: "Refresh Chat history and check the saved chat before trying again.",
+  reviewShareLinks: "Refresh the share links and check what changed before trying again.",
   reviewWikilinks: "Check the renamed note and its links before trying again.",
   wikilinksAlreadyResolve: "The note still has this title, so links to it already resolve.",
   chooseUniqueNoteTitle: "Another note has the same title. Choose a unique title and try again.",
@@ -256,6 +257,22 @@ export const describeChatTitleDeviceCopyFailure = (translate: RequestErrorTransl
   translate("common:requestError.chatTitleDeviceCopyFailed", {
     defaultValue: "Chat title saved. The copy on this device could not be updated."
   })
+
+export const describeChatShareLinkRequestError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  action: "list" | "create" | "revoke"
+): string => {
+  if (action === "list") {
+    return formatServerRequestErrorToast(error, translate("common:requestError.shareLinksLoadFailed", {
+      defaultValue: "Could not load share links."
+    }), translate)
+  }
+  const summary = action === "create"
+    ? translate("common:requestError.chatShareCreateUnconfirmed", { defaultValue: "Could not confirm that a share link was created." })
+    : translate("common:requestError.chatShareRevokeUnconfirmed", { defaultValue: "Could not confirm that the share link was revoked." })
+  return formatServerRequestErrorToast(error, summary, translate, "reviewShareLinks", { connectionRecovery: "reviewShareLinks" })
+}
 
 // Older servers send these fixed wikilink refusals as plain HTTP details.
 const wikilinkRecoveryByDetail = new Map<string, RequestRecovery>([
