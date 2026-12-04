@@ -590,8 +590,13 @@ def test_worker_lexical_evidence_in_rubric_pairwise_and_report(mode, answer, evi
     record = SimpleNamespace(metadata={"run_config": config, "inline_dataset": [sample]})
     monkeypatch.setattr(execution, "_generate_answer_for_candidate", lambda **kwargs: answer)
     if mode == "live_end_to_end":
+        async def retrieve_documents(*, request_payload, user_id):
+            assert request_payload["query"] == evidence
+            assert user_id == "1"
+            return {"documents": contexts}
+
         monkeypatch.setattr(execution, "_resolve_live_retrieval_request", lambda **kwargs: {"top_k": 1})
-        monkeypatch.setattr(execution, "_resolve_live_contexts", lambda **kwargs: (contexts, "preset"))
+        monkeypatch.setattr(execution, "run_live_retrieval_request", retrieve_documents)
     result = execution.execute_rag_answer_quality_recipe_run(record=record, db=None, user_id="1", service=None)
     report_inputs = result["metadata"]["recipe_report_inputs"]
     report = RAGAnswerQualityRecipe().build_report(**report_inputs)
