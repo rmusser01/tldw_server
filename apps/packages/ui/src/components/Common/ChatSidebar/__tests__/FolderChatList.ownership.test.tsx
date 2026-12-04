@@ -47,6 +47,7 @@ import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { FolderTree } from "@/components/Folders/FolderTree"
 import { FolderPickerModal } from "@/components/Sidepanel/Chat/FolderPickerModal"
 import { BulkFolderPickerModal } from "@/components/Sidepanel/Chat/BulkFolderPickerModal"
+import { BulkTagPickerModal } from "@/components/Sidepanel/Chat/BulkTagPickerModal"
 import { FolderChatList } from "../FolderChatList"
 
 const translations = i18next.createInstance()
@@ -80,6 +81,13 @@ const openCreate = async (user: ReturnType<typeof userEvent.setup>) => {
   await waitFor(() => expect(screen.getByPlaceholderText("Folder name")).toBeVisible())
   return screen.getByPlaceholderText("Folder name")
 }
+const folderCheckbox = async (name: string) =>
+  (await screen.findByText(name)).closest(".ant-tree-treenode")!.querySelector(".ant-tree-checkbox")!
+const readySaveButton = () => waitFor(() => {
+  const button = screen.getByRole("button", { name: "Save" })
+  expect(button).toBeEnabled()
+  return button
+})
 
 describe("actual Folders discovery retains its verified account and view", () => {
   beforeEach(() => { vi.resetAllMocks(); localStorage.clear(); io.connected = true; io.cachedFolders = []; seedReads()
@@ -196,6 +204,102 @@ describe("actual Folders discovery retains its verified account and view", () =>
     expect(input).toHaveValue("Trip plans")
     expect(api.fetchFolders).toHaveBeenCalledOnce()
     expect(api.createFolder).toHaveBeenCalledWith("Trip plans", undefined, expect.objectContaining({ requestScope: account.requestScope }))
+  })
+
+  it("keeps the captured folder scope between removing and adding membership", async () => {
+    const user = userEvent.setup()
+    const account = owner()
+    vi.mocked(api.fetchFolders).mockResolvedValue(ok([folder, { ...folder, id: 2, name: "Work" }]) as never)
+    vi.mocked(api.fetchKeywords).mockResolvedValue(ok([keyword, { ...keyword, id: 10, keyword: "Work" }]) as never)
+    vi.mocked(api.fetchFolderKeywordLinks).mockResolvedValue(ok([
+      { folder_id: 1, keyword_id: 9 }, { folder_id: 2, keyword_id: 10 }
+    ]) as never)
+    vi.mocked(api.unlinkKeywordFromConversation).mockResolvedValue(ok(undefined))
+    vi.mocked(api.linkKeywordToConversation).mockResolvedValue(ok(undefined))
+    const onClose = vi.fn()
+    renderView(<FolderPickerModal open conversationId="owned-chat" operation={account} onClose={onClose} />)
+
+    await waitFor(async () => expect(await folderCheckbox("Adventure")).toHaveClass("ant-tree-checkbox-checked"))
+    await user.click(await folderCheckbox("Adventure"))
+    await user.click(await folderCheckbox("Work"))
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    const scope = expect.objectContaining({ requestScope: account.requestScope })
+    expect(api.unlinkKeywordFromConversation).toHaveBeenCalledWith("owned-chat", 9, scope)
+    expect(api.linkKeywordToConversation).toHaveBeenCalledWith("owned-chat", 10, scope)
+    expect(useFolderStore.getState().getFoldersForConversation("owned-chat").map((item) => item.id)).toEqual([2])
+  })
+
+  it("keeps each confirmed removal and retries only the remaining link", async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.fetchKeywords).mockResolvedValue(ok([keyword, { ...keyword, id: 10, keyword: "Second" }]) as never)
+    vi.mocked(api.fetchFolderKeywordLinks).mockResolvedValue(ok([
+      { folder_id: 1, keyword_id: 9 }, { folder_id: 1, keyword_id: 10 }
+    ]) as never)
+    vi.mocked(api.fetchConversationKeywordLinks).mockResolvedValue(ok([
+      { conversation_id: "owned-chat", keyword_id: 9 }, { conversation_id: "owned-chat", keyword_id: 10 }
+    ]) as never)
+    vi.mocked(api.unlinkKeywordFromConversation)
+      .mockResolvedValueOnce(ok(undefined))
+      .mockResolvedValueOnce({ ok: false, status: 403, error: "private link refusal" })
+      .mockResolvedValue(ok(undefined))
+    const onClose = vi.fn()
+    renderView(<FolderPickerModal open conversationId="owned-chat" operation={owner()} onClose={onClose} />)
+    await waitFor(async () => expect(await folderCheckbox("Adventure")).toHaveClass("ant-tree-checkbox-checked"))
+    await user.click(await folderCheckbox("Adventure"))
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith(
+      "Could not confirm the folder changes. Your account does not have permission for this action."
+    ))
+    expect(useFolderStore.getState().conversationKeywordLinks.map((link) => link.keyword_id)).toEqual([10])
+    expect(await folderCheckbox("Adventure")).not.toHaveClass("ant-tree-checkbox-checked")
+    await user.click(await readySaveButton())
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.unlinkKeywordFromConversation).mock.calls.map(([, id]) => id)).toEqual([9, 10, 10])
+  })
+
+  it("reports a bulk folder acknowledgement and skips that chat on retry", async () => {
+    const user = userEvent.setup()
+    seedReads([])
+    vi.mocked(api.linkKeywordToConversation)
+      .mockResolvedValueOnce(ok(undefined))
+      .mockResolvedValueOnce({ ok: false, status: 429, error: "private rate limit detail" })
+      .mockResolvedValue(ok(undefined))
+    const onClose = vi.fn()
+    renderView(<BulkFolderPickerModal open conversationIds={["first-chat", "second-chat"]} operation={owner()} onClose={onClose} />)
+    await user.click(await folderCheckbox("Adventure"))
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith("Saved 1 of 2 folder changes. Wait a moment and try again."))
+    expect(await folderCheckbox("Adventure")).toHaveClass("ant-tree-checkbox-checked")
+    await user.click(await readySaveButton())
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.linkKeywordToConversation).mock.calls.map(([id]) => id)).toEqual(["first-chat", "second-chat", "second-chat"])
+  })
+
+  it("applies the confirmed tag after another tag is refused and retries just the missing change", async () => {
+    const user = userEvent.setup()
+    seedReads([])
+    vi.mocked(api.createKeyword)
+      .mockResolvedValueOnce(ok({ ...keyword, id: 31, keyword: "Planning" }) as never)
+      .mockResolvedValueOnce({ ok: false, status: 429, error: "private tag rate limit" })
+      .mockResolvedValueOnce(ok({ ...keyword, id: 32, keyword: "Ideas" }) as never)
+    vi.mocked(api.linkKeywordToConversation).mockResolvedValue(ok(undefined))
+    const onClose = vi.fn()
+    renderView(<BulkTagPickerModal open conversationIds={["owned-chat"]} operation={owner()} onClose={onClose} />)
+    const input = await screen.findByRole("combobox")
+    await user.type(input, "Planning{Enter}Ideas{Enter}")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(message.error).toHaveBeenCalledWith("Applied 1 of 2 tag changes. Wait a moment and try again."))
+    expect(screen.getByText("Planning", { selector: ".ant-select-selection-item-content" })).toBeVisible()
+    expect(screen.getByText("Ideas", { selector: ".ant-select-selection-item-content" })).toBeVisible()
+    await user.click(await readySaveButton())
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.createKeyword).mock.calls.map(([value]) => value)).toEqual(["Planning", "Ideas", "Ideas"])
+    expect(vi.mocked(api.linkKeywordToConversation).mock.calls.map(([, id]) => id)).toEqual([31, 32])
   })
   it("Temporary disables keyboard management while leaving owned history readable", async () => {
     useStoreMessageOption.setState({ temporaryChat: true }); renderView(list(owner(), { readOnly: true }))

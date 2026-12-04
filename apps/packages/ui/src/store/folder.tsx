@@ -25,7 +25,8 @@ import {
   linkKeywordToFolder as apiLinkKeywordToFolder,
   unlinkKeywordFromFolder as apiUnlinkKeywordFromFolder,
   linkKeywordToConversation as apiLinkKeywordToConversation,
-  unlinkKeywordFromConversation as apiUnlinkKeywordFromConversation
+  unlinkKeywordFromConversation as apiUnlinkKeywordFromConversation,
+  type ApiResult
 } from "@/services/folder-api"
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -65,6 +66,10 @@ export type FolderOperation = Readonly<{
   requestScope: ServicePromptRequestScope
   isCurrent: () => boolean
 }>
+
+const organizationRequestError = ({ error, status }: ApiResult<unknown>) => status === 412
+  ? createServicePromptScopeChangedError()
+  : Object.assign(new Error(error || "Organization change was not acknowledged"), { status })
 
 interface FolderState {
   // Server data (cached)
@@ -334,6 +339,11 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
       const canAcceptResult = (operation: FolderOperation | undefined, status?: number) => {
         if (operation && status === 412) get().releaseServerData(operation)
         return canUse(operation)
+      }
+      const canAcceptWrite = (operation: FolderOperation | undefined, result: ApiResult<unknown>, acknowledged = result.ok) => {
+        const canPublish = canAcceptResult(operation, result.status)
+        if (!acknowledged && operation?.isCurrent()) throw organizationRequestError(result)
+        return canPublish && acknowledged
       }
       const optionsFor = (operation?: FolderOperation) => operation
         ? { requestScope: operation.requestScope }
@@ -696,16 +706,8 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
       createFolder: async (name, parentId, operation) => {
         if (!canUse(operation)) return null
         const result = await apiCreateFolder(name, parentId, optionsFor(operation))
-        const canPublish = canAcceptResult(operation, result.status)
-        if (!result.ok || !result.data) {
-          if (operation?.isCurrent()) {
-            if (result.status === 412) throw createServicePromptScopeChangedError()
-            throw Object.assign(new Error(result.error || "Folder creation was not acknowledged"), { status: result.status })
-          }
-          return null
-        }
-        if (!canPublish) return null
         const folder = result.data
+        if (!canAcceptWrite(operation, result, result.ok && !!folder) || !folder) return null
         set((state) => ({
           serverDataScope: operation ?? null,
           folders: state.folders.some((item) => item.id === folder.id) ? state.folders : [...state.folders, folder],
@@ -752,17 +754,14 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
       createKeyword: async (keyword, operation) => {
         if (!canUse(operation)) return null
         const result = await apiCreateKeyword(keyword, optionsFor(operation))
-        if (!canAcceptResult(operation, result.status)) return null
-        if (result.ok && result.data) {
-          const kw = result.data
-          set((state) => ({
-            serverDataScope: operation ?? null,
-            keywords: state.keywords.some((item) => item.id === kw.id) ? state.keywords : [...state.keywords, kw]
-          }))
-          if (!operation) await db.keywords.put(kw)
-          return kw
-        }
-        return null
+        const kw = result.data
+        if (!canAcceptWrite(operation, result, result.ok && !!kw) || !kw) return null
+        set((state) => ({
+          serverDataScope: operation ?? null,
+          keywords: state.keywords.some((item) => item.id === kw.id) ? state.keywords : [...state.keywords, kw]
+        }))
+        if (!operation) await db.keywords.put(kw)
+        return kw
       },
 
       ensureKeyword: async (keyword, operation) => {
@@ -783,26 +782,18 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
           keywordId,
           optionsFor(operation)
         )
-        if (!canAcceptResult(operation, result.status)) return false
-        if (result.ok) {
-          const link: ConversationKeywordLink = {
-            conversation_id: conversationId,
-            keyword_id: keywordId
-          }
-          set((state) => {
-            const exists = state.conversationKeywordLinks.some(
-              (l) =>
-                l.conversation_id === link.conversation_id &&
-                l.keyword_id === link.keyword_id
-            )
-            return exists
-              ? state
-              : { serverDataScope: operation ?? null, conversationKeywordLinks: [...state.conversationKeywordLinks, link] }
-          })
-          if (!operation) await db.conversationKeywordLinks.put(link)
-          return true
-        }
-        return false
+        if (!canAcceptWrite(operation, result)) return false
+        const link: ConversationKeywordLink = { conversation_id: conversationId, keyword_id: keywordId }
+        set((state) => {
+          const exists = state.conversationKeywordLinks.some(
+            (item) => item.conversation_id === conversationId && item.keyword_id === keywordId
+          )
+          return exists
+            ? state
+            : { serverDataScope: operation ?? null, conversationKeywordLinks: [...state.conversationKeywordLinks, link] }
+        })
+        if (!operation) await db.conversationKeywordLinks.put(link)
+        return true
       },
 
       removeKeywordFromConversation: async (conversationId, keywordId) => {
@@ -840,24 +831,18 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
       addKeywordToFolder: async (folderId, keywordId, operation) => {
         if (!canUse(operation)) return false
         const result = await apiLinkKeywordToFolder(folderId, keywordId, optionsFor(operation))
-        if (!canAcceptResult(operation, result.status)) return false
-        if (result.ok) {
-          const link: FolderKeywordLink = {
-            folder_id: folderId,
-            keyword_id: keywordId
-          }
-          set((state) => {
-            const exists = state.folderKeywordLinks.some(
-              (l) => l.folder_id === link.folder_id && l.keyword_id === link.keyword_id
-            )
-            return exists
-              ? state
-              : { serverDataScope: operation ?? null, folderKeywordLinks: [...state.folderKeywordLinks, link] }
-          })
-          if (!operation) await db.folderKeywordLinks.put(link)
-          return true
-        }
-        return false
+        if (!canAcceptWrite(operation, result)) return false
+        const link: FolderKeywordLink = { folder_id: folderId, keyword_id: keywordId }
+        set((state) => {
+          const exists = state.folderKeywordLinks.some(
+            (item) => item.folder_id === folderId && item.keyword_id === keywordId
+          )
+          return exists
+            ? state
+            : { serverDataScope: operation ?? null, folderKeywordLinks: [...state.folderKeywordLinks, link] }
+        })
+        if (!operation) await db.folderKeywordLinks.put(link)
+        return true
       },
 
       addConversationToFolder: async (conversationId, folderId, operation) => {
@@ -865,11 +850,12 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
         const state = get()
         const folder = state.folders.find((f) => f.id === folderId && !f.deleted)
         if (!folder) return false
+        if (operation && state.getFoldersForConversation(conversationId).some((item) => item.id === folderId)) return true
         let keyword = state.keywords.find((k) => !k.deleted &&
           state.folderKeywordLinks.some((l) => l.folder_id === folderId && l.keyword_id === k.id))
         let createdKeywordForFolder = false
         if (!keyword) {
-          keyword = await get().createKeyword(folder.name, operation)
+          keyword = operation ? await get().ensureKeyword(folder.name, operation) : await get().createKeyword(folder.name)
           if (!canUse(operation) || !keyword) return false
           createdKeywordForFolder = true
           const linked = await get().addKeywordToFolder(folderId, keyword.id, operation)
@@ -916,32 +902,31 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
         if (linksToRemove.length === 0) return true
 
         const results = await Promise.all(
-          linksToRemove.map(async (link) => {
-            const result = await apiUnlinkKeywordFromConversation(
+          linksToRemove.map(async (link) => ({
+            link,
+            result: await apiUnlinkKeywordFromConversation(
               conversationId,
               link.keyword_id,
               optionsFor(operation)
             )
-            return {
-              ok: result.ok,
-              status: result.status,
-              link
-            }
-          })
+          }))
         )
 
-        // A captured (scoped) removal applies only to the view that captured it.
-        if (results.some((r) => !canAcceptResult(operation, r.status))) return false
-        if (!results.every((r) => r.ok)) {
+        const failures = results.filter(({ result }) => !result.ok).map(({ result }) => result)
+        const scopeRefusal = failures.find((result) => result.status === 412)
+        if (operation && scopeRefusal) {
+          canAcceptWrite(operation, scopeRefusal)
           return false
         }
+        if (!canUse(operation) || (!operation && failures.length > 0)) return false
+        const removed = results.filter(({ result }) => result.ok).map(({ link }) => link)
 
         // A captured view never writes the unqualified device cache.
         if (!operation) {
           try {
             await db.transaction("rw", db.conversationKeywordLinks, async () => {
               await Promise.all(
-                linksToRemove.map((link) =>
+                removed.map((link) =>
                   db.conversationKeywordLinks
                     .where('[conversation_id+keyword_id]')
                     .equals([link.conversation_id, link.keyword_id])
@@ -955,16 +940,16 @@ export const useFolderStore = createWithEqualityFn<FolderState>()(
           }
         }
 
-        const removedKeySet = new Set(
-          linksToRemove.map((link) => `${link.conversation_id}::${link.keyword_id}`)
-        )
-
-        set((state) => ({
-          conversationKeywordLinks: state.conversationKeywordLinks.filter(
-            (l) => !removedKeySet.has(`${l.conversation_id}::${l.keyword_id}`)
-          )
-        }))
-
+        if (removed.length > 0) {
+          const removedKeySet = new Set(removed.map((link) => `${link.conversation_id}::${link.keyword_id}`))
+          set((state) => ({
+            serverDataScope: operation ?? null,
+            conversationKeywordLinks: state.conversationKeywordLinks.filter(
+              (link) => !removedKeySet.has(`${link.conversation_id}::${link.keyword_id}`)
+            )
+          }))
+        }
+        if (failures.length > 0) throw new AggregateError(failures.map(organizationRequestError), "Some folder links could not be removed")
         return true
       },
 

@@ -65,8 +65,8 @@ const clamp = (value: number, min: number, max: number) =>
 const BulkFolderPickerModal = React.lazy(() => import("./BulkFolderPickerModal"))
 const BulkTagPickerModal = React.lazy(() => import("./BulkTagPickerModal"))
 
-type TabFolderPicker = {
-  kind: "single" | "bulk"
+type TabOrganizationPicker = {
+  kind: "folder" | "bulk-folders" | "tags"
   conversationIds: string[]
   operation: FolderOperation
 }
@@ -601,11 +601,11 @@ export const SidepanelChatSidebar = ({
     [setStatus]
   )
 
-  const [folderPicker, setFolderPicker] = React.useState<TabFolderPicker | null>(null)
-  const folderPickerRef = React.useRef<TabFolderPicker | null>(null)
-  const handleFolderPickerClose = React.useCallback(() => {
-    folderPickerRef.current = null
-    setFolderPicker(null)
+  const [organizationPicker, setOrganizationPicker] = React.useState<TabOrganizationPicker | null>(null)
+  const organizationPickerRef = React.useRef<TabOrganizationPicker | null>(null)
+  const closeOrganizationPicker = React.useCallback(() => {
+    organizationPickerRef.current = null
+    setOrganizationPicker(null)
   }, [])
 
   const debouncedSearchQuery = useDebounce(searchQuery, 250)
@@ -749,7 +749,6 @@ export const SidepanelChatSidebar = ({
   const [selectedTabIds, setSelectedTabIds] = React.useState<string[]>([])
   const selectedTabIdsRef = React.useRef(selectedTabIds)
   selectedTabIdsRef.current = selectedTabIds
-  const [bulkTagPickerOpen, setBulkTagPickerOpen] = React.useState(false)
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = React.useState(false)
   const [isBulkDeleting, setIsBulkDeleting] = React.useState(false)
   const retireBulkAction = React.useCallback(() => {
@@ -764,8 +763,8 @@ export const SidepanelChatSidebar = ({
     shallow
   )
 
-  const openFolderPicker = React.useCallback((
-    kind: TabFolderPicker["kind"],
+  const openOrganizationPicker = React.useCallback((
+    kind: TabOrganizationPicker["kind"],
     targets: SidepanelChatTab[],
     conversationIds: string[],
     selectionIsCurrent: () => boolean = () => true
@@ -775,24 +774,24 @@ export const SidepanelChatSidebar = ({
       return
     }
     if (!targets.every(tabIsCurrent)) return
-    const picker: TabFolderPicker = {
+    const picker: TabOrganizationPicker = {
       kind,
       conversationIds,
       operation: {
         requestScope: owner.snapshot.requestScope,
-        isCurrent: () => folderPickerRef.current === picker && targets.every(tabIsCurrent) && selectionIsCurrent()
+        isCurrent: () => organizationPickerRef.current === picker && targets.every(tabIsCurrent) && selectionIsCurrent()
       }
     }
-    folderPickerRef.current = picker
-    setFolderPicker(picker)
+    organizationPickerRef.current = picker
+    setOrganizationPicker(picker)
   }, [owner, tabIsCurrent, unverifiedAccountMessage])
 
   const handleAddToFolder = React.useCallback((tabId: string) => {
     const tab = tabs.find((item) => item.id === tabId)
     if (!tab) return
     const chatId = tab.serverChatId || tab.historyId
-    openFolderPicker("single", [tab], chatId ? [chatId] : [])
-  }, [openFolderPicker, tabs])
+    openOrganizationPicker("folder", [tab], chatId ? [chatId] : [])
+  }, [openOrganizationPicker, tabs])
 
   // CS-09: a tab bound to a server chat exports from the server, so a chat
   // saved only there (most chats since D7) can be exported; a device-only tab
@@ -1120,31 +1119,31 @@ export const SidepanelChatSidebar = ({
     [selectedTabs]
   )
 
-  const setBulkFolderPickerOpen = React.useCallback((nextOpen: boolean) => {
+  const setBulkOrganizationPickerOpen = React.useCallback((kind: "bulk-folders" | "tags", nextOpen: boolean) => {
     if (!nextOpen) {
-      if (folderPickerRef.current?.kind === "bulk") handleFolderPickerClose()
+      if (organizationPickerRef.current?.kind === kind) closeOrganizationPicker()
       return
     }
     const revision = bulkActionRevisionRef.current
-    openFolderPicker("bulk", selectedTabs, selectedConversationIds, () =>
+    openOrganizationPicker(kind, selectedTabs, selectedConversationIds, () =>
       selectedTabIdsRef.current === selectedTabIds && revision === bulkActionRevisionRef.current)
-  }, [handleFolderPickerClose, openFolderPicker, selectedConversationIds, selectedTabIds, selectedTabs])
+  }, [closeOrganizationPicker, openOrganizationPicker, selectedConversationIds, selectedTabIds, selectedTabs])
 
   const { openBulkFolderPicker, openBulkTagPicker } =
     useBulkChatOperations({
       selectedConversationIds,
       folderApiAvailable,
       t,
-      setBulkFolderPickerOpen,
-      setBulkTagPickerOpen
+      setBulkFolderPickerOpen: (open) => setBulkOrganizationPickerOpen("bulk-folders", open),
+      setBulkTagPickerOpen: (open) => setBulkOrganizationPickerOpen("tags", open)
     })
 
-  const activeFolderPicker = folderPicker?.operation.isCurrent() ? folderPicker : null
+  const activeOrganizationPicker = organizationPicker?.operation.isCurrent() ? organizationPicker : null
   React.useLayoutEffect(() => {
-    if (folderPicker && !activeFolderPicker && folderPickerRef.current === folderPicker) {
-      handleFolderPickerClose()
+    if (organizationPicker && !activeOrganizationPicker && organizationPickerRef.current === organizationPicker) {
+      closeOrganizationPicker()
     }
-  }, [activeFolderPicker, folderPicker, handleFolderPickerClose])
+  }, [activeOrganizationPicker, organizationPicker, closeOrganizationPicker])
 
   React.useEffect(() => {
     setSelectedTabIds((prev) => {
@@ -1158,11 +1157,10 @@ export const SidepanelChatSidebar = ({
       return unchanged ? prev : next
     })
     if (!selectionMode) {
-      if (folderPickerRef.current?.kind === "bulk") handleFolderPickerClose()
-      setBulkTagPickerOpen(false)
+      if (organizationPickerRef.current && organizationPickerRef.current.kind !== "folder") closeOrganizationPicker()
       setBulkDeleteConfirmOpen(false)
     }
-  }, [handleFolderPickerClose, selectionMode, visibleTabIds])
+  }, [closeOrganizationPicker, selectionMode, visibleTabIds])
 
   const handleSelectAllVisible = React.useCallback(() => {
     retireBulkAction()
@@ -1173,6 +1171,11 @@ export const SidepanelChatSidebar = ({
     retireBulkAction()
     setSelectedTabIds([])
   }, [retireBulkAction])
+
+  const completeBulkOrganization = React.useCallback(() => {
+    closeOrganizationPicker()
+    clearSelection()
+  }, [clearSelection, closeOrganizationPicker])
 
   // Saved chats go to Trash at once with Undo; only a selection that would
   // close a local or Temporary tab, which can't be undone, asks first (XP-17).
@@ -1185,10 +1188,6 @@ export const SidepanelChatSidebar = ({
     }
     void handleBulkDelete(initiator)
   }
-
-  const handleBulkTagPickerClose = React.useCallback(() => {
-    setBulkTagPickerOpen(false)
-  }, [])
 
   const handleBulkDeleteConfirmClose = React.useCallback(() => {
     retireBulkAction()
@@ -1647,34 +1646,32 @@ export const SidepanelChatSidebar = ({
         <ModeToggle />
       </div>
 
-      {activeFolderPicker?.kind === "single" && (
+      {activeOrganizationPicker?.kind === "folder" && (
         <FolderPickerModal
           open
-          onClose={handleFolderPickerClose}
-          conversationId={activeFolderPicker.conversationIds[0] ?? null}
-          operation={activeFolderPicker.operation}
+          onClose={closeOrganizationPicker}
+          conversationId={activeOrganizationPicker.conversationIds[0] ?? null}
+          operation={activeOrganizationPicker.operation}
         />
       )}
 
       <React.Suspense fallback={null}>
-        {activeFolderPicker?.kind === "bulk" && (
+        {activeOrganizationPicker?.kind === "bulk-folders" && (
           <BulkFolderPickerModal
             open
-            conversationIds={activeFolderPicker.conversationIds}
-            operation={activeFolderPicker.operation}
-            onClose={handleFolderPickerClose}
-            onSuccess={() => {
-              handleFolderPickerClose()
-              clearSelection()
-            }}
+            conversationIds={activeOrganizationPicker.conversationIds}
+            operation={activeOrganizationPicker.operation}
+            onClose={closeOrganizationPicker}
+            onSuccess={completeBulkOrganization}
           />
         )}
-        {bulkTagPickerOpen && (
+        {activeOrganizationPicker?.kind === "tags" && (
           <BulkTagPickerModal
-            open={bulkTagPickerOpen}
-            conversationIds={selectedConversationIds}
-            onClose={handleBulkTagPickerClose}
-            onSuccess={clearSelection}
+            open
+            conversationIds={activeOrganizationPicker.conversationIds}
+            operation={activeOrganizationPicker.operation}
+            onClose={closeOrganizationPicker}
+            onSuccess={completeBulkOrganization}
           />
         )}
       </React.Suspense>

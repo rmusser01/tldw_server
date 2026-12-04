@@ -3,12 +3,34 @@ import { createServicePromptScopeChangedError } from "@/services/tldw/service-pr
 import {
   buildServerLogHint,
   describeChatMetadataRequestError,
+  describeChatOrganizationRequestErrors,
   describeChatRestoreRequestErrors,
   describeClipPlaybackError,
   extractServerCorrelationId,
   formatServerRequestErrorToast,
   sanitizeServerErrorMessage
 } from "../server-error-message"
+
+describe("describeChatOrganizationRequestErrors", () => {
+  const translate = (_key: string, { defaultValue, saved, total }: { defaultValue: string; saved?: number; total?: number }) =>
+    defaultValue.replace("{{saved}}", String(saved)).replace("{{total}}", String(total))
+
+  it("keeps confirmed counts and asks the user to check the folders after mixed failures", () => {
+    const errors = [new AggregateError([{ status: 403 }, { status: 504 }])]
+    expect(describeChatOrganizationRequestErrors(errors, translate, "folders", { saved: 1, total: 3 })).toEqual({
+      copy: "Saved 1 of 3 folder changes. Check the selected chats' folders before trying again.",
+      checkList: true
+    })
+  })
+
+  it("prioritizes the account refusal when a tag batch also reports a timeout", () => {
+    const errors = [{ status: 504 }, createServicePromptScopeChangedError()]
+    expect(describeChatOrganizationRequestErrors(errors, translate, "tags", { saved: 0, total: 2 })).toEqual({
+      copy: "Could not confirm the tag updates. The active server or account changed. Reopen the page and try again.",
+      checkList: false
+    })
+  })
+})
 
 describe("describeChatMetadataRequestError", () => {
   const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
