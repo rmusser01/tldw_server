@@ -73,14 +73,12 @@ class MeetingIntegrationService:
         if not artifact_ids:
             return self._db.list_artifacts(session_id=session_id)
 
+        normalized = (str(artifact_id).strip() for artifact_id in artifact_ids)
+        requested_ids = list(dict.fromkeys(artifact_id for artifact_id in normalized if artifact_id))
+        by_id = self._db.get_artifacts_by_ids(requested_ids)
         selected: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for artifact_id in artifact_ids:
-            clean_artifact_id = str(artifact_id).strip()
-            if not clean_artifact_id or clean_artifact_id in seen:
-                continue
-            seen.add(clean_artifact_id)
-            artifact = self._db.get_artifact(artifact_id=clean_artifact_id)
+        for clean_artifact_id in requested_ids:
+            artifact = by_id.get(clean_artifact_id)
             if artifact is None:
                 raise ValueError(f"meeting artifact not found: {clean_artifact_id}")
             if str(artifact.get("session_id") or "") != str(session_id):
