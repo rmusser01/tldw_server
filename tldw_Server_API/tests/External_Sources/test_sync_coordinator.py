@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from secrets import token_urlsafe
 
 import aiosqlite
 import pytest
@@ -696,7 +697,7 @@ async def test_zotero_imports_pdf_after_non_pdf_children(connectors_db, media_db
     from tldw_Server_API.app.core.External_Sources.reference_manager_import import sync_reference_manager_source
 
     account, source = await _create_account_and_source_for_provider(connectors_db, provider="zotero")
-    account.update(provider_user_id="123", access_token="test")
+    account.update(provider_user_id="123", access_token=token_urlsafe())
     starts = []
 
     async def fetch(*, method, url, params=None, **kwargs):
