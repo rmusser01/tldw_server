@@ -159,7 +159,6 @@ from .operations.sqlite import renew_leases_batch as _sqlite_renew_leases_batch
 from .operations.sqlite import replay_idempotent_operation as _sqlite_replay_idempotent_operation
 from .pg_migrations import (
     POSTGRES_ARCHIVE_CURSOR_TIME_SQL,
-    ensure_job_counters_pg,
     ensure_jobs_tables_pg,
     slides_archive_indexes_ready_pg,
     slides_archive_projection_ready_pg,
@@ -647,8 +646,6 @@ class JobManager:
             skip_schema = JobManager._is_truthy(os.getenv("JOBS_PG_SKIP_SCHEMA_INIT"))
             if not skip_schema:
                 ensure_jobs_tables_pg(self.db_url)
-                with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                    ensure_job_counters_pg(self.db_url)
             self.db_path = Path(":memory:")  # unused
         else:
             # Prefer explicit db_path, then env override for tests (JOBS_DB_PATH), otherwise default
