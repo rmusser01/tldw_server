@@ -5,6 +5,7 @@ SQLite AuthNZ database. The OSS migrations retired the public billing schema
 bootstrap (migrations 030-034 are no-ops), so the hosted billing tables are
 provisioned here with the columns ``billing_repo`` addresses.
 """
+
 from __future__ import annotations
 
 import os
@@ -84,21 +85,11 @@ def _make_billing_db(tmp_path: Path, *, hosted: bool = True) -> Path:
         return db_path
     with sqlite3.connect(db_path) as conn:
         conn.executescript(_BILLING_TABLES_SQL)
-        conn.execute(
-            "INSERT INTO organizations (id, name, slug) VALUES (1, 'Acme Corp', 'acme')"
-        )
-        conn.execute(
-            "INSERT INTO organizations (id, name, slug) VALUES (2, 'Globex', 'globex')"
-        )
-        conn.execute(
-            "INSERT INTO organizations (id, name, slug) VALUES (3, 'Initech', 'initech')"
-        )
-        conn.execute(
-            "INSERT INTO organizations (id, name, slug) VALUES (4, 'Umbrella', 'umbrella')"
-        )
-        conn.execute(
-            "INSERT INTO organizations (id, name, slug) VALUES (5, 'Stark Industries', 'stark')"
-        )
+        conn.execute("INSERT INTO organizations (id, name, slug) VALUES (1, 'Acme Corp', 'acme')")
+        conn.execute("INSERT INTO organizations (id, name, slug) VALUES (2, 'Globex', 'globex')")
+        conn.execute("INSERT INTO organizations (id, name, slug) VALUES (3, 'Initech', 'initech')")
+        conn.execute("INSERT INTO organizations (id, name, slug) VALUES (4, 'Umbrella', 'umbrella')")
+        conn.execute("INSERT INTO organizations (id, name, slug) VALUES (5, 'Stark Industries', 'stark')")
         conn.execute(
             "INSERT INTO subscription_plans (id, name, display_name, price_usd_monthly, limits_json)"
             " VALUES (10, 'pro', 'Pro', 20.0, '{\"llm_tokens_month\": 100000}')"
@@ -115,16 +106,13 @@ def _seed_subscription(
     plan_id: int = 10,
 ) -> None:
     conn.execute(
-        "INSERT INTO org_subscriptions (org_id, plan_id, status, created_at)"
-        " VALUES (?, ?, ?, ?)",
+        "INSERT INTO org_subscriptions (org_id, plan_id, status, created_at) VALUES (?, ?, ?, ?)",
         (org_id, plan_id, status, created_at),
     )
 
 
 async def _make_pool(db_path: Path) -> DatabasePool:
-    pool = DatabasePool(
-        Settings(AUTH_MODE="single_user", DATABASE_URL=f"sqlite:///{db_path}")
-    )
+    pool = DatabasePool(Settings(AUTH_MODE="single_user", DATABASE_URL=f"sqlite:///{db_path}"))
     await pool.initialize()
     return pool
 
@@ -144,9 +132,7 @@ async def _admin_principal_override(request: Request) -> AuthPrincipal:
         team_ids=[],
         email="admin-billing@example.com",
     )
-    request.state.auth = AuthContext(
-        principal=principal, ip=None, user_agent=None, request_id=None
-    )
+    request.state.auth = AuthContext(principal=principal, ip=None, user_agent=None, request_id=None)
     return principal
 
 
@@ -198,6 +184,7 @@ async def test_unprovisioned_billing_returns_not_available(billing_api) -> None:
     for route in ("overview", "subscriptions", "events"):
         response = await client.get(f"/api/v1/admin/billing/{route}")
         assert response.status_code == 404, (route, response.text)
+        assert response.json() == {"detail": "Billing is not available on this server."}
 
 
 @pytest.mark.parametrize("billing_api", [False], indirect=True, ids=["public-schema"])
@@ -237,12 +224,32 @@ async def test_schema_guard_uses_the_injected_pool(billing_api, monkeypatch, bil
 async def test_partial_billing_schema_keeps_operational_errors_visible(billing_api) -> None:
     """A damaged hosted subscription schema must not disable the valid event ledger."""
     client, conn = billing_api
+    event = conn.execute(
+        "INSERT INTO billing_audit_log (org_id, user_id, action, details, ip_address, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (1, 11, "subscription.created", '{"plan": "pro"}', "192.0.2.1", "2026-01-01T00:00:00Z"),
+    )
     conn.execute("DROP TABLE subscription_plans")
     conn.commit()
     overview = await client.get("/api/v1/admin/billing/overview")
     events = await client.get("/api/v1/admin/billing/events")
     assert overview.status_code == 500
     assert events.status_code == 200
+    assert events.json() == {
+        "items": [
+            {
+                "id": event.lastrowid,
+                "org_id": 1,
+                "org_name": "Acme Corp",
+                "user_id": 11,
+                "event_type": "subscription.created",
+                "description": '{"plan": "pro"}',
+                "ip_address": "192.0.2.1",
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+        ],
+        "total": 1,
+    }
 
 
 @pytest.mark.integration
@@ -323,11 +330,7 @@ async def test_subscriptions_status_filter_in_sql(tmp_path) -> None:
     assert total == 2
     assert [item["status"] for item in items] == ["active", "active"]
 
-    rows_queries = [
-        sql
-        for sql, _params in statements
-        if "FROM org_subscriptions" in sql and "COUNT(*)" not in sql
-    ]
+    rows_queries = [sql for sql, _params in statements if "FROM org_subscriptions" in sql and "COUNT(*)" not in sql]
     # Exactly one rows query, and it carries the status filter in its WHERE clause.
     assert len(rows_queries) == 1
     assert "WHERE" in rows_queries[0]
@@ -348,9 +351,7 @@ async def test_subscriptions_paginates_with_truthful_total(billing_api) -> None:
         )
     conn.commit()
 
-    resp = await client.get(
-        "/api/v1/admin/billing/subscriptions", params={"limit": 2, "offset": 0}
-    )
+    resp = await client.get("/api/v1/admin/billing/subscriptions", params={"limit": 2, "offset": 0})
 
     assert resp.status_code == 200, resp.text
     data = resp.json()
@@ -367,8 +368,7 @@ async def test_events_pages_billing_audit_log(billing_api) -> None:
     """GET /events pages the real billing audit log with a truthful total."""
     client, conn = billing_api
     conn.executemany(
-        "INSERT INTO billing_audit_log (org_id, user_id, action, details, created_at)"
-        " VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO billing_audit_log (org_id, user_id, action, details, created_at) VALUES (?, ?, ?, ?, ?)",
         [
             (1, 11, "subscription.created", '{"plan": "pro"}', "2026-01-01T00:00:00Z"),
             (2, 12, "subscription.plan_changed", '{"plan": "pro"}', "2026-01-02T00:00:00Z"),
@@ -409,9 +409,7 @@ def test_legacy_public_billing_path_removed_and_admin_mount_present() -> None:
 
     app_main = importlib.reload(app_main)
 
-    route_paths = {
-        getattr(route, "path", "") for route in iter_served_routes(app_main.app.routes)
-    }
+    route_paths = {getattr(route, "path", "") for route in iter_served_routes(app_main.app.routes)}
     # The legacy public billing API was removed (test_billing_public_api_removed);
     # no deprecation alias may resurrect it.
     assert not any(path.startswith("/api/v1/billing") for path in route_paths)
