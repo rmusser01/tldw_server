@@ -101,10 +101,24 @@ async def test_implicit_and_explicit_metrics_share_weighting_and_advice(evaluato
         assert len(defaults["suggestions"]) == 2
 
 
-async def test_negative_embedding_cosine_is_a_bounded_observation(evaluator, monkeypatch):
+async def test_negative_embedding_cosine_is_a_bounded_observation(monkeypatch):
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create as embeddings
+
+    model = "offline-cosine"
+    config = {"default_model_id": model, "models": {model: {"provider": "openai", "model_name_or_path": model}}}
+    monkeypatch.setattr(rag, "get_embedding_config", lambda: {"embedding_config": config})
+    seen = []
+
+    def embed(texts, **kwargs):
+        seen.extend(texts)
+        return [{"left": [1, 0], "right": [-1, 0]}[text] for text in texts]
+
+    monkeypatch.setattr(embeddings, "get_openai_embeddings_batch", embed)
+    monkeypatch.setattr(rag, "analyze", lambda *args, **kwargs: pytest.fail("Unexpected judge fallback"))
+    evaluator = rag.RAGEvaluator(embedding_provider="openai", embedding_model=model)
     evaluator.embedding_available = True
-    monkeypatch.setattr(rag, "create_embedding", lambda text, *_a: [1, 0] if text == "left" else [-1, 0])
     result = await evaluator.evaluate("query", ["doc"], "left", "right", metrics=["answer_similarity"])
+    assert seen == ["left", "right"]
     metric = result["metrics"]["answer_similarity"]
     assert (metric["method"], metric["score"], metric["raw_score"], result["overall_score"]) == ("embeddings", 0, 1, 0)
 
