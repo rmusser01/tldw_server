@@ -21,7 +21,7 @@ import {
 import { useSetting } from "@/hooks/useSetting"
 import { useClearChat } from "@/hooks/chat/useClearChat"
 import { useSelectServerChat } from "@/hooks/chat/useSelectServerChat"
-import { useBulkChatOperations } from "@/hooks/useBulkChatOperations"
+import { runBulkDelete, useBulkChatOperations } from "@/hooks/useBulkChatOperations"
 import { useStoreMessageOption } from "@/store/option"
 import { useFolderStore } from "@/store/folder"
 import {
@@ -52,7 +52,7 @@ import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { CHAT_RECENCY_GROUP_LABELS, groupChatsByRecency } from "./chat-history-groups"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
 import { removeLocalCopyOfServerChat } from "@/components/Sidepanel/Chat/tab-conversation-actions"
-import { describeChatRestoreRequestErrors, UndoOutcomeError } from "@/utils/server-error-message"
+import { describeChatDeleteRequestErrors, describeChatRestoreRequestErrors, UndoOutcomeError } from "@/utils/server-error-message"
 
 const FolderPickerModal = React.lazy(
   () => import("@/components/Sidepanel/Chat/FolderPickerModal")
@@ -65,7 +65,11 @@ const BulkTagPickerModal = React.lazy(
 )
 
 const CHAT_HISTORY_PAGE_SIZE = 25
-type BulkDeleteKind = "trash" | "hard_delete"
+
+type BulkDeleteTarget = {
+  action: ServerHistoryAction
+  chats: ServerChatHistoryItem[]
+}
 
 /** What one inline Undo offer puts back (XP-17). */
 type TrashUndoTarget = {
@@ -193,8 +197,8 @@ export function ServerChatList({
   // A row's "Add to folder…" edits that one chat's folders (CS-09).
   const [folderChatId, setFolderChatId] = React.useState<string | null>(null)
   const [bulkTagPickerOpen, setBulkTagPickerOpen] = React.useState(false)
-  const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] =
-    React.useState(false)
+  const [bulkDeleteConfirmation, setBulkDeleteConfirmation] =
+    React.useState<BulkDeleteTarget | null>(null)
   const [isBulkDeleting, setIsBulkDeleting] = React.useState(false)
   const openSettingsTimeoutRef = React.useRef<number | null>(null)
   const markPanelEngaged = useChatSurfaceCoordinatorStore(
@@ -219,7 +223,7 @@ export function ServerChatList({
     setBulkFolderPickerOpen(false)
     setFolderChatId(null)
     setBulkTagPickerOpen(false)
-    setBulkDeleteConfirmOpen(false)
+    setBulkDeleteConfirmation(null)
   })
   const ownerReady =
     historyVerificationState === "ready" &&
@@ -570,21 +574,19 @@ export function ServerChatList({
     setOpenMenuFor(null)
     setRenamingChat(null)
     setEditingTopicChat(null)
-    if (!isTrashView) setSelectedChatIds([])
     setBulkFolderPickerOpen(false)
     setFolderChatId(null)
     setBulkTagPickerOpen(false)
-    setBulkDeleteConfirmOpen(false)
+    setBulkDeleteConfirmation(null)
     setIsBulkDeleting(false)
   }, [
     visibleReceipt,
-    isTrashView,
     readOnly,
     restoreRevision,
     sourceSelectionRevision,
     chatDraftRevision
   ])
-  // Trash retains visible failed selections across a refetch of the same view.
+  // A refetch keeps selections on rows still visible in the current view.
   React.useLayoutEffect(() => {
     setSelectedChatIds([])
   }, [
@@ -657,18 +659,10 @@ export function ServerChatList({
     [t]
   )
 
-  const { openBulkFolderPicker, openBulkTagPicker, applyBulkDelete } =
+  const { openBulkFolderPicker, openBulkTagPicker } =
     useBulkChatOperations({
       selectedConversationIds,
       folderApiAvailable,
-      deleteConversation: async (conversationId) => {
-        const action = managementAction.current
-        if (!action?.isCurrent())
-          throw new Error("server_history_action_expired")
-        const chat = chatById.get(conversationId)
-        if (!chat) throw new Error("server_history_action_expired")
-        await deleteServerChat(chat, action)
-      },
       t,
       setBulkFolderPickerOpen,
       setBulkTagPickerOpen
@@ -766,7 +760,7 @@ export function ServerChatList({
     }
     setBulkFolderPickerOpen(false)
     setBulkTagPickerOpen(false)
-    setBulkDeleteConfirmOpen(false)
+    setBulkDeleteConfirmation(null)
   }, [selectionMode])
 
   const toggleChatSelected = React.useCallback(
@@ -977,26 +971,26 @@ export function ServerChatList({
 
   const reconcileTrashUndo = React.useCallback((
     action: ServerHistoryAction | undefined,
-    restored: readonly ServerChatHistoryItem[]
+    settled: readonly ServerChatHistoryItem[],
+    permanent = false
   ) => {
     const target = trashUndoTargetRef.current
     // A narrowed offer still belongs to the original Move to Trash action.
     if (!target || target.action !== action || !currentTrashUndo()) return
-    const restoredIds = new Set(restored.map((chat) => chat.id))
-    const remaining = target.chats.filter((chat) => !restoredIds.has(chat.id))
-    if (remaining.length === target.chats.length) return
+    const settledIds = new Set(settled.map((chat) => chat.id))
+    const remaining = target.chats.filter((chat) => !settledIds.has(chat.id))
+    const removedCount = target.chats.length - remaining.length
+    if (removedCount === 0) return
     if (remaining.length === 0) {
       dismissTrashUndo()
       return
     }
-    offerTrashUndoRef.current({
-      ...target,
-      chats: remaining,
-      partial: {
-        restored: (target.partial?.restored ?? 0) + target.chats.length - remaining.length,
-        total: target.partial?.total ?? target.chats.length
-      }
-    })
+    const restored = target.partial?.restored ?? 0
+    const total = target.partial?.total ?? target.chats.length
+    const partial = permanent
+      ? (target.partial ? { restored, total: total - removedCount } : undefined)
+      : { restored: restored + removedCount, total }
+    offerTrashUndoRef.current({ ...target, chats: remaining, partial })
   }, [currentTrashUndo, dismissTrashUndo])
 
   // Undo right after Move to Trash restores the chats with the account that
@@ -1113,36 +1107,24 @@ export function ServerChatList({
 
       try {
         await deleteServerChat(chat, action)
-        if (!action.isCurrent()) return
-        const pinnedIds = new Set((pinnedChatIds || []).filter((id) => id === chat.id))
-        setPinnedChatIds((prev) => (prev || []).filter((id) => id !== chat.id))
-        queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
-        setOpenMenuFor(null)
-        const wasOpen = serverChatId === chat.id
-        if (wasOpen) {
-          clearChat()
-        }
-        offerTrashUndo({
-          chats: [chat],
-          action,
-          pinnedIds,
-          reopenChatId: wasOpen ? chat.id : null,
-          initiator
-        })
-      } catch (err) {
-        if (!action.isCurrent()) return
-        console.error("[ServerChatList] Failed to delete chat", {
-          error: err,
-          chatId: chat.id
-        })
-        message.error(
-          resolveChatMutationErrorMessage(
-            err,
-            "common:deleteChatError",
-            "Failed to move chat to trash."
-          )
-        )
+      } catch (error) {
+        if (action.isCurrent()) message.error(describeChatDeleteRequestErrors([error], t, { title: chat.title }))
+        return
       }
+      if (!action.isCurrent()) return
+      const pinnedIds = new Set((pinnedChatIds || []).filter((id) => id === chat.id))
+      setPinnedChatIds((prev) => (prev || []).filter((id) => id !== chat.id))
+      void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
+      setOpenMenuFor(null)
+      const wasOpen = serverChatId === chat.id
+      if (wasOpen) clearChat()
+      offerTrashUndo({
+        chats: [chat],
+        action,
+        pinnedIds,
+        reopenChatId: wasOpen ? chat.id : null,
+        initiator
+      })
     },
     [
       captureAction,
@@ -1151,9 +1133,9 @@ export function ServerChatList({
       offerTrashUndo,
       pinnedChatIds,
       queryClient,
-      resolveChatMutationErrorMessage,
       serverChatId,
-      setPinnedChatIds
+      setPinnedChatIds,
+      t
     ]
   )
 
@@ -1203,35 +1185,23 @@ export function ServerChatList({
         cancelText: t("common:cancel", { defaultValue: "Cancel" })
       })
       if (!ok || !action.isCurrent()) return
+      const undoAction = trashUndoTargetRef.current?.action
 
       try {
         await deleteServerChat(chat, action, true)
-        if (!action.isCurrent()) return
-        setPinnedChatIds((prev) => (prev || []).filter((id) => id !== chat.id))
-        queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
-        setOpenMenuFor(null)
-        if (serverChatId === chat.id) {
-          clearChat()
+      } catch (error) {
+        if (action.isCurrent()) {
+          message.error(describeChatDeleteRequestErrors([error], t, { title: chat.title, permanent: true }))
         }
-        message.success(
-          t("common:chatSidebar.permanentlyDeleted", {
-            defaultValue: "Chat permanently deleted."
-          })
-        )
-      } catch (err) {
-        if (!action.isCurrent()) return
-        console.error("[ServerChatList] Failed to permanently delete chat", {
-          error: err,
-          chatId: chat.id
-        })
-        message.error(
-          resolveChatMutationErrorMessage(
-            err,
-            "common:deleteChatError",
-            "Failed to delete chat permanently."
-          )
-        )
+        return
       }
+      if (!action.isCurrent()) return
+      setPinnedChatIds((prev) => (prev || []).filter((id) => id !== chat.id))
+      reconcileTrashUndo(undoAction, [chat], true)
+      void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
+      setOpenMenuFor(null)
+      if (serverChatId === chat.id) clearChat()
+      message.success(t("common:chatSidebar.permanentlyDeleted", { defaultValue: "Chat permanently deleted." }))
     },
     [
       captureAction,
@@ -1239,7 +1209,7 @@ export function ServerChatList({
       deleteServerChat,
       confirmDanger,
       queryClient,
-      resolveChatMutationErrorMessage,
+      reconcileTrashUndo,
       serverChatId,
       setPinnedChatIds
     ]
@@ -1345,9 +1315,8 @@ export function ServerChatList({
   const openBulkHardDeleteConfirm = React.useCallback(() => {
     const action = captureAction(selectedConversationIds)
     if (!action) return
-    managementAction.current = action
-    setBulkDeleteConfirmOpen(true)
-  }, [captureAction, selectedConversationIds])
+    setBulkDeleteConfirmation({ action, chats: selectedChats })
+  }, [captureAction, selectedChats, selectedConversationIds])
 
   const handleBulkFolderPickerClose = React.useCallback(() => {
     setBulkFolderPickerOpen(false)
@@ -1396,7 +1365,7 @@ export function ServerChatList({
   }, [])
 
   const handleBulkDeleteConfirmClose = React.useCallback(() => {
-    setBulkDeleteConfirmOpen(false)
+    setBulkDeleteConfirmation(null)
   }, [])
 
   const handleBulkRestore = React.useCallback(async () => {
@@ -1446,112 +1415,51 @@ export function ServerChatList({
     }
   }, [accountStillCurrent, captureAction, getRestoreProgress, queryClient, reconcileTrashUndo, selectedChats, selectedConversationIds, t])
 
-  const handleBulkDelete = React.useCallback(async (kind: BulkDeleteKind, initiator?: Element | null) => {
-    const action = managementAction.current
-    if (selectedChats.length === 0 || !action?.isCurrent()) return
+  const handleBulkDelete = React.useCallback(async (
+    target: BulkDeleteTarget,
+    permanent: boolean,
+    initiator?: Element | null
+  ) => {
+    const { action, chats } = target
+    if (isBulkDeleting || chats.length === 0 || !action.isCurrent()) return
+    const undoAction = trashUndoTargetRef.current?.action
+    const targets = new Map(chats.map((chat) => [chat.id, chat]))
 
     setIsBulkDeleting(true)
     try {
-      if (kind === "hard_delete") {
-        const results = await Promise.allSettled(
-          selectedChats.map((chat) =>
-            deleteServerChat(chat, action, true)
-          )
-        )
-        if (!action.isCurrent()) return
-        const deletedConversationIds = new Set<string>()
-        const failedConversationIds = new Set<string>()
-        results.forEach((result, index) => {
-          const chat = selectedChats[index]
-          if (!chat) return
-          if (result.status === "fulfilled") {
-            deletedConversationIds.add(chat.id)
-          } else {
-            failedConversationIds.add(chat.id)
-          }
-        })
-
-        const failureCount = failedConversationIds.size
-        if (failureCount === 0) {
-          message.success(
-            t("sidepanel:multiSelect.deleteSuccess", {
-              defaultValue: "Chats deleted permanently."
-            })
-          )
-        } else if (failureCount === selectedChats.length) {
-          message.error(
-            t("sidepanel:multiSelect.deleteFailed", {
-              defaultValue: "Unable to delete selected chats."
-            })
-          )
-        } else {
-          message.error(
-            t("sidepanel:multiSelect.deletePartial", {
-              defaultValue: "Some chats could not be deleted."
-            })
-          )
-        }
-
-        setPinnedChatIds((prev) =>
-          (prev || []).filter((id) => !deletedConversationIds.has(id))
-        )
-        const selectedIds = selectedChats.map((chat) => chat.id)
-        setSelectedChatIds(
-          selectedIds.filter((id) => failedConversationIds.has(id))
-        )
-        if (serverChatId && deletedConversationIds.has(serverChatId)) {
-          clearChat()
-        }
-      } else {
-        const result = await applyBulkDelete(action.isCurrent, { quietSuccess: true })
-        if (!result || !action.isCurrent()) return
-        const { deletedConversationIds, failedConversationIds } = result
-        const pinnedIds = new Set(
-          (pinnedChatIds || []).filter((id) => deletedConversationIds.has(id))
-        )
-        setPinnedChatIds((prev) =>
-          (prev || []).filter((id) => !deletedConversationIds.has(id))
-        )
-        setSelectedChatIds(
-          selectedConversationIds.filter((id) => failedConversationIds.has(id))
-        )
-        const openTrashed = serverChatId && deletedConversationIds.has(serverChatId) ? serverChatId : null
-        if (openTrashed) {
-          clearChat()
-        }
-        const trashed = selectedChats.filter((chat) => deletedConversationIds.has(chat.id))
-        if (trashed.length > 0)
-          offerTrashUndo({ chats: trashed, action, pinnedIds, reopenChatId: openTrashed, initiator })
-      }
-      queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
-      setBulkDeleteConfirmOpen(false)
-    } catch (error) {
-      if (!action.isCurrent()) return
-      console.error("[ServerChatList] Failed to bulk delete chats", {
-        error,
-        selectedCount: selectedChats.length
+      const result = await runBulkDelete({
+        selectedConversationIds: Array.from(targets.keys()),
+        deleteConversation: async (id) => {
+          const chat = targets.get(id)
+          if (!chat) throw new Error("server_history_action_expired")
+          await deleteServerChat(chat, action, permanent)
+        },
+        t,
+        isCurrent: action.isCurrent,
+        permanent,
+        quietSuccess: !permanent
       })
-      message.error(
-        t("sidepanel:multiSelect.deleteFailed", {
-          defaultValue: "Unable to delete selected chats."
-        })
-      )
+      if (!result || !action.isCurrent()) return
+      const { deletedConversationIds } = result
+      if (deletedConversationIds.size > 0) {
+        const deleted = chats.filter((chat) => deletedConversationIds.has(chat.id))
+        const pinnedIds = new Set((pinnedChatIds || []).filter((id) => deletedConversationIds.has(id)))
+        setPinnedChatIds((prev) => (prev || []).filter((id) => !deletedConversationIds.has(id)))
+        setSelectedChatIds((current) => current.filter((id) => !deletedConversationIds.has(id)))
+        const openDeleted = serverChatId && deletedConversationIds.has(serverChatId) ? serverChatId : null
+        if (openDeleted) clearChat()
+        if (permanent) {
+          reconcileTrashUndo(undoAction, deleted, true)
+        } else {
+          offerTrashUndo({ chats: deleted, action, pinnedIds, reopenChatId: openDeleted, initiator })
+        }
+      }
+      setBulkDeleteConfirmation((current) => current === target ? null : current)
+      void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
     } finally {
       if (action.isCurrent()) setIsBulkDeleting(false)
     }
-  }, [
-    applyBulkDelete,
-    clearChat,
-    deleteServerChat,
-    offerTrashUndo,
-    pinnedChatIds,
-    queryClient,
-    selectedChats,
-    selectedConversationIds,
-    serverChatId,
-    setPinnedChatIds,
-    t
-  ])
+  }, [clearChat, deleteServerChat, isBulkDeleting, offerTrashUndo, pinnedChatIds, queryClient, reconcileTrashUndo, serverChatId, setPinnedChatIds, t])
 
   // Moving chats to Trash happens at once and offers Undo (XP-17); only the
   // permanent delete in Trash still asks first.
@@ -1559,9 +1467,13 @@ export function ServerChatList({
     const initiator = typeof document === "undefined" ? null : document.activeElement
     const action = captureAction(selectedConversationIds)
     if (!action) return
-    managementAction.current = action
-    void handleBulkDelete("trash", initiator)
-  }, [captureAction, handleBulkDelete, selectedConversationIds])
+    void handleBulkDelete({ action, chats: selectedChats }, false, initiator)
+  }, [captureAction, handleBulkDelete, selectedChats, selectedConversationIds])
+
+  const confirmedBulkDelete = selectionMode && isTrashView && bulkDeleteConfirmation &&
+    bulkDeleteConfirmation.chats === selectedChats && bulkDeleteConfirmation.action.isCurrent()
+    ? bulkDeleteConfirmation
+    : null
 
   const listRootRef = React.useRef<HTMLDivElement>(null)
   // In the list's reading order, so keyboard users reach Undo where the chat was.
@@ -2121,9 +2033,11 @@ export function ServerChatList({
         )}
       </React.Suspense>
       <Modal
-        open={bulkDeleteConfirmOpen && !!managementAction.current?.isCurrent()}
+        open={confirmedBulkDelete !== null}
         onCancel={handleBulkDeleteConfirmClose}
-        onOk={() => void handleBulkDelete("hard_delete")}
+        onOk={() => {
+          if (confirmedBulkDelete) void handleBulkDelete(confirmedBulkDelete, true)
+        }}
         okText={t("common:deletePermanently", "Delete permanently")}
         cancelText={t("common:cancel", "Cancel")}
         okButtonProps={{ danger: true, loading: isBulkDeleting }}

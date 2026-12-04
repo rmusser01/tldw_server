@@ -32,7 +32,7 @@ import { PageAssistDatabase, watchOnDeviceHistoryChanges } from "@/db/dexie/chat
 import type { HistoryInfo } from "@/db/dexie/types"
 import type { SidepanelChatOwner } from "@/hooks/useSidepanelChatOwner"
 import { useFolderStore } from "@/store/folder"
-import { useBulkChatOperations } from "@/hooks/useBulkChatOperations"
+import { runBulkDelete, useBulkChatOperations } from "@/hooks/useBulkChatOperations"
 import { useStorage } from "@plasmohq/storage/hook"
 import { useChatSurfaceCoordinatorStore } from "@/store/chat-surface-coordinator"
 import { ModeToggle } from "./ModeToggle"
@@ -44,7 +44,7 @@ import { runChatExport } from "@/components/Common/chat-export-action"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { ConversationMenuButton } from "./ConversationMenuButton"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
-import { describeChatRestoreRequestErrors, UndoOutcomeError } from "@/utils/server-error-message"
+import { describeChatDeleteRequestErrors, describeChatRestoreRequestErrors, UndoOutcomeError } from "@/utils/server-error-message"
 import {
   moveServerChatToTrash,
   readTabConversationTitle,
@@ -536,13 +536,7 @@ export const SidepanelChatSidebar = ({
           currentTab.historyId !== tab.historyId
         )
           return false
-        console.error("[sidepanel] Failed to move chat to Trash", error)
-        message.error(
-          t(
-            "sidepanel:contextMenu.moveToTrashFailed",
-            "Couldn't move this conversation to Trash. It is still saved."
-          )
-        )
+        message.error(describeChatDeleteRequestErrors([error], t, { title: tab.label }))
         return false
       }
       void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
@@ -1091,14 +1085,10 @@ export const SidepanelChatSidebar = ({
     [selectedTabs]
   )
 
-  const { openBulkFolderPicker, openBulkTagPicker, applyBulkDelete } =
+  const { openBulkFolderPicker, openBulkTagPicker } =
     useBulkChatOperations({
       selectedConversationIds,
       folderApiAvailable,
-      deleteConversation: (conversationId) => {
-        if (!owner?.isCurrent()) return Promise.reject(new Error("server_history_action_expired"))
-        return moveServerChatToTrash(conversationId, owner.snapshot.requestScope)
-      },
       t,
       setBulkFolderPickerOpen,
       setBulkTagPickerOpen
@@ -1178,10 +1168,13 @@ export const SidepanelChatSidebar = ({
     try {
       const failedConversationIds = new Set<string>()
       if (selectedConversationIds.length > 0) {
-        const result = await applyBulkDelete(
-          () => isCurrent() && selectedTabs.every(targetIsCurrent),
-          { quietSuccess: true }
-        )
+        const result = await runBulkDelete({
+          selectedConversationIds,
+          deleteConversation: (id) => moveServerChatToTrash(id, owner.snapshot.requestScope),
+          t,
+          isCurrent: () => isCurrent() && selectedTabs.every(targetIsCurrent),
+          quietSuccess: true
+        })
         if (!result || !isCurrent() || !selectedTabs.every(targetIsCurrent))
           return
         result.failedConversationIds.forEach((id) =>

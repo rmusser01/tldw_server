@@ -794,6 +794,30 @@
   "requestError_chatRestoreSyncUnavailable": {
     "message": "Chat restore is unavailable while synchronization is active on this server."
   },
+  "requestError_reviewChatRemoval": {
+    "message": "Refresh Chat history and check Trash before trying again."
+  },
+  "requestError_chatNamedTrashUnconfirmed": {
+    "message": "Could not confirm whether \"{{title}}\" moved to Trash."
+  },
+  "requestError_chatTrashUnconfirmed": {
+    "message": "Could not confirm the move to Trash."
+  },
+  "requestError_chatTrashSyncUnavailable": {
+    "message": "This chat cannot be moved to Trash with its current synchronization settings."
+  },
+  "requestError_chatTrashSyncNotApplied": {
+    "message": "The server accepted the move to Trash. Chat history could not be updated. Refresh Chat history and Trash before trying again."
+  },
+  "requestError_chatNamedDeleteUnconfirmed": {
+    "message": "Could not confirm whether \"{{title}}\" was permanently deleted."
+  },
+  "requestError_chatDeleteUnconfirmed": {
+    "message": "Could not confirm permanent deletion."
+  },
+  "requestError_chatDeleteSyncUnavailable": {
+    "message": "Permanent deletion is unavailable while chat synchronization is active on this server."
+  },
   "requestError_reviewWikilinks": {
     "message": "Check the renamed note and its links before trying again."
   },
@@ -2498,6 +2522,12 @@
   "chatSidebar_movedChatsToTrash_other": {
     "message": "Moved {{count}} chats to Trash."
   },
+  "chatSidebar_moveToTrashProgress": {
+    "message": "Moved {{deleted}} of {{total}} chats to Trash."
+  },
+  "chatSidebar_permanentDeleteProgress": {
+    "message": "Permanently deleted {{deleted}} of {{total}} chats."
+  },
   "chatSidebar_undoPartialRestored": {
     "message": "Restored {{restored}} of {{total}} chats."
   },
@@ -2518,6 +2548,9 @@
   },
   "chatSidebar_permanentlyDeleted": {
     "message": "Chat permanently deleted."
+  },
+  "chatSidebar_chatsPermanentlyDeleted": {
+    "message": "Chats permanently deleted."
   },
   "chatSidebar_noSearchMatches": {
     "message": "No chats match “{{query}}”"

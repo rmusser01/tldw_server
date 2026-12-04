@@ -44,6 +44,7 @@ import type {
   WorldBookProcessResponse,
 } from '../TldwApiClient'
 import { isRequestConfigScopeChangedError } from '../service-prompt-scope-error'
+import { getStructuredApiErrorCode } from '../api-error'
 import { trackServerChatWrite } from '@/store/server-chat-save-status'
 import {
   chatModelOutcomeTarget,
@@ -1150,7 +1151,14 @@ export const chatRagMethods = {
           method: "DELETE"
         })
       } catch (error) {
-        if (hasRetried || !this.isVersionConflictError(error)) {
+        const code = getStructuredApiErrorCode(error)
+        if (
+          hasRetried ||
+          isRequestConfigScopeChangedError(error) ||
+          code === "sync_server_frontend_client_private_disabled" ||
+          code === "sync_server_origin_idempotency_conflict" ||
+          !this.isVersionConflictError(error)
+        ) {
           throw error
         }
         const latestVersion = await this.getLatestChatVersion(cid, options)

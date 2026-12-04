@@ -61,13 +61,13 @@ vi.mock("react-i18next", () => ({
       _key: string,
       defaultValueOrOptions?:
         | string
-        | { defaultValue?: string; id?: string; title?: string; restored?: number; total?: number; count?: number }
+        | { defaultValue?: string; id?: string; title?: string; restored?: number; deleted?: number; total?: number; count?: number }
     ) =>
       typeof defaultValueOrOptions === "string"
         ? defaultValueOrOptions
         : (defaultValueOrOptions?.defaultValue || _key).replace(
-            /{{(id|title|restored|total|count)}}/g,
-            (_match, key: "id" | "title" | "restored" | "total" | "count") => String(defaultValueOrOptions?.[key] ?? "")
+            /{{(id|title|restored|deleted|total|count)}}/g,
+            (_match, key: "id" | "title" | "restored" | "deleted" | "total" | "count") => String(defaultValueOrOptions?.[key] ?? "")
           )
   })
 }))
@@ -939,7 +939,7 @@ describe("acknowledged Server history device cache cleanup", () => {
   })
   const deleteFromList = async (bulk: boolean, permanent: boolean) => {
     mocks.chatTypeFilter = permanent ? "trash" : "all"
-    render(<ServerChatList searchQuery="needle" selectionMode={bulk} />)
+    const view = render(<ServerChatList searchQuery="needle" selectionMode={bulk} />)
     if (bulk) {
       fireEvent.click(screen.getByRole("button", { name: "Select all" }))
       fireEvent.click(
@@ -950,8 +950,12 @@ describe("acknowledged Server history device cache cleanup", () => {
       // Move to trash happens at once; only a permanent delete asks first.
       if (permanent)
         fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }))
+    } else if (mocks.realRow) {
+      fireEvent.click(screen.getByRole("button", { name: "More actions: Recovered chat" }))
+      fireEvent.click(await screen.findByRole("menuitem", { name: permanent ? "Delete permanently" : "Delete" }))
     } else fireEvent.click(screen.getByRole("button", { name: "delete" }))
     await waitFor(() => expect(mocks.deleteChat).toHaveBeenCalled())
+    return view
   }
   it.each([
     [false, false],
@@ -1019,6 +1023,42 @@ describe("acknowledged Server history device cache cleanup", () => {
     await waitFor(() => expect(antdMessage.error).toHaveBeenCalled())
     expect(mocks.removeMirror).not.toHaveBeenCalled()
   })
+
+  it.each([
+    {
+      kind: "a changed account during Move to Trash",
+      permanent: false,
+      error: createServicePromptScopeChangedError("private scope detail"),
+      feedback: 'Could not confirm whether "Recovered chat" moved to Trash. The active server or account changed. Reopen the page and try again.'
+    },
+    {
+      kind: "an acknowledged Sync write with a failed history update",
+      permanent: false,
+      error: Object.assign(new Error("private projection detail"), {
+        status: 503,
+        details: { detail: { error_code: "sync_server_origin_materialization_failed" } }
+      }),
+      feedback: "The server accepted the move to Trash. Chat history could not be updated. Refresh Chat history and Trash before trying again."
+    },
+    {
+      kind: "permanent deletion refused during synchronization",
+      permanent: true,
+      error: Object.assign(new Error("private sync detail"), {
+        status: 400,
+        details: { detail: { error_code: "sync_v2_chat_hard_delete_not_supported" } }
+      }),
+      feedback: "Permanent deletion is unavailable while chat synchronization is active on this server."
+    }
+  ])("explains $kind without a device write or Undo", async ({ permanent, error, feedback }) => {
+    mocks.realRow = true
+    mocks.deleteChat.mockRejectedValueOnce(error)
+    await deleteFromList(false, permanent)
+
+    await waitFor(() => expect(antdMessage.error).toHaveBeenCalledWith(feedback))
+    expect(mocks.removeMirror).not.toHaveBeenCalled()
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
+  })
+
   it("keeps acknowledged Trash distinct from a device cleanup failure", async () => {
     mocks.removeMirror.mockRejectedValue(new Error("IndexedDB unavailable"))
     await deleteFromList(true, false)
@@ -1041,8 +1081,69 @@ describe("acknowledged Server history device cache cleanup", () => {
     await deleteFromList(true, false)
     await waitFor(() => expect(mocks.removeMirror).toHaveBeenCalledTimes(1))
     expect(mocks.removeMirror.mock.calls[0][0].chatId).toBe("chat-1")
-    expect(antdMessage.error).toHaveBeenCalledWith(
-      "Some chats could not be moved to trash."
+    expect(antdMessage.warning).toHaveBeenCalledWith(
+      "Moved 1 of 2 chats to Trash. Could not confirm the move to Trash. Refresh Chat history and check Trash before trying again."
     )
+  })
+
+  it.each([false, true])("keeps unconfirmed bulk rows selected through refresh, permanent=%s", async (permanent) => {
+    mocks.realRow = true
+    const remaining = createChat({ id: "remaining", title: "Remaining chat" })
+    historyState.value.data = [createChat(), remaining]
+    historyState.value.total = 2
+    mocks.deleteChat.mockResolvedValueOnce(undefined).mockRejectedValueOnce(
+      Object.assign(new Error("private permission detail"), { status: 403 })
+    )
+    const view = await deleteFromList(true, permanent)
+    await waitFor(() => expect(mocks.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["serverChatHistory"] }))
+
+    historyState.value.isFetching = true
+    view.rerender(<ServerChatList searchQuery="needle" selectionMode />)
+    historyState.value = { ...historyState.value, isFetching: false, data: [remaining], total: 1 }
+    view.rerender(<ServerChatList searchQuery="needle" selectionMode />)
+
+    expect(screen.getByRole("checkbox", { name: /Remaining chat/ })).toBeChecked()
+    const prefix = permanent
+      ? "Permanently deleted 1 of 2 chats. Could not confirm permanent deletion."
+      : "Moved 1 of 2 chats to Trash. Could not confirm the move to Trash."
+    expect(antdMessage.warning).toHaveBeenCalledWith(
+      `${prefix} Your account does not have permission for this action.`
+    )
+  })
+
+  it("retires a bulk permanent-delete confirmation when the selection changes", () => {
+    mocks.realRow = true
+    mocks.chatTypeFilter = "trash"
+    historyState.value.data = [createChat(), createChat({ id: "other", title: "Other chat" })]
+    historyState.value.total = 2
+    render(<ServerChatList searchQuery="needle" selectionMode />)
+    fireEvent.click(screen.getByRole("checkbox", { name: /Recovered chat/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }))
+    expect(screen.getByRole("dialog", { name: "Delete selected chats permanently?" })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /Other chat/ }))
+
+    expect(screen.queryByRole("dialog", { name: "Delete selected chats permanently?" })).not.toBeInTheDocument()
+    expect(mocks.deleteChat).not.toHaveBeenCalled()
+  })
+
+  it("removes a permanently deleted chat from the matching Undo without claiming a restore", async () => {
+    mocks.realRow = true
+    const remaining = createChat({ id: "remaining", title: "Remaining chat" })
+    historyState.value.data = [createChat(), remaining]
+    historyState.value.total = 2
+    const view = await deleteFromList(true, false)
+    const undo = await screen.findByTestId("server-chat-undo")
+    await waitFor(() => expect(undo).toHaveTextContent("Moved 2 chats to Trash."))
+
+    mocks.chatTypeFilter = "trash"
+    view.rerender(<ServerChatList searchQuery="needle" selectionMode />)
+    fireEvent.click(screen.getByRole("checkbox", { name: /Recovered chat/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }))
+    fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }))
+
+    await waitFor(() => expect(undo).toHaveTextContent('Moved "Remaining chat" to Trash.'))
+    expect(undo).not.toHaveTextContent("Restored")
+    expect(mocks.deleteChat).toHaveBeenLastCalledWith("chat-1", expect.objectContaining({ hardDelete: true }))
   })
 })
