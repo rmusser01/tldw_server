@@ -717,6 +717,50 @@ def test_outer_transaction_keeps_sibling_after_metadata_veto(real_hydration_db, 
     assert real_hydration_db.get_message_by_id("sibling")["id"] == "sibling"
 
 
+def test_outer_transaction_keeps_sibling_after_metadata_db_error(real_hydration_db, tmp_path, monkeypatch):
+    image = tmp_path / "image.png"
+    image.write_bytes(PNG_BYTES)
+
+    def raise_metadata_db_error(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(
+        real_hydration_db.message_store,
+        "_add_message_metadata_with_conn",
+        raise_metadata_db_error,
+    )
+    with real_hydration_db.transaction():
+        _add_hydration_message(real_hydration_db, "sibling")
+        result = hydration.hydrate_image_reference(real_hydration_db, _reference(), _resolved_file(image))
+    assert result.status == "metadata_update_failed"
+    assert len(real_hydration_db.get_message_images("msg-a")) == 1
+    assert real_hydration_db.get_message_by_id("sibling")["id"] == "sibling"
+
+
+def test_merge_hydration_metadata_returns_false_and_preserves_outer_transaction_on_db_error(
+    real_hydration_db,
+    monkeypatch,
+):
+    def raise_metadata_db_error(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(
+        real_hydration_db.message_store,
+        "_add_message_metadata_with_conn",
+        raise_metadata_db_error,
+    )
+    with real_hydration_db.transaction():
+        _add_hydration_message(real_hydration_db, "sibling")
+        saved = hydration.merge_openwebui_message_hydration_metadata(
+            real_hydration_db,
+            "msg-a",
+            {"source_key": "openwebui:file:err", "status": "registered_media"},
+            job_id="job-a",
+        )
+    assert saved is False
+    assert real_hydration_db.get_message_by_id("sibling")["id"] == "sibling"
+
+
 def test_hydration_restores_missing_metadata_table(real_hydration_db, tmp_path):
     image = tmp_path / "image.png"
     image.write_bytes(PNG_BYTES)

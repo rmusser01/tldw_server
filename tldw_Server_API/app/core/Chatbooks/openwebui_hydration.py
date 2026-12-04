@@ -321,8 +321,16 @@ def merge_openwebui_message_hydration_metadata(
     job_id: str | None = None,
 ) -> bool:
     """Deep-merge one hydration item into message metadata without replacing import metadata."""
-    with _attachment_edit(chacha_db, message_id) as (conn, current):
-        return _merge_hydration_metadata(chacha_db, message_id, current, item_update, job_id=job_id, conn=conn)
+    try:
+        with _attachment_edit(chacha_db, message_id) as (conn, current):
+            return _merge_hydration_metadata(chacha_db, message_id, current, item_update, job_id=job_id, conn=conn)
+    except Exception as exc:
+        logger.warning(
+            "Failed to merge OpenWebUI hydration metadata for message {}: {}",
+            message_id,
+            exc,
+        )
+        return False
 
 
 def _merge_hydration_metadata(
@@ -430,7 +438,20 @@ def hydrate_image_reference(
                 "mime_type": mime_type,
                 "job_id": job_id,
             }
-            if not _merge_hydration_metadata(chacha_db, message_id, current, item_update, job_id=job_id, conn=conn):
+            try:
+                metadata_saved = _merge_hydration_metadata(
+                    chacha_db, message_id, current, item_update, job_id=job_id, conn=conn
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to record OpenWebUI hydration metadata for message {}: {}",
+                    message_id,
+                    exc,
+                )
+                raise _OpenWebUIHydrationMetadataError(
+                    "Failed to record OpenWebUI hydration metadata."
+                ) from exc
+            if not metadata_saved:
                 raise _OpenWebUIHydrationMetadataError("Failed to record OpenWebUI hydration metadata.")
     except _OpenWebUIHydrationMetadataError:
         return _image_result_item(
