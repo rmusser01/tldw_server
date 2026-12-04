@@ -535,15 +535,33 @@ class SyncV2ProfileManager:
                             "current_purge_generation": purge_generation,
                         },
                     )
-                dataset = self._bind_personal_context_dataset(
-                    user_id=user_id,
-                    manifest=manifest,
-                    authority_id=normalized_authority_id,
-                    integrity_key_id=integrity_key_id,
-                    purge_generation=purge_generation,
-                    dataset=dataset,
-                    store=bootstrap_store,
+                signed = (
+                    canonical_service.current_signed_purge_barrier(
+                        manifest.profile_id, purge_generation=purge_generation,
+                    )
+                    if purge_generation > 0 else None
                 )
+                pending_purge = signed is not None and not signed.cleanup_completed
+                if pending_purge:
+                    if signed.initiating_dataset_id != dataset.dataset_id:
+                        raise PersonalContextBootstrapError("personal_context_purge_acknowledgment_required")
+                    bootstrap_store._fence_signed_personal_context_purge(
+                        user_id=user_id, dataset_id=dataset.dataset_id,
+                        integrity_key_id=integrity_key_id, barrier=signed,
+                    )
+                else:
+                    dataset = self._bind_personal_context_dataset(
+                        user_id=user_id,
+                        manifest=manifest,
+                        authority_id=normalized_authority_id,
+                        integrity_key_id=integrity_key_id,
+                        purge_generation=purge_generation,
+                        dataset=dataset,
+                        store=bootstrap_store,
+                    )
+            # Commit the repaired fence before refusing to wrap or bind a new bootstrap.
+            if pending_purge:
+                raise PersonalContextBootstrapError("personal_context_purge_acknowledgment_required")
         except PersonalContextBootstrapError:
             raise
         except SyncStoreError as exc:
@@ -554,6 +572,7 @@ class SyncV2ProfileManager:
             if str(exc) in {
                 "personal_context_authority_mismatch",
                 "personal_context_link_binding_stale",
+                "personal_context_purge_acknowledgment_required",
             }:
                 raise PersonalContextBootstrapError(str(exc)) from exc
             raise PersonalContextBootstrapError(
@@ -681,9 +700,12 @@ class SyncV2ProfileManager:
                 bootstrap_cursor=bootstrap_cursor,
             )
         except SyncStoreError as exc:
-            if str(exc) == "personal_context_link_binding_stale":
+            if str(exc) in {
+                "personal_context_link_binding_stale",
+                "personal_context_purge_acknowledgment_required",
+            }:
                 raise PersonalContextBootstrapError(
-                    "personal_context_link_binding_stale"
+                    str(exc)
                 ) from exc
             raise
 

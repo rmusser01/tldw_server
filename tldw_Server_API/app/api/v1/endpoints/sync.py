@@ -244,6 +244,10 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
                 status.HTTP_409_CONFLICT,
                 "Personal Context purge generation is stale.",
             ),
+            "personal_context_purge_acknowledgment_required": (
+                status.HTTP_409_CONFLICT,
+                "Personal Context purge must be acknowledged before linking.",
+            ),
             "personal_context_link_unavailable": (
                 status.HTTP_409_CONFLICT,
                 "Personal Context bootstrap link is unavailable.",
@@ -304,10 +308,13 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail={"code": lowered, "retryable": True},
             )
-        if lowered == "personal_context_ongoing_sync_unavailable":
+        if lowered in {
+            "personal_context_ongoing_sync_unavailable",
+            "personal_context_purge_acknowledgment_required",
+        }:
             return HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail={"code": "personal_context_ongoing_sync_unavailable"},
+                detail={"code": lowered},
             )
         if "personal_context_activation_required" in lowered:
             return HTTPException(

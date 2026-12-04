@@ -10,7 +10,6 @@ import inspect
 import json
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from time import monotonic_ns
@@ -3128,27 +3127,25 @@ class SyncV2Service:
             signed = canonical.current_signed_purge_barrier(
                 envelope.object_id, purge_generation=generation,
             )
-            persisted = self.store.list_device_acknowledgments(
-                dataset_id, device_id
-            ).domain_acks.get("personal_context.purge")
-            replay = (
-                persisted is not None
-                and persisted.through_server_sequence == ack.through_server_sequence
-            )
-            if replay and (
-                persisted.idempotency_key != ack.idempotency_key or persisted.applied_at != ack.applied_at
-            ):
-                raise SyncStoreError("Personal Context purge acknowledgment identity changed")
             if signed is not None:
-                self._require_signed_purge_ack(
-                    user_id=user_id, dataset=dataset, device=device, envelope=envelope,
-                    ack=ack, signature=purge_signature, replay=replay,
+                public_key, fingerprint = self._require_signed_purge_ack(
+                    dataset=dataset, device=device, envelope=envelope, ack=ack, signature=purge_signature,
                 )
-            if not replay:
-                summary = self.store.acknowledge_device_state_atomic(
-                    dataset_id, device_id, domain_acks=domain_acks
+                persisted = self.store.db._record_signed_personal_context_purge_ack(
+                    user_id=user_id, barrier=signed, acknowledgment=ack,
+                    public_key=public_key, fingerprint=fingerprint,
                 )
-                persisted = summary.domain_acks["personal_context.purge"]
+            else:
+                persisted = self.store.list_device_acknowledgments(
+                    dataset_id, device_id,
+                ).domain_acks.get("personal_context.purge")
+                if persisted is not None and persisted.through_server_sequence == ack.through_server_sequence:
+                    if persisted.idempotency_key != ack.idempotency_key or persisted.applied_at != ack.applied_at:
+                        raise SyncStoreError("Personal Context purge acknowledgment identity changed")
+                else:
+                    persisted = self.store.acknowledge_device_state_atomic(
+                        dataset_id, device_id, domain_acks=domain_acks,
+                    ).domain_acks["personal_context.purge"]
             if persisted is None:
                 raise SyncStoreError("Personal Context purge acknowledgment is missing")
             if (
@@ -3192,10 +3189,10 @@ class SyncV2Service:
         )
 
     def _require_signed_purge_ack(
-        self, *, user_id: str, dataset: SyncDataset, device: SyncDevice,
+        self, *, dataset: SyncDataset, device: SyncDevice,
         envelope: SyncEnvelope, ack: SyncDeviceDomainAckCreate,
-        signature: str | None, replay: bool,
-    ) -> None:
+        signature: str | None,
+    ) -> tuple[str, str]:
         from .personal_context_purge_signature import (
             purge_signing_key_fingerprint,
             verify_purge_ack_signature,
@@ -3214,15 +3211,7 @@ class SyncV2Service:
             fingerprint = purge_signing_key_fingerprint(public_key)
         except ValueError:
             raise SyncStoreError("personal_context_purge_ack_signature_invalid") from None
-        # Replays cannot create a new ACK. Retention may have removed the old key records.
-        if not replay and not self.store.db._linked_personal_context_purge_signing_key(
-            user_id=user_id, dataset_id=dataset.dataset_id, device_id=device.device_id,
-            profile_id=envelope.object_id,
-            integrity_key_id=envelope.routing_metadata["integrity_key_id"],
-            purge_generation=envelope.routing_metadata["purge_generation"] - 1,
-            fingerprint=fingerprint,
-        ):
-            raise SyncStoreError("personal_context_purge_ack_signature_invalid")
+        return public_key, fingerprint
 
     def get_background_policy(
         self,
@@ -4094,7 +4083,7 @@ class SyncV2Service:
     def purge_personal_context_everywhere(
         self, *, user_id: str, identity: PurgeRequestIdentity, signature: str,
     ) -> PurgeRequestReceipt:
-        """Authorize one exact committed purge using the linked device's registered key."""
+        """Authorize with the linked device's key, or replay the owner's exact committed proof."""
 
         from tldw_Server_API.app.core.DB_Management.Personal_Context_Repository import (
             PurgeIdentityConflictError,
@@ -4103,7 +4092,6 @@ class SyncV2Service:
 
         from .personal_context_purge_signature import purge_signing_key_fingerprint, verify_purge_signature
 
-        device = self._require_registered_device(user_id, identity.device_id)
         dataset = self.store.get_dataset(identity.dataset_id, owner_user_id=user_id)
         state = dataset.metadata.get("personal_context") if dataset is not None else None
         if (
@@ -4121,9 +4109,12 @@ class SyncV2Service:
         if canonical.get_manifest().profile_id != profile_id:
             raise SyncStoreError("personal_context_purge_dataset_invalid")
         signature_digest = hashlib.sha256(signature.encode()).hexdigest()
-        replay = canonical.matches_purge_request_signature(identity, signature_digest)
-        authorization = nullcontext()
-        if not replay:
+        try:
+            receipt = canonical.read_verified_purge_request(identity, signature_digest)
+        except PurgeIdentityConflictError:
+            receipt = None  # A changed proof must still pass fresh device authorization.
+        if receipt is None:
+            device = self._require_registered_device(user_id, identity.device_id)
             if dataset.archived_at is not None:
                 raise SyncStoreError("personal_context_purge_dataset_invalid")
             if (
@@ -4147,50 +4138,41 @@ class SyncV2Service:
                 fingerprint = purge_signing_key_fingerprint(public_key)
             except ValueError:
                 raise SyncStoreError("personal_context_purge_signature_invalid") from None
-            authorization = self.store.db._authorize_fresh_signed_personal_context_purge(
-                user_id=user_id, dataset_id=dataset.dataset_id, device_id=device.device_id,
-                profile_id=profile_id, integrity_key_id=state["integrity_key_id"],
-                purge_generation=identity.expected_purge_generation, public_key=public_key,
-                fingerprint=fingerprint,
-            )
+            try:
+                with self.store.db._authorize_fresh_signed_personal_context_purge(
+                    user_id=user_id, dataset_id=dataset.dataset_id, device_id=device.device_id,
+                    profile_id=profile_id, integrity_key_id=state["integrity_key_id"],
+                    purge_generation=identity.expected_purge_generation, public_key=public_key,
+                    fingerprint=fingerprint, signed_ack_fingerprint=self._signed_purge_replica_fingerprint,
+                ):
+                    receipt = canonical.purge_verified_request(
+                        identity, verified_signature_digest=signature_digest,
+                    )
+            except PurgeIdentityConflictError as exc:
+                raise SyncIdempotencyConflictError("personal_context_purge_identity_conflict") from exc
+            except (ProfileConflictError, ProfileUnsupportedOperationError) as exc:
+                if str(exc) == "personal_context_purge_reconfirmation_required":
+                    raise SyncStoreError(str(exc)) from exc
+                raise SyncStoreError("personal_context_purge_generation_stale") from exc
         else:
             self.store.db._check_signed_personal_context_purge_binding(
                 user_id=user_id, dataset_id=dataset.dataset_id, profile_id=profile_id,
             )
-        try:
-            with authorization as replicas:
-                if replicas is not None and any(
-                    ("personal_context.purge", 1) not in self._pull_adapter_streams(
-                        replica, ("personal_context.purge",)
-                    )
-                    or not isinstance(replica.capabilities.get("personal_context_wrapping_public_key"), str)
-                    for replica in replicas
-                ):
-                    raise SyncStoreError("personal_context_purge_replica_upgrade_required")
-                receipt = canonical.purge_verified_request(
-                    identity, verified_signature_digest=signature_digest,
-                )
-        except PurgeIdentityConflictError as exc:
-            raise SyncIdempotencyConflictError("personal_context_purge_identity_conflict") from exc
-        except (ProfileConflictError, ProfileUnsupportedOperationError) as exc:
-            if str(exc) == "personal_context_purge_reconfirmation_required":
-                raise SyncStoreError(str(exc)) from exc
-            raise SyncStoreError("personal_context_purge_generation_stale") from exc
         signed = canonical.current_signed_purge_barrier(
             profile_id, purge_generation=receipt.purge_generation
         )
         if (
             signed is None
             or signed.initiating_dataset_id != dataset.dataset_id
-            or signed.initiating_device_id != device.device_id
+            or signed.initiating_device_id != identity.device_id
             or signed.envelope_id != receipt.barrier_envelope_id
         ):
             raise SyncStoreError("personal_context_purge_barrier_unavailable")
-        if receipt.state == "acknowledged":
+        if signed.cleanup_completed:
             self.store.db._release_completed_signed_personal_context_fence(
                 user_id=user_id, dataset_id=dataset.dataset_id, barrier=signed,
             )
-            return receipt
+            return replace(receipt, state="acknowledged")
         self.store.db._fence_signed_personal_context_purge(
             user_id=user_id, dataset_id=dataset.dataset_id,
             integrity_key_id=state["integrity_key_id"], barrier=signed,
@@ -4214,6 +4196,20 @@ class SyncV2Service:
                 user_id=user_id, dataset_id=dataset.dataset_id, barrier=signed,
             )
         return result
+
+    def _signed_purge_replica_fingerprint(self, device: SyncDevice) -> str:
+        from .personal_context_purge_signature import purge_signing_key_fingerprint
+
+        version = device.capabilities.get("personal_context_signed_purge_ack_version")
+        key = device.capabilities.get("personal_context_wrapping_public_key")
+        if type(version) is not int or version != 1 or not isinstance(key, str):
+            raise SyncStoreError("personal_context_purge_replica_upgrade_required")
+        try:
+            if 1 in self._pull_version_set(device).get("personal_context.purge", ()):
+                return purge_signing_key_fingerprint(key)
+        except (ValueError, SyncStoreError) as exc:
+            raise SyncStoreError("personal_context_purge_replica_upgrade_required") from exc
+        raise SyncStoreError("personal_context_purge_replica_upgrade_required")
 
     def prepare_personal_context_activation(
         self,
@@ -10858,9 +10854,13 @@ class SyncV2Service:
         ):
             return None
         signed = canonical.current_signed_purge_barrier(profile_id, purge_generation=target_generation)
-        if target_generation != generation:
+        fence = state.get("signed_purge_fence")
+        if signed is not None and not signed.cleanup_completed and (
+            target_generation != generation or not isinstance(fence, Mapping)
+            or fence.get("barrier_envelope_id") != signed.envelope_id
+        ):
             # Canonical authorization is already durable; the original signer is not needed.
-            if signed is None or signed.initiating_dataset_id != dataset_id:
+            if signed.initiating_dataset_id != dataset_id:
                 return None
             self.store.db._fence_signed_personal_context_purge(
                 user_id=user_id, dataset_id=dataset_id,
@@ -10870,6 +10870,8 @@ class SyncV2Service:
             if dataset is None:
                 return None
             generation = target_generation
+        elif target_generation != generation:
+            return None
         if (
             (
                 signed is None

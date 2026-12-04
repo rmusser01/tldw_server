@@ -4335,6 +4335,7 @@ def test_personal_context_push_surfaces_receipt_storage_failure_without_reconcil
         ("personal_context_schema_incompatible", 409),
         ("personal_context_quota_incompatible", 409),
         ("personal_context_purge_generation_stale", 409),
+        ("personal_context_purge_acknowledgment_required", 409),
         ("personal_context_authority_mismatch", 409),
         ("personal_context_snapshot_unavailable", 503),
         ("personal_context_snapshot_unstable", 409),

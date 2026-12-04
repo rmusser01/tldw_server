@@ -7,12 +7,15 @@ from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, field, replace
 from time import monotonic_ns
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from tldw_Server_API.app.core.DB_Management.Sync_DB import (
     PersonalContextHistoryShredReceipt,
     SyncDatabase,
 )
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.Personal_Context_Repository import SignedPurgeBarrierState
 
 from .errors import SyncStoreError
 from .models import (
@@ -230,6 +233,15 @@ class SyncV2Store:
             guarded = copy(self)
             guarded._connection = connection
             yield guarded, dataset, watermarks
+
+    def _fence_signed_personal_context_purge(
+        self, *, user_id: str, dataset_id: str, integrity_key_id: str,
+        barrier: SignedPurgeBarrierState,
+    ) -> None:
+        self.db._fence_signed_personal_context_purge(
+            user_id=user_id, dataset_id=dataset_id, integrity_key_id=integrity_key_id,
+            barrier=barrier, connection=self._connection,
+        )
 
     def commit_personal_context_authority(self) -> None:
         """Commit the authority transaction while its external source guard is held."""

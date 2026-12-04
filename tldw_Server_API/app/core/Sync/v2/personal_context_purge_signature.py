@@ -51,7 +51,10 @@ def purge_ack_signature_message(
 def purge_signing_key_fingerprint(public_key_pem: str) -> str:
     """Identify the same RSA key across different PEM encodings."""
 
-    public_key = serialization.load_pem_public_key(public_key_pem.encode("utf-8"))
+    try:
+        public_key = serialization.load_pem_public_key(public_key_pem.encode("utf-8"))
+    except (UnsupportedAlgorithm, ValueError) as exc:
+        raise ValueError("personal_context_purge_signature_invalid") from exc
     if not isinstance(public_key, rsa.RSAPublicKey) or public_key.key_size < 2048:
         raise ValueError("personal_context_purge_signature_invalid")
     return hashlib.sha256(public_key.public_bytes(

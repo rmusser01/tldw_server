@@ -1461,6 +1461,13 @@ class PersonalContextService:
 
         return self._repository.matches_purge_request_signature(self._profile_id(), identity, signature_digest)
 
+    def read_verified_purge_request(
+        self, identity: PurgeRequestIdentity, signature_digest: str,
+    ) -> PurgeRequestReceipt | None:
+        """Resume only an exact durable request, without invoking the mutation path."""
+
+        return self._repository.read_verified_purge_request(self._profile_id(), identity, signature_digest)
+
     def current_signed_purge_barrier(
         self, profile_id: str, *, purge_generation: int,
     ) -> SignedPurgeBarrierState | None:

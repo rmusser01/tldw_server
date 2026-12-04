@@ -4041,6 +4041,9 @@ class SyncDatabase:
                 or binding.get("link_state") not in {"bootstrap_pending", "complete"}
             ):
                 raise SyncStoreError("personal_context_link_binding_stale")
+            fence = binding.get("signed_purge_fence")
+            if isinstance(fence, dict) and fence.get("history_shredded") is not True:
+                raise SyncStoreError("personal_context_purge_acknowledgment_required")
             completed_metadata = dict(metadata)
             completed_binding = dict(binding)
             completed_binding["link_state"] = "complete"
@@ -4311,6 +4314,7 @@ class SyncDatabase:
             and all(
                 key.wrapped_for == "device"
                 and key.rewrap_status == "complete"
+                and key.encryption_policy == "device_wrapped_v1"
                 and key.kdf_metadata.get("wrapping_key_fingerprint") == fingerprint
                 for key in matching
             )
@@ -9430,7 +9434,8 @@ class SyncDatabase:
     def _authorize_fresh_signed_personal_context_purge(
         self, *, user_id: str, dataset_id: str, device_id: str, profile_id: str,
         integrity_key_id: str, purge_generation: int, public_key: str, fingerprint: str,
-    ) -> Iterator[tuple[SyncDevice, ...]]:
+        signed_ack_fingerprint: Callable[[SyncDevice], str],
+    ) -> Iterator[None]:
         """Hold the SQLite write fence through canonical authorization commit."""
 
         self._require_signed_personal_context_purge_backend()
@@ -9473,16 +9478,25 @@ class SyncDatabase:
             ).rows
             if len(candidates) > 1024 or any(row.get("status") != "active" for row in candidates):
                 raise SyncStoreError("personal_context_purge_replica_upgrade_required")
-            yield tuple(_device_from_row(replica) for replica in candidates)
+            for replica in map(_device_from_row, candidates):
+                replica_fingerprint = signed_ack_fingerprint(replica)
+                if not self._linked_personal_context_purge_signing_key(
+                    user_id=user_id, dataset_id=dataset_id, device_id=replica.device_id,
+                    profile_id=profile_id, integrity_key_id=integrity_key_id,
+                    purge_generation=purge_generation, fingerprint=replica_fingerprint,
+                    connection=connection,
+                ):
+                    raise SyncStoreError("personal_context_purge_replica_upgrade_required")
+            yield
 
     def _fence_signed_personal_context_purge(
         self, *, user_id: str, dataset_id: str, integrity_key_id: str,
-        barrier: SignedPurgeBarrierState,
+        barrier: SignedPurgeBarrierState, connection: Any | None = None,
     ) -> None:
         """Retire ordinary exchange while preserving old history for the ACK gate."""
 
         self._require_signed_personal_context_purge_backend()
-        with self.backend.transaction() as connection:
+        with self.backend.transaction(connection) as connection:
             owner_rows = self._lock_personal_context_owner_rows(user_id=user_id, connection=connection)
             self._require_single_signed_purge_binding(owner_rows, dataset_id, barrier.profile_id)
             row = self._require_dataset_owner_for_update(dataset_id, user_id, connection=connection)
@@ -9506,7 +9520,8 @@ class SyncDatabase:
             ):
                 return
             if (
-                state["purge_generation"] != barrier.purge_generation - 1
+                state["purge_generation"] not in (barrier.purge_generation - 1, barrier.purge_generation)
+                or barrier.cleanup_completed
                 or (
                     previous_fence is not None
                     and (
@@ -9516,6 +9531,30 @@ class SyncDatabase:
                 )
             ):
                 raise SyncStoreError("personal_context_purge_generation_stale")
+            if state["purge_generation"] == barrier.purge_generation:
+                old_receipt = _first(self.execute(
+                    """SELECT bootstrap_cursor FROM sync_personal_context_link_receipts
+                       WHERE user_id = ? AND dataset_id = ? AND device_id = ? AND profile_id = ?
+                         AND integrity_key_id = ? AND purge_generation = ?""",
+                    (user_id, dataset_id, barrier.initiating_device_id, barrier.profile_id,
+                     integrity_key_id, barrier.purge_generation - 1), connection=connection,
+                ))
+                advanced_receipts = self.execute(
+                    """SELECT 1 FROM sync_personal_context_link_receipts
+                       WHERE user_id = ? AND dataset_id = ? AND purge_generation >= ? LIMIT 1""",
+                    (user_id, dataset_id, barrier.purge_generation), connection=connection,
+                ).rows
+                # A completed cleanup can delete the key records and a premature relink
+                # can overwrite old receipts. Neither state proves an intact old binding.
+                if old_receipt is None or advanced_receipts or not any(
+                    key.kdf_metadata.get("bootstrap_cursor") == old_receipt["bootstrap_cursor"]
+                    and key.kdf_metadata.get("integrity_key_id") == integrity_key_id
+                    for key in self.list_key_records(
+                        dataset_id, user_id=user_id, device_id=barrier.initiating_device_id,
+                        key_purpose="personal_context_integrity", connection=connection,
+                    )
+                ):
+                    raise SyncStoreError("personal_context_purge_acknowledgment_required")
             state["purge_generation"] = barrier.purge_generation
             state["link_state"] = "bootstrap_pending"
             state.pop("activation_epoch", None)
@@ -9531,6 +9570,63 @@ class SyncDatabase:
                 (encode_json(metadata, default={}), utcnow_iso(), dataset_id, user_id),
                 connection=connection,
             )
+
+    def _record_signed_personal_context_purge_ack(
+        self, *, user_id: str, barrier: SignedPurgeBarrierState,
+        acknowledgment: SyncDeviceDomainAckCreate, public_key: str, fingerprint: str,
+    ) -> SyncDeviceDomainAck:
+        """Keep the first accepted identity for this exact signed barrier."""
+
+        self._require_signed_personal_context_purge_backend()
+        dataset_id, device_id = acknowledgment.dataset_id, acknowledgment.device_id
+        with self.backend.transaction() as connection:
+            row = self._require_dataset_owner_for_update(dataset_id, user_id, connection=connection)
+            state = self._personal_context_binding_from_row(row)
+            device = self._get_device_row(user_id, device_id, connection=connection)
+            capabilities = decode_json((device or {}).get("capabilities_json"), default=None)
+            if (
+                device is None or device.get("revoked_at") is not None or device.get("status") != "active"
+                or not isinstance(capabilities, dict)
+                or capabilities.get("personal_context_wrapping_public_key") != public_key
+            ):
+                raise SyncStoreError("personal_context_purge_ack_signature_invalid")
+            if (
+                state is None or state.get("profile_id") != barrier.profile_id
+                or state.get("purge_generation") != barrier.purge_generation
+                or barrier.initiating_dataset_id != dataset_id
+                or acknowledgment.domain != "personal_context.purge" or acknowledgment.adapter_version != 1
+                or acknowledgment.through_server_sequence != barrier.server_cursor
+            ):
+                raise SyncStoreError("Personal Context purge acknowledgment does not match a barrier")
+            ack_row = _first(self.execute(
+                """SELECT * FROM sync_device_adapter_domain_acks
+                   WHERE dataset_id = ? AND device_id = ? AND domain = 'personal_context.purge'
+                     AND adapter_version = 1""",
+                (dataset_id, device_id), connection=connection,
+            ))
+            existing = _device_domain_ack_from_row(ack_row) if ack_row is not None else None
+            if existing is not None and existing.through_server_sequence >= acknowledgment.through_server_sequence:
+                if (
+                    existing.through_server_sequence != acknowledgment.through_server_sequence
+                    or existing.idempotency_key != acknowledgment.idempotency_key
+                    or existing.applied_at != acknowledgment.applied_at
+                ):
+                    raise SyncStoreError("Personal Context purge acknowledgment identity changed")
+                return existing
+            fence = state.get("signed_purge_fence")
+            key_id = state.get("integrity_key_id")
+            if (
+                not isinstance(fence, dict) or fence.get("barrier_envelope_id") != barrier.envelope_id
+                or not isinstance(key_id, str)
+                or not self._linked_personal_context_purge_signing_key(
+                    user_id=user_id, dataset_id=dataset_id, device_id=device_id,
+                    profile_id=barrier.profile_id, integrity_key_id=key_id,
+                    purge_generation=barrier.purge_generation - 1, fingerprint=fingerprint,
+                    connection=connection,
+                )
+            ):
+                raise SyncStoreError("personal_context_purge_ack_signature_invalid")
+            return self.upsert_device_domain_ack(acknowledgment, connection=connection)
 
     def _signed_personal_context_purge_acknowledged(
         self, *, dataset_id: str, user_id: str, state: Mapping[str, Any],
