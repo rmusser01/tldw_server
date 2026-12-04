@@ -292,11 +292,16 @@ class ResearchService:
         """Create a research session and enqueue the planning phase."""
         db = self._db_for_user(owner_user_id)
         normalized_follow_up = self._normalize_json_mapping(follow_up)
+        chat_id = None
+        launch_message_id = None
         if chat_handoff:
             chat_id = str(chat_handoff.get("chat_id") or "").strip()
             if not chat_id:
                 raise ValueError("chat_handoff.chat_id is required")
             self._validate_chat_handoff_chat_id(owner_user_id=owner_user_id, chat_id=chat_id)
+            raw_launch_message_id = chat_handoff.get("launch_message_id")
+            if isinstance(raw_launch_message_id, str):
+                launch_message_id = raw_launch_message_id.strip() or None
 
         session = db.create_session(
             owner_user_id=owner_user_id,
@@ -306,19 +311,9 @@ class ResearchService:
             limits_json=limits_json or {},
             provider_overrides_json=provider_overrides or {},
             follow_up_json=normalized_follow_up,
+            handoff_chat_id=chat_id,
+            handoff_launch_message_id=launch_message_id,
         )
-        if chat_handoff:
-            launch_message_id = chat_handoff.get("launch_message_id")
-            db.create_chat_handoff(
-                session_id=session.id,
-                owner_user_id=owner_user_id,
-                chat_id=chat_id,
-                launch_message_id=(
-                    str(launch_message_id).strip()
-                    if isinstance(launch_message_id, str) and launch_message_id.strip()
-                    else None
-                ),
-            )
 
         dispatch = new_phase_dispatch(session.phase)
         pending = db.compare_and_set_phase(

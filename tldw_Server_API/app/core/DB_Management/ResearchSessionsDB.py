@@ -9,12 +9,318 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from pathlib import Path
 from typing import Any, Callable
 
-_UNSET = object()
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
+
+_UNSET = object()
+_RESEARCH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS research_sessions (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    query TEXT NOT NULL,
+    source_policy TEXT NOT NULL,
+    autonomy_mode TEXT NOT NULL,
+    limits_json TEXT NOT NULL DEFAULT '{}',
+    provider_overrides_json TEXT NOT NULL DEFAULT '{}',
+    phase_dispatch_json TEXT NOT NULL DEFAULT '{}',
+    follow_up_json TEXT NOT NULL DEFAULT '{}',
+    control_state TEXT NOT NULL DEFAULT 'running',
+    progress_percent REAL,
+    progress_message TEXT,
+    active_job_id TEXT,
+    latest_checkpoint_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS research_checkpoints (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    checkpoint_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    resolution TEXT,
+    proposed_payload TEXT NOT NULL DEFAULT '{}',
+    user_patch_payload TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    FOREIGN KEY(session_id) REFERENCES research_sessions(id)
+);
+
+CREATE TABLE IF NOT EXISTS research_artifacts (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    artifact_name TEXT NOT NULL,
+    artifact_version INTEGER NOT NULL,
+    storage_path TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    checksum TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    job_id TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES research_sessions(id)
+);
+
+CREATE TABLE IF NOT EXISTS research_run_events (
+    id INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    owner_user_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    event_payload_json TEXT NOT NULL,
+    phase TEXT,
+    job_id TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES research_sessions(id)
+);
+
+CREATE TABLE IF NOT EXISTS research_discovery_snapshots (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL,
+    query TEXT NOT NULL,
+    request_json TEXT NOT NULL DEFAULT '{}',
+    response_json TEXT NOT NULL DEFAULT '{}',
+    effective_config_json TEXT NOT NULL DEFAULT '{}',
+    catalog_version TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS research_chat_handoffs (
+    session_id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    launch_message_id TEXT,
+    handoff_status TEXT NOT NULL,
+    delivered_chat_message_id TEXT,
+    delivered_notification_id INTEGER,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    delivered_at TEXT,
+    FOREIGN KEY(session_id) REFERENCES research_sessions(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_research_sessions_owner
+    ON research_sessions(owner_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_research_checkpoints_session
+    ON research_checkpoints(session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_research_artifacts_session
+    ON research_artifacts(session_id, artifact_name, artifact_version DESC);
+CREATE INDEX IF NOT EXISTS idx_research_run_events_owner_session
+    ON research_run_events(owner_user_id, session_id, id ASC);
+CREATE INDEX IF NOT EXISTS idx_research_discovery_snapshots_owner_created
+    ON research_discovery_snapshots(owner_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_research_discovery_snapshots_owner_expires
+    ON research_discovery_snapshots(owner_user_id, expires_at);
+CREATE INDEX IF NOT EXISTS idx_research_chat_handoffs_owner_chat
+    ON research_chat_handoffs(owner_user_id, chat_id, handoff_status);
+"""
+_RESEARCH_STATEMENTS = tuple(statement.strip() for statement in _RESEARCH_SCHEMA.split(";") if statement.strip())
+_SESSION_TABLE = "research_sessions"
+_HANDOFF_TABLE = "research_chat_handoffs"
+_BASE_MARKER = "research_schema_version"
+_HANDOFF_MARKER = "research_chat_handoff_schema"
+_HANDOFF_CATALOG_ERROR = "research_handoff_catalog_invalid"
+_BASE_ADDITIONS = (
+    "CREATE TABLE IF NOT EXISTS research_schema_version (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)",
+    "INSERT INTO research_schema_version (id, version) VALUES (1, 1)",
+)
+_SESSION_ADDITIONS = (
+    "phase_dispatch_json",
+    "provider_overrides_json",
+    "follow_up_json",
+    "control_state",
+    "progress_percent",
+    "progress_message",
+)
+# SQLite may expose an omitted BEFORE INSERT rowid as -1. An inherited
+# protected row at -1 must also reject ambiguous inserts on that table.
+_HANDOFF_ADDITIONS = (
+    "ALTER TABLE research_chat_handoffs ADD COLUMN chat_admission_json TEXT",
+    "ALTER TABLE research_chat_handoffs ADD COLUMN chat_subject_json TEXT",
+    """
+    CREATE TABLE research_chat_handoff_schema (
+        singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+        version INTEGER NOT NULL CHECK(version = 1)
+    )
+    """,
+    "INSERT INTO research_chat_handoff_schema(singleton, version) VALUES (1, 1)",
+    """
+    CREATE TRIGGER research_handoff_insert_identity
+    BEFORE INSERT ON research_chat_handoffs
+    WHEN EXISTS (
+        SELECT 1 FROM research_chat_handoffs WHERE session_id = NEW.session_id OR rowid = NEW.rowid
+    )
+    OR NOT EXISTS (
+        SELECT 1 FROM research_sessions
+        WHERE id = NEW.session_id AND owner_user_id = NEW.owner_user_id
+    )
+    BEGIN
+        SELECT RAISE(ABORT, 'research_handoff_identity_invalid');
+    END
+    """,
+    """
+    CREATE TRIGGER research_handoff_update_identity
+    BEFORE UPDATE ON research_chat_handoffs
+    WHEN NEW.session_id IS NOT OLD.session_id
+        OR NEW.rowid IS NOT OLD.rowid
+        OR NEW.owner_user_id IS NOT OLD.owner_user_id
+        OR NEW.chat_id IS NOT OLD.chat_id
+        OR NEW.launch_message_id IS NOT OLD.launch_message_id
+        OR NEW.chat_admission_json IS NOT OLD.chat_admission_json
+        OR NEW.chat_subject_json IS NOT OLD.chat_subject_json
+    BEGIN
+        SELECT RAISE(ABORT, 'research_handoff_identity_immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER research_session_handoff_identity
+    BEFORE UPDATE ON research_sessions
+    WHEN (NEW.id IS NOT OLD.id OR NEW.owner_user_id IS NOT OLD.owner_user_id OR NEW.rowid IS NOT OLD.rowid)
+        AND EXISTS (
+            SELECT 1 FROM research_chat_handoffs
+            WHERE session_id IN (OLD.id, NEW.id)
+                OR session_id = (SELECT id FROM research_sessions WHERE rowid = NEW.rowid)
+        )
+    BEGIN
+        SELECT RAISE(ABORT, 'research_handoff_identity_immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER research_session_handoff_replace_identity
+    BEFORE INSERT ON research_sessions
+    WHEN EXISTS (
+        SELECT 1 FROM research_chat_handoffs
+        WHERE session_id = NEW.id
+            OR session_id = (SELECT id FROM research_sessions WHERE rowid = NEW.rowid)
+    )
+    BEGIN
+        SELECT RAISE(ABORT, 'research_handoff_identity_immutable');
+    END
+    """,
+)
+_ResearchCatalog = dict[str, tuple[str, str, str]]
+
+
+def _research_catalog(conn: sqlite3.Connection) -> _ResearchCatalog:
+    """Read main catalog definitions without creating or repairing research data."""
+    return {
+        row[0]: (row[1], row[2], " ".join((row[3] or "").split()))
+        for row in conn.execute(
+            "SELECT name, type, tbl_name, sql FROM main.sqlite_master WHERE name NOT GLOB 'sqlite_*'"
+        )
+    }
+
+
+@cache
+def _reference_research_catalogs() -> tuple[_ResearchCatalog, _ResearchCatalog, _ResearchCatalog]:
+    """Derive catalog checks from the same fixed DDL the migrations execute."""
+    with closing(sqlite3.connect(":memory:")) as reference:
+        for statement in _RESEARCH_STATEMENTS:
+            reference.execute(statement)
+        legacy = _research_catalog(reference)
+        for statement in _BASE_ADDITIONS:
+            reference.execute(statement)
+        base = _research_catalog(reference)
+        for statement in _HANDOFF_ADDITIONS:
+            reference.execute(statement)
+        return legacy, base, _research_catalog(reference)
+
+
+def _session_column_definitions(sql: str) -> tuple[str, ...]:
+    """Read the deployed table declaration, which has simple comma-free column defaults."""
+    table, separator, columns = sql.partition("(")
+    if not separator or table.rstrip() != "CREATE TABLE research_sessions" or not columns.endswith(")"):
+        raise ValueError(_HANDOFF_CATALOG_ERROR)
+    return tuple(part.strip() for part in columns[:-1].split(","))
+
+
+def _require_research_catalog(
+    conn: sqlite3.Connection,
+    actual: _ResearchCatalog,
+) -> None:
+    """Qualify a fresh, known legacy, or current store within one transaction."""
+    legacy, base, current = _reference_research_catalogs()
+    if (
+        conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1
+        or conn.execute("PRAGMA ignore_check_constraints").fetchone()[0] != 0
+    ):
+        raise ValueError(_HANDOFF_CATALOG_ERROR)
+    if any(row[0].casefold() in current for row in conn.execute("SELECT name FROM temp.sqlite_master")):
+        raise ValueError(_HANDOFF_CATALOG_ERROR)
+    if not actual:
+        return
+
+    has_base = _BASE_MARKER in actual
+    has_handoff = _HANDOFF_MARKER in actual
+    if has_handoff and not has_base:
+        raise ValueError(_HANDOFF_CATALOG_ERROR)
+    expected = current if has_handoff else base if has_base else legacy
+    research_objects = {
+        name
+        for name, (_, table, _) in actual.items()
+        if name.casefold().startswith(("research_", "idx_research_")) or table.casefold() in current
+    }
+    session_only = not has_base and research_objects == {_SESSION_TABLE}
+    if not session_only and research_objects != expected.keys():
+        raise ValueError(_HANDOFF_CATALOG_ERROR)
+
+    for name in research_objects - {_SESSION_TABLE}:
+        if actual[name] != expected[name]:
+            raise ValueError(_HANDOFF_CATALOG_ERROR)
+    if actual[_SESSION_TABLE][:2] != expected[_SESSION_TABLE][:2]:
+        raise ValueError(_HANDOFF_CATALOG_ERROR)
+    session_columns = _session_column_definitions(actual[_SESSION_TABLE][2])
+    canonical_columns = _session_column_definitions(expected[_SESSION_TABLE][2])
+    additions = {
+        definition.split()[0]: definition
+        for definition in canonical_columns
+        if definition.split()[0] in _SESSION_ADDITIONS
+    }
+    required_columns = tuple(definition for definition in canonical_columns if definition.split()[0] not in additions)
+    canonical_shape = (
+        set(session_columns) <= set(canonical_columns)
+        and tuple(definition for definition in session_columns if definition.split()[0] not in additions)
+        == required_columns
+        and (not has_base or set(session_columns) == set(canonical_columns))
+    )
+    if canonical_shape and not has_base:
+        # Only stock version 1 declared phase dispatch inline. Older stores appended it.
+        original_columns = session_columns[: session_columns.index(required_columns[-1])]
+        canonical_shape = additions["phase_dispatch_json"] not in original_columns
+    # Stock restoration accepts a session-only table with exactly this nullable parent
+    # shape. Only the six canonical ALTERs can accompany it in a marked database.
+    restored_columns = tuple(
+        definition if definition.startswith("owner_user_id ") else definition.split(" NOT NULL", 1)[0]
+        for definition in required_columns
+    )
+    if has_base:
+        restored_columns += tuple(additions[name] for name in _SESSION_ADDITIONS)
+    restored_shape = (session_only or has_base) and session_columns == restored_columns
+    if not (canonical_shape or restored_shape):
+        raise ValueError(_HANDOFF_CATALOG_ERROR)
+
+    if has_base and [tuple(row) for row in conn.execute("SELECT id, version FROM research_schema_version")] != [(1, 1)]:
+        raise ValueError(_HANDOFF_CATALOG_ERROR)
+    if has_handoff and [
+        tuple(row) for row in conn.execute("SELECT singleton, version FROM research_chat_handoff_schema")
+    ] != [(1, 1)]:
+        raise ValueError(_HANDOFF_CATALOG_ERROR)
+    if _HANDOFF_TABLE in actual and conn.execute("""
+        SELECT 1
+        FROM research_chat_handoffs AS h
+        LEFT JOIN research_sessions AS s ON s.id = h.session_id
+        WHERE s.id IS NULL OR s.owner_user_id IS NOT h.owner_user_id
+        LIMIT 1
+        """).fetchone():
+        raise ValueError(_HANDOFF_CATALOG_ERROR)
 
 
 def _utc_now() -> str:
@@ -134,6 +440,8 @@ class ResearchChatHandoffRow:
     created_at: str
     updated_at: str
     delivered_at: str | None
+    chat_admission_json: str | None = None
+    chat_subject_json: str | None = None
 
 
 @dataclass(frozen=True)
@@ -228,153 +536,40 @@ class ResearchSessionsDB:
             yield conn
 
     @staticmethod
-    def _schema_version(conn: sqlite3.Connection) -> int:
-        try:
-            row = conn.execute("SELECT version FROM research_schema_version WHERE id = 1").fetchone()
-        except sqlite3.OperationalError as exc:
-            if str(exc) != "no such table: research_schema_version":
-                raise
-            return 0
-        if row and row[0] != 1:
-            raise RuntimeError(f"Unsupported research schema version {row[0]}")
-        return int(row[0]) if row else 0
-
-    @classmethod
-    def _ensure_schema(cls, conn: sqlite3.Connection) -> None:
-        # Read the marker from this connection, so restoring a file at the same owner
-        # path also restores its migration state. Phase-writer authority stays per instance.
-        if cls._schema_version(conn):
+    def _ensure_schema(conn: sqlite3.Connection) -> None:
+        """Qualify warm reads and migrate known predecessors on the operation's connection."""
+        conn.execute("BEGIN")
+        catalog = _research_catalog(conn)
+        if _HANDOFF_MARKER in catalog:
+            _require_research_catalog(conn, catalog)
             return
+
+        # End the read snapshot before taking the write lock and recheck for a competing initializer.
+        conn.rollback()
         conn.execute("BEGIN IMMEDIATE")
-        if not cls._schema_version(conn):
-            # These are fixed table/index declarations. executescript would implicitly
-            # commit the writer lock before the legacy ALTERs and the version marker.
-            statements = """
-                CREATE TABLE IF NOT EXISTS research_sessions (
-                    id TEXT PRIMARY KEY,
-                    owner_user_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    phase TEXT NOT NULL,
-                    query TEXT NOT NULL,
-                    source_policy TEXT NOT NULL,
-                    autonomy_mode TEXT NOT NULL,
-                    limits_json TEXT NOT NULL DEFAULT '{}',
-                    provider_overrides_json TEXT NOT NULL DEFAULT '{}',
-                    phase_dispatch_json TEXT NOT NULL DEFAULT '{}',
-                    follow_up_json TEXT NOT NULL DEFAULT '{}',
-                    control_state TEXT NOT NULL DEFAULT 'running',
-                    progress_percent REAL,
-                    progress_message TEXT,
-                    active_job_id TEXT,
-                    latest_checkpoint_id TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    completed_at TEXT
-                );
+        catalog = _research_catalog(conn)
+        _require_research_catalog(conn, catalog)
+        if _HANDOFF_MARKER in catalog:
+            return
 
-                CREATE TABLE IF NOT EXISTS research_checkpoints (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    checkpoint_type TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    resolution TEXT,
-                    proposed_payload TEXT NOT NULL DEFAULT '{}',
-                    user_patch_payload TEXT NOT NULL DEFAULT '{}',
-                    created_at TEXT NOT NULL,
-                    resolved_at TEXT,
-                    FOREIGN KEY(session_id) REFERENCES research_sessions(id)
-                );
-
-                CREATE TABLE IF NOT EXISTS research_artifacts (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    artifact_name TEXT NOT NULL,
-                    artifact_version INTEGER NOT NULL,
-                    storage_path TEXT NOT NULL,
-                    content_type TEXT NOT NULL,
-                    byte_size INTEGER NOT NULL,
-                    checksum TEXT NOT NULL,
-                    phase TEXT NOT NULL,
-                    job_id TEXT,
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY(session_id) REFERENCES research_sessions(id)
-                );
-
-                CREATE TABLE IF NOT EXISTS research_run_events (
-                    id INTEGER PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    owner_user_id TEXT NOT NULL,
-                    event_type TEXT NOT NULL,
-                    event_payload_json TEXT NOT NULL,
-                    phase TEXT,
-                    job_id TEXT,
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY(session_id) REFERENCES research_sessions(id)
-                );
-
-                CREATE TABLE IF NOT EXISTS research_discovery_snapshots (
-                    id TEXT PRIMARY KEY,
-                    owner_user_id TEXT NOT NULL,
-                    query TEXT NOT NULL,
-                    request_json TEXT NOT NULL DEFAULT '{}',
-                    response_json TEXT NOT NULL DEFAULT '{}',
-                    effective_config_json TEXT NOT NULL DEFAULT '{}',
-                    catalog_version TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    expires_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS research_chat_handoffs (
-                    session_id TEXT PRIMARY KEY,
-                    owner_user_id TEXT NOT NULL,
-                    chat_id TEXT NOT NULL,
-                    launch_message_id TEXT,
-                    handoff_status TEXT NOT NULL,
-                    delivered_chat_message_id TEXT,
-                    delivered_notification_id INTEGER,
-                    last_error TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    delivered_at TEXT,
-                    FOREIGN KEY(session_id) REFERENCES research_sessions(id)
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_research_sessions_owner
-                    ON research_sessions(owner_user_id, created_at DESC);
-                CREATE INDEX IF NOT EXISTS idx_research_checkpoints_session
-                    ON research_checkpoints(session_id, created_at DESC);
-                CREATE INDEX IF NOT EXISTS idx_research_artifacts_session
-                    ON research_artifacts(session_id, artifact_name, artifact_version DESC);
-                CREATE INDEX IF NOT EXISTS idx_research_run_events_owner_session
-                    ON research_run_events(owner_user_id, session_id, id ASC);
-                CREATE INDEX IF NOT EXISTS idx_research_discovery_snapshots_owner_created
-                    ON research_discovery_snapshots(owner_user_id, created_at DESC);
-                CREATE INDEX IF NOT EXISTS idx_research_discovery_snapshots_owner_expires
-                    ON research_discovery_snapshots(owner_user_id, expires_at);
-                CREATE INDEX IF NOT EXISTS idx_research_chat_handoffs_owner_chat
-                    ON research_chat_handoffs(owner_user_id, chat_id, handoff_status);
-                """
-            for statement in statements.split(";"):
-                if statement.strip():
-                    conn.execute(statement)
-            columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info('research_sessions')").fetchall()}
-            if "phase_dispatch_json" not in columns:
-                conn.execute("ALTER TABLE research_sessions ADD COLUMN phase_dispatch_json TEXT NOT NULL DEFAULT '{}'")
-            if "provider_overrides_json" not in columns:
-                conn.execute(
-                    "ALTER TABLE research_sessions ADD COLUMN provider_overrides_json TEXT NOT NULL DEFAULT '{}'"
-                )
-            if "follow_up_json" not in columns:
-                conn.execute("ALTER TABLE research_sessions ADD COLUMN follow_up_json TEXT NOT NULL DEFAULT '{}'")
-            if "control_state" not in columns:
-                conn.execute("ALTER TABLE research_sessions ADD COLUMN control_state TEXT NOT NULL DEFAULT 'running'")
-            if "progress_percent" not in columns:
-                conn.execute("ALTER TABLE research_sessions ADD COLUMN progress_percent REAL")
-            if "progress_message" not in columns:
-                conn.execute("ALTER TABLE research_sessions ADD COLUMN progress_message TEXT")
-
-            conn.execute("CREATE TABLE IF NOT EXISTS research_schema_version (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)")
-            conn.execute("INSERT INTO research_schema_version (id, version) VALUES (1, 1)")
+        if _BASE_MARKER not in catalog:
+            for statement in _RESEARCH_STATEMENTS:
+                conn.execute(statement)
+            columns = {row["name"] for row in conn.execute("PRAGMA main.table_info('research_sessions')")}
+            legacy, _, _ = _reference_research_catalogs()
+            definitions = {
+                definition.split()[0]: definition
+                for definition in _session_column_definitions(legacy[_SESSION_TABLE][2])
+            }
+            for name in _SESSION_ADDITIONS:
+                if name not in columns:
+                    definition = definitions[name]
+                    conn.execute(f"ALTER TABLE research_sessions ADD COLUMN {definition}")
+            for statement in _BASE_ADDITIONS:
+                conn.execute(statement)
+        for statement in _HANDOFF_ADDITIONS:
+            conn.execute(statement)
+        _require_research_catalog(conn, _research_catalog(conn))
 
     @staticmethod
     def _session_from_row(row: sqlite3.Row | None) -> ResearchSessionRow | None:
@@ -512,6 +707,8 @@ class ResearchSessionsDB:
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
             delivered_at=str(row["delivered_at"]) if row["delivered_at"] else None,
+            chat_admission_json=row["chat_admission_json"],
+            chat_subject_json=row["chat_subject_json"],
         )
 
     @staticmethod
@@ -540,6 +737,8 @@ class ResearchSessionsDB:
         follow_up_json: dict[str, Any] | None = None,
         status: str = "queued",
         phase: str = "drafting_plan",
+        handoff_chat_id: str | None = None,
+        handoff_launch_message_id: str | None = None,
     ) -> ResearchSessionRow:
         session_id = f"rs_{uuid.uuid4().hex[:12]}"
         now = _utc_now()
@@ -571,6 +770,15 @@ class ResearchSessionsDB:
                     now,
                 ),
             )
+            if handoff_chat_id is not None:
+                self._insert_chat_handoff(
+                    conn,
+                    session_id=session_id,
+                    owner_user_id=owner_user_id,
+                    chat_id=handoff_chat_id,
+                    launch_message_id=handoff_launch_message_id,
+                    now=now,
+                )
         session = self.get_session(session_id)
         if session is None:
             raise RuntimeError("failed_to_create_research_session")
@@ -657,35 +865,56 @@ class ResearchSessionsDB:
         owner_user_id: str,
         chat_id: str,
         launch_message_id: str | None = None,
+        chat_admission_json: str | None = None,
+        chat_subject_json: str | None = None,
     ) -> ResearchChatHandoffRow:
-        now = _utc_now()
         with self._transaction() as conn:
-            conn.execute(
-                """
-                INSERT INTO research_chat_handoffs (
-                    session_id, owner_user_id, chat_id, launch_message_id,
-                    handoff_status, delivered_chat_message_id, delivered_notification_id,
-                    last_error, created_at, updated_at, delivered_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    str(owner_user_id),
-                    chat_id,
-                    launch_message_id,
-                    "pending",
-                    None,
-                    None,
-                    None,
-                    now,
-                    now,
-                    None,
-                ),
+            self._insert_chat_handoff(
+                conn,
+                session_id=session_id,
+                owner_user_id=owner_user_id,
+                chat_id=chat_id,
+                launch_message_id=launch_message_id,
+                now=_utc_now(),
+                chat_admission_json=chat_admission_json,
+                chat_subject_json=chat_subject_json,
             )
         handoff = self.get_chat_handoff(session_id)
         if handoff is None:
             raise RuntimeError("failed_to_create_research_chat_handoff")
         return handoff
+
+    @staticmethod
+    def _insert_chat_handoff(
+        conn: sqlite3.Connection,
+        *,
+        session_id: str,
+        owner_user_id: str,
+        chat_id: str,
+        launch_message_id: str | None,
+        now: str,
+        chat_admission_json: str | None = None,
+        chat_subject_json: str | None = None,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO research_chat_handoffs (
+                session_id, owner_user_id, chat_id, launch_message_id,
+                handoff_status, delivered_chat_message_id, delivered_notification_id,
+                last_error, created_at, updated_at, delivered_at, chat_admission_json, chat_subject_json
+            ) VALUES (?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?, NULL, ?, ?)
+            """,
+            (
+                session_id,
+                str(owner_user_id),
+                chat_id,
+                launch_message_id,
+                now,
+                now,
+                chat_admission_json,
+                chat_subject_json,
+            ),
+        )
 
     def get_chat_handoff(self, session_id: str) -> ResearchChatHandoffRow | None:
         with self._transaction() as conn:

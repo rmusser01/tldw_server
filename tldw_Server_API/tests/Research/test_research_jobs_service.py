@@ -167,6 +167,48 @@ def test_create_session_persists_chat_handoff_linkage(tmp_path, monkeypatch):
     assert handoff.delivered_notification_id is None
 
 
+def test_create_session_rolls_back_on_handoff_insert_failure(tmp_path, monkeypatch):
+    import sqlite3
+
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+    from tldw_Server_API.app.core.Research.service import ResearchService
+
+    path = tmp_path / "research.db"
+    jobs = _RecordingJobs()
+    service = ResearchService(research_db_path=path, outputs_dir=tmp_path / "outputs", job_manager=jobs)
+    original_connect = ResearchSessionsDB._connect
+
+    def deny_handoff_insert(action, table, *_):
+        if action == sqlite3.SQLITE_INSERT and table == "research_chat_handoffs":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def connect_with_insert_failure(db):
+        conn = original_connect(db)
+        if db.db_path == path:
+            conn.set_authorizer(deny_handoff_insert)
+        return conn
+
+    previous_user_db_base = _set_user_db_base(monkeypatch, tmp_path / "user_dbs")
+    try:
+        chat_id = _seed_chat_thread(owner_user_id="1", chat_db_path=DatabasePaths.get_chacha_db_path("1"))
+        monkeypatch.setattr(ResearchSessionsDB, "_connect", connect_with_insert_failure)
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            service.create_session(
+                owner_user_id="1",
+                query="Investigate this conversation",
+                source_policy="balanced",
+                autonomy_mode="checkpointed",
+                chat_handoff={"chat_id": chat_id},
+            )
+    finally:
+        _restore_user_db_base(previous_user_db_base)
+
+    assert ResearchSessionsDB(path).list_sessions("1") == []
+    assert jobs.created_jobs == []
+
+
 def test_get_session_returns_validated_chat_id_for_linked_run(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
     from tldw_Server_API.app.core.Research.service import ResearchService
