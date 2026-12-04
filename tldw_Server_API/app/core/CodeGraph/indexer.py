@@ -205,7 +205,10 @@ class CodeGraphIndexer:
             status = "complete"
             cached = {} if force else repository.cached_extractions([c.relative_path for c in foundation_candidates])
             languages_present = {candidate.language_id for candidate in foundation_candidates}
-            generations = {lang: extraction_generation(workspace_key, lang) for lang in languages_present}
+            generations = {
+                lang: extraction_generation(workspace_key, lang, getattr(self._extractors[lang], "extraction_version", 1))
+                for lang in languages_present
+            }
 
             for candidate in foundation_candidates:
                 if self._monotonic() - start > self._settings.max_index_seconds:
