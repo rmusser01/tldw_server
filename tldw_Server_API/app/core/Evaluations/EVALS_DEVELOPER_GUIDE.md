@@ -179,7 +179,7 @@ The manager expands matching fields in the template once and preserves unknown f
 Use `BenchmarkInput.MODEL_RESPONSE` for a generated answer so identical text in a dataset row stays literal.
 
 ```python
-# In benchmark_utils.py or separate module
+from tldw_Server_API.app.core.Evaluations.benchmark_utils import BaseEvaluation, BenchmarkInput
 
 class DialogueEvaluation(BaseEvaluation):
     """Evaluation for dialogue quality."""
@@ -260,7 +260,7 @@ evaluation_params:
 
 from typing import List, Dict, Any
 import json
-from benchmark_utils import BaseEvaluation, BenchmarkInput
+from tldw_Server_API.app.core.Evaluations.benchmark_utils import BaseEvaluation, BenchmarkInput
 
 class MathReasoningEvaluation(BaseEvaluation):
     """Evaluation for mathematical reasoning."""
