@@ -2716,7 +2716,9 @@ async def update_note(
 ) -> WorkspaceNoteResponse:
     """Update a workspace note with optimistic locking."""
     _require_workspace(db, workspace_id)
-    updates = body.model_dump(exclude_unset=True, exclude={"version"})
+    updates = body.model_dump(exclude_unset=True, exclude={"version", "keywords"})
+    if "keywords" in body.model_fields_set and "keywords_json" not in updates:
+        updates["keywords_json"] = json.dumps(body.keywords)
     try:
         note = db.workspace_store.update_workspace_note(workspace_id, note_id, updates, expected_version=body.version)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
