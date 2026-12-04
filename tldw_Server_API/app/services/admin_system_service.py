@@ -302,7 +302,7 @@ async def get_dashboard_activity(
         end_hour = now_utc.replace(minute=0, second=0, microsecond=0)
         buckets = [
             end_hour - timedelta(hours=offset)
-            for offset in range(23, -1, -1)
+            for offset in range(days * 24 - 1, -1, -1)
         ]
     else:
         end_day = now_utc.date()
@@ -354,42 +354,35 @@ async def get_dashboard_activity(
         request_values = registry.values.get("http_requests_total", [])
         for metric_value in list(request_values):
             try:
-                metric_day = datetime.fromtimestamp(
-                    metric_value.timestamp,
-                    timezone.utc,
-                ).date()
+                metric_dt = datetime.fromtimestamp(metric_value.timestamp, timezone.utc)
             except (OSError, OverflowError, ValueError):
                 continue
-            metric_dt = datetime.combine(metric_day, datetime.min.time(), tzinfo=timezone.utc)
-            if resolved_granularity == "hour":
-                try:
-                    metric_dt = datetime.fromtimestamp(
-                        metric_value.timestamp,
-                        timezone.utc,
-                    )
-                except (OSError, OverflowError, ValueError):
-                    continue
             bucket = _bucket_for_datetime(metric_dt)
             if bucket in activity_by_bucket:
                 activity_by_bucket[bucket]["requests"] += int(metric_value.value or 0)
     except Exception as exc:
         logger.warning("Admin activity request metrics unavailable: {}", exc)
         warnings.append("request_metrics_unavailable")
+    else:
+        # Even a non-full ring excludes prior processes and other workers.
+        warnings.append("request_metrics_partial")
 
     try:
         is_pg = _is_postgres_connection(db)
         if is_pg:
+            # The AuthNZ PostgreSQL schema stores UTC session times as TIMESTAMP.
+            start_utc = start_dt.replace(tzinfo=None)
             if resolved_granularity == "hour":
                 rows = await db.fetch(
                     """
-                    SELECT date_trunc('hour', created_at AT TIME ZONE 'UTC') as bucket,
+                    SELECT date_trunc('hour', created_at) as bucket,
                            COUNT(DISTINCT user_id) as active_users
                     FROM sessions
                     WHERE created_at >= $1
                     GROUP BY bucket
                     ORDER BY bucket
                     """,
-                    start_dt,
+                    start_utc,
                 )
             else:
                 rows = await db.fetch(
@@ -401,7 +394,7 @@ async def get_dashboard_activity(
                     GROUP BY bucket
                     ORDER BY bucket
                     """,
-                    start_dt,
+                    start_utc,
                 )
         else:
             if resolved_granularity == "hour":
