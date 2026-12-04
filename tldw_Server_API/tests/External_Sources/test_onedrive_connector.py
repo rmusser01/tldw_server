@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from secrets import token_urlsafe
 
 import pytest
 
@@ -235,7 +236,7 @@ async def test_onedrive_item_facets_across_reads(monkeypatch, facet, is_deleted,
 
     monkeypatch.setattr(onedrive, "afetch", fetch)
     connector = OneDriveConnector()
-    account = {"access_token": "test"}
+    account = {"access_token": token_urlsafe()}
     listing, _ = await connector.list_files(account, "root")
     changes, _, _ = await connector.list_changes(account)
     metadata = await connector.get_item_metadata(account, "report")
