@@ -7,6 +7,7 @@ const MAX_VOICES = 1_000
 const MAX_FORMATS = 64
 const MAX_LANGUAGES = 256
 const MAX_FALLBACK_TARGETS = 64
+const MAX_VOICE_ID_LENGTH = 512
 
 export type TldwTtsVoiceInfo = {
   id?: string
@@ -25,7 +26,14 @@ export type TldwTtsModelCapabilities = {
   default_format?: string
   default_voice?: string | null
   voices?: string[]
+  suggested_voices?: string[]
   requires_freeform_voice?: boolean
+  allows_manual_voice?: boolean
+  voice_catalog?: {
+    source: "configuration" | "openrouter" | "unavailable"
+    freshness: "configured" | "fresh" | "stale" | "unavailable"
+    fetched_at?: number | null
+  }
   supports_speed?: boolean
   supports_language?: boolean
   supports_target_sample_rate?: boolean
@@ -40,6 +48,15 @@ export type TldwTtsProviderCapabilities = {
   models?: string[]
   default_model?: string | null
   model_capabilities?: Record<string, TldwTtsModelCapabilities>
+  discovery?: {
+    status: "fresh" | "stale" | "disabled" | "unavailable"
+    source?: "discovery" | "stale_cache" | "static"
+    stale?: boolean
+    fetched_at?: number | null
+    fresh_until?: number | null
+    stale_until?: number | null
+    discovered_model_count?: number | null
+  }
   fallback?: {
     available?: boolean
     targets?: string[]
@@ -128,6 +145,27 @@ const copyPositiveNumber = (
   }
 }
 
+const copyNullableNonnegativeNumber = (
+  source: Record<string, unknown>,
+  target: Record<string, unknown>,
+  key: string
+) => {
+  const value = source[key]
+  if (value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0)) {
+    target[key] = value
+  }
+}
+
+const normalizeSuggestedVoices = (value: unknown): string[] => {
+  if (!Array.isArray(value) || value.length > MAX_VOICES) return []
+  const voices = value.filter((voice): voice is string =>
+    typeof voice === "string" && voice.length <= MAX_VOICE_ID_LENGTH * 2 &&
+    Boolean(voice.trim()) && Array.from(voice).length <= MAX_VOICE_ID_LENGTH &&
+    !/[\p{C}\p{Zl}\p{Zp}]/u.test(voice)
+  )
+  return Array.from(new Set(voices))
+}
+
 const normalizeVoice = (value: unknown): TldwTtsVoiceInfo | null => {
   const legacyId = cleanString(value)
   if (legacyId) return { id: legacyId, name: legacyId }
@@ -181,10 +219,25 @@ const normalizeModelCapabilities = (
         MAX_VOICES
       )
     }
+    if (hasOwn(rawCapabilities, "suggested_voices")) {
+      capabilities.suggested_voices = normalizeSuggestedVoices(rawCapabilities.suggested_voices)
+    }
+    if (isRecord(rawCapabilities.voice_catalog)) {
+      const { source, freshness } = rawCapabilities.voice_catalog
+      if (
+        (source === "configuration" || source === "openrouter" || source === "unavailable") &&
+        (freshness === "configured" || freshness === "fresh" || freshness === "stale" || freshness === "unavailable")
+      ) {
+        const catalog = { source, freshness }
+        copyNullableNonnegativeNumber(rawCapabilities.voice_catalog, catalog, "fetched_at")
+        capabilities.voice_catalog = catalog
+      }
+    }
     copyString(rawCapabilities, capabilities, "default_format")
     copyNullableString(rawCapabilities, capabilities, "default_voice")
     for (const key of [
       "requires_freeform_voice",
+      "allows_manual_voice",
       "supports_speed",
       "supports_language",
       "supports_target_sample_rate",
@@ -228,6 +281,19 @@ const normalizeProvider = (
     provider.model_capabilities = normalizeModelCapabilities(
       value.model_capabilities
     )
+  }
+
+  if (isRecord(value.discovery)) {
+    const { status, source } = value.discovery
+    if (status === "fresh" || status === "stale" || status === "disabled" || status === "unavailable") {
+      const discovery: Record<string, unknown> = { status }
+      if (source === "discovery" || source === "stale_cache" || source === "static") discovery.source = source
+      copyBoolean(value.discovery, discovery, "stale")
+      for (const key of ["fetched_at", "fresh_until", "stale_until", "discovered_model_count"]) {
+        copyNullableNonnegativeNumber(value.discovery, discovery, key)
+      }
+      provider.discovery = discovery
+    }
   }
 
   if (isRecord(value.fallback)) {

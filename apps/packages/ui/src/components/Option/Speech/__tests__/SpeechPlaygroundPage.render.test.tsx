@@ -99,6 +99,7 @@ const {
     ttsProviderDataRef: {
       current: {
         hasAudio: true,
+        catalogScope: { key: [0, null, null], revision: 0, ready: true },
         providersInfo: {
           providers: {
             browser: {
@@ -426,6 +427,7 @@ vi.mock("@/hooks/useTtsProviderData", () => ({
 const resetTtsProviderData = () => {
   ttsProviderDataRef.current = {
     hasAudio: true,
+    catalogScope: { key: [0, null, null], revision: 0, ready: true },
     providersInfo: {
       providers: {
         browser: {
@@ -1101,6 +1103,53 @@ describe("SpeechPlaygroundPage", () => {
       "No voices reported for KittenTTS"
     )
     expect(screen.getByDisplayValue("Voice catalog stays in the draft")).toBeInTheDocument()
+  })
+
+  it.each([
+    { title: "manual voice with no suggestions", manual: true, voices: [], playable: true },
+    { title: "voice outside an admin list", manual: false, voices: ["OnlyListed"], playable: false }
+  ])("handles $title for an explicit gateway", ({ manual, voices, playable }) => {
+    ttsSettingsRef.current = {
+      ...ttsSettingsRef.current, ttsProvider: "tldw", tldwTtsBackend: "openrouter",
+      tldwTtsModel: "Vendor/Exact", tldwTtsVoice: "Manual/MiXeD"
+    }
+    ttsProviderDataRef.current = {
+      ...ttsProviderDataRef.current,
+      providersInfo: { supports_explicit_backend: true, voices: {}, providers: {
+        openrouter: { models: ["Vendor/Exact"], model_capabilities: {
+          "Vendor/Exact": { allows_manual_voice: manual, voices, suggested_voices: [] }
+        } }
+      } }
+    }
+
+    render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+    fireEvent.change(screen.getByLabelText("Enter some text to hear it spoken."), {
+      target: { value: "A draft for a configured gateway" }
+    })
+
+    if (playable) {
+      expect(screen.getByTestId("tts-play-button")).toBeEnabled()
+      expect(screen.getByTestId("tts-preview-button")).toBeEnabled()
+    } else {
+      expect(screen.getByTestId("tts-play-button")).toBeDisabled()
+      expect(screen.getByTestId("tts-play-disabled-reason")).toHaveTextContent("Choose a listed voice")
+    }
+  })
+
+  it("keeps Browser TTS playable when a gateway preference is still saved", () => {
+    ttsSettingsRef.current = {
+      ...ttsSettingsRef.current, ttsProvider: "browser", tldwTtsBackend: "openrouter"
+    }
+    ttsProviderDataRef.current.providersInfo = {
+      supports_explicit_backend: true,
+      providers: { openrouter: { models: ["Vendor/Exact"] } },
+      voices: {}
+    }
+
+    render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+    fireEvent.change(screen.getByLabelText("Enter some text to hear it spoken."), { target: { value: "Local browser speech" } })
+
+    expect(screen.getByTestId("tts-play-button")).toBeEnabled()
   })
 
   it("disables ElevenLabs playback while voices and models are loading", (): void => {

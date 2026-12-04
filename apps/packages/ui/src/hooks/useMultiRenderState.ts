@@ -4,6 +4,7 @@ import {
   type TtsProviderOverrides
 } from "@/services/tts-provider"
 import type { RenderStripConfig, RenderStripState } from "@/components/Option/Speech/RenderStrip"
+import type { TldwTtsProvidersInfo } from "@/services/tldw/audio-providers"
 import {
   classifyAudioError,
   type AudioErrorClassification
@@ -61,7 +62,7 @@ const cloneConfig = (config: RenderStripConfig): RenderStripConfig => ({
   ...config
 })
 
-export const useMultiRenderState = () => {
+export const useMultiRenderState = (catalog?: TldwTtsProvidersInfo | null) => {
   const [renders, setRenders] = useState<RenderEntry[]>([])
   const [playingId, setPlayingId] = useState<string | null>(null)
   const objectUrlsRef = useRef<Map<string, string>>(new Map())
@@ -151,6 +152,9 @@ export const useMultiRenderState = () => {
 
       try {
         const overrides = configToOverrides(entry.config)
+        if (overrides.tldwBackend && overrides.tldwModel) {
+          overrides.tldwGatewayCapabilities = catalog?.providers[overrides.tldwBackend]?.model_capabilities?.[overrides.tldwModel]
+        }
         const context = await resolveTtsProviderContext(text, overrides)
 
         if (!context.supported || !context.synthesize) {
@@ -217,7 +221,7 @@ export const useMultiRenderState = () => {
         }
       }
     },
-    [renders, updateRender]
+    [catalog, renders, updateRender]
   )
 
   const generateAll = useCallback(

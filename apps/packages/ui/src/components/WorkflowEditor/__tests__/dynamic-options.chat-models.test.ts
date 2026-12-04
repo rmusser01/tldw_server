@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { useWorkflowDynamicOptions } from "../dynamic-options"
 import type { ConfigFieldSchema } from "@/types/workflow-editor"
+import { fetchTldwVoiceCatalog } from "@/services/tldw/audio-voices"
 
 const { getChatModels } = vi.hoisted(() => ({ getChatModels: vi.fn() }))
 
@@ -62,4 +63,22 @@ describe("Workflow editor chat model options (TASK-15583)", () => {
       ["gpt-user-b"]
     ])
   })
+})
+
+it("loads new workflow voice options instead of sharing an old account's in-flight request", async () => {
+  let resolveA!: (value: { id: string }[]) => void
+  vi.mocked(fetchTldwVoiceCatalog)
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveA = resolve }))
+    .mockResolvedValueOnce([{ id: "B-Voice" }])
+  const fields: ConfigFieldSchema[] = [{ key: "voice", type: "select", label: "Voice" }]
+  const { result } = renderHook(() =>
+    useWorkflowDynamicOptions({ fields, stepType: "tts", config: { provider: "openrouter" } })
+  )
+  await waitFor(() => expect(result.current.loadingByKey.voice).toBe(true))
+
+  act(() => window.dispatchEvent(new Event("tldw:auth-principal-changed")))
+  await waitFor(() => expect(result.current.optionsByKey.voice).toEqual([{ value: "B-Voice", label: "B-Voice" }]))
+
+  await act(async () => resolveA([{ id: "A-Voice" }]))
+  expect(result.current.optionsByKey.voice).toEqual([{ value: "B-Voice", label: "B-Voice" }])
 })

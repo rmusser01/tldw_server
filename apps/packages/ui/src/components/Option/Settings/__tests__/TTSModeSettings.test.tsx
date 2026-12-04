@@ -1,10 +1,14 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import * as simpleFormHook from "@/hooks/useSimpleForm"
 import { TTSModeSettings } from "../TTSModeSettings"
+
+vi.mock("@/services/recipe-persistence-uncertainty", () => ({
+  resolveRecipePersistenceOwnerView: vi.fn().mockResolvedValue(null)
+}))
 
 const {
   getTTSSettingsMock,
@@ -193,11 +197,12 @@ const renderSettings = () => {
     },
   })
 
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <TTSModeSettings />
     </QueryClientProvider>
   )
+  return { ...view, client }
 }
 
 describe("TTSModeSettings", () => {
@@ -628,7 +633,7 @@ const explicitBackendCatalog = {
 }
 
 const selectAntOption = async (label: string, option: string) => {
-  fireEvent.mouseDown(await screen.findByLabelText(label))
+  fireEvent.mouseDown(await screen.findByRole("combobox", { name: label }))
   fireEvent.click(
     await screen.findByText(option, {
       selector: ".ant-select-item-option-content"
@@ -669,9 +674,86 @@ describe("TTSModeSettings explicit backend discovery", () => {
 
     renderSettings()
 
-    expect(await screen.findByLabelText("tldw TTS model")).toBeInTheDocument()
+    await screen.findByRole("combobox", { name: "tldw TTS model" })
     expect(screen.queryByLabelText("tldw TTS backend")).not.toBeInTheDocument()
     expect(fetchTldwTtsModelsMock).toHaveBeenCalledWith(undefined)
+  })
+
+  it("offers suggestions without restricting an exact manual gateway voice in preview", async () => {
+    getTTSSettingsMock.mockResolvedValue(buildTtsSettings({
+      ttsProvider: "tldw", tldwTtsSpeed: 1.4, tldwTtsLanguage: "en"
+    }))
+    fetchTtsProvidersMock.mockResolvedValue({
+      ...explicitBackendCatalog,
+      providers: {
+        openrouter: {
+          display_name: "OpenRouter", default_model: "Vendor/Exact", models: ["Vendor/Exact"],
+          model_capabilities: {
+            "Vendor/Exact": {
+              voices: ["Default"], default_voice: "Default", suggested_voices: ["Guide"], allows_manual_voice: true,
+              supports_speed: false, supports_language: false
+            }
+          }
+        }
+      }
+    })
+    renderSettings()
+    await selectAntOption("tldw TTS backend", "OpenRouter")
+    await selectAntOption("tldw TTS voice", "Guide")
+    fireEvent.click(screen.getByRole("button", { name: "Enter a voice ID" }))
+    fireEvent.change(screen.getByLabelText("tldw TTS voice"), { target: { value: "Voice/MiXeD\u202fID" } })
+    fireEvent.click(screen.getByTestId("tts-preview-button"))
+
+    await waitFor(() => expect(synthesizeSpeechMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ backend: "openrouter", model: "Vendor/Exact", voice: "Voice/MiXeD\u202fID" })
+    ))
+    const previewOptions = synthesizeSpeechMock.mock.calls.at(-1)?.[1]
+    expect(previewOptions).not.toHaveProperty("speed")
+    expect(previewOptions).not.toHaveProperty("language")
+  })
+
+  it("does not reroute a saved gateway preview when provider discovery fails", async () => {
+    getTTSSettingsMock.mockResolvedValue(buildTtsSettings({
+      ttsProvider: "tldw", tldwTtsBackend: "openrouter", tldwTtsModel: "Vendor/Exact", tldwTtsVoice: "ExactVoice"
+    }))
+    fetchTtsProvidersMock.mockRejectedValue(new Error("catalog temporarily offline"))
+    renderSettings()
+
+    await screen.findByText(/Unable to load tldw voices\/models/)
+    fireEvent.click(screen.getByTestId("tts-preview-button"))
+
+    expect(synthesizeSpeechMock).not.toHaveBeenCalled()
+  })
+
+  it("keeps a draft through static-only discovery and reconciles after a fresh refresh", async () => {
+    getTTSSettingsMock.mockResolvedValue(buildTtsSettings({
+      ttsProvider: "tldw", tldwTtsBackend: "openrouter", tldwTtsModel: "Vendor/Remembered", tldwTtsVoice: "CustomVoice"
+    }))
+    const infoFor = (status: "fresh" | "unavailable", models: string[]) => ({
+      supports_explicit_backend: true,
+      providers: { openrouter: {
+        display_name: "OpenRouter", models, default_model: "Vendor/Default", discovery: { status },
+        model_capabilities: {
+          "Vendor/Remembered": { allows_manual_voice: true },
+          "Vendor/Default": { default_voice: "DefaultVoice", voices: ["DefaultVoice"], allows_manual_voice: false }
+        }
+      } },
+      voices: {}
+    })
+    fetchTtsProvidersMock.mockResolvedValue(infoFor("fresh", ["Vendor/Default", "Vendor/Remembered"]))
+    const { client } = renderSettings()
+    fireEvent.change(await screen.findByRole("textbox", { name: "tldw TTS voice" }), { target: { value: "NewDraft" } })
+
+    fetchTtsProvidersMock.mockResolvedValue(infoFor("unavailable", ["Vendor/Default"]))
+    await act(async () => { await client.refetchQueries({ queryKey: ["tldw-tts-providers"] }) })
+    expect(screen.getByRole("textbox", { name: "tldw TTS voice" })).toHaveValue("NewDraft")
+
+    fetchTtsProvidersMock.mockResolvedValue(infoFor("fresh", ["Vendor/Default"]))
+    await act(async () => { await client.refetchQueries({ queryKey: ["tldw-tts-providers"] }) })
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "tldw TTS voice" })).not.toBeInTheDocument())
+    expect(screen.queryByRole("button", { name: "Enter a voice ID" })).not.toBeInTheDocument()
+    expect(screen.getByText("DefaultVoice")).toBeInTheDocument()
   })
 
   it("ignores a saved explicit backend when connected to an older server", async () => {
@@ -691,7 +773,7 @@ describe("TTSModeSettings explicit backend discovery", () => {
 
     renderSettings()
 
-    expect(await screen.findByLabelText("tldw TTS model")).toBeInTheDocument()
+    await screen.findByRole("combobox", { name: "tldw TTS model" })
     await waitFor(() => {
       expect(fetchTldwTtsModelsMock).toHaveBeenCalledWith(undefined)
     })

@@ -228,6 +228,7 @@ vi.mock("@/hooks/useTtsProviderData", () => ({
   },
   useTtsProviderData: () => ({
     hasAudio: true,
+    catalogScope: { key: [0, null, null], revision: 0, ready: true },
     providersInfo: {
       providers: {
         browser: {

@@ -1,17 +1,17 @@
 import React from "react"
 import { Button, Input, Modal, Tag, Tooltip, Typography, Collapse, Empty, Spin } from "antd"
 import { Play, Search, Volume2 } from "lucide-react"
-import { useQuery } from "@tanstack/react-query"
-import {
-  fetchTtsProviders,
-  type TldwTtsProvidersInfo,
-  type TldwTtsVoiceInfo,
-  type TldwTtsProviderCapabilities
+import { runTtsCatalogAction, useTtsCatalogScope, useTtsProvidersCatalog } from "@/hooks/useTtsCatalogScope"
+import type {
+  TldwTtsProvidersInfo,
+  TldwTtsVoiceInfo,
+  TldwTtsProviderCapabilities
 } from "@/services/tldw/audio-providers"
 import { PROVIDER_REGISTRY } from "@/utils/provider-registry"
 import { OPENAI_TTS_VOICES } from "@/hooks/useTtsProviderData"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { normalizeTtsProviderKey } from "@/services/tldw/tts-provider-keys"
+import { gatewayModelVoiceIds, gatewayPreviewFormat, isTtsGatewayBackend } from "@/services/tldw/tts-catalog-voices"
 
 const { Text } = Typography
 
@@ -26,8 +26,11 @@ type VoicePickerModalProps = {
   open: boolean
   onClose: () => void
   onSelect: (selection: VoiceSelection) => void
-  /** Current server provider info (passed to avoid duplicate queries) */
+  /** Null means the parent owns loading; undefined enables standalone discovery. */
   providersInfo?: TldwTtsProvidersInfo | null
+  providersLoading?: boolean
+  backend?: string
+  model?: string
   allowFallback?: boolean
 }
 
@@ -37,13 +40,17 @@ const MAX_RECENT = 5
 const getRecentVoices = (): VoiceSelection[] => {
   try {
     const stored = localStorage.getItem(RECENT_VOICES_KEY)
-    return stored ? JSON.parse(stored) : []
+    const parsed = stored ? JSON.parse(stored) : []
+    return Array.isArray(parsed)
+      ? parsed.filter((entry) => entry && !isTtsGatewayBackend(entry.backend))
+      : []
   } catch {
     return []
   }
 }
 
 const saveRecentVoice = (selection: VoiceSelection) => {
+  if (isTtsGatewayBackend(selection.backend)) return
   try {
     const existing = getRecentVoices()
     const filtered = existing.filter(
@@ -67,6 +74,7 @@ type ProviderGroup = {
   label: string
   category: "local" | "cloud"
   caps?: TldwTtsProviderCapabilities
+  previewFormat?: "mp3" | "wav" | null
   voices: TldwTtsVoiceInfo[]
 }
 
@@ -86,21 +94,32 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
   onClose,
   onSelect,
   providersInfo: externalProvidersInfo,
+  providersLoading = false,
+  backend: selectedBackend,
+  model: selectedModel,
   allowFallback = true
 }) => {
   const [searchQuery, setSearchQuery] = React.useState("")
   const [previewingVoice, setPreviewingVoice] = React.useState<string | null>(null)
   const previewAudioRef = React.useRef<HTMLAudioElement | null>(null)
   const previewBlobUrlRef = React.useRef<string | null>(null)
+  const pendingPreview = React.useRef<AbortController | null>(null)
+  const stopPreview = React.useCallback(() => {
+    pendingPreview.current?.abort()
+    pendingPreview.current = null
+    previewAudioRef.current?.pause()
+    previewAudioRef.current = null
+    if (previewBlobUrlRef.current) {
+      URL.revokeObjectURL(previewBlobUrlRef.current)
+      previewBlobUrlRef.current = null
+    }
+  }, [])
 
-  // Fetch providers if not passed externally
-  const { data: fetchedProvidersInfo, isLoading } = useQuery<TldwTtsProvidersInfo | null>({
-    queryKey: ["tldw-tts-providers-picker"],
-    queryFn: () => fetchTtsProviders(),
-    enabled: open && !externalProvidersInfo
-  })
-
-  const providersInfo = externalProvidersInfo || fetchedProvidersInfo
+  const standalone = externalProvidersInfo === undefined
+  const catalogScope = useTtsCatalogScope(open && standalone)
+  const { data: fetchedProvidersInfo, isLoading: fetchingProviders } = useTtsProvidersCatalog(catalogScope)
+  const isLoading = standalone ? open && (!catalogScope.ready || fetchingProviders) : providersLoading
+  const providersInfo = standalone ? fetchedProvidersInfo : externalProvidersInfo
 
   const recentVoices = open ? getRecentVoices() : []
 
@@ -141,20 +160,20 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
         // Skip if already handled
         if (normalizedKey === "browser" || normalizedKey === "openai") continue
 
-        const provVoices = voices[provKey] || voices[normalizedKey] || []
+        const explicit = providersInfo.supports_explicit_backend === true
+        const chosenModel = explicit && provKey === selectedBackend && selectedModel && caps.models?.includes(selectedModel)
+          ? selectedModel
+          : caps.default_model || caps.models?.[0] || (explicit ? undefined : normalizedKey)
+        const gateway = explicit && isTtsGatewayBackend(provKey)
+        const modelCaps = chosenModel ? caps.model_capabilities?.[chosenModel] : undefined
+        const provVoices = gateway && caps.model_capabilities
+          ? gatewayModelVoiceIds(modelCaps).map((id) => ({ id, name: id }))
+          : voices[provKey] || voices[normalizedKey] || []
         groups.push({
           key: provKey,
           providerKey: normalizedKey,
-          backend:
-            providersInfo.supports_explicit_backend === true
-              ? provKey
-              : undefined,
-          model:
-            caps.default_model ||
-            caps.models?.[0] ||
-            (providersInfo.supports_explicit_backend === true
-              ? undefined
-              : normalizedKey),
+          backend: explicit ? provKey : undefined,
+          model: chosenModel,
           label:
             caps.display_name ||
             caps.provider_name ||
@@ -162,13 +181,14 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
             provKey,
           category: categorizeProvider(normalizedKey),
           caps,
+          previewFormat: gateway ? gatewayPreviewFormat(modelCaps) : undefined,
           voices: provVoices
         })
       }
     }
 
     return groups
-  }, [providersInfo])
+  }, [providersInfo, selectedBackend, selectedModel])
 
   // Filter groups by search
   const filteredGroups = React.useMemo(() => {
@@ -214,11 +234,14 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
     const providerKey = group.providerKey
     if (previewingVoice === voiceId) {
       // Stop preview
-      previewAudioRef.current?.pause()
+      stopPreview()
       setPreviewingVoice(null)
       return
     }
 
+    stopPreview()
+    const pending = new AbortController()
+    pendingPreview.current = pending
     setPreviewingVoice(voiceId)
     try {
       // Use preview_url if available
@@ -251,51 +274,47 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
         return
       }
 
-      const result = await tldwClient.synthesizeSpeechDetailed(
+      const format = group.previewFormat ?? "mp3"
+      const result = await runTtsCatalogAction(catalogScope.revision, (signal) => tldwClient.synthesizeSpeechDetailed(
         "Hello, this is a voice preview.",
         {
           model: model || "tts-1",
           voice: voiceId,
-          responseFormat: "mp3",
+          responseFormat: format,
           backend: group.backend,
-          allowFallback: group.backend ? allowFallback : undefined
+          requireExplicitBackend: Boolean(group.backend),
+          allowFallback: group.backend ? allowFallback : undefined,
+          signal
         }
-      )
-      const blob = new Blob([result.buffer], { type: "audio/mpeg" })
+      ), pending.signal)
+      pending.signal.throwIfAborted()
+      const blob = new Blob([result.buffer], { type: format === "wav" ? "audio/wav" : "audio/mpeg" })
       const url = URL.createObjectURL(blob)
       // Track blob URL so cleanup effect can revoke it if modal closes during playback
       previewBlobUrlRef.current = url
       const audio = new Audio(url)
       previewAudioRef.current = audio
       audio.onended = () => {
-        setPreviewingVoice(null)
-        URL.revokeObjectURL(url)
-        previewBlobUrlRef.current = null
+        if (!pending.signal.aborted) {
+          stopPreview()
+          setPreviewingVoice(null)
+        }
       }
-      audio.onerror = () => {
-        setPreviewingVoice(null)
-        URL.revokeObjectURL(url)
-        previewBlobUrlRef.current = null
-      }
+      audio.onerror = audio.onended
       await audio.play()
     } catch {
-      setPreviewingVoice(null)
+      if (!pending.signal.aborted) setPreviewingVoice(null)
     }
   }
 
-  // Cleanup preview audio on close
+  // Closing or changing accounts retires any preview from the previous catalog.
   React.useEffect(() => {
-    if (!open) {
-      previewAudioRef.current?.pause()
+    if (!open) setSearchQuery("")
+    return () => {
+      stopPreview()
       setPreviewingVoice(null)
-      setSearchQuery("")
-      // Revoke any outstanding preview blob URL to prevent memory leak
-      if (previewBlobUrlRef.current) {
-        URL.revokeObjectURL(previewBlobUrlRef.current)
-        previewBlobUrlRef.current = null
-      }
     }
-  }, [open])
+  }, [open, catalogScope.revision, stopPreview])
 
   const renderVoiceList = (group: ProviderGroup) => (
     <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
@@ -335,11 +354,12 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
               </Tag>
             )}
             {/* Preview button */}
-            <Tooltip title={isActive ? "Stop preview" : "Preview voice"}>
+            <Tooltip title={group.previewFormat === null && !voice.preview_url ? "This model does not support MP3 or WAV preview." : isActive ? "Stop preview" : "Preview voice"}>
               <Button
                 type="text"
                 size="small"
                 loading={isActive}
+                disabled={group.previewFormat === null && !voice.preview_url}
                 icon={<Play className="h-3 w-3" />}
                 onClick={(e) => {
                   e.stopPropagation()
@@ -362,6 +382,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
           {title}
         </Text>
         <Collapse
+          key={JSON.stringify(groups.map((group) => group.key))}
           ghost
           defaultActiveKey={groups.map((g) => g.key)}
           items={groups.map((group) => ({

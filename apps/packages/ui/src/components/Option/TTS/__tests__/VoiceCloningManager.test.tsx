@@ -2,13 +2,17 @@
 
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { TldwTtsProvidersInfo } from "@/services/tldw/audio-providers"
 import { expectInsideDesignSystemAlert } from "@/test-utils/designSystemAlert"
 import { VoiceCloningManager } from "../VoiceCloningManager"
+
+vi.mock("@/services/recipe-persistence-uncertainty", () => ({
+  resolveRecipePersistenceOwnerView: vi.fn().mockResolvedValue(null)
+}))
 
 const mocks = vi.hoisted(() => ({
   listCustomVoices: vi.fn(),
@@ -138,6 +142,22 @@ describe("VoiceCloningManager", () => {
       buffer: new ArrayBuffer(8),
       fallbackUsed: false
     })
+  })
+
+  it("retires the displayed custom-voice list on an account switch", async () => {
+    let resolveB!: (voices: typeof customVoice[]) => void
+    mocks.listCustomVoices.mockResolvedValueOnce([customVoice]).mockImplementationOnce(
+      () => new Promise((resolve) => { resolveB = resolve })
+    )
+    renderVoiceCloningManager()
+    expect(await screen.findByText("Lab voice")).toBeInTheDocument()
+
+    act(() => window.dispatchEvent(new Event("tldw:auth-principal-changed")))
+    expect(screen.queryByText("Lab voice")).not.toBeInTheDocument()
+    await waitFor(() => expect(mocks.listCustomVoices).toHaveBeenCalledTimes(2))
+    await act(async () => resolveB([{ ...customVoice, voice_id: "B-voice", name: "New account voice" }]))
+
+    expect(await screen.findByText("New account voice")).toBeInTheDocument()
   })
 
   it("sanitizes upload failure notifications", async () => {

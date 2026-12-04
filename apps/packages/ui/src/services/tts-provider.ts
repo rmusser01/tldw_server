@@ -23,6 +23,7 @@ import { markdownToText } from "@/utils/markdown-to-text"
 import { generateSpeech } from "@/services/elevenlabs"
 import { generateOpenAITTS } from "@/services/openai-tts"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import type { TldwTtsModelCapabilities } from "@/services/tldw/audio-providers"
 import { inferProviderFromModel } from "@/utils/provider-registry"
 import {
   TTS_PROVIDER_VALUES,
@@ -39,6 +40,7 @@ export type TtsProviderOverrides = {
   tldwModel?: string
   tldwVoice?: string
   tldwBackend?: string
+  tldwGatewayCapabilities?: Pick<TldwTtsModelCapabilities, "supports_speed" | "supports_language">
   tldwAllowFallback?: boolean
   tldwResponseFormat?: string
   tldwSpeed?: number
@@ -326,6 +328,7 @@ export const resolveTtsProviderContext = async (
       ? overrides.tldwBackend
       : await getTldwTTSBackend()
   const requestedBackend = String(backendPreference || "").trim()
+  const gatewayCaps = requestedBackend ? overrides?.tldwGatewayCapabilities : undefined
   const allowFallback = overrides?.tldwAllowFallback ?? true
   const baseModel = await getTldwTTSModel()
   const baseVoice = await getTldwTTSVoice()
@@ -371,11 +374,12 @@ export const resolveTtsProviderContext = async (
         model,
         voice,
         responseFormat,
-        speed,
-        language,
+        ...(!gatewayCaps || gatewayCaps.supports_speed ? { speed } : {}),
+        ...(!gatewayCaps || gatewayCaps.supports_language ? { language } : {}),
         normalizationOptions,
         extraParams,
         backend: requestedBackend || undefined,
+        requireExplicitBackend: Boolean(gatewayCaps),
         allowFallback,
         stream: false,
         signal: options?.signal

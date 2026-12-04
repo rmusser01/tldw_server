@@ -1,8 +1,14 @@
-import { render, screen } from "@testing-library/react"
+import { useState } from "react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { TtsVoiceTab } from "../TtsVoiceTab"
 import { TtsOutputTab } from "../TtsOutputTab"
 import { TtsAdvancedTab } from "../TtsAdvancedTab"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
+
+vi.mock("@/services/tldw/TldwApiClient", () => ({
+  tldwClient: { synthesizeSpeechDetailed: vi.fn().mockRejectedValue(new Error("fixture audio unavailable")) }
+}))
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -11,6 +17,21 @@ vi.mock("react-i18next", () => ({
 }))
 
 describe("TtsVoiceTab", () => {
+  it("sends the manually entered voice to the selected gateway unchanged", async () => {
+    function Harness() {
+      const [voice, setVoice] = useState("Guide")
+      return <TtsVoiceTab provider="tldw" backend="openrouter" model="Vendor/Exact" voice={voice} previewFormat="wav"
+        allowsManualVoice onVoiceChange={setVoice} onProviderChange={vi.fn()} onModelChange={vi.fn()}
+        modelOptions={[]} voiceOptions={[{ label: "Guide", value: "Guide" }]} focusField={null} onFocusHandled={vi.fn()} />
+    }
+    render(<Harness />)
+    fireEvent.click(screen.getByRole("button", { name: "Enter a voice ID" }))
+    fireEvent.change(screen.getByRole("textbox", { name: "Voice" }), { target: { value: "Exact/VOICE" } })
+    fireEvent.click(screen.getByRole("button", { name: "Preview voice" }))
+    await waitFor(() => expect(tldwClient.synthesizeSpeechDetailed).toHaveBeenCalledWith(
+      expect.any(String), expect.objectContaining({ backend: "openrouter", model: "Vendor/Exact", voice: "Exact/VOICE", responseFormat: "wav" })
+    ))
+  })
   it("forwards unavailable-provider guidance to preview", () => {
     render(<TtsVoiceTab provider="tldw" model="kitten" voice="Bella" previewDisabledReason="Configure a provider in Speech Settings." onProviderChange={vi.fn()} onModelChange={vi.fn()} onVoiceChange={vi.fn()} modelOptions={[]} voiceOptions={[]} focusField={null} onFocusHandled={vi.fn()} />)
     expect(screen.getByRole("button", { name: "Preview voice" })).toBeDisabled()

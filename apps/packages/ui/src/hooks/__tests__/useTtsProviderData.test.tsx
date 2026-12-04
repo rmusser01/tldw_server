@@ -1,6 +1,6 @@
 import React from "react"
 import { describe, expect, it, vi, beforeEach } from "vitest"
-import { renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useTtsProviderData } from "@/hooks/useTtsProviderData"
 import { getModels, getVoices } from "@/services/elevenlabs"
@@ -10,6 +10,11 @@ import {
   type TldwTtsProvidersInfo
 } from "@/services/tldw/audio-providers"
 import { fetchTldwVoiceCatalog } from "@/services/tldw/audio-voices"
+import { resolveRecipePersistenceOwnerView } from "@/services/recipe-persistence-uncertainty"
+
+vi.mock("@/services/recipe-persistence-uncertainty", () => ({
+  resolveRecipePersistenceOwnerView: vi.fn().mockResolvedValue(null)
+}))
 
 vi.mock("@/hooks/useServerCapabilities", () => ({
   useServerCapabilities: () => ({
@@ -59,7 +64,31 @@ describe("useTtsProviderData", () => {
     vi.mocked(fetchTtsProviders).mockResolvedValue(null)
     vi.mocked(fetchTldwTtsModels).mockResolvedValue([])
     vi.mocked(fetchTldwVoiceCatalog).mockResolvedValue([])
+    vi.mocked(resolveRecipePersistenceOwnerView).mockResolvedValue(null)
   })
+
+  it.each(["principal", "connection"])(
+    "rejects a retired provider response on a %s change, even with no owner view",
+    async (change) => {
+      let resolveOld!: (value: TldwTtsProvidersInfo) => void
+      vi.mocked(fetchTtsProviders)
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve }))
+        .mockResolvedValue({ providers: { openrouter: { models: ["B/Only"] } }, voices: {} })
+      const { wrapper } = buildHarness()
+      const { result } = renderHook(() => useTtsProviderData({ provider: "tldw" }), { wrapper })
+      await waitFor(() => expect(fetchTtsProviders).toHaveBeenCalledTimes(1))
+
+      act(() => {
+        window.dispatchEvent(change === "principal"
+          ? new Event("tldw:auth-principal-changed")
+          : new CustomEvent("tldw:config-updated", { detail: { authorityChanged: true } }))
+      })
+      await waitFor(() => expect(result.current.providersInfo?.providers.openrouter.models).toEqual(["B/Only"]))
+
+      await act(async () => resolveOld({ providers: { openrouter: { models: ["A/Only"] } }, voices: {} }))
+      expect(result.current.providersInfo?.providers.openrouter.models).toEqual(["B/Only"])
+    }
+  )
 
   it("loads ElevenLabs metadata with a bounded timeout", async () => {
     vi.mocked(getVoices).mockResolvedValue([
@@ -152,12 +181,12 @@ describe("useTtsProviderData", () => {
         .map((query) => query.queryKey)
     ).toEqual(
       expect.arrayContaining([
-        ["tldw-tts-models", "gateway:Company"],
-        [
+        expect.arrayContaining(["tldw-tts-models", "gateway:Company"]),
+        expect.arrayContaining([
           "tldw-voice-catalog",
           "gateway:Company",
           "Vendor/Exact-Case"
-        ]
+        ])
       ])
     )
   })

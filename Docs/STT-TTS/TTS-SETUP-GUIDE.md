@@ -88,6 +88,13 @@ suggestions and leaves manual entry available. The configured default remains
 separate. Named gateways and custom discovery destinations use configured voice
 metadata only.
 
+Settings and the Speech Playground voice inspector show the selected model's
+listed choices. Use **Enter a voice ID** when manual entry is allowed; IDs are
+case-sensitive. A partial catalog refresh leaves your current selection in
+place. The inspector and voice picker use an available MP3 or WAV format for
+gateway previews. Settings will not preview a saved gateway as a legacy provider
+when the catalog fails to load.
+
 Set the gateway's native formats to those the upstream accepts for the chosen
 model. The [OpenRouter speech models catalog](https://openrouter.ai/docs/guides/overview/multimodal/tts#model-discovery)
 can help check published native formats; some models accept PCM or WAV and do

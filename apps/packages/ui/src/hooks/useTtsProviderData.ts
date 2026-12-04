@@ -1,12 +1,9 @@
 import { useQuery } from "@tanstack/react-query"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useServerOnline } from "@/hooks/useServerOnline"
+import { readTtsCatalog, useTtsCatalogScope, useTtsProvidersCatalog } from "@/hooks/useTtsCatalogScope"
 import { getModels, getVoices, type Model, type Voice } from "@/services/elevenlabs"
-import {
-  fetchTtsProviders,
-  type TldwTtsProvidersInfo,
-  type TldwTtsVoiceInfo
-} from "@/services/tldw/audio-providers"
+import type { TldwTtsVoiceInfo } from "@/services/tldw/audio-providers"
 import { fetchTldwTtsModels, type TldwTtsModel } from "@/services/tldw/audio-models"
 import { fetchTldwVoiceCatalog } from "@/services/tldw/audio-voices"
 import { toServerTtsProviderKey } from "@/services/tldw/tts-provider-keys"
@@ -64,11 +61,8 @@ export const useTtsProviderData = ({
     !capsLoading &&
     Boolean(capabilities?.hasTts ?? capabilities?.hasAudio)
 
-  const { data: providersInfo } = useQuery<TldwTtsProvidersInfo | null>({
-    queryKey: ["tldw-tts-providers"],
-    queryFn: () => fetchTtsProviders(),
-    enabled: hasAudio
-  })
+  const catalogScope = useTtsCatalogScope(hasAudio)
+  const { data: providersInfo, isLoading: providersLoading } = useTtsProvidersCatalog(catalogScope)
 
   const explicitBackend =
     providersInfo?.supports_explicit_backend === true && backend
@@ -76,9 +70,10 @@ export const useTtsProviderData = ({
       : undefined
 
   const { data: tldwTtsModels } = useQuery<TldwTtsModel[]>({
-    queryKey: ["tldw-tts-models", explicitBackend],
-    queryFn: () => fetchTldwTtsModels(explicitBackend),
-    enabled: hasAudio
+    queryKey: ["tldw-tts-models", ...catalogScope.key, explicitBackend],
+    queryFn: () => readTtsCatalog(catalogScope.revision, () => fetchTldwTtsModels(explicitBackend)),
+    enabled: catalogScope.ready,
+    placeholderData: undefined
   })
 
   const catalogProvider = explicitBackend
@@ -89,8 +84,8 @@ export const useTtsProviderData = ({
   const catalogModel = explicitBackend ? model : undefined
 
   const { data: tldwVoiceCatalog } = useQuery<TldwTtsVoiceInfo[]>({
-    queryKey: ["tldw-voice-catalog", catalogProvider, catalogModel],
-    queryFn: async () => {
+    queryKey: ["tldw-voice-catalog", ...catalogScope.key, catalogProvider, catalogModel],
+    queryFn: () => readTtsCatalog(catalogScope.revision, async () => {
       if (!catalogProvider) return []
       const voices = await fetchTldwVoiceCatalog(
         catalogProvider,
@@ -99,13 +94,14 @@ export const useTtsProviderData = ({
       return voices.map((v) => ({
         id: v.voice_id || v.id || v.name,
         name: v.name || v.voice_id || v.id,
-        language: (v as any)?.language,
-        gender: (v as any)?.gender,
+        language: v.language,
+        gender: v.gender,
         description: v.description,
-        preview_url: (v as any)?.preview_url
+        preview_url: v.preview_url
       })) as TldwTtsVoiceInfo[]
-    },
-    enabled: hasAudio && provider === "tldw" && Boolean(catalogProvider)
+    }),
+    enabled: catalogScope.ready && provider === "tldw" && Boolean(catalogProvider),
+    placeholderData: undefined
   })
 
   const {
@@ -134,6 +130,8 @@ export const useTtsProviderData = ({
     hasAudio,
     ffmpegAvailable: capabilities?.ffmpegAvailable ?? null,
     providersInfo,
+    providersLoading: hasAudio && (!catalogScope.ready || providersLoading),
+    catalogScope,
     tldwTtsModels,
     tldwVoiceCatalog,
     elevenLabsData,

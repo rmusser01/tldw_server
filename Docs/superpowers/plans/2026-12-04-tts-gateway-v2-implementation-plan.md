@@ -70,8 +70,10 @@ governs server-owned presets. No existing ADR is superseded.
 
 ## Task 1: Stage 1 — Discover OpenRouter voices and preserve admin overlays
 
-**Status** In progress (TASK-13140.2). Backend catalog and compatibility
-projection implemented. UI normalization, scoped queries, and controls are next.
+**Status** Complete (TASK-13140.2). Backend and shared UI changes verified with
+276 gateway tests and 211 targeted UI tests. Independent review findings were
+addressed. Full UI typecheck introduced no diagnostics over the pre-change
+baseline; 12 existing unrelated test-fixture diagnostics remain.
 
 **Goal and success criteria** One official OpenRouter model refresh exposes
 advisory voice choices for authorized models without changing existing voice
@@ -158,7 +160,7 @@ UI data. Task 3 uses it to decide whether a missing model can be reconciled.
   `suggested_voices` came from the official response; never inject the default there.
   Keep nonempty configured voice lists enforced by `gateway_preflight.py`
   and `gateway_execution.py`. Discovery supplies suggestions only.
-- [ ] **Wire and verify the UI.** Extend `normalizeModelCapabilities` for the
+- [x] **Wire and verify the UI.** Extend `normalizeModelCapabilities` for the
   additive fields, preserve per-backend discovery status and timestamps, and
   accept existing responses without them. In tests,
   render a discovered catalog with manual entry enabled, type a mixed-case ID,
@@ -175,7 +177,11 @@ UI data. Task 3 uses it to decide whether a missing model can be reconciled.
   options to the existing per-credential cache policy in `dynamic-options.ts`.
   Test a pending A result after switching to B in the provider hook, picker and
   workflow choices; test HTTP 200 static-only response then fresh recovery without
-  resetting the draft on the static response. Re-run the
+  resetting the draft on the static response. Check a freeform-only model can play,
+  a configured-only model requires a listed voice, and Browser TTS ignores a saved
+  gateway. Verify a preview uses a playable advertised format and sends only supported
+  optional fields. A retired account or failed explicit-backend negotiation must
+  produce no preview POST. Re-run the
   RED command, the properties and gateway preflight suites, and these UI tests.
 
   ```bash
@@ -189,7 +195,7 @@ UI data. Task 3 uses it to decide whether a missing model can be reconciled.
     src/hooks/__tests__/useTtsProviderData.test.tsx)
   ```
 
-- [ ] **Document and commit.** Update
+- [x] **Document and commit.** Update
   `Docs/STT-TTS/TTS-SETUP-GUIDE.md` and `Docs/API-related/TTS_API.md` with
   list precedence and manual-entry behavior. Run Bandit on the touched Python
   modules, review the diff, and commit `feat(tts): discover OpenRouter voices`.

@@ -118,6 +118,18 @@ describe('tts provider read-along synthesis', () => {
     expect(getTldwTTSBackend).not.toHaveBeenCalled()
   })
 
+  it('does not reapply saved speed and language to a gateway model that rejects them', async () => {
+    const context = await resolveTtsProviderContext('hello', {
+      provider: 'tldw', tldwBackend: 'openrouter', tldwModel: 'Vendor/Exact',
+      tldwVoice: 'ExactVoice', tldwSpeed: 1.4, tldwLanguage: 'en',
+      tldwGatewayCapabilities: { supports_speed: false, supports_language: false }
+    })
+    await context.synthesize?.('hello')
+    const options = vi.mocked(tldwClient.synthesizeSpeechDetailed).mock.calls.at(-1)?.[1]
+    expect(options).not.toHaveProperty('speed')
+    expect(options).not.toHaveProperty('language')
+  })
+
   it('passes the stored backend with an explicit fallback default', async () => {
     vi.mocked(getTldwTTSBackend).mockResolvedValueOnce('openrouter')
     const context = await resolveTtsProviderContext('hello', {
