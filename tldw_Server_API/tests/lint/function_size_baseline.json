@@ -69,11 +69,6 @@
     "params": 4,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.character_messages:get_chat_messages": {
-    "lines": 373,
-    "params": 15,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.chat_documents:generate_document": {
     "lines": 466,
     "params": 5,
@@ -285,7 +280,7 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Chat.history_context:build_context_and_messages": {
-    "lines": 805,
+    "lines": 723,
     "params": 8,
     "reason": "moved from tldw_Server_API.app.core.Chat.chat_service:build_context_and_messages (TASK-13950.25 PR J)"
   },
@@ -341,11 +336,6 @@
   },
   "tldw_Server_API.app.core.DB_Management.Kanban_DB:KanbanDB._get_schema_sql": {
     "lines": 318,
-    "params": 1,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.DB_Management.Personalization_DB:PersonalizationDB._ensure_schema": {
-    "lines": 339,
     "params": 1,
     "reason": null
   },
@@ -527,11 +517,6 @@
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib:speech_to_text": {
     "lines": 477,
     "params": 19,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Parakeet_Core_Streaming.ws_server:websocket_parakeet_core": {
-    "lines": 305,
-    "params": 2,
     "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Books.Book_Processing_Lib:_process_markup_or_plain_text": {

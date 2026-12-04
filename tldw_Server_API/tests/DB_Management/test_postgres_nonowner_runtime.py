@@ -192,6 +192,33 @@ def test_migrated_chacha_supports_nonowner_runtime_as_connected_control(migrated
         db.close_all_connections()
 
 
+def test_migrated_chat_runtime_requires_order_writer_grants_and_respects_document_rls(migrated_runtime):
+    """Use the real DML-only role for both Chat storage contracts."""
+    f = migrated_runtime
+    db = CharactersRAGDB(":memory:", client_id="101", owner_user_id="101", backend=f.backend)
+    try:
+        conversation = db.add_conversation({"title": "Migrated document chat"})
+        store = db.conversation_store
+        record = store.document_chat_record(db.get_conversation_by_id(conversation))
+        store.attach_document_chat(conversation, owner_id="101", media_uuid="doc", expected_record=record)
+        message = db.add_message({"conversation_id": conversation, "sender": "user", "content": "Saved question"})
+        assert store.get_document_chat_link(conversation, owner_id="101", media_uuid="doc") is not None
+        assert f.backend.execute(
+            "SELECT EXISTS(SELECT 1 FROM message_insertion_order WHERE message_id = %s)", (message,),
+        ).scalar
+        with scoped_context(user_id=202, org_ids=[], team_ids=[], is_admin=False):
+            assert not f.backend.execute(
+                "SELECT EXISTS(SELECT 1 FROM document_chat_links WHERE conversation_id = %s)", (conversation,),
+            ).scalar
+    finally:
+        db.close_connection()
+
+    with f.admin.transaction() as connection:
+        connection.execute(sql.SQL("REVOKE INSERT ON message_insertion_order FROM {}").format(sql.Identifier(f.role)))
+    with pytest.raises(CharactersRAGDBError, match="schema owner.*message insertion order"):
+        CharactersRAGDB(":memory:", client_id="101", owner_user_id="101", backend=f.backend)
+
+
 @pytest.mark.parametrize("table", ["schema_version", "db_schema_version", "chacha_schema_migration_progress"])
 def test_runtime_cannot_publish_migration_completion(migrated_runtime, table):
     """A DML runtime cannot forge the version trusted by catalog validation."""

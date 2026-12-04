@@ -24,11 +24,17 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 
 
-async def _require_billing_schema() -> None:
+async def _require_billing_schema() -> _billing_repo.AuthnzBillingRepo:
     """The OSS AuthNZ migrations intentionally omit the hosted billing tables."""
-    repo = _billing_repo.AuthnzBillingRepo(await _database.get_db_pool())
-    if not await repo.has_admin_billing_tables():
+    try:
+        repo = _billing_repo.AuthnzBillingRepo(await _database.get_db_pool())
+        has_schema = await repo.has_admin_billing_tables()
+    except Exception:
+        logger.error("Billing schema check failed")
+        raise
+    if not has_schema:
         raise HTTPException(status_code=404, detail="Billing is not available on this server.")
+    return repo
 
 
 router = APIRouter(
@@ -163,6 +169,7 @@ def _subscription_to_response_item(sub: dict[str, Any], now: datetime) -> dict[s
 @router.get("/overview")
 async def get_billing_overview(
     principal: AuthPrincipal = Depends(get_auth_principal),
+    billing_repo: _billing_repo.AuthnzBillingRepo = Depends(_require_billing_schema),
 ) -> dict[str, Any]:
     """Subscription counts by status plus monthly recurring revenue.
 
@@ -171,8 +178,6 @@ async def get_billing_overview(
     - active_subscriptions / canceled_subscriptions / past_due_subscriptions: counts
     """
     try:
-        pool = await _database.get_db_pool()
-        billing_repo = _billing_repo.AuthnzBillingRepo(db_pool=pool)
         return await billing_repo.get_overview()
     except Exception:
         logger.error("get_billing_overview failed")
@@ -185,6 +190,7 @@ async def list_subscriptions(
     limit: int = Query(100, ge=1, le=500, description="Page size"),
     offset: int = Query(0, ge=0, description="Page offset"),
     principal: AuthPrincipal = Depends(get_auth_principal),
+    billing_repo: _billing_repo.AuthnzBillingRepo = Depends(_require_billing_schema),
 ) -> dict[str, Any]:
     """Page subscriptions with computed lifecycle and at-risk indicators.
 
@@ -202,9 +208,6 @@ async def list_subscriptions(
     - cancel_at_period_end: whether the subscription is set to cancel
     """
     try:
-        pool = await _database.get_db_pool()
-        billing_repo = _billing_repo.AuthnzBillingRepo(db_pool=pool)
-
         subscriptions, total = await billing_repo.list_subscriptions(
             status=status, limit=limit, offset=offset
         )
@@ -225,6 +228,7 @@ async def list_billing_events(
     limit: int = Query(100, ge=1, le=500, description="Page size"),
     offset: int = Query(0, ge=0, description="Page offset"),
     principal: AuthPrincipal = Depends(get_auth_principal),
+    billing_repo: _billing_repo.AuthnzBillingRepo = Depends(_require_billing_schema),
 ) -> dict[str, Any]:
     """Page the billing events ledger (billing audit log).
 
@@ -233,8 +237,6 @@ async def list_billing_events(
     ``created_at``; ``amount`` is not part of this source and stays absent.
     """
     try:
-        pool = await _database.get_db_pool()
-        billing_repo = _billing_repo.AuthnzBillingRepo(db_pool=pool)
         events, total = await billing_repo.list_billing_events(
             limit=limit, offset=offset
         )

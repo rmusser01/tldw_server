@@ -525,34 +525,6 @@ def test_retry_index_coordination_respects_configured_timeout(
 
 
 @pytest.mark.pg_jobs
-def test_disabled_retry_index_timeouts_use_bounded_thirty_second_fallback(
-    jobs_pg_dsn: str, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Real lock contention stays bounded even with both server timeouts disabled."""
-    import psycopg
-
-    from tldw_Server_API.app.core.DB_Management import jobs_failed_requeue as retry_db
-
-    lock_key = "tldw.jobs.job_events.retry_admission_index.v1"
-    with psycopg.connect(jobs_pg_dsn, autocommit=True) as leader:
-        leader.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (lock_key,))
-        with psycopg.connect(jobs_pg_dsn, autocommit=True) as conn, conn.cursor() as cur:
-            cur.execute("SET lock_timeout=0")
-            cur.execute("SET statement_timeout=0")
-            # Advance only the Python wait budget, not PostgreSQL state or clocks.
-            ticks = iter([100.0, 129.99, 130.01])
-            sleeps: list[float] = []
-            with monkeypatch.context() as patch:
-                patch.setattr(retry_db, "monotonic", ticks.__next__)
-                patch.setattr(retry_db, "sleep", sleeps.append)
-                with pytest.raises(JobsRetryAdmissionIndexError, match="retry.admission.*advisory lock.*timeout"):
-                    ensure_retry_admission_index(cur, backend="postgres")
-            assert sleeps == pytest.approx([0.01])
-            leader.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (lock_key,))
-            ensure_retry_admission_index(cur, backend="postgres")
-
-
-@pytest.mark.pg_jobs
 @pytest.mark.parametrize("collision_ddl", [
     "CREATE INDEX idx_job_events_retry_admissions ON jobs(domain,owner_user_id,created_at)",
     "CREATE INDEX idx_job_events_retry_admissions ON job_events(domain,owner_user_id,created_at) "

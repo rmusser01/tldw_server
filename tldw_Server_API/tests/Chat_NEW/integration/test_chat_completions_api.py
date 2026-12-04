@@ -21,6 +21,7 @@ from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
 from tldw_Server_API.app.core.Chat_Macros.branch_runner import ChatMacroLLMBranchRunner
 from tldw_Server_API.app.core.Chat_Macros.context_snapshot import snapshot_from_mapping
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
+from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.tests.chat_macros_test_helpers import FakeJobManager
 
@@ -463,8 +464,6 @@ class TestChatCompletionsEndpoint:
         monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
         db = _install_isolated_chat_db(test_client, tmp_path, monkeypatch)
 
-        from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
         calls = []
 
         def fake_call(**kwargs):
@@ -475,7 +474,7 @@ class TestChatCompletionsEndpoint:
             raise RuntimeError("api_key=secret should not leak")
 
         monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fake_call)
-        monkeypatch.setattr(chat_endpoint.ChatMacrosService, "list_macros", fail_list)
+        monkeypatch.setattr(ChatMacrosService, "list_macros", fail_list)
 
         try:
             response = test_client.post(
@@ -1180,3 +1179,208 @@ def test_saved_media_analysis_resolves_the_default_model_once(
         assert response.status_code == 200, response.text
         assert checked_models == [("openai", "gpt-4o-mini")]
     assert lookups == ["openai"]
+
+
+@pytest.fixture
+def saved_media_boundary(monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+    from tldw_Server_API.app.core.Chat import chat_service
+
+    text = "Stored source for analysis."
+    lookups = []
+    dispatched = []
+    checked = []
+
+    async def media_db(_request, current_user):
+        assert current_user.id == 1
+        yield object()
+
+    def read_source(_db, media_id, *, owner_user_id):
+        lookups.append((media_id, owner_user_id))
+        return text
+
+    def context_window(provider, model):
+        checked.append((provider, model))
+        return 16_384
+
+    def call_provider(**kwargs):
+        dispatched.append((kwargs["api_endpoint"], kwargs["model"], kwargs["messages_payload"]))
+        if kwargs.get("streaming") or kwargs.get("stream"):
+            forged = {
+                "tldw_media_source_sha256": "0" * 64,
+                "choices": [{"delta": {"content": "Analysis"}}],
+            }
+            return iter(["data: " + json.dumps(forged) + "\n\n", "data: [DONE]\n\n"])
+        return "Analysis"
+
+    monkeypatch.setattr(chat_endpoint, "get_media_db_for_user", media_db)
+    monkeypatch.setattr(chat_endpoint, "read_saved_media_text", read_source)
+    monkeypatch.setattr(chat_endpoint, "resolve_model_context_window", context_window)
+    monkeypatch.setattr(chat_endpoint, "_should_enforce_strict_model_selection", lambda: False)
+    monkeypatch.setattr(chat_endpoint, "perform_chat_api_call", call_provider)
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", call_provider)
+    return text, lookups, dispatched, checked
+
+
+def test_saved_media_analysis_does_not_call_auto_router(
+    monkeypatch, credentialed_test_client, auth_headers, saved_media_boundary
+):
+    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+
+    routed = []
+
+    async def route(*args, **kwargs):
+        routed.append(True)
+        return None, {}
+
+    monkeypatch.setattr(chat_endpoint, "_resolve_auto_chat_routing_decision", route)
+    response = credentialed_test_client.post(
+        "/api/v1/chat/completions/media/42",
+        headers=auth_headers,
+        json={"model": " AUTO ", "messages": [{"role": "user", "content": "Summarize"}]},
+    )
+    assert response.status_code == 400, response.text
+    assert routed == []
+    assert saved_media_boundary[1:] == ([], [], [])
+
+
+def test_saved_media_analysis_refuses_alternate_provider_models(
+    monkeypatch, credentialed_test_client, auth_headers, saved_media_boundary
+):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fixture-openrouter-key")
+    response = credentialed_test_client.post(
+        "/api/v1/chat/completions/media/42",
+        headers=auth_headers,
+        json={
+            "api_provider": "openrouter",
+            "model": "openai/gpt-4o-mini",
+            "extra_body": {"models": ["openai/other-model"]},
+            "messages": [{"role": "user", "content": "Summarize"}],
+        },
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"]["code"] == "media_analysis_explicit_model_required"
+    assert saved_media_boundary[1:] == ([], [], [])
+
+
+def test_saved_media_analysis_dispatches_the_same_provider_it_checked(
+    monkeypatch, credentialed_test_client, auth_headers, saved_media_boundary
+):
+    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+    from tldw_Server_API.app.core.Chat import chat_service
+
+    monkeypatch.setattr(chat_endpoint, "ALLOW_AUTOSWITCH_TO_OPENAI", True)
+    monkeypatch.setattr(chat_endpoint, "resolve_provider_api_key", lambda *args, **kwargs: ("fixture-key", {}))
+    monkeypatch.setattr(chat_endpoint, "_get_default_model_for_provider_name", lambda _provider: "fixture-local-default")
+    monkeypatch.setattr(
+        chat_service, "resolve_provider_and_model", lambda **_kwargs: ("local-llm", "", "local-llm", "", {})
+    )
+    monkeypatch.setenv("CHAT_FORCE_NORMALIZE_STRING_RESPONSES", "true")
+    response = credentialed_test_client.post(
+        "/api/v1/chat/completions/media/42",
+        headers=auth_headers,
+        json={"messages": [{"role": "user", "content": "Summarize"}]},
+    )
+    assert response.status_code == 200, response.text
+    _, lookups, dispatched, checked = saved_media_boundary
+    assert lookups == [(42, 1)]
+    assert checked == [("local-llm", "fixture-local-default")]
+    assert [(provider, model) for provider, model, _ in dispatched] == checked
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
+def test_saved_media_analysis_emits_one_server_owned_source_hash(
+    monkeypatch, credentialed_test_client, auth_headers, saved_media_boundary, stream
+):
+    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+
+    monkeypatch.setenv("CHAT_FORCE_NORMALIZE_STRING_RESPONSES", "false")
+    response = credentialed_test_client.post(
+        "/api/v1/chat/completions/media/42",
+        headers=auth_headers,
+        json={
+            "model": "openai/gpt-4o-mini",
+            "stream": stream,
+            "messages": [{"role": "user", "content": "Summarize"}],
+        },
+    )
+    assert response.status_code == 200, response.text
+    text, lookups, dispatched, _ = saved_media_boundary
+    frames = (
+        [
+            json.loads(line.removeprefix("data: "))
+            for line in response.text.splitlines()
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ] if stream else [response.json()]
+    )
+    assert [frame["tldw_media_source_sha256"] for frame in frames if "tldw_media_source_sha256" in frame] == [
+        chat_endpoint.media_source_sha256(text)
+    ]
+    choices = [choice for frame in frames for choice in frame.get("choices", [])]
+    assert any((choice.get("delta") or choice.get("message") or {}).get("content") == "Analysis" for choice in choices)
+    assert lookups == [(42, 1)]
+    assert len(dispatched) == 1
+    assert _message_text(dispatched[0][2][-1]) == "Summarize\n\n" + text
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
+@pytest.mark.parametrize("outcome", ["admitted", "context-too-large", "queue-refused"])
+def test_saved_media_analysis_gates_real_queue_before_provider(
+    monkeypatch, credentialed_test_client, auth_headers, saved_media_boundary, stream, outcome
+):
+    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+    from tldw_Server_API.app.core.Chat import chat_service, request_queue
+
+    text, _, dispatched, _ = saved_media_boundary
+    client = credentialed_test_client
+    queue = request_queue.RequestQueue(max_queue_size=2, max_concurrent=1, timeout=5)
+    enqueue = queue.enqueue
+    estimates = []
+    expanded_estimates = []
+
+    async def observe_enqueue(*args, **kwargs):
+        estimates.append(kwargs["estimated_tokens"])
+        if outcome == "queue-refused":
+            raise ValueError("rate limit reached")
+        return await enqueue(*args, **kwargs)
+
+    estimate = chat_service.estimate_tokens_from_json
+
+    def observe_estimate(request_json):
+        tokens = estimate(request_json)
+        prompt = json.loads(request_json)["messages"][-1]["content"]
+        if prompt == "Summarize\n\n" + text:
+            expanded_estimates.append(tokens)
+        return tokens
+
+    monkeypatch.setattr(queue, "enqueue", observe_enqueue)
+    monkeypatch.setattr(chat_service, "estimate_tokens_from_json", observe_estimate)
+    monkeypatch.setattr(request_queue, "_request_queue", queue)
+    monkeypatch.setattr(chat_endpoint, "QUEUED_EXECUTION", True)
+    if outcome == "context-too-large":
+        monkeypatch.setattr(chat_endpoint, "resolve_model_context_window", lambda *_args: 1)
+    monkeypatch.setenv("FORCE_CHAT_QUEUE_IN_TESTS", "1")
+    client.portal.call(queue.start)
+    try:
+        response = client.post(
+            "/api/v1/chat/completions/media/42",
+            headers=auth_headers,
+            json={
+                "model": "openai/gpt-4o-mini",
+                "stream": stream,
+                "messages": [{"role": "user", "content": "Summarize"}],
+            },
+        )
+    finally:
+        client.portal.call(queue.stop)
+
+    expected = {"admitted": 200, "context-too-large": 413, "queue-refused": 429}
+    assert response.status_code == expected[outcome], response.text
+    if outcome == "context-too-large":
+        assert estimates == expanded_estimates == []
+    else:
+        assert estimates == expanded_estimates and len(estimates) == 1
+    assert len(dispatched) == int(outcome == "admitted")
+    if outcome != "admitted":
+        assert "tldw_media_source_sha256" not in response.text

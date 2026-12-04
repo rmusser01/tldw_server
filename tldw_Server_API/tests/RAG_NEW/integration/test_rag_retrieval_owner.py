@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -29,10 +30,19 @@ def _request():
 async def test_ablation_and_advanced_bind_each_concurrent_owner(monkeypatch, tmp_path):
     standard_calls = []
     agentic_calls = []
+    agentic_contracts = []
+    run_agentic = agentic_chunker.agentic_rag_pipeline
 
     async def standard(config):
         standard_calls.append((config.scope.user_id, config.runtime.media_db_path, config.runtime.character_db_path))
         return unified_pipeline.UnifiedSearchResult(documents=[], query=config.request.query)
+
+    async def agentic(**kwargs):
+        resolved = kwargs.get("resolved_request")
+        agentic_contracts.append(
+            (getattr(resolved, "user_id", None), getattr(resolved, "feedback_user_id", None), "user_id" in kwargs)
+        )
+        return await run_agentic(**kwargs)
 
     class Retriever:
         def __init__(self, paths, *, user_id, **kwargs):
@@ -45,6 +55,7 @@ async def test_ablation_and_advanced_bind_each_concurrent_owner(monkeypatch, tmp
 
     monkeypatch.setattr(unified_pipeline, "run_rag_pipeline", standard)
     monkeypatch.setattr(agentic_chunker, "MultiDatabaseRetriever", Retriever)
+    monkeypatch.setattr(agentic_chunker, "agentic_rag_pipeline", agentic)
 
     monkeypatch.setattr(get_settings(), "SINGLE_USER_FIXED_ID", 42)
 
@@ -64,6 +75,7 @@ async def test_ablation_and_advanced_bind_each_concurrent_owner(monkeypatch, tmp
         return (owner, media.db_path, notes.db_path)
 
     owners = await asyncio.gather(run(get_single_user_instance()), run(User(id=73, username="reader")))
+    assert Counter(agentic_contracts) == Counter({(owner, owner, False): 2 for owner, _, _ in owners})
     for owner, media_path, notes_path in owners:
         assert standard_calls.count((owner, media_path, notes_path)) == 3
         assert [

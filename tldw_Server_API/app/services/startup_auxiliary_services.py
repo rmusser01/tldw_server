@@ -15,6 +15,7 @@ from loguru import logger
 from tldw_Server_API.app.core.config import legacy_get as _legacy_get
 from tldw_Server_API.app.core.testing import env_flag_enabled as _env_flag_enabled
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.services.lifecycle_worker_session import WorkerLifecycleSession
 from tldw_Server_API.app.services.lifecycle_worker_specs import (
     WorkerLifecycleContext,
     WorkerSpec,
@@ -286,9 +287,33 @@ def _personalization_consolidation_enabled(app_settings: Mapping[str, Any]) -> b
     return is_truthy(str(enabled)) and not _env_flag_enabled("DISABLE_PERSONALIZATION_CONSOLIDATION")
 
 
-async def _run_personalization_consolidation(_context: WorkerLifecycleContext, stop_event: asyncio.Event) -> None:
+async def _run_personalization_consolidation(context: WorkerLifecycleContext, stop_event: asyncio.Event) -> None:
+    lifespan = context.consolidation_lifespan if context is not None else None
+    if lifespan is not None and (not await lifespan.wait_for_startup() or stop_event.is_set()):
+        return
     service = _get_consolidation_service()
-    await run_start_stop_service_until_stop(stop_event, starter=service.start, stopper=service.stop)
+    task = await service.start(exclusive=True)
+    try:
+        await stop_event.wait()
+    finally:
+        # The engine bounds its worker-phase wait, not the life of an admitted write.
+        await service.stop(task)
+
+
+async def drain_owned_personalization_consolidation(session: WorkerLifecycleSession | None) -> None:
+    """Join this lifespan's worker, even if the bounded worker phase returned early."""
+    if session is None:
+        return
+    handle = session.handles_by_name.get("personalization_consolidation")
+    if handle is None or handle.task is None:
+        return
+    from tldw_Server_API.app.services.personalization_consolidation import finish_consolidation_shutdown
+
+    if handle.stop_event is not None:
+        handle.stop_event.set()
+    (result,) = await finish_consolidation_shutdown(handle.task)
+    if isinstance(result, Exception):
+        logger.warning("Personalization consolidation cleanup failed: {}", type(result).__name__)
 
 
 async def _start_personalization_consolidation(app_settings: Mapping[str, Any]) -> None:

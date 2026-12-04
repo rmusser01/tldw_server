@@ -1,4 +1,5 @@
 import type { Page, Route } from "@playwright/test"
+import type { WatchlistContainer } from "@tldw/ui/types/watchlists"
 import {
   test,
   expect,
@@ -16,6 +17,7 @@ type MockWatchlistSource = {
   source_type: "rss"
   active: boolean
   tags: string[]
+  watchlist_ids: number[]
   created_at: string
   updated_at: string
 }
@@ -24,6 +26,7 @@ type MockWatchlistJob = {
   id: number
   name: string
   description: string
+  watchlist_id: number
   scope: { sources: number[] }
   schedule_expr: string
   timezone: string
@@ -76,6 +79,7 @@ type MockNotification = {
   dismissed_at: string | null
 }
 
+const WATCHLIST_ID = 42
 const SOURCE_ID = 101
 const JOB_ID = 300
 const RUN_ID = 7001
@@ -89,6 +93,7 @@ const WATCHLIST_SOURCE: MockWatchlistSource = {
   source_type: "rss",
   active: true,
   tags: ["news"],
+  watchlist_ids: [WATCHLIST_ID],
   created_at: "2026-03-20T08:00:00Z",
   updated_at: "2026-03-20T08:00:00Z",
 }
@@ -97,6 +102,7 @@ const WATCHLIST_JOB: MockWatchlistJob = {
   id: JOB_ID,
   name: "Morning Brief",
   description: "Tracks the morning feed and persists new items.",
+  watchlist_id: WATCHLIST_ID,
   scope: { sources: [SOURCE_ID] },
   schedule_expr: "0 8 * * *",
   timezone: "UTC",
@@ -105,6 +111,16 @@ const WATCHLIST_JOB: MockWatchlistJob = {
   updated_at: "2026-03-20T08:00:00Z",
   last_run_at: null,
   next_run_at: "2026-03-22T08:00:00Z",
+}
+
+const WATCHLIST: WatchlistContainer = {
+  id: WATCHLIST_ID,
+  name: "Morning Watchlist",
+  domain: "news",
+  status: "active",
+  priority: "medium",
+  tags: ["news"],
+  created_at: WATCHLIST_JOB.created_at,
 }
 
 const buildIngestedItem = (): MockScrapedItem => ({
@@ -178,11 +194,39 @@ const setupWatchlistJourneyRoutes = async (page: Page) => {
     const { pathname, searchParams } = url
     const pageNum = Number(searchParams.get("page") || "1")
     const size = Number(searchParams.get("size") || "25")
+    const watchlistPath = `/api/v1/watchlists/${WATCHLIST_ID}`
+    const watchlistId = searchParams.get("watchlist_id")
+    const inScope = watchlistId === null || watchlistId === String(WATCHLIST_ID)
+
+    if (request.method() === "GET" && pathname === "/api/v1/watchlists") {
+      await jsonResponse(route, { items: [WATCHLIST], total: 1, page: pageNum, size })
+      return
+    }
+
+    if (request.method() === "GET" && pathname === watchlistPath) {
+      await jsonResponse(route, WATCHLIST)
+      return
+    }
+
+    if (request.method() === "GET" && pathname === `${watchlistPath}/alerts`) {
+      await jsonResponse(route, { items: [], total: 0, page: pageNum, size })
+      return
+    }
+
+    if (request.method() === "GET" && pathname === `${watchlistPath}/item-views`) {
+      await jsonResponse(route, { items: [] })
+      return
+    }
+
+    if (request.method() === "GET" && pathname === "/api/v1/watchlists/briefings/latest" && inScope) {
+      await jsonResponse(route, { detail: "briefing_not_found" }, 404)
+      return
+    }
 
     if (request.method() === "GET" && pathname === "/api/v1/watchlists/sources") {
       await jsonResponse(route, {
-        items: [WATCHLIST_SOURCE],
-        total: 1,
+        items: inScope ? [WATCHLIST_SOURCE] : [],
+        total: inScope ? 1 : 0,
         page: pageNum,
         size,
       })
@@ -191,8 +235,8 @@ const setupWatchlistJourneyRoutes = async (page: Page) => {
 
     if (request.method() === "GET" && pathname === "/api/v1/watchlists/jobs") {
       await jsonResponse(route, {
-        items: state.jobs,
-        total: state.jobs.length,
+        items: inScope ? state.jobs : [],
+        total: inScope ? state.jobs.length : 0,
         page: pageNum,
         size,
       })
@@ -327,6 +371,17 @@ const setupWatchlistJourneyRoutes = async (page: Page) => {
   })
 }
 
+const openWatchlistCommandPalette = async (page: Page) => {
+  await page.getByTestId("watchlists-help-icon").click()
+  await expect(page.getByTestId("watchlists-help-panel")).toBeVisible()
+  await page.getByTestId("watchlists-open-command-palette").click()
+  const commandPalette = page.getByTestId("watchlists-command-palette").getByRole("dialog")
+  await expect(commandPalette).toBeVisible()
+  // Retained palette scroll and its opening transform can move the click target.
+  await expect(commandPalette).not.toHaveClass(/ant-zoom-(enter|appear)/)
+  return commandPalette
+}
+
 test.describe("Watchlist -> Ingest -> Notify journey", () => {
   test("runs a monitor, surfaces the new article, and shows the inbox notification", async ({
     authedPage: page,
@@ -342,13 +397,13 @@ test.describe("Watchlist -> Ingest -> Notify journey", () => {
       await page.goto("/watchlists", { waitUntil: "domcontentloaded" })
       await waitForConnection(page)
 
+      await expect(page.getByTestId("watchlists-container-shell")).toContainText(WATCHLIST.name)
       await expect(page.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
       // Repeated guidance and commands now live in the Help disclosure.
-      await page.getByTestId("watchlists-help-icon").click()
-      await expect(page.getByTestId("watchlists-help-panel")).toBeVisible()
-      await page.getByTestId("watchlists-open-command-palette").click()
+      const commandPalette = await openWatchlistCommandPalette(page)
       await expect(page.getByTestId("watchlists-command-palette-input")).toBeVisible()
       await page.getByTestId("watchlists-command-nav-monitors").click()
+      await expect(commandPalette).toBeHidden()
 
       await expect(page.getByLabel(/Monitors table/i)).toBeVisible()
       await expect(page.getByText("Morning Brief")).toBeVisible()
@@ -367,9 +422,9 @@ test.describe("Watchlist -> Ingest -> Notify journey", () => {
     })
 
     await test.step("Verify the completed run appears in Activity", async () => {
-      await page.getByTestId("watchlists-help-icon").click()
-      await page.getByTestId("watchlists-open-command-palette").click()
+      const commandPalette = await openWatchlistCommandPalette(page)
       await page.getByTestId("watchlists-command-nav-activity").click()
+      await expect(commandPalette).toBeHidden()
 
       const activityTable = page.getByLabel(/Activity runs table/i)
       await expect(activityTable).toBeVisible()

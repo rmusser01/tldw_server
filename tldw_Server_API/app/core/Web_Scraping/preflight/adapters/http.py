@@ -493,10 +493,9 @@ class HttpxProbeTransport:
 
     async def send(self, request: ProbeHttpRequest) -> Any:
         proxies = _mutable_proxies(request.proxies)
-        client = (
-            http_client.create_async_client(proxies=proxies, trust_env=False)
-            if public_url_policy_active()
-            else http_client.create_async_client(proxies=proxies)
+        public_capture = public_url_policy_active()
+        client = http_client.create_async_client(
+            proxies=proxies, **({"trust_env": False} if public_capture else {})
         )
         try:
             response = await http_client.afetch(
@@ -512,7 +511,7 @@ class HttpxProbeTransport:
                 sensitive_observability=True,
                 **(
                     {"max_response_bytes": _public_response_limit()}
-                    if public_url_policy_active() or (self._controls and self._controls.parent)
+                    if public_capture or (self._controls and self._controls.parent)
                     else {}
                 ),
                 **(

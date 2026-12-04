@@ -63,6 +63,29 @@ Alternatively, restore the verified backup into a separate empty target, apply
 the upgrade there and compare records before switching deployments. Do not run an
 older binary on the migrated copy or merge a backup over a live data directory.
 
+## Chat and Document Workspace catalog upgrade
+
+SQLite schema 87 and PostgreSQL schema 93 reconcile two different catalogs
+that previously used the same version numbers. The upgrade retains existing
+Chat history, startup and provenance receipts, and Document Workspace links.
+It does not infer insertion order for older messages.
+
+Drain all server and worker processes using the database and retain a verified
+pre-upgrade backup before starting the upgraded software. The older binaries
+cannot reopen the new schema. A rollback requires restoring the pre-upgrade
+backup into a separate target, not merely restarting an older binary or
+changing the schema version marker.
+
+On PostgreSQL, have the schema owner finish the migration before starting a
+separate runtime role. Verify that Chat writers can insert into the message
+insertion ledger and use its sequence, and that the runtime can read the ledger
+and use the existing conversation lock. If Document Workspace is enabled,
+verify its runtime needs on the link table with ordinary owner-scoped reads
+and writes. Keep forced row-level security enabled. Do not grant migration
+version writes or schema ownership to the runtime role. See the
+[PostgreSQL setup guide](Development/POSTGRES_SETUP_GUIDE.md) for the owner and
+runtime separation.
+
 ## Legacy SQLite Media DB recovery
 
 Automatic upgrades of existing file-backed Media DBs start at schema version

@@ -173,7 +173,6 @@ def _resolve_agentic_request_contract(
     top_k: int,
     min_score: float,
     index_namespace: str | None,
-    user_id: str | None,
     resolved_request: ResolvedRAGRequest | None,
     retrieval_plan: RetrievalPlan | None,
 ) -> tuple[ResolvedRAGRequest, RetrievalPlan]:
@@ -191,8 +190,8 @@ def _resolve_agentic_request_contract(
             },
             index_namespace=index_namespace,
             rag_profile=None,
-            user_id=user_id,
-            feedback_user_id=user_id,
+            user_id=None,
+            feedback_user_id=None,
         )
     if retrieval_plan is None:
         retrieval_plan = build_retrieval_plan(resolved_request)
@@ -220,6 +219,18 @@ def _normalize_fts_level(level: str | None) -> Literal["media", "chunk"]:
     return "chunk" if str(level).lower() == "chunk" else "media"
 
 
+def _agentic_cache_key(
+    owner: str | None, index_namespace: str | None, query: str, docs: list[Document]
+) -> str:
+    def hashable_doc(doc: Document) -> str:
+        metadata = doc.metadata or {}
+        created = str(metadata.get("created_at") or metadata.get("ingestion_date") or "")
+        return f"{doc.id}|{created}|{len(doc.content or '')}"
+
+    key_raw = json.dumps([owner, index_namespace, query.strip().lower(), sorted(map(hashable_doc, docs))])
+    return hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
+
+
 # Compatibility re-exports for callers and tests that still import the old names
 # from agentic_chunker.py while execution now lives in agentic_execution.py.
 
@@ -242,7 +253,6 @@ async def agentic_rag_pipeline(
     top_k: int = 10,
     min_score: float = 0.0,
     index_namespace: str | None = None,
-    user_id: str | None = None,
     # agentic config
     agentic: AgenticConfig | None = None,
     # generation config passthrough
@@ -287,7 +297,6 @@ async def agentic_rag_pipeline(
         top_k=top_k,
         min_score=min_score,
         index_namespace=index_namespace,
-        user_id=user_id,
         resolved_request=resolved_request,
         retrieval_plan=retrieval_plan,
     )
@@ -494,19 +503,12 @@ async def agentic_rag_pipeline(
             logger.debug("Agentic VLM late chunking skipped")
 
     # 3) Cache key
-    def _hashable_doc(d: Document) -> str:
-        md = d.metadata or {}
-        created = str(md.get("created_at") or md.get("ingestion_date") or "")
-        length = str(len(d.content or ""))
-        return f"{d.id}|{created}|{length}"
-
-    key_raw = json.dumps([
+    cache_key = _agentic_cache_key(
         resolved_request.user_id,
         effective_index_namespace,
-        effective_query.strip().lower(),
-        sorted(_hashable_doc(d) for d in docs[: cfg.top_k_docs]),
-    ])
-    cache_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
+        effective_query,
+        docs[: cfg.top_k_docs],
+    )
     agentic_embedding_metadata: dict[str, Any] = {}
     use_ephemeral_cache = not (
         credential_runtime is not None

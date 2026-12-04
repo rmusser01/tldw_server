@@ -11,7 +11,7 @@ from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import (
     build_chacha_rls_sql,
     build_shared_workspace_chat_rls_sql,
 )
-from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema, schema_sql
+from tldw_Server_API.app.core.DB_Management.chacha import message_order_schema, postgres_schema, schema_sql
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import support as migration_support
 from tldw_Server_API.app.core.DB_Management.chacha.postgres_note_schema_contracts import (
     MOODBOARD_STUDIO_V61_INDEX_STATEMENTS,
@@ -2067,13 +2067,19 @@ def _migrate_from_v80_to_v81_postgres(ctx, conn: Any) -> None:
 
 
 def _migrate_from_v78_to_v79_postgres(ctx, conn: Any) -> None:
-    """Add PostgreSQL client-id create fingerprints in the caller's upgrade transaction."""
-    for statement in split_sql_statements(schema_sql._MIGRATION_SQL_V78_TO_V79_POSTGRES):
-        ctx.backend.execute(statement, connection=conn)
+    """Install ordering and fingerprints in the caller's upgrade transaction."""
+    # The prior native V78 installed ordering instead of startup receipts.
+    if not ctx.backend.table_exists("workspace_chat_startup_receipts", connection=conn):
+        _migrate_from_v77_to_v78_postgres(ctx, conn)
+    message_order_schema.ensure_message_order_postgres(
+        ctx.backend, conn, schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_POSTGRES,
+    )
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = %s WHERE schema_name = %s AND version = %s",
+        (79, ctx.schema_name, 78), connection=conn,
+    )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 79:
-        raise SchemaError(  # noqa: TRY003
-            "Conversation create fingerprint PostgreSQL migration V78->V79 failed version verification."
-        )
+        raise SchemaError("Message insertion-order PostgreSQL migration V78->V79 failed version verification.")  # noqa: TRY003
 
 
 def _migrate_from_v79_to_v80_postgres(ctx, conn: Any) -> None:
@@ -2344,25 +2350,101 @@ def _migrate_from_v64_to_v65_postgres(ctx, conn: Any) -> None:
 
 
 def _migrate_from_v91_to_v92_postgres(ctx, conn: Any) -> None:
-    """Add Document Workspace chat links and force owner-only row access."""
-    for statement in (
-        *schema_sql.DOCUMENT_CHAT_LINK_SCHEMA,
-        "ALTER TABLE document_chat_links ENABLE ROW LEVEL SECURITY",
-        "ALTER TABLE document_chat_links FORCE ROW LEVEL SECURITY",
-        """CREATE POLICY document_chat_links_owner ON document_chat_links
-           USING (owner_id = current_setting('app.current_user_id', true))
-           WITH CHECK (owner_id = current_setting('app.current_user_id', true))""",
+    message_order_schema.migrate_postgres_chat_catalog(
+        conn,
+        backend=ctx.backend,
+        fingerprint_sql=schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_POSTGRES,
+        schema_name=ctx.schema_name,
+        get_version=lambda connection: postgres_schema._get_schema_version_postgres(ctx, connection),
+    )
+
+
+_DOCUMENT_CHAT_OWNER = "owner_id = current_setting('app.current_user_id', true)"
+
+
+def verify_postgres_v93_catalog(ctx, conn: Any) -> None:
+    """Validate link ownership and enabled order triggers without runtime DDL."""
+    backend = ctx.backend
+    shape_ok = backend.execute(
+        """SELECT c.relrowsecurity AND c.relforcerowsecurity
+            AND (SELECT count(*) = 4 AND bool_and(
+                    attname IN ('conversation_id', 'source_incarnation_id', 'owner_id', 'media_uuid')
+                    AND atttypid = 'text'::regtype AND attnotnull)
+                 FROM pg_attribute WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped)
+            AND EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = c.oid AND convalidated AND NOT condeferrable
+                    AND contype = 'p' AND pg_get_constraintdef(oid) = 'PRIMARY KEY (conversation_id)')
+            AND EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = c.oid AND convalidated AND NOT condeferrable
+                    AND contype = 'f' AND confrelid = 'conversations'::regclass
+                    AND pg_get_constraintdef(oid) = 'FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE')
+            AND EXISTS (
+                SELECT 1 FROM pg_index
+                WHERE indrelid = c.oid AND indexrelid = to_regclass('idx_document_chat_links_owner_media')
+                    AND indisvalid AND indisready AND NOT indisunique AND indpred IS NULL AND indnatts = 2
+                    AND pg_get_indexdef(indexrelid, 1, true) = 'owner_id'
+                    AND pg_get_indexdef(indexrelid, 2, true) = 'media_uuid')
+            FROM pg_class c
+            WHERE c.oid = to_regclass('document_chat_links') AND c.relnamespace = to_regnamespace(current_schema())""",
+        connection=conn,
+    ).scalar
+    policies = backend.execute(
+        "SELECT policyname, permissive, roles::text, cmd, qual, with_check FROM pg_policies "
+        "WHERE schemaname = current_schema() AND tablename = 'document_chat_links'",
+        connection=conn,
+    ).rows
+    normalize = ctx.normalize_postgres_catalog_expression
+    expected = normalize(_DOCUMENT_CHAT_OWNER)
+    if not shape_ok or len(policies) != 1:
+        raise SchemaError("Document chat links PostgreSQL schema is missing or unsafe.")  # noqa: TRY003
+    policy = policies[0]
+    if (
+        policy["policyname"] != "document_chat_links_owner"
+        or policy["permissive"] != "PERMISSIVE" or policy["roles"] != "{public}" or policy["cmd"] != "ALL"
+        or normalize(policy["qual"]) != expected or normalize(policy["with_check"]) != expected
     ):
-        ctx.backend.execute(statement, connection=conn)
+        raise SchemaError("Document chat links PostgreSQL ownership policy drifted.")  # noqa: TRY003
+    order_ok = backend.execute(
+        """SELECT c.relrowsecurity AND c.relforcerowsecurity AND (
+                SELECT count(*) = 3 FROM pg_trigger
+                WHERE NOT tgisinternal AND tgenabled IN ('O', 'A') AND (
+                    (tgrelid = to_regclass('messages')
+                        AND tgname IN ('messages_lock_insertion_order', 'messages_record_insertion_order'))
+                    OR (tgrelid = c.oid AND tgname = 'message_insertion_order_immutable')))
+            FROM pg_class c
+            WHERE c.oid = to_regclass('message_insertion_order')""",
+        connection=conn,
+    ).scalar
+    if not order_ok:
+        raise SchemaError("Message insertion order PostgreSQL catalog is incomplete or unsafe.")  # noqa: TRY003
+
+
+def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
+    """Reconcile both V92 catalogs before publishing the new version."""
+    message_order_schema.ensure_postgres_chat_catalog(
+        ctx.backend, conn, schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_POSTGRES,
+    )
+    if not ctx.backend.table_exists("document_chat_links", connection=conn):
+        for statement in (
+            *schema_sql.DOCUMENT_CHAT_LINK_SCHEMA,
+            "ALTER TABLE document_chat_links ENABLE ROW LEVEL SECURITY",
+            "ALTER TABLE document_chat_links FORCE ROW LEVEL SECURITY",
+            "CREATE POLICY document_chat_links_owner ON document_chat_links "
+            f"USING ({_DOCUMENT_CHAT_OWNER}) WITH CHECK ({_DOCUMENT_CHAT_OWNER})",
+        ):
+            ctx.backend.execute(statement, connection=conn)
+    verify_postgres_v93_catalog(ctx, conn)
     ctx.backend.execute(
-        "UPDATE db_schema_version SET version = 92 WHERE schema_name = %s AND version = 91",
+        "UPDATE db_schema_version SET version = 93 WHERE schema_name = %s AND version = 92",
         (ctx.schema_name,), connection=conn,
     )
-    if postgres_schema._get_schema_version_postgres(ctx, conn) != 92:
-        raise SchemaError("Document chat links PostgreSQL migration failed version verification.")
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 93:
+        raise SchemaError("Chat catalog convergence failed PostgreSQL version verification.")  # noqa: TRY003
 
 
-# Source schema version -> step name for the v72 to v92 upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
+# Source schema version -> step name for the v72 to v93 upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
 # `_POSTGRES_SCHEMA_VERSION` on CharactersRAGDB, and extend FROZEN_POSTGRES in the pins file.
@@ -2387,4 +2469,5 @@ POSTGRES_STEPS: dict[int, str] = {
     89: "_migrate_from_v89_to_v90_postgres",
     90: "_migrate_from_v90_to_v91_postgres",
     91: "_migrate_from_v91_to_v92_postgres",
+    92: "_migrate_from_v92_to_v93_postgres",
 }

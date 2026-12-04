@@ -35,84 +35,7 @@ from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 
 _SCHEMA_REVISION = 1
 
-
-def _utcnow_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-@dataclass
-class UsageEvent:
-    user_id: str
-    type: str
-    resource_id: str | None = None
-    tags: list[str] | None = None
-    metadata: dict[str, Any] | None = None
-    timestamp: str | None = None
-
-
-@dataclass
-class SemanticMemory:
-    user_id: str
-    content: str
-    tags: list[str] | None = None
-    pinned: bool = False
-
-
-class PersonalizationDB:
-    @classmethod
-    def for_path(cls, db_path: str | Path) -> PersonalizationDB:
-        return cls(Path(db_path))
-
-    @classmethod
-    def for_user(cls, user_id: str | int) -> PersonalizationDB:
-        return cls.for_path(DatabasePaths.get_personalization_db_path(user_id))
-
-    def __init__(self, db_path: str | Path) -> None:
-        try:
-            resolved_path = require_trusted_database_parent_exists(
-                db_path,
-                label="personalization database",
-                missing_parent_message="PersonalizationDB parent directory must already exist",
-            )
-        except InvalidStoragePathError as exc:
-            raise ValueError("PersonalizationDB path must stay within trusted database roots") from exc
-        self.db_path = str(resolved_path)
-        self._lock = threading.RLock()
-        self._ensure_schema()
-
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        try:
-            configure_sqlite_connection(conn)
-        except Exception as pragma_error:
-            _ = pragma_error  # proceed with defaults if pragmas fail
-        try:
-            secure_delete = conn.execute("PRAGMA secure_delete = ON").fetchone()
-            if secure_delete is None or int(secure_delete[0]) != 1:
-                logger.warning(
-                    "SQLite secure_delete is unavailable for PersonalizationDB; "
-                    "encrypted Personal Context values remain protected"
-                )
-        except (sqlite3.Error, TypeError, ValueError) as exc:
-            logger.warning(
-                "Could not enable SQLite secure_delete for PersonalizationDB: {}",
-                exc,
-            )
-        return conn
-
-    def _ensure_schema(self) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                if self._schema_is_current(conn):
-                    return
-                conn.execute("BEGIN IMMEDIATE")
-                if self._schema_is_current(conn):
-                    return
-                # Execute statements individually so the schema and its revision commit together.
-                for statement in split_sql_statements(
-                    """
+_SCHEMA_DDL = """
                     CREATE TABLE IF NOT EXISTS profiles (
                         user_id TEXT PRIMARY KEY,
                         enabled INTEGER NOT NULL DEFAULT 0,
@@ -443,7 +366,84 @@ class PersonalizationDB:
                     CREATE INDEX IF NOT EXISTS idx_personal_context_purge_cleanup_state
                         ON personal_context_purge_cleanup_intents(state, created_at, intent_id);
                     """
-                ):
+
+
+def _utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass
+class UsageEvent:
+    user_id: str
+    type: str
+    resource_id: str | None = None
+    tags: list[str] | None = None
+    metadata: dict[str, Any] | None = None
+    timestamp: str | None = None
+
+
+@dataclass
+class SemanticMemory:
+    user_id: str
+    content: str
+    tags: list[str] | None = None
+    pinned: bool = False
+
+
+class PersonalizationDB:
+    @classmethod
+    def for_path(cls, db_path: str | Path) -> PersonalizationDB:
+        return cls(Path(db_path))
+
+    @classmethod
+    def for_user(cls, user_id: str | int) -> PersonalizationDB:
+        return cls.for_path(DatabasePaths.get_personalization_db_path(user_id))
+
+    def __init__(self, db_path: str | Path) -> None:
+        try:
+            resolved_path = require_trusted_database_parent_exists(
+                db_path,
+                label="personalization database",
+                missing_parent_message="PersonalizationDB parent directory must already exist",
+            )
+        except InvalidStoragePathError as exc:
+            raise ValueError("PersonalizationDB path must stay within trusted database roots") from exc
+        self.db_path = str(resolved_path)
+        self._lock = threading.RLock()
+        self._ensure_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            configure_sqlite_connection(conn)
+        except Exception as pragma_error:
+            _ = pragma_error  # proceed with defaults if pragmas fail
+        try:
+            secure_delete = conn.execute("PRAGMA secure_delete = ON").fetchone()
+            if secure_delete is None or int(secure_delete[0]) != 1:
+                logger.warning(
+                    "SQLite secure_delete is unavailable for PersonalizationDB; "
+                    "encrypted Personal Context values remain protected"
+                )
+        except (sqlite3.Error, TypeError, ValueError) as exc:
+            logger.warning(
+                "Could not enable SQLite secure_delete for PersonalizationDB: {}",
+                exc,
+            )
+        return conn
+
+    def _ensure_schema(self) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                if self._schema_is_current(conn):
+                    return
+                conn.execute("BEGIN IMMEDIATE")
+                if self._schema_is_current(conn):
+                    return
+                # Execute statements individually so the schema and its revision commit together.
+                for statement in split_sql_statements(_SCHEMA_DDL):
                     conn.execute(statement)
                 self._migrate_schema(conn)
                 conn.execute("CREATE TABLE IF NOT EXISTS personalization_schema_migrations (revision INTEGER PRIMARY KEY)")

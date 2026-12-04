@@ -661,9 +661,12 @@ describe("CompanionHomePage", () => {
     expect(screen.getByText("Scheduled Tasks")).toBeInTheDocument()
     expect(screen.queryByText("Dismissed answer")).not.toBeInTheDocument()
     expect(screen.queryByText("Results only answer")).not.toBeInTheDocument()
-    expect(mocks.listScheduledTaskResults).toHaveBeenCalledWith({ limit: 50 }, expect.objectContaining({
-      servicePromptConfig: expect.objectContaining({ expectedUserId: 7 })
-    }))
+    expect(mocks.listScheduledTaskResults).toHaveBeenCalledWith(
+      { limit: 50, destination: "home" },
+      expect.objectContaining({
+        servicePromptConfig: expect.objectContaining({ expectedUserId: 7 })
+      })
+    )
   })
 
   it("keeps Companion Home usable when scheduled-task loading fails", async () => {
