@@ -274,6 +274,7 @@ from tldw_Server_API.app.core.Persona.session_materialization import (
 )
 from tldw_Server_API.app.core.Persona.visual_conversion_worker import (
     VIDEO_JOB_TYPES,
+    VIDEO_RETRYABLE_STATUSES,
     clean_video_source,
     enqueue_video_expiry,
     enqueue_video_operation,
@@ -3596,25 +3597,24 @@ def _require_video_creator() -> None:
 
 def _start_video_job(
     db: CharactersRAGDB, jobs: JobManager, persona_id: str, source_id: str, owner: str,
-    operation: str, settings: dict[str, Any], *, retry: bool = False,
+    operation: str, settings: dict[str, Any], *, retry_of: str | None = None,
 ) -> PersonaVideoJobResponse:
     store = PersonaVideoStore(db)
     source = store.get_source(source_id, persona_id=persona_id, user_id=owner)
     existing_only = False
     if source is None and operation == "publish":
         source = store.get_source(source_id, persona_id=persona_id, user_id=owner, include_inactive=True)
-        existing_only = not retry
+        existing_only = retry_of is None
     if source is None:
         raise HTTPException(404, "video_source_not_found")
-    if not retry:
-        existing = enqueue_video_operation(jobs, source, operation, settings, existing_only=True)
-        if existing is not None:
-            return _video_job_response(existing, persona_id)
+    existing = enqueue_video_operation(jobs, source, operation, settings, retry_of=retry_of, existing_only=True)
+    if existing is not None:
+        return _video_job_response(existing, persona_id)
     if existing_only:
         raise HTTPException(404, "video_source_not_found")
     _require_video_creator()
     try:
-        job = enqueue_video_operation(jobs, source, operation, settings, retry=retry)
+        job = enqueue_video_operation(jobs, source, operation, settings, retry_of=retry_of)
     except ValueError as exc:
         code = str(exc)
         if code == "jobs_owner_scope_active_limit_exceeded":
@@ -3773,11 +3773,11 @@ async def retry_persona_video_job(
     """Requeue the exact settings of an owned terminal unsuccessful Job."""
     owner = _video_owner(user)
     job = await _run_persona_db_call(_owned_video_job, jobs, persona_id, job_id, owner)
-    if job["status"] not in {"failed", "cancelled", "quarantined"}:
+    if job["status"] not in VIDEO_RETRYABLE_STATUSES:
         raise HTTPException(409, "video_job_not_retryable")
     return await _run_persona_db_call(
         _start_video_job, db, jobs, persona_id, job["payload"]["source_id"], owner,
-        _VIDEO_OPERATIONS[job["job_type"]], job["payload"]["settings"], retry=True,
+        _VIDEO_OPERATIONS[job["job_type"]], job["payload"]["settings"], retry_of=job["uuid"],
     )
 
 

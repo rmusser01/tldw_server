@@ -220,8 +220,10 @@ def test_video_source_upload_has_no_server_path_and_is_owner_scoped(
         assert foreign.get(f"{base}/jobs/{analysis.json()['job_id']}").status_code == 404
 
 
+@pytest.mark.parametrize("retry_publish", [False, True], ids=["first-attempt", "explicit-retry"])
 def test_video_publish_http_replay_survives_default_cleanup(
     persona_db: CharactersRAGDB, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    retry_publish: bool,
 ) -> None:
     """A repeated confirmed request finds its durable Job after source consumption."""
     from tldw_Server_API.app.core.DB_Management.PersonaVisualConversion_DB import PersonaVideoStore
@@ -234,19 +236,24 @@ def test_video_publish_http_replay_survives_default_cleanup(
     jobs = JobManager(db_path=tmp_path / "video-replay-jobs.sqlite")
     fastapi_app.dependency_overrides[persona_ep.get_persona_visual_job_manager] = lambda: jobs
 
-    def complete(job_id: int, result: dict) -> None:
+    def acquire(job_id: int) -> dict:
         job = jobs.acquire_next_job(
             domain=PERSONA_VISUALS_DOMAIN, queue=persona_visual_portability_queue(),
             lease_seconds=60, worker_id="test-video",
         )
         assert job["id"] == job_id
+        return job
+
+    def complete(job_id: int, result: dict) -> None:
+        job = acquire(job_id)
         assert jobs.complete_job(
             job_id, result=result, worker_id="test-video", lease_id=job["lease_id"], expected_uuid=job["uuid"],
         )
 
     with _client_for_user(1, persona_db) as client:
         persona_id = _create_persona(client, name="Replay owner")
-        base = f"/api/v1/persona/profiles/{persona_id}/visual-conversions/sources"
+        conversion_path = f"/api/v1/persona/profiles/{persona_id}/visual-conversions"
+        base = f"{conversion_path}/sources"
         upload = client.post(base, files={"file": ("source.webm", b"\x1a\x45\xdf\xa3receipt")})
         assert upload.status_code == 201
         source_id = upload.json()["source_id"]
@@ -260,6 +267,19 @@ def test_video_publish_http_replay_survives_default_cleanup(
         submitted = client.post(f"{base}/{source_id}/jobs", json=request)
         assert submitted.status_code == 202
         job_id = submitted.json()["job_id"]
+        if retry_publish:
+            first = acquire(job_id)
+            assert jobs.fail_job(
+                job_id, expected_uuid=first["uuid"], worker_id="test-video", lease_id=first["lease_id"],
+                error="video_operation_timeout", retryable=False,
+            )
+            retry_path = f"{conversion_path}/jobs/{job_id}/retry"
+            retried = client.post(retry_path)
+            assert retried.status_code == 202, retried.text
+            job_id = retried.json()["job_id"]
+            assert first["id"] != job_id
+            assert client.post(f"{base}/{source_id}/jobs", json=request).json() == retried.json()
+            assert client.post(retry_path).json() == retried.json()
         complete(job_id, {"pack_id": "published-pack"})
         store = PersonaVideoStore(persona_db)
         clean_video_source(store, store.get_source(source_id, persona_id=persona_id, user_id="1"), expired_only=False)
@@ -277,6 +297,8 @@ def test_video_publish_http_replay_survives_default_cleanup(
             lambda lookup_id, **kwargs: None if lookup_id == preview_id else real_get_job(lookup_id, **kwargs),
         )
         assert client.post(f"{base}/{source_id}/jobs", json=request).json() == replay.json()
+        if retry_publish:
+            assert client.post(retry_path).json() == replay.json()
         assert client.post(f"{base}/{source_id}/jobs", json={**request, "title": "Other"}).status_code == 404
 
 

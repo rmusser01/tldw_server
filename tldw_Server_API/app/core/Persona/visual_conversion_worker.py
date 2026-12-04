@@ -49,6 +49,7 @@ VIDEO_JOB_TYPES = {
     "publish": "persona_visual_convert_publish",
 }
 VIDEO_EXPIRY_JOB_TYPE = "persona_visual_expire_video_source"
+VIDEO_RETRYABLE_STATUSES = frozenset({"failed", "cancelled", "quarantined"})
 _SOURCE_ID = re.compile(r"[a-f0-9]{32}\Z")
 _MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 _SIZE_CHUNK = 1024 * 1024
@@ -159,32 +160,44 @@ def enqueue_video_operation(
     operation: str,
     settings: dict[str, Any],
     *,
-    retry: bool = False,
+    retry_of: str | None = None,
     existing_only: bool = False,
 ) -> dict[str, Any] | None:
     """Apply owner-scoped limits and reuse equal submissions for each operation."""
     canonical = {"operation": operation, "checksum": source["checksum"], **settings}
     # The owning preview Job ID is public. Its staging key may expire independently.
     request_key = (
-        uuid4().hex
-        if retry
+        f"retry:{retry_of}"
+        if retry_of is not None
         else settings_fingerprint({key: value for key, value in canonical.items() if key != "preview_key"})
     )
     owner = source["user_id"]
     job_type = VIDEO_JOB_TYPES[operation]
-    idempotency_key = f"persona-video:{source['id']}:{request_key}"
+    key_prefix = f"persona-video:{source['id']}:"
+    idempotency_key = key_prefix + request_key
+    queue = persona_visual_portability_queue()
     with jobs.scoped_rls_context(is_admin=False, domain_allowlist=PERSONA_VISUALS_DOMAIN, owner_user_id=owner):
         if existing_only:
-            return jobs.get_job_or_archived_by_idempotency_key(
-                idempotency_key=idempotency_key,
-                domain=PERSONA_VISUALS_DOMAIN,
-                queue=persona_visual_portability_queue(),
-                job_type=job_type,
-                owner_user_id=owner,
-            )
+            # Each unsuccessful Job has at most one explicit successor. Follow
+            # those exact owner-scoped receipts when the initial request replays.
+            latest = None
+            while True:
+                job = jobs.get_job_or_archived_by_idempotency_key(
+                    idempotency_key=idempotency_key,
+                    domain=PERSONA_VISUALS_DOMAIN,
+                    queue=queue,
+                    job_type=job_type,
+                    owner_user_id=owner,
+                )
+                if job is None:
+                    return latest
+                if job["status"] not in VIDEO_RETRYABLE_STATUSES:
+                    return job
+                latest = job
+                idempotency_key = f"{key_prefix}retry:{job['uuid']}"
         return jobs.create_job(
             domain=PERSONA_VISUALS_DOMAIN,
-            queue=persona_visual_portability_queue(),
+            queue=queue,
             job_type=job_type,
             owner_user_id=owner,
             max_retries=1,
