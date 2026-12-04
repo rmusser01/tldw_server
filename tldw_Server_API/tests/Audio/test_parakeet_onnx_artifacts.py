@@ -63,6 +63,7 @@ def test_legacy_download_and_fresh_process_cache_keep_revision_pair(monkeypatch,
             raise FileNotFoundError
         calls.append(revision)
         assert "local_dir" not in kwargs
+        assert not kwargs["force_download"]
         path.mkdir(parents=True, exist_ok=True)
         for name, content in {
             "asr.onnx": TOKEN_GRAPH,
@@ -168,7 +169,7 @@ def test_incomplete_old_cache_repairs_from_one_complete_revision(monkeypatch, tm
     assert not parakeet._onnx_model_cache
     (replacement / "vocab.json").write_text(json.dumps(VOCAB))
     assert parakeet.transcribe_with_parakeet_onnx(AUDIO, model_path="org/custom") == "café 東京"
-    assert len(calls) == 2
+    assert len(calls) == 2 and all(not call["force_download"] for call in calls)
 
 
 def _graph_fixture(name):
@@ -288,3 +289,26 @@ def test_complete_legacy_cache_works_without_hub_or_download(tmp_path, monkeypat
     (cached / "vocab.txt").write_text("▁café 0\n<blank> 1\n▁東京 2\n", encoding="utf-8")
     monkeypatch.setattr(parakeet, "_resolve_snapshot_download", lambda: None)
     assert parakeet.transcribe_with_parakeet_onnx(AUDIO, model_path="org/custom") == "café 東京"
+
+
+def test_corrupted_hub_snapshot_sidecar_forces_redownload_and_recovers(tmp_path, monkeypatch):
+    cached = tmp_path / "snapshot"
+    cached.mkdir()
+    (cached / "model.onnx").write_bytes(TOKEN_GRAPH)
+    (cached / "vocab.json").write_text("{corrupted", encoding="utf-8")
+    calls = []
+
+    def fetch(**kwargs):
+        calls.append(kwargs)
+        if kwargs["local_files_only"]:
+            return str(cached)
+        if kwargs["force_download"]:
+            (cached / "vocab.json").write_text(json.dumps(VOCAB), encoding="utf-8")
+        return str(cached)
+
+    monkeypatch.setattr(parakeet, "_resolve_snapshot_download", lambda: fetch)
+    assert parakeet.transcribe_with_parakeet_onnx(AUDIO, model_path="org/custom") == "café 東京"
+    assert [(call["local_files_only"], call["force_download"]) for call in calls] == [
+        (True, False),
+        (False, True),
+    ]
