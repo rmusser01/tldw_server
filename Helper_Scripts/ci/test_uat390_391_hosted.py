@@ -733,6 +733,179 @@ def test_real_pytest_plugin_observes_fixture_teardown(tmp_path, teardown_fails):
     assert capsule["phases"][-1]["outcome"] == ("failed" if teardown_fails else "passed")
 
 
+def failed_command(module, tmp_path, stderr: bytes, stdout: bytes = b""):
+    """Exercise the real bounded command with only synthetic stdlib child output."""
+    script = (
+        f"import sys\nsys.stderr.buffer.write({stderr!r})\n"
+        f"sys.stdout.buffer.write({stdout!r})\nraise SystemExit(7)\n"
+    )
+    with pytest.raises(ValueError, match="^Owned setup/probe command failed$"):
+        module.command([sys.executable, "-c", script], cwd=tmp_path, env=dict(os.environ), timeout=10)
+    return module.STATE.get("commandFailure")
+
+
+def test_failed_owned_command_records_only_the_closed_probe_guard(tmp_path):
+    module = driver()
+    assert failed_command(module, tmp_path, b"ValueError: Jobs used an unintended engine\n") == {
+        "guard": "jobs-engine-mismatch",
+        "exceptionClass": "ValueError",
+    }
+
+
+def test_command_failure_presence_cannot_qualify_a_previously_positive_state():
+    state = qualification()
+    state["commandFailure"] = {}
+    assert driver().is_qualified(state, 0) is False
+
+
+@pytest.mark.parametrize(
+    "message,guard",
+    [
+        ("Shared PostgreSQL content backend missing", "shared-content-backend-missing"),
+        ("A journey store silently used another engine", "journey-store-engine-mismatch"),
+        ("Ingested media was not present in the declared engine", "media-readback-missing"),
+        ("Source Note was not present in the declared engine", "note-readback-missing"),
+        ("Conversation was not present in the declared engine", "conversation-readback-missing"),
+        ("Saved card was not present in the declared engine", "card-readback-missing"),
+        ("Completed review session was not present in the declared engine", "review-session-readback-missing"),
+        ("AuthNZ used an unintended engine", "authnz-engine-mismatch"),
+    ],
+)
+def test_each_other_source_probe_guard_has_a_closed_command_label(tmp_path, message, guard):
+    assert failed_command(driver(), tmp_path, f"ValueError: {message}\n".encode()) == {
+        "guard": guard,
+        "exceptionClass": "ValueError",
+    }
+
+
+@pytest.mark.parametrize(
+    "stderr,exception_class",
+    [
+        (b"", "unclassified"),
+        (b"PRIVATE_VALUE\n", "unclassified"),
+        (b"ValueError: PRIVATE_VALUE postgresql://user:PRIVATE_VALUE@db/private SELECT secret\n", "ValueError"),
+        (b"ValueError: Jobs used an unintended engine PRIVATE_VALUE\n", "ValueError"),
+        (b"ValueError: Jobs used an unintended engine \n", "ValueError"),
+        (b"RuntimeError: Jobs used an unintended engine\n", "RuntimeError"),
+        (b"private.ValueError: Jobs used an unintended engine\n", "unclassified"),
+        (b"ValueError:Jobs used an unintended engine\n", "unclassified"),
+        (b"ValueError: Jobs used an unintended engine\xff\n", "ValueError"),
+        (b"\xffValueError: Jobs used an unintended engine\n", "unclassified"),
+        (b"ValueError\n", "ValueError"),
+    ],
+)
+def test_unknown_private_and_malformed_command_errors_never_publish_output(tmp_path, stderr, exception_class):
+    module = driver()
+    private = b"private-" + os.urandom(16).hex().encode()
+    observed = failed_command(module, tmp_path, stderr.replace(b"PRIVATE_VALUE", private), stdout=private)
+    assert observed == {"guard": "unclassified", "exceptionClass": exception_class}
+    assert private.decode() not in json.dumps(module.STATE)
+
+
+@pytest.mark.parametrize("extra_byte", [0, 1])
+def test_command_guard_is_read_only_from_the_last_4096_stderr_bytes(tmp_path, extra_byte):
+    line = b"ValueError: Jobs used an unintended engine"
+    stderr = line + b"\n" * (4096 - len(line) + extra_byte)
+    assert failed_command(driver(), tmp_path, stderr) == (
+        {"guard": "unclassified", "exceptionClass": "unclassified"}
+        if extra_byte
+        else {"guard": "jobs-engine-mismatch", "exceptionClass": "ValueError"}
+    )
+
+
+@pytest.mark.parametrize("guard_at_end", [False, True])
+def test_oversized_stderr_cannot_publish_or_classify_an_out_of_window_guard(tmp_path, guard_at_end):
+    module = driver()
+    private = b"private-" + os.urandom(16).hex().encode()
+    noise = private * 300
+    line = b"ValueError: Jobs used an unintended engine\n"
+    stderr = noise + b"\n" + line if guard_at_end else line + noise
+    assert failed_command(module, tmp_path, stderr, stdout=private) == (
+        {"guard": "jobs-engine-mismatch", "exceptionClass": "ValueError"}
+        if guard_at_end
+        else {"guard": "unclassified", "exceptionClass": "unclassified"}
+    )
+    assert private.decode() not in json.dumps(module.STATE)
+
+
+@pytest.mark.parametrize(
+    "stderr,expected",
+    [
+        (
+            b"ValueError: Jobs used an unintended engine\n\nDuring handling of the above exception, "
+            b"another exception occurred:\nTraceback (most recent call last):\nRuntimeError: PRIVATE_VALUE\n",
+            {"guard": "unclassified", "exceptionClass": "RuntimeError"},
+        ),
+        (
+            b"ValueError: Jobs used an unintended engine\n\nThe above exception was the direct cause "
+            b"of the following exception:\nTraceback (most recent call last):\nprivate.Error: PRIVATE_VALUE\n",
+            {"guard": "unclassified", "exceptionClass": "unclassified"},
+        ),
+        (
+            b"RuntimeError: PRIVATE_VALUE\n\nDuring handling of the above exception, another exception "
+            b"occurred:\nTraceback (most recent call last):\nValueError: Jobs used an unintended engine\n",
+            {"guard": "jobs-engine-mismatch", "exceptionClass": "ValueError"},
+        ),
+    ],
+)
+def test_chained_command_failure_classifies_only_the_final_exception(tmp_path, stderr, expected):
+    module = driver()
+    private = b"private-" + os.urandom(16).hex().encode()
+    assert failed_command(module, tmp_path, stderr.replace(b"PRIVATE_VALUE", private)) == expected
+    assert private.decode() not in json.dumps(module.STATE)
+
+
+@pytest.mark.parametrize(
+    "exception,closed_class",
+    [
+        ("psycopg.errors.DeadlockDetected", "DeadlockDetected"),
+        ("asyncpg.exceptions.DeadlockDetectedError", "DeadlockDetectedError"),
+        ("sqlite3.OperationalError", "OperationalError"),
+    ],
+)
+def test_known_database_exception_tokens_publish_only_the_closed_class(tmp_path, exception, closed_class):
+    module = driver()
+    private = "private-" + os.urandom(16).hex()
+    assert failed_command(module, tmp_path, f"{exception}: {private}\n".encode()) == {
+        "guard": "unclassified",
+        "exceptionClass": closed_class,
+    }
+    assert private not in json.dumps(module.STATE)
+
+
+@pytest.mark.parametrize("failure", [False, None, "", 0, {"guard": "unclassified", "exceptionClass": "unclassified"}])
+def test_any_command_failure_value_prevents_qualification(failure):
+    state = qualification()
+    state["commandFailure"] = failure
+    assert driver().is_qualified(state, 0) is False
+
+
+@pytest.mark.parametrize("prior_failure", [False, True])
+def test_successful_command_keeps_stdout_and_existing_failure_state_unchanged(tmp_path, prior_failure):
+    module = driver()
+    failure = {"guard": "jobs-engine-mismatch", "exceptionClass": "ValueError"}
+    if prior_failure:
+        module.STATE["commandFailure"] = failure
+    before = copy.deepcopy(module.STATE)
+    script = "import sys\nsys.stdout.buffer.write(b'ok-\\xcf\\x80\\n')\nsys.stderr.write('ValueError: Jobs used an unintended engine\\n')"
+    assert module.command([sys.executable, "-c", script], cwd=tmp_path, env=dict(os.environ), timeout=10) == "ok-π\n"
+    assert before == module.STATE
+
+
+@pytest.mark.parametrize("error", [OSError("private path"), subprocess.TimeoutExpired(["private-command"], 10)])
+def test_command_spawn_and_timeout_exceptions_keep_their_original_identity(tmp_path, monkeypatch, error):
+    module = driver()
+
+    def raise_original(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(module.subprocess, "run", raise_original)
+    with pytest.raises(type(error)) as raised:
+        module.command([sys.executable, "-c", "pass"], cwd=tmp_path, env={}, timeout=10)
+    assert raised.value is error
+    assert "commandFailure" not in module.STATE
+
+
 @pytest.mark.parametrize("failure", [None, "swallowed_connect", "drop"])
 def test_official_fixture_cleanup_observer_detects_swallowed_failure(failure):
     module = driver()

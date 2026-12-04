@@ -68,6 +68,35 @@ DIAGNOSTIC_PHASES = {
     "source-final",
     "cleanup-validation",
 }
+COMMAND_FAILURE_GUARDS = {
+    "Shared PostgreSQL content backend missing": "shared-content-backend-missing",
+    "A journey store silently used another engine": "journey-store-engine-mismatch",
+    "Ingested media was not present in the declared engine": "media-readback-missing",
+    "Source Note was not present in the declared engine": "note-readback-missing",
+    "Conversation was not present in the declared engine": "conversation-readback-missing",
+    "Saved card was not present in the declared engine": "card-readback-missing",
+    "Completed review session was not present in the declared engine": "review-session-readback-missing",
+    "Jobs used an unintended engine": "jobs-engine-mismatch",
+    "AuthNZ used an unintended engine": "authnz-engine-mismatch",
+}
+COMMAND_EXCEPTION_CLASSES = {
+    "AssertionError",
+    "ConnectionError",
+    "FileNotFoundError",
+    "ImportError",
+    "KeyError",
+    "ModuleNotFoundError",
+    "OSError",
+    "PermissionError",
+    "RuntimeError",
+    "TimeoutError",
+    "TypeError",
+    "ValueError",
+    "asyncpg.exceptions.DeadlockDetectedError",
+    "psycopg.errors.DeadlockDetected",
+    "psycopg.OperationalError",
+    "sqlite3.OperationalError",
+}
 
 
 def mark_phase(phase: str) -> None:
@@ -257,6 +286,8 @@ def validate_cleanup(records: list[dict]) -> None:
 
 def is_qualified(state: dict, exitstatus: int) -> bool:
     """Keep fixture teardown and runtime cleanup in the final acceptance boundary."""
+    if "commandFailure" in state:
+        return False
     try:
         validate_cleanup(state.get("cleanup", []))
     except ValueError:
@@ -313,10 +344,25 @@ def write_json(path: Path, value: dict) -> None:
     path.chmod(0o600)
 
 
+def classify_command_failure(stderr: bytes) -> dict[str, str]:
+    """Map only the final exception in a bounded stderr tail to closed labels."""
+    lines = [line for line in stderr[-4096:].decode("utf-8", errors="replace").splitlines() if line]
+    exception, separator, message = (lines[-1] if lines else "").partition(": ")
+    return {
+        "guard": (
+            COMMAND_FAILURE_GUARDS.get(message, "unclassified")
+            if exception == "ValueError" and separator
+            else "unclassified"
+        ),
+        "exceptionClass": (exception.rsplit(".", 1)[-1] if exception in COMMAND_EXCEPTION_CLASSES else "unclassified"),
+    }
+
+
 def command(args: list[str], *, cwd: Path, env: dict, timeout: int = 120) -> str:
     """Run bounded setup without retaining child output in public evidence."""
     result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=timeout, check=False)
     if result.returncode:
+        STATE["commandFailure"] = classify_command_failure(result.stderr)
         raise ValueError("Owned setup/probe command failed")
     return result.stdout.decode("utf-8")
 
