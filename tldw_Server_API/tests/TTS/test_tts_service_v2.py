@@ -206,7 +206,7 @@ class TestTTSServiceV2:
         from tldw_Server_API.app.core.TTS import tts_config, tts_resource_manager
 
         monkeypatch.setattr(tts_resource_manager, "_resource_manager", None)
-        monkeypatch.setattr(tts_resource_manager, "_manager_shutdown", None)
+        monkeypatch.setattr(tts_resource_manager._manager_state, "shutdown", None)
         adapter = MockAdapter({"name": "mock"})
         await adapter.initialize()
         service.factory.get_adapter_by_model = AsyncMock(return_value=adapter)
