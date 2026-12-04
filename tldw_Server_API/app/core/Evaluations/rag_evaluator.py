@@ -719,6 +719,8 @@ class RAGEvaluator:
                     "method": "embeddings"
                 })
 
+            except DaemonCapacityError:
+                raise
             except _RAG_EVAL_NONCRITICAL_EXCEPTIONS as e:
                 # A later pair may succeed. Only explicit disablement suppresses future calls.
                 self._embedding_available = False

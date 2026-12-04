@@ -124,3 +124,22 @@ async def test_unconfigured_embeddings_stay_disabled(provider, monkeypatch, miss
     assert evaluator.embedding_available is False
     assert result["method"] != "embeddings"
     assert provider == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_daemon_capacity_error_propagates_without_fallback(provider, monkeypatch):
+    from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import DaemonCapacityError
+
+    evaluator = rag.RAGEvaluator()
+    evaluator._embedding_available = True
+    fallback = AsyncMock(return_value="4")
+    monkeypatch.setattr(rag, "_run_bounded_rag_analyze", fallback)
+
+    async def fail_capacity(*_args, **_kwargs):
+        raise DaemonCapacityError("RAG similarity embedding capacity is exhausted")
+
+    monkeypatch.setattr(rag, "await_bounded_sync_call", fail_capacity)
+    with pytest.raises(DaemonCapacityError, match="capacity is exhausted"):
+        await evaluator._evaluate_answer_similarity("answer", "reference")
+    assert evaluator._embedding_available is True
+    fallback.assert_not_awaited()
