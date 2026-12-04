@@ -19,7 +19,7 @@ DEFAULT_GROUNDING_THRESHOLD = 0.65
 
 def _nonnegative_number(value: object, message: str) -> Decimal:
     """Validate the supplied number before binary64 rounding can hide an invalid bound."""
-    if not isinstance(value, (int, float, str, Decimal)):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
         raise RecipeScoringConfigError(message)
     try:
         if isinstance(value, str) and "_" in value:
@@ -49,7 +49,10 @@ def normalize_weights(value: object) -> dict[str, float]:
     if not largest:
         raise RecipeScoringConfigError("run_config.weights must sum to a positive value.")
     weights = {key: float(number) for key, number in exact.items()}
-    total = sum(weights.values())
+    try:
+        total = math.fsum(weights.values())
+    except OverflowError:
+        total = math.inf
     if not math.isfinite(total) or any(number and weights[key] < sys.float_info.min for key, number in exact.items()):
         # Divide before converting when binary64 would lose the scale of the inputs.
         context = Context(prec=34)

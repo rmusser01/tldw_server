@@ -30,6 +30,10 @@ INVALID = [
     {"grounding_threshold": "1.00000000000000000001"},
     {"weights": {"grounding": "1__0"}},
     {"grounding_threshold": "0._5"},
+    {"weights": {"grounding": True}},
+    {"weights": {"grounding": False}},
+    {"grounding_threshold": True},
+    {"grounding_threshold": False},
 ]
 
 
