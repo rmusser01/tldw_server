@@ -615,7 +615,7 @@ Total detected variables: 1167
 - `ALLOW_HEAVY_AUDIO_SMOKE`
 - `ALLOW_LOCAL_LLM_CALLS`
 - `ALLOW_MASKED_KEY_LOG`
-- `ALLOW_NLTK_DOWNLOADS`
+- `ALLOW_NLTK_DOWNLOADS` enables first-use RAG query corpus downloads when set to `1`. The default uses installed corpora and local fallbacks. To provision a deployment before startup, run `python -m nltk.downloader stopwords wordnet punkt_tab` in the server environment. For older NLTK versions using pickle-based Punkt, request `punkt` in place of `punkt_tab`. Set `NLTK_DATA` to the installed data directory when using a custom location.
 - `ALLOW_TEST_MODE_IN_PRODUCTION`
 - `ALLOW_ZERO_EMBEDDINGS_MEDIA_TYPES`
 - `APPDATA`
