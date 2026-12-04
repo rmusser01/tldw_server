@@ -4,6 +4,7 @@ import base64
 import fnmatch
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -124,6 +125,7 @@ def test_unsupported_single_graph_returns_a_model_error(tmp_path):
 
 
 def test_complete_revision_in_real_hub_cache_works_offline(monkeypatch, tmp_path):
+    import huggingface_hub
     from huggingface_hub import constants
 
     cache = tmp_path / "hub"
@@ -137,7 +139,13 @@ def test_complete_revision_in_real_hub_cache_works_offline(monkeypatch, tmp_path
     (snapshot / "vocab.json").write_text(json.dumps(VOCAB))
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(cache))
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    observed_download = Mock(wraps=huggingface_hub.snapshot_download)
+    with monkeypatch.context() as patched:
+        patched.setattr(huggingface_hub, "snapshot_download", observed_download)
+        assert parakeet.transcribe_with_parakeet_onnx(AUDIO, model_path="org/cached") == "café 東京"
+    parakeet.unload_onnx_models()
     assert parakeet.transcribe_with_parakeet_onnx(AUDIO, model_path="org/cached") == "café 東京"
+    observed_download.assert_called_once()
 
 
 def test_incomplete_old_cache_repairs_from_one_complete_revision(monkeypatch, tmp_path):

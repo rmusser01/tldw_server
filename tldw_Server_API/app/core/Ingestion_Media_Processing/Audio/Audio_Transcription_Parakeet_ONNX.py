@@ -79,42 +79,18 @@ _PARAKEET_ONNX_SILENCE_ABS_THRESHOLD = 1e-6
 logger = logger
 
 
+_imported_snapshot_download = snapshot_download
+
+
 def _resolve_snapshot_download() -> Any:
-    """Resolve snapshot_download with patch-friendly precedence.
-
-    Why:
-    - Some tests patch ``huggingface_hub.snapshot_download``.
-    - Others patch this module's ``snapshot_download`` symbol directly.
-    - Import order can otherwise leave a stale function bound here.
-    """
-    global snapshot_download
-
-    local_fn = snapshot_download
-    runtime_fn = None
+    """Read the active Hub downloader without retaining temporary overrides."""
+    if snapshot_download is not _imported_snapshot_download:
+        return snapshot_download
     try:
-        import importlib as _importlib
-        hub_mod = _importlib.import_module("huggingface_hub")
-        runtime_fn = getattr(hub_mod, "snapshot_download", None)
-    except (ImportError, ModuleNotFoundError, RuntimeError):
-        runtime_fn = None
-
-    if runtime_fn is None:
-        return local_fn
-    if local_fn is None:
-        snapshot_download = runtime_fn
-        return runtime_fn
-    if local_fn is runtime_fn:
-        return local_fn
-
-    # Respect explicit direct patches against this module-level symbol.
-    local_mod = str(getattr(local_fn, "__module__", ""))
-    local_cls_mod = str(getattr(getattr(local_fn, "__class__", object), "__module__", ""))
-    if local_mod.startswith("unittest.mock") or local_cls_mod.startswith("unittest.mock"):
-        return local_fn
-
-    # Otherwise prefer runtime symbol so patched huggingface_hub lookups are honored.
-    snapshot_download = runtime_fn
-    return runtime_fn
+        from huggingface_hub import snapshot_download as current_download
+    except ImportError:
+        return snapshot_download
+    return current_download
 
 
 class _ArtifactError(ValueError):
@@ -902,14 +878,14 @@ def _load_parakeet_onnx_uncached(
         # Check if it's a local path or HuggingFace repo
         model_dir = Path(model_path).expanduser()
 
-        download_fn = _resolve_snapshot_download() if allow_download else None
-
         is_existing_local_dir = model_dir.exists() and model_dir.is_dir()
         is_explicit_local_path = _is_explicit_local_model_path(model_path)
         is_local_model = is_existing_local_dir or is_explicit_local_path
         if is_explicit_local_path and not is_existing_local_dir:
             logger.error("Local Parakeet ONNX model directory does not exist: {}", model_dir)
             return None, None
+
+        download_fn = _resolve_snapshot_download() if allow_download and not is_local_model else None
 
         def snapshot(*, offline: bool = False, repair: bool = False) -> Path:
             return Path(download_fn(
