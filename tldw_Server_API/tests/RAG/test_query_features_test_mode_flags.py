@@ -21,7 +21,7 @@ def test_query_features_treats_test_mode_y_as_enabled(monkeypatch: pytest.Monkey
 
     module = importlib.import_module("tldw_Server_API.app.core.RAG.rag_service.query_features")
     # Keep the pipeline's already-imported QueryIntent members valid for later requests.
-    settings = runpy.run_path(module.__file__)
+    settings = runpy.run_path(module.__file__, run_name=f"{module.__package__}._env_probe")
     assert settings["_TEST_MODE"] is True
     assert settings["_ALLOW_NLTK_DOWNLOADS"] is False
 
