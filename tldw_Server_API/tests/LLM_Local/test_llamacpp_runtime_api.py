@@ -621,7 +621,7 @@ def test_v1_inference_uses_running_supervisor_default_after_start_by_model(monke
     calls: list[tuple[LlamaCppRuntime, dict[str, object]]] = []
     app = _make_app_with_manager(_ManagerStub(supervisor, handler=handler))
 
-    async def fake_post(runtime: LlamaCppRuntime, payload: Any) -> dict[str, object]:
+    async def fake_post(runtime: LlamaCppRuntime, payload: Any, metrics=None) -> dict[str, object]:
         calls.append((runtime, payload.to_kwargs()))
         return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
 
