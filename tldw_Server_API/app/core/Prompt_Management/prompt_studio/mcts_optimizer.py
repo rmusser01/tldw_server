@@ -21,6 +21,11 @@ from tldw_Server_API.app.core.Prompt_Management.optimization_model_config import
     strip_sensitive_durable_mapping,
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import (
+    CaseScores,
+    collect_evaluation_failures,
+    report_evaluation_failures,
+)
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.event_broadcaster import (
     EventBroadcaster,
     EventType,
@@ -32,7 +37,6 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     ProviderCallCredentials,
 )
 
-from .comparison_scores import CaseScores, collect_evaluation_failures, report_evaluation_failures
 from .prompt_decomposer import PromptDecomposer
 from .prompt_executor import PromptExecutor
 from .prompt_quality import PromptQualityScorer
