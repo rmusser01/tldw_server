@@ -4785,10 +4785,7 @@
     "message": "This conversation couldn't be loaded. Your messages are safe on the server."
   },
   "serverChatLoadFailure_title": {
-    "message": "Couldn't load this conversation."
-  },
-  "serverChatLoadFailure_body": {
-    "message": "Your messages are safe on the server."
+    "message": "Could not load this chat."
   },
   "serverChatLoadFailure_retry": {
     "message": "Retry"
@@ -4798,9 +4795,6 @@
   },
   "serverChatLoadFailure_details": {
     "message": "Technical details"
-  },
-  "serverChatLoadFailure_toastBody": {
-    "message": "Your messages are safe on the server. Reopen the chat to try again."
   },
   "search_open": {
     "message": "Search this conversation"

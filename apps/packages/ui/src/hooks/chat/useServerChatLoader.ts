@@ -19,6 +19,7 @@ import {
 } from "@/services/tldw/TldwApiClient"
 import { reconcileServerChatMessages, reconcileServerChatMirror, serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
+import { isExplicitRequestCancellation } from "@/services/request-events"
 import { watchServerChatLoadAuthority } from "@/services/server-chat-load-authority"
 import { getSelectedAssistantOperationRevision, useSelectedAssistant } from "@/hooks/useSelectedAssistant"
 import { syncChatSettingsForServerChat } from "@/services/chat-settings"
@@ -27,6 +28,7 @@ import type { ChatScope } from "@/types/chat-scope"
 import { normalizeConversationState } from "@/utils/conversation-state"
 import { normalizeChatRole } from "@/utils/normalize-chat-role"
 import { updatePageTitle } from "@/utils/update-page-title"
+import { describeChatHistoryLoadError } from "@/utils/server-error-message"
 import {
   effectiveAssistantStateToSelection,
   resolveEffectiveAssistantState
@@ -819,7 +821,14 @@ export const useServerChatLoader = ({
         loaded: false
       }
 
-      const rejectCurrentOwner = async (code: string) => {
+      const recordLoadFailure = (detail: string | null, error: unknown = detail) => {
+        const feedback = describeChatHistoryLoadError(error, t)
+        setServerChatLoadError(detail, feedback.description)
+        setServerChatLoadState("failed")
+        return feedback
+      }
+
+      const rejectCurrentOwner = async (code: string, error: unknown = code) => {
         if (!canCommitCurrentLoad()) return
         const control = selectionRef.current
         if (!control) {
@@ -828,13 +837,11 @@ export const useServerChatLoader = ({
         }
         const owner = control.getCurrent().owner
         if (temporaryChat && owner?.kind === "unavailable") {
-          setServerChatLoadState("failed")
-          setServerChatLoadError(code)
+          recordLoadFailure(code, error)
           return
         }
         if (owner?.kind !== "native" || owner.conversation_id !== serverChatId) return
-        setServerChatLoadState("failed")
-        setServerChatLoadError(code)
+        recordLoadFailure(code, error)
         await control.open({ kind: "unavailable", code })
       }
 
@@ -843,8 +850,7 @@ export const useServerChatLoader = ({
         const selected = control?.getCurrent()
         if (!selected?.error || control?.canAutomaticallyLoad?.() === false ||
             !nativeHistoryUnavailableForChat(selected, serverChatId) || !canCommitCurrentLoad()) return false
-        setServerChatLoadState("failed")
-        setServerChatLoadError(selected.error)
+        recordLoadFailure(selected.error)
         return true
       }
 
@@ -898,8 +904,7 @@ export const useServerChatLoader = ({
           } else {
             const selectionState = control?.getCurrent()
             if (selectionState?.error === "unbound_server_mirror" || selectionState?.owner?.kind === "unavailable") {
-              setServerChatLoadState("failed")
-              setServerChatLoadError(selectionState.error || "history_owner_unavailable")
+              recordLoadFailure(selectionState.error || "history_owner_unavailable")
               return
             }
             if (control?.settingsMode?.(serverChatId, scope) === "pending") {
@@ -1297,16 +1302,14 @@ export const useServerChatLoader = ({
           didLoadSuccessfully = true
           setServerChatLoadError(null)
           setServerChatLoadState("loaded")
-        } catch (e: unknown) {
-          const message = e instanceof Error ? e.message : String(e || "")
-          const isAbort =
-            e instanceof Error && e.name === "AbortError"
-              ? true
-              : message.toLowerCase().includes("abort")
-          if (!isAbort && canCommitCurrentLoad() &&
-            (isMissingServerChatReferenceError(e) || isDeniedServerChatError(e))) {
+        } catch (error: unknown) {
+          if (isExplicitRequestCancellation(error) || !canCommitCurrentLoad()) return
+          if (isMissingServerChatReferenceError(error) || isDeniedServerChatError(error)) {
             if (selectionRef.current) {
-              await rejectCurrentOwner(isMissingServerChatReferenceError(e) ? "server_chat_not_found" : "server_chat_access_denied")
+              await rejectCurrentOwner(
+                isMissingServerChatReferenceError(error) ? "server_chat_not_found" : "server_chat_access_denied",
+                error
+              )
             } else {
               setMessages([])
               setHistory([])
@@ -1317,19 +1320,11 @@ export const useServerChatLoader = ({
             }
             return
           }
-          if (!isAbort && canCommitCurrentLoad()) {
-            const description =
-              message ||
-              t("common:serverChatLoadError", {
-                defaultValue:
-                  "Failed to load server chat. Check your connection and try again."
-              })
-            setServerChatLoadState("failed")
-            // Kept as the panel's technical detail, not shown as the message.
-            setServerChatLoadError(description)
-            notifyServerChatLoadFailure({ notification, t,
-              messagesShown: useStoreMessageOption.getState().messages.length })
-          }
+          const detail = error instanceof Error ? error.message : typeof error === "string" ? error : null
+          const feedback = recordLoadFailure(detail, error)
+          notifyServerChatLoadFailure({
+            notification, feedback, messagesShown: useStoreMessageOption.getState().messages.length
+          })
         } finally {
           if (serverChatLoadRef.current.controller === controller &&
               useStoreMessageOption.getState().serverChatId === serverChatId) setIsLoading(false)

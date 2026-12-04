@@ -1841,12 +1841,10 @@
     "openKeyboardHelp": "Open keyboard shortcuts (?)"
   },
   "serverChatLoadFailure": {
-    "title": "Couldn't load this conversation.",
-    "body": "Your messages are safe on the server.",
+    "title": "Could not load this chat.",
     "retry": "Retry",
     "openAnother": "Open another chat",
-    "details": "Technical details",
-    "toastBody": "Your messages are safe on the server. Reopen the chat to try again."
+    "details": "Technical details"
   },
   "search": {
     "open": "Search this conversation",

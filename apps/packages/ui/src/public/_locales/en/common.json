@@ -875,6 +875,12 @@
   "requestError_checkChatAvailability": {
     "message": "Check whether the chat is still in History."
   },
+  "requestError_checkDeviceHistory": {
+    "message": "Check device history and try again."
+  },
+  "requestError_deviceChatLoadFailed": {
+    "message": "Could not open this chat on this device."
+  },
   "requestError_chatFolderOpenFailed": {
     "message": "Could not open this chat."
   },

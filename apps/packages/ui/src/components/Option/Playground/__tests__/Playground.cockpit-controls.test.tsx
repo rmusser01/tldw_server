@@ -78,6 +78,7 @@ const messageOptionState = vi.hoisted(() => ({
     serverChatTitle: "Research session" as string | null,
     serverChatLoadState: "loaded" as "idle" | "loading" | "loaded" | "failed",
     serverChatLoadError: null as string | null,
+    serverChatLoadRecovery: null as string | null,
     serverChatState: "active" as string | null,
     serverChatTopic: "Research" as string | null,
     serverChatSource: "webui" as string | null,
@@ -635,6 +636,7 @@ describe("Playground cockpit controls", () => {
     messageOptionState.value.serverChatTitle = "Research session";
     messageOptionState.value.serverChatLoadState = "loaded";
     messageOptionState.value.serverChatLoadError = null;
+    messageOptionState.value.serverChatLoadRecovery = null;
     messageOptionState.value.serverChatState = "active";
     messageOptionState.value.serverChatTopic = "Research";
     messageOptionState.value.serverChatSource = "webui";
@@ -1166,7 +1168,8 @@ describe("Playground cockpit controls", () => {
     messageOptionState.value.serverChatId = "chat-2";
     messageOptionState.value.serverChatTitle = "Archived investigation";
     messageOptionState.value.serverChatLoadState = "failed";
-    messageOptionState.value.serverChatLoadError = "Conversation no longer exists";
+    messageOptionState.value.serverChatLoadError = "GET /api/v1/chats/chat-2/messages";
+    messageOptionState.value.serverChatLoadRecovery = "Check whether the chat is still in History.";
 
     renderPlayground();
 
@@ -1180,8 +1183,9 @@ describe("Playground cockpit controls", () => {
     ).toBeInTheDocument();
     expect(within(contextRail).getByText("Load failed")).toBeInTheDocument();
     expect(
-      within(contextRail).getByText("Conversation no longer exists"),
+      within(contextRail).getByText("Check whether the chat is still in History."),
     ).toBeInTheDocument();
+    expect(contextRail).not.toHaveTextContent("/api/v1/chats");
     expect(within(contextRail).queryByText("No saved history yet")).toBeNull();
   });
 

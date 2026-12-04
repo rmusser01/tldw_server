@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
   buildServerLogHint,
+  describeChatHistoryLoadError,
   describeChatMetadataRequestError,
   describeChatOrganizationRequestErrors,
   describeChatRestoreRequestErrors,
@@ -10,6 +11,21 @@ import {
   formatServerRequestErrorToast,
   sanitizeServerErrorMessage
 } from "../server-error-message"
+
+describe("describeChatHistoryLoadError", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it.each([
+    [{ status: 401, message: "Internal request information" }, "Sign in again or check your API key in Settings."],
+    ["server_chat_not_found", "Check whether the chat is still in History."],
+    ["server_chat_access_denied", "Your account does not have permission for this action."],
+    ["request_config_scope_changed", "The active server or account changed. Reopen the page and try again."],
+    [createServicePromptScopeChangedError(), "The active server or account changed. Reopen the page and try again."],
+    [{ status: 503 }, "Reopen this chat and try again."]
+  ])("uses plain History recovery for %j", (error, description) => {
+    expect(describeChatHistoryLoadError(error, translate)).toEqual({ message: "Could not load this chat.", description })
+  })
+})
 
 describe("describeChatOrganizationRequestErrors", () => {
   const translate = (_key: string, { defaultValue, saved, total }: { defaultValue: string; saved?: number; total?: number }) =>

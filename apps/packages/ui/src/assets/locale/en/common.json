@@ -476,6 +476,8 @@
     "chatShareManualCopyLabel": "Share link to copy",
     "reviewChatFolderCreate": "Check the folder list before trying again.",
     "checkChatAvailability": "Check whether the chat is still in History.",
+    "checkDeviceHistory": "Check device history and try again.",
+    "deviceChatLoadFailed": "Could not open this chat on this device.",
     "chatFolderOpenFailed": "Could not open this chat.",
     "chatExportFailed": "Could not export this chat.",
     "chatExportAccountUnverified": "Could not verify the active account. Try exporting again.",

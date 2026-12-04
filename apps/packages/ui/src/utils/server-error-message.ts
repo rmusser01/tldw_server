@@ -35,6 +35,7 @@ const requestRecoveryCopy = {
   reviewShareLinks: "Refresh the share links and check what changed before trying again.",
   reviewChatFolderCreate: "Check the folder list before trying again.",
   checkChatAvailability: "Check whether the chat is still in History.",
+  checkDeviceHistory: "Check device history and try again.",
   reviewChatFolderChanges: "Check the selected chats' folders before trying again.",
   reviewChatTagChanges: "Check the tags on the selected chats before trying again.",
   reviewWikilinks: "Check the renamed note and its links before trying again.",
@@ -283,6 +284,35 @@ export const describeChatExportRequestError = (error: unknown, translate: Reques
   return formatServerRequestErrorToast(error, translate("common:requestError.chatExportFailed", {
     defaultValue: "Could not export this chat."
   }), translate, status === 404 || status === 410 ? "checkChatAvailability" : "retry")
+}
+
+const chatLoadRecoveryByCode = new Map<string, RequestRecovery>([
+  ["request_config_scope_changed", "scopeChanged"],
+  ["service_prompt_scope_unresolved", "signInAgain"],
+  ["server_chat_access_denied", "forbidden"],
+  ["server_chat_not_found", "checkChatAvailability"],
+  ["server_chat_scope_mismatch", "checkChatAvailability"],
+  ["owner_conversation_mismatch", "checkChatAvailability"]
+])
+
+/** Share the same plain recovery wherever a saved chat fails to load. */
+export const describeChatHistoryLoadError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  source: "server" | "device" = "server"
+): { message: string; description: string } => {
+  const code = typeof error === "string" ? error : getStructuredApiErrorCode(error)
+  const knownRecovery = code ? chatLoadRecoveryByCode.get(code) : undefined
+  const { status } = classifyBackendUnreachableError(error)
+  const recovery = knownRecovery ?? getRequestRecovery(error, source === "device"
+    ? "checkDeviceHistory"
+    : status === 404 || status === 410 ? "checkChatAvailability" : "reopenChatForSave")
+  return {
+    message: source === "device"
+      ? translate("common:requestError.deviceChatLoadFailed", { defaultValue: "Could not open this chat on this device." })
+      : translate("playground:serverChatLoadFailure.title", { defaultValue: "Could not load this chat." }),
+    description: translateRequestRecovery(recovery, translate)
+  }
 }
 
 export const describeChatFolderOpenRequestError = (error: unknown, translate: RequestErrorTranslator): string => {
