@@ -203,7 +203,9 @@ with its idempotency key reuses the existing reservation.
 
 For historical batches that lack a saved recipe, the first safe fanout records
 slot IDs and counts using the persisted controls, recorded totals, owned slots,
-and any existing child jobs. Later fanout reuses those pairs. Conflicting
+and any existing child jobs. It pins the queue for remaining children so
+concurrent or restarted parents share Jobs idempotency. Existing children
+remain on their original queues. Later fanout reuses those pairs. Conflicting
 evidence stops dispatch. Edits made before this first recovery can be
 indistinguishable when they preserve the recorded totals and no child job
 identifies the original slot. After a partial enqueue, a recoverable legacy

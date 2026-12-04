@@ -150,6 +150,7 @@ CREATE TABLE IF NOT EXISTS vn_asset_batches (
     options_json TEXT NOT NULL DEFAULT '{}',
     recipe_json TEXT,
     legacy_plan_json TEXT,
+    legacy_dispatch_queue TEXT,
     legacy_reserved_count INTEGER,
     execution_recipe_json TEXT,
     source_batch_id INTEGER,
@@ -1914,10 +1915,10 @@ class VNAssetPacksRepository:
 
     def admit_legacy_fanout(
         self, batch_id: int, *, pack_id: int, owner_id: int, item_limit: int,
-        authored_slots: list[dict[str, Any]] | None = None,
+        dispatch_queue: str, authored_slots: list[dict[str, Any]] | None = None,
         read_existing_jobs: Callable[[Mapping[int, int]], set[tuple[int, int]]],
-    ) -> tuple[list[tuple[int, int]], set[tuple[int, int]]]:
-        """Pin bounded V0 slot/count pairs under the pack's SQLite write lock."""
+    ) -> tuple[list[tuple[int, int]], set[tuple[int, int]], str]:
+        """Pin the bounded V0 plan and its Jobs queue under the pack's SQLite write lock."""
         with self.generation_transaction() as conn:
             row = conn.execute(
                 """SELECT b.* FROM vn_asset_batches b JOIN vn_asset_packs p ON p.id = b.pack_id
@@ -1960,9 +1961,10 @@ class VNAssetPacksRepository:
             # Preserve the existing Jobs/slot failure provenance until fanout actually succeeds.
             conn.execute(
                 """UPDATE vn_asset_batches SET legacy_plan_json = COALESCE(legacy_plan_json, ?),
-                   legacy_reserved_count = ? WHERE id = ?""", (_json_dump(plan), total, batch_id),
+                   legacy_dispatch_queue = COALESCE(legacy_dispatch_queue, ?),
+                   legacy_reserved_count = ? WHERE id = ?""", (_json_dump(plan), dispatch_queue, total, batch_id),
             )
-            return plan, dispatched
+            return plan, dispatched, row["legacy_dispatch_queue"] or dispatch_queue
 
     def count_items_referencing_generated_file(
         self,
@@ -3540,6 +3542,7 @@ def _ensure_batch_fanout_columns(conn: Any) -> None:
         "recipe_version": "ALTER TABLE vn_asset_batches ADD COLUMN recipe_version INTEGER NOT NULL DEFAULT 0",
         "recipe_json": "ALTER TABLE vn_asset_batches ADD COLUMN recipe_json TEXT",
         "legacy_plan_json": "ALTER TABLE vn_asset_batches ADD COLUMN legacy_plan_json TEXT",
+        "legacy_dispatch_queue": "ALTER TABLE vn_asset_batches ADD COLUMN legacy_dispatch_queue TEXT",
         "legacy_reserved_count": "ALTER TABLE vn_asset_batches ADD COLUMN legacy_reserved_count INTEGER",
         "execution_recipe_json": "ALTER TABLE vn_asset_batches ADD COLUMN execution_recipe_json TEXT",
         "source_batch_id": "ALTER TABLE vn_asset_batches ADD COLUMN source_batch_id INTEGER",

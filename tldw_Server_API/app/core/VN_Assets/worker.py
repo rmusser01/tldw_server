@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.Image_Generation.config import get_image_generatio
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig
 from tldw_Server_API.app.core.Storage.file_integrity import generated_file_bytes_match
 from tldw_Server_API.app.core.Storage.generated_file_helpers import save_and_register_vn_asset_image
+from tldw_Server_API.app.core.VN_Assets import jobs as vn_asset_jobs
 from tldw_Server_API.app.core.VN_Assets.concurrency import get_default_backend_generation_gate
 from tldw_Server_API.app.core.VN_Assets.constants import (
     DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
@@ -126,6 +127,7 @@ class VNAssetGenerationWorker:
                 "planned_count": int(batch["planned_count"] or 0),
             }
 
+        enqueue_variant = create_generate_variant_job
         dispatched: set[tuple[int, int]] = set()
         authored_slots: list[dict[str, Any]] | None = None
         if batch.get("recipe_json") is not None:
@@ -162,13 +164,16 @@ class VNAssetGenerationWorker:
         else:
             read_existing = partial(self._existing_legacy_children, user_id=user_id, pack_id=pack_id, batch_id=batch_id)
             try:
-                plan, dispatched = self.repo.admit_legacy_fanout(
+                plan, dispatched, dispatch_queue = self.repo.admit_legacy_fanout(
                     batch_id, pack_id=pack_id, owner_id=user_id, item_limit=self.item_limit,
                     authored_slots=authored_slots, read_existing_jobs=read_existing,
+                    dispatch_queue=vn_asset_jobs.vn_asset_generation_jobs_queue(),
                 )
             except VNAssetGenerationError as exc:
                 self.repo.fail_batch_fanout_if_active(batch_id, error=str(exc))
                 raise
+            # Jobs idempotency is queue-scoped, including for overlapping parents.
+            enqueue_variant = partial(create_generate_variant_job, queue=dispatch_queue)
             variants = [(slot_id, index) for slot_id, count in plan for index in range(count)]
             planned_count = len(variants)
 
@@ -182,7 +187,7 @@ class VNAssetGenerationWorker:
             for slot_id, indexes in by_slot.items():
                 for variant_index in indexes:
                     if (slot_id, variant_index) not in dispatched:
-                        create_generate_variant_job(
+                        enqueue_variant(
                             self.jobs_manager, pack_id=pack_id, slot_id=slot_id,
                             variant_index=variant_index, batch_id=batch_id, user_id=user_id,
                         )

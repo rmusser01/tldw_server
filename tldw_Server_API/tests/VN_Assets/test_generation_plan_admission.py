@@ -454,3 +454,69 @@ def test_retry_competes_with_an_unclaimed_variant_in_another_slot(service, pack_
         service.retry_slot(pack_id, slot["id"], retry)
     service.repo.cancel_batch(pending.batch_id)
     assert service.retry_slot(pack_id, slot["id"], retry).source_batch_id == failed.batch_id
+
+
+def test_concurrent_v0_parents_with_different_queues_dispatch_each_variant_once(
+    service, pack_id, tmp_path, monkeypatch
+):
+    """Two parent processes may resolve different settings before either child exists."""
+    from threading import local
+
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.app.core.VN_Assets import jobs, worker
+
+    slot_id = service.repo.list_slots(pack_id)[0]["id"]
+    row = service.repo.create_batch(pack_id=pack_id, requested_by_user_id=42, status="queued", total_variants=1)
+    payload = {"batch_id": row["id"], "pack_id": pack_id, "user_id": 42}
+    local_config = local()
+    rendezvous = Barrier(2)
+    enqueue = worker.create_generate_variant_job
+
+    def overlap(*args, **kwargs):
+        rendezvous.wait(timeout=8)
+        return enqueue(*args, **kwargs)
+
+    def fanout(queue):
+        local_config.queue = queue
+        db = CharactersRAGDB(tmp_path / "ChaChaNotes.db", client_id="concurrent-parent")
+        try:
+            manager = JobManager(db_path=tmp_path / "jobs.db")
+            owner = VNAssetPackService(db, owner_user_id=42, jobs_manager=manager)
+            return VNAssetGenerationWorker(repo=owner.repo, jobs_manager=manager).handle_enqueue_batch(payload)
+        finally:
+            db.close_connection()
+
+    with monkeypatch.context() as m:
+        m.setattr(worker, "create_generate_variant_job", overlap)
+        m.setattr(jobs, "vn_asset_generation_jobs_queue", lambda: local_config.queue)
+        with ThreadPoolExecutor(2) as pool:
+            assert [r["enqueued_count"] for r in pool.map(fanout, ("generation", "high"))] == [1, 1]
+    assert children(service) == [(slot_id, 0)]
+    assert (
+        VNAssetGenerationWorker(repo=service.repo, jobs_manager=service.jobs_manager).handle_enqueue_batch(payload)[
+            "enqueued_count"
+        ]
+        == 1
+    )
+
+
+def test_legacy_parent_adopts_existing_child_queue_and_pins_new_dispatches(service, pack_id, monkeypatch):
+    from tldw_Server_API.app.core.VN_Assets.jobs import create_generate_variant_job
+
+    slot_id = service.repo.list_slots(pack_id)[0]["id"]
+    row = service.repo.create_batch(
+        pack_id=pack_id, requested_by_user_id=42, status="queued", total_variants=2, options={"variant_count": 2}
+    )
+    payload = {"batch_id": row["id"], "pack_id": pack_id, "user_id": 42}
+    monkeypatch.setenv("VN_ASSET_GENERATION_JOBS_QUEUE", "high")
+    create_generate_variant_job(service.jobs_manager, **payload, slot_id=slot_id, variant_index=0)
+    monkeypatch.setenv("VN_ASSET_GENERATION_JOBS_QUEUE", "generation")
+    worker = VNAssetGenerationWorker(repo=service.repo, jobs_manager=service.jobs_manager)
+    assert worker.handle_enqueue_batch(payload)["enqueued_count"] == 2
+    monkeypatch.setenv("VN_ASSET_GENERATION_JOBS_QUEUE", "high")
+    assert worker.handle_enqueue_batch(payload)["enqueued_count"] == 2
+    jobs = service.jobs_manager.list_jobs(domain="vn_assets", owner_user_id="42")
+    assert sorted((job["payload"]["variant_index"], job["queue"]) for job in jobs) == [
+        (0, "high"),
+        (1, "generation"),
+    ]
