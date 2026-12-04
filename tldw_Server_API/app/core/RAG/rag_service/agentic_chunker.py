@@ -27,6 +27,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterator
+from dataclasses import asdict
 from typing import Any, Literal
 
 from loguru import logger
@@ -519,25 +520,31 @@ async def agentic_rag_pipeline(
             logger.debug("Agentic VLM late chunking skipped")
 
     # 3) Cache key
-    def _hashable_doc(d: Document) -> str:
+    def _hashable_doc(d: Document) -> tuple:
         md = d.metadata or {}
         created = str(md.get("created_at") or md.get("ingestion_date") or "")
         length = str(len(d.content or ""))
-        return f"{d.id}|{created}|{length}"
+        return (d.id, created, length, hash(d.content or ""), str(md.get("title", "")))
 
-    key_raw = json.dumps([
-        resolved_request.user_id,
-        effective_index_namespace,
-        effective_query.strip().lower(),
-        sorted(_hashable_doc(d) for d in docs[: cfg.top_k_docs]),
-    ])
-    cache_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
     agentic_embedding_metadata: dict[str, Any] = {}
-    use_ephemeral_cache = not (
-        credential_runtime is not None
-        and cfg.agentic_use_provider_embeddings_within
-    )
-    cached = _cache_get(cache_key) if use_ephemeral_cache else None
+    cache_key = None
+    # Timed work enters its deadline before source hashing. Provider and planner
+    # calls resolve request-owned model/credential state inside the tool loop.
+    if not (
+        cfg.enable_tools
+        and (cfg.time_budget_sec is not None or cfg.agentic_use_provider_embeddings_within or cfg.use_llm_planner)
+    ):
+        key_raw = json.dumps(
+            [
+                resolved_request.user_id,
+                effective_index_namespace,
+                effective_query,
+                asdict(cfg),
+                [_hashable_doc(d) for d in docs[: cfg.top_k_docs]],
+            ]
+        )
+        cache_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
+    cached = _cache_get(cache_key) if cache_key is not None else None
     if cached:
         chunk_text = cached.get("chunk_text", "")
         prov = cached.get("provenance", [])
@@ -563,7 +570,7 @@ async def agentic_rag_pipeline(
         else:
             chunk_text, prov = _assemble_ephemeral_chunk(docs, effective_query, cfg)
             tool_trace = []
-        if use_ephemeral_cache:
+        if cache_key is not None and "tool_status" not in agentic_embedding_metadata:
             _cache_set(cache_key, {"chunk_text": chunk_text, "provenance": prov}, cfg.cache_ttl_sec)
 
     # Represent the ephemeral chunk as a Document so the existing
@@ -637,6 +644,9 @@ async def agentic_rag_pipeline(
         security_report=None,
         total_time=0.0,
     )
+    tool_status = agentic_embedding_metadata.pop("tool_status", None)
+    if tool_status:
+        result.metadata["agentic_tool_status"] = tool_status
     planner_metadata = agentic_embedding_metadata.get("planner")
     embedding_metadata = {
         key: value
