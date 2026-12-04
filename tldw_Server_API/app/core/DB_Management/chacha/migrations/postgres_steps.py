@@ -2362,7 +2362,55 @@ def _migrate_from_v91_to_v92_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Document chat links PostgreSQL migration failed version verification.")
 
 
-# Source schema version -> step name for the v72 to v92 upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
+def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
+    """Extend renderer and asset CHECK constraints while retaining row policies."""
+    for statement in (
+        """ALTER TABLE persona_visual_packs
+           DROP CONSTRAINT persona_visual_packs_renderer_type_check,
+           ADD CONSTRAINT persona_visual_packs_renderer_type_check
+           CHECK (renderer_type IN ('sprite_frames','sprite_sheet','static_image','live2d','video_clips'))""",
+        """ALTER TABLE persona_visual_assets
+           DROP CONSTRAINT persona_visual_assets_asset_role_check,
+           ADD CONSTRAINT persona_visual_assets_asset_role_check
+           CHECK (asset_role IN ('frame','still_pose','sprite_sheet','preview','generated_candidate','video_clip'))""",
+    ):
+        ctx.backend.execute(statement, connection=conn)
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 93 WHERE schema_name = %s AND version = 92",
+        (ctx.schema_name,),
+        connection=conn,
+    )
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 93:
+        raise SchemaError("Persona video PostgreSQL migration failed version verification.")
+
+
+def _migrate_from_v93_to_v94_postgres(ctx, conn: Any) -> None:
+    """Add private conversion staging and receipts with forced owner RLS."""
+    from tldw_Server_API.app.core.DB_Management.PersonaVisualConversion_DB import PERSONA_VIDEO_CONVERSION_SCHEMA
+
+    for statement in (
+        *PERSONA_VIDEO_CONVERSION_SCHEMA,
+        "ALTER TABLE persona_visual_conversion_sources ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE persona_visual_conversion_sources FORCE ROW LEVEL SECURITY",
+        """CREATE POLICY persona_video_sources_owner ON persona_visual_conversion_sources
+           USING (user_id = current_setting('app.current_user_id', true))
+           WITH CHECK (user_id = current_setting('app.current_user_id', true))""",
+        "ALTER TABLE persona_visual_conversion_publications ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE persona_visual_conversion_publications FORCE ROW LEVEL SECURITY",
+        """CREATE POLICY persona_video_publications_owner ON persona_visual_conversion_publications
+           USING (user_id = current_setting('app.current_user_id', true))
+           WITH CHECK (user_id = current_setting('app.current_user_id', true))""",
+    ):
+        ctx.backend.execute(statement, connection=conn)
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 94 WHERE schema_name = %s AND version = 93",
+        (ctx.schema_name,), connection=conn,
+    )
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 94:
+        raise SchemaError("Persona conversion PostgreSQL migration failed version verification.")
+
+
+# Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
 # `_POSTGRES_SCHEMA_VERSION` on CharactersRAGDB, and extend FROZEN_POSTGRES in the pins file.
@@ -2387,4 +2435,6 @@ POSTGRES_STEPS: dict[int, str] = {
     89: "_migrate_from_v89_to_v90_postgres",
     90: "_migrate_from_v90_to_v91_postgres",
     91: "_migrate_from_v91_to_v92_postgres",
+    92: "_migrate_from_v92_to_v93_postgres",
+    93: "_migrate_from_v93_to_v94_postgres",
 }

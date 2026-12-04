@@ -1284,8 +1284,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 86  # Document Workspace conversation links
-    _POSTGRES_SCHEMA_VERSION = 92
+    _CURRENT_SCHEMA_VERSION = 88  # Persona transparent-video conversion staging
+    _POSTGRES_SCHEMA_VERSION = 94
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -1443,6 +1443,7 @@ class CharactersRAGDB:
         "sprite_sheet",
         "static_image",
         "live2d",
+        "video_clips",
     )
     _ALLOWED_PERSONA_VISUAL_PROVENANCE_TYPES: tuple[str, ...] = (
         "uploaded",
@@ -1456,6 +1457,7 @@ class CharactersRAGDB:
         "sprite_sheet",
         "preview",
         "generated_candidate",
+        "video_clip",
     )
     _ALLOWED_PERSONA_VISUAL_CANDIDATE_STATUSES: tuple[str, ...] = (
         "review",
@@ -3174,6 +3176,7 @@ class CharactersRAGDB:
                 )
                 verify_persona_transcript_sqlite(conn)
             return
+        linear_target = 86 if current_db_version < 87 <= target_version else target_version
         with TransactionContextManager(self):
             current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
             # Earlier H1/H2 and ambient companion branches used Persona's version numbers.
@@ -3204,15 +3207,36 @@ class CharactersRAGDB:
                     "UPDATE db_schema_version SET version = ? WHERE schema_name = ?",
                     (current_db_version, self._SCHEMA_NAME),
                 )
-            while current_db_version < target_version:
+            while current_db_version < linear_target:
                 current_db_version = self._run_sqlite_linear_migration_step(
                     conn,
                     from_version=current_db_version,
-                    target_version=target_version,
+                    target_version=linear_target,
                     initial_version=legacy_target,
                 )
-            if current_db_version != target_version:
-                raise SchemaError("SQLite schema changed during initialization.")  # noqa: TRY003
+        if linear_target < target_version:
+            # SQLite's table-copy procedure must disable FK actions before BEGIN.
+            # Otherwise dropping the old packs table cascades into reviews and assets.
+            conn.execute("PRAGMA foreign_keys = OFF")
+            try:
+                with TransactionContextManager(self):
+                    current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+                    if current_db_version == 86:
+                        current_db_version = self._run_sqlite_linear_migration_step(
+                            conn, from_version=86, target_version=87, initial_version=86,
+                        )
+            finally:
+                conn.execute("PRAGMA foreign_keys = ON")
+            if current_db_version < target_version:
+                with TransactionContextManager(self):
+                    current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+                    while current_db_version < target_version:
+                        current_db_version = self._run_sqlite_linear_migration_step(
+                            conn, from_version=current_db_version, target_version=target_version,
+                            initial_version=87,
+                        )
+        if current_db_version != target_version:
+            raise SchemaError("SQLite schema changed during initialization.")  # noqa: TRY003
         logger.info("Database schema '{}' migrated to version {}.", self._SCHEMA_NAME, target_version)
 
     def _initialize_schema_postgres(self):

@@ -15,7 +15,7 @@ import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urljoin
 
 import aiofiles
@@ -38,6 +38,13 @@ from fastapi import (
 from loguru import logger
 from starlette.responses import FileResponse
 
+import tldw_Server_API.app.core.AuthNZ.websocket_principal as _websocket_principal
+import tldw_Server_API.app.core.feature_flags as _feature_flags
+import tldw_Server_API.app.core.http_client as _http_client
+import tldw_Server_API.app.core.Image_Generation.adapter_registry as _adapter_registry
+import tldw_Server_API.app.core.Persona.buddy as _buddy
+import tldw_Server_API.app.core.Persona.session_manager as _session_manager
+import tldw_Server_API.app.core.Streaming.streams as _streams
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     User,
     check_rate_limit,
@@ -100,6 +107,11 @@ from tldw_Server_API.app.api.v1.schemas.persona import (
     PersonaStateResponse,
     PersonaStateRestoreRequest,
     PersonaStateUpdateRequest,
+    PersonaVideoCapabilityResponse,
+    PersonaVideoJobResponse,
+    PersonaVideoPreviewRequest,
+    PersonaVideoPublishRequest,
+    PersonaVideoSourceResponse,
     PersonaVisualAssetResponse,
     PersonaVisualCandidateListResponse,
     PersonaVisualCandidateResponse,
@@ -120,11 +132,11 @@ from tldw_Server_API.app.api.v1.schemas.persona import (
     PersonaVisualLibraryUseRequest,
     PersonaVisualManifestUpdate,
     PersonaVisualPackActivateRequest,
+    PersonaVisualPackCreate,
+    PersonaVisualPackDuplicateRequest,
     PersonaVisualPackExportRequest,
     PersonaVisualPackExportResponse,
     PersonaVisualPackForkRequest,
-    PersonaVisualPackCreate,
-    PersonaVisualPackDuplicateRequest,
     PersonaVisualPackResponse,
     PersonaVisualPackReviewRequest,
     PersonaVisualPortabilityJobResponse,
@@ -151,7 +163,6 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 )
 from tldw_Server_API.app.core.AuthNZ.websocket_session_auth import cookie_websocket_rejection_code
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
-from tldw_Server_API.app.core.Notes_Graph.semantic_publication import run_quiescent_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -159,6 +170,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.PersonaVisualConversion_DB import PersonaVideoStore
 from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import (
     PersonaVisualPortabilityRepository,
 )
@@ -167,7 +179,9 @@ from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.MCP_unified import MCPRequest
 from tldw_Server_API.app.core.MCP_unified.auth_scope import project_authenticated_execution_scope
 from tldw_Server_API.app.core.MCP_unified.protocol_types import AuthenticatedExecutionScope
+from tldw_Server_API.app.core.Notes_Graph.semantic_publication import run_quiescent_operation
 from tldw_Server_API.app.core.Persona import live_conversation  # noqa: F401  tests read it here
+from tldw_Server_API.app.core.Persona import live_stream_state as _live_state
 from tldw_Server_API.app.core.Persona.buddy import (
     build_persona_buddy_summary,
 )
@@ -202,6 +216,40 @@ from tldw_Server_API.app.core.Persona.live_control import (
     persona_live_stream_registry,
     stop_live_session,
 )
+from tldw_Server_API.app.core.Persona.live_stream_helpers import (
+    _DEFAULT_PERSONA_ID,
+    _PERSONA_RUNTIME_EXPLORER_DIAGNOSTICS_KEY,
+    _PERSONA_RUNTIME_EXPLORER_SELECTED_KEY,
+    _PERSONA_RUNTIME_MODES,
+    _PERSONA_SETTING_READ_EXCEPTIONS,
+    _PERSONA_STATE_FIELD_TO_MEMORY_TYPE,
+    _PERSONA_STATE_MEMORY_TYPE_TO_FIELD,
+    _PERSONA_STATE_MEMORY_TYPES,
+    _bounded_client_message_id,
+    _bounded_label,
+    _chunk_persona_audio_bytes,  # noqa: F401  tests read it here
+    _clamp_persona_live_float,
+    _clamp_persona_live_int,
+    _coerce_bool,
+    _default_session_policy_rules,
+    _evaluate_step_policy,
+    _get_persona_memory_top_k,
+    _get_persona_session_scopes,
+    _get_persona_state_rows,
+    _increment_persona_metric,
+    _log_persona_setting_fallback,
+    _match_persona_wake_phrase,  # noqa: F401  tests read it here
+    _normalize_persisted_persona_session_preferences,
+    _normalize_persona_wake_phrase,  # noqa: F401  tests read it here
+    _normalize_ws_identifier,
+    _persona_int_setting,
+    _persona_live_voice_commit_message,  # noqa: F401  tests read it here
+    _persona_visual_override_payload_from_tool_result,  # noqa: F401  tests read it here
+    _redacted_id_for_logs,
+    _runtime_safe_denial_plan,
+    _send_persona_live_audio_pair,  # noqa: F401  tests read it here
+    _send_voice_session_unavailable,
+)
 from tldw_Server_API.app.core.Persona.live_stt import (
     create_persona_live_stt_transcriber as _create_persona_live_stt_transcriber,  # noqa: F401  read through _PersonaStreamDeps
 )
@@ -224,12 +272,23 @@ from tldw_Server_API.app.core.Persona.session_materialization import (
     persona_session_transcript_snapshot,
     scope_snapshot_id_from_snapshot,
 )
+from tldw_Server_API.app.core.Persona.visual_conversion_worker import (
+    VIDEO_JOB_TYPES,
+    VIDEO_RETRYABLE_STATUSES,
+    clean_video_source,
+    enqueue_video_expiry,
+    enqueue_video_operation,
+    preview_asset_path,
+    require_video_review_pack,
+    stage_video_source,
+)
 from tldw_Server_API.app.core.Persona.visual_generation_recipes import (
     PersonaVisualRecipeGenerationError,
     build_persona_visual_recipe_generation_intent,
     normalize_persona_visual_generation_request_id,
 )
 from tldw_Server_API.app.core.Persona.visual_jobs import (
+    PERSONA_VISUALS_DOMAIN,
     create_generate_candidate_job,
     create_visual_pack_export_job,
     create_visual_pack_import_commit_job,
@@ -240,6 +299,7 @@ from tldw_Server_API.app.core.Persona.visual_library_service import (
     PersonaVisualLibraryService,
     PersonaVisualLibraryServiceError,
 )
+from tldw_Server_API.app.core.Persona.visual_media import visual_conversion_blockers
 from tldw_Server_API.app.core.Persona.visual_portability.archive import (
     DEFAULT_MAX_ARCHIVE_SIZE_BYTES,
 )
@@ -266,7 +326,9 @@ from tldw_Server_API.app.core.Personalization.companion_activity import (
     normalize_persona_activity_surface,
     record_persona_session_started,
 )
-from tldw_Server_API.app.core.Skills.context_integration import handle_skill_tool_call  # noqa: F401  read through _PersonaStreamDeps
+from tldw_Server_API.app.core.Skills.context_integration import (
+    handle_skill_tool_call,  # noqa: F401  read through _PersonaStreamDeps
+)
 from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
@@ -289,48 +351,6 @@ from tldw_Server_API.app.core.VoiceAssistant import (
 from tldw_Server_API.app.core.VoiceAssistant import (
     get_voice_command as get_voice_command_db,
 )
-import tldw_Server_API.app.core.AuthNZ.websocket_principal as _websocket_principal
-import tldw_Server_API.app.core.Image_Generation.adapter_registry as _adapter_registry
-import tldw_Server_API.app.core.Persona.buddy as _buddy
-import tldw_Server_API.app.core.Persona.session_manager as _session_manager
-import tldw_Server_API.app.core.Streaming.streams as _streams
-import tldw_Server_API.app.core.feature_flags as _feature_flags
-import tldw_Server_API.app.core.http_client as _http_client
-from tldw_Server_API.app.core.Persona.live_stream_helpers import (
-    _DEFAULT_PERSONA_ID,
-    _PERSONA_RUNTIME_EXPLORER_DIAGNOSTICS_KEY,
-    _PERSONA_RUNTIME_EXPLORER_SELECTED_KEY,
-    _PERSONA_RUNTIME_MODES,
-    _PERSONA_SETTING_READ_EXCEPTIONS,
-    _PERSONA_STATE_FIELD_TO_MEMORY_TYPE,
-    _PERSONA_STATE_MEMORY_TYPES,
-    _PERSONA_STATE_MEMORY_TYPE_TO_FIELD,
-    _bounded_client_message_id,
-    _bounded_label,
-    _chunk_persona_audio_bytes,  # noqa: F401  tests read it here
-    _clamp_persona_live_float,
-    _clamp_persona_live_int,
-    _coerce_bool,
-    _default_session_policy_rules,
-    _evaluate_step_policy,
-    _get_persona_memory_top_k,
-    _get_persona_session_scopes,
-    _get_persona_state_rows,
-    _increment_persona_metric,
-    _log_persona_setting_fallback,
-    _match_persona_wake_phrase,  # noqa: F401  tests read it here
-    _normalize_persisted_persona_session_preferences,
-    _normalize_persona_wake_phrase,  # noqa: F401  tests read it here
-    _normalize_ws_identifier,
-    _persona_int_setting,
-    _persona_live_voice_commit_message,  # noqa: F401  tests read it here
-    _persona_visual_override_payload_from_tool_result,  # noqa: F401  tests read it here
-    _redacted_id_for_logs,
-    _runtime_safe_denial_plan,
-    _send_persona_live_audio_pair,  # noqa: F401  tests read it here
-    _send_voice_session_unavailable,
-)
-from tldw_Server_API.app.core.Persona import live_stream_state as _live_state
 
 router = APIRouter()
 
@@ -1860,6 +1880,7 @@ def _persona_visual_service_error_to_http(exc: PersonaVisualServiceError) -> HTT
         "candidate_status_conflict",
         "activation_conflict",
         "review_conflict",
+        "use_video_review_job",
         "stale_review",
         "fork_conflict",
     }:
@@ -3518,6 +3539,311 @@ async def list_persona_visual_packs(
         raise _to_http_exception(exc, action="list persona visual packs") from exc
 
 
+_VIDEO_SOURCE_ROUTE = "/profiles/{persona_id}/visual-conversions/sources/{source_id}"
+_VIDEO_JOB_ROUTE = "/profiles/{persona_id}/visual-conversions/jobs/{job_id}"
+_VIDEO_OPERATIONS = {job_type: name for name, job_type in VIDEO_JOB_TYPES.items()}
+
+
+def _video_owner(user: User) -> str:
+    if not _feature_flags.is_persona_enabled():
+        raise HTTPException(404, "Persona disabled")
+    return _require_current_user_id(user)
+
+
+def _owned_video_job(jobs: JobManager, persona_id: str, job_id: int, owner: str) -> dict[str, Any]:
+    with jobs.scoped_rls_context(is_admin=False, domain_allowlist=PERSONA_VISUALS_DOMAIN, owner_user_id=owner):
+        job = jobs.get_job(job_id, owner_user_id=owner)
+    if (
+        job is None or job.get("domain") != PERSONA_VISUALS_DOMAIN or job.get("job_type") not in _VIDEO_OPERATIONS
+        or not isinstance(job.get("payload"), dict)
+        or job["payload"].get("persona_id") != persona_id or job["payload"].get("user_id") != owner
+    ):
+        raise HTTPException(404, "video_job_not_found")
+    return job
+
+
+def _video_job_response(job: dict[str, Any], persona_id: str) -> PersonaVideoJobResponse:
+    operation = _VIDEO_OPERATIONS[job["job_type"]]
+    state = str(job["status"])
+    result = None
+    if state == "completed" and isinstance(job.get("result"), dict):
+        result = {key: value for key, value in job["result"].items() if key != "preview_key"}
+        if operation == "preview":
+            base = f"/api/v1/persona/profiles/{persona_id}/visual-conversions/jobs/{job['id']}/assets"
+            result.update({f"{side}_url": f"{base}/{side}" for side in ("before", "after", "clip")})
+    error_code = None
+    if state in {"failed", "quarantined"}:
+        error_code = {
+            "invalid_decoded_video_alpha": "invalid_transparency",
+            "converted_canvas_out_of_bounds": "invalid_video_canvas",
+            "dsh_pet_clip_requires_key_color": "dsh_pet_clip_requires_key_color",
+            "conversion_source_expired": "video_source_expired",
+            "video_operation_timeout": "video_operation_timeout",
+            "pack_not_found": "pack_not_found",
+            "review_conflict": "review_conflict",
+            "invalid_manifest": "invalid_manifest",
+            "invalid_static_coverage": "invalid_static_coverage",
+            "invalid_video_assets": "invalid_video_assets",
+            "source_asset_missing": "source_asset_missing",
+            "asset_checksum_mismatch": "asset_checksum_mismatch",
+        }.get(str(job.get("error_message") or job.get("last_error") or ""), "video_operation_failed")
+    return PersonaVideoJobResponse(
+        job_id=job["id"], status=state, operation=operation, result=result,
+        error_code=error_code,
+    )
+
+
+def _video_creator_blockers(*, check_tools: bool = True) -> list[str]:
+    if os.getenv("PERSONA_VISUAL_PORTABILITY_WORKER_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return ["enable_persona_visual_portability_worker"]
+    return visual_conversion_blockers() if check_tools else []
+
+
+def _require_video_creator(*, check_tools: bool = True) -> None:
+    if blockers := _video_creator_blockers(check_tools=check_tools):
+        raise HTTPException(503, detail={"code": "video_creator_unavailable", "blockers": blockers})
+
+
+def _create_video_job(
+    jobs: JobManager, target: dict[str, Any], operation: str, settings: dict[str, Any], *, retry_of: str | None,
+) -> PersonaVideoJobResponse:
+    _require_video_creator(check_tools=operation != "review")
+    try:
+        job = enqueue_video_operation(jobs, target, operation, settings, retry_of=retry_of)
+    except ValueError as exc:
+        code = str(exc)
+        if code == "jobs_owner_scope_active_limit_exceeded":
+            raise HTTPException(409, "video_operation_in_progress") from exc
+        if code == "jobs_owner_scope_admission_limit_exceeded":
+            raise HTTPException(429, "video_operation_rate_limited") from exc
+        raise HTTPException(503, "video_operation_unavailable") from exc
+    if job is None:
+        raise HTTPException(503, "video_operation_unavailable")
+    return _video_job_response(job, target["persona_id"])
+
+
+def _start_video_job(
+    db: CharactersRAGDB, jobs: JobManager, persona_id: str, source_id: str, owner: str,
+    operation: str, settings: dict[str, Any], *, retry_of: str | None = None,
+) -> PersonaVideoJobResponse:
+    store = PersonaVideoStore(db)
+    source = store.get_source(source_id, persona_id=persona_id, user_id=owner)
+    existing_only = False
+    if source is None and operation == "publish":
+        source = store.get_source(source_id, persona_id=persona_id, user_id=owner, include_inactive=True)
+        existing_only = retry_of is None
+    if source is None:
+        raise HTTPException(404, "video_source_not_found")
+    existing = enqueue_video_operation(jobs, source, operation, settings, retry_of=retry_of, existing_only=True)
+    if existing is not None:
+        return _video_job_response(existing, persona_id)
+    if existing_only:
+        raise HTTPException(404, "video_source_not_found")
+    return _create_video_job(jobs, source, operation, settings, retry_of=retry_of)
+
+
+def _start_video_review_job(
+    db: CharactersRAGDB, jobs: JobManager, persona_id: str, pack_id: str, owner: str,
+    expected_version: int, *, retry_of: str | None = None,
+) -> PersonaVideoJobResponse:
+    scope = {"pack_id": pack_id, "persona_id": persona_id, "user_id": owner}
+    try:
+        pack = require_video_review_pack(db, **scope, expected_version=expected_version)
+        review = db.get_persona_visual_pack_current_review(**scope)
+        settings = {"expected_version": expected_version}
+        existing = enqueue_video_operation(jobs, pack, "review", settings, retry_of=retry_of, existing_only=True)
+        if existing is not None:
+            return _video_job_response(existing, persona_id)
+        if review is not None and retry_of is None:
+            raise PersonaVisualServiceError("review_conflict", "This Persona visual pack revision already has a review.")
+        return _create_video_job(jobs, pack, "review", settings, retry_of=retry_of)
+    except PersonaVisualServiceError as exc:
+        raise _persona_visual_service_error_to_http(exc) from exc
+    except (InputError, ConflictError, CharactersRAGDBError) as exc:
+        raise _to_http_exception(exc, action="queue Persona video review") from exc
+
+
+@router.get("/visuals/video-capability", response_model=PersonaVideoCapabilityResponse,
+            tags=["persona"], dependencies=[Depends(check_rate_limit)])
+async def persona_video_capability(user: User = Depends(get_request_user)) -> PersonaVideoCapabilityResponse:
+    """Report local creator blockers without affecting existing pack playback."""
+    _video_owner(user)
+    blockers = await _run_persona_db_call(_video_creator_blockers)
+    return PersonaVideoCapabilityResponse(creator_enabled=not blockers, blockers=blockers)
+
+
+@router.post("/profiles/{persona_id}/visual-conversions/sources", response_model=PersonaVideoSourceResponse,
+             tags=["persona"], status_code=201, dependencies=[Depends(check_rate_limit)])
+async def upload_persona_video_source(
+    persona_id: str, file: UploadFile = File(...), user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    jobs: JobManager = Depends(get_persona_visual_job_manager),
+) -> PersonaVideoSourceResponse:
+    """Stage one owner source by signature and issue an opaque identity."""
+    owner = _video_owner(user)
+    await _get_persona_profile_or_404(db, persona_id=persona_id, user_id=owner, include_deleted=False)
+    try:
+        await _run_persona_db_call(_require_video_creator)
+        source = await _run_persona_db_call(stage_video_source, db, persona_id=persona_id, user_id=owner, stream=file.file)
+    except ValueError as exc:
+        raise HTTPException(413 if str(exc) == "video_source_too_large" else 400, str(exc)) from exc
+    finally:
+        await file.close()
+    try:
+        await _run_persona_db_call(enqueue_video_expiry, jobs, source)
+    except Exception:
+        await _run_persona_db_call(clean_video_source, PersonaVideoStore(db), source, expired_only=False)
+        raise
+    return PersonaVideoSourceResponse(
+        source_id=source["id"], source_kind=source["kind"], sha256=source["checksum"],
+        byte_size=source["byte_size"], expires_at=source["expires_at"],
+    )
+
+
+@router.post(_VIDEO_SOURCE_ROUTE + "/analyze", response_model=PersonaVideoJobResponse,
+             tags=["persona"], status_code=202, dependencies=[Depends(check_rate_limit)])
+async def analyze_persona_video_source(
+    persona_id: str, source_id: str, user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    jobs: JobManager = Depends(get_persona_visual_job_manager),
+) -> PersonaVideoJobResponse:
+    """Queue a bounded local media proposal."""
+    return await _run_persona_db_call(_start_video_job, db, jobs, persona_id, source_id, _video_owner(user), "analyze", {})
+
+
+@router.post(_VIDEO_SOURCE_ROUTE + "/previews", response_model=PersonaVideoJobResponse,
+             tags=["persona"], status_code=202, dependencies=[Depends(check_rate_limit)])
+async def preview_persona_video_source(
+    persona_id: str, source_id: str, request: PersonaVideoPreviewRequest, user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    jobs: JobManager = Depends(get_persona_visual_job_manager),
+) -> PersonaVideoJobResponse:
+    """Queue a before/after preview for this exact source and control generation."""
+    return await _run_persona_db_call(
+        _start_video_job, db, jobs, persona_id, source_id, _video_owner(user), "preview", request.model_dump(),
+    )
+
+
+@router.post(_VIDEO_SOURCE_ROUTE + "/jobs", response_model=PersonaVideoJobResponse,
+             tags=["persona"], status_code=202, dependencies=[Depends(check_rate_limit)])
+async def publish_persona_video_pack(
+    persona_id: str, source_id: str, request: PersonaVideoPublishRequest, user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    jobs: JobManager = Depends(get_persona_visual_job_manager),
+) -> PersonaVideoJobResponse:
+    """Require express confirmation and the matching completed protected preview."""
+    owner = _video_owner(user)
+    if not request.confirmed:
+        raise HTTPException(409, "video_preview_confirmation_required")
+    publication = request.model_dump(exclude={"confirmed"})
+
+    def recover_publication() -> dict[str, Any] | None:
+        source = PersonaVideoStore(db).get_source(
+            source_id, persona_id=persona_id, user_id=owner, include_inactive=True,
+        )
+        if source is None:
+            raise HTTPException(404, "video_source_not_found")
+        return enqueue_video_operation(jobs, source, "publish", publication, existing_only=True)
+
+    existing = await _run_persona_db_call(recover_publication)
+    if existing is not None:
+        return _video_job_response(existing, persona_id)
+    preview = await _run_persona_db_call(_owned_video_job, jobs, persona_id, request.preview_job_id, owner)
+    settings = preview["payload"].get("settings") or {}
+    if (
+        preview["job_type"] != VIDEO_JOB_TYPES["preview"] or preview["status"] != "completed"
+        or preview["payload"]["source_id"] != source_id
+        or settings.get("controls") != request.controls.model_dump()
+        or settings.get("generation") != request.generation
+    ):
+        raise HTTPException(409, "matching_completed_video_preview_required")
+    return await _run_persona_db_call(
+        _start_video_job, db, jobs, persona_id, source_id, owner, "publish",
+        {
+            **publication,
+            "preview_key": (preview.get("result") or {}).get("preview_key"),
+        },
+    )
+
+
+@router.get(_VIDEO_JOB_ROUTE, response_model=PersonaVideoJobResponse,
+            tags=["persona"], dependencies=[Depends(check_rate_limit)])
+async def get_persona_video_job(
+    persona_id: str, job_id: int, user: User = Depends(get_request_user),
+    jobs: JobManager = Depends(get_persona_visual_job_manager),
+) -> PersonaVideoJobResponse:
+    """Project only owner-safe conversion progress and result metadata."""
+    job = await _run_persona_db_call(_owned_video_job, jobs, persona_id, job_id, _video_owner(user))
+    return _video_job_response(job, persona_id)
+
+
+@router.post(_VIDEO_JOB_ROUTE + "/cancel", response_model=PersonaVideoJobResponse,
+             tags=["persona"], dependencies=[Depends(check_rate_limit)])
+async def cancel_persona_video_job(
+    persona_id: str, job_id: int, user: User = Depends(get_request_user),
+    jobs: JobManager = Depends(get_persona_visual_job_manager),
+) -> PersonaVideoJobResponse:
+    """Cancel the exact owned conversion attempt."""
+    owner = _video_owner(user)
+
+    def cancel() -> PersonaVideoJobResponse:
+        job = _owned_video_job(jobs, persona_id, job_id, owner)
+        with jobs.scoped_rls_context(is_admin=False, domain_allowlist=PERSONA_VISUALS_DOMAIN, owner_user_id=owner):
+            jobs.cancel_job(job_id, expected_uuid=job["uuid"], expected_domain=PERSONA_VISUALS_DOMAIN,
+                            expected_job_type=job["job_type"])
+        updated = _owned_video_job(jobs, persona_id, job_id, owner)
+        if updated["uuid"] != job["uuid"]:
+            raise HTTPException(404, "video_job_not_found")
+        return _video_job_response(updated, persona_id)
+
+    return await _run_persona_db_call(cancel)
+
+
+@router.post(_VIDEO_JOB_ROUTE + "/retry", response_model=PersonaVideoJobResponse,
+             tags=["persona"], status_code=202, dependencies=[Depends(check_rate_limit)])
+async def retry_persona_video_job(
+    persona_id: str, job_id: int, user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    jobs: JobManager = Depends(get_persona_visual_job_manager),
+) -> PersonaVideoJobResponse:
+    """Requeue the exact settings of an owned terminal unsuccessful Job."""
+    owner = _video_owner(user)
+    job = await _run_persona_db_call(_owned_video_job, jobs, persona_id, job_id, owner)
+    if job["status"] not in VIDEO_RETRYABLE_STATUSES:
+        raise HTTPException(409, "video_job_not_retryable")
+    operation = _VIDEO_OPERATIONS[job["job_type"]]
+    payload = job["payload"]
+    if operation == "review":
+        return await _run_persona_db_call(
+            _start_video_review_job, db, jobs, persona_id, payload["pack_id"], owner,
+            payload["settings"]["expected_version"], retry_of=job["uuid"],
+        )
+    return await _run_persona_db_call(
+        _start_video_job, db, jobs, persona_id, payload["source_id"], owner,
+        operation, payload["settings"], retry_of=job["uuid"],
+    )
+
+
+@router.get(_VIDEO_JOB_ROUTE + "/assets/{side}", tags=["persona"], dependencies=[Depends(check_rate_limit)])
+async def get_persona_video_preview_asset(
+    persona_id: str, job_id: int, side: Literal["before", "after", "clip"], user: User = Depends(get_request_user),
+    jobs: JobManager = Depends(get_persona_visual_job_manager),
+) -> FileResponse:
+    """Stream a private preview asset from one completed owner-scoped Job."""
+    owner = _video_owner(user)
+    job = await _run_persona_db_call(_owned_video_job, jobs, persona_id, job_id, owner)
+    if job["job_type"] != VIDEO_JOB_TYPES["preview"] or job["status"] != "completed":
+        raise HTTPException(404, "video_preview_not_found")
+    try:
+        path = await _run_persona_db_call(
+            preview_asset_path, owner, job["payload"]["source_id"], (job.get("result") or {}).get("preview_key", ""), side,
+        )
+    except ValueError as exc:
+        raise HTTPException(404, "video_preview_not_found") from exc
+    return FileResponse(path, media_type="video/webm" if side == "clip" else "image/png",
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
 @router.post(
     "/profiles/{persona_id}/visual-packs",
     response_model=PersonaVisualPackResponse,
@@ -3838,6 +4164,27 @@ async def get_persona_visual_asset_content(
 
 
 @router.post(
+    "/profiles/{persona_id}/visual-packs/{pack_id}/video-review-jobs",
+    response_model=PersonaVideoJobResponse,
+    tags=["persona"],
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(check_rate_limit)],
+)
+async def start_persona_video_review_job(
+    persona_id: str,
+    pack_id: str,
+    payload: PersonaVisualPackReviewRequest,
+    user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    jobs: JobManager = Depends(get_persona_visual_job_manager),
+) -> PersonaVideoJobResponse:
+    """Queue validation of an exact inactive video pack revision owned by the caller."""
+    return await _run_persona_db_call(
+        _start_video_review_job, db, jobs, persona_id, pack_id, _video_owner(user), payload.expected_version,
+    )
+
+
+@router.post(
     "/profiles/{persona_id}/visual-packs/{pack_id}/reviews",
     response_model=PersonaVisualPackResponse,
     tags=["persona"],
@@ -3871,6 +4218,8 @@ async def review_persona_visual_pack(
         )
         if pack is None:
             raise HTTPException(status_code=404, detail="Persona visual pack not found")
+        if pack["renderer_type"] == "video_clips":
+            raise PersonaVisualServiceError("use_video_review_job", "Queue a video review for this pack revision.")
         review = await _run_persona_db_call(
             visual_service.review_pack,
             pack_id=pack_id,
@@ -3936,7 +4285,10 @@ async def fork_persona_visual_pack_revision(
         )
         if pack is None:
             raise HTTPException(status_code=404, detail="Persona visual pack not found")
-        if str(pack.get("status") or "") not in {"active", "archived"}:
+        status = str(pack.get("status") or "")
+        if status not in {"active", "archived"} and not (
+            status == "review" and pack.get("renderer_type") == "video_clips"
+        ):
             raise PersonaVisualServiceError(
                 "fork_conflict",
                 "Only a sealed visual pack can be forked.",
