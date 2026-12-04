@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db
+from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_files_repository import MediaFilesRepository
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
@@ -75,7 +76,7 @@ def _canonical_id(name: str) -> bool:
 def _enumerate_user_ids(shared: bool) -> set[int]:
     """Complete discovery or raise. A blob directory alone cannot establish an owner."""
     if shared:
-        with media_db.managed_media_database("cleanup_service", existing_only=True) as db:
+        with managed_media_database("cleanup_service", existing_only=True) as db:
             if db.backend_type != BackendType.POSTGRESQL:
                 raise RuntimeError("Content backend changed during cleanup")
             with db.transaction(immediate=False) as conn:
@@ -101,7 +102,7 @@ def _owner_references(user_id: int, shared: bool, *, for_removal: bool = False) 
         if not stat.S_ISDIR(owner.lstat().st_mode) or not stat.S_ISREG(path.lstat().st_mode):
             raise ValueError("Unverified media database")
         db_path = str(path)
-    with media_db.managed_media_database("cleanup_service", db_path=db_path, existing_only=True) as db:
+    with managed_media_database("cleanup_service", db_path=db_path, existing_only=True) as db:
         if (db.backend_type == BackendType.POSTGRESQL) != shared:
             raise RuntimeError("Content backend changed during cleanup")
         with db.transaction(immediate=for_removal) as conn:

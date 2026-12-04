@@ -69,7 +69,7 @@ def test_owner_references_use_existing_managed_media_database(tmp_path, monkeypa
         )
 
     monkeypatch.setattr(cleanup.DatabasePaths, "resolve_user_db_base_dir", lambda: tmp_path)
-    monkeypatch.setattr(cleanup.media_db, "managed_media_database", fake_db)
+    monkeypatch.setattr(cleanup, "managed_media_database", fake_db)
     with cleanup._owner_references(77, shared=False) as refs:
         assert refs == {"77/media/1/original"}
     assert calls == [("cleanup_service", {"db_path": str(path), "existing_only": True})]
