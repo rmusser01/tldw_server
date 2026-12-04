@@ -1,7 +1,7 @@
 # TTS gateway voice discovery, pricing, preferences, and certification
 
 - Original draft dated 2026-09-10
-- Recovered and checked against dev on 2026-12-04
+- Recovered and revised after design review on 2026-12-04
 - Backlog task TASK-13140.1
 - Prior design TASK-13140 (formerly TASK-12116)
 - Prior implementation TASK-12116.1 / PR #2751
@@ -17,7 +17,8 @@ Deliver four independently verifiable slices:
 
 1. Model-specific OpenRouter voice discovery and authoritative overlays.
 2. Speech pricing comparison with explicit units and uncertainty.
-3. Local per-backend selection memory in Settings and Speech Playground.
+3. Account-and-server-owned active defaults and per-backend selection memory in
+   Settings and Speech Playground.
 4. One bounded live discovery and synthesis certification through tldw.
 
 Generic gateways retain their existing model-ID discovery. Their new voice and
@@ -33,11 +34,12 @@ On 2026-09-10, the public speech catalog returned 18 models. The
 records had nonzero completion charges.
 
 On 2026-12-04, the [OpenRouter TTS guide](https://openrouter.ai/docs/guides/overview/multimodal/tts#pricing)
-documents input character billing for most TTS models and generated audio second
-billing for some models, with the latter reported under `pricing.completion`.
-The [public speech catalog](https://openrouter.ai/api/v1/models?output_modalities=speech)
-still exposes model-specific voice lists. Use the speech discovery context and
-the documented units together when interpreting rates.
+documents multiple billing bases. The [speech-filtered general catalog](https://openrouter.ai/api/v1/models?output_modalities=speech)
+exposes `supported_voices` and prices without explicit units. The [dedicated
+speech catalog](https://openrouter.ai/docs/guides/overview/multimodal/tts#model-discovery)
+advertises voices and native formats, lacks price rows in the checked response,
+and excludes private and BYOK-only routes. Its merged model capabilities can be
+broader than any single routed provider's capabilities.
 
 These observations are evidence for fixtures. Catalog contents and published
 rates can change. Live synthesis certification is pending.
@@ -59,10 +61,15 @@ Relevant current code:
 
 ## Catalog and voice behavior
 
-Retain normalized metadata alongside model IDs in the existing gateway cache.
-Read OpenRouter voice and pricing metadata only for the built-in backend's
-official speech model list. Generic gateways and overridden OpenRouter discovery
-destinations keep config-only voice and price metadata.
+Keep the existing credential-scoped general catalog as the discovery input to
+model admission. Retain normalized voice and price metadata from the same bounded
+response only for the built-in OpenRouter backend's official speech-filtered
+list. Generic gateways and overridden destinations keep config-only metadata.
+Do not replace that inventory with the dedicated public speech catalog or add
+another request to the runtime refresh path. Use the dedicated catalog as
+advisory evidence for native format configuration and the live smoke test;
+administrator-configured formats remain the synthesis authority. In particular,
+configure PCM or WAV for a model that does not natively return MP3.
 
 Metadata follows the same backend, effective credential, config generation,
 refresh coalescing, expiry, and model allowlist as model discovery. Publish metadata
@@ -74,7 +81,7 @@ Voice precedence, applied independently for each model:
 1. An explicitly configured `voices` list replaces the discovered list. An
    explicit empty list suppresses discovered choices and allows manual entry.
 2. Otherwise use a valid discovered list for OpenRouter.
-3. Otherwise expose the existing configured default/manual-entry behavior.
+3. Otherwise keep the existing configured default/manual-entry behavior.
 
 Distinguish omitted `voices` from explicit `voices: []` during normalization and
 include that distinction in config generation. Preserve exact, case-sensitive IDs
@@ -88,12 +95,21 @@ voice lists. Offer accessible manual entry when there is no such list. Admin
 defaults keep precedence and remain selectable when valid under the existing
 configuration rules. Discovery provides choices without selecting a default.
 
-Keep existing `models`, `voices`, and `model_capabilities` shapes compatible.
-Add optional source and freshness information under model capabilities and map
-effective voices into the existing model-filtered voice catalog. Empty or missing
-metadata must not hide an otherwise usable configured model. A failed refresh
-uses the existing bounded stale cache. At expiry, serve configuration or unknown.
-Credential scopes each retain their own entries.
+Keep `models`, configured `voices`, `default_voice`, `requires_freeform_voice`,
+`voice_catalog_available`, and the existing voice-list endpoints compatible for
+older clients. Expose new `suggested_voices`, `voice_catalog` provenance and
+freshness, and `allows_manual_voice` under `model_capabilities`. Suggestions are
+the upstream list only, with no injected configured default; hide them when an
+overlay specifies `voices`, including an empty list. New clients offer suggestions
+and manual input where allowed without resetting an exact manual choice.
+
+Empty or missing metadata does not hide a configured model. A failed refresh uses
+the existing bounded stale cache, then serves static entries with discovery marked
+`unavailable`. Preserve this status through client normalization; an HTTP 200 with
+stale or static-only results is not proof a model was removed. Scope Settings,
+Playground, picker, filtered voice/model requests, and workflow option caches to
+the same server/account credential generation. Retire pending results on a scope
+change; do not display a previous scope's data during loading.
 
 ## Pricing comparison
 
@@ -107,18 +123,23 @@ Use decimal arithmetic on the server and serialized decimal strings. Reject
 negative, non-finite, malformed, excessively long, or out-of-range values. Missing
 prices mean unknown. A validated zero rate is distinct from missing data.
 
-For OpenRouter, interpret input pricing as USD per character only for speech
-records consistent with the documented simple character tariff: valid prompt rate,
-explicit zero completion rate, and no additional or conditional charge component.
-Keep nonzero completion, conditional pricing, and ambiguous units outside the
-character comparison. An admin can supply an explicit complete tariff. Preserve a
-sanitized explanation where comparability is unknown or unavailable.
+For OpenRouter, require an explicit billing unit from authoritative metadata or
+documentation for the exact model ID. The published [Voxtral Mini TTS rate](https://openrouter.ai/mistralai/voxtral-mini-tts-2603)
+confirms a character basis for `mistralai/voxtral-mini-tts-2603`; use the catalog
+for the current number, not a hard-coded price or a family-name heuristic. A valid
+prompt rate, explicit zero completion, and no additional or conditional charges
+are necessary for simple character comparison, but zero completion does not
+establish the unit. Unknown units and mixed or conditional charges are unranked.
+Label discovery quotes as published top-provider estimates, not actual billing or
+a guarantee for every routed provider.
 
-Admin overlays replace the whole effective tariff. An omitted price inherits
-discovery for OpenRouter. An explicit null suppresses it. Generic overlays may
-declare USD per character, input token, or audio second. Only complete
-character-based tariffs participate in the first common comparison. Other explicit
-bases can be displayed with their units and have no cross-unit ranking.
+Use a separate gateway-level `model_prices` map keyed by exact model ID. Apply it
+only to models already admitted by the existing config and discovery rules. A
+missing entry inherits discovery for OpenRouter, null suppresses it, and an object
+replaces the complete tariff. A price entry alone cannot authorize a model or add
+it to a catalog. Admin tariffs can declare USD per character, input token, or audio
+second. The first comparison ranks complete character tariffs only; show other
+explicit units without cross-unit ranking.
 
 In the existing Speech Playground comparison surface, show backend/model, rate
 per 1,000 characters when comparable, source, and freshness. Allow price sorting
@@ -141,18 +162,23 @@ Remember the last selected model, voice, response format, and allow-fallback fla
 per canonical backend. Store one selection per backend, including a distinct
 legacy key so returning to legacy inference restores its prior valid settings.
 
-Store a versioned bounded map through the existing local storage abstraction.
-Partition by server connection and authenticated account identity. Store only
-selection values and a credential-free scope locator. If stable identity is
-unavailable, use session-only memory. Limit each scope to 64 backend entries with
-oldest-use eviction, and clear its persisted entries on explicit account removal.
+Store a versioned bounded record through the existing local storage abstraction.
+Partition by server connection and authenticated account identity. Settings' active
+selection and its history are one atomic record; Playground has a separate record.
+Store only selection values and a credential-free scope locator. If stable identity
+is unavailable, use session-only memory cleared on authority change. Limit each
+scope and surface to 64 backend entries with oldest-use eviction, and clear both
+records on explicit account removal.
 
 Settings owns saved defaults. Backend switching saves outgoing values into its
-in-memory form draft and restores incoming values atomically. The existing Save
-action persists both current defaults and that draft map. Cancelling or discarding
-settings drops the draft. Speech Playground remembers its own locally committed
-selections under a separate surface key, seeded from saved defaults on first use
-for a known scope. Playground experimentation stays within that surface.
+in-memory form draft and restores incoming values atomically. Save publishes the
+active selection and draft map together; on a failed or conflicting write, keep
+the draft and report the failure. Use a conditional write against the captured
+record revision so a stale tab cannot overwrite another tab's save. Cancelling or
+discarding drops the draft. Speech Playground only seeds from the same owner's
+saved defaults and remembers its own committed choices. Gateway recents must use
+the same ownership or be derived from that surface's record; stop reading or writing
+them in the existing shared recents list.
 
 On restoration, validate against the current authorized catalog and capabilities:
 
@@ -162,27 +188,36 @@ On restoration, validate against the current authorized catalog and capabilities
 - Manual voices remain exact strings when the model accepts manual entry.
 - Unsupported formats resolve through the existing format selector.
 - Stored fallback permission can narrow the server policy.
-- Temporarily unavailable catalogs preserve stored selections. Defer validation
-  until catalog resolution and retain existing request-time validation.
+- Loading, stale, and unavailable catalogs preserve stored selections. Reconcile
+  removal only on a fresh same-scope catalog or a definitive server configuration
+  change. Keep request-time validation regardless of what the draft remembers.
 
-Guard async restoration by server/account/backend generation so a late response
-cannot overwrite a newer selection. Validate stored shape and version and discard
-only an invalid entry where possible. Seed migration only for the active backend
-and a known scope. Bound serialized storage and handle quota errors without
-breaking selection or audio generation.
+Guard async restoration and saves by server/account/backend generation so late
+responses cannot overwrite a newer selection. Validate storage shape and version,
+discard only invalid entries where possible, and handle quota errors without
+breaking the form. Existing unowned model, voice, backend, format, and fallback
+values are not proof of any account's selection and are never imported or used as
+an authenticated default. Stop writing V2 selection fields to unscoped keys.
 
 Existing presets, audiobook projects, jobs, and persisted artifacts retain explicit
-settings. Preference memory supplies interactive defaults. Other consumers
-continue using saved global defaults when they have no explicit override.
+settings. Runtime consumers without explicit overrides read the current owner's
+active selection or safe built-in defaults (legacy inference without a remembered
+gateway). Unrelated browser-global settings keep their current storage behavior.
 
 ## Live certification
 
 Prepare an opt-in external test through tldw's gateway route that performs one
 discovery refresh followed by one short buffered synthesis (at most 100 input
-characters), with fallback disabled and one synthesis attempt. Select an explicitly
-configured, allowed model, voice, and native format. Verify audio signature and
-decodability, plus requested and actual backend provenance. Record sanitized
-model, voice, format, byte count, test time, and result.
+characters), with fallback and conversion disabled and one synthesis attempt.
+Before the run, use the official dedicated speech catalog to qualify a model/voice
+pair that advertises native MP3. On the isolated tldw server, require discovery's
+`fetched_at` to fall within the run and the exact voice to appear in
+`suggested_voices` from OpenRouter, independently of the configured default. An
+older warm-cache result, an injected default, or MP3 available only by conversion
+fails before any POST. Verify MP3 signature and decodability, OpenRouter as the
+observed tldw gateway, and no tldw fallback. Record sanitized **requested** model
+and voice, observed gateway, format, byte count, test time, and result; the receipt
+does not attest OpenRouter's internal route or the acoustically produced voice.
 
 Use an explicitly designated test credential configured on the isolated tldw server.
 Confirm the intended model and spend bound with the requester before a paid call.
@@ -191,8 +226,8 @@ or approval dependency can remain open while the deterministic work proceeds.
 
 ## Verification and delivery
 
-1. Voice slice. Normalize catalog voices and overlay precedence, expose them via
-   existing model capabilities, and offer catalog and manual choices.
+1. Voice slice. Expose discovery suggestions alongside legacy catalog fields, offer
+   catalog and manual choices, and preserve authority and owner scope in all readers.
 2. Pricing slice. Publish conservative rate metadata and present it in existing
    Settings and Speech Playground controls.
 3. Preference slice. Cover restoration, Save boundaries, scope isolation, and
@@ -203,21 +238,24 @@ or approval dependency can remain open while the deterministic work proceeds.
 Use focused regression tests for malformed optional fields, price decimal and unit
 handling, stale/expired and cross-credential cache behavior, allowed-model filtering,
 empty overlays, invalid saved choices, settings cancellation, and async backend
-switches. Exercise Unicode text counting and unknown-price rendering. Add a browser
-flow for switching A to B to A and reloading in one account, then changing the
-account or server. Standard CI uses mocked provider responses.
+switches. Test same-scope static-only outages and recovery, switching accounts with
+identical allowed models, stale concurrent saves, and warm-cache/config-default
+smoke precondition failures with zero POSTs. Exercise Unicode text counting and
+unknown-price rendering. Standard CI uses mocked provider responses.
 
 Run repository lint, relevant backend/frontend tests, and scoped Bandit for changed
-production Python. Check compatibility with older servers that omit the new fields.
+production Python. Check both old-client/new-server voice behavior and newer
+clients against servers that omit the new fields.
 The live test stays opt-in and outside required CI. Track each implementation stage
 before its first code edit.
 
 ## ADR check
 
-ADR required: no new ADR. [ADR-011](../../ADR/011-audio-api-semantics.md),
+ADR required: yes. [ADR-121](../../ADR/121-browser-tts-selection-ownership.md)
+records the durable ownership and atomic save rule for active browser TTS defaults
+and history. [ADR-011](../../ADR/011-audio-api-semantics.md),
 [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md), and
 [ADR-047](../../ADR/047-per-user-audio-preset-ownership.md) govern the existing
-audio, egress, and preset boundaries. This work adds optional catalog fields and
-uses existing local settings storage for interactive selection. The Audio API,
-gateway credential ownership, and user-owned preset storage continue to serve
-their existing roles.
+audio, egress, and preset boundaries without supersession. Voice suggestions and
+price quotes are additive advisory catalog fields; they do not change admission,
+routing, credential ownership, or server-owned presets.

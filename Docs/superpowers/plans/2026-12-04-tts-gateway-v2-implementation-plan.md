@@ -1,6 +1,6 @@
 # TTS Gateway V2 Implementation Plan
 
-> **For agentic workers:** Use superpowers:executing-plans for inline work or
+> **For agentic workers:** Required sub-skill: use superpowers:executing-plans for inline work or
 > superpowers:subagent-driven-development when the requester chooses delegation.
 > Use TDD and keep the checkboxes current as each stage lands.
 
@@ -23,9 +23,8 @@ this plan and the spec. Stage 2 consumes Stage 1's catalog projection. Stage 3
 consumes the voice and format capabilities from Stage 1. Stage 4 can certify the
 gateway after Stage 1, once the designated test configuration is available.
 
-**Base** `b57e7aa8d5ef66c5ff7fb846c03559a43d5d9fa0` on `origin/dev`,
-including PR #2751. The gateway catalog, config, and API baseline passed all
-174 tests on Python 3.12.13.
+**Base** Isolated V2 worktree from `f0dee67293` on dev, including PR #2751.
+The gateway catalog, config, and API baseline passed 174 tests on Python 3.12.13.
 
 ## Global constraints
 
@@ -33,34 +32,52 @@ including PR #2751. The gateway catalog, config, and API baseline passed all
   model and voice authorization. Metadata is read within the existing credential
   and config-scoped catalog. HTTP egress, BYOK, streaming fallback, and buffered
   conversion use the existing contracts.
-- Discovery reuses one bounded public API response per refresh. Parse OpenRouter
-  metadata only from its official built-in speech model list. Named gateways
-  accept admin metadata overlays and continue model-ID discovery.
+- Discovery reuses one bounded general catalog response per refresh. Parse
+  OpenRouter metadata only from the official built-in speech-filtered list.
+  The dedicated public speech catalog is advisory format evidence for operators
+  and certification; it cannot change model admission or configured formats.
+  Named gateways keep model-ID discovery and accept admin metadata only.
 - Voice metadata limits are 1,000 entries and 512 characters per ID. Keep the
   existing 1 MiB catalog and 1,000-model bounds.
-- Model selection memory is local and versioned, with 64 backend entries per
-  account/server and surface. Use current authorization to restore a selection.
+- Active selections and history are local and versioned, with 64 backend entries
+  per account/server and surface. Do not adopt unowned legacy selections.
+- Metadata is advisory. Prices never authorize models; discovered suggestions
+  never restrict voices or change legacy response fields.
 - Standard tests use mocks. Live certification sends at most 100 characters
   through one buffered POST with fallback disabled and no synthesis retry.
 - Read `apps/tldw-frontend/AGENTS.md` before changing browser fixtures. Use the
   shared UI package for both WebUI and extension behavior. Run Python via the
   project virtual environment and UI tests with the Bun workspace and Node 20.
 
-**ADR check** No new ADR is required for the additive catalog projection and
-local selection memory. [ADR-011](../../ADR/011-audio-api-semantics.md) governs
+**ADR check** ADR required: yes. [ADR-121](../../ADR/121-browser-tts-selection-ownership.md)
+records the durable account/server ownership and atomic save boundary. [ADR-011](../../ADR/011-audio-api-semantics.md) governs
 Audio API auth and routing, [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md)
 governs provider egress, and [ADR-047](../../ADR/047-per-user-audio-preset-ownership.md)
-governs server-owned presets. Keep application settings and local history within
-their existing storage boundaries.
+governs server-owned presets. No existing ADR is superseded.
 
-## Stage 1. Discover OpenRouter voices and preserve admin overlays
+## Review focus
 
-**Status** Not started.
+- Old clients retain configured voices and freeform behavior when the server adds
+  discovered suggestions (Task 1 API regression).
+- A static-only outage is not a removal; old-account in-flight catalog data cannot
+  populate a picker or workflow after an account/server switch (Tasks 1 and 3).
+- A tariff or suppression for an unadmitted model never enables synthesis, and an
+  undocumented unit never ranks as a character quote (Task 2).
+- A fresh account with the same allowed models does not adopt another account's
+  preferences, recents, or unowned legacy settings; stale saves do not split or
+  overwrite defaults and history (Task 3).
+- A warm cache or config-injected default cannot qualify a paid POST (Task 4).
 
-**Success criteria** One official OpenRouter model refresh exposes safe voice
-choices for authorized models. Configured lists override discovery, including
-explicit empty lists. Both Settings and Speech Playground offer the appropriate
-listed and manual-entry controls.
+## Task 1: Stage 1 — Discover OpenRouter voices and preserve admin overlays
+
+**Status** In progress (TASK-13140.2). Start with the backend contract and
+preserve the UI wiring as the next separately verifiable slice.
+
+**Goal and success criteria** One official OpenRouter model refresh exposes
+advisory voice choices for authorized models without changing existing voice
+fields. Configured lists override discovery, including explicit empty lists.
+Settings and Speech Playground support listed and manual entry as appropriate.
+Every catalog consumer preserves the active credential scope and discovery status.
 
 **Files**
 
@@ -72,8 +89,8 @@ listed and manual-entry controls.
   `components/Option/Speech/TtsVoiceTab.tsx`, and
   `components/Option/Speech/VoicePickerModal.tsx` surfaces under
   `apps/packages/ui/src/`. Pass the selected model's metadata from
-  `SpeechPlaygroundPage.tsx`. Scope requests in
-  `apps/packages/ui/src/hooks/useTtsProviderData.ts` and the Settings queries.
+  `SpeechPlaygroundPage.tsx`. Scope requests in `hooks/useTtsProviderData.ts`,
+  Settings, picker/model/voice queries, and `components/WorkflowEditor/dynamic-options.ts`.
 - Tests: `test_tts_gateway_catalog.py`, `test_tts_gateway_config.py`,
   `test_tts_gateway_properties.py` under `tldw_Server_API/tests/TTS_NEW/unit/`,
   `tldw_Server_API/tests/TTS_NEW/integration/test_tts_gateway_endpoints.py`,
@@ -82,11 +99,16 @@ listed and manual-entry controls.
 **Interfaces** `GatewayCatalogResult.models` stays a tuple of exact IDs.
 `GatewayCatalogResult.model_metadata` adds a read-only
 `Mapping[str, GatewayModelMetadata]`, with `voices: tuple[str, ...] | None`.
+Only an admitted model can have metadata. An optional `suggested_voices: string[]`
+under `model_capabilities[model]` carries upstream IDs independently of legacy
+`voices`. It is empty/absent when discovery is unusable or an overlay supplies voices.
 An optional `model_capabilities[model].voice_catalog` carries
 `source: configuration | openrouter | unavailable`,
 `freshness: configured | fresh | stale | unavailable`, and
 `fetched_at: number | null` in Unix seconds. Add
 `allows_manual_voice: boolean` next to the existing `requires_freeform_voice`.
+Preserve the gateway `discovery` object (status plus cache timestamps) in normalized
+UI data. Task 3 uses it to decide whether a missing model can be reconciled.
 
 - [ ] **Add failing tests.** Extend the existing `FakeClock` and
   `afetch_json` fixture with an official OpenRouter spec. For the primary case,
@@ -96,7 +118,12 @@ An optional `model_capabilities[model].voice_catalog` carries
   rotation, config generation, and an unauthorized model. Use identical upstream
   data for a named gateway and an OpenRouter base URL override and expect model
   IDs only. Cover omitted versus empty overlays through YAML and typed config,
-  and verify both existing voice catalog response formats on the API.
+  and verify both existing voice catalog response formats on the API. For a model
+  with neither a configured list nor a default, assert `voices == []`,
+  `requires_freeform_voice is True`, and `suggested_voices == ["Guide", "guide"]`.
+  For a configured default, assert legacy `voices` still contains it while
+  suggestions never gain the default. Assert an explicitly empty overlay hides
+  suggestions without disabling manual voice entry.
 - [ ] **Verify RED.** The catalog type lacks metadata and the gateway voices
   endpoint currently contains configured voices only.
 
@@ -115,34 +142,40 @@ An optional `model_capabilities[model].voice_catalog` carries
   `dict(spec.discovery_query) == {"output_modalities": "speech"}`. Give
   `ModelOverlay.voices` a default of `None` to distinguish it from `()`.
   Preserve these values in `model_dump`, config generation, and fallback tests.
-  Reject blank/control-character/oversized IDs without normalizing valid case.
+  Reject blank/control-character/oversized voice IDs without normalizing valid case.
   Parse optional metadata separately from the model envelope.
 
   ```python
   configured = overlay.voices if overlay is not None else None
   discovered = metadata.voices if metadata is not None else None
-  choices = configured if configured is not None else (discovered or ())
+  suggestions = (discovered or ()) if configured is None else ()
   allows_manual_voice = not bool(configured)
   ```
 
-  Project the configured default ahead of the list when allowed by the current
-  config rules, within the catalog's voice bound. Preserve the existing
-  `requires_freeform_voice` meaning.
+  Keep the existing configured default projection in `voices` and keep
+  `requires_freeform_voice`, `voice_catalog_available`, and both voice endpoint
+  formats unchanged. `voice_catalog` reports OpenRouter freshness only when
+  `suggested_voices` came from the official response; never inject the default there.
   Keep nonempty configured voice lists enforced by `gateway_preflight.py`
   and `gateway_execution.py`. Discovery supplies suggestions only.
 - [ ] **Wire and verify the UI.** Extend `normalizeModelCapabilities` for the
-  two optional fields and accept existing responses without them. In tests,
+  additive fields, preserve per-backend discovery status and timestamps, and
+  accept existing responses without them. In tests,
   render a discovered catalog with manual entry enabled, type a mixed-case ID,
   and assert preview receives that exact ID. Render a configured list with
   manual entry disabled and assert the input is absent. Let the user switch
   between a labeled catalog select and a labeled manual input where supported.
-  Preserve manual input during a catalog refresh. Use an opaque scope from
+  Preserve manual input and model selection during a stale or unavailable refresh.
+  Use an opaque scope from
   `resolveRecipePersistenceOwnerView()` and a local connection generation in
-  the catalog query keys. Retire the generation on the existing config and
-  principal-change events, including when no stable owner is available. Skip
-  previous-data placeholders across scopes and ignore late results from a
-  retired backend, model, or scope. Assert in `useTtsProviderData.test.tsx`
-  that a pending query from account A cannot populate account B. Re-run the
+  the catalog query keys and verify that generation when a request completes.
+  Retire it on existing config and principal-change events, including without a
+  stable owner. Do not reuse previous-data placeholders across scopes. Route the
+  picker fallback through the scoped loader, and add gateway TTS model/voice
+  options to the existing per-credential cache policy in `dynamic-options.ts`.
+  Test a pending A result after switching to B in the provider hook, picker and
+  workflow choices; test HTTP 200 static-only response then fresh recovery without
+  resetting the draft on the static response. Re-run the
   RED command, the properties and gateway preflight suites, and these UI tests.
 
   ```bash
@@ -160,8 +193,9 @@ An optional `model_capabilities[model].voice_catalog` carries
   `Docs/STT-TTS/TTS-SETUP-GUIDE.md` and `Docs/API-related/TTS_API.md` with
   list precedence and manual-entry behavior. Run Bandit on the touched Python
   modules, review the diff, and commit `feat(tts): discover OpenRouter voices`.
+  The backend catalog/API projection may land as a verified commit before UI wiring.
 
-## Stage 2. Compare published speech rates
+## Task 2: Stage 2 — Compare published speech rates
 
 **Status** Not started.
 
@@ -182,10 +216,12 @@ stale prices remain distinguishable at both the API and UI.
 - Extend the Stage 1 catalog, config, property, API, and client normalization
   tests. Add `apps/packages/ui/src/utils/__tests__/tts-pricing.test.ts`.
 
-**Interfaces** `ModelOverlay.price` accepts an admin tariff
+**Interfaces** `GatewaySpec.model_prices` maps exact model IDs to a tariff or
+null, separately from `model_overrides`. A tariff has shape
 `{currency: "USD", basis: "input_character" | "input_token" | "audio_second",
-rate: string, per: 1 | 1000 | 1000000}`. Missing inherits discovery, null
-suppresses it. `model_capabilities[model].pricing` adds the tariff fields and
+rate: string, per: 1 | 1000 | 1000000}`. A missing key inherits discovery; null
+suppresses it. A price key never participates in model admission.
+`model_capabilities[model].pricing` adds the tariff fields and
 `status: comparable | incomparable | unknown`,
 `source: openrouter | configuration | unavailable`,
 `freshness: fresh | stale | configured | unavailable`,
@@ -194,13 +230,14 @@ optional fixed reason code.
 No tariff fields are required for unavailable pricing. TypeScript's normalizer
 validates the same enum and numeric bounds before forwarding a quote.
 
-- [ ] **Add failing tests.** Use these inputs with a genuine speech row
-  (`architecture.output_modalities: ["speech"]`):
+- [ ] **Add failing tests.** Use these inputs with a speech row
+  (`architecture.output_modalities: ["speech"]`) and a documented unit for the
+  exact ID `mistralai/voxtral-mini-tts-2603`:
 
   ```python
   # Catalog fixture cases and exact expected public status.
   rates = [
-      ({"prompt": "0.000015", "completion": "0"}, "comparable"),
+      ({"prompt": "0.000016", "completion": "0"}, "comparable"),
       ({"prompt": "0", "completion": "0"}, "comparable"),
       ({"prompt": "0.000001", "completion": "0.00002"}, "incomparable"),
       ({"prompt": "0.000015", "completion": "0", "request": "0.01"}, "incomparable"),
@@ -209,12 +246,15 @@ validates the same enum and numeric bounds before forwarding a quote.
   ]
   ```
 
-  Assert the first result has unit USD per input character and the zero rate
-  stays `"0"`. Test exponent-form and oversized prices, negative and conditional
-  charges, optional future charge keys, ordinary text/audio model rows, null and
-  omitted overlays, and stale cache projection. For the UI, assert the first
-  rate displays as USD 0.015 per 1,000 characters, a 2-character Unicode input
-  such as `"A😀"` uses two code points, and unknown rates never render as free.
+  Assert the first result is USD per input character and the zero rate stays
+  `"0"`. Apply the same first payload to an undocumented exact model ID and
+  expect `unknown`, not a character rate. Test exponent and oversized prices,
+  negative and conditional charges, future charge keys, non-speech rows, null and
+  omitted tariffs, and stale cache projection. Test config with an explicit
+  allowlist and without one: a price-only or null entry for `Vendor/Denied`
+  leaves discovery, gateway admission, and preflight unchanged. For the UI,
+  assert USD 0.016 per 1,000 characters and that unknown rates never render as
+  free. If shown, the estimate for `"A😀"` counts two code points.
 - [ ] **Verify RED.** Run the Stage 1 backend and UI checks with the new cases.
   They fail before pricing appears in the model capabilities and UI.
 - [ ] **Implement conservative pricing.** Use bounded fixed-point rate strings
@@ -222,25 +262,28 @@ validates the same enum and numeric bounds before forwarding a quote.
   exponent, and at most 12 fractional digits after dividing by `per`. Cap the
   normalized per-unit amount at USD 1,000. Reject booleans and raw floating-point
   inputs. Serialize with fixed decimal notation. Keep the admin object atomic
-  and use `"price" in overlay.model_fields_set`; serialize nested overlay fields
-  with `exclude_unset=True` in the config round trip and generation input so
-  omitted values retain their meaning. Add a regression for `to_dict()` and the
-  `GatewayConfig` normalization path.
+  and keep it in `model_prices`. Never add price-map keys to discovery candidates,
+  `model_overrides`, preflight or request routing. Explicit null map values must
+  survive versioned configuration serialization and config generation. Add a
+  regression for `to_dict()` and the `GatewayConfig` normalization path.
 
   ```python
-  if overlay is not None and "price" in overlay.model_fields_set:
-      # An explicit null is an intentional suppression.
-      effective_price = admin_quote(overlay.price)
+  # This loop already received an admitted model.
+  if model_id in spec.model_prices:
+      effective_price = admin_quote(spec.model_prices[model_id])
   else:
       effective_price = metadata.pricing if metadata is not None else None
   ```
 
   Store the sanitized pricing record with the same authorized model metadata.
-  Map official OpenRouter simple speech tariffs to character rates when prompt
-  and completion are valid, completion is zero, and any recognized additional
-  charge is zero. Treat nonzero completion, conditional tariffs, and unknown
-  charge fields as incomparable. Use fixed reason codes such as
-  `additional_charge` and `ambiguous_unit`, never raw vendor objects or text.
+  Map official OpenRouter simple speech tariffs to character rates only with
+  confirmed exact-model units, valid prompt and explicit zero completion, and
+  no additional or conditional charge. Start with the exact ID whose basis is
+  cited in the spec; never use a generic or family-level heuristic. Source the
+  amount from the current API response, not the documentation page price. Treat
+  nonzero completion, conditional tariffs, and unknown charge fields as unranked.
+  Use fixed reason codes such as `additional_charge` and `ambiguous_unit`, never
+  raw vendor objects or text. Label live quotes as published top-provider rates.
   Config-only per-token and per-second tariffs may show their stated units.
   Use the discovery cache deadlines for live pricing, with
   `configured` and null discovery timestamps for admin rates.
@@ -264,13 +307,14 @@ validates the same enum and numeric bounds before forwarding a quote.
   `Docs/STT-TTS/TTS-SETUP-GUIDE.md`. Run scoped Bandit, UI typecheck, and
   lint. Commit `feat(tts): compare published gateway speech rates`.
 
-## Stage 3. Remember selections per backend and owner
+## Task 3: Stage 3 — Remember selections per backend and owner
 
 **Status** Not started.
 
 **Success criteria** Switching A → B → A restores a valid backend selection
-including fallback choice. Settings only saves on Save. Playground remembers
-its own selection after reload and each account/server sees its own history.
+including fallback choice. Settings Save commits defaults and history together.
+Playground recalls its own choices after reload. Account B sees no values saved
+by A even when both can use the same models.
 
 **Files**
 
@@ -278,11 +322,13 @@ its own selection after reload and each account/server sees its own history.
   `apps/packages/ui/src/services/settings/__tests__/tts-backend-preferences.test.ts`.
   Use `local-bucket.ts` for bounded local persistence.
 - Wire `TTSModeSettings.tsx`, `SpeechPlaygroundPage.tsx`,
-  `TtsAdvancedTab.tsx`, `apps/packages/ui/src/hooks/useTtsProviderData.ts`,
+  `TtsAdvancedTab.tsx`, `VoicePickerModal.tsx`, `apps/packages/ui/src/hooks/useTtsProviderData.ts`,
   and explicit account clearing in
   `apps/packages/ui/src/services/tldw/TldwAuth.ts` and
   `apps/packages/ui/src/store/connection.tsx`. Extend their existing tests.
-  Keep `apps/packages/ui/src/services/tts.ts` global Settings consumers compatible.
+  Audit `apps/packages/ui/src/services/tts.ts`, `tts-provider.ts`, and runtime
+  consumers for unscoped selection reads/writes; keep unrelated settings and
+  explicit overrides compatible.
 - Add a deterministic flow to
   `apps/tldw-frontend/e2e/workflows/tier-2-features/speech-playground.spec.ts`.
   Seed existing auth fixtures and use route mocks for the two backend catalogs.
@@ -290,11 +336,13 @@ its own selection after reload and each account/server sees its own history.
 **Interfaces** `TtsBackendSelection` holds `backend` (canonical ID or internal
 `legacy` key), `model`, `voice`, `voiceMode: catalog | manual`, `format`,
 and `allowFallback`. `restoreTtsBackendSelection(saved, defaults, capability)`
-is pure and returns a single reconciled selection. The local adapter uses the
+is pure and returns a single reconciled selection only when the caller has
+authoritative Task 1 catalog data. The local adapter uses the
 existing `resolveRecipePersistenceOwnerView()` opaque account/server locator
 and authorization revision. Use distinct keys for `settings` and `playground`.
 The auth/config revision guards an operation. The stable owner locator keys
-stored history across reloads.
+`{version: 1, active: TtsBackendSelection, entries: TtsBackendSelection[]}`
+records across reloads. Settings' active selection and history are indivisible.
 
 - [ ] **Add failing tests.** Test a saved selection such as
   `{backend:"openrouter", model:"Vendor/Exact", voice:"Guide", voiceMode:"catalog",
@@ -304,8 +352,11 @@ stored history across reloads.
   versions, one malformed row, oversized input, 65 records, quota rejection,
   legacy round-trips, late catalog resolution, and logout/server switching
   during a pending read and write. In Settings test switch-without-save and then
-  Save. In Playground test reload, apply a saved preset for an explicit render,
-  and assert shared TTS defaults are unchanged by a local switch.
+  Save, including an interrupted or conflicting two-tab save. Seed unscoped
+  settings and recent voices, test A → B → A with identical allowed models,
+  and assert B uses safe defaults and has no A history. Simulate a static-only
+  outage and later fresh absence for the same scope. In Playground test reload,
+  an explicit preset render, and that a local switch leaves Settings unchanged.
 - [ ] **Verify RED.** From `apps/packages/ui` run:
 
   ```bash
@@ -317,15 +368,17 @@ stored history across reloads.
 
 - [ ] **Implement the local store and selection rules.** Use the existing
   storage bucket and owner resolution used by local prompt ownership. Persist
-  `{version:1, entries:[...]}` as one bounded keyed record per owner and surface.
+  `{version:1, active, entries:[...]}` as one bounded keyed record per owner and surface.
   Cap the encoded record at 256 KiB and individual model/voice IDs at 512
   characters. Keep latest-use order and evict the oldest entries first. Validate
-  shape before use. Use the existing per-record lock for merge/read/write and
-  guard the mutation with the captured owner generation. For an unavailable
+  shape before use. Use the bucket's conditional `set` with the expected record
+  and captured owner lease. The bucket already takes a Web Lock; do not nest it
+  under the same lock. Report a conflict and keep the draft, without publishing
+  half a selection. For an unavailable
   owner, keep session memory only and clear it on the next authority change.
   On a user-driven account removal or onboarding reset, capture the outgoing
   owner before clearing credentials, retire pending selections, and remove
-  only that owner's two history records. Ordinary session refresh and account
+  only that owner's two selection records. Ordinary session refresh and account
   switching do not purge durable history.
 
   ```typescript
@@ -336,24 +389,24 @@ stored history across reloads.
 
   Keep authorization revisions in memory, with no tokens in stored records.
   Reuse the catalog scope from Stage 1 for async read and commit guards.
-  Defer reconciliation if the authorized catalog is
-  temporarily unavailable. A successful catalog lookup can replace invalid
-  members of the current draft. It must not overwrite a newer draft or delete
-  stored selections after a failed request. Retain exact valid model and voice
+  Defer removal when loading, `stale` or `unavailable`, including HTTP 200 with
+  static-only data. Reconcile after a fresh current-scope result or definitive
+  configuration change. It must not overwrite a newer draft or delete stored
+  selections after a failed request. Retain exact valid model and voice
   IDs, restore defaults when the model disappears, and use the existing
   response-format resolver and server fallback availability.
 - [ ] **Connect Settings and Playground.** Replace the unconditional defaults
   write in `handleTldwBackendChange` with capture-and-restore in one form update.
-  Persist its draft selection map only after `setTTSSettings` succeeds and the
-  owner is current. Store the gateway fallback choice in this scoped draft and
-  pass it into Settings preview. Keep drafts on save failure and show the existing
-  error feedback. A failed history write cannot make the current form unusable.
-  Seed Playground from the same owner's saved defaults once per scope. Apply
-  the legacy defaults for existing behavior, and only migrate a legacy
-  selection into a durable history row once its current owner is established.
-  Keep
-  the explicit backend selection in Playground state, since currently it is
-  derived from `ttsSettings.tldwTtsBackend`. Immediately remember only intentional
+  Persist active selection and history together in the current owner's record on
+  Save. `setTTSSettings` may continue to write unrelated settings; do not send
+  V2 backend/model/voice/format/fallback to unscoped keys or read those keys as
+  active selection. Keep drafts on save failure and show the existing feedback.
+  Pass scoped fallback to the preview and TTS runtime unless explicitly overridden.
+  Seed Playground from the same owner's saved defaults once per scope. When absent,
+  use built-in defaults and legacy inference without a remembered gateway. Do not
+  migrate unowned values. Remove gateway entries from the unscoped recents path
+  and derive gateway recents from the scoped record. Keep the explicit backend
+  selection in Playground state. Immediately remember only intentional
   controls in its own bucket. Apply an explicit clip, render strip, or project
   preset to that render without updating the default history record. Audit the
   existing calls to `setTTSSettings` in Playground preset and current-selection
@@ -361,21 +414,21 @@ stored history across reloads.
   Playground store. Send the same explicit synthesis overrides as before.
 - [ ] **Verify and commit.** Re-run the RED suite and relevant TTS provider and
   render strip tests. Use the two-backend browser fixture to exercise switching,
-  reload, discard/Save, and account/server changes. Run the browser case with
+  reload, discard/Save, account/server changes, and competing Saves. Run the browser case with
   `bunx playwright test e2e/workflows/tier-2-features/speech-playground.spec.ts
   --grep "remembers gateway selections"` from `apps/tldw-frontend`.
   Check that an older server
   omitting explicit backend support preserves legacy operation. Run UI
   typecheck and lint. Commit `feat(tts): remember backend selections per account`.
 
-## Stage 4. Certify the normal OpenRouter TTS route
+## Task 4: Stage 4 — Certify the normal OpenRouter TTS route
 
 **Status** Not started. The harness is deterministic in CI. The live run requires
 the designated isolated server and test credential.
 
 **Success criteria** Opt-in execution performs one model discovery operation
-and one short buffered synthesis through tldw. It verifies the requested and
-producing backend, exact model/voice selection, native MP3 audio, and decodability.
+and one short buffered synthesis through tldw. It records the exact submitted
+model and voice, observed gateway, no tldw fallback, and decodable native MP3.
 
 **Files**
 
@@ -388,14 +441,20 @@ producing backend, exact model/voice selection, native MP3 audio, and decodabili
 
 **Interfaces** `certify_openrouter_tts(client: httpx.Client, *, model: str,
 voice: str) -> CertificationReceipt` uses a loopback tldw URL and a supplied
-client timeout. The receipt includes timestamp, requested/actual backend, model,
-voice, native format, bytes, and pass/failure category.
+client timeout. It consumes Task 1's `suggested_voices`, `voice_catalog`,
+`discovery.fetched_at`, and configured `native_formats`. The receipt includes
+timestamp, requested backend, observed tldw gateway, `requested_model`,
+`requested_voice`, native format, bytes, and pass/failure category. It does not
+attest which internal OpenRouter endpoint generated the audio.
 
 - [ ] **Add failing mocked tests.** Use HTTPX MockTransport with the existing
   testing policy. Record requests and verify fresh OpenRouter discovery
   precedes synthesis and that any failed discovery precondition produces zero
-  POSTs. Include stale/config-only catalog, unexpected backend or fallback
-  headers, invalid content type, invalid/truncated audio, and an upstream error.
+  POSTs. Include a reported fresh warm-cache result fetched before test start,
+  a configured default missing from `suggested_voices`, and MP3 that is only
+  available by conversion. Include stale/config-only catalog, unexpected backend
+  or fallback headers, invalid content type, invalid/truncated audio, and an
+  upstream error.
   Prove network and decoder failures yield only status/category in the record.
 - [ ] **Verify RED.** Run `python -m pytest -q -m "not external_api"
   tldw_Server_API/tests/TTS_NEW/integration/test_openrouter_tts_live.py`.
@@ -404,14 +463,21 @@ voice, native format, bytes, and pass/failure category.
   `TLDW_OPENROUTER_TTS_SMOKE_MODEL`, `TLDW_OPENROUTER_TTS_SMOKE_VOICE`, and FFmpeg.
   Test the configured OpenRouter backend on a fresh isolated tldw server with a
   single allowed model, discovery enabled, and its test provider credential
-  supplied via the existing config or secret mechanism. Do not warm the catalog
-  on that server. Use a loopback client with environment proxy settings disabled.
+  supplied via existing config or secret mechanisms, with conversion disabled.
+  In preflight, use the [official speech models catalog](https://openrouter.ai/api/v1/audio/speech/models)
+  to verify native MP3 for the selected model and voice. OpenRouter documents
+  `mistralai/voxtral-mini-tts-2603` and `en_paul_neutral` as an MP3 example; verify
+  current capability and requester approval before use. Do not warm the tldw
+  catalog. Use a loopback client with environment proxy settings disabled.
   The client sends one
-  `GET /api/v1/audio/tts/providers/openrouter/model-info` and checks fresh
-  discovery, the chosen model, a live voice catalog that includes the selected
-  voice, and native MP3. Configure the smoke model's default voice without a
-  `voices` overlay so the voice catalog can prove live discovery.
-  Then sends one `POST /api/v1/audio/speech`:
+  `GET /api/v1/audio/tts/providers/openrouter/model-info`. Read the selected
+  model under `capabilities.model_capabilities`. Check that discovery
+  reports `fresh` and a finite `fetched_at` between GET start and response time
+  (loopback, same host), the model is allowed, the OpenRouter `voice_catalog`
+  is fresh, the exact requested voice is in its `suggested_voices`, and `mp3`
+  is in `native_formats`. A configured default alone is not voice evidence.
+  Omit the `voices` overlay so suggestions are visible. Only then send one
+  `POST /api/v1/audio/speech`:
 
   ```python
   body = {
@@ -426,7 +492,7 @@ voice, native format, bytes, and pass/failure category.
   single-attempt speech transport. Check HTTP 200, `audio/mpeg`, MP3 signature,
   `X-TLDW-TTS-Backend: openrouter`, and `X-TLDW-TTS-Fallback-Used: false`.
   Decode the returned bytes using fixed FFmpeg argv, a timeout, and
-  `-f mp3 -i pipe:0 -f null -`. Discard audio after decoding. Record only the
+  `-v error -xerror -f mp3 -i pipe:0 -f null -`. Discard audio after decoding. Record only the
   receipt fields, without HTTP bodies, header dumps, credentials, or retry.
 - [ ] **Verify offline, then run with the designated test credential.** Run
   the offline contract command again. Confirm the model/voice and provider-side
