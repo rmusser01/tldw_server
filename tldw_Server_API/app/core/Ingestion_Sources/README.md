@@ -5,7 +5,7 @@ Ingestion_Sources manages persistent sync sources that feed Media DB or Notes fr
 ## Start Here
 
 - `models.py` defines source types, sink types, policies, and shared dataclasses.
-- `service.py` owns ingestion source schema creation, CRUD, snapshots, artifacts, items, and events.
+- `service.py` owns ingestion source CRUD, snapshots, artifacts, items, and events.
 - `local_directory.py`, `archive_snapshot.py`, and `git_repository.py` build source snapshots.
 - `diffing.py` compares snapshots and normalizes archive roots.
 - `sinks/` applies sync changes to Media DB or Notes.
@@ -28,7 +28,8 @@ Ingestion_Sources manages persistent sync sources that feed Media DB or Notes fr
 ## Module Map
 
 - `models.py`: enums, dataclasses, and source identity structures.
-- `service.py`: DB schema, source lifecycle, snapshot records, artifacts, items, and events.
+- AuthNZ SQLite migration 112 creates the source tables and upgrades legacy item presence during initialization. On PostgreSQL, the AuthNZ owner bootstrap applies `tldw_Server_API/Databases/Postgres/Schema/postgresql_users.sql`. Deployments with a separate runtime role should apply this schema as the owner before starting the API or a standalone worker.
+- `service.py`: source lifecycle, snapshot records, artifacts, items, and events.
 - `local_directory.py`: filesystem snapshot builder with allowed-root and suffix checks.
 - `archive_snapshot.py`: ZIP/TAR validation, extraction safety, artifact persistence, and retention.
 - `git_repository.py`: local and GitHub repository snapshot builder.
@@ -58,7 +59,7 @@ Ingestion_Sources manages persistent sync sources that feed Media DB or Notes fr
 
 ### State And Data
 
-- `service.py` owns tables for sources, snapshots, artifacts, source items, state, and events. `active_job_id`, `last_successful_snapshot_id`, and item sync status are the progress model.
+- `service.py` reads and writes the tables for sources, snapshots, artifacts, source items, state, and events. `active_job_id`, `last_successful_snapshot_id`, and item sync status are the progress model.
 - Archive uploads are stored under the ingestion-source artifact path and referenced from artifact rows; workers reload the persisted bytes rather than trusting request-local state.
 - Source identity is intentionally immutable after the first successful sync so a source cannot silently point at a different root or repository.
 
