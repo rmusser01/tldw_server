@@ -1242,6 +1242,24 @@ def test_handle_recipe_run_job_executes_summarization_recipe_and_persists_artifa
     assert refreshed.metadata["jobs"]["worker_state"] == "completed"
 
 
+@pytest.mark.parametrize(
+    ("fields", "field"),
+    [
+        ({"top_k": 0}, "top_k"),
+        ({"top_k": 1001}, "top_k"),
+        ({"candidates": [{"model": "local: "}]}, "model"),
+    ],
+)
+def test_historical_embeddings_run_uses_current_worker_contract(fields, field):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import _build_embeddings_abtest_config
+
+    record = SimpleNamespace(metadata={"run_config": {**_embeddings_run_config(), **fields}})
+    with pytest.raises(ValueError, match=field):
+        _build_embeddings_abtest_config(record, _embeddings_dataset())
+
+
 def test_handle_recipe_run_job_executes_embeddings_recipe_and_persists_child_artifacts(
     tmp_path,
     monkeypatch,

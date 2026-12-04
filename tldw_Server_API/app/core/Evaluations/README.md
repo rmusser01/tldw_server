@@ -11,6 +11,7 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
   - Persona dialogue-tree robustness recipe for defensive persona/character red-team suites
   - Datasets and runs: CRUD, pagination, idempotent create/run, run cancellation, history
   - Embeddings A/B testing: create/run tests, status/results, significance, reranker toggles
+  - Embeddings recipe launch accepts `top_k` from 1 to 1000 (default 10) and requires at least one candidate. Supply `provider` and `model`, or a `provider:model` string in `model`. Colons after the provider belong to the model name. Guided dataset validation can run before candidate selection.
   - Webhooks: registration, status, test helpers; delivery metrics
   - Rate limits and admin tools: per-user guards; idempotency key cleanup
 
