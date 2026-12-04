@@ -191,6 +191,9 @@ def test_export_feed_retries_reenter_provider_slot(monkeypatch):
 
     monkeypatch.setattr(Arxiv, "_arxiv_request_slot", slot)
     monkeypatch.setattr(http_client, "_httpx_request_io", respond)
+    # CI sets WORKFLOWS_EGRESS_ALLOWLIST job-wide; this test is about slot re-entry, not egress policy.
+    for name in ("EGRESS_ALLOWLIST", "WORKFLOWS_EGRESS_ALLOWLIST", "EGRESS_DENYLIST", "WORKFLOWS_EGRESS_DENYLIST", "WORKFLOWS_EGRESS_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
