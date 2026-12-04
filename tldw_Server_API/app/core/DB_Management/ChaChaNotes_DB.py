@@ -1288,8 +1288,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 87  # Original native owner admission and erasure epochs
-    _POSTGRES_SCHEMA_VERSION = 93
+    _CURRENT_SCHEMA_VERSION = 88  # Original admission on shared-chat receipts
+    _POSTGRES_SCHEMA_VERSION = 94
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -3442,7 +3442,9 @@ class CharactersRAGDB:
                     from .chacha.persona_transcript_store import verify_persona_transcript_sqlite
                     from .chacha.shared_chat_catalog import require_shared_chat_catalog
 
-                    require_shared_chat_catalog(conn, version=current_db_version)
+                    require_shared_chat_catalog(
+                        conn, version=current_db_version, require_admission=current_db_version >= 88,
+                    )
                     sqlite_schema._verify_notes_moodboard_studio_schema_sqlite(self.ctx, conn)
                     sqlite_schema._ensure_note_graph_suggestion_schema_sqlite(self.ctx, conn)
                     sqlite_schema._ensure_note_semantic_schema_sqlite(self.ctx, conn)
