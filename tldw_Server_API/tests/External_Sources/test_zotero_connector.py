@@ -382,6 +382,7 @@ def test_zotero_authorize_url_requires_request_token_and_builds_authorize_url() 
 @pytest.mark.parametrize("declared_length", [None, "2"])
 async def test_bounded_zotero_download_stops_and_closes_redirected_body(monkeypatch, declared_length):
     from functools import partial
+    from secrets import token_hex
     from unittest.mock import AsyncMock
 
     import httpx
@@ -390,6 +391,7 @@ async def test_bounded_zotero_download_stops_and_closes_redirected_body(monkeypa
     from tldw_Server_API.app.core.exceptions import ResponseTooLargeError
     from tldw_Server_API.app.core.External_Sources import zotero
 
+    token = token_hex(16)
     events = []
 
     class Body(httpx.AsyncByteStream):
@@ -403,7 +405,7 @@ async def test_bounded_zotero_download_stops_and_closes_redirected_body(monkeypa
 
     def handler(request):
         if request.url.path.endswith("/file"):
-            assert request.headers["Zotero-API-Key"] == "token"
+            assert request.headers["Zotero-API-Key"] == token
             return httpx.Response(302, headers={"Location": "https://files.example.test/paper"})
         assert "Zotero-API-Key" not in request.headers
         return httpx.Response(
@@ -416,7 +418,7 @@ async def test_bounded_zotero_download_stops_and_closes_redirected_body(monkeypa
         attachment = ReferenceAttachmentCandidate("zotero", "item", "file-key", mime_type="application/pdf")
         with pytest.raises(ResponseTooLargeError, match="exceeds"):
             await ZoteroConnector().resolve_attachment_download(
-                {"provider_user_id": "123", "tokens": {"access_token": "token"}}, attachment, max_bytes=4
+                {"provider_user_id": "123", "tokens": {"access_token": token}}, attachment, max_bytes=4
             )
     assert events == [b"12", b"345", "closed"]
 
