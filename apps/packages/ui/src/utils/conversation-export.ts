@@ -10,6 +10,7 @@ import type { Message } from "@/db/dexie/types"
 import {
   downloadTranscript,
   type ChatTranscript,
+  type TranscriptFormat,
   type TranscriptMessage
 } from "@/utils/chat-transcript"
 
@@ -68,50 +69,46 @@ async function getConversationData(
   }
 }
 
-/**
- * Export conversation to JSON format
- */
-export async function exportToJSON(historyId: string): Promise<boolean> {
+async function exportLocalChat(
+  historyId: string,
+  format: TranscriptFormat,
+  isCurrent: () => boolean = () => true
+): Promise<boolean> {
+  if (!isCurrent()) return false
   const data = await getConversationData(historyId)
-  if (!data) {
-    return false
-  }
-  downloadTranscript(data, "json")
+  if (!data || !isCurrent()) return false
+  downloadTranscript(data, format)
   return true
 }
 
-/**
- * Export conversation to Markdown format
- */
-export async function exportToMarkdown(historyId: string): Promise<boolean> {
-  const data = await getConversationData(historyId)
-  if (!data) {
-    return false
-  }
-  downloadTranscript(data, "markdown")
-  return true
-}
+export const exportToJSON = (historyId: string, isCurrent?: () => boolean): Promise<boolean> =>
+  exportLocalChat(historyId, "json", isCurrent)
+
+export const exportToMarkdown = (historyId: string, isCurrent?: () => boolean): Promise<boolean> =>
+  exportLocalChat(historyId, "markdown", isCurrent)
 
 /**
  * Export conversation by tab ID (convenience wrapper)
  * Looks up historyId from the tab and exports
  */
 export async function exportTabToJSON(
-  historyId: string | null
+  historyId: string | null,
+  isCurrent?: () => boolean
 ): Promise<boolean> {
   if (!historyId) {
     console.warn("No historyId provided for export")
     return false
   }
-  return exportToJSON(historyId)
+  return exportToJSON(historyId, isCurrent)
 }
 
 export async function exportTabToMarkdown(
-  historyId: string | null
+  historyId: string | null,
+  isCurrent?: () => boolean
 ): Promise<boolean> {
   if (!historyId) {
     console.warn("No historyId provided for export")
     return false
   }
-  return exportToMarkdown(historyId)
+  return exportToMarkdown(historyId, isCurrent)
 }

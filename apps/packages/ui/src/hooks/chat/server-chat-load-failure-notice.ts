@@ -1,5 +1,3 @@
-import type { TFunction } from "i18next"
-
 type NotificationApi = {
   error: (payload: { message: string; description?: string; key?: string }) => void
 }
@@ -14,27 +12,17 @@ type NotificationApi = {
  */
 export const notifyServerChatLoadFailure = ({
   notification,
-  t,
+  feedback,
   messagesShown
 }: {
   notification: NotificationApi
-  t: TFunction
+  feedback: { message: string; description: string }
   messagesShown: number
 }) => {
   if (messagesShown === 0) return false
   notification.error({
     key: "server-chat-load-failure",
-    message: String(
-      t("playground:serverChatLoadFailure.title", {
-        defaultValue: "Couldn't load this conversation."
-      })
-    ),
-    description: String(
-      t("playground:serverChatLoadFailure.toastBody", {
-        defaultValue:
-          "Your messages are safe on the server. Reopen the chat to try again."
-      })
-    )
+    ...feedback
   })
   return true
 }

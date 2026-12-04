@@ -10,6 +10,7 @@ import type { SaveMessageData } from "@/types/chat-modes";
 import type { ChatModelSettings } from "@/store/model";
 import type { ChatResearchContext } from "@/services/tldw/TldwApiClient";
 import type { DynamicUIRequest } from "@/types/dynamic-ui";
+import { QueuedRequestBlockedError } from "@/utils/chat-request-queue";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -70,7 +71,8 @@ export type TldwChatMeta =
 export type ChatSubmitResult =
   | { status: "submitted" }
   // Only a refusal before any input admission may restore the composer.
-  | { status: "failed"; errorMessage: string; restoreDraft?: true; restoreDraftIsCurrent?: () => boolean }
+  // The recovery message is user-facing. The error message retains action diagnostics.
+  | { status: "failed"; errorMessage: string; recoveryMessage?: string; restoreDraft?: true; restoreDraftIsCurrent?: () => boolean }
   // questionKept: the question stays in the transcript (a Stop before the
   // first token), so the composer must not get it back as well (CM-02).
   | { status: "skipped"; reason: string; questionKept?: true };
@@ -112,9 +114,14 @@ export const chatSubmitSubmitted = (): ChatSubmitResult => ({
   status: "submitted",
 });
 
-export const chatSubmitFailed = (errorMessage: string): ChatSubmitResult => ({
+export const chatSubmitFailed = (
+  errorMessage: string,
+  { recoveryMessage, restoreDraftIsCurrent }: { recoveryMessage?: string; restoreDraftIsCurrent?: () => boolean } = {},
+): Extract<ChatSubmitResult, { status: "failed" }> => ({
   status: "failed",
   errorMessage,
+  ...(recoveryMessage ? { recoveryMessage } : {}),
+  ...(restoreDraftIsCurrent ? { restoreDraft: true as const, restoreDraftIsCurrent } : {}),
 });
 
 export const chatSubmitSkipped = (
@@ -129,7 +136,7 @@ export const chatSubmitSkipped = (
 /** Whether a send that did not complete should put its text back in the composer. */
 export const shouldRestoreDraftAfterSubmit = (result: ChatSubmitResult) =>
   (result.status === "skipped" && !result.questionKept) ||
-  (result.status === "failed" && result.restoreDraft === true);
+  (result.status === "failed" && result.restoreDraft === true && (result.restoreDraftIsCurrent?.() ?? true));
 
 export const isChatSubmitSuccess = (result: ChatSubmitResult) =>
   result.status === "submitted";
@@ -144,7 +151,7 @@ export const normalizeChatSubmitResult = (
 };
 
 export const getChatSubmitIssueMessage = (result: ChatSubmitResult): string => {
-  if (result.status === "failed") return result.errorMessage;
+  if (result.status === "failed") return result.recoveryMessage ?? result.errorMessage;
   if (result.status === "skipped") return result.reason;
   return "";
 };
@@ -154,6 +161,8 @@ export const throwIfChatSubmitUnsuccessful = (
 ) => {
   const normalized = normalizeChatSubmitResult(result);
   if (isChatSubmitSuccess(normalized)) return;
+  if (normalized.status === "failed" && normalized.recoveryMessage)
+    throw new QueuedRequestBlockedError(normalized.recoveryMessage);
   throw new Error(getChatSubmitIssueMessage(normalized));
 };
 

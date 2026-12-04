@@ -39,7 +39,8 @@ type SidepanelHeaderSimpleProps = {
   sidebarOpen?: boolean
   setSidebarOpen?: (open: boolean) => void
   activeTitle?: string
-  onRenameTitle?: (nextTitle: string) => void
+  titleTargetKey?: string
+  onRenameTitle?: (nextTitle: string) => boolean | void | Promise<boolean | void>
   /**
    * The conversation's full title for an edit to start from. `activeTitle`
    * is the tab label, truncated for display, so it is used only when this is
@@ -73,6 +74,7 @@ export const SidepanelHeaderSimple = ({
   sidebarOpen: propSidebarOpen,
   setSidebarOpen: propSetSidebarOpen,
   activeTitle,
+  titleTargetKey,
   onRenameTitle,
   loadEditableTitle,
   onOpenFullPage,
@@ -91,8 +93,10 @@ export const SidepanelHeaderSimple = ({
   // The title an edit started from; submitting it unchanged renames nothing.
   const [titleBaseline, setTitleBaseline] = React.useState(activeTitle || "")
   const [titleLoading, setTitleLoading] = React.useState(false)
+  const [titleSaving, setTitleSaving] = React.useState(false)
   const titleRequestRef = React.useRef(0)
-  const titleBlurActionRef = React.useRef<"submit" | "cancel" | null>(null)
+  const pendingTitleSave = React.useRef<number | null>(null)
+  const cancelTitleOnBlur = React.useRef(false)
   const titleInputRef = React.useRef<HTMLInputElement>(null)
   const fullChatHandoffDescriptionId = React.useId()
   const isControlled = typeof propSidebarOpen === "boolean"
@@ -123,13 +127,16 @@ export const SidepanelHeaderSimple = ({
     propSetSidebarOpen?.(next)
   }, [isControlled, propSetSidebarOpen, sidebarOpen])
 
-  React.useEffect(() => {
-    titleRequestRef.current++
-    setDraftTitle(activeTitle || "")
-    setTitleBaseline(activeTitle || "")
+  React.useLayoutEffect(() => {
+    cancelTitleOnBlur.current = false
     setTitleLoading(false)
+    setTitleSaving(false)
     setIsEditingTitle(false)
-  }, [activeTitle])
+    return () => {
+      titleRequestRef.current++
+      pendingTitleSave.current = null
+    }
+  }, [titleTargetKey])
 
   React.useEffect(() => {
     if (!isEditingTitle || titleLoading) return
@@ -165,19 +172,27 @@ export const SidepanelHeaderSimple = ({
     setIsEditingTitle(false)
   }, [activeTitle])
 
-  const submitTitleEdit = React.useCallback(() => {
-    if (titleLoading) return
+  const submitTitleEdit = React.useCallback(async () => {
+    if (titleLoading || pendingTitleSave.current !== null) return
     const trimmed = draftTitle.trim()
-    if (!trimmed) {
-      setDraftTitle(activeTitle || "")
-      setIsEditingTitle(false)
+    if (!trimmed || trimmed === titleBaseline.trim() || !onRenameTitle) {
+      cancelTitleEdit()
       return
     }
-    if (trimmed !== titleBaseline.trim()) {
-      onRenameTitle?.(trimmed)
+    const request = titleRequestRef.current
+    pendingTitleSave.current = request
+    setTitleSaving(true)
+    try {
+      if ((await onRenameTitle(trimmed)) !== false && request === titleRequestRef.current) {
+        setIsEditingTitle(false)
+      }
+    } finally {
+      if (pendingTitleSave.current === request) {
+        pendingTitleSave.current = null
+        setTitleSaving(false)
+      }
     }
-    setIsEditingTitle(false)
-  }, [activeTitle, draftTitle, onRenameTitle, titleBaseline, titleLoading])
+  }, [cancelTitleEdit, draftTitle, onRenameTitle, titleBaseline, titleLoading])
 
   const openFullScreen = React.useCallback(() => {
     if (!chatReady) return
@@ -238,26 +253,24 @@ export const SidepanelHeaderSimple = ({
                 ref={titleInputRef}
                 value={draftTitle}
                 disabled={titleLoading}
+                readOnly={titleSaving}
                 onChange={(event) => setDraftTitle(event.target.value)}
                 onBlur={() => {
-                  if (!onRenameTitle) return
-                  const action = titleBlurActionRef.current
-                  titleBlurActionRef.current = null
-                  if (action === "cancel") {
+                  if (cancelTitleOnBlur.current) {
+                    cancelTitleOnBlur.current = false
                     cancelTitleEdit()
                     return
                   }
-                  submitTitleEdit()
+                  void submitTitleEdit()
                 }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
                     event.preventDefault()
-                    titleBlurActionRef.current = "submit"
-                    event.currentTarget.blur()
+                    void submitTitleEdit()
                   }
                   if (event.key === "Escape") {
                     event.preventDefault()
-                    titleBlurActionRef.current = "cancel"
+                    cancelTitleOnBlur.current = true
                     event.currentTarget.blur()
                   }
                 }}

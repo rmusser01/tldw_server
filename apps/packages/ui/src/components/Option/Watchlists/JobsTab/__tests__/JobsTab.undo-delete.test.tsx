@@ -294,7 +294,10 @@ describe("JobsTab undo delete flow", () => {
     const undo = mocks.showUndoNotificationMock.mock.calls[0][0].onUndo
 
     act(() => { mocks.changeAccount.current() })
-    await expect(undo()).rejects.toMatchObject({ name: "AbortError" })
+    await expect(undo()).rejects.toMatchObject({
+      name: "AbortError",
+      details: { detail: { code: "request_config_scope_changed" } }
+    })
 
     expect(mocks.restoreWatchlistJobMock).not.toHaveBeenCalled()
   })

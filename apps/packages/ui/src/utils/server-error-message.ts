@@ -1,6 +1,715 @@
+import { classifyBackendUnreachableError } from "@/services/backend-unreachable"
+import type { DictationErrorClass } from "@/hooks/useDictationStrategy"
+import { getStructuredApiErrorCode } from "@/services/tldw/api-error"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import type { VoiceConversationRuntimeError } from "@/services/tldw/voice-conversation"
 import { formatErrorMessage } from "@/utils/format-error-message"
 
 const MAX_ERROR_LENGTH = 220
+type RequestErrorTranslator = (key: string, options: { defaultValue: string; count?: number; title?: string; saved?: number; total?: number }) => string
+
+const requestRecoveryCopy = {
+  signInAgain: "Sign in again or check your API key in Settings.",
+  forbidden: "Your account does not have permission for this action.",
+  tooLarge: "Try again with less content.",
+  rateLimited: "Wait a moment and try again.",
+  scopeChanged: "The active server or account changed. Reopen the page and try again.",
+  connection: "Check the server connection and try again.",
+  retry: "Try again.",
+  reattach: "Remove the file and attach it again.",
+  checkCharacterFile: "Check that the file is a valid character card, or choose another file.",
+  reviewCharacterImport: "Check the character list before importing again.",
+  reloadCharacterList: "Reload the character list before trying again.",
+  reviewSavedReplyNote: "Check Notes before trying again.",
+  reviewSavedReplyFlashcard: "Check Flashcards and Notes before trying again.",
+  reopenChatForSave: "Reopen this chat and try again.",
+  reviewChatSave: "Check your chat history before trying again.",
+  reviewFollowUpResearch: "Check linked research runs before starting another.",
+  reviewUndo: "Check what was restored before trying again.",
+  chatRestoreSyncUnavailable: "Chat restore is unavailable while synchronization is active on this server.",
+  reviewChatRemoval: "Refresh Chat history and check Trash before trying again.",
+  chatTrashSyncUnavailable: "This chat cannot be moved to Trash with its current synchronization settings.",
+  chatTrashSyncNotApplied: "The server accepted the move to Trash. Chat history could not be updated. Refresh Chat history and Trash before trying again.",
+  chatDeleteSyncUnavailable: "Permanent deletion is unavailable while chat synchronization is active on this server.",
+  reviewChatMetadata: "Refresh Chat history and check the saved chat before trying again.",
+  reviewShareLinks: "Refresh the share links and check what changed before trying again.",
+  reviewContextSelection: "Check the selected options before trying again.",
+  reviewChatFolderCreate: "Check the folder list before trying again.",
+  checkChatAvailability: "Check whether the chat is still in History.",
+  checkDeviceHistory: "Check device history and try again.",
+  reviewChatFolderChanges: "Check the selected chats' folders before trying again.",
+  reviewChatTagChanges: "Check the tags on the selected chats before trying again.",
+  reviewWikilinks: "Check the renamed note and its links before trying again.",
+  wikilinksAlreadyResolve: "The note still has this title, so links to it already resolve.",
+  chooseUniqueNoteTitle: "Another note has the same title. Choose a unique title and try again.",
+  chooseLinkableNoteTitle: "Choose a title that can be used in a link and try again.",
+  checkRenamedNote: "Reload Notes and check whether the renamed note is still available.",
+  checkNoteAvailability: "Reload Notes and check whether this note is still available.",
+  reloadNoteCollections: "Reload Collections before trying again.",
+  reviewNoteCollectionChange: "Reload Collections and check what changed before trying again.",
+  chooseSmallerNoteAttachment: "Choose a smaller file.",
+  chooseNoteAttachment: "Check the file or choose a different one.",
+  reviewNoteAttachmentUpload: "Use Insert uploaded attachment to check before uploading again.",
+  allowMicrophone: "Allow microphone access in your browser, then try again.",
+  chooseMicrophone: "Connect a microphone or choose another input, then try again.",
+  checkMicrophone: "Check the microphone in your device settings, then try again.",
+  checkVoiceSpeech: "Check your speech model and voice in Settings, then try again.",
+  chooseAnotherChatModel: "Choose another chat model and try again.",
+  checkVoiceProviderCredentials: "Check the credentials for your chat provider in Settings.",
+  checkAudioLimits: "Check the audio limits for your account before trying again.",
+  checkDictationModel: "Check the transcription model in Settings, then try again.",
+  checkDictationAvailability: "Check that your server supports dictation.",
+  retryDictationSpeech: "Speak into the microphone and try again.",
+  allowClipPlayback: "Allow audio playback in your browser, then try again.",
+  downloadClipForPlayback: "Download it and open it in another audio player.",
+  chooseSpeechFormat: "Try another speech provider or choose MP3 or WAV in Settings.",
+  checkReadAloudSetup: "Check the speech provider, its credentials, and the voice in Settings."
+}
+
+type RequestRecovery = keyof typeof requestRecoveryCopy
+
+const requestRecoveryByStatus: Partial<Record<number, RequestRecovery>> = {
+  401: "signInAgain",
+  403: "forbidden",
+  413: "tooLarge",
+  429: "rateLimited"
+}
+
+const getRequestRecovery = (
+  error: unknown,
+  defaultRecovery: RequestRecovery = "retry",
+  connectionRecovery: RequestRecovery = "connection"
+): RequestRecovery => {
+  const failure = classifyBackendUnreachableError(error)
+  const connectionIssue = failure.kind === "backend_unreachable" &&
+    failure.subtype !== "timeout" && failure.subtype !== "server_error"
+  return isRequestConfigScopeChangedError(error)
+    ? "scopeChanged"
+    : requestRecoveryByStatus[failure.status ?? 0] ??
+      (connectionIssue ? connectionRecovery : defaultRecovery)
+}
+
+const translateRequestRecovery = (recovery: RequestRecovery, translate: RequestErrorTranslator): string =>
+  translate(`common:requestError.${recovery}`, {
+    defaultValue: requestRecoveryCopy[recovery]
+  })
+
+/** Combine an action summary with a recovery hint from the shared request classification. */
+export const formatServerRequestErrorToast = (
+  error: unknown,
+  summary: string,
+  translate: RequestErrorTranslator,
+  defaultRecovery: RequestRecovery = "retry",
+  options?: { connectionRecovery?: RequestRecovery }
+): string => `${summary} ${translateRequestRecovery(getRequestRecovery(error, defaultRecovery, options?.connectionRecovery), translate)}`
+
+export type CommandPaletteSearchFailure = { providerId: string; error: unknown }
+
+export const describeCommandPaletteSearchFailures = (
+  failures: readonly CommandPaletteSearchFailure[],
+  translate: RequestErrorTranslator
+): string => {
+  const providersByRecovery = new Map<RequestRecovery, Set<string>>()
+  for (const { providerId, error } of failures) {
+    const recovery = getRequestRecovery(error)
+    const providers = providersByRecovery.get(recovery) ?? new Set()
+    providers.add(providerId)
+    providersByRecovery.set(recovery, providers)
+  }
+
+  return Array.from(providersByRecovery, ([recovery, providers]) => {
+    let summary: string
+    if (providers.size === 2 && providers.has("chats") && providers.has("notes")) {
+      summary = translate("common:commandPalette.contentSearchFailed", { defaultValue: "Chats and notes could not be searched." })
+    } else if (providers.size === 1 && providers.has("chats")) {
+      summary = translate("common:commandPalette.chatSearchFailed", { defaultValue: "Could not search chats." })
+    } else if (providers.size === 1 && providers.has("notes")) {
+      summary = translate("common:commandPalette.noteSearchFailed", { defaultValue: "Could not search notes." })
+    } else {
+      summary = translate("common:commandPalette.someContentSearchFailed", { defaultValue: "Some content could not be searched." })
+    }
+    return `${summary} ${translateRequestRecovery(recovery, translate)}`
+  }).join(" ")
+}
+
+/** A user-facing outcome assembled from an undo attempt's results. */
+export class UndoOutcomeError extends Error {
+  constructor(description: string, readonly partiallyRestored = false) {
+    super(description)
+    this.name = "UndoOutcomeError"
+  }
+}
+
+export const describeUndoRequestError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  summary = translate("common:requestError.undoUnconfirmed", { defaultValue: "Could not confirm the undo." })
+): string => formatServerRequestErrorToast(error, summary, translate, "reviewUndo", { connectionRecovery: "reviewUndo" })
+
+const chatHistoryRecoveryByCode = new Map<string, RequestRecovery>([
+  ["sync_v2_chat_restore_not_supported", "chatRestoreSyncUnavailable"],
+  ["sync_v2_chat_hard_delete_not_supported", "chatDeleteSyncUnavailable"],
+  ["sync_server_frontend_client_private_disabled", "chatTrashSyncUnavailable"],
+  ["sync_server_origin_materialization_failed", "chatTrashSyncNotApplied"]
+])
+const chatHistorySyncRecoveries = new Set(chatHistoryRecoveryByCode.values())
+
+const getChatHistoryRecovery = (
+  error: unknown,
+  fallback: "reviewUndo" | "reviewChatRemoval"
+): RequestRecovery | "chatVersionChanged" => {
+  if (isRequestConfigScopeChangedError(error)) return "scopeChanged"
+  const code = getStructuredApiErrorCode(error)
+  const syncRecovery = code && chatHistoryRecoveryByCode.get(code)
+  if (syncRecovery) return syncRecovery
+  const { status } = classifyBackendUnreachableError(error)
+  if (status === 409 && code !== "sync_server_origin_idempotency_conflict") return "chatVersionChanged"
+  return getRequestRecovery(error, fallback, fallback)
+}
+
+const describeChatHistoryRequestErrors = (
+  errors: readonly unknown[],
+  translate: RequestErrorTranslator,
+  summary: string,
+  fallback: "reviewUndo" | "reviewChatRemoval"
+): string => {
+  const [first, ...others] = errors
+  const firstRecovery = getChatHistoryRecovery(first, fallback)
+  const recovery = others.every((error) => getChatHistoryRecovery(error, fallback) === firstRecovery)
+    ? firstRecovery
+    : fallback
+  if (recovery === "chatVersionChanged") {
+    return translate("common:chatChangedRetryFailed", {
+      defaultValue: "This chat changed on the server. Refresh and try again."
+    })
+  }
+  const guidance = translateRequestRecovery(recovery, translate)
+  return chatHistorySyncRecoveries.has(recovery) ? guidance : `${summary} ${guidance}`
+}
+
+export const describeChatRestoreRequestErrors = (
+  errors: readonly unknown[],
+  translate: RequestErrorTranslator,
+  { title, undo = false }: { title?: string; undo?: boolean } = {}
+): string => {
+  const name = title?.trim()
+  const summary = name ? translate("common:chatSidebar.undoNamedUnconfirmed", {
+    defaultValue: 'Could not confirm the restore of "{{title}}".',
+    title: name
+  }) : undo
+    ? translate("common:requestError.undoUnconfirmed", { defaultValue: "Could not confirm the undo." })
+    : translate("common:requestError.chatRestoreUnconfirmed", { defaultValue: "Could not confirm the chat restore." })
+  return describeChatHistoryRequestErrors(errors, translate, summary, "reviewUndo")
+}
+
+export const describeChatDeleteRequestErrors = (
+  errors: readonly unknown[],
+  translate: RequestErrorTranslator,
+  { title, permanent = false }: { title?: string; permanent?: boolean } = {}
+): string => {
+  const name = title?.trim()
+  const summary = permanent
+    ? (name ? translate("common:requestError.chatNamedDeleteUnconfirmed", {
+      defaultValue: 'Could not confirm whether "{{title}}" was permanently deleted.',
+      title: name
+    }) : translate("common:requestError.chatDeleteUnconfirmed", { defaultValue: "Could not confirm permanent deletion." }))
+    : (name ? translate("common:requestError.chatNamedTrashUnconfirmed", {
+      defaultValue: 'Could not confirm whether "{{title}}" moved to Trash.',
+      title: name
+    }) : translate("common:requestError.chatTrashUnconfirmed", { defaultValue: "Could not confirm the move to Trash." }))
+  return describeChatHistoryRequestErrors(errors, translate, summary, "reviewChatRemoval")
+}
+
+export const describeChatMetadataRequestError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  field: "title" | "topic" | "status"
+): string => {
+  if (!isRequestConfigScopeChangedError(error)) {
+    const code = getStructuredApiErrorCode(error)
+    if (code === "sync_server_frontend_client_private_disabled") {
+      return translate("common:requestError.chatMetadataSyncUnavailable", {
+        defaultValue: "This chat cannot be edited with its current synchronization settings."
+      })
+    }
+    if (code === "sync_server_origin_materialization_failed") {
+      const summary = translate("common:requestError.chatMetadataSyncNotApplied", {
+        defaultValue: "The server accepted the chat change. Chat history could not be updated."
+      })
+      return `${summary} ${translateRequestRecovery("reviewChatMetadata", translate)}`
+    }
+    if (classifyBackendUnreachableError(error).status === 409 && code !== "sync_server_origin_idempotency_conflict") {
+      return translate("common:chatChangedRetryFailed", {
+        defaultValue: "This chat changed on the server. Refresh and try again."
+      })
+    }
+  }
+  const summary = field === "title"
+    ? translate("common:requestError.chatTitleChangeUnconfirmed", { defaultValue: "Could not confirm the chat title change." })
+    : field === "topic"
+      ? translate("common:requestError.chatTopicChangeUnconfirmed", { defaultValue: "Could not confirm the chat topic change." })
+      : translate("common:requestError.chatStatusChangeUnconfirmed", { defaultValue: "Could not confirm the chat status change." })
+  return formatServerRequestErrorToast(error, summary, translate, "reviewChatMetadata", { connectionRecovery: "reviewChatMetadata" })
+}
+
+export const describeChatTitleRequestError = (error: unknown, translate: RequestErrorTranslator, isServerChat: boolean): string =>
+  isServerChat
+    ? describeChatMetadataRequestError(error, translate, "title")
+    : translate("common:requestError.localChatTitleChangeUnconfirmed", {
+      defaultValue: "Could not confirm the title on this device. Reopen the chat and try again."
+    })
+
+export const describeChatTitleDeviceCopyFailure = (translate: RequestErrorTranslator): string =>
+  translate("common:requestError.chatTitleDeviceCopyFailed", {
+    defaultValue: "Chat title saved. The copy on this device could not be updated."
+  })
+
+export const describeChatShareLinkRequestError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  action: "list" | "create" | "revoke"
+): string => {
+  if (action === "list") {
+    return formatServerRequestErrorToast(error, translate("common:requestError.shareLinksLoadFailed", {
+      defaultValue: "Could not load share links."
+    }), translate)
+  }
+  const summary = action === "create"
+    ? translate("common:requestError.chatShareCreateUnconfirmed", { defaultValue: "Could not confirm that a share link was created." })
+    : translate("common:requestError.chatShareRevokeUnconfirmed", { defaultValue: "Could not confirm that the share link was revoked." })
+  return formatServerRequestErrorToast(error, summary, translate, "reviewShareLinks", { connectionRecovery: "reviewShareLinks" })
+}
+
+export const describeChatExportRequestError = (error: unknown, translate: RequestErrorTranslator): string => {
+  const { status } = classifyBackendUnreachableError(error)
+  return formatServerRequestErrorToast(error, translate("common:requestError.chatExportFailed", {
+    defaultValue: "Could not export this chat."
+  }), translate, status === 404 || status === 410 ? "checkChatAvailability" : "retry")
+}
+
+const chatLoadRecoveryByCode = new Map<string, RequestRecovery>([
+  ["request_config_scope_changed", "scopeChanged"],
+  ["service_prompt_scope_unresolved", "signInAgain"],
+  ["server_chat_access_denied", "forbidden"],
+  ["server_chat_not_found", "checkChatAvailability"],
+  ["server_chat_scope_mismatch", "checkChatAvailability"],
+  ["owner_conversation_mismatch", "checkChatAvailability"]
+])
+
+/** Share the same plain recovery wherever a saved chat fails to load. */
+export const describeChatHistoryLoadError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  source: "server" | "device" = "server"
+): { message: string; description: string } => {
+  const code = typeof error === "string" ? error : getStructuredApiErrorCode(error)
+  const knownRecovery = code ? chatLoadRecoveryByCode.get(code) : undefined
+  const { status } = classifyBackendUnreachableError(error)
+  const recovery = knownRecovery ?? getRequestRecovery(error, source === "device"
+    ? "checkDeviceHistory"
+    : status === 404 || status === 410 ? "checkChatAvailability" : "reopenChatForSave")
+  return {
+    message: source === "device"
+      ? translate("common:requestError.deviceChatLoadFailed", { defaultValue: "Could not open this chat on this device." })
+      : translate("playground:serverChatLoadFailure.title", { defaultValue: "Could not load this chat." }),
+    description: translateRequestRecovery(recovery, translate)
+  }
+}
+
+export const describeChatFolderOpenRequestError = (error: unknown, translate: RequestErrorTranslator): string => {
+  const { status } = classifyBackendUnreachableError(error)
+  return formatServerRequestErrorToast(error, translate("common:requestError.chatFolderOpenFailed", {
+    defaultValue: "Could not open this chat."
+  }), translate, status === 404 || status === 410 ? "checkChatAvailability" : "retry")
+}
+
+export const describeChatFolderCreateRequestError = (error: unknown, translate: RequestErrorTranslator) => {
+  const recovery = getRequestRecovery(error, "reviewChatFolderCreate", "reviewChatFolderCreate")
+  const summary = translate("common:requestError.chatFolderCreateUnconfirmed", {
+    defaultValue: "Could not confirm that the folder was created."
+  })
+  return { copy: `${summary} ${translateRequestRecovery(recovery, translate)}`, checkList: recovery === "reviewChatFolderCreate" }
+}
+
+export const describeChatOrganizationLoadError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  target: "folders" | "tags"
+): string => {
+  const summary = target === "folders"
+    ? translate("common:requestError.chatFoldersLoadFailed", { defaultValue: "Could not load folders." })
+    : translate("common:requestError.chatTagsLoadFailed", { defaultValue: "Could not load tags." })
+  return formatServerRequestErrorToast(error, summary, translate)
+}
+
+export const describeChatOrganizationRequestErrors = (
+  errors: readonly unknown[],
+  translate: RequestErrorTranslator,
+  kind: "folders" | "tags",
+  { saved, total }: { saved: number; total: number }
+) => {
+  const check = kind === "folders" ? "reviewChatFolderChanges" : "reviewChatTagChanges"
+  const recoveries = errors
+    .flatMap((error) => error instanceof AggregateError ? error.errors as unknown[] : [error])
+    .map((error) => getRequestRecovery(error, check, check))
+  const [first, ...remaining] = recoveries
+  const guidance = recoveries.includes("scopeChanged") ? "scopeChanged"
+    : first && remaining.every((recovery) => recovery === first) ? first : check
+  const summary = kind === "folders"
+    ? saved > 0
+      ? translate("common:requestError.chatFolderChangesPartial", { defaultValue: "Saved {{saved}} of {{total}} folder changes.", saved, total })
+      : translate("common:requestError.chatFolderChangesUnconfirmed", { defaultValue: "Could not confirm the folder changes." })
+    : saved > 0
+      ? translate("common:requestError.chatTagChangesPartial", { defaultValue: "Applied {{saved}} of {{total}} tag changes.", saved, total })
+      : translate("common:requestError.chatTagChangesUnconfirmed", { defaultValue: "Could not confirm the tag updates." })
+  return { copy: `${summary} ${translateRequestRecovery(guidance, translate)}`, checkList: guidance === check }
+}
+
+export const getOrganizationRequestFailures = (results: readonly PromiseSettledResult<boolean | object | null>[]): unknown[] =>
+  results.flatMap((result) => result.status === "rejected" ? [result.reason] : result.value ? [] : [undefined])
+
+// Older servers send these fixed wikilink refusals as plain HTTP details.
+const wikilinkRecoveryByDetail = new Map<string, RequestRecovery>([
+  ["The note still has this title, so links to it already resolve.", "wikilinksAlreadyResolve"],
+  ["Another note has the same title, so a link to this title would open that note.", "chooseUniqueNoteTitle"],
+  ["The note's title cannot be written as a wikilink.", "chooseLinkableNoteTitle"],
+  ["Note not found", "checkRenamedNote"]
+])
+
+export const describeWikilinkRewriteError = (error: unknown, summary: string, translate: RequestErrorTranslator): string => {
+  const details = typeof error === "object" && error !== null && "details" in error ? error.details : undefined
+  const recovery = wikilinkRecoveryByDetail.get(normalizeRawError(details)) ??
+    wikilinkRecoveryByDetail.get(normalizeRawError(error)) ?? "reviewWikilinks"
+  return formatServerRequestErrorToast(error, summary, translate, recovery, { connectionRecovery: "reviewWikilinks" })
+}
+
+const collectionRefusals = new Set([400, 401, 403, 404, 409, 410, 413, 422, 429])
+
+export const describeNotesCollectionWriteError = (
+  error: unknown,
+  refusedSummary: string,
+  translate: RequestErrorTranslator
+): string => {
+  const { status } = classifyBackendUnreachableError(error)
+  if (collectionRefusals.has(status ?? 0) || isRequestConfigScopeChangedError(error)) {
+    const recovery = status === 404 || status === 409 || status === 410 ? "reloadNoteCollections" : "retry"
+    return formatServerRequestErrorToast(error, refusedSummary, translate, recovery)
+  }
+  return formatServerRequestErrorToast(
+    error,
+    translate("option:notesSearch.requestErrors.collectionChangeUnconfirmed", {
+      defaultValue: "Could not confirm the collection change."
+    }),
+    translate,
+    "reviewNoteCollectionChange",
+    { connectionRecovery: "reviewNoteCollectionChange" }
+  )
+}
+
+export const describeAttachmentCheckError = (error: unknown, translate: RequestErrorTranslator): string =>
+  formatServerRequestErrorToast(error, translate("common:requestError.attachmentCheckFailed", {
+    defaultValue: "Could not check this attachment."
+  }), translate, "reattach")
+
+const noteAttachmentRefusals = new Set([400, 401, 403, 404, 413, 415, 422, 429])
+
+export const describeNotesAttachmentUploadFailures = (
+  failures: readonly unknown[],
+  translate: RequestErrorTranslator
+): string => {
+  const groups = new Map<RequestRecovery, number>()
+  for (const error of failures) {
+    const { status } = classifyBackendUnreachableError(error)
+    let recovery: RequestRecovery = 'reviewNoteAttachmentUpload'
+    if (status === 413) {
+      recovery = 'chooseSmallerNoteAttachment'
+    } else if (noteAttachmentRefusals.has(status ?? 0) || isRequestConfigScopeChangedError(error)) {
+      const fallback = status === 404 ? 'checkNoteAvailability' : 'chooseNoteAttachment'
+      recovery = getRequestRecovery(error, fallback)
+    }
+    groups.set(recovery, (groups.get(recovery) ?? 0) + 1)
+  }
+  return Array.from(groups, ([recovery, count]) => {
+    const summary = recovery === 'reviewNoteAttachmentUpload'
+      ? translate('option:notesSearch.attachmentUploadUnconfirmed', {
+          count, defaultValue: count === 1 ? 'Could not confirm one upload.' : 'Could not confirm {{count}} uploads.'
+        })
+      : translate('option:notesSearch.attachmentUploadRejected', {
+          count, defaultValue: count === 1 ? 'Could not upload one attachment.' : 'Could not upload {{count}} attachments.'
+        })
+    return `${summary} ${translateRequestRecovery(recovery, translate)}`
+  }).join(' ')
+}
+
+export const describeChatReplySaveError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  destination: "notes" | "flashcards"
+): string => {
+  const summary = destination === "notes"
+    ? translate("common:requestError.saveReplyToNotesFailed", { defaultValue: "Could not confirm the save to Notes." })
+    : translate("common:requestError.saveReplyToFlashcardsFailed", { defaultValue: "Could not confirm the save to Flashcards." })
+  const recovery = destination === "notes" ? "reviewSavedReplyNote" : "reviewSavedReplyFlashcard"
+  return formatServerRequestErrorToast(error, summary, translate, recovery, { connectionRecovery: recovery })
+}
+
+const chatSaveCopy = {
+  preflight: ["chatSaveStartFailed", "Could not start saving this chat.", "reopenChatForSave"],
+  unconfirmed: ["chatSaveUnconfirmed", "Could not confirm the chat save.", "reviewChatSave"],
+  incomplete: ["chatSaveIncomplete", "Earlier messages still need to be saved.", "retry"]
+} as const
+
+export const describeChatSaveError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  stage: keyof typeof chatSaveCopy
+): string => {
+  const [key, defaultValue, recovery] = chatSaveCopy[stage]
+  return formatServerRequestErrorToast(
+    error,
+    translate(`common:requestError.${key}`, { defaultValue }),
+    translate,
+    recovery,
+    stage === "unconfirmed" ? { connectionRecovery: recovery } : undefined
+  )
+}
+
+export const describeFollowUpResearchError = (error: unknown, translate: RequestErrorTranslator): string =>
+  formatServerRequestErrorToast(error, translate("common:requestError.followUpResearchUnconfirmed", {
+    defaultValue: "Could not confirm the follow-up research run."
+  }), translate, "reviewFollowUpResearch", { connectionRecovery: "reviewFollowUpResearch" })
+
+const getBrowserErrorName = (error: unknown) =>
+  typeof error === "object" && error !== null && "name" in error ? error.name : undefined
+
+const getMicrophoneRecovery = (error: unknown): RequestRecovery | undefined => {
+  switch (getBrowserErrorName(error)) {
+    case "NotAllowedError":
+    case "SecurityError":
+      return "allowMicrophone"
+    case "NotFoundError":
+    case "OverconstrainedError":
+      return "chooseMicrophone"
+    case "NotReadableError":
+      return "checkMicrophone"
+  }
+}
+
+const getAudioCredentialRecovery = (message: string): RequestRecovery | undefined => {
+  switch (message) {
+    case "Not authenticated. Configure tldw credentials in Settings.":
+    case "Invalid or expired credentials":
+      return "signInAgain"
+    case "Credential not permitted":
+      return "forbidden"
+  }
+}
+
+const getVoiceChatRecovery = (message: string, cause: unknown): RequestRecovery => {
+  const credentialRecovery = getAudioCredentialRecovery(message)
+  if (credentialRecovery) return credentialRecovery
+  if (message.startsWith("Unable to resolve provider for model ")) return "chooseAnotherChatModel"
+
+  const code = typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined
+  switch (code) {
+    case "rate_limited":
+      return "rateLimited"
+    case "quota_exceeded":
+      return "checkAudioLimits"
+    case "model_unavailable":
+      return "checkDictationModel"
+    case "provider_authentication_failed":
+    case "invalid_provider_credentials":
+    case "missing_provider_credentials":
+      return "checkVoiceProviderCredentials"
+    case "provider_disabled":
+    case "model_denied":
+    case "model_not_allowed":
+    case "model_not_available":
+      return "chooseAnotherChatModel"
+    default:
+      return "retry"
+  }
+}
+
+const voiceChatInterruptionCopy = new Map<string, readonly [string, string]>([
+  ["voice_chat_disconnected", ["voiceChatDisconnected", "Voice chat disconnected."]],
+  ["voice_chat_tts_error", ["voiceReplyAudioFailed", "Could not play the voice reply."]],
+  ["voice_chat_error", ["voiceChatStopped", "Voice chat stopped."]]
+])
+
+export const formatChatInterruptionReason = (reason: string, translate: RequestErrorTranslator): string => {
+  const copy = voiceChatInterruptionCopy.get(reason)
+  if (!copy) return reason
+  const [key, defaultValue] = copy
+  return translate(`common:requestError.${key}`, { defaultValue })
+}
+
+export const describeVoiceConversationError = (
+  { message, reason }: VoiceConversationRuntimeError,
+  cause: unknown,
+  translate: RequestErrorTranslator
+): string => {
+  const format = (summary: string, recovery: RequestRecovery) =>
+    formatServerRequestErrorToast(cause, summary, translate, recovery)
+  const microphoneRecovery = getMicrophoneRecovery(cause)
+  if (microphoneRecovery) {
+    return format(translate("common:requestError.microphoneUnavailable", {
+      defaultValue: "Could not access the microphone."
+    }), microphoneRecovery)
+  }
+  if (message === "Voice chat connection timed out") {
+    return format(translate("common:requestError.voiceChatConnectionFailed", {
+      defaultValue: "Could not connect to voice chat."
+    }), "connection")
+  }
+  if (message === "Voice conversation needs a server TTS model and voice." ||
+      message === "Voice conversation TTS provider is unsupported") {
+    return format(translate("common:requestError.voiceChatSpeechSetup", {
+      defaultValue: "Voice chat needs a supported speech model and voice."
+    }), "checkVoiceSpeech")
+  }
+  const summary = formatChatInterruptionReason(reason, translate)
+  if (reason === "voice_chat_disconnected" || message === "Voice chat websocket error") {
+    return format(summary, "connection")
+  }
+  if (reason === "voice_chat_tts_error") {
+    return format(summary, "checkVoiceSpeech")
+  }
+  return format(summary, getVoiceChatRecovery(message, cause))
+}
+
+export const describeVoiceConversationWarning = (warningType: string | undefined, translate: RequestErrorTranslator): string => {
+  switch (warningType) {
+    case "vad_unavailable":
+      return translate("common:requestError.voiceChatAutoSendUnavailable", {
+        defaultValue: "Voice chat may miss when you stop speaking. If your turn doesn't send, type it in Chat."
+      })
+    case "persistence_unavailable":
+      return translate("common:requestError.voiceChatHistoryUnavailable", {
+        defaultValue: "This voice turn may be missing from chat history. Copy anything you want to keep."
+      })
+    default:
+      return translate("common:requestError.voiceChatWarning", {
+        defaultValue: "Voice chat is still running. If it stops responding, start it again."
+      })
+  }
+}
+
+const dictationRecoveryByClass: Partial<Record<DictationErrorClass, RequestRecovery>> = {
+  permission_denied: "allowMicrophone",
+  unsupported_api: "checkDictationAvailability",
+  auth_error: "signInAgain",
+  quota_error: "checkAudioLimits",
+  model_unavailable: "checkDictationModel",
+  empty_transcript: "retryDictationSpeech"
+}
+
+export const describeServerDictationError = (
+  error: unknown,
+  errorClass: DictationErrorClass,
+  translate: RequestErrorTranslator,
+  fallback: "retry" | "connection" = "retry"
+): string => {
+  const microphoneRecovery = getMicrophoneRecovery(error)
+  const summary = microphoneRecovery || errorClass === "permission_denied"
+    ? translate("common:requestError.microphoneUnavailable", { defaultValue: "Could not access the microphone." })
+    : translate("common:requestError.dictationFailed", { defaultValue: "Could not transcribe your speech." })
+  const recovery = microphoneRecovery ?? dictationRecoveryByClass[errorClass] ??
+    getAudioCredentialRecovery(normalizeRawError(error)) ?? fallback
+  return formatServerRequestErrorToast(error, summary, translate, recovery)
+}
+
+const getAudioPlaybackRecovery = (
+  error: unknown,
+  unsupportedFormatRecovery: "downloadClipForPlayback" | "chooseSpeechFormat"
+): RequestRecovery | undefined => {
+  const name = getBrowserErrorName(error)
+  if (name === "NotAllowedError") return "allowClipPlayback"
+  if (name === "NotSupportedError" || (
+    typeof MediaError !== "undefined" && error instanceof MediaError &&
+    error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+  )) return unsupportedFormatRecovery
+}
+
+export const describeClipPlaybackError = (error: unknown, translate: RequestErrorTranslator): string => {
+  const recovery = getAudioPlaybackRecovery(error, "downloadClipForPlayback")
+  return formatServerRequestErrorToast(undefined, translate("common:requestError.clipPlayFailed", {
+    defaultValue: "Could not play this clip."
+  }), translate, recovery)
+}
+
+const getReadAloudRecovery = (error: unknown): RequestRecovery => {
+  const playbackRecovery = getAudioPlaybackRecovery(error, "chooseSpeechFormat")
+  if (playbackRecovery) return playbackRecovery
+
+  const message = normalizeRawError(error)
+  if (message === "not-allowed") return "allowClipPlayback"
+  if (message === "ElevenLabs request failed with status 429") return "rateLimited"
+  if (
+    message === "Missing ElevenLabs configuration" ||
+    /^ElevenLabs request failed with status 40[13]$/.test(message) ||
+    message.startsWith("Unsupported TTS provider: ") ||
+    message === "voice-unavailable" || message === "language-unavailable"
+  ) return "checkReadAloudSetup"
+
+  return "retry"
+}
+
+export const describeReadAloudError = (error: unknown, translate: RequestErrorTranslator): string =>
+  formatServerRequestErrorToast(error, translate("common:requestError.readAloudFailed", {
+    defaultValue: "Could not read this text aloud."
+  }), translate, getReadAloudRecovery(error))
+
+export const describeCharacterImportError = (error: unknown, translate: RequestErrorTranslator): string => {
+  const { status } = classifyBackendUnreachableError(error)
+  return formatServerRequestErrorToast(error, translate("common:requestError.characterImportFailed", {
+    defaultValue: "Could not confirm the character import."
+  }), translate, status === 400 || status === 422 ? "checkCharacterFile" : "reviewCharacterImport")
+}
+
+export const describeCharacterChangeError = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  change: "portrait" | "favorite"
+): string => {
+  const summary = change === "portrait"
+    ? translate("common:requestError.portraitChangeFailed", { defaultValue: "Could not confirm the character portrait change." })
+    : translate("common:requestError.favoriteChangeFailed", { defaultValue: "Could not confirm the favorite change." })
+  return formatServerRequestErrorToast(error, summary, translate, "reloadCharacterList")
+}
+
+export const getCharacterPortraitFailureNotice = (error: unknown, translate: RequestErrorTranslator, saved: boolean) => {
+  if (saved) {
+    return {
+      severity: "warning" as const,
+      message: translate("common:requestError.portraitChangedRefresh", {
+        defaultValue: "Portrait change saved. Reload the page to see the latest portrait."
+      })
+    }
+  }
+  return {
+    severity: "error" as const,
+    message: translate("common:error.label", { defaultValue: "Error" }),
+    description: describeCharacterChangeError(error, translate, "portrait")
+  }
+}
+
+export const describeChatRequestError = (error: unknown, translate: RequestErrorTranslator): string =>
+  formatServerRequestErrorToast(error, translate("common:requestError.chatRequestFailed", {
+    defaultValue: "Could not complete the chat request."
+  }), translate)
+
+export const describeChatRequestScopeChange = (
+  error: unknown,
+  translate: RequestErrorTranslator,
+  beforeAdmission = false
+): string | null => {
+  if (!isRequestConfigScopeChangedError(error)) return null
+  if (!beforeAdmission) return describeChatRequestError(error, translate)
+  const summary = translate("common:requestError.chatMessageNotAdded", { defaultValue: "Your message wasn't added to the chat." })
+  return formatServerRequestErrorToast(error, summary, translate)
+}
 
 const normalizeWhitespace = (value: string): string =>
   value.replace(/\s+/g, " ").trim()

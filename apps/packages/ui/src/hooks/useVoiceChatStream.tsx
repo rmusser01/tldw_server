@@ -36,8 +36,8 @@ type VoiceChatCallbacks = {
   onTranscript?: (text: string, meta?: { autoCommit?: boolean }) => void
   onAssistantDelta?: (delta: string) => void
   onAssistantMessage?: (text: string) => void
-  onError?: (message: string) => void
-  onWarning?: (message: string) => void
+  onError?: (message: string, cause?: unknown) => void
+  onWarning?: (warningType: string | undefined) => void
   onStateChange?: (state: VoiceChatState) => void
 }
 
@@ -345,10 +345,10 @@ export const useVoiceChatStream = ({
   }, [cleanupSession])
 
   const handleError = React.useCallback(
-    (message: string) => {
+    (message: string, cause?: unknown) => {
       errorRef.current = message
       setError(message)
-      callbacksRef.current.onError?.(message)
+      callbacksRef.current.onError?.(message, cause)
       updateState("error")
       stop()
     },
@@ -464,14 +464,14 @@ export const useVoiceChatStream = ({
       }
 
       if (msgType === "warning") {
-        const message = String(data.message || "")
-        if (message) callbacks.onWarning?.(message)
+        const warningType = typeof data.warning_type === "string" ? data.warning_type : undefined
+        if (warningType || data.message) callbacks.onWarning?.(warningType)
         return
       }
 
       if (msgType === "error") {
         const message = String(data.message || "Streaming error")
-        handleError(message)
+        handleError(message, data)
         return
       }
     },
@@ -694,13 +694,13 @@ export const useVoiceChatStream = ({
             setConnected(true)
             connectingRef.current = false
             updateState("listening")
-          } catch (err: any) {
-            handleError(normalizeStartupErrorMessage(err))
+          } catch (err) {
+            if (isStartAttemptCurrent(attemptId)) handleError(normalizeStartupErrorMessage(err), err)
           }
         })()
       }
-    } catch (err: any) {
-      handleError(normalizeStartupErrorMessage(err))
+    } catch (err) {
+      if (isStartAttemptCurrent(attemptId)) handleError(normalizeStartupErrorMessage(err), err)
     }
   }, [
     audioAppend,

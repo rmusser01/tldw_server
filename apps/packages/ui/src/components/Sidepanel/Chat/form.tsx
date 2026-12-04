@@ -180,6 +180,12 @@ import {
 } from "@/utils/chat-model-availability"
 import { createSafeStorage } from "@/utils/safe-storage"
 import {
+  describeAttachmentCheckError,
+  describeChatRequestError,
+  describeVoiceConversationError,
+  describeVoiceConversationWarning
+} from "@/utils/server-error-message"
+import {
   isFreshChatState,
   resolveCharacterSelectionId,
   shouldApplyDefaultCharacter,
@@ -193,7 +199,7 @@ import {
 import { useComposerEnabledPreference } from "@/components/Chat/composer/hooks/useComposerEnabledPreference"
 import { browser } from "wxt/browser"
 import type { Character } from "@/types/character"
-import type { QueuedRequest } from "@/utils/chat-request-queue"
+import { QueuedRequestBlockedError, type QueuedRequest } from "@/utils/chat-request-queue"
 import { AudioSourcePicker } from "@/components/Common/AudioSourcePicker"
 import { CharacterControlsSheet } from "@/components/Sidepanel/Chat/CharacterControlsSheet"
 import { getSidepanelOverlayResumeMarkerKey } from "@/utils/sidepanel-overlay-resume"
@@ -207,6 +213,7 @@ import {
   prepareChatDocumentAttachmentsForSend,
   withDefaultDocumentDecision
 } from "@/services/chat-document-processing"
+import { documentProcessingRecoveryHint, documentProcessingStatusLabel } from "@/components/Common/Playground/document-processing-labels"
 import {
   isChatSubmitSuccess,
   normalizeChatSubmitResult, shouldRestoreDraftAfterSubmit,
@@ -771,19 +778,19 @@ export const SidepanelForm = ({
     onAssistantMessage: (text) => {
       void voiceChatMessages.finalizeAssistant(text)
     },
-    onError: (msg) => {
+    onError: (msg, cause) => {
       const runtimeError = normalizeVoiceConversationRuntimeError(msg)
       notification.error({
         message: t("playground:voiceChat.errorTitle", "Voice chat error"),
-        description: runtimeError.message
+        description: describeVoiceConversationError(runtimeError, cause, t)
       })
       void voiceChatMessages.failTurn(runtimeError.reason)
       setVoiceChatEnabled(false)
     },
-    onWarning: (msg) => {
+    onWarning: (warningType) => {
       notification.warning({
         message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
-        description: msg
+        description: describeVoiceConversationWarning(warningType, t)
       })
     }
   })
@@ -1808,17 +1815,14 @@ export const SidepanelForm = ({
                   normalizeDocumentPreflightResponse(response, prev)
                 )
               } catch (error) {
-                console.error("Sidepanel document preflight failed:", error)
+                const processingBlockedReason = describeAttachmentCheckError(error, t)
                 setContextFiles((prev) =>
                   prev.map((file) =>
                     batchFileIds.has(file.id)
                       ? {
                           ...file,
                           processingStatus: "blocked",
-                          processingBlockedReason: t(
-                            "sidepanel:composer.documentPreflightFailed",
-                            "Document preflight failed. Try again or remove the file."
-                          )
+                          processingBlockedReason
                         }
                       : file
                   )
@@ -1841,10 +1845,10 @@ export const SidepanelForm = ({
             })
           })
         }
-      } catch (error: any) {
+      } catch {
         notification.error({
           message: t("sidepanel:composer.fileAddError", "Failed to add file"),
-          description: error?.message || ""
+          description: t("sidepanel:composer.fileReadRetry", "Choose the file again to retry.")
         })
       } finally {
         event.target.value = ""
@@ -2369,17 +2373,12 @@ export const SidepanelForm = ({
           )
         }
         notification.error({
-          message: t(
-            "playground:documentProcessing.sendBlockedTitle",
-            "Document processing blocked"
-          ),
-          description:
-            firstBlockedOrFailed?.processingBlockedReason ||
-            firstBlockedOrFailed?.processingError ||
-            t(
-              "playground:documentProcessing.sendBlockedBody",
-              "Resolve the document processing issue before sending."
-            )
+          message: documentProcessingStatusLabel("blocked", t),
+          description: documentProcessingRecoveryHint(
+            firstBlockedOrFailed?.processingRecoveryActions ?? preparedDocumentAttachments.recoveryActions,
+            t,
+            preparedDocumentAttachments.turnMetadata.status
+          )
         })
         return
       }
@@ -2464,7 +2463,7 @@ export const SidepanelForm = ({
             markPromptAssistAttemptSaved(promptAssistAttemptId, true)
             clearDraft(promptAssistAttemptId)
           } else if (shouldRestoreDraftAfterSubmit(outcome)) {
-            restorePromptAssistAttempt(promptAssistAttemptId)
+            restorePromptAssistAttempt(promptAssistAttemptId, outcome.status === "failed" ? outcome.restoreDraftIsCurrent : undefined)
           }
         },
         onSendError: () => {
@@ -3075,7 +3074,7 @@ export const SidepanelForm = ({
       const validationError = validateQueuedRequest(item)
       if (validationError) {
         form.setFieldError("message", validationError)
-        throw new Error(validationError)
+        throw new QueuedRequestBlockedError(validationError)
       }
 
       const sourceContext = (item.sourceContext ?? null) as SidepanelQueuedSourceContext | null
@@ -3084,7 +3083,7 @@ export const SidepanelForm = ({
       const assertPreparationCurrent = () => {
         assertQueuedDispatchCurrent()
         assertDispatchReady()
-        if (dispatchIsCurrent?.() === false || sceneCapture?.isCurrent() === false) throw new Error(t(
+        if (dispatchIsCurrent?.() === false || sceneCapture?.isCurrent() === false) throw new QueuedRequestBlockedError(t(
           "playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again."
         ))
       }
@@ -3100,7 +3099,7 @@ export const SidepanelForm = ({
           item.snapshot.selectedSystemPrompt ||
           item.snapshot.toolChoice === "required"
         )
-          throw new Error(
+          throw new QueuedRequestBlockedError(
             t(
               "playground:composer.roleplayResumeContext",
               "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
@@ -3125,7 +3124,7 @@ export const SidepanelForm = ({
       assertPreparationCurrent()
       modelSettings.setActiveSettingsScope(queuedModelSelection.settingsScope ?? null)
       assertPreparationCurrent()
-      if (useStoreChatModelSettings.getState().activeSettingsScope !== (queuedModelSelection.settingsScope ?? undefined)) throw new Error(t(
+      if (useStoreChatModelSettings.getState().activeSettingsScope !== (queuedModelSelection.settingsScope ?? undefined)) throw new QueuedRequestBlockedError(t(
         "playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again."
       ))
       dispatchIsCurrent = captureChatDispatchSource({
@@ -3280,12 +3279,14 @@ export const SidepanelForm = ({
         )
       : null
 
+  const describeDispatchError = React.useCallback((error: unknown) => describeChatRequestError(error, t), [t])
   const queue = useComposerQueue({
     isConnectionReady: isConnectionReady && conversationMetadata.isReady,
     isStreaming: isSending,
     queuedMessages,
     setQueuedMessages,
     sendQueuedRequest,
+    describeDispatchError,
     canCommitDispatchResult: () => queuedCompletionIsCurrent() && conversationMetadata.isQueuedCompletionCurrent(),
     stopStreamingRequest,
     resolveConversationId: resolveQueueConversationId,

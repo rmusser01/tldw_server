@@ -51,6 +51,7 @@ import {
 } from "./command-palette-focus"
 import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
 import { requestSettingsNavigation } from "@/utils/settings-return"
+import { describeCommandPaletteSearchFailures } from "@/utils/server-error-message"
 import {
   type CommandPaletteContentProvider,
   useCommandPaletteContentResults
@@ -907,12 +908,10 @@ export function CommandPalette({
     note: t("common:commandPalette.categoryNotes", "Notes"),
   }
 
-  // Chats and notes are still being searched, or could not be.
+  // Keep the recovery status below any results that came back.
   const contentStatus = contentResults.pending
     ? t("common:commandPalette.searchingContent", "Searching chats and notes…")
-    : contentResults.failed
-      ? t("common:commandPalette.contentSearchFailed", "Chats and notes could not be searched.")
-      : null
+    : describeCommandPaletteSearchFailures(contentResults.failures, t) || null
 
   const modalContent = (
     <div ref={paletteRootRef}>

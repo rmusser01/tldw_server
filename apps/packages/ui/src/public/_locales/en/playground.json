@@ -290,6 +290,9 @@
   "characterChatFailure_providerUnconfigured_summary": {
     "message": "Character chat model setup needs attention."
   },
+  "characterChatFailure_reviewModelSettings": {
+    "message": "Open model settings to review the selected model and provider."
+  },
   "characterChatFailure_providerUnconfigured_message": {
     "message": "Open model settings and configure the selected model provider. Your character chat state and draft are kept so you can return and try again."
   },
@@ -445,6 +448,27 @@
   },
   "documentProcessing_blocked": {
     "message": "Document processing blocked"
+  },
+  "documentProcessing_queuedRequestHelp": {
+    "message": "Review the attached document in the composer before running this request again."
+  },
+  "documentProcessing_waitBeforeSend": {
+    "message": "Wait for the document to finish processing before sending."
+  },
+  "documentProcessing_switchModeBeforeSend": {
+    "message": "Choose {{mode}} for the attachment, then try sending again."
+  },
+  "documentProcessing_retryBeforeSend": {
+    "message": "Retry preparing the document or remove it before sending."
+  },
+  "documentProcessing_reviewBeforeSend": {
+    "message": "Review the attachment options or remove the document before sending."
+  },
+  "documentProcessing_fileCouldNotBePrepared": {
+    "message": "Could not prepare this document."
+  },
+  "documentProcessing_fileNeedsReview": {
+    "message": "Review this document before sending."
   },
   "documentProcessing_failed": {
     "message": "Document processing failed"
@@ -1951,6 +1975,24 @@
   },
   "documentGenerator_errors_missingModel": {
     "message": "Select a model and provider first."
+  },
+  "documentGenerator_errors_load": {
+    "message": "Could not load documents."
+  },
+  "documentGenerator_errors_loadPrompt": {
+    "message": "Could not load the prompt preset."
+  },
+  "documentGenerator_errors_generate": {
+    "message": "Could not generate the document."
+  },
+  "documentGenerator_errors_delete": {
+    "message": "Could not delete the document."
+  },
+  "documentGenerator_errors_cancel": {
+    "message": "Could not cancel document generation."
+  },
+  "documentGenerator_errors_savePrompt": {
+    "message": "Could not save the prompt preset."
   },
   "documentGenerator_types_summary": {
     "message": "Summary"
@@ -4175,6 +4217,9 @@
   "composer_queueConnectionUnavailable": {
     "message": "Connection was interrupted. Review this request and run it after reconnecting."
   },
+  "composer_queue_dispatchFailed": {
+    "message": "Could not run this queued request. Review it and try again."
+  },
   "characterRail_nativePersonaUnavailable": {
     "message": "Saved persona chats cannot start in this view. Use an overlay personality instead; your current chat and draft are still here."
   },
@@ -4294,6 +4339,9 @@
   },
   "sidepanelHandoff_dismissReceipt": {
     "message": "Dismiss notice"
+  },
+  "imageGeneration_refineSettingsUnavailable": {
+    "message": "Could not load prompt refinement settings. Try again."
   },
   "imageGeneration_settingsLoadFailedTitle": {
     "message": "Image settings unavailable"
@@ -4761,10 +4809,7 @@
     "message": "This conversation couldn't be loaded. Your messages are safe on the server."
   },
   "serverChatLoadFailure_title": {
-    "message": "Couldn't load this conversation."
-  },
-  "serverChatLoadFailure_body": {
-    "message": "Your messages are safe on the server."
+    "message": "Could not load this chat."
   },
   "serverChatLoadFailure_retry": {
     "message": "Retry"
@@ -4774,9 +4819,6 @@
   },
   "serverChatLoadFailure_details": {
     "message": "Technical details"
-  },
-  "serverChatLoadFailure_toastBody": {
-    "message": "Your messages are safe on the server. Reopen the chat to try again."
   },
   "search_open": {
     "message": "Search this conversation"

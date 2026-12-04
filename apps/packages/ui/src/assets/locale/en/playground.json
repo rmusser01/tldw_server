@@ -143,6 +143,7 @@
     "noEmbeddingModel": "Please set an embedding model on the Settings > Knowledge page"
   },
   "characterChatFailure": {
+    "reviewModelSettings": "Open model settings to review the selected model and provider.",
     "providerUnconfigured": {
       "summary": "Character chat model setup needs attention.",
       "message": "Open model settings and configure the selected model provider. Your character chat state and draft are kept so you can return and try again."
@@ -239,6 +240,13 @@
     "processing": "Processing documents",
     "ready": "Documents ready",
     "blocked": "Document processing blocked",
+    "queuedRequestHelp": "Review the attached document in the composer before running this request again.",
+    "waitBeforeSend": "Wait for the document to finish processing before sending.",
+    "switchModeBeforeSend": "Choose {{mode}} for the attachment, then try sending again.",
+    "retryBeforeSend": "Retry preparing the document or remove it before sending.",
+    "reviewBeforeSend": "Review the attachment options or remove the document before sending.",
+    "fileCouldNotBePrepared": "Could not prepare this document.",
+    "fileNeedsReview": "Review this document before sending.",
     "failed": "Document processing failed",
     "sending": "Sending prompt",
     "cancelled": "Processing cancelled",
@@ -349,7 +357,13 @@
     "progress": "{{percent}}% complete",
     "noContent": "No content available.",
     "errors": {
-      "missingModel": "Select a model and provider first."
+      "missingModel": "Select a model and provider first.",
+      "load": "Could not load documents.",
+      "loadPrompt": "Could not load the prompt preset.",
+      "generate": "Could not generate the document.",
+      "delete": "Could not delete the document.",
+      "cancel": "Could not cancel document generation.",
+      "savePrompt": "Could not save the prompt preset."
     },
     "types": {
       "summary": "Summary",
@@ -564,6 +578,9 @@
     "queueRestoredRequest": "This request was restored. Review the conversation for an existing response before running it.",
     "queueChatChanged": "This chat or setup changed. Review the queued request before running it again.",
     "queueConnectionUnavailable": "Connection was interrupted. Review this request and run it after reconnecting.",
+    "queue": {
+      "dispatchFailed": "Could not run this queued request. Review it and try again."
+    },
     "submitAriaEnter": "Send message (Enter)",
     "submitAriaModEnter": "Send message ({{modifier}})",
     "collapsedMessageLabel": "[{lines, plural, one {# line} other {# lines}}/{chars, plural, one {# char} other {# chars}} in message]",
@@ -1789,6 +1806,7 @@
     "pageReferencesImported": "Page references imported."
   },
   "imageGeneration": {
+    "refineSettingsUnavailable": "Could not load prompt refinement settings. Try again.",
     "settingsLoadFailedTitle": "Image settings unavailable",
     "settingsLoadFailedBody": "Could not load saved image settings. Your current settings were kept.",
     "referenceImagesFailed": "Could not load reference images. Retry, or clear the selection to continue without one.",
@@ -1833,12 +1851,10 @@
     "openKeyboardHelp": "Open keyboard shortcuts (?)"
   },
   "serverChatLoadFailure": {
-    "title": "Couldn't load this conversation.",
-    "body": "Your messages are safe on the server.",
+    "title": "Could not load this chat.",
     "retry": "Retry",
     "openAnother": "Open another chat",
-    "details": "Technical details",
-    "toastBody": "Your messages are safe on the server. Reopen the chat to try again."
+    "details": "Technical details"
   },
   "search": {
     "open": "Search this conversation",

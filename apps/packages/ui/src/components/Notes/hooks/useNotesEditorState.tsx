@@ -15,6 +15,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
 import { bgRequest, type BgRequestInit } from '@/services/background-proxy'
 import { useCallerCapabilities } from '@/hooks/useCallerCapabilities'
+import { formatServerRequestErrorToast } from '@/utils/server-error-message'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import type { ServicePromptTargetConfig, TldwConfig } from '@/services/tldw/TldwApiClient'
 import { connectionAuthoritiesMatch, deriveSingleUserApiKeyCredentialScope } from '@/services/chat-surface-scope'
@@ -737,6 +738,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     [markGeneratedEdit, markManualEdit, setIsDirty, setMonitoringNotice]
   )
 
+  const readContent = React.useCallback(() => contentRef.current, [])
+
   const clearTaskState = React.useCallback(() => {
     setNoteTasks([])
     setTaskReconciliation(null)
@@ -753,12 +756,14 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     let revision = editRevisionRef.current.revision
     const dirtyRevision = dirtyRevisionRef.current
     const isOwnerCurrent = () => authorityEpochRef.current === epoch && authorityScopeRef.current === scope
+    const isSelectionCurrent = () => isOwnerCurrent() && noteSelectionEpochRef.current === selection
     return {
       scope, config,
       get editRevision() { return revision },
       isOwnerCurrent,
-      isEditorCurrent: () => isOwnerCurrent() && noteSelectionEpochRef.current === selection &&
-        editRevisionRef.current.revision === revision && dirtyRevisionRef.current === dirtyRevision,
+      isSelectionCurrent,
+      isEditorCurrent: () => isSelectionCurrent() && editRevisionRef.current.revision === revision &&
+        dirtyRevisionRef.current === dirtyRevision,
       acceptSavedDraft: () => {
         if (isOwnerCurrent() && dirtyRevisionRef.current === dirtyRevision) {
           selection = noteSelectionEpochRef.current
@@ -971,14 +976,18 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       editRevisionRef.current = { ...acceptedSnapshot, revision: previous.revision + (authoredDraftChanged ? 1 : 0) }
       await refreshTaskStateForNote(id, ownedRequest)
       return isCurrent()
-    } catch {
-      if (isCurrent() && editRevisionRef.current.revision === editRevision) message.error('Failed to load note')
+    } catch (error) {
+      if (isCurrent() && editRevisionRef.current.revision === editRevision) {
+        message.error(formatServerRequestErrorToast(error, t('option:notesSearch.requestErrors.openNote', {
+          defaultValue: 'Could not open this note.'
+        }), t, 'checkNoteAvailability'))
+      }
       return false
     } finally {
       if (pendingSelectionEpochRef.current === noteEpoch) pendingSelectionEpochRef.current = null
       if (isCurrent()) setLoadingDetail(false)
     }
-  }, [applyOfflineDraftToEditor, assignSelectedVersion, authorityScope, clearAssistUndoState, clearTaskState, dispatchSave, isOnline, message, refreshTaskStateForNote, rememberRecentNote, replaceWysiwygHtml, setDirtyFlag, setEditorKeywords, setLoadingDetail, setMonitoringNotice, setOriginalMetadata])
+  }, [applyOfflineDraftToEditor, assignSelectedVersion, authorityScope, clearAssistUndoState, clearTaskState, dispatchSave, isOnline, message, refreshTaskStateForNote, rememberRecentNote, replaceWysiwygHtml, setDirtyFlag, setEditorKeywords, setLoadingDetail, setMonitoringNotice, setOriginalMetadata, t])
 
   const dismissTaskActivity = React.useCallback(async (eventId: string) => {
     const normalizedEventId = String(eventId || '').trim()
@@ -1566,17 +1575,19 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         if (!isCurrent()) return
         setTaskConflictNotice(null)
         await loadDetail(selectedId, ownedRequest, operation.editRevision)
-      } catch (error: any) {
+      } catch (error) {
         if (!isCurrent()) return
-        setTaskConflictNotice(
-          t('option:notesSearch_taskConflictNotice', {
-            defaultValue: 'Task changed on the server. Reload the note and try again.'
-          })
-        )
         if (isVersionConflictError(error)) {
+          setTaskConflictNotice(
+            t('option:notesSearch_taskConflictNotice', {
+              defaultValue: 'Task changed on the server. Reload the note and try again.'
+            })
+          )
           handleVersionConflict(selectedId)
         } else {
-          message.error(String(error?.message || '') || 'Task update failed')
+          message.error(formatServerRequestErrorToast(error, t('option:notesSearch.requestErrors.updateTask', {
+            defaultValue: 'Could not update the task.'
+          }), t))
         }
       } finally {
         controller.abort()
@@ -2587,8 +2598,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       setTitle(suggested)
       setIsDirty(true)
       setMonitoringNotice(null)
-    } catch (error: any) {
-      message.error(String(error?.message || 'Could not generate title'))
+    } catch (error) {
+      message.error(formatServerRequestErrorToast(error, t('option:notesSearch.requestErrors.suggestTitle', {
+        defaultValue: 'Could not suggest a title.'
+      }), t))
     } finally {
       setTitleSuggestionLoading(false)
     }
@@ -2687,8 +2700,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
                 defaultValue: 'Applied expanded outline.'
               })
         )
-      } catch (error: any) {
-        message.error(String(error?.message || 'Assist action failed'))
+      } catch {
+        message.error(t('option:notesSearch.assistFailed', {
+          defaultValue: 'Could not finish the note suggestion. Try again.'
+        }))
       } finally {
         setAssistLoadingAction(null)
       }
@@ -3418,6 +3433,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     markGeneratedEdit,
     restoreFocusAfterOverlayClose,
     setContentDirty,
+    readContent,
     resizeEditorTextarea,
     loadDetail,
     refreshTaskStateForNote,

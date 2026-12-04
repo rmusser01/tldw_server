@@ -16,6 +16,7 @@ import { useServerCapabilities } from '@/hooks/useServerCapabilities'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import { useAntdMessage } from '@/hooks/useAntdMessage'
+import { describeUndoRequestError, formatServerRequestErrorToast, UndoOutcomeError } from '@/utils/server-error-message'
 import { useAntdModal } from '@/hooks/useAntdModal'
 import { useUndoNotification } from '@/hooks/useUndoNotification'
 import { useStoreMessageOption, type Message as ChatMessage } from "@/store/option"
@@ -33,6 +34,8 @@ import { watchServerChatLoadAuthority } from "@/services/server-chat-load-author
 import { fetchAllServerChatMessages, mapServerChatMessagesToPlaygroundMessages, resolveServerChatAssistantIdentity } from "@/hooks/chat/useServerChatLoader"
 import { serverChatActivePath } from "@/utils/newest-leaf-path"
 import NotesEditorPane from "@/components/Notes/NotesEditorPane"
+import { NotesAttachmentDialog } from "@/components/Notes/NotesAttachmentDialog"
+import { useNotesAttachments } from "@/components/Notes/hooks/useNotesAttachments"
 import NotesGraphWorkspace from "@/components/Notes/NotesGraphWorkspace"
 import NotesStudioCreateModal from "@/components/Notes/NotesStudioCreateModal"
 import { promptBulkAddTags } from "@/components/Notes/NotesBulkAddTagsPrompt"
@@ -57,6 +60,8 @@ import type { NoteListItem } from "@/components/Notes/notes-manager-types"
 import { parseWikilinkHref } from "@/components/Notes/wikilinks"
 import { clearSetting, getSetting } from "@/services/settings/registry"
 import { useFlashcardsGenerateTransfer, useStudyPackTransfer } from "@/hooks/useFlashcardsGenerateTransfer"
+import { FlashcardsHandoffError } from "@/services/tldw/flashcards-generate-handoff"
+import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { buildSourcesNewPath } from "@/routes/route-paths"
 import { deriveNoteStudio, getNoteStudioState, regenerateNoteStudio } from "@/services/notes-studio"
 import { useMobile } from "@/hooks/useMediaQuery"
@@ -81,7 +86,6 @@ import { getDefaultStudioPaperSizeFromLocale } from './export-utils'
 import {
   normalizeConversationId,
   toConversationLabel,
-  toAttachmentMarkdown,
   formatSourceNodeLabel,
   normalizeGraphNoteId,
   getNotesGraphEdgeLabel,
@@ -238,6 +242,18 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     loading: canonicalAuthorityLoading ?? canonicalConnectionLoading,
   })
   const message = useAntdMessage()
+  const reportNotesRequestError = React.useCallback((error: unknown, key: string, defaultValue: string) => {
+    const summary = t(key, { defaultValue })
+    message.error(formatServerRequestErrorToast(error, summary, t))
+  }, [message, t])
+  const reportNotesTransferError = React.useCallback((error: unknown, key: string, summary: string) => {
+    if (error instanceof Error && error.name === "AbortError") return
+    if (error instanceof FlashcardsHandoffError) {
+      message.error(error.message)
+    } else {
+      reportNotesRequestError(error, key, summary)
+    }
+  }, [message, reportNotesRequestError])
   const modal = useAntdModal()
   const { showUndoNotification } = useUndoNotification()
   const bulkRun = useNotesBulkRun(notesGraphAuthorityScope)
@@ -1075,9 +1091,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       await transferStudyPack(async snapshot => {
         const user = await tldwAuth.getCurrentUser()
         snapshot.scopeSignal.throwIfAborted()
-        if (!user?.is_active || user.id == null || !evidence || selectedAuthorityEvidenceRef.current !== evidence ||
+        if (selectedAuthorityEvidenceRef.current !== evidence) throw new DOMException("Source note changed", "AbortError")
+        if (!user?.is_active || user.id == null || !evidence ||
             evidence.authorityScope !== createNotesGraphAuthorityScope(snapshot.requestScope.config.serverUrl, user.id)) {
-          throw new Error("The source account changed. Reopen this note before transferring.")
+          throw createServicePromptScopeChangedError()
         }
         return {
           title: noteTitle,
@@ -1085,9 +1102,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         }
       }, { navigate })
     } catch (error) {
-      if (!(error instanceof Error && error.name === "AbortError")) message.error(error instanceof Error ? error.message : "The study pack transfer could not be opened. Your source is unchanged.")
+      reportNotesTransferError(error, "option:notesSearch.requestErrors.openStudyPack", "Could not open the study pack.")
     }
-  }, [authoritySelectedId, ed.isDirty, ed.title, message, navigate, t, transferStudyPack])
+  }, [authoritySelectedId, ed.isDirty, ed.title, message, navigate, reportNotesTransferError, t, transferStudyPack])
 
   const duplicateSelectedNote = React.useCallback(async () => {
     if (editorDisabled) return
@@ -1159,17 +1176,18 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       message.success('Manual link created')
       ed.setManualLinkTargetId(null)
       ed.setGraphMutationTick((current) => current + 1)
-    } catch (error: any) {
-      const status = Number(error?.status ?? error?.response?.status)
+    } catch (error) {
+      const response = error as { status?: unknown; response?: { status?: unknown } } | null
+      const status = Number(response?.status ?? response?.response?.status)
       if (status === 409) {
         message.warning('Manual link already exists')
       } else {
-        message.error(String(error?.message || 'Could not create manual link'))
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.createManualLink', 'Could not create the manual link.')
       }
     } finally {
       ed.setManualLinkSaving(false)
     }
-  }, [ed, message])
+  }, [ed, message, reportNotesRequestError])
 
   const removeManualLink = React.useCallback(
     async (edgeId: string) => {
@@ -1189,13 +1207,13 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         })
         message.success('Manual link removed')
         ed.setGraphMutationTick((current) => current + 1)
-      } catch (error: any) {
-        message.error(String(error?.message || 'Could not remove manual link'))
+      } catch (error) {
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.removeManualLink', 'Could not remove the manual link.')
       } finally {
         ed.setManualLinkDeletingEdgeId(null)
       }
     },
-    [confirmDanger, ed, message]
+    [confirmDanger, ed, message, reportNotesRequestError]
   )
 
   // Mutations and their retained Undo callbacks belong to the original owner.
@@ -1205,7 +1223,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   type MutationOwner = ReturnType<typeof ed.captureNoteMutation> & { refetch: typeof list.refetch }
   const beginNoteMutation = React.useCallback((original?: MutationOwner) => {
     if (original && !original.isOwnerCurrent()) {
-      throw new Error('The note owner changed. Reopen the note and try again.')
+      throw createServicePromptScopeChangedError('The note owner changed. Reopen the note and try again.')
     }
     const captured = captureNoteMutation()
     const config = original?.config ?? captured.config
@@ -1215,7 +1233,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     const isOwnerCurrent = () => captured.isOwnerCurrent() && (!original || original.isOwnerCurrent())
     const isCurrent = () => !controller.signal.aborted && isOwnerCurrent()
     const requireCurrent = () => {
-      if (!isCurrent()) throw new Error('The note owner changed. Reopen the note and try again.')
+      if (!isCurrent()) throw createServicePromptScopeChangedError('The note owner changed. Reopen the note and try again.')
     }
     return {
       ...captured, config, scope, isOwnerCurrent, isCurrent, requireCurrent,
@@ -1228,7 +1246,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         requireCurrent()
         if (!user?.is_active || user.id == null || createNotesGraphAuthorityScope(config.serverUrl, user.id) !== scope) {
           controller.abort()
-          throw new Error('The note owner changed. Reopen the note and try again.')
+          throw createServicePromptScopeChangedError('The note owner changed. Reopen the note and try again.')
         }
         return {
           servicePromptConfig: {
@@ -1413,8 +1431,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
           const detail = await fetchNote(targetId, ownedRequest)
           operation.requireCurrent()
           expectedVersion = toNoteVersion(detail)
-        } catch (e: any) {
-          if (operation.isCurrent()) message.error(e?.message || 'Could not verify note version')
+        } catch (error) {
+          if (operation.isCurrent()) {
+            reportNotesRequestError(error, 'option:notesSearch.requestErrors.verifyNoteVersion', 'Could not check whether the note changed.')
+          }
           return
         }
       }
@@ -1435,12 +1455,12 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       showDeleteUndo(targetId, operation, buildMovedToTrashMessage(t, { noteTitle, inboundReferenceCount }), initiator)
       if (operation.isEditorCurrent() && ed.selectedId != null && String(ed.selectedId) === targetId) resetEditorToEmptyState()
       await operation.refetch()
-    } catch (e: any) {
+    } catch (error) {
       if (!operation.isCurrent()) return
-      if (ed.isVersionConflictError(e)) {
+      if (ed.isVersionConflictError(error)) {
         if (operation.isEditorCurrent()) ed.handleVersionConflict(target)
       } else {
-        message.error(String(e?.message || '') || 'Operation failed')
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.moveToTrash', 'Could not move the note to Trash.')
       }
     } finally { operation.release() }
   }
@@ -1474,12 +1494,12 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         openLabel: t('option:notesSearch.restoredOpenNote', { defaultValue: 'Open note' }),
         onOpen: () => { void openRestoredNote(restoredId, operation) }
       })
-    } catch (error: any) {
+    } catch (error) {
       if (!operation.isCurrent()) return
       if (ed.isVersionConflictError(error)) {
         message.error('Restore conflict. Refresh trash and retry.')
       } else {
-        message.error(String(error?.message || 'Could not restore note'))
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.restoreNote', 'Could not restore the note.')
       }
     } finally { operation.release() }
   }
@@ -1589,13 +1609,15 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       }
       return restoredIds.size
     } catch (error) {
-      if (operation.isCurrent()) message.error(error instanceof Error ? error.message : 'Operation failed')
+      if (operation.isCurrent()) {
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.restoreNotes', 'Could not finish restoring the notes.')
+      }
       return null
     } finally {
       operation.release()
       run.finish(failedNotes)
     }
-  }, [beginNoteMutation, bulkRun, dismissNotesUndo, ed, list, lookupDeletedNoteVersions, message, t])
+  }, [beginNoteMutation, bulkRun, dismissNotesUndo, ed, list, lookupDeletedNoteVersions, message, reportNotesRequestError, t])
 
   // Bulk operations: one run at a time, with n/N progress and Retry for failures (NL-05).
   // Retry passes the failed notes back in and skips the confirm the user already gave.
@@ -1708,12 +1730,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         message.warning(`${failed} selected note${failed === 1 ? '' : 's'} failed to delete`)
       }
     } catch (error) {
-      if (operation.isCurrent()) message.error(error instanceof Error ? error.message : 'Operation failed')
+      if (operation.isCurrent()) {
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.moveNotesToTrash', 'Could not finish moving the notes to Trash.')
+      }
     } finally {
       operation.release()
       run.finish(failedNotes)
     }
-  }, [beginNoteMutation, bulkRun, currentNotesUndo, ed, list, message, resetEditorToEmptyState, restoreSelectedBulk, showNotesUndo, t])
+  }, [beginNoteMutation, bulkRun, currentNotesUndo, ed, list, message, reportNotesRequestError, resetEditorToEmptyState, restoreSelectedBulk, showNotesUndo, t])
 
   const refreshAfterBulkTagChange = React.useCallback(async (noteIds: readonly string[], operation: NoteMutation, ownedRequest: NotesOwnedRequestOptions) => {
     operation.requireCurrent()
@@ -1738,7 +1762,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         const ownedRequest = await operation.requestOptions()
         const restoredIds: string[] = []
         const skipped: string[] = []
-        const failed: string[] = []
+        const failed: Array<{ label: string; error: unknown }> = []
         for (const snapshot of snapshots) {
           operation.requireCurrent()
           const editor = latestEditorRef.current
@@ -1765,24 +1789,36 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
             restoredIds.push(snapshot.noteId)
           } catch (error) {
             operation.requireCurrent()
+            if (isRequestConfigScopeChangedError(error)) throw error
             if (latestEditorRef.current.isVersionConflictError(error)) skipped.push(snapshot.label)
-            else failed.push(snapshot.label)
+            else failed.push({ label: snapshot.label, error })
           }
         }
         if (restoredIds.length > 0) await refreshAfterBulkTagChange(restoredIds, operation, ownedRequest)
         operation.requireCurrent()
         if (skipped.length > 0 || failed.length > 0) {
-          // useUndoNotification reports a thrown error as the undo outcome.
-          const parts = [`Restored tags on ${formatNoteCount(restoredIds.length)}.`]
+          const parts = [t('option:notesSearch.undoTagsRestored', {
+            defaultValue: restoredIds.length === 1 ? 'Restored tags on {{count}} note.' : 'Restored tags on {{count}} notes.',
+            count: restoredIds.length
+          })]
           if (skipped.length > 0) {
-            parts.push(`Skipped ${formatBulkNoteLabels(skipped)}: changed after the tags were added.`)
+            parts.push(t('option:notesSearch.undoTagsSkipped', {
+              defaultValue: 'Skipped {{notes}} because they changed after the tags were added.',
+              notes: formatBulkNoteLabels(skipped)
+            }))
           }
-          if (failed.length > 0) parts.push(`Could not restore ${formatBulkNoteLabels(failed)}.`)
-          throw new Error(parts.join(' '))
+          if (failed.length > 0) {
+            const summary = t('option:notesSearch.undoTagsUnconfirmed', {
+              defaultValue: 'Could not confirm the tag restore for {{notes}}.',
+              notes: formatBulkNoteLabels(failed.map(({ label }) => label))
+            })
+            parts.push(describeUndoRequestError(failed.length === 1 ? failed[0].error : undefined, t, summary))
+          }
+          throw new UndoOutcomeError(parts.join(' '), restoredIds.length > 0)
         }
       } finally { operation.release() }
     },
-    [beginNoteMutation, refreshAfterBulkTagChange]
+    [beginNoteMutation, refreshAfterBulkTagChange, t]
   )
 
   const addTagsToSelectedBulk = React.useCallback(async (retry?: { notes: NoteListItem[]; tags: string[] }) => {
@@ -1893,12 +1929,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       }
       if (problems.length > 0) message.warning(problems.join(' '))
     } catch (error) {
-      if (operation.isCurrent()) message.error(error instanceof Error ? error.message : 'Operation failed')
+      if (operation.isCurrent()) {
+        reportNotesRequestError(error, 'option:notesSearch.requestErrors.addTagsToNotes', 'Could not finish adding tags to the selected notes.')
+      }
     } finally {
       operation.release()
       run.finish(failedNotes, additions)
     }
-  }, [beginNoteMutation, bulkRun, ed, kw, list, message, modal, refreshAfterBulkTagChange, showUndoNotification, t, undoBulkTagAdd])
+  }, [beginNoteMutation, bulkRun, ed, kw, list, message, modal, refreshAfterBulkTagChange, reportNotesRequestError, showUndoNotification, t, undoBulkTagAdd])
 
   const retryBulkFailures = () => {
     const failures = bulkRun.failures
@@ -2095,86 +2133,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     [ed, editorDisabled]
   )
 
-  const openAttachmentPicker = React.useCallback(() => {
-    if (editorDisabled) return
-    if (ed.selectedId == null) {
-      message.warning(t('option:notesSearch.attachmentSaveFirstWarning', {
-        defaultValue: 'Save this note once before adding attachments.'
-      }))
-      return
-    }
-    ed.attachmentInputRef.current?.click()
-  }, [ed, editorDisabled, message, t])
-
-  const handleAttachmentInputChange = React.useCallback(
-    (event: React.ChangeEvent<HTMLInputElement>) => {
-      const files = event.target.files
-      if (!files || files.length === 0) return
-      const inputElement = event.target
-      if (ed.selectedId == null) { inputElement.value = ''; return }
-      const noteId = String(ed.selectedId)
-      const selectedFiles = Array.from(files)
-      void (async () => {
-        const uploadedMarkdown: string[] = []
-        let failedUploads = 0
-        for (const file of selectedFiles) {
-          const formData = new FormData()
-          formData.append('file', file)
-          try {
-            const result = await bgRequest<any>({
-              path: `/api/v1/notes/${encodeURIComponent(noteId)}/attachments` as any,
-              method: 'POST' as any,
-              body: formData
-            })
-            const attachmentUrl = String(result?.url || '').trim()
-            if (!attachmentUrl) { failedUploads += 1; continue }
-            const attachmentName = String(result?.file_name || file.name || '').trim() || file.name
-            const attachmentContentType = typeof result?.content_type === 'string' ? result.content_type : file.type
-            uploadedMarkdown.push(toAttachmentMarkdown(attachmentName, attachmentUrl, attachmentContentType))
-          } catch { failedUploads += 1 }
-        }
-        if (uploadedMarkdown.length === 0) {
-          message.error(t('option:notesSearch.attachmentUploadFailed', { defaultValue: 'Attachment upload failed. Please try again.' }))
-          return
-        }
-        const markdown = uploadedMarkdown.join('\n')
-        if (ed.editorInputMode === 'wysiwyg') {
-          const nextContent = ed.content.trim().length > 0 ? `${ed.content}\n${markdown}` : markdown
-          ed.setContentDirty(nextContent)
-          ed.replaceWysiwygHtml(markdownToWysiwygHtml(nextContent))
-          ed.setWysiwygSessionDirty(true)
-        } else {
-          const activeTextarea = ed.contentTextareaRef.current
-          if (!activeTextarea) return
-          activeTextarea.focus()
-          const start = activeTextarea.selectionStart ?? ed.content.length
-          const end = activeTextarea.selectionEnd ?? start
-          const nextContent = `${ed.content.slice(0, start)}${markdown}${ed.content.slice(end)}`
-          ed.setContentDirty(nextContent)
-          const cursor = start + markdown.length
-          window.requestAnimationFrame(() => {
-            const refreshedTextarea = ed.contentTextareaRef.current
-            if (!refreshedTextarea) return
-            refreshedTextarea.focus()
-            refreshedTextarea.setSelectionRange(cursor, cursor)
-            ed.setEditorCursorIndex(cursor)
-            ed.resizeEditorTextarea()
-          })
-        }
-        if (failedUploads > 0) {
-          message.warning(t('option:notesSearch.attachmentUploadPartial', {
-            defaultValue: 'Uploaded {{uploaded}} attachment(s); {{failed}} failed.',
-            uploaded: uploadedMarkdown.length, failed: failedUploads
-          }))
-        } else {
-          message.success(t('option:notesSearch.attachmentUploadSuccess', {
-            defaultValue: 'Uploaded {{count}} attachment(s).', count: uploadedMarkdown.length
-          }))
-        }
-      })().finally(() => { inputElement.value = '' })
-    },
-    [ed, message, t]
-  )
+  const attachments = useNotesAttachments({
+    editor: ed,
+    authorityScope: notesGraphAuthorityScope,
+    editorDisabled,
+    beginNoteMutation,
+    message,
+    t
+  })
 
   // WYSIWYG handlers
   const enterWysiwygMode = React.useCallback(() => {
@@ -2388,6 +2354,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   const handleCreateNotesStudio = React.useCallback(async () => {
     if (ed.selectedId == null || !notesStudioExcerptText.trim()) return
     setNotesStudioCreateLoading(true)
+    let created = false
+    const reportOpenFailure = () => message.warning(t('option:notesSearch.notesStudioCreatedOpenFailed', {
+      defaultValue: 'The Notes Studio note was created. Open it from the notes list or reload Notes.'
+    }))
     try {
       const studioState = await deriveNoteStudio({
         source_note_id: String(ed.selectedId),
@@ -2395,18 +2365,19 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         template_type: notesStudioTemplateType,
         handwriting_mode: notesStudioHandwritingMode,
       })
+      created = true
       closeNotesStudioCreateModal()
       await list.refetch()
       const opened = await ed.handleSelectNote(studioState.note.id)
-      if (!opened) return
+      if (!opened) {
+        reportOpenFailure()
+        return
+      }
       setSelectedStudioState(studioState)
       ed.setEditorMode('preview')
-    } catch (error: any) {
-      message.error(
-        error?.message || t('option:notesSearch.notesStudioCreateError', {
-          defaultValue: 'Failed to create Notes Studio note.'
-        })
-      )
+    } catch (error) {
+      if (created) reportOpenFailure()
+      else reportNotesRequestError(error, 'option:notesSearch.notesStudioCreateError', 'Failed to create Notes Studio note.')
     } finally {
       setNotesStudioCreateLoading(false)
     }
@@ -2418,6 +2389,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     notesStudioExcerptText,
     notesStudioHandwritingMode,
     notesStudioTemplateType,
+    reportNotesRequestError,
     t,
   ])
 
@@ -2438,16 +2410,12 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       }
       setSelectedStudioState(refreshed)
       ed.setEditorMode('preview')
-    } catch (error: any) {
-      message.error(
-        error?.message || t('option:notesSearch.notesStudioRegenerateError', {
-          defaultValue: 'Failed to regenerate Notes Studio view.'
-        })
-      )
+    } catch (error) {
+      reportNotesRequestError(error, 'option:notesSearch.notesStudioRegenerateError', 'Failed to regenerate Notes Studio view.')
     } finally {
       setNotesStudioRegenerating(false)
     }
-  }, [ed, message, t])
+  }, [ed, reportNotesRequestError])
 
   // Flashcards
   const handleGenerateFlashcardsFromNote = React.useCallback(async () => {
@@ -2468,11 +2436,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         messageId: ed.backlinkMessageId || undefined
       }), { navigate })
     } catch (error) {
-      if (!(error instanceof Error && error.name === "AbortError")) {
-        message.error(error instanceof Error ? error.message : "The transfer could not be opened. Your note is unchanged.")
-      }
+      reportNotesTransferError(error, "option:notesSearch.requestErrors.openFlashcards", "Could not open Flashcards.")
     }
-  }, [ed, message, navigate, t, transferFlashcards])
+  }, [ed, message, navigate, reportNotesTransferError, t, transferFlashcards])
 
   // The source note and current authority own the entire handoff, including confirmation.
   const linkedChatSourceKey = JSON.stringify([notesGraphAuthorityScope, ed.selectedId, ed.backlinkConversationId, ed.title, ed.content])
@@ -2546,7 +2512,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       const resolvedLabel = toConversationLabel(chat)
       if (resolvedLabel) rememberConversationLabel(conversationId, resolvedLabel)
     } catch (error) {
-      if (isCurrent()) message.error(error instanceof Error ? error.message : t("option:notesSearch.openConversationError", { defaultValue: "Failed to open linked conversation." }))
+      if (isCurrent()) reportNotesRequestError(error, "option:notesSearch.openConversationError", "Could not open the linked chat.")
     } finally {
       stopWatchingChat()
       stopWatchingAuthority?.()
@@ -2697,18 +2663,18 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     return () => { cancelled = true }
   }, [sourceNoteId])
 
+  const openPendingNote = ed.handleSelectNote
+  const canOpenPendingNote = sourceNoteId == null && !newNoteRequestKey && isOnline &&
+    notesGraphAuthorityScope != null && list.listMode === 'active' && Array.isArray(list.data) &&
+    ed.selectedId == null && !hasActiveDraft
   React.useEffect(() => {
-    if (sourceNoteId != null || !isOnline || list.listMode !== 'active' || !pendingNoteId || !Array.isArray(list.data) || ed.selectedId != null || hasActiveDraft) return
-    let cancelled = false
-    ;(async () => {
-      const opened = await ed.handleSelectNote(pendingNoteId)
-      if (cancelled) return
-      if (!opened) return
-      setPendingNoteId(null)
-      void clearSetting(LAST_NOTE_ID_SETTING)
+    if (!canOpenPendingNote || !pendingNoteId) return
+    // Consume the pending attempt before rendering the loading and error states.
+    setPendingNoteId(null)
+    void (async () => {
+      if (await openPendingNote(pendingNoteId)) void clearSetting(LAST_NOTE_ID_SETTING)
     })()
-    return () => { cancelled = true }
-  }, [list.data, ed, hasActiveDraft, isOnline, list.listMode, pendingNoteId, sourceNoteId])
+  }, [canOpenPendingNote, openPendingNote, pendingNoteId])
 
   // ⌘K "New note" (XP-06) opens /notes?new=1: start one draft per request once
   // the Notes owner is known, then let the route drop the request.
@@ -2909,6 +2875,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         selectedMoodboardId={list.selectedMoodboardId}
         selectedMoodboard={list.selectedMoodboard}
         isMoodboardsFetching={list.isMoodboardsFetching}
+        moodboardListError={list.moodboardListError}
+        retryMoodboards={() => {
+          void list.refetchMoodboards()
+        }}
         moodboardTotalPages={list.moodboardTotalPages}
         moodboardCanGoPrev={list.moodboardCanGoPrev}
         moodboardCanGoNext={list.moodboardCanGoNext}
@@ -3177,8 +3147,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         handleEditorInputModeChange={handleEditorInputModeChange}
         applyMarkdownToolbarAction={applyMarkdownToolbarAction}
         captureToolbarSelection={captureToolbarSelection}
-        openAttachmentPicker={openAttachmentPicker}
-        handleAttachmentInputChange={handleAttachmentInputChange}
+        openAttachmentPicker={attachments.openAttachmentPicker}
+        openUploadedAttachments={attachments.openUploadedAttachments}
+        handleAttachmentInputChange={attachments.handleAttachmentInputChange}
         runAssistAction={ed.runAssistAction}
         switchStudioNoticeToMarkdown={switchNotesStudioToMarkdown}
         dismissStudioMarkdownOnlyNotice={() => setNotesStudioMarkdownOnlyNoticeOpen(false)}
@@ -3193,6 +3164,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         applyWikilinkSuggestion={wl.applyWikilinkSuggestion}
       />
       )}
+      {attachments.attachmentDialog && <NotesAttachmentDialog {...attachments.attachmentDialog} />}
       <NotesStudioCreateModal
         open={notesStudioCreateOpen}
         excerptText={notesStudioExcerptText}

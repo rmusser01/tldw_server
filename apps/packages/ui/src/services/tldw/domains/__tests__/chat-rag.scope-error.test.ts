@@ -12,6 +12,7 @@ vi.mock("@/services/background-proxy", () => ({
 
 import { chatRagMethods } from "../chat-rag"
 import type { TldwApiClientCore } from "../../TldwApiClient"
+import { createServicePromptScopeChangedError } from "../../service-prompt-scope-error"
 
 describe("chat RAG scoped errors", () => {
   beforeEach(() => {
@@ -44,6 +45,96 @@ describe("chat RAG scoped errors", () => {
     )
 
     await expect(request).rejects.toBe(scopeError)
+  })
+
+  it("preserves a Restore scope refusal without re-reading the chat version", async () => {
+    const scopeError = createServicePromptScopeChangedError()
+    const getLatestChatVersion = vi.fn().mockRejectedValue(new Error("unexpected version lookup"))
+    const client = { getLatestChatVersion, isVersionConflictError: chatRagMethods.isVersionConflictError } as unknown as TldwApiClientCore
+    const requestScope = { config: { serverUrl: "https://server.test", authMode: "multi-user" as const }, userId: "alice" }
+    mocks.bgRequest.mockRejectedValueOnce(scopeError)
+
+    await expect(chatRagMethods.restoreChat.call(client, "chat", {
+      expectedVersion: 4,
+      requestScope,
+      scope: { type: "global" }
+    })).rejects.toBe(scopeError)
+    expect(getLatestChatVersion).not.toHaveBeenCalled()
+    expect(mocks.bgRequest).toHaveBeenCalledOnce()
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      headers: expect.objectContaining({ "X-TLDW-Expected-User-ID": "alice" }),
+      path: expect.stringContaining("expected_version=4")
+    }))
+  })
+
+  it("retries a Restore with the current version after a version conflict", async () => {
+    const chat = { id: "chat", version: 6 }
+    const getLatestChatVersion = vi.fn().mockResolvedValue(5)
+    const client = {
+      getLatestChatVersion,
+      isVersionConflictError: chatRagMethods.isVersionConflictError,
+      normalizeChatSummary: (response: unknown) => response
+    } as unknown as TldwApiClientCore
+    mocks.bgRequest
+      .mockRejectedValueOnce(Object.assign(new Error("version conflict"), { status: 409 }))
+      .mockResolvedValueOnce(chat)
+
+    await expect(chatRagMethods.restoreChat.call(client, "chat", { expectedVersion: 4 })).resolves.toEqual(chat)
+    expect(getLatestChatVersion).toHaveBeenCalledOnce()
+    expect(mocks.bgRequest).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: expect.stringContaining("expected_version=5")
+    }))
+  })
+
+  it.each([
+    createServicePromptScopeChangedError(),
+    Object.assign(new Error("private Sync detail"), {
+      status: 409,
+      details: { detail: { error_code: "sync_server_frontend_client_private_disabled" } }
+    }),
+    Object.assign(new Error("private Sync detail"), {
+      status: 409,
+      details: { detail: { error_code: "sync_server_origin_idempotency_conflict" } }
+    })
+  ])("preserves a Delete scope or Sync refusal without a version lookup %#", async (refusal) => {
+    const getLatestChatVersion = vi.fn().mockRejectedValue(new Error("unexpected version lookup"))
+    const client = {
+      getLatestChatVersion,
+      isVersionConflictError: chatRagMethods.isVersionConflictError
+    } as unknown as TldwApiClientCore
+    const requestScope = { config: { serverUrl: "https://server.test", authMode: "multi-user" as const }, userId: "alice" }
+    mocks.bgRequest.mockRejectedValueOnce(refusal)
+
+    await expect(chatRagMethods.deleteChat.call(client, "chat", {
+      expectedVersion: 4,
+      requestScope,
+      scope: { type: "global" }
+    })).rejects.toBe(refusal)
+    expect(getLatestChatVersion).not.toHaveBeenCalled()
+    expect(mocks.bgRequest).toHaveBeenCalledOnce()
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      headers: expect.objectContaining({ "X-TLDW-Expected-User-ID": "alice" }),
+      path: expect.stringContaining("expected_version=4")
+    }))
+  })
+
+  it("preserves the permanent Delete version retry for a real conflict", async () => {
+    const getLatestChatVersion = vi.fn().mockResolvedValue(5)
+    const client = {
+      getLatestChatVersion,
+      isVersionConflictError: chatRagMethods.isVersionConflictError
+    } as unknown as TldwApiClientCore
+    mocks.bgRequest
+      .mockRejectedValueOnce(Object.assign(new Error("version conflict"), { status: 409 }))
+      .mockResolvedValueOnce(undefined)
+
+    await expect(chatRagMethods.deleteChat.call(client, "chat", {
+      expectedVersion: 4, hardDelete: true
+    })).resolves.toBeUndefined()
+    expect(getLatestChatVersion).toHaveBeenCalledOnce()
+    expect(mocks.bgRequest).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: expect.stringMatching(/expected_version=5.*hard_delete=true/)
+    }))
   })
 })
 it.each(["getChat", "getChatSettings", "updateChatSettings"] as const)("forwards scoped credentials, workspace and cancellation for %s", async method => {

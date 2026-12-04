@@ -144,6 +144,11 @@ import {
   shouldProbeVoiceConversationAudioHealth,
 } from "@/services/tldw/voice-conversation";
 import {
+  describeFollowUpResearchError,
+  describeVoiceConversationError,
+  describeVoiceConversationWarning,
+} from "@/utils/server-error-message";
+import {
   buildWatchlistChatHint,
   normalizeWatchlistChatHandoffPayload,
 } from "@/services/tldw/watchlist-chat-handoff";
@@ -1084,19 +1089,19 @@ export const PlaygroundForm = ({
     onAssistantMessage: (text) => {
       void voiceChatMessages.finalizeAssistant(text);
     },
-    onError: (msg) => {
+    onError: (msg, cause) => {
       const runtimeError = normalizeVoiceConversationRuntimeError(msg);
       notificationApi.error({
         message: t("playground:voiceChat.errorTitle", "Voice chat error"),
-        description: runtimeError.message,
+        description: describeVoiceConversationError(runtimeError, cause, t),
       });
       void voiceChatMessages.failTurn(runtimeError.reason);
       setVoiceChatEnabled(false);
     },
-    onWarning: (msg) => {
+    onWarning: (warningType) => {
       notificationApi.warning({
         message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
-        description: msg,
+        description: describeVoiceConversationWarning(warningType, t),
       });
     },
   });
@@ -4178,11 +4183,11 @@ export const PlaygroundForm = ({
       });
     } catch (error) {
       notificationApi.error({
-        message: t(
-          "playground:actions.followUpResearchFailed",
-          "Unable to start follow-up research.",
+        message: t("playground:actions.followUpResearch", "Follow-up Research"),
+        description: describeFollowUpResearchError(
+          error,
+          (key, { defaultValue }) => t(key, defaultValue),
         ),
-        description: error instanceof Error ? error.message : undefined,
       });
     } finally {
       followUpResearchPendingRef.current = false;

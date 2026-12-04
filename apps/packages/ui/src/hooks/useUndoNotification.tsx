@@ -3,6 +3,7 @@ import { Button } from "antd"
 import { Undo2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
+import { describeUndoRequestError, UndoOutcomeError } from "@/utils/server-error-message"
 
 export interface UndoNotificationOptions {
   /** Title of the notification */
@@ -60,10 +61,17 @@ export function useUndoNotification() {
           duration: 2,
           placement: "bottomRight"
         })
-      } catch (err) {
-        notification.error({
-          message: t("common:undo.restoreFailed", "Failed to restore"),
-          description: err instanceof Error ? err.message : undefined,
+      } catch (error) {
+        const outcome = error instanceof UndoOutcomeError ? error : null
+        const notify = outcome?.partiallyRestored ? notification.warning : notification.error
+        const message = outcome
+          ? outcome.partiallyRestored
+            ? t("common:undo.restorePartial", "Undo partly complete")
+            : t("common:undo.restoreFailed", "Failed to restore")
+          : t("common:undo.action", "Undo")
+        notify({
+          message,
+          description: outcome?.message ?? describeUndoRequestError(error, t),
           duration: 4,
           placement: "bottomRight"
         })

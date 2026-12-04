@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom"
 import { Button, Input, InputNumber, Modal, Tooltip, message } from "antd"
 import { isMac } from "@/hooks/keyboard/useKeyboardShortcuts"
 import { useActiveChatTitle } from "@/hooks/useActiveChatTitle"
+import { useVerifiedChatOwner } from "@/hooks/useChatDraftOwner"
 import { useMessageOption } from "~/hooks/useMessageOption"
 import { useSetting } from "@/hooks/useSetting"
 import { HEADER_SHORTCUTS_EXPANDED_SETTING } from "@/services/settings/ui-settings"
@@ -22,6 +23,7 @@ import { buildCharacterChatPath } from "@/routes/route-paths"
 import {
   tldwClient,
   type ConversationShareLinkSummary,
+  type ScopedRequestOptions,
 } from "@/services/tldw/TldwApiClient"
 import {
   buildConversationShareUrl,
@@ -36,12 +38,13 @@ import { useServerChatSaveStatus } from "@/hooks/chat/useServerChatSaveStatus"
 import { useForkParentChat } from "@/hooks/chat/useForkParentChat"
 import { buildServerChatPath } from "@/hooks/chat/server-chat-route"
 import { exportServerChat } from "@/services/chat-transcript-export"
-import { runChatExport } from "@/components/Common/chat-export-action"
-import { resolveServicePromptScope } from "@/services/service-prompts"
+import { describeUnverifiedChatExport, runChatExport } from "@/components/Common/chat-export-action"
+import { loadServicePromptSnapshot, resolveServicePromptScope } from "@/services/service-prompts"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import type { FolderOperation } from "@/store/folder"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { resolveChatPersistenceKind } from "@/utils/chat-persistence-status"
+import { describeChatOrganizationLoadError, describeChatShareLinkRequestError, describeChatTitleDeviceCopyFailure, describeChatTitleRequestError } from "@/utils/server-error-message"
 
 const FolderPickerModal = React.lazy(
   () => import("@/components/Sidepanel/Chat/FolderPickerModal")
@@ -98,12 +101,13 @@ export const Header: React.FC<Props> = ({
   )
   const navigate = useNavigate()
   const location = useLocation()
-  const { title: activeTitle, renameTitle, owner: titleOwner, ready: titleReady } = useActiveChatTitle()
-  const [titleEdit, setTitleEdit] = React.useState<{
+  const { title: activeTitle, renameTitle, owner: titleOwner, ready: titleReady, isCurrent: titleIsCurrent } = useActiveChatTitle()
+  type TitleEdit = {
     owner: typeof titleOwner
     value: string
-  } | null>(null)
-  const [titleFailure, setTitleFailure] = React.useState<typeof titleEdit>(null)
+  }
+  const [titleEdit, setTitleEdit] = React.useState<TitleEdit | null>(null)
+  const [titleFailure, setTitleFailure] = React.useState<(TitleEdit & { feedback: string }) | null>(null)
   const [ttsClipsOpen, setTtsClipsOpen] = React.useState(false)
   const [shareModalOpen, setShareModalOpen] = React.useState(false)
   const [shareLinks, setShareLinks] = React.useState<ConversationShareLinkSummary[]>([])
@@ -113,6 +117,8 @@ export const Header: React.FC<Props> = ({
   const [shareTtlHours, setShareTtlHours] = React.useState(24)
   const [shareLabel, setShareLabel] = React.useState("")
   const [shareError, setShareError] = React.useState<string | null>(null)
+  const [shareListError, setShareListError] = React.useState<string | null>(null)
+  const [manualShareLink, setManualShareLink] = React.useState<{ id: string; url: string } | null>(null)
   const [copiedShareId, setCopiedShareId] = React.useState<string | null>(null)
   const headerActionPolicy = React.useMemo(
     () => getHeaderActionPolicy(location.pathname),
@@ -124,6 +130,67 @@ export const Header: React.FC<Props> = ({
   const forkParent = useForkParentChat(isChatRoute && !temporaryChat ? serverChatId : null)
   // CS-09: the open saved chat can be exported (read from the server) and filed.
   const savedChatId = isChatRoute && !temporaryChat ? serverChatId : null
+  const shareChatId = historyId === "temp" ? null : savedChatId
+  const { requestScope: savedChatRequestScope, isCurrent: savedChatOwnerIsCurrent, retryVerification } = useVerifiedChatOwner({
+    enabled: Boolean(shareChatId),
+    verifyBrowserPrincipal: true
+  })
+  const shareContext = React.useMemo(() => ({ chatId: shareChatId, requestScope: savedChatRequestScope }), [shareChatId, savedChatRequestScope])
+  const shareContextRef = React.useRef(shareContext)
+  shareContextRef.current = shareContext
+  const shareController = React.useRef<AbortController | null>(null)
+  const shareReadRevision = React.useRef(0)
+  const shareModalRevision = React.useRef(0)
+  const shareCopyRevision = React.useRef(0)
+  const shareContextIsCurrent = React.useCallback(() =>
+    shareContextRef.current === shareContext &&
+    shareController.current?.signal.aborted === false &&
+    Boolean(shareContext.chatId && shareContext.requestScope && savedChatOwnerIsCurrent()),
+    [shareContext, savedChatOwnerIsCurrent]
+  )
+
+  const closeShareModal = React.useCallback(() => {
+    shareModalRevision.current++
+    setShareModalOpen(false)
+    setShareError(null)
+    setManualShareLink(null)
+    setCopiedShareId(null)
+  }, [])
+
+  React.useLayoutEffect(() => {
+    const controller = new AbortController()
+    shareController.current = controller
+    closeShareModal()
+    setShareLinks([])
+    setShareListError(null)
+    setShareLinksLoading(false)
+    setShareCreateLoading(false)
+    setShareRevokeLoadingId(null)
+    setShareLabel("")
+    return () => {
+      controller.abort()
+      shareController.current = null
+    }
+  }, [closeShareModal, shareContext])
+
+  const runShareRequest = React.useCallback(async <T,>(
+    send: (chatId: string, options: ScopedRequestOptions) => Promise<T>
+  ): Promise<T | null> => {
+    const { chatId, requestScope } = shareContext
+    const signal = shareController.current?.signal
+    if (!chatId || !requestScope || !signal || !shareContextIsCurrent()) return null
+    const source = captureChatDraftSource(shareContextIsCurrent)
+    const snapshot = await loadServicePromptSnapshot([], { requestScope, signal })
+    const isCurrent = () => source.isCurrent() && !snapshot.scopeSignal.aborted
+    try {
+      if (!isCurrent()) return null
+      const result = await send(chatId, { requestScope: snapshot.requestScope, signal: snapshot.scopeSignal })
+      return isCurrent() ? result : null
+    } finally {
+      snapshot.release()
+    }
+  }, [shareContext, shareContextIsCurrent])
+
   const [folderPicker, setFolderPicker] = React.useState<{ chatId: string; operation: FolderOperation } | null>(null)
   // The picker reads and edits folders for the account and chat it opened on.
   const openFolderPicker = React.useCallback(async () => {
@@ -134,21 +201,29 @@ export const Header: React.FC<Props> = ({
       if (source.isCurrent())
         setFolderPicker({ chatId: savedChatId, operation: { requestScope, isCurrent: source.isCurrent } })
     } catch (error) {
-      console.warn("[chat-header] Could not open the folder picker", error)
-      if (source.isCurrent())
-        message.error(t("sidepanel:multiSelect.organizationLoadError", "Unable to load folders and tags for this account."))
+      if (source.isCurrent()) message.error(describeChatOrganizationLoadError(error, t, "folders"))
     }
   }, [savedChatId, t])
   const exportOpenChat = React.useCallback(
     async (format: TranscriptFormat) => {
-      if (!savedChatId) return
+      const { chatId, requestScope } = shareContext
+      if (!chatId) return
+      if (!requestScope || !shareContextIsCurrent()) {
+        retryVerification()
+        message.error(describeUnverifiedChatExport(t))
+        return
+      }
+      const { isCurrent } = captureChatDraftSource(shareContextIsCurrent)
+      const signal = shareController.current?.signal
       await runChatExport({
-        chatId: savedChatId,
+        chatId,
         t,
-        run: () => exportServerChat(savedChatId, format, { title: activeTitle })
+        requestScope,
+        isCurrent,
+        run: () => exportServerChat(chatId, format, { title: activeTitle, requestScope, signal, isCurrent })
       })
     },
-    [activeTitle, savedChatId, t]
+    [activeTitle, retryVerification, shareContext, shareContextIsCurrent, t]
   )
 
   const isEditingTitle = titleReady && titleEdit?.owner === titleOwner
@@ -188,13 +263,15 @@ export const Header: React.FC<Props> = ({
       setTitleEdit(null)
       setTitleFailure(null)
       try {
-        await renameTitle(value)
+        const result = await renameTitle(value)
+        if (result?.deviceCopyFailed && titleIsCurrent()) message.warning(describeChatTitleDeviceCopyFailure(t))
       } catch (error) {
-        setTitleFailure({ owner: titleOwner, value })
-        console.error("Failed to update chat title", error)
+        if (titleIsCurrent()) {
+          setTitleFailure({ owner: titleOwner, value, feedback: describeChatTitleRequestError(error, t, Boolean(titleOwner.serverChatId)) })
+        }
       }
     },
-    [renameTitle, titleOwner]
+    [renameTitle, t, titleIsCurrent, titleOwner]
   )
 
   const startSavedChat = React.useCallback(() => {
@@ -231,27 +308,24 @@ export const Header: React.FC<Props> = ({
   }, [isChatRoute, navigate, selectedCharacter])
 
   const refreshShareLinks = React.useCallback(async () => {
-    if (!serverChatId) {
-      setShareLinks([])
-      return
-    }
+    if (!shareContextIsCurrent()) return
+    const revision = ++shareReadRevision.current
+    const isCurrent = () => shareContextIsCurrent() && shareReadRevision.current === revision
     setShareLinksLoading(true)
-    setShareError(null)
+    setShareListError(null)
     try {
-      const response = await tldwClient.listConversationShareLinks(serverChatId)
-      const links = Array.isArray(response?.links) ? response.links : []
-      setShareLinks(sortShareLinksByCreatedDesc(links))
-    } catch {
-      setShareError(
-        t(
-          "playground:header.shareLoadError",
-          "Unable to load share links for this chat."
-        ) as string
-      )
+      const response = await runShareRequest((chatId, options) => tldwClient.listConversationShareLinks(chatId, options))
+      if (!isCurrent() || response === null) return
+      if (!Array.isArray(response?.links) || (response.conversation_id && response.conversation_id !== shareContext.chatId)) {
+        throw new Error("The share link list could not be verified")
+      }
+      setShareLinks(sortShareLinksByCreatedDesc(response.links))
+    } catch (error) {
+      if (isCurrent()) setShareListError(describeChatShareLinkRequestError(error, t, "list"))
     } finally {
-      setShareLinksLoading(false)
+      if (isCurrent()) setShareLinksLoading(false)
     }
-  }, [serverChatId, t])
+  }, [runShareRequest, shareContext.chatId, shareContextIsCurrent, t])
 
   React.useEffect(() => {
     if (!shareModalOpen) return
@@ -259,12 +333,8 @@ export const Header: React.FC<Props> = ({
   }, [refreshShareLinks, shareModalOpen])
 
   React.useEffect(() => {
-    if (!isChatRoute || temporaryChat || !serverChatId) {
-      setShareLinks([])
-      return
-    }
     void refreshShareLinks()
-  }, [isChatRoute, refreshShareLinks, serverChatId, temporaryChat])
+  }, [refreshShareLinks])
 
   const activeShareCount = React.useMemo(
     () => getActiveShareLinkCount(shareLinks),
@@ -286,122 +356,113 @@ export const Header: React.FC<Props> = ({
   }, [activeShareCount, shareLinks.length, t])
 
   const openShareModal = React.useCallback(() => {
+    if (!shareContextIsCurrent()) return
     setShareError(null)
     setShareModalOpen(true)
-  }, [])
+  }, [shareContextIsCurrent])
 
   const openWorkflowAutomation = React.useCallback(() => {
     const query = serverChatId
       ? `?source=chat-share&conversationId=${encodeURIComponent(serverChatId)}`
       : "?source=chat-share"
-    setShareModalOpen(false)
+    closeShareModal()
     navigate(`/workflow-editor${query}`)
-  }, [navigate, serverChatId])
-
-  const handleCreateShareLink = React.useCallback(async () => {
-    if (!serverChatId || shareCreateLoading) return
-    const ttlSeconds = Math.max(300, Math.round((shareTtlHours || 1) * 3600))
-    setShareCreateLoading(true)
-    setShareError(null)
-    try {
-      const created = await tldwClient.createConversationShareLink(serverChatId, {
-        permission: "view",
-        ttl_seconds: ttlSeconds,
-        label: shareLabel.trim() || undefined
-      })
-      const shareUrl = buildConversationShareUrl(
-        typeof window !== "undefined" ? window.location.origin : "",
-        {
-          share_path: created?.share_path,
-          token: created?.token
-        }
-      )
-      if (shareUrl && typeof navigator !== "undefined" && navigator.clipboard) {
-        await navigator.clipboard.writeText(shareUrl)
-      }
-      await refreshShareLinks()
-      setCopiedShareId(String(created.share_id))
-      if (typeof window !== "undefined") {
-        window.setTimeout(() => setCopiedShareId((prev) => (prev === String(created.share_id) ? null : prev)), 1800)
-      }
-    } catch {
-      setShareError(
-        t(
-          "playground:header.shareCreateError",
-          "Unable to create a share link."
-        ) as string
-      )
-    } finally {
-      setShareCreateLoading(false)
-    }
-  }, [
-    refreshShareLinks,
-    serverChatId,
-    shareCreateLoading,
-    shareLabel,
-    shareTtlHours,
-    t
-  ])
+  }, [closeShareModal, navigate, serverChatId])
 
   const handleCopyShareLink = React.useCallback(
-    async (link: ConversationShareLinkSummary) => {
-      const shareUrl = buildConversationShareUrl(
-        typeof window !== "undefined" ? window.location.origin : "",
-        link
-      )
+    async (link: ConversationShareLinkSummary, created = false) => {
+      if (!shareContextIsCurrent() || !isShareLinkActive(link)) return
+      const modal = shareModalRevision.current
+      const copy = ++shareCopyRevision.current
+      const isCurrent = () => shareContextIsCurrent() && shareModalRevision.current === modal && shareCopyRevision.current === copy
+      const shareUrl = buildConversationShareUrl(window.location.origin, link)
+      setCopiedShareId(null)
+      setManualShareLink(null)
+      setShareError(null)
       if (!shareUrl) {
         setShareError(
-          t(
-            "playground:header.shareCopyUnavailable",
-            "This share link is unavailable because it is revoked or expired."
-          ) as string
+          created
+            ? t("common:requestError.chatShareCreatedAddressUnavailable", "Share link created. Refresh the share links to find it.")
+            : t("common:requestError.chatShareCopyAddressUnavailable", "Could not find the link to copy. Refresh the share links and try again.")
         )
         return
       }
       try {
         await navigator.clipboard.writeText(shareUrl)
-        setCopiedShareId(link.id)
-        if (typeof window !== "undefined") {
-          window.setTimeout(() => {
-            setCopiedShareId((prev) => (prev === link.id ? null : prev))
-          }, 1800)
-        }
       } catch {
-        setShareError(
-          t(
-            "playground:header.shareCopyError",
-            "Unable to copy share link."
-          ) as string
-        )
+        if (!isCurrent()) return
+        setManualShareLink({ id: link.id, url: shareUrl })
+        setShareError(created
+          ? t("common:requestError.chatShareCreatedCopyFailed", "Share link created. Select the link below to copy it manually.")
+          : t("common:requestError.chatShareCopyFailed", "Select the link below to copy it manually."))
+        return
       }
+      if (!isCurrent()) return
+      setCopiedShareId(link.id)
+      window.setTimeout(() => {
+        if (isCurrent()) setCopiedShareId(null)
+      }, 1800)
     },
-    [t]
+    [shareContextIsCurrent, t]
   )
+
+  const handleCreateShareLink = React.useCallback(async () => {
+    if (!shareContextIsCurrent() || shareCreateLoading) return
+    const modal = shareModalRevision.current
+    const modalIsCurrent = () => shareContextIsCurrent() && shareModalRevision.current === modal
+    const ttlSeconds = Math.max(300, Math.round((shareTtlHours || 1) * 3600))
+    setShareCreateLoading(true)
+    setShareError(null)
+    setManualShareLink(null)
+    try {
+      const created = await runShareRequest((chatId, options) => tldwClient.createConversationShareLink(chatId, {
+        permission: "view",
+        ttl_seconds: ttlSeconds,
+        label: shareLabel.trim() || undefined
+      }, options))
+      if (created === null || !shareContextIsCurrent()) return
+      if (!created?.share_id?.trim()) throw new Error("The share creation was not acknowledged")
+      const { share_id: id, ...fields } = created
+      const link = { id, ...fields }
+      setShareLinks((current) => sortShareLinksByCreatedDesc([link, ...current.filter((item) => item.id !== id)]))
+      void refreshShareLinks()
+      if (modalIsCurrent()) void handleCopyShareLink(link, true)
+    } catch (error) {
+      if (modalIsCurrent()) setShareError(describeChatShareLinkRequestError(error, t, "create"))
+    } finally {
+      if (shareContextIsCurrent()) setShareCreateLoading(false)
+    }
+  }, [handleCopyShareLink, refreshShareLinks, runShareRequest, shareContextIsCurrent, shareCreateLoading, shareLabel, shareTtlHours, t])
 
   const handleRevokeShareLink = React.useCallback(
     async (shareId: string) => {
-      if (!serverChatId || !shareId) return
+      if (!shareContextIsCurrent() || !shareId || shareRevokeLoadingId) return
+      const modal = shareModalRevision.current
+      const modalIsCurrent = () => shareContextIsCurrent() && shareModalRevision.current === modal
+      shareCopyRevision.current++
+      setCopiedShareId(null)
       setShareRevokeLoadingId(shareId)
       setShareError(null)
+      setManualShareLink(null)
       try {
-        await tldwClient.revokeConversationShareLink(serverChatId, shareId)
-        await refreshShareLinks()
-      } catch {
-        setShareError(
-          t(
-            "playground:header.shareRevokeError",
-            "Unable to revoke share link."
-          ) as string
-        )
+        const revoked = await runShareRequest((chatId, options) => tldwClient.revokeConversationShareLink(chatId, shareId, options))
+        if (revoked === null || !shareContextIsCurrent()) return
+        if (!revoked?.success || revoked.share_id !== shareId) throw new Error("The share revocation was not acknowledged")
+        const revokedAt = new Date().toISOString()
+        setShareLinks((current) => current.map((link) => link.id === shareId
+          ? { ...link, revoked_at: revokedAt, token: null, share_path: null }
+          : link))
+        void refreshShareLinks()
+      } catch (error) {
+        if (modalIsCurrent()) setShareError(describeChatShareLinkRequestError(error, t, "revoke"))
       } finally {
-        setShareRevokeLoadingId(null)
+        if (shareContextIsCurrent()) setShareRevokeLoadingId(null)
       }
     },
-    [refreshShareLinks, serverChatId, t]
+    [refreshShareLinks, runShareRequest, shareContextIsCurrent, shareRevokeLoadingId, t]
   )
 
-  const shareButtonDisabled =
-    temporaryChat || !serverChatId || (isChatRoute && historyId === "temp")
+  const shareButtonDisabled = !shareContextIsCurrent()
 
   return (
     <>
@@ -452,7 +513,7 @@ export const Header: React.FC<Props> = ({
         persistenceKind={persistenceKind}
         parentChatTitle={forkParent?.title ?? null}
         onOpenParentChat={forkParent ? () => navigate(buildServerChatPath(forkParent.id)) : undefined}
-        onExportChat={savedChatId ? (format) => void exportOpenChat(format) : undefined}
+        onExportChat={shareChatId ? (format) => void exportOpenChat(format) : undefined}
         onEditFolders={savedChatId ? () => void openFolderPicker() : undefined}
         shortcutsExpanded={headerShortcutsExpanded}
         onToggleShortcuts={toggleHeaderShortcuts}
@@ -480,7 +541,7 @@ export const Header: React.FC<Props> = ({
       ) : null}
       {titleReady && titleFailure?.owner === titleOwner && headerActionPolicy.showChatTitle ? (
         <div role="alert" className="px-3 py-1 text-sm text-danger">
-          {t("playground:header.titleSaveError", "Could not rename this conversation.")}{" "}
+          {titleFailure.feedback}{" "}
           <button type="button" className="underline" onClick={() => {
             setTitleEdit(titleFailure)
             setTitleFailure(null)
@@ -507,7 +568,7 @@ export const Header: React.FC<Props> = ({
       ) : null}
       <Modal
         open={shareModalOpen}
-        onCancel={() => setShareModalOpen(false)}
+        onCancel={closeShareModal}
         title={t("playground:header.shareModalTitle", "Share conversation")}
         destroyOnHidden
         footer={null}
@@ -599,6 +660,12 @@ export const Header: React.FC<Props> = ({
               {shareError}
             </div>
           ) : null}
+          {manualShareLink && (
+            <label className="flex flex-col gap-1 text-xs text-text-muted">
+              {t("common:requestError.chatShareManualCopyLabel", "Share link to copy")}
+              <Input readOnly value={manualShareLink.url} onFocus={(event) => event.target.select()} />
+            </label>
+          )}
           <div className="space-y-2 rounded-md border border-border bg-surface2/60 px-2 py-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-text">
@@ -609,12 +676,17 @@ export const Header: React.FC<Props> = ({
                   count: activeShareCount
                 })}
               </span>
+              <Button size="small" disabled={shareLinksLoading} onClick={() => void refreshShareLinks()}>
+                {shareListError ? t("common:retry", "Retry") : t("common:refresh", "Refresh")}
+              </Button>
             </div>
-            {shareLinksLoading ? (
-              <p className="text-xs text-text-muted">
+            {shareListError && <div role="alert" className="text-xs text-danger">{shareListError}</div>}
+            {shareLinksLoading && (
+              <p role="status" className="text-xs text-text-muted">
                 {t("common:loading.title", "Loading...")}
               </p>
-            ) : shareLinks.length === 0 ? (
+            )}
+            {shareLinks.length === 0 ? !shareLinksLoading && !shareListError && (
               <p className="text-xs text-text-muted">
                 {t(
                   "playground:header.shareEmpty",
@@ -669,7 +741,7 @@ export const Header: React.FC<Props> = ({
                           <Button
                             size="small"
                             onClick={() => void handleCopyShareLink(link)}
-                            disabled={!active}
+                            disabled={!active || shareRevokeLoadingId === link.id}
                             data-testid={`chat-share-copy-${link.id}`}
                           >
                             {copiedShareId === link.id
@@ -681,7 +753,7 @@ export const Header: React.FC<Props> = ({
                           size="small"
                           danger
                           onClick={() => void handleRevokeShareLink(link.id)}
-                          disabled={!active}
+                          disabled={!active || shareRevokeLoadingId !== null}
                           loading={shareRevokeLoadingId === link.id}
                           data-testid={`chat-share-revoke-${link.id}`}
                         >
@@ -695,7 +767,7 @@ export const Header: React.FC<Props> = ({
             )}
           </div>
           <div className="flex justify-end">
-            <Button onClick={() => setShareModalOpen(false)}>
+            <Button onClick={closeShareModal}>
               {t("common:close", "Close")}
             </Button>
           </div>

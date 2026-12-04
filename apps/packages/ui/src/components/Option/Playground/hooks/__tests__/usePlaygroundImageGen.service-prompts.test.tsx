@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { ImageBackendConfigMap } from "@/services/image-generation"
 import type { ChatSubmitResult } from "@/hooks/chat/chat-action-utils"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { usePlaygroundImageGen } from "../usePlaygroundImageGen"
 
 const mocks = vi.hoisted(() => ({
@@ -216,6 +217,10 @@ describe("usePlaygroundImageGen Service Prompts", () => {
 
     expect(mocks.createChatCompletion).not.toHaveBeenCalled()
     expect(result.current.imagePromptRefineCandidate).toBe("")
+    expect(mocks.notificationError).toHaveBeenCalledWith({
+      message: "Prompt refinement failed",
+      description: "Could not load prompt refinement settings. Try again."
+    })
     expect(mocks.releaseSnapshot).toHaveBeenCalledOnce()
   })
 
@@ -235,9 +240,9 @@ describe("usePlaygroundImageGen Service Prompts", () => {
     expect(mocks.releaseSnapshot).toHaveBeenCalledOnce()
   })
 
-  it("preserves ordinary provider error reporting without committing a candidate", async () => {
+  it("gives retry guidance for a rate-limited refinement and keeps the prompt", async () => {
     mocks.createChatCompletion.mockRejectedValueOnce(
-      new Error("Provider unavailable")
+      Object.assign(new Error("provider_limit at https://image.example/internal"), { status: 429 })
     )
     const { result } = prepareHook()
 
@@ -246,9 +251,10 @@ describe("usePlaygroundImageGen Service Prompts", () => {
     })
 
     expect(result.current.imagePromptRefineCandidate).toBe("")
+    expect(result.current.imageGeneratePrompt).toBe("Portrait of Lana in neon rain.")
     expect(mocks.notificationError).toHaveBeenCalledWith({
       message: "Prompt refinement failed",
-      description: "Provider unavailable"
+      description: "Could not refine the image prompt. Wait a moment and try again."
     })
     expect(mocks.releaseSnapshot).toHaveBeenCalledOnce()
   })
@@ -343,6 +349,20 @@ describe("image send completion ownership", () => {
       await pending;
     });
     expect(mocks.notificationError).not.toHaveBeenCalled();
+  });
+  it("explains a refused generation request and keeps the modal prompt", async () => {
+    const view = setup(async () => {
+      throw createServicePromptScopeChangedError("request_config_scope_changed");
+    });
+
+    await act(async () => { await view.result.current.submitImageGenerateModal(); });
+
+    expect(mocks.notificationError).toHaveBeenCalledWith({
+      message: "Error",
+      description: "Image generation request failed. The active server or account changed. Reopen the page and try again."
+    });
+    expect(view.result.current.imageGenerateModalOpen).toBe(true);
+    expect(view.result.current.imageGeneratePrompt).toBe("Original image");
   });
   it.each(["failed", "skipped"] as const)(
     "keeps the current modal available after %s",
@@ -490,7 +510,10 @@ describe("image modal asynchronous lifetime", () => {
       expect(read).toHaveBeenCalledWith("imageBackendConfigs")
       expect(view.result.current.imageGenerateWidth).toBe(384)
       expect(view.result.current.imageGenerateNegativePrompt).toBe("Keep")
-      expect(mocks.notificationError).toHaveBeenCalledWith({ message: "Image settings unavailable", description: "Saved settings unavailable" })
+      expect(mocks.notificationError).toHaveBeenCalledWith({
+        message: "Image settings unavailable",
+        description: "Could not load saved image settings. Your current settings were kept."
+      })
     } finally { read.mockRestore() }
   })
 
