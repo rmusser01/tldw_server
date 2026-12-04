@@ -36,7 +36,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -3248,6 +3248,118 @@ class UnifiedAuditService:
             logger.error(f"Failed to count audit events: {e}")
             raise AuditReadError("Failed to count audit events") from e
 
+    @staticmethod
+    def _deserialize_export_row(row: dict[str, Any]) -> dict[str, Any]:
+        def _maybe_load_json(value: Any) -> Any:
+            if value is None or isinstance(value, (dict, list)):
+                return value
+            if isinstance(value, str):
+                try:
+                    return json.loads(value)
+                except _AUDIT_NONCRITICAL_EXCEPTIONS:
+                    return value
+            return value
+
+        out = dict(row)
+        out["metadata"] = _maybe_load_json(out.get("metadata"))
+        out["compliance_flags"] = _maybe_load_json(out.get("compliance_flags"))
+        return out
+
+    async def _write_json_export_file(
+        self,
+        *,
+        file_path: Union[str, Path],
+        fmt: str,
+        fetch_chunk: Callable[..., Awaitable[list[dict[str, Any]]]],
+        chunk_size: int,
+        max_rows: Optional[int],
+    ) -> int:
+        p = Path(file_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        is_jsonl = fmt == "jsonl"
+        cursor_ts = None
+        cursor_event_id = None
+        written = 0
+        with p.open("w", encoding="utf-8") as f:
+            if not is_jsonl:
+                f.write("[")
+            first = True
+            while True:
+                rows = await fetch_chunk(
+                    limit=chunk_size,
+                    cursor_ts=cursor_ts,
+                    cursor_event_id=cursor_event_id,
+                )
+                if not rows:
+                    break
+                for r in rows:
+                    if max_rows is not None and written >= max_rows:
+                        break
+                    serialized = json.dumps(self._deserialize_export_row(r), ensure_ascii=False)
+                    if is_jsonl:
+                        f.write(serialized + "\n")
+                    else:
+                        if not first:
+                            f.write(",")
+                        f.write(serialized)
+                        first = False
+                    written += 1
+                cursor_ts, cursor_event_id = self._cursor_from_row(rows[-1])
+                if (
+                    len(rows) < chunk_size
+                    or cursor_ts is None
+                    or cursor_event_id is None
+                    or (max_rows is not None and written >= max_rows)
+                ):
+                    break
+            if not is_jsonl:
+                f.write("]")
+        return written
+
+    async def _export_buffered_events(
+        self,
+        *,
+        base_query: str,
+        params: list[Any],
+        fmt: str,
+        chunk_size: int,
+        row_limit: int,
+        include_total: bool,
+        csv_headers: list[str],
+    ) -> Union[str, BufferedAuditExport]:
+        # SQLite LIMIT accepts signed 64-bit integers.
+        sql_limit = min(row_limit + int(include_total), 2**63 - 1)
+        query = "SELECT * " + base_query + " ORDER BY timestamp DESC, event_id DESC LIMIT ?"
+        rows = []
+        try:
+            async with self._read_db() as db:
+                if include_total:
+                    await db.execute("BEGIN")
+                async with db.execute(query, [*params, sql_limit]) as cursor:
+                    while chunk := await cursor.fetchmany(chunk_size):
+                        rows.extend(dict(row) for row in chunk)
+                total = len(rows)
+                if total > row_limit:
+                    rows.pop()
+                    async with db.execute("SELECT COUNT(*) " + base_query, params) as cursor:
+                        total = (await cursor.fetchone())[0]
+        except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
+            raise AuditReadError("Failed to read buffered audit export") from exc
+
+        if fmt == "json":
+            content = json.dumps([self._deserialize_export_row(row) for row in rows], ensure_ascii=False)
+        elif fmt == "jsonl":
+            content = "\n".join(json.dumps(self._deserialize_export_row(row), ensure_ascii=False) for row in rows)
+        else:
+            buf = StringIO()
+            writer = csv.DictWriter(buf, fieldnames=csv_headers, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(_neutralize_csv_row(row) for row in rows)
+            content = buf.getvalue()
+        if include_total:
+            return BufferedAuditExport(content=content, row_limit=row_limit, total_count=total)
+        return content
+
     async def export_events(
         self,
         *,
@@ -3319,24 +3431,7 @@ class UnifiedAuditService:
 
         # Fixed CSV header schema for consistency across export paths
         CSV_HEADERS: list[str] = list(self._csv_headers)
-
-        def _maybe_load_json(value: Any) -> Any:
-            if value is None:
-                return None
-            if isinstance(value, (dict, list)):
-                return value
-            if isinstance(value, str):
-                try:
-                    return json.loads(value)
-                except _AUDIT_NONCRITICAL_EXCEPTIONS:
-                    return value
-            return value
-
-        def _deserialize_row(row: dict[str, Any]) -> dict[str, Any]:
-            out = dict(row)
-            out["metadata"] = _maybe_load_json(out.get("metadata"))
-            out["compliance_flags"] = _maybe_load_json(out.get("compliance_flags"))
-            return out
+        _deserialize_row = self._deserialize_export_row
 
         base_query, params = self._build_events_query(
             start_time=start_time,
@@ -3494,110 +3589,29 @@ class UnifiedAuditService:
                     yield "]"
             return _json_streamer()
 
-        # JSON file-path export: stream directly to file to avoid prefetch
-        if fmt == "json" and file_path is not None:
-            p = Path(file_path)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            cursor_ts = None
-            cursor_event_id = None
-            written = 0
-            with p.open("w", encoding="utf-8") as f:
-                f.write("[")
-                first = True
-                while True:
-                    rows = await _fetch_chunk(
-                        limit=chunk_size,
-                        cursor_ts=cursor_ts,
-                        cursor_event_id=cursor_event_id,
-                    )
-                    if not rows:
-                        break
-                    for r in rows:
-                        if max_rows is not None and written >= max_rows:
-                            break
-                        if not first:
-                            f.write(",")
-                        f.write(json.dumps(_deserialize_row(r), ensure_ascii=False))
-                        written += 1
-                        first = False
-                    cursor_ts, cursor_event_id = self._cursor_from_row(rows[-1])
-                    if (
-                        len(rows) < chunk_size
-                        or cursor_ts is None
-                        or cursor_event_id is None
-                        or (max_rows is not None and written >= max_rows)
-                    ):
-                        break
-                f.write("]")
-            return written
-
-        # JSONL file-path export: stream directly to file to avoid prefetch
-        if fmt == "jsonl" and file_path is not None:
-            p = Path(file_path)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            cursor_ts = None
-            cursor_event_id = None
-            written = 0
-            with p.open("w", encoding="utf-8") as f:
-                while True:
-                    rows = await _fetch_chunk(
-                        limit=chunk_size,
-                        cursor_ts=cursor_ts,
-                        cursor_event_id=cursor_event_id,
-                    )
-                    if not rows:
-                        break
-                    for r in rows:
-                        if max_rows is not None and written >= max_rows:
-                            break
-                        f.write(json.dumps(_deserialize_row(r), ensure_ascii=False) + "\n")
-                        written += 1
-                    cursor_ts, cursor_event_id = self._cursor_from_row(rows[-1])
-                    if (
-                        len(rows) < chunk_size
-                        or cursor_ts is None
-                        or cursor_event_id is None
-                        or (max_rows is not None and written >= max_rows)
-                    ):
-                        break
-            return written
+        # JSON/JSONL file-path export: stream directly to file to avoid prefetch
+        if fmt in {"json", "jsonl"} and file_path is not None:
+            return await self._write_json_export_file(
+                file_path=file_path,
+                fmt=fmt,
+                fetch_chunk=_fetch_chunk,
+                chunk_size=chunk_size,
+                max_rows=max_rows,
+            )
 
         # The remaining path is buffered and always has a cap. Read one extra
         # row only for callers requesting the total. A deferred read transaction
         # pins the same SQLite snapshot for the optional count, even under WAL.
         row_limit = max_rows if max_rows is not None else self.non_stream_max_rows
-        # SQLite LIMIT accepts signed 64-bit integers.
-        sql_limit = min(row_limit + int(include_total), 2**63 - 1)
-        query = "SELECT * " + base_query + " ORDER BY timestamp DESC, event_id DESC LIMIT ?"
-        rows = []
-        try:
-            async with self._read_db() as db:
-                if include_total:
-                    await db.execute("BEGIN")
-                async with db.execute(query, [*params, sql_limit]) as cursor:
-                    while chunk := await cursor.fetchmany(chunk_size):
-                        rows.extend(dict(row) for row in chunk)
-                total = len(rows)
-                if total > row_limit:
-                    rows.pop()
-                    async with db.execute("SELECT COUNT(*) " + base_query, params) as cursor:
-                        total = (await cursor.fetchone())[0]
-        except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
-            raise AuditReadError("Failed to read buffered audit export") from exc
-
-        if fmt == "json":
-            content = json.dumps([_deserialize_row(row) for row in rows], ensure_ascii=False)
-        elif fmt == "jsonl":
-            content = "\n".join(json.dumps(_deserialize_row(row), ensure_ascii=False) for row in rows)
-        else:
-            buf = StringIO()
-            writer = csv.DictWriter(buf, fieldnames=CSV_HEADERS, extrasaction="ignore")
-            writer.writeheader()
-            writer.writerows(_neutralize_csv_row(row) for row in rows)
-            content = buf.getvalue()
-        if include_total:
-            return BufferedAuditExport(content=content, row_limit=row_limit, total_count=total)
-        return content
+        return await self._export_buffered_events(
+            base_query=base_query,
+            params=params,
+            fmt=fmt,
+            chunk_size=chunk_size,
+            row_limit=row_limit,
+            include_total=include_total,
+            csv_headers=CSV_HEADERS,
+        )
 
     def _determine_category(self, event_type: AuditEventType | str) -> AuditEventCategory:
         """Auto-determine category from event type."""

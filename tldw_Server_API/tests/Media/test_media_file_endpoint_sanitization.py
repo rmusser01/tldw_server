@@ -93,7 +93,7 @@ async def test_media_range_download_header_uses_basename(monkeypatch, mime, disp
         yield b"12345"
 
     storage = SimpleNamespace(exists=AsyncMock(return_value=True), retrieve_stream=data)
-    monkeypatch.setattr(file_mod._Storage, "get_storage_backend", lambda: storage)
+    monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: storage)
     response = await file_mod.get_media_file(7, "original", "bytes=1-3", None, db, SimpleNamespace(id=1))
     assert response.status_code == 206
     assert b"".join([chunk async for chunk in response.body_iterator]) == b"234"

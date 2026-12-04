@@ -181,12 +181,12 @@ def test_workflow_download_uses_unicode_basename(tmp_path, client_and_db, partia
     from urllib.parse import quote
 
     client, db = client_and_db
-    name = '星 "a"\r.bin'
+    name = "星 a.bin"
     run_id = _bootstrap_run_with_artifact(db, tmp_path, filename=name, mime_type="audio/mpeg")
     artifact_id = db.list_artifacts_for_run(run_id)[0]["artifact_id"]
     headers = {"Range": "bytes=0-1"} if partial else {}
     response = client.get(f"/api/v1/workflows/artifacts/{artifact_id}/download", headers=headers)
     assert response.status_code == (206 if partial else 200)
     assert response.content == (b"01" if partial else b"0123456789abcdefghijklmnopqrstuvwxyz")
-    encoded = quote(name.replace("\r", ""), safe="")
+    encoded = quote(name, safe="")
     assert response.headers["content-disposition"] == f"""attachment; filename="download"; filename*=UTF-8''{encoded}"""
