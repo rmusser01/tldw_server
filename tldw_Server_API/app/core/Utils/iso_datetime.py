@@ -35,4 +35,13 @@ def parse_iso_utc(value: Any) -> datetime | None:
         return None
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+    try:
+        return parsed.astimezone(timezone.utc)
+    except OverflowError:
+        return None
+
+
+def utc_iso_sort_key(value: Any) -> str | None:
+    """Return a sortable UTC instant retaining all six fractional-second digits."""
+    parsed = parse_iso_utc(value)
+    return parsed.isoformat(timespec="microseconds") if parsed is not None else None
