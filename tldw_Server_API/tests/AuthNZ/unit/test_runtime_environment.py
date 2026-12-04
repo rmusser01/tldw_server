@@ -32,6 +32,19 @@ _POSTGRES_URL = "postgresql://tldw_user:pw@localhost:5432/tldw_users"
 _JWT_TEMPLATE = "CHANGE_ME_TO_SECURE_RANDOM_KEY_MIN_32_CHARS"
 
 
+class _CaseInsensitiveEnvironment(dict[str, str]):
+    """Model Windows environment lookup without changing the host platform."""
+
+    def __contains__(self, key: object) -> bool:
+        return isinstance(key, str) and any(candidate.casefold() == key.casefold() for candidate in self)
+
+    def get(self, key: str, default: str | None = None) -> str | None:
+        return next(
+            (value for candidate, value in self.items() if candidate.casefold() == key.casefold()),
+            default,
+        )
+
+
 def _raises(build: Callable[[], Any]) -> bool:
     """True when ``build`` refuses with a production-specific ValueError."""
     try:
@@ -123,9 +136,7 @@ def _settings_refuses_weak_single_user_key() -> bool:
 
 
 def _settings_refuses_jwt_template() -> bool:
-    return _raises(
-        lambda: _settings(AUTH_MODE="multi_user", JWT_SECRET_KEY=_JWT_TEMPLATE, DATABASE_URL=_POSTGRES_URL)
-    )
+    return _raises(lambda: _settings(AUTH_MODE="multi_user", JWT_SECRET_KEY=_JWT_TEMPLATE, DATABASE_URL=_POSTGRES_URL))
 
 
 CALLERS: dict[str, Callable[[], bool]] = {
@@ -205,15 +216,25 @@ def test_every_caller_agrees_the_runtime_is_not_production(
 
 @pytest.mark.parametrize("key", ("tldw_production", "TLDW_PRODUCTION"))
 @pytest.mark.parametrize("value", ("1", "true", "yes", "on"))
-def test_production_flag_keys_also_accept_truthy_values(
-    neutral_env: pytest.MonkeyPatch, key: str, value: str
-) -> None:
+def test_production_flag_keys_also_accept_truthy_values(neutral_env: pytest.MonkeyPatch, key: str, value: str) -> None:
     from tldw_Server_API.app.core.testing import runtime_environment
 
     neutral_env.setenv(key, value)
 
     assert runtime_environment().is_production is True
-    assert runtime_environment().source_key == key
+    # Windows aliases both spellings; the detector reports its first matching key.
+    expected_key = "tldw_production" if key == "TLDW_PRODUCTION" and "tldw_production" in os.environ else key
+    assert runtime_environment().source_key == expected_key
+    # An explicitly case-sensitive mapping must retain the exact supplied key.
+    assert runtime_environment({key: value}).source_key == key
+
+
+@pytest.mark.parametrize("value", ("1", "true", "yes", "on"))
+def test_truthy_provenance_with_windows_environment_lookup(neutral_env: pytest.MonkeyPatch, value: str) -> None:
+    """Run the original flag contract with case-insensitive OS lookup semantics."""
+    with neutral_env.context() as modeled_env:
+        modeled_env.setattr(os, "environ", _CaseInsensitiveEnvironment())
+        test_production_flag_keys_also_accept_truthy_values(modeled_env, "TLDW_PRODUCTION", value)
 
 
 def test_runtime_environment_sees_env_changes_without_a_cache_reset(neutral_env: pytest.MonkeyPatch) -> None:

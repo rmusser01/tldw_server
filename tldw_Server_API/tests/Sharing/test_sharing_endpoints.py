@@ -203,7 +203,7 @@ async def test_shared_with_me_uses_authoritative_active_share_listing(
         workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             events.append(f"workspace:{workspace_id}")
-            return {"name": "Authoritative workspace"}
+            return {"id": workspace_id, "name": "Authoritative workspace"}
 
     async def _owner_db(owner_user_id: int):
         events.append(f"owner-db:{owner_user_id}")

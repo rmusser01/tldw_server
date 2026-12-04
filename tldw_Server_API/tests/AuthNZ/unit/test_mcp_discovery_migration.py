@@ -38,7 +38,9 @@ def test_upgrade_preserves_external_server_and_adds_nullable_discovery(tmp_path,
 def test_discovery_migration_follows_existing_versions_without_collisions():
     versions = [migration.version for migration in get_authnz_migrations()]
     assert versions == sorted(set(versions))  # nosec B101 -- duplicate IDs can skip or corrupt a real upgrade.
-    assert versions[-10:] == [101, 102, 103, 104, 105, 106, 107, 108, 109, 110]  # nosec B101 -- preserve admin, native quota, semantic and provider migrations before MCP discovery.
+    assert [version for version in versions if 101 <= version <= 110] == list(
+        range(101, 111)
+    )  # nosec B101 -- Preserve the complete historical chain as later migrations are registered.
 
 
 @pytest.mark.parametrize("has_server_table", [True, False], ids=["with-mcp", "without-mcp"])
@@ -74,8 +76,12 @@ def test_old_owned_104_upgrades_usage_attribution_without_losing_discovery(tmp_p
     old_manager.migrate()
     with sqlite3.connect(path) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(llm_usage_log)")}
-        assert "credential_source" not in columns  # nosec B101 -- The fixture is a real pre-attribution owned104 database.
-        assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 104  # nosec B101 -- Migration selection must encounter the historical ID collision.
+        assert (
+            "credential_source" not in columns
+        )  # nosec B101 -- The fixture is a real pre-attribution owned104 database.
+        assert (
+            conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 104
+        )  # nosec B101 -- Migration selection must encounter the historical ID collision.
         before = conn.execute("SELECT request_id, provider, model, total_tokens FROM llm_usage_log").fetchall()
         server_before = conn.execute("SELECT * FROM mcp_external_servers").fetchall() if has_server_table else None
 
@@ -83,15 +89,28 @@ def test_old_owned_104_upgrades_usage_attribution_without_losing_discovery(tmp_p
     ensure_authnz_tables(path)
     with sqlite3.connect(path) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(llm_usage_log)")}
-        assert "credential_source" in columns  # nosec B101 -- Real upgrade must reconcile skipped upstream104, even without an MCP table.
+        assert (
+            "credential_source" in columns
+        )  # nosec B101 -- Real upgrade must reconcile skipped upstream104, even without an MCP table.
         after = conn.execute("SELECT request_id, provider, model, total_tokens FROM llm_usage_log").fetchall()
         assert after == before  # nosec B101 -- Existing usage facts cannot be rewritten during compatibility repair.
-        assert conn.execute("SELECT credential_source FROM llm_usage_log").fetchall() == [(None,)]  # nosec B101 -- Historical key ownership remains unknown.
+        assert conn.execute("SELECT credential_source FROM llm_usage_log").fetchall() == [
+            (None,)
+        ]  # nosec B101 -- Historical key ownership remains unknown.
         conn.execute(
             "INSERT INTO llm_usage_log (request_id, provider, model, total_tokens, credential_source) VALUES (?, ?, ?, ?, ?)",
             ("new-own-key-call", "openai", "retained-model", 5, "user"),
         )
-        assert conn.execute("SELECT credential_source FROM llm_usage_log WHERE request_id='new-own-key-call'").fetchone() == ("user",)  # nosec B101 -- New settlement writes can retain own-key attribution.
+        assert conn.execute(
+            "SELECT credential_source FROM llm_usage_log WHERE request_id='new-own-key-call'"
+        ).fetchone() == (
+            "user",
+        )  # nosec B101 -- New settlement writes can retain own-key attribution.
         if has_server_table:
-            assert conn.execute("SELECT * FROM mcp_external_servers").fetchall() == server_before  # nosec B101 -- Configuration, revision and real discovery history survive intact.
-        assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 110  # nosec B101 -- Normal registry 105-110 completes without renumbering incoming migrations.
+            assert (
+                conn.execute("SELECT * FROM mcp_external_servers").fetchall() == server_before
+            )  # nosec B101 -- Configuration, revision and real discovery history survive intact.
+        applied_versions = [row[0] for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
+        assert applied_versions == [
+            migration.version for migration in get_authnz_migrations()
+        ]  # nosec B101 -- The complete current registry applies without renumbering historical migrations.
