@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI
 
 from tldw_Server_API.app.api.v1.endpoints import voice_assistant
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.VoiceAssistant import db_helpers
@@ -31,8 +32,8 @@ async def voice(tmp_path, monkeypatch):
     router = VoiceCommandRouter(
         registry=registry, session_manager=sessions, parser=IntentParser(registry, llm_enabled=False),
     )
-    monkeypatch.setattr(voice_assistant._VoiceAssistant, "get_voice_command_router", lambda: router)
-    monkeypatch.setattr(voice_assistant._VoiceAssistant, "get_voice_command_registry", lambda: registry)
+    monkeypatch.setattr("tldw_Server_API.app.core.VoiceAssistant.get_voice_command_router", lambda: router)
+    monkeypatch.setattr("tldw_Server_API.app.core.VoiceAssistant.get_voice_command_registry", lambda: registry)
     action = AsyncMock(return_value=ActionResult(success=True, action_type=ActionType.LLM_CHAT, response_text="done"))
     monkeypatch.setattr(router, "_execute_llm_chat", action)
     app = FastAPI()
@@ -128,13 +129,18 @@ async def test_cancelled_request_finishes_queued_session_and_analytics_writes(vo
 @pytest.mark.parametrize("failure", ["registry", "persistence"])
 async def test_websocket_acknowledges_session_storage_separately_from_registry_refresh(voice, monkeypatch, failure):
     _, db, router = voice
-    monkeypatch.setattr(voice_assistant._VoiceAssistant, "get_voice_session_manager", lambda: router.session_manager)
-    monkeypatch.setattr(voice_assistant._ChaCha_Notes_DB_Deps, "get_chacha_db_for_user_id", AsyncMock(return_value=db))
-    monkeypatch.setattr(voice_assistant, "_authenticate_websocket", AsyncMock(return_value=1))
+    monkeypatch.setattr("tldw_Server_API.app.core.VoiceAssistant.get_voice_session_manager", lambda: router.session_manager)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id", AsyncMock(return_value=db)
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.AuthNZ.websocket_principal.resolve_ws_principal_first_frame",
+        AsyncMock(return_value=AuthPrincipal(kind="user", user_id=1)),
+    )
     if failure == "registry":
         monkeypatch.setattr(router.registry, "load_defaults", Mock(side_effect=RuntimeError("bad defaults")))
     else:
-        monkeypatch.setattr(voice_assistant, "save_voice_session", Mock(side_effect=OSError("private database path")))
+        monkeypatch.setattr("tldw_Server_API.app.core.VoiceAssistant.save_voice_session", Mock(side_effect=OSError("private database path")))
     socket = DummyWebSocket([{"type": "config"}])
 
     await voice_assistant.websocket_voice_assistant(socket)
