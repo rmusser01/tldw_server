@@ -290,30 +290,42 @@ def test_rag_batch_checkpoint_records_errors(client_with_overrides, monkeypatch,
     assert bad_entry.get("errors") == ["batch_query_failed"]
 
 
+def _configure_batch_billing_enforcement(monkeypatch, action: str):
+    """Enable active billing checks with a deterministic decision for batch RAG queries."""
+    from tldw_Server_API.app.api.v1.API_Deps import billing_deps
+    from tldw_Server_API.app.core.Billing.enforcement import EnforcementAction, LimitCheckResult
+
+    checked_limits: list[tuple[int, object, int]] = []
+
+    async def _billing_active() -> bool:
+        return True
+
+    async def _resolve_org(*_args, **_kwargs) -> int | None:
+        return None if action == "no_organization" else 7
+
+    async def _check_limit(org_id, category, *, requested_units):
+        checked_limits.append((org_id, category, requested_units))
+        return LimitCheckResult(
+            category.value, EnforcementAction(action), 9, 10, 90, message="Plan limit", retry_after=75
+        )
+
+    monkeypatch.setattr(billing_deps, "billing_checks_active", _billing_active)
+    monkeypatch.setattr(billing_deps, "_resolve_org_id", _resolve_org)
+    monkeypatch.setattr(billing_deps, "_allow_orgless_billing_access", lambda: False)
+    monkeypatch.setattr(billing_deps.get_billing_enforcer(), "check_limit", _check_limit)
+    return checked_limits
+
+
 @pytest.mark.parametrize(
     ("action", "expected_status"),
     [("soft_block", 402), ("hard_block", 429), ("warn", 200), ("no_organization", 403)],
 )
 def test_batch_billing_decision_precedes_query_execution(client_with_overrides, monkeypatch, action, expected_status):
     """The real billing check charges the batch size and its HTTP decision reaches the caller."""
-    from unittest.mock import AsyncMock
-
-    from tldw_Server_API.app.api.v1.API_Deps import billing_deps
-    from tldw_Server_API.app.core.Billing.enforcement import EnforcementAction, LimitCategory, LimitCheckResult
+    from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
     from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
 
-    async def check_limit(org_id, category, *, requested_units):
-        assert (org_id, category, requested_units) == (7, LimitCategory.RAG_QUERIES_DAY, 2)
-        return LimitCheckResult(
-            category.value, EnforcementAction(action), 9, 10, 90, message="Plan limit", retry_after=75
-        )
-
-    monkeypatch.setattr(billing_deps, "billing_checks_active", AsyncMock(return_value=True))
-    monkeypatch.setattr(
-        billing_deps, "_resolve_org_id", AsyncMock(return_value=None if action == "no_organization" else 7)
-    )
-    monkeypatch.setattr(billing_deps, "_allow_orgless_billing_access", lambda: False)
-    monkeypatch.setattr(billing_deps.get_billing_enforcer(), "check_limit", check_limit)
+    checked_limits = _configure_batch_billing_enforcement(monkeypatch, action)
 
     calls = []
 
@@ -325,6 +337,7 @@ def test_batch_billing_decision_precedes_query_execution(client_with_overrides, 
     response = client_with_overrides.post("/api/v1/rag/batch", json={"queries": ["alpha", "beta"]})
 
     assert response.status_code == expected_status, response.text
+    assert checked_limits == ([] if action == "no_organization" else [(7, LimitCategory.RAG_QUERIES_DAY, 2)])
     assert sorted(calls) == (["alpha", "beta"] if expected_status == 200 else [])
     body = response.json()
     if expected_status == 403:
