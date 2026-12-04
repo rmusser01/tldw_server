@@ -91,6 +91,7 @@ export interface PersonaCompanionEngine {
   completeAction(actionToken: number, succeeded: boolean): void
   videoActionPresented(generation: number, actionToken: number, presentation: PersonaVisualVideoPresentation): void
   videoActionRetrying(generation: number, actionToken: number): void
+  videoActionUsingFallback(generation: number, actionToken: number): void
   getSnapshot(): PersonaCompanionSnapshot
   subscribe(listener: () => void): () => void
   dispose(): void
@@ -893,6 +894,21 @@ export const createPersonaCompanionEngine = (
       currentAction.motion = undefined
       motionDueAt = null
       actionDueAt = now + PERSONA_VIDEO_FRAME_TIMEOUT_MS + VIDEO_END_GRACE_MS
+      settle()
+    },
+    videoActionUsingFallback(expectedGeneration, actionToken) {
+      if (disposed || expectedGeneration !== generation || currentAction?.token !== actionToken) {
+        diagnose({ event: "stale_generation", failureClass: "stale_action" })
+        return
+      }
+      if (!currentAction.video) return
+      const now = runtime.now()
+      if (actionDueAt === null || now >= actionDueAt) return
+      applyMotion(now)
+      currentAction.video = undefined
+      const duration = input.timing.actionDurationMs
+      actionDueAt = now + duration
+      startMotion(currentAction, now, duration)
       settle()
     },
     getSnapshot: () => snapshot,

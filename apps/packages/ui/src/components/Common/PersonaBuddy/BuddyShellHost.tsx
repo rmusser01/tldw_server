@@ -743,7 +743,8 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     react: companionReact,
     completeAction: completeCompanionAction,
     videoActionPresented,
-    videoActionRetrying
+    videoActionRetrying,
+    videoActionUsingFallback
   } = companion
   const dragInteractionIdentity = `${activePreferencePersonaId}:${visualPack?.id ?? ""}:${
     visualPack?.revision_number ?? visualPack?.version ?? ""
@@ -973,6 +974,10 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     if (rendererActionToken === null || companionGenerationRef.current !== rendererGeneration) return
     videoActionRetrying(rendererGeneration, rendererActionToken)
   }, [rendererActionToken, rendererGeneration, videoActionRetrying])
+  const handleVideoFallback = React.useCallback(() => {
+    if (rendererActionToken === null || companionGenerationRef.current !== rendererGeneration) return
+    videoActionUsingFallback(rendererGeneration, rendererActionToken)
+  }, [rendererActionToken, rendererGeneration, videoActionUsingFallback])
   const handleVisualFailure = React.useCallback(
     (error: PersonaVisualDiagnosticCode) => {
       if (companionGenerationRef.current !== rendererGeneration) return
@@ -1098,6 +1103,7 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
       onVisualRenderError={handleVisualRenderError}
       onVideoPresented={handleVideoPresented}
       onVideoRetry={handleVideoRetry}
+      onVideoFallback={handleVideoFallback}
       onVisualFailure={handleVisualFailure}
       onVisualComplete={handleVisualComplete}
       position={dockPosition}

@@ -44,6 +44,7 @@ type BuddyShellDockProps = {
   onVisualReady?: () => void
   onVideoPresented?: (presentation: PersonaVisualVideoPresentation) => void
   onVideoRetry?: () => void
+  onVideoFallback?: () => void
   onVisualFailure?: (error: PersonaVisualRenderError) => void
   onVisualComplete?: () => void
   position: PersonaBuddyShellPosition
@@ -87,6 +88,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
   onVisualReady,
   onVideoPresented,
   onVideoRetry,
+  onVideoFallback,
   onVisualFailure,
   onVisualComplete,
   position,
@@ -199,6 +201,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
               onReady={onVisualReady}
               onVideoPresented={onVideoPresented}
               onVideoRetry={onVideoRetry}
+              onVideoFallback={onVideoFallback}
               onFailure={onVisualFailure}
               onComplete={onVisualComplete}
             />

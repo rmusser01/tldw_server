@@ -2,9 +2,11 @@ import React from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import type {
-  PersonaVisualAsset,
-  PersonaVisualPack
+import {
+  asPersonaVisualCustomStateId,
+  type PersonaVideoManifest,
+  type PersonaVisualAsset,
+  type PersonaVisualPack
 } from "@/types/persona-visuals"
 
 import {
@@ -523,6 +525,54 @@ it("retries a retained same-state clip once and leaves the fallback visible afte
     reducedMotion={false} fallbackLabel="Migu" onFailure={failed} />)
   await act(async () => {})
   expect(play).toHaveBeenCalledTimes(2)
+})
+
+it("completes the raster action after a decode error and on another invocation of the corrupt clip", async () => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+  const pack = videoPack()
+  const onVideoFallback = vi.fn()
+  const onComplete = vi.fn()
+  const onFailure = vi.fn()
+  const action = (generation: number) => <PersonaVisualRendererHost pack={pack}
+    requestedState="idle" generation={generation} actionToken={generation}
+    reducedMotion={false} fallbackLabel="Migu" onVideoFallback={onVideoFallback}
+    onComplete={onComplete} onFailure={onFailure} />
+  const view = render(action(1))
+  await waitFor(() => expect(screen.getByTestId("persona-buddy-video")).toBeVisible())
+  await act(async () => { fireEvent.error(screen.getByTestId("persona-buddy-video")) })
+  expect(onVideoFallback).toHaveBeenCalledTimes(1)
+  await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+  expect(screen.getByRole("img", { name: "Migu" })).toBeVisible()
+
+  view.rerender(action(2))
+  await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(2))
+  expect(onVideoFallback).toHaveBeenCalledTimes(2)
+  expect(onFailure).not.toHaveBeenCalled()
+  expect(play).toHaveBeenCalledTimes(1)
+})
+
+it("reports a video-only action as failed while keeping the idle raster visible", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined)
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined)
+  const pack = videoPack()
+  const state = asPersonaVisualCustomStateId("reaction.click")
+  const manifest = pack.manifest as unknown as PersonaVideoManifest
+  manifest.states[state] = { animation_id: "idle" }
+  const onFailure = vi.fn()
+  const onVideoFallback = vi.fn()
+  const onComplete = vi.fn()
+  render(<PersonaVisualRendererHost pack={pack} requestedState={state} generation={1} actionToken={1}
+    reducedMotion={false} fallbackLabel="Migu" onVideoFallback={onVideoFallback}
+    onComplete={onComplete} onFailure={onFailure} />)
+  await waitFor(() => expect(screen.getByTestId("persona-buddy-video")).toBeVisible())
+  await act(async () => { fireEvent.error(screen.getByTestId("persona-buddy-video")) })
+  expect(onFailure).toHaveBeenCalledExactlyOnceWith("video_playback_failed")
+  expect(onVideoFallback).not.toHaveBeenCalled()
+  expect(onComplete).not.toHaveBeenCalled()
+  expect(screen.getByRole("img", { name: "Migu" })).toBeVisible()
 })
 
 it("reports a late native retry and the first frame of the resumed action", async () => {

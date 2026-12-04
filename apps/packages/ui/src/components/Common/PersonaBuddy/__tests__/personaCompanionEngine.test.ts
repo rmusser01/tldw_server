@@ -1182,6 +1182,26 @@ describe("createPersonaCompanionEngine", () => {
     expect(engine.getSnapshot()).toMatchObject({ requestedState: walk, facing: "left" })
   })
 
+  it("accepts raster completion for an exact video action that switched to fallback", () => {
+    const fake = createFakeCompanionRuntime()
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      behavior: { schema_version: 1, entries: [{ state: click, trigger: "click", category: "reaction" }] },
+      availableStates: [click],
+      videoDurations: { [click]: 2_000 }
+    }))
+    expect(engine.react("click")).toBe(true)
+    const { generation, actionToken } = engine.getSnapshot()
+    engine.videoActionUsingFallback(generation - 1, actionToken!)
+    completeActionToken(engine, actionToken!, true)
+    expect(engine.getSnapshot().actionToken).toBe(actionToken)
+
+    engine.videoActionUsingFallback(generation, actionToken!)
+    completeActionToken(engine, actionToken!, true)
+    expect(engine.getSnapshot().phase).toBe("idle")
+    expect(engine.react("click")).toBe(true)
+  })
+
   it("ends a late retry at its original retry deadline even after duplicate retry signals", () => {
     const fake = createFakeCompanionRuntime([0, 0])
     const engine = createPersonaCompanionEngine(fake.runtime)

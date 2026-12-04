@@ -8,7 +8,7 @@ import {
 import type { PersonaVideoAnimation, PersonaVisualAsset } from "@/types/persona-visuals"
 
 import { SpriteFrameRenderer } from "./SpriteFrameRenderer"
-import { getAssetsById, videoManifestFor } from "./personaVisualAssets"
+import { getAssetsById, resolveSpriteAnimationForState, videoManifestFor } from "./personaVisualAssets"
 import type { PersonaVisualRendererComponentProps } from "./personaVisualRenderers"
 import type { PersonaVisualVideoPresentation } from "./personaVisualTypes"
 import { probePersonaVideoAlpha, waitForPersonaVideoFrame } from "./personaVideoPlayback"
@@ -25,6 +25,7 @@ type Clip = {
 }
 
 const failureKey = (clip: Clip) => clip.actionToken === null ? clip.mediaKey : clip.key
+const corruptKey = (clip: Clip) => `${clip.packKey}:${clip.asset.id}`
 
 const waitForClipEnd = (video: HTMLVideoElement, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
@@ -156,6 +157,7 @@ const VideoLayer = ({
     style={{
       position: "absolute",
       inset: 0,
+      margin: "auto",
       width: "100%",
       height: "100%",
       objectFit: "contain",
@@ -176,6 +178,7 @@ export const VideoClipRenderer = (props: PersonaVisualRendererComponentProps) =>
   const [ready, setReady] = React.useState("")
   const [painted, setPainted] = React.useState<{ clip: Clip; visible: boolean } | null>(null)
   const [failed, setFailed] = React.useState<string | null>(null)
+  const [rasterAction, setRasterAction] = React.useState<string | null>(null)
   const [recovery, recover] = React.useReducer((count: number) => count + 1, 0)
   const corruptAssets = React.useRef(new Set<string>())
   const onReady = props.onReady
@@ -225,8 +228,22 @@ export const VideoClipRenderer = (props: PersonaVisualRendererComponentProps) =>
   const retained = desired?.actionToken === null && previous?.actionToken === null &&
     desired.mediaKey === previous.mediaKey ? previous : null
   const candidate = retained ?? desired
-  const allowed = candidate && failureKey(candidate) !== failed && !corruptAssets.current.has(candidate.asset.id)
-  const ownedLayer = !reducedMotion && allowed && (currentFallback || retained) ? candidate : null
+  const allowed = candidate && failureKey(candidate) !== failed && !corruptAssets.current.has(corruptKey(candidate))
+  const rasterSelected = rasterAction === transition
+  const failedVideoAction = !reducedMotion && actionToken !== null && desired !== null && !allowed
+  const hasRasterAction = Boolean(manifest && resolveSpriteAnimationForState(manifest.fallback_manifest, requestedState, false))
+  const { onVideoFallback, onFailure, onRenderError } = props
+  React.useEffect(() => {
+    if (!failedVideoAction || rasterSelected) return
+    setRasterAction(transition)
+    if (hasRasterAction) {
+      onVideoFallback?.()
+      onRenderError?.("video_playback_failed")
+    } else {
+      onFailure?.("video_playback_failed")
+    }
+  }, [failedVideoAction, hasRasterAction, onFailure, onRenderError, onVideoFallback, rasterSelected, transition])
+  const ownedLayer = !reducedMotion && !rasterSelected && allowed && (currentFallback || retained) ? candidate : null
   const ownedKey = ownedLayer?.key
   const ownedKeyRef = React.useRef<string>()
   React.useLayoutEffect(() => {
@@ -251,7 +268,7 @@ export const VideoClipRenderer = (props: PersonaVisualRendererComponentProps) =>
         onRenderError={props.onRenderError}
         onReady={onFallbackReady}
         onFailure={props.onFailure}
-        onComplete={!desired || reducedMotion ? props.onComplete : undefined}
+        onComplete={!desired || reducedMotion || (rasterSelected && hasRasterAction) ? props.onComplete : undefined}
       />
     </span>
     {layer && <VideoLayer
@@ -275,10 +292,10 @@ export const VideoClipRenderer = (props: PersonaVisualRendererComponentProps) =>
       }}
       onFailure={(corrupt) => {
         if (ownedKeyRef.current !== layer.key) return
-        if (corrupt) corruptAssets.current.add(layer.asset.id)
+        if (corrupt) corruptAssets.current.add(corruptKey(layer))
         setPainted(null)
         setFailed(failureKey(layer))
-        props.onFailure?.("video_playback_failed")
+        if (layer.actionToken === null) onFailure?.("video_playback_failed")
       }}
     />}
   </span>

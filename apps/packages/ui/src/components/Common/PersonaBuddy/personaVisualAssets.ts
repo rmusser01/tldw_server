@@ -60,7 +60,8 @@ type ResolvedAnimation = {
 
 export function resolveSpriteAnimationForState(
   manifest: PersonaVisualManifest,
-  visualState: PersonaVisualStateId
+  visualState: PersonaVisualStateId,
+  fallbackToIdle = true
 ): ResolvedAnimation | null {
   const seen = new Set<PersonaVisualStateId>()
   const resolve = (state: PersonaVisualStateId): ResolvedAnimation | null => {
@@ -75,5 +76,5 @@ export function resolveSpriteAnimationForState(
     }
     return null
   }
-  return resolve(visualState) ?? resolve("idle")
+  return resolve(visualState) ?? (fallbackToIdle ? resolve("idle") : null)
 }
