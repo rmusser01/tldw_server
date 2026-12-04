@@ -44,7 +44,7 @@ import { runChatExport } from "@/components/Common/chat-export-action"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { ConversationMenuButton } from "./ConversationMenuButton"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
-import { describeBatchUndoRequestError, UndoOutcomeError } from "@/utils/server-error-message"
+import { describeChatRestoreRequestErrors, UndoOutcomeError } from "@/utils/server-error-message"
 import {
   moveServerChatToTrash,
   readTabConversationTitle,
@@ -423,7 +423,7 @@ export const SidepanelChatSidebar = ({
           : t("sidepanel:multiSelect.restoreSuccess", "Chats restored.")
       const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : [])
       const remainingTitle = remaining.length === 1 && total > 1 ? remaining[0].label : undefined
-      const recovery = describeBatchUndoRequestError(errors, t, remainingTitle)
+      const recovery = describeChatRestoreRequestErrors(errors, t, { title: remainingTitle, undo: true })
       if (restoredCount === 0) throw new UndoOutcomeError(recovery)
       offerTabUndoRef.current(remaining, {
         partial: { restored: (partial?.restored ?? 0) + restoredCount, total, recovery }

@@ -52,7 +52,7 @@ import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { CHAT_RECENCY_GROUP_LABELS, groupChatsByRecency } from "./chat-history-groups"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
 import { removeLocalCopyOfServerChat } from "@/components/Sidepanel/Chat/tab-conversation-actions"
-import { describeBatchUndoRequestError, UndoOutcomeError } from "@/utils/server-error-message"
+import { describeChatRestoreRequestErrors, UndoOutcomeError } from "@/utils/server-error-message"
 
 const FolderPickerModal = React.lazy(
   () => import("@/components/Sidepanel/Chat/FolderPickerModal")
@@ -75,8 +75,8 @@ type TrashUndoTarget = {
   /** The chat that was open when it went to Trash; Undo reopens it. */
   reopenChatId?: string | null
   initiator?: Element | null
-  /** Set when an earlier Undo restored only part of the offer. */
-  partial?: { restored: number; total: number; recovery: string }
+  /** Confirmed progress when only part of the offer remains. */
+  partial?: { restored: number; total: number; recovery?: string }
 }
 
 interface ServerChatListProps {
@@ -570,7 +570,7 @@ export function ServerChatList({
     setOpenMenuFor(null)
     setRenamingChat(null)
     setEditingTopicChat(null)
-    setSelectedChatIds([])
+    if (!isTrashView) setSelectedChatIds([])
     setBulkFolderPickerOpen(false)
     setFolderChatId(null)
     setBulkTagPickerOpen(false)
@@ -578,6 +578,21 @@ export function ServerChatList({
     setIsBulkDeleting(false)
   }, [
     visibleReceipt,
+    isTrashView,
+    readOnly,
+    restoreRevision,
+    sourceSelectionRevision,
+    chatDraftRevision
+  ])
+  // Trash retains visible failed selections across a refetch of the same view.
+  React.useLayoutEffect(() => {
+    setSelectedChatIds([])
+  }, [
+    searchQuery,
+    chatTypeFilter,
+    currentPageSafe,
+    historyOwnerKey,
+    historyServerScopeKey,
     readOnly,
     restoreRevision,
     sourceSelectionRevision,
@@ -946,6 +961,43 @@ export function ServerChatList({
   const showTrashUndo = trashUndo.show
   const currentTrashUndo = trashUndo.current
   const offerTrashUndoRef = React.useRef<(target: TrashUndoTarget) => void>(() => undefined)
+  const trashUndoTargetRef = React.useRef<TrashUndoTarget | null>(null)
+
+  const getRestoreProgress = React.useCallback(
+    (restored: number, total: number) =>
+      t("common:chatSidebar.undoPartialRestored", {
+        defaultValue: "Restored {{restored}} of {{total}} chats.",
+        restored,
+        total
+      })
+        .replace("{{restored}}", String(restored))
+        .replace("{{total}}", String(total)),
+    [t]
+  )
+
+  const reconcileTrashUndo = React.useCallback((
+    action: ServerHistoryAction | undefined,
+    restored: readonly ServerChatHistoryItem[]
+  ) => {
+    const target = trashUndoTargetRef.current
+    // A narrowed offer still belongs to the original Move to Trash action.
+    if (!target || target.action !== action || !currentTrashUndo()) return
+    const restoredIds = new Set(restored.map((chat) => chat.id))
+    const remaining = target.chats.filter((chat) => !restoredIds.has(chat.id))
+    if (remaining.length === target.chats.length) return
+    if (remaining.length === 0) {
+      dismissTrashUndo()
+      return
+    }
+    offerTrashUndoRef.current({
+      ...target,
+      chats: remaining,
+      partial: {
+        restored: (target.partial?.restored ?? 0) + target.chats.length - remaining.length,
+        total: target.partial?.total ?? target.chats.length
+      }
+    })
+  }, [currentTrashUndo, dismissTrashUndo])
 
   // Undo right after Move to Trash restores the chats with the account that
   // trashed them, even though their rows have already left the visible list.
@@ -975,7 +1027,10 @@ export function ServerChatList({
       const remaining = chats.filter((_chat, index) => results[index]?.status !== "fulfilled")
       if (restored.length > 0)
         void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
-      if (currentTrashUndo() !== offer) return false
+      if (currentTrashUndo() !== offer) {
+        reconcileTrashUndo(action, restored)
+        return false
+      }
       const repinned = restored.map((chat) => chat.id).filter((id) => pinnedIds.has(id))
       if (repinned.length > 0)
         setPinnedChatIds((prev) => [
@@ -998,9 +1053,7 @@ export function ServerChatList({
       }
       const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : [])
       const remainingTitle = remaining.length === 1 && total > 1 ? remaining[0].title : undefined
-      const recovery = errors.every(isDictionaryVersionConflictError)
-        ? getChatVersionConflictMessage()
-        : describeBatchUndoRequestError(errors, t, remainingTitle)
+      const recovery = describeChatRestoreRequestErrors(errors, t, { title: remainingTitle, undo: true })
       if (restored.length === 0) throw new UndoOutcomeError(recovery)
       offerTrashUndoRef.current({
         ...target,
@@ -1009,7 +1062,7 @@ export function ServerChatList({
       })
       return undefined
     },
-    [accountStillCurrent, currentTrashUndo, dismissTrashUndo, getChatVersionConflictMessage, queryClient, selectServerChat, setPinnedChatIds, t]
+    [accountStillCurrent, currentTrashUndo, dismissTrashUndo, queryClient, reconcileTrashUndo, selectServerChat, setPinnedChatIds, t]
   )
 
   const offerTrashUndo = React.useCallback(
@@ -1019,13 +1072,7 @@ export function ServerChatList({
       const title = chats[0]?.title?.trim()
       let offerMessage: string
       if (partial) {
-        offerMessage = t("common:chatSidebar.undoPartialRestored", {
-          defaultValue: "Restored {{restored}} of {{total}} chats.",
-          restored: partial.restored,
-          total: partial.total
-        })
-          .replace("{{restored}}", String(partial.restored))
-          .replace("{{total}}", String(partial.total))
+        offerMessage = getRestoreProgress(partial.restored, partial.total)
       } else {
         offerMessage =
           count === 1 && title
@@ -1038,6 +1085,7 @@ export function ServerChatList({
                 count
               }).replace("{{count}}", String(count))
       }
+      trashUndoTargetRef.current = target
       showTrashUndo({
         key: chats.map((chat) => chat.id).join(","),
         message: offerMessage,
@@ -1052,7 +1100,7 @@ export function ServerChatList({
         }
       })
     },
-    [setChatTypeFilter, showTrashUndo, t, undoMoveToTrash]
+    [getRestoreProgress, setChatTypeFilter, showTrashUndo, t, undoMoveToTrash]
   )
   offerTrashUndoRef.current = offerTrashUndo
 
@@ -1113,36 +1161,31 @@ export function ServerChatList({
     async (chat: ServerChatHistoryItem) => {
       const action = captureAction([chat.id])
       if (!action) return
+      const undoAction = trashUndoTargetRef.current?.action
       try {
         await tldwClient.restoreChat(chat.id, {
           requestScope: action.requestScope,
           scope: { type: "global" },
           expectedVersion: chat.version ?? undefined
         })
-        if (!action.isCurrent()) return
-        dismissTrashUndo(chat.id)
-        queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
+      } catch (error) {
+        if (action.isCurrent()) {
+          message.error(describeChatRestoreRequestErrors([error], t, { title: chat.title }))
+        }
+        return
+      }
+      if (!accountStillCurrent(action)) return
+      if (action.isCurrent()) {
         message.success(
           t("common:chatRestored", {
             defaultValue: "Chat restored."
           })
         )
-      } catch (err) {
-        if (!action.isCurrent()) return
-        console.error("[ServerChatList] Failed to restore chat", {
-          error: err,
-          chatId: chat.id
-        })
-        message.error(
-          resolveChatMutationErrorMessage(
-            err,
-            "common:restoreChatError",
-            "Failed to restore chat."
-          )
-        )
       }
+      reconcileTrashUndo(undoAction, [chat])
+      void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
     },
-    [captureAction, dismissTrashUndo, queryClient, resolveChatMutationErrorMessage, t]
+    [accountStillCurrent, captureAction, queryClient, reconcileTrashUndo, t]
   )
 
   const handleHardDeleteChat = React.useCallback(
@@ -1359,6 +1402,7 @@ export function ServerChatList({
   const handleBulkRestore = React.useCallback(async () => {
     const action = captureAction(selectedConversationIds)
     if (!action) return
+    const undoAction = trashUndoTargetRef.current?.action
 
     setIsBulkDeleting(true)
     try {
@@ -1371,63 +1415,36 @@ export function ServerChatList({
           })
         )
       )
-      if (!action.isCurrent()) return
-      const restoredConversationIds = new Set<string>()
-      const failedConversationIds = new Set<string>()
-      results.forEach((result, index) => {
-        const chat = selectedChats[index]
-        if (!chat) return
-        if (result.status === "fulfilled") {
-          restoredConversationIds.add(chat.id)
-        } else {
-          failedConversationIds.add(chat.id)
+      if (!accountStillCurrent(action)) return
+      const restored = selectedChats.filter((_chat, index) => results[index].status === "fulfilled")
+      if (action.isCurrent()) {
+        if (restored.length > 0) {
+          const restoredIds = new Set(restored.map(({ id }) => id))
+          setSelectedChatIds((current) => current.filter((id) => !restoredIds.has(id)))
         }
-      })
-
-      const failureCount = failedConversationIds.size
-      if (failureCount === 0) {
-        message.success(
-          t("sidepanel:multiSelect.restoreSuccess", {
-            defaultValue: "Chats restored."
-          })
-        )
-      } else if (failureCount === selectedChats.length) {
-        message.error(
-          t("sidepanel:multiSelect.restoreFailed", {
-            defaultValue: "Unable to restore selected chats."
-          })
-        )
-      } else {
-        message.error(
-          t("sidepanel:multiSelect.restorePartial", {
-            defaultValue: "Some chats could not be restored."
-          })
-        )
+        const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : [])
+        if (errors.length === 0) {
+          message.success(t("sidepanel:multiSelect.restoreSuccess", { defaultValue: "Chats restored." }))
+        } else {
+          const failedChat = errors.length === 1
+            ? selectedChats.find((_chat, index) => results[index].status === "rejected")
+            : undefined
+          const recovery = describeChatRestoreRequestErrors(errors, t, { title: failedChat?.title })
+          if (restored.length > 0) {
+            message.warning(`${getRestoreProgress(restored.length, selectedChats.length)} ${recovery}`)
+          } else {
+            message.error(recovery)
+          }
+        }
       }
-
-      if (restoredConversationIds.size > 0) {
-        queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
+      if (restored.length > 0) {
+        reconcileTrashUndo(undoAction, restored)
+        void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
       }
-      setSelectedChatIds(
-        selectedChats
-          .map((chat) => chat.id)
-          .filter((id) => failedConversationIds.has(id))
-      )
-    } catch (error) {
-      if (!action.isCurrent()) return
-      console.error("[ServerChatList] Failed to bulk restore chats", {
-        error,
-        selectedCount: selectedChats.length
-      })
-      message.error(
-        t("sidepanel:multiSelect.restoreFailed", {
-          defaultValue: "Unable to restore selected chats."
-        })
-      )
     } finally {
       if (action.isCurrent()) setIsBulkDeleting(false)
     }
-  }, [captureAction, queryClient, selectedChats, selectedConversationIds, t])
+  }, [accountStillCurrent, captureAction, getRestoreProgress, queryClient, reconcileTrashUndo, selectedChats, selectedConversationIds, t])
 
   const handleBulkDelete = React.useCallback(async (kind: BulkDeleteKind, initiator?: Element | null) => {
     const action = managementAction.current
@@ -1969,7 +1986,7 @@ export function ServerChatList({
                   onClick={openBulkHardDeleteConfirm}
                   className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
                   disabled={
-                    readOnly || !freshResults || selectedChatIds.length === 0
+                    readOnly || !freshResults || selectedChatIds.length === 0 || isBulkDeleting
                   }>
                   <Trash2 className="size-3.5" />
                   {t("common:deletePermanently", "Delete permanently")}

@@ -1194,7 +1194,7 @@ export const chatRagMethods = {
         })
         return this.normalizeChatSummary(res)
       } catch (error) {
-        if (hasRetried || !this.isVersionConflictError(error)) {
+        if (hasRetried || isRequestConfigScopeChangedError(error) || !this.isVersionConflictError(error)) {
           throw error
         }
         const latestVersion = await this.getLatestChatVersion(cid, options)
