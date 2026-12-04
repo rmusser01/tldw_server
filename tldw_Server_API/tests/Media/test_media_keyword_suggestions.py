@@ -73,10 +73,11 @@ def test_keyword_suggestions_transfer_only_the_page(tmp_path, monkeypatch):
 )
 def test_keyword_suggestions_preserve_literal_substrings_and_native_order(engine, request, tmp_path):
     backend = None
-    if engine == "postgres":
-        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-    db = MediaDatabase(db_path=str(tmp_path / "keywords.db"), client_id="13516", backend=backend)
+    db = None
     try:
+        if engine == "postgres":
+            backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        db = MediaDatabase(db_path=str(tmp_path / "keywords.db"), client_id="13516", backend=backend)
         with _suggestion_client(db) as client:
             response = client.get("/api/v1/media/keywords")
             assert response.json() == {"keywords": []}
@@ -108,4 +109,7 @@ def test_keyword_suggestions_preserve_literal_substrings_and_native_order(engine
                 assert response.status_code == 200, response.text
                 assert response.json() == {"keywords": matches}, (engine, query)
     finally:
-        db.close_connection()
+        if db is not None:
+            db.close_connection()
+        if backend is not None:
+            backend.get_pool().close_all()
