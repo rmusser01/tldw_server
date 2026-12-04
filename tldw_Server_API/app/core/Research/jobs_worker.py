@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import os
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,7 +14,11 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchPhaseChangedError, ResearchSessionsDB
+from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
+    ResearchPhaseChangedError,
+    ResearchSessionRow,
+    ResearchSessionsDB,
+)
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
@@ -24,7 +29,10 @@ from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import
     start_llm_provider_override_refresh_service,
 )
 
-from .jobs import RESEARCH_DOMAIN, RESEARCH_QUEUE, handle_research_phase_job
+from .artifact_store import ResearchArtifactStore
+from .chat_handoff import deliver_research_chat_handoff
+from .handoff_authority import ResearchHandoffRejected
+from .jobs import RESEARCH_DOMAIN, RESEARCH_JOB_TYPE, RESEARCH_QUEUE, handle_research_phase_job
 from .phase_dispatch import read_phase_dispatch
 from .phase_jobs import (
     adopt_bound_legacy_dispatch,
@@ -45,6 +53,62 @@ class _ResearchPhaseAuthorityError(ValueError):
     """A retired phase must not retry or publish under a different Job lease."""
 
     retryable = False
+
+
+async def _finish_terminal_chat_handoff(
+    db: ResearchSessionsDB,
+    session: ResearchSessionRow,
+    job: dict[str, object],
+    outputs_dir: Path,
+    require_lease: Callable[[], None],
+) -> dict[str, object]:
+    """Replay completion delivery only for the exact still-leased packaging Job."""
+    payload = job.get("payload")
+    job_id = job.get("id")
+    if (
+        session.status != "completed"
+        or session.phase != "completed"
+        or session.control_state != "running"
+        or session.active_job_id is not None
+        or not session.phase_dispatch_json
+        or type(job_id) is not int
+        or job_id <= 0
+        or str(job.get("owner_user_id")) != session.owner_user_id
+        or (job.get("domain"), job.get("queue"), job.get("job_type"))
+        != (RESEARCH_DOMAIN, RESEARCH_QUEUE, RESEARCH_JOB_TYPE)
+        or not isinstance(payload, dict)
+        or payload.get("session_id") != session.id
+        or payload.get("phase") != "packaging"
+    ):
+        return {"obsolete": True}
+    dispatch = read_phase_dispatch(session.phase_dispatch_json)
+    if (
+        dispatch["phase"] != "packaging"
+        or not dispatch["job_uuid"]
+        or dispatch["job_uuid"] != job.get("uuid")
+        or payload.get("dispatch_id") != dispatch["dispatch_id"]
+        or not dispatch_matches_job(dispatch, job)
+    ):
+        return {"obsolete": True}
+    require_lease()
+    db.bind_phase_writer(session, require_lease)
+    handoff = db.get_terminal_chat_handoff(session, job_id=str(job_id))
+    if handoff is None:
+        return {"obsolete": True}
+    try:
+        await deliver_research_chat_handoff(
+            db=db,
+            artifact_store=ResearchArtifactStore(base_dir=outputs_dir, db=db),
+            session=session,
+            handoff=handoff,
+            job_id=str(job_id),
+            require_lease=require_lease,
+        )
+    except ResearchHandoffRejected as error:
+        current_receipt = db.get_terminal_chat_handoff(session, job_id=str(job_id))
+        if current_receipt is not None:
+            db.transition_terminal_chat_handoff(session, current_receipt, status="failed", last_error=str(error))
+    return {"session_id": session.id, "phase": session.phase}
 
 
 async def run_research_jobs_worker(
@@ -111,10 +175,11 @@ async def run_research_jobs_worker(
             raise _ResearchJobOwnerError("Research session does not belong to the job owner")
         with scoped_context(user_id=owner, is_admin=False):
 
-            def require_lease() -> None:
+            def require_lease(*, terminal: bool = False) -> None:
                 stored = manager.get_job(int(job["id"]), owner_user_id=str(owner))
                 if (
                     not stored
+                    or (terminal and (stored.get("cancel_requested_at") or stored.get("cancelled_at")))
                     or any(
                         stored.get(key) != job.get(key)
                         for key in (
@@ -141,6 +206,14 @@ async def run_research_jobs_worker(
                     raise _ResearchPhaseAuthorityError("research_phase_lease_lost")
 
             require_lease()
+            if session.status == "completed":
+                return await _finish_terminal_chat_handoff(
+                    db,
+                    session,
+                    job,
+                    output_path,
+                    lambda: require_lease(terminal=True),
+                )
             session = adopt_bound_legacy_dispatch(db, session, job)
             if not session.phase_dispatch_json:
                 return {"obsolete": True}
@@ -242,6 +315,15 @@ async def run_research_jobs_worker(
                 )
                 return result
             require_lease()
+            if current.status == "completed" and current.phase_dispatch_json and not result.get("obsolete"):
+                await _finish_terminal_chat_handoff(
+                    db,
+                    current,
+                    job,
+                    output_path,
+                    lambda: require_lease(terminal=True),
+                )
+                return result
             if result.get("retry_delivery"):
                 manager.release_job(
                     int(job["id"]),

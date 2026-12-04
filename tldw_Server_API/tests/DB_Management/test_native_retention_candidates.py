@@ -21,8 +21,9 @@ def setup(db, *, unavailable=False):
         data = value.model_dump(mode="json")
         data["asset_manifest"][0].update(representation="unavailable_v1", hash=None, fidelity_disposition="unavailable")
         value = request(data)
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
-        attempt = db.native_forks.claim_retention_attempt(owner(), value, conn=conn)
+        attempt = db.native_forks.claim_retention_attempt(owner(), value, admission=admission, conn=conn)
     return value, attempt.generation
 
 
@@ -185,11 +186,12 @@ def test_unchecked_scope_cannot_be_normalized_into_original_request(native_fork_
     malformed = value.model_copy(update={"scope": NativeScopeV1.model_construct(kind="global", workspace_id="foreign")})
     before = dict(db.execute_query("SELECT * FROM native_chat_operations").fetchone())
     with pytest.raises(ValueError):
+        admission = db.capture_chat_write_admission()
         with db.transaction() as conn:
             if boundary == "candidate":
                 reserve(db, malformed, generation, conn=conn)
             elif boundary == "reservation":
-                db.native_forks.reserve_retention_operation(owner(), malformed, conn=conn)
+                db.native_forks.reserve_retention_operation(owner(), malformed, admission=admission, conn=conn)
             else:
-                db.native_forks.claim_retention_attempt(owner(), malformed, conn=conn)
+                db.native_forks.claim_retention_attempt(owner(), malformed, admission=admission, conn=conn)
     assert candidate(db) is None and dict(db.execute_query("SELECT * FROM native_chat_operations").fetchone()) == before

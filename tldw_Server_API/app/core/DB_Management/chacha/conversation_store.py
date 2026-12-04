@@ -2633,7 +2633,7 @@ class ConversationStore:
                 base_query += " AND " + " AND ".join(filters)
             base_query += order_sql + pagination_sql
             params.extend(pagination_params)
-            cursor = self._ctx.execute_query(base_query, tuple(params))
+            cursor = self._ctx.execute_query(base_query, tuple(params), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
 
         date_expr = "c.created_at" if date_field == "created_at" else "COALESCE(NULLIF(c.last_modified,''), c.created_at)"

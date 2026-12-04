@@ -2017,11 +2017,16 @@ class MessageStore:
         )
         raise CharactersRAGDBError("Source-message projection failed.")
 
-    def get_message_conversation_id(self, message_id: str) -> str | None:
-        """Return the conversation_id for a message if it exists and is not deleted."""
-        query = "SELECT conversation_id FROM messages WHERE id = ? AND deleted = FALSE"
+    def get_message_conversation_id(
+        self, message_id: str, *, include_deleted: bool = False, conn: Any | None = None
+    ) -> str | None:
+        """Read the message's conversation ID without requiring its parent row."""
+        query = "SELECT conversation_id FROM messages WHERE id = ?"
+        if not include_deleted:
+            query += " AND deleted = FALSE"
         try:
-            cursor = self._ctx.execute_query(query, (message_id,))
+            execute = self._ctx.execute_query if conn is None else conn.execute
+            cursor = execute(query, (message_id,))
             row = cursor.fetchone()
             if not row:
                 return None

@@ -1373,3 +1373,15 @@ def test_postgres_policy_save_and_update_preserve_nonempty_quotas(migrated_runti
     owner_env = _runtime_env(prepare, _dsn(owner.config), backend="postgres", mode="multi_user")
     result = _run_runtime(prepare, owner_env, _CONNECTOR_POLICY_SAVE_SCRIPT)
     assert result["complete"], result  # nosec B101 -- actual PostgreSQL save and update contract.
+
+
+@pytest.mark.asyncio
+async def test_nonowner_pool_startup_refuses_damaged_dsr_catalog(migrated_startup):
+    """The serving DatabasePool requires the installed receipt guard before accepting work."""
+    owner, runtime_dir, env, _ids = migrated_startup
+    async with unmanaged_authnz_pg_connection(owner.config.pg_database) as conn:
+        await conn.execute("ALTER TABLE public.dsr_execution_receipts DISABLE TRIGGER dsr_execution_receipts_update_guard")
+    before = _startup_snapshot(owner)
+    result = _run_runtime(runtime_dir, env, _STARTUP_SCRIPT)
+    assert result == {"complete": False, "unexpected_error": "DatabaseError"}
+    assert _startup_snapshot(owner) == before

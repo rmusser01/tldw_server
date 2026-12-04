@@ -6589,6 +6589,7 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(109, "Add account security lock columns", migration_109_add_account_lock_columns),
         Migration(110, "Rebuild password_reset_tokens with token_hash", migration_110_rebuild_password_reset_tokens),
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
+        Migration(112, "Freeze DSR execution and retain chat subject pools", migration_112_create_dsr_execution_schema),
     ]
 
 
@@ -7045,3 +7046,13 @@ def migration_102_native_chat_quota_reservations(conn: sqlite3.Connection) -> No
     from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import native_quota_schema_statements
     for statement in native_quota_schema_statements(postgres=False):
         conn.execute(statement)
+
+
+def migration_112_create_dsr_execution_schema(conn: sqlite3.Connection) -> None:
+    """Install chat subject pools, backfill accounts once, and add frozen execution receipts."""
+    from .dsr_execution_schema import ensure_dsr_execution_schema_sqlite, verify_sqlite_migration_catalog
+    from .native_storage_schema import install_subject_pools_sqlite
+
+    install_subject_pools_sqlite(conn)
+    ensure_dsr_execution_schema_sqlite(conn)
+    verify_sqlite_migration_catalog(conn)

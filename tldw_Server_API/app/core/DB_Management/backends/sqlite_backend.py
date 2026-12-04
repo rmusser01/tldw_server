@@ -13,7 +13,7 @@ import threading
 import time
 import urllib.parse as _url
 import weakref
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -86,10 +86,32 @@ def _sqlite_allows_creation(db_path: str) -> bool:
     return mode not in {"rw", "ro"}
 
 
+class FileIdentitySQLiteConnection(sqlite3.Connection):
+    """Retain the physical file observed across opening a managed ChaCha handle."""
+
+    def __init__(self, database: str, *args: Any, **kwargs: Any) -> None:
+        path = _sqlite_file_path_from_uri(database) if kwargs.get("uri") else Path(database)
+        def identity() -> tuple[int, int] | None:
+            if path is not None:
+                try:
+                    stat = path.stat()
+                    return stat.st_dev, stat.st_ino
+                except (OSError, ValueError):
+                    pass
+            return None
+
+        before = identity()
+        super().__init__(database, *args, **kwargs)
+        after = identity()
+        # Untrackable or moving targets remain usable by ordinary SQLite callers.
+        # Frozen-owner recovery requires an exact stable identity.
+        self.file_identity = after if before in (None, after) else None
+
+
 class SQLiteConnectionPool(ConnectionPool):
     """SQLite-specific connection pool using thread-local storage."""
 
-    def __init__(self, db_path: str, config: DatabaseConfig):
+    def __init__(self, db_path: str, config: DatabaseConfig, *, open_existing: Callable[[], sqlite3.Connection | None] | None = None, verify_existing: Callable[[sqlite3.Connection], None] | None = None):
         """
         Initialize SQLite connection pool.
 
@@ -99,6 +121,8 @@ class SQLiteConnectionPool(ConnectionPool):
         """
         # Normalize to absolute path to avoid CWD-related open errors under tests.
         # Detect in-memory/URI databases and avoid path resolution.
+        self._open_existing = open_existing
+        self._verify_existing = verify_existing
         self._is_memory, self._use_uri = _classify_sqlite_path(db_path)
         try:
             if self._is_memory or self._use_uri:
@@ -148,12 +172,15 @@ class SQLiteConnectionPool(ConnectionPool):
                     self._local.connection = self._connections[thread_id]
 
         connection: sqlite3.Connection = self._local.connection
+        if self._verify_existing is not None:
+            self._verify_existing(connection)
         return connection
 
     def _create_connection(self) -> sqlite3.Connection:
         """Create a new SQLite connection with optimal settings."""
         # Ensure database directory exists for file-backed DBs
-        if not self._is_memory and _sqlite_allows_creation(self.db_path):
+        conn = self._open_existing() if self._open_existing is not None else None
+        if conn is None and not self._is_memory and _sqlite_allows_creation(self.db_path):
             try:
                 dbp = _sqlite_file_path_from_uri(self.db_path) if self._use_uri else Path(self.db_path)
                 if dbp and dbp.parent and not dbp.parent.exists():
@@ -161,12 +188,11 @@ class SQLiteConnectionPool(ConnectionPool):
             except OSError:
                 pass
 
-        conn = sqlite3.connect(
-            self.db_path,
-            check_same_thread=False,
-            isolation_level=None,  # Autocommit mode
-            uri=self._use_uri,
-        )
+        if conn is None:
+            conn = sqlite3.connect(
+                self.db_path, check_same_thread=False, isolation_level=None, uri=self._use_uri,
+                factory=sqlite3.Connection if self._is_memory else FileIdentitySQLiteConnection,
+            )
 
         try:
             # Set row factory for dict-like access
@@ -318,8 +344,10 @@ class SQLiteConnectionPool(ConnectionPool):
 class SQLiteBackend(DatabaseBackend):
     """SQLite implementation of the database backend."""
 
-    def __init__(self, config: DatabaseConfig):
+    def __init__(self, config: DatabaseConfig, *, open_existing: Callable[[], sqlite3.Connection | None] | None = None, verify_existing: Callable[[sqlite3.Connection], None] | None = None):
         super().__init__(config)
+        self._open_existing = open_existing
+        self._verify_existing = verify_existing
         self._pool_lock = threading.Lock()
         self._retired = False
 
@@ -352,7 +380,8 @@ class SQLiteBackend(DatabaseBackend):
         is_memory, use_uri = _classify_sqlite_path(raw_path)
 
         # Ensure database directory exists for file-backed DBs
-        if not is_memory and _sqlite_allows_creation(raw_path):
+        conn = self._open_existing() if self._open_existing is not None else None
+        if conn is None and not is_memory and _sqlite_allows_creation(raw_path):
             if use_uri:
                 db_path = _sqlite_file_path_from_uri(raw_path)
                 if db_path is not None:
@@ -361,12 +390,14 @@ class SQLiteBackend(DatabaseBackend):
                 db_path = Path(raw_path)
                 db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        conn = sqlite3.connect(
-            raw_path if use_uri or is_memory else str(db_path),
-            check_same_thread=False,
-            isolation_level=None,
-            uri=use_uri,
-        )
+        if conn is None:
+            conn = sqlite3.connect(
+                raw_path if use_uri or is_memory else str(db_path),
+                check_same_thread=False,
+                isolation_level=None,
+                uri=use_uri,
+                factory=sqlite3.Connection if is_memory else FileIdentitySQLiteConnection,
+            )
 
         try:
             conn.row_factory = sqlite3.Row
@@ -451,7 +482,13 @@ class SQLiteBackend(DatabaseBackend):
                 if self._pool is None:
                     if not self.config.sqlite_path:
                         raise DatabaseError("SQLite path not configured")
-                    self._pool = SQLiteConnectionPool(self.config.sqlite_path, self.config)
+                    if self._open_existing is None and self._verify_existing is None:
+                        self._pool = SQLiteConnectionPool(self.config.sqlite_path, self.config)
+                    else:
+                        self._pool = SQLiteConnectionPool(
+                            self.config.sqlite_path, self.config, open_existing=self._open_existing,
+                            verify_existing=self._verify_existing,
+                        )
         return self._pool
 
     def execute(

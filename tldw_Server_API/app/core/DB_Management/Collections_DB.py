@@ -8192,7 +8192,22 @@ class CollectionsDatabase:
         dedupe_key: str | None = None,
         retention_until: str | None = None,
         connection: Any = None,
+        chat_connection: Any = None,
     ) -> UserNotificationRow:
+        """Create or reconcile a notice, optionally inside the original Chat write fence."""
+        if chat_connection is not None and self.backend_type == BackendType.POSTGRESQL:
+            # Public operations pin this adapter's backend. Only the exact shared content
+            # pool and ordinary worker role may join the already-owned Chat transaction.
+            if connection is not None or getattr(chat_connection, "_backend", None) is not self.backend:
+                raise DatabaseError("Notification destination differs from the original Chat backend")
+            connection = chat_connection._connection
+            scope = self.backend.execute(
+                "SELECT current_user = session_user AND current_setting('app.current_user_id', true) = ? "
+                "AND to_regclass('user_notifications') = to_regclass('public.user_notifications') AS matches",
+                (self.user_id,), connection=connection,
+            ).first
+            if not scope or scope["matches"] is not True:
+                raise DatabaseError("Notification destination differs from the original Chat scope")
         now = _utcnow_iso()
         q = (
             "INSERT INTO user_notifications ("

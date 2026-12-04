@@ -11,6 +11,10 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_schema import NATIVE_ERASURE_TABLES
+from tldw_Server_API.app.core.DB_Management.chacha.native_fork_schema import NATIVE_CHAT_TABLES
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_schema import NATIVE_OWNERSHIP_TABLES
+from tldw_Server_API.app.core.DB_Management.chacha.shared_workspace_chat_store import StaleSharedWorkspaceChatClaim
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -58,6 +62,70 @@ def _stored_settings(backend, conversation_id: str) -> dict | None:
         (conversation_id,),
     ).first
     return None if row is None else json.loads(row["settings_json"])
+
+
+@pytest.mark.integration
+def test_postgres_shared_receipt_retains_original_across_reopen(pg_database_config: DatabaseConfig) -> None:
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(":memory:", client_id="recipient-a", backend=backend)
+    try:
+        store = db.shared_workspace_chat_store
+        thread = _thread(db)
+        claim = _claim(db, thread.conversation_id)
+        assert store.freeze_sources(
+            claim=claim,
+            source_mode="include",
+            source_ids=("source-a",),
+            snapshot_hash="snapshot-a",
+            provider="llama",
+            model="model-a",
+        )
+        completed = store.complete_turn(
+            claim=claim,
+            query="Question",
+            answer="Answer",
+            citations=[
+                {
+                    "citation_id": "citation-a",
+                    "source_id": "source-a",
+                    "source_title": "Source A",
+                    "locator": {"chunk": 1},
+                    "quote": "Evidence",
+                    "score": 0.9,
+                }
+            ],
+            provider="llama",
+            model="model-a",
+            source_mode="include",
+            effective_source_count=1,
+        )
+
+        db.close_connection()
+        reopened = CharactersRAGDB(":memory:", client_id=db.client_id, backend=backend)
+        try:
+            assert reopened.shared_workspace_chat_store.load_completed_turn(
+                share_id=51, request_id=claim.request_id,
+            ) == completed
+            original = reopened.capture_chat_write_admission()
+            with reopened.transaction() as conn:
+                closed = reopened.native_owners.close_admission(reopened.client_id, expected_epoch=original.epoch, conn=conn)
+            with reopened.transaction() as conn:
+                reopened.native_owners.reopen_admission(reopened.client_id, closed_epoch=closed, conn=conn)
+
+            with pytest.raises(StaleSharedWorkspaceChatClaim):
+                reopened.shared_workspace_chat_store.claim_request(
+                    share_id=51,
+                    request_id=claim.request_id,
+                    request_fingerprint=claim.request_fingerprint,
+                    conversation_id=thread.conversation_id,
+                    lease_seconds=600,
+                    now=NOW,
+                )
+        finally:
+            _close(reopened)
+    finally:
+        _close(db)
+        backend.get_pool().close_all()
 
 
 @pytest.mark.integration
@@ -174,6 +242,18 @@ def test_postgres_store_blocks_cross_recipient_select_claim_update_and_delete(
                 "GRANT SELECT, INSERT, UPDATE, DELETE ON "
                 "shared_workspace_chat_threads, shared_workspace_chat_requests "
                 f"TO {ident(role_name)}",
+                connection=conn,
+            )
+            authority_tables = (
+                *NATIVE_CHAT_TABLES, *NATIVE_OWNERSHIP_TABLES, *NATIVE_ERASURE_TABLES,
+                "native_chat_transfers", "workspace_chat_startup_receipts",
+            )
+            backend.execute(
+                f"GRANT SELECT ON {', '.join(map(ident, authority_tables))} TO {ident(role_name)}",
+                connection=conn,
+            )
+            backend.execute(
+                f"GRANT INSERT, UPDATE ON native_chat_owner_lifecycle TO {ident(role_name)}",
                 connection=conn,
             )
             backend.execute(f"GRANT {ident(role_name)} TO CURRENT_USER", connection=conn)

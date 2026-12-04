@@ -2409,6 +2409,32 @@ def migrate_sqlite_transcripts(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_from_v86_to_v87_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Install namespaced original admission on the verified December native graph."""
+    from ..native_catalog_convergence import install_owner_catalog
+
+    install_owner_catalog(conn, postgres=False)
+    changed = conn.execute(
+        "UPDATE db_schema_version SET version = 87 WHERE schema_name = ? AND version = 86",
+        (ctx.schema_name,),
+    ).rowcount
+    if changed != 1:
+        raise SchemaError("Native owner catalog version changed during migration.")
+
+
+def _migrate_from_v87_to_v88_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Store original recipient admission separately from a shared receipt's lease."""
+    from ..shared_chat_catalog import migrate_shared_chat_admission_sqlite
+
+    migrate_shared_chat_admission_sqlite(conn)
+    changed = conn.execute(
+        "UPDATE db_schema_version SET version = 88 WHERE schema_name = ? AND version = 87",
+        (ctx.schema_name,),
+    ).rowcount
+    if changed != 1:
+        raise SchemaError("Shared chat admission version changed during migration.")
+
+
 def _migrate_from_v85_to_v86_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Add owner-bound Document Workspace chat links."""
     for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA:
@@ -2506,4 +2532,6 @@ SQLITE_STEPS: dict[int, str] = {
     83: "_migrate_from_v83_to_v84_sqlite",
     84: "migrate_sqlite_transcripts",
     85: "_migrate_from_v85_to_v86_sqlite",
+    86: "_migrate_from_v86_to_v87_sqlite",
+    87: "_migrate_from_v87_to_v88_sqlite",
 }

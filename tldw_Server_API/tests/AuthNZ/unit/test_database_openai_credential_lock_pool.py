@@ -110,6 +110,15 @@ async def test_fresh_postgres_initialize_executes_trusted_schema_as_guarded_stat
     readiness_connections: list[object] = []
     candidate_repair_connections: list[object] = []
     candidate_validation_connections: list[object] = []
+    dsr_catalog_connections: list[object] = []
+
+    async def _ensure_dsr_catalog(conn: object) -> None:
+        dsr_catalog_connections.append(conn)
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.AuthNZ.pg_migrations_extra._ensure_dsr_schema_on_connection_pg",
+        _ensure_dsr_catalog,
+    )
 
     class _Transaction:
         async def __aenter__(self) -> None:
@@ -196,6 +205,7 @@ async def test_fresh_postgres_initialize_executes_trusted_schema_as_guarded_stat
     assert len(executed) > 1
     assert readiness_connections == [main_pool.connection]
     assert candidate_repair_connections == [main_pool.connection]
+    assert dsr_catalog_connections == readiness_connections
     assert candidate_validation_connections == [main_pool.connection]
 
     await pool.close()

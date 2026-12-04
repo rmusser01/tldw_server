@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
+from .native_ownership_types import NativeAdmission
+
 from tldw_Server_API.app.core.Chat.native_fork_schemas import (
     NativeAssetRetentionCommittedV1,
     NativeAssetRetentionRequestV1,
@@ -252,6 +254,7 @@ class NativeForkStore:
         owner: Any,
         request: NativeAssetRetentionRequestV1,
         *,
+        admission: NativeAdmission | None = None,
         conn: Any,
     ) -> NativeOperationResult:
         """Reserve frozen metadata; lookup recovery precedes source re-admission."""
@@ -271,35 +274,15 @@ class NativeForkStore:
         kind = "native_asset_retention_v1"
         conn.execute("SAVEPOINT native_retention_reservation")
         try:
-            row = self._row(owner, kind, request.operation_id, conn=conn)
-            if row is None:
-                now = self._db._get_current_utc_timestamp_iso()
-                conn.execute(
-                    "INSERT INTO native_chat_operations "
-                    "(client_id,operation_kind,operation_id,owner_key,scope_type,workspace_id,request_digest,"
-                    "canonical_request_json,projection_version,state,source_conversation_id,created_at,updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,'native-fork-v1','preparing',?,?,?) "
-                    "ON CONFLICT (client_id,operation_kind,operation_id) DO NOTHING",
-                    (
-                        owner.client_id,
-                        kind,
-                        request.operation_id,
-                        owner.owner_key,
-                        owner.scope.kind,
-                        owner.scope.workspace_id,
-                        request.request_digest,
-                        canonical,
-                        request.source_conversation_id,
-                        now,
-                        now,
-                    ),
-                )
-                row = self._row(owner, kind, request.operation_id, conn=conn)
-            if row is None:
-                raise NativeForkStoreError("operation_reservation_missing")
-            self._check_identity(row, owner, request.request_digest, canonical)
-            result = self.resolve_operation(owner, kind, request.operation_id, request.request_digest, conn=conn)
+            result = self.reserve_operation(
+                owner, kind, request.operation_id, request.request_digest, request.model_dump(mode="json"),
+                admission=admission, source_conversation_id=request.source_conversation_id, conn=conn,
+            )
             if result.state == "preparing":
+                row = self._row(owner, kind, request.operation_id, conn=conn)
+                if row is None:
+                    raise NativeForkStoreError("operation_reservation_missing")
+                self._require_operation_admission(owner, row, conn=conn)
                 if (
                     row["canonical_request_json"] != canonical
                     or row["source_conversation_id"] != request.source_conversation_id
@@ -317,59 +300,62 @@ class NativeForkStore:
             raise
 
     def reserve_operation(
-        self,
-        owner: Any,
-        kind: str,
-        operation_id: str,
-        request_digest: str,
-        canonical_request: Any,
-        *,
-        conn: Any,
+        self, owner: Any, kind: str, operation_id: str, request_digest: str,
+        canonical_request: Any, *, conn: Any, admission: NativeAdmission | None = None,
+        source_conversation_id: str | None = None,
     ) -> NativeOperationResult:
         """Reserve one immutable owner/key/request identity; replay returns its receipt."""
+        self._require_active_transaction(conn)
         if kind not in {"native_fork_v1", "native_asset_retention_v1"}:
             raise NativeForkStoreError("unsupported_operation_kind")
-        canonical_json = json.dumps(
-            canonical_request, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-        )
+        if self._db.native_owners.is_erased_key(owner.client_id, kind, operation_id, conn=conn):
+            return NativeOperationResult("gone")
         row = self._row(owner, kind, operation_id, conn=conn)
+        # Erasure may have transferred this key while the operation lock waited.
+        if self._db.native_owners.is_erased_key(owner.client_id, kind, operation_id, conn=conn):
+            return NativeOperationResult("gone")
+        canonical_json = json.dumps(canonical_request, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
         if row is not None:
             self._check_identity(row, owner, request_digest, canonical_json)
             return self.resolve_operation(owner, kind, operation_id, request_digest, conn=conn)
+        if not isinstance(admission, NativeAdmission):
+            raise NativeForkStoreError("native_owner_admission_required")
+        if admission.client_id != owner.client_id:
+            raise NativeForkStoreError("native_owner_mismatch")
         now = self._db._get_current_utc_timestamp_iso()
-        inserted = conn.execute(
-            "INSERT INTO native_chat_operations "
-            "(client_id, operation_kind, operation_id, owner_key, scope_type, workspace_id, "
-            "request_digest, canonical_request_json, projection_version, state, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'native-fork-v1', 'preparing', ?, ?) "
-            "ON CONFLICT (client_id, operation_kind, operation_id) DO NOTHING",
-            (
-                owner.client_id,
-                kind,
-                operation_id,
-                owner.owner_key,
-                owner.scope.kind,
-                owner.scope.workspace_id,
-                request_digest,
-                canonical_json,
-                now,
-                now,
-            ),
-        )
-        row = self._row(owner, kind, operation_id, conn=conn)
-        if row is None:
-            raise NativeForkStoreError("operation_reservation_missing")
-        self._check_identity(row, owner, request_digest, canonical_json)
-        if inserted.rowcount == 1:
-            try:
+        key = (owner.client_id, kind, operation_id)
+        conn.execute("SAVEPOINT native_new_operation")
+        try:
+            inserted = conn.execute(
+                "INSERT INTO native_chat_operations "
+                "(client_id,operation_kind,operation_id,owner_key,scope_type,workspace_id,request_digest,"
+                "canonical_request_json,projection_version,state,admission_epoch,admission_namespace_id,"
+                "source_conversation_id,created_at,updated_at) "
+                "SELECT ?,?,?,?,?,?,?,?,'native-fork-v1','preparing',?,?,?,?,? "
+                "WHERE NOT EXISTS (SELECT 1 FROM native_chat_operations WHERE client_id=? AND operation_kind=? AND operation_id=?) "
+                "ON CONFLICT (client_id,operation_kind,operation_id) DO NOTHING",
+                (*key, owner.owner_key, owner.scope.kind, owner.scope.workspace_id, request_digest, canonical_json,
+                 admission.epoch, admission.owner_namespace_id, source_conversation_id, now, now, *key),
+            )
+            row = self._row(owner, kind, operation_id, conn=conn)
+            if inserted.rowcount == 1:
+                self._db.native_owners.lock(owner.client_id, conn=conn, create=False)
+            if self._db.native_owners.is_erased_key(*key, conn=conn):
+                conn.execute("ROLLBACK TO SAVEPOINT native_new_operation")
+                return NativeOperationResult("gone")
+            if row is None:
+                raise NativeForkStoreError("operation_reservation_missing")
+            self._check_identity(row, owner, request_digest, canonical_json)
+            if inserted.rowcount:
+                self._require_operation_admission(owner, row, conn=conn)
                 self.lock_open_workspace(owner, conn=conn)
-            except ValueError:
-                conn.execute(
-                    "DELETE FROM native_chat_operations WHERE client_id = ? AND operation_kind = ? AND operation_id = ?",
-                    (owner.client_id, kind, operation_id),
-                )
-                raise
-        return self.resolve_operation(owner, kind, operation_id, request_digest, conn=conn)
+                return self._result(row)
+            return self.resolve_operation(owner, kind, operation_id, request_digest, conn=conn)
+        except BaseException:
+            conn.execute("ROLLBACK TO SAVEPOINT native_new_operation")
+            raise
+        finally:
+            conn.execute("RELEASE SAVEPOINT native_new_operation")
 
     def resolve_operation(
         self,
@@ -381,7 +367,11 @@ class NativeForkStore:
         conn: Any,
     ) -> NativeOperationResult:
         """Resolve accepted keys before looking at any mutable source conversation."""
+        if self._db.native_owners.is_erased_key(owner.client_id, kind, operation_id, conn=conn):
+            return NativeOperationResult("gone")
         row = self._row(owner, kind, operation_id, conn=conn)
+        if self._db.native_owners.is_erased_key(owner.client_id, kind, operation_id, conn=conn):
+            return NativeOperationResult("gone")
         if row is None:
             return NativeOperationResult("not_recorded")
         self._check_identity(row, owner, request_digest)
@@ -438,13 +428,14 @@ class NativeForkStore:
         owner: Any,
         request: NativeAssetRetentionRequestV1,
         *,
+        admission: NativeAdmission | None = None,
         conn: Any,
     ) -> NativeAttempt | NativeOperationResult:
         """Grant preparation only after original-source admission; publish no assets."""
         self._require_active_transaction(conn)
         conn.execute("SAVEPOINT native_retention_attempt")
         try:
-            result = self.reserve_retention_operation(owner, request, conn=conn)
+            result = self.reserve_retention_operation(owner, request, admission=admission, conn=conn)
             if result.state == "preparing":
                 # Lock waits and source reads must not consume the new lease's lifetime.
                 now = datetime.now(timezone.utc)
@@ -463,6 +454,14 @@ class NativeForkStore:
             conn.execute("RELEASE SAVEPOINT native_retention_attempt")
             raise
 
+    def _require_operation_admission(self, owner: Any, row: dict[str, Any], *, conn: Any) -> None:
+        """After operation locking, enforce its persisted original admission epoch."""
+        if row["admission_epoch"] is None or row["admission_namespace_id"] is None:
+            raise NativeForkStoreError("native_ownership_repair_required")
+        self._db.native_owners.require_open(
+            NativeAdmission(owner.client_id, row["admission_epoch"], row["admission_namespace_id"]), conn=conn,
+        )
+
     def claim_attempt(
         self,
         owner: Any,
@@ -477,12 +476,17 @@ class NativeForkStore:
         if now.tzinfo is None or now.utcoffset() is None:
             raise NativeForkStoreError("attempt_now_must_be_aware")
         now = now.astimezone(timezone.utc)
+        if self._db.native_owners.is_erased_key(owner.client_id, kind, operation_id, conn=conn):
+            return NativeOperationResult("gone")
         row = self._row(owner, kind, operation_id, conn=conn)
+        if self._db.native_owners.is_erased_key(owner.client_id, kind, operation_id, conn=conn):
+            return NativeOperationResult("gone")
         if row is None:
             return NativeOperationResult("not_recorded")
         self._check_identity(row, owner, request_digest)
         if row["state"] != "preparing":
             return self.resolve_operation(owner, kind, operation_id, request_digest, conn=conn)
+        self._require_operation_admission(owner, row, conn=conn)
         if type(row["attempt_generation"]) is not int or row["attempt_generation"] < 0:
             raise NativeForkStoreError("operation_generation_invalid")
         lease_text = row["lease_expires_at"]
@@ -508,7 +512,7 @@ class NativeForkStore:
         updated = conn.execute(
             "UPDATE native_chat_operations SET attempt_generation = ?, lease_expires_at = ?, "
             "updated_at = ? WHERE client_id = ? AND operation_kind = ? AND operation_id = ? "
-            "AND state = 'preparing' AND attempt_generation = ?",
+            "AND state = 'preparing' AND attempt_generation = ? AND admission_epoch = ? AND admission_namespace_id = ?",
             (
                 generation,
                 lease_expires_at,
@@ -517,6 +521,8 @@ class NativeForkStore:
                 kind,
                 operation_id,
                 row["attempt_generation"],
+                row["admission_epoch"],
+                row["admission_namespace_id"],
             ),
         )
         if updated.rowcount != 1:
@@ -558,7 +564,11 @@ class NativeForkStore:
         canonical = json.dumps(
             request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
         )
+        if self._db.native_owners.is_erased_key(owner.client_id, "native_fork_v1", request.operation_id, conn=conn):
+            return NativeOperationResult("gone")
         row = self._row(owner, "native_fork_v1", request.operation_id, conn=conn)
+        if self._db.native_owners.is_erased_key(owner.client_id, "native_fork_v1", request.operation_id, conn=conn):
+            return NativeOperationResult("gone")
         if row is None:
             return NativeOperationResult("not_recorded")
         self._check_identity(row, owner, request.request_digest, canonical)
@@ -567,6 +577,7 @@ class NativeForkStore:
         )
         if result.state != "preparing":
             return result
+        self._require_operation_admission(owner, row, conn=conn)
         if now.tzinfo is None or now.utcoffset() is None:
             raise NativeForkStoreError("attempt_now_must_be_aware")
         try:
@@ -754,7 +765,8 @@ class NativeForkStore:
             conn.execute(
                 "UPDATE native_chat_operations SET state = 'committed', source_conversation_id = ?, child_conversation_id = ?, "
                 "result_json = ?, updated_at = ? WHERE client_id = ? AND operation_kind = 'native_fork_v1' "
-                "AND operation_id = ? AND state = 'preparing' AND attempt_generation = ? AND lease_expires_at = ?",
+                "AND operation_id = ? AND state = 'preparing' AND attempt_generation = ? AND lease_expires_at = ? "
+                "AND admission_epoch = ? AND admission_namespace_id = ? AND request_digest = ? AND canonical_request_json = ?",
                 (
                     request.source_conversation_id,
                     child_id,
@@ -764,6 +776,10 @@ class NativeForkStore:
                     request.operation_id,
                     attempt.generation,
                     attempt.lease_expires_at,
+                    row["admission_epoch"],
+                    row["admission_namespace_id"],
+                    request.request_digest,
+                    canonical,
                 ),
             ).rowcount
             != 1

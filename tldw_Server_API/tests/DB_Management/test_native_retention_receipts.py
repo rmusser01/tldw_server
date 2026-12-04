@@ -120,9 +120,10 @@ def seeded(db, *, workspace: bool = False, alias_change: str | None = None):
         asset_manifest_revision="opaque-committed",
         asset_map={key: {"asset_id": "retained-shared", "revision": "opaque-retained"} for key in ("ref-a", "ref-b")},
     )
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         db.native_forks.reserve_operation(
-            authorized, KIND, OPERATION, original.request_digest, original.model_dump(mode="json"), conn=conn
+            authorized, KIND, OPERATION, original.request_digest, original.model_dump(mode="json"), admission=admission, conn=conn
         )
         conn.execute("UPDATE conversations SET required_projection_version = 'native-fork-v1' WHERE id = ?", (source,))
         conn.execute(
