@@ -444,3 +444,69 @@ async def test_default_chunk_method_and_explicit_no_index_are_applied(inputs, mo
     )
     assert not r["rag_indexed"]
     chunk.assert_called_once_with(text="inline text", method="sentences", max_size=120, overlap=0, language=None)
+
+
+@pytest.mark.parametrize(
+    "margin_v",
+    ["10',scale=1:1,subtitles='injected", True, False, -5, "-1"],
+)
+async def test_subtitle_burn_rejects_invalid_or_injected_margin_v(margin_v, inputs, monkeypatch):
+    spy = AsyncMock()
+    monkeypatch.setattr(subtitles, "run_checked_async", spy)
+    config = {
+        "video_uri": (inputs / "second.mp4").as_uri(),
+        "subtitle_uri": (inputs / "sub.srt").as_uri(),
+        "margin_v": margin_v,
+    }
+    result = await dispatch("subtitle_burn", config, catalog=False)
+    assert result == {"error": "invalid_margin_v", "burned": False}
+    spy.assert_not_awaited()
+
+
+async def test_ffmpeg_time_rejects_bool_negative_and_malformed_ms():
+    from tldw_Server_API.app.core.Workflows.adapters.video._config import ffmpeg_time
+
+    assert ffmpeg_time({"start_ms": 0}, "start") == "0"
+    assert ffmpeg_time({"start_ms": 1500}, "start") == "1.5"
+    for bad in (True, False, -1, "-500", "not-a-number"):
+        with pytest.raises(ValueError):
+            ffmpeg_time({"start_ms": bad}, "start")
+    with pytest.raises(TypeError):
+        ffmpeg_time({"start_ms": {"bad": 1}}, "start")
+
+
+@pytest.mark.parametrize(
+    "step,bad_config,expected_error,flag_key",
+    [
+        ("video_trim", {"start_ms": -1}, "video_trim_error", "trimmed"),
+        ("video_trim", {"duration_ms": True}, "video_trim_error", "trimmed"),
+        ("video_trim", {"end_ms": "not-an-int"}, "video_trim_error", "trimmed"),
+        ("video_thumbnail", {"timestamp_ms": -100}, "video_thumbnail_error", "generated"),
+        ("video_thumbnail", {"timestamp_ms": False}, "video_thumbnail_error", "generated"),
+        ("video_thumbnail", {"timestamp_ms": "bad"}, "video_thumbnail_error", "generated"),
+    ],
+)
+async def test_video_trim_and_thumbnail_return_error_on_invalid_ms(
+    step, bad_config, expected_error, flag_key, inputs, monkeypatch
+):
+    spy = AsyncMock()
+    monkeypatch.setattr(processing, "run_checked_async", spy)
+    config = {"file_uri": (inputs / "second.mp4").as_uri(), **bad_config}
+    result = await dispatch(step, config, catalog=False)
+    assert result == {"error": expected_error, flag_key: False}
+    spy.assert_not_awaited()
+
+
+async def test_extract_frames_accepts_numeric_legacy_start_and_end(inputs, monkeypatch):
+    spy = AsyncMock()
+    monkeypatch.setattr(processing, "run_checked_async", spy)
+    result = await dispatch(
+        "video_extract_frames",
+        {"input_path": "second.mp4", "start": 5, "end": 10.5},
+        catalog=False,
+    )
+    assert "error" not in result
+    cmd = spy.await_args.args[0]
+    assert cmd[cmd.index("-ss") + 1] == "5"
+    assert cmd[cmd.index("-to") + 1] == "10.5"
+    assert all(isinstance(arg, str) for arg in cmd)

@@ -24,7 +24,12 @@ def ffmpeg_time(config: dict[str, Any], key: str, default: str | None = None) ->
     ms = config.get(f"{key}_ms")
     if ms is None:
         return config.get(key, default)
-    seconds, remainder = divmod(int(ms), 1000)
+    if isinstance(ms, bool):
+        raise ValueError(f"{key}_ms must be an integer")
+    ms_int = int(ms)
+    if ms_int < 0:
+        raise ValueError(f"{key}_ms must be non-negative")
+    seconds, remainder = divmod(ms_int, 1000)
     return f"{seconds}.{remainder:03d}".rstrip("0").rstrip(".")
 
 
