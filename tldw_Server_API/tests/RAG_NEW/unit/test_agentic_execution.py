@@ -545,6 +545,55 @@ async def test_provider_embeddings_reach_the_provider_with_the_real_embedding_se
 
 
 @pytest.mark.asyncio
+async def test_runtime_openai_embeddings_from_real_settings_use_the_runtime_key_not_the_configured_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real pydantic specs survive the secret scrub on the credential-runtime path (TASK-16026)."""
+    from tldw_Server_API.app.core.config import settings
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+
+    monkeypatch.setitem(
+        settings,
+        "EMBEDDING_CONFIG",
+        {
+            "embedding_provider": "openai",
+            "embedding_model": "text-embedding-3-small",
+            "embedding_api_key": "configured-openai-secret",
+        },
+    )
+    captured: dict[str, Any] = {}
+
+    def fake_create(texts, app_config, model_id_override=None, **kwargs):
+        captured.update(app_config=app_config, kwargs=kwargs)
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    agentic_execution._INTRA_DOC_VEC_CACHE.clear()
+    runtime = _CredentialRuntime("openai")
+    stage_metadata: dict[str, Any] = {}
+
+    await agentic_execution.tool_loop(
+        [Document(id="runtime-real-settings", content="alpha", source=DataSource.MEDIA_DB, metadata={})],
+        "alpha",
+        AgenticConfig(
+            top_k_docs=1,
+            max_tool_calls=1,
+            enable_metrics=False,
+            agentic_use_provider_embeddings_within=True,
+        ),
+        credential_runtime=runtime,
+        stage_metadata=stage_metadata,
+    )
+
+    assert runtime.resolved == ["openai"]
+    assert runtime.marked == [runtime.handle]
+    assert _runtime_api_key(captured["kwargs"]) == "runtime-agentic-key"
+    assert captured["app_config"]["embedding_config"]["default_model_id"] == "openai:text-embedding-3-small"
+    assert "configured-openai-secret" not in repr(captured["app_config"])
+    assert stage_metadata == {}
+
+
+@pytest.mark.asyncio
 async def test_tool_loop_local_huggingface_embeddings_do_not_resolve_credentials(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
