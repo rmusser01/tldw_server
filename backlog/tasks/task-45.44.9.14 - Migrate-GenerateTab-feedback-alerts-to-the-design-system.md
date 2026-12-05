@@ -13,6 +13,7 @@ references:
 - apps/packages/ui/src/components/Quiz/tabs/GenerateTab.tsx
 - apps/packages/ui/scripts/design-system-product-state-baseline.json
 - Docs/Design/tldw_web_design_system_component_examples.md
+- https://github.com/rmusser01/tldw_server/pull/4394
 ---
 
 ## Description
@@ -35,6 +36,7 @@ Deliver the GenerateTab follow-up identified in #1666. Replace only the Quiz Gen
 Stage 1 (audit): Done. At dev 6a5472bbe4, the full guard reports eight live unbaselined Alert findings, zero active exceptions, and five stale GenerateTab rows. A ninth Alert uses a computed severity and will migrate with the others. No overlapping open PR found. Stage 2: add focused failing assertions and migrate the tab and stale rows. Stage 3: verify, review, commit, and publish against dev; update #1666 with before/after evidence. ADR required: no. This adopts the existing design-system contract/Alert API; no architectural policy, library, or CI changes.
 Stage 2: Done. Fifteen new or strengthened regression cases reproduced the missing shared Alert marker before the migration. All nine Alert branches now use the shared primitive. Preserved translated text, test IDs where present, error details, retry requests and the Media Library link. Informational and success notices use the shared polite status role; warnings and errors use the shared alert role.
 Stage 3 local verification: Done. 128 focused tests in seven files passed. GenerateTab guard: 8 unbaselined / 0 active / 5 stale to 0 / 0 / 0. Flashcards, Quiz, and StudySuggestions: 25 / 1 / 11 to 17 / 1 / 6. Full guard: 76 / 22 / 27 to 68 / 22 / 22, still exits 1 on pre-existing out-of-slice findings; verified that every other finding is unchanged. ESLint has 0 errors and no new warnings; UI typecheck output exactly matches the 12 unrelated dev diagnostics. Bandit is inapplicable to this TypeScript, JSON, and Markdown scope. No full browser run. No new ADR required. Public issue #1666 stays open for remaining tabs.
+Stage 3 publication: draft PR #4394 opened against dev. GitHub #1666 and epic #1655 track the slice separately from merged burn-down counts.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
