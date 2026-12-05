@@ -249,7 +249,7 @@ class VNAssetGenerationWorker:
         outcome = await self.repo.get_variant_outcome_async(batch_id, slot_id, variant_index) if recipe_version == 1 else None
         legacy = None
         if recipe_version == 0:
-            if batch["status"] in {"cancelled", "failed"}:
+            if batch["status"] in {"cancelled", "failed", "completed"}:
                 await self._cleanup_cancelled_variant_storage(
                     batch_id=batch_id, slot_id=slot_id, variant_index=variant_index, user_id=user_id, pack_id=pack_id,
                 )
@@ -352,6 +352,10 @@ class VNAssetGenerationWorker:
                         attempt_token=attempt_token,
                     ))
                 raise
+        else:
+            lease_check = self._legacy_lease_check(job, user_id)
+            if lease_check is not None:
+                await self.repo.run_worker_replay_operation(lease_check)
 
         reconciling = legacy is not None or (outcome is not None and outcome.get("item_id") is not None)
         legacy_inline = recipe_version == 0 and job is None
@@ -1093,6 +1097,7 @@ class VNAssetGenerationWorker:
             request_id=f"vn_asset:{pack_id}:{slot_id}:{batch_id}:{variant_index}",
         )
 
+        legacy_lease_check = self._legacy_lease_check(job, user_id) if attempt_token is None else None
         if attempt_token is not None:
             await self.repo.run_worker_replay_operation(partial(
                 self.repo.start_variant_generation,
@@ -1101,6 +1106,8 @@ class VNAssetGenerationWorker:
                 validate_authority=(lambda: self._require_current_job_lease(job, user_id=user_id)) if job else None,
             ))
         else:
+            if legacy_lease_check is not None:
+                await self.repo.run_worker_replay_operation(legacy_lease_check)
             self.repo.mark_slot_generation_started(slot_id, batch_id)
         with self.backend_gate.try_acquire(backend, model=model) as lease:
             if not lease.acquired:
@@ -1115,6 +1122,8 @@ class VNAssetGenerationWorker:
                 await self.repo.run_worker_replay_operation(
                     partial(self._require_current_job_lease, job, user_id=user_id)
                 )
+            elif legacy_lease_check is not None:
+                await self.repo.run_worker_replay_operation(legacy_lease_check)
             image = await asyncio.to_thread(generation_result.generate, request)
 
         if attempt_token is not None:
@@ -1240,13 +1249,13 @@ class VNAssetGenerationWorker:
                 )
             raise
         except Exception as exc:
-            if int(batch.get("recipe_version") or 0) == 0:
-                raise
             if file_record is not None:
                 await self._cleanup_cancelled_variant_storage(
                     batch_id=batch_id, slot_id=slot_id, variant_index=variant_index,
                     user_id=user_id, pack_id=pack_id, file_record=file_record,
                 )
+            if int(batch.get("recipe_version") or 0) == 0:
+                raise
             raise VNAssetGenerationError(
                 "vn_asset_storage_handoff_retryable", retryable=True,
                 batch_id=batch_id, slot_id=slot_id, item_id=item_id,

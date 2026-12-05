@@ -1905,7 +1905,7 @@ class VNAssetPacksRepository:
                 JOIN vn_asset_items AS item ON item.id = recipe.item_id
                 JOIN vn_asset_packs AS pack ON pack.id = item.pack_id
                 WHERE batch.recipe_version = recipe.version
-                  AND (batch.status = 'cancelled' OR (recipe.version = 0 AND batch.status = 'failed'))
+                  AND (batch.status = 'cancelled' OR (recipe.version = 0 AND batch.status IN ('failed', 'completed')))
                   AND batch.pack_id = ? AND batch.requested_by_user_id = ?
                   AND item.pack_id = batch.pack_id AND item.slot_id = recipe.slot_id
                   AND pack.owner_user_id = ? AND item.review_status = 'hidden'
@@ -3662,6 +3662,13 @@ def _increment_legacy_completion(conn: Any, batch_id: int) -> None:
     conn.execute(
         """UPDATE vn_asset_batches SET completed_at = CURRENT_TIMESTAMP
            WHERE id = ? AND status = 'completed' AND completed_at IS NULL""", (batch_id,),
+    )
+    conn.execute(
+        """UPDATE vn_asset_legacy_variant_outcomes
+           SET outcome_status = 'cancelled', pending_renders_json = NULL
+           WHERE batch_id = ? AND outcome_status = 'pending'
+             AND EXISTS (SELECT 1 FROM vn_asset_batches WHERE id = ? AND status = 'completed')""",
+        (batch_id, batch_id),
     )
 
 
