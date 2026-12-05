@@ -186,6 +186,8 @@ class VectorStoreAdapter(ABC):
 
     async def verify_existing_collection(self, collection_name: str) -> None:
         """Require the existing owner collection before a fixed-index evaluation."""
+        if not getattr(self, "_initialized", False):
+            await self.initialize()
         await self.get_collection_stats(collection_name)
 
     @abstractmethod
