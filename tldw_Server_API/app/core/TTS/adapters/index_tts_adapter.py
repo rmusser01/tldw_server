@@ -7,7 +7,8 @@ import base64
 import contextlib
 import tempfile
 import wave
-from collections.abc import AsyncGenerator
+import weakref
+from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from typing import Any, Optional
 
@@ -129,33 +130,38 @@ class IndexTTS2Adapter(TTSAdapter):
             )
 
         try:
-            self._status = ProviderStatus.INITIALIZING
             async with hold_tts_engine(tts_model_load_lock(self.provider_key, str(self.model_dir))) as run:
+                if self._initialized:
+                    return True
+                self._status = ProviderStatus.INITIALIZING
                 engine = await run(self._create_engine)
-            self._engine = engine
-            try:
-                from ..tts_resource_manager import get_resource_manager
-                resource_manager = await get_resource_manager()
-                register_result = resource_manager.register_model(
-                    provider=self.provider_name.lower(),
-                    model_instance=engine,
-                    cleanup_callback=lambda: setattr(self, "_engine", None),
-                    model_key=str(self.model_dir),
-                )
-                if asyncio.iscoroutine(register_result):
-                    await register_result
-            except Exception as registration_error:
-                logger.debug(
-                    "IndexTTS provider registration failed; continuing; exception_type={}",
-                    _safe_exception_label(registration_error),
-                )
+                self._capabilities = await self.get_capabilities()
+                manager = None
+                try:
+                    from ..tts_resource_manager import get_resource_manager
+                    manager = await get_resource_manager()
+                except Exception as registration_error:
+                    self._log_registration_failure(registration_error)
+                self._engine = engine
+                self._status = ProviderStatus.AVAILABLE
+                self._initialized = True
 
-            # Cache capabilities for later use
-            self._capabilities = await self.get_capabilities()
-            self._initialized = True
-            self._status = ProviderStatus.AVAILABLE
-            logger.info("IndexTTS2 adapter initialized (device={})", self.device or "auto")
-            return True
+            # Other registrations' cleanup can re-enter the adapter or evict our engine.
+            if manager is not None:
+                try:
+                    pending = manager.register_model(
+                        provider=self.provider_name.lower(),
+                        model_instance=engine,
+                        cleanup_callback=self._engine_cleanup(engine),
+                        model_key=str(self.model_dir),
+                    )
+                    if asyncio.iscoroutine(pending):
+                        await pending
+                except Exception as registration_error:
+                    self._log_registration_failure(registration_error)
+            if self._initialized:
+                logger.info("IndexTTS2 adapter initialized (device={})", self.device or "auto")
+            return self._initialized
 
         except TTSModelNotFoundError:
             self._status = ProviderStatus.ERROR
@@ -174,6 +180,27 @@ class IndexTTS2Adapter(TTSAdapter):
                 provider=self.provider_name,
                 details={"error": str(exc)},
             ) from exc
+
+    def _engine_cleanup(self, engine: Any) -> Callable[[], None]:
+        """Detach this registration without retaining the evicted model or adapter."""
+        adapter_ref = weakref.ref(self)
+        engine_ref = weakref.ref(engine)
+
+        def release() -> None:
+            adapter, registered = adapter_ref(), engine_ref()
+            if adapter is not None and registered is not None and adapter._engine is registered:
+                adapter._engine = None
+                adapter._initialized = False
+                adapter._status = ProviderStatus.EVICTED
+
+        return release
+
+    @staticmethod
+    def _log_registration_failure(exc: Exception) -> None:
+        logger.debug(
+            "IndexTTS provider registration failed; continuing; exception_type={}",
+            _safe_exception_label(exc),
+        )
 
     def _create_engine(self):
         """Instantiate the IndexTTS2 engine (runs in executor)."""
@@ -234,7 +261,9 @@ class IndexTTS2Adapter(TTSAdapter):
     # ---------------------------------------------------------------------------------
     async def generate(self, request: TTSRequest) -> TTSResponse:
         """Generate audio using IndexTTS2 (streaming or non-streaming)."""
-        if not await self.ensure_initialized():
+        # Pin the selected model before preparing inputs or returning a deferred stream.
+        engine = self._engine if await self.ensure_initialized() else None
+        if engine is None:
             raise TTSProviderNotConfiguredError(
                 "IndexTTS2 adapter not initialized",
                 provider=self.provider_name,
@@ -271,6 +300,7 @@ class IndexTTS2Adapter(TTSAdapter):
 
             if request.stream:
                 stream = self._stream_audio_index_tts(
+                    engine.infer,
                     request,
                     speaker_path,
                     infer_kwargs,
@@ -289,7 +319,7 @@ class IndexTTS2Adapter(TTSAdapter):
                 )
 
             result = await asyncio.to_thread(
-                self._engine.infer,
+                engine.infer,
                 speaker_path,
                 request.text,
                 None,
@@ -404,6 +434,7 @@ class IndexTTS2Adapter(TTSAdapter):
 
     def _stream_audio_index_tts(
         self,
+        infer: Callable[..., Any],
         request: TTSRequest,
         speaker_path: str,
         infer_kwargs: dict[str, Any],
@@ -426,7 +457,7 @@ class IndexTTS2Adapter(TTSAdapter):
             sentinel = object()
             loop = asyncio.get_running_loop()
             iterator = await asyncio.to_thread(
-                self._engine.infer,
+                infer,
                 speaker_path,
                 request.text,
                 None,
