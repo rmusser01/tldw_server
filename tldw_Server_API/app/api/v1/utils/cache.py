@@ -202,6 +202,28 @@ def is_not_modified(current_etag: str, if_none_match: str | None) -> bool:
     return current_etag in parse_if_none_match(if_none_match)
 
 
+def get_cache_value(key: str) -> bytes | str | None:
+    """Read an optional Redis value, treating command failures as misses."""
+    cache = get_cache_client()
+    if cache is None:
+        return None
+    try:
+        return cache.get(key)
+    except _CACHE_RUNTIME_EXCEPTIONS:
+        logger.debug("Optional cache read failed")
+        return None
+
+
+def set_cache_value(key: str, ttl: int, value: str) -> None:
+    """Write a TTL-bound optional Redis value without interrupting the request."""
+    cache = get_cache_client()
+    if cache is not None:
+        try:
+            cache.setex(key, ttl, value)
+        except _CACHE_RUNTIME_EXCEPTIONS:
+            logger.debug("Optional cache write failed")
+
+
 def cache_response(
     key: str,
     payload: Any,

@@ -41,7 +41,7 @@ async def test_arxiv_ingest_success(monkeypatch, paper_search_app):
     # Fake arXiv meta
     from tldw_Server_API.app.core.Third_Party import Arxiv as _Arxiv
 
-    def _fake_fetch_arxiv_xml(paper_id: str):
+    def _fake_fetch_arxiv_xml(paper_id: str, **_kwargs):
         return "<feed></feed>"
 
     def _fake_parse_arxiv_feed(xml_content: bytes):
@@ -53,7 +53,7 @@ async def test_arxiv_ingest_success(monkeypatch, paper_search_app):
             "pdf_url": None,
         }]
 
-    monkeypatch.setattr(_Arxiv, "fetch_arxiv_xml", _fake_fetch_arxiv_xml)
+    monkeypatch.setattr(_Arxiv, "_fetch_arxiv_xml", _fake_fetch_arxiv_xml)
     monkeypatch.setattr(_Arxiv, "parse_arxiv_feed", _fake_parse_arxiv_feed)
     monkeypatch.setattr(_Arxiv, "fetch_arxiv_pdf_url", lambda paper_id: None)
 
