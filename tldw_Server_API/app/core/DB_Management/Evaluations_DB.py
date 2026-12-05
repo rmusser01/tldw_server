@@ -37,6 +37,9 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError,
     QueryResult,
 )
+from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import (
+    build_owned_ephemeral_collections_rls_sql,
+)
 from tldw_Server_API.app.core.DB_Management.backends.query_utils import (
     prepare_backend_many_statement,
     prepare_backend_statement,
@@ -764,10 +767,7 @@ class EvaluationsDatabase:
         with self.backend.transaction() as conn:
             self.create_postgres_schema(self.backend, conn)
 
-    @staticmethod
-    def create_postgres_schema(backend: DatabaseBackend, connection: Any) -> None:
-        """Create or upgrade evaluation-owned tables in the caller's transaction."""
-        ddl = """
+    _POSTGRES_SCHEMA_DDL = """
         CREATE TABLE IF NOT EXISTS evaluations (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -1107,7 +1107,16 @@ class EvaluationsDatabase:
             PRIMARY KEY(user_id, entity_type, idempotency_key)
         );
         """
-        backend.create_tables(ddl, connection=connection)
+
+    @staticmethod
+    def create_postgres_schema(backend: DatabaseBackend, connection: Any) -> None:
+        """Create or upgrade evaluation-owned tables in the caller's transaction."""
+        schema = (
+            EvaluationsDatabase._POSTGRES_SCHEMA_DDL
+            + "\n"
+            + "\n".join(build_owned_ephemeral_collections_rls_sql())
+        )
+        backend.create_tables(schema, connection=connection)
 
     def _apply_migrations(self):
         """Apply database migrations including the unified schema."""
@@ -3165,6 +3174,7 @@ class EvaluationsDatabase:
             if self.backend_type == BackendType.POSTGRESQL:
                 if not user_id:
                     raise ValueError("Shared collection registration requires an owner")
+                conn.execute("SELECT set_config('app.current_user_id', ?, true)", (str(user_id),))
                 conn.execute("""
                     INSERT INTO owned_ephemeral_collections (collection_name, ttl_seconds, run_id, namespace, user_id)
                     SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (
@@ -3193,6 +3203,7 @@ class EvaluationsDatabase:
             if self.backend_type == BackendType.POSTGRESQL:
                 if not user_id:
                     raise ValueError("Shared collection listing requires an owner")
+                conn.execute("SELECT set_config('app.current_user_id', ?, true)", (str(user_id),))
                 rows = conn.execute("""
                     SELECT collection_name FROM owned_ephemeral_collections
                     WHERE user_id=? AND deleted_at IS NULL
@@ -3225,6 +3236,7 @@ class EvaluationsDatabase:
             if self.backend_type == BackendType.POSTGRESQL:
                 if not user_id:
                     raise ValueError("Shared collection deletion requires an owner")
+                conn.execute("SELECT set_config('app.current_user_id', ?, true)", (str(user_id),))
                 legacy = self._mark_legacy_ephemeral_deleted(conn, collection_name, user_id)
                 changed = conn.execute("""
                     UPDATE owned_ephemeral_collections SET deleted_at=CURRENT_TIMESTAMP
