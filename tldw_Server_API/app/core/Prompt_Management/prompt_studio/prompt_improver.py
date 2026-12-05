@@ -4,9 +4,11 @@
 import asyncio
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
+from xml.etree.ElementTree import Element, SubElement, tostring  # nosec B405 - serializes elements built here
 
 from loguru import logger
 
@@ -795,56 +797,27 @@ Format as JSON.
             Standardized prompt data
         """
         try:
-            with self.db.transaction() as conn:
-                cursor = conn.cursor()
+            prompt = self.db.get_prompt(prompt_id)
+            if not prompt:
+                raise ValueError(f"Prompt {prompt_id} not found")
 
-                # Get prompt
-                cursor.execute("""
-                    SELECT project_id, signature_id, name, system_prompt, user_prompt
-                    FROM prompt_studio_prompts
-                    WHERE id = ? AND deleted = 0
-                """, (prompt_id,))
+            system = Element("system")
+            SubElement(system, "role").text = "You are an AI assistant that follows structured instructions precisely."
+            SubElement(system, "capabilities").text = prompt["system_prompt"] or ""
+            xml_system = self._serialize_prompt_xml(system)
+            xml_user = self._convert_to_xml_format(prompt["user_prompt"] or "")
 
-                prompt_data = cursor.fetchone()
-                if not prompt_data:
-                    raise ValueError(f"Prompt {prompt_id} not found")
-
-                # Convert to XML format
-                xml_system = f"""<role>
-    You are an AI assistant that follows structured instructions precisely.
-</role>
-
-<capabilities>
-    {prompt_data[3]}
-</capabilities>"""
-
-                xml_user = self._convert_to_xml_format(prompt_data[4])
-
-                # Create new version
-                cursor.execute("""
-                    INSERT INTO prompt_studio_prompts (
-                        uuid, project_id, signature_id, name, system_prompt,
-                        user_prompt, parent_version_id, change_description,
-                        version_number, client_id
-                    ) VALUES (
-                        lower(hex(randomblob(16))), ?, ?, ?, ?, ?, ?, ?,
-                        (SELECT COALESCE(MAX(version_number), 0) + 1
-                         FROM prompt_studio_prompts
-                         WHERE project_id = ? AND name = ?),
-                        ?
-                    )
-                """, (
-                    prompt_data[0], prompt_data[1], prompt_data[2],
-                    xml_system, xml_user, prompt_id,
-                    "Standardized to XML format",
-                    prompt_data[0], prompt_data[2],
-                    self.client_id
-                ))
-
-                new_prompt_id = cursor.lastrowid
-
+            child = self.db.create_prompt_version(
+                prompt_id,
+                change_description="Standardized to XML format",
+                prompt_format="legacy",
+                system_prompt=xml_system,
+                user_prompt=xml_user,
+                client_id=self.client_id,
+                allow_historical_parent=True,
+            )
             return {
-                "id": new_prompt_id,
+                "id": child["id"],
                 "parent_id": prompt_id,
                 "system_prompt": xml_system,
                 "user_prompt": xml_user,
@@ -992,53 +965,29 @@ Provide only the improved text, no explanations.
         seen = set()
         return [x for x in recommendations if not (x in seen or seen.add(x))]
 
+    @staticmethod
+    def _serialize_prompt_xml(root: Element) -> str:
+        """Serialize an XML 1.0 document without losing literal carriage returns."""
+        document = tostring(root, encoding="unicode")
+        if re.search(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]", document):
+            raise ValueError("Prompt contains characters that XML 1.0 cannot represent")
+        return document.replace("\r", "&#13;")
+
     def _convert_to_xml_format(self, text: str) -> str:
-        """
-        Convert text to XML format.
-
-        Args:
-            text: Text to convert
-
-        Returns:
-            XML-formatted text
-        """
-        import re
-        from html import escape as html_escape
-
-        def sanitize_tag_name(name: str) -> str:
-            """Sanitize a string to be a valid XML tag name."""
-            # Remove leading/trailing whitespace
-            name = name.strip()
-            # Replace spaces with underscores
-            name = name.replace(' ', '_')
-            # Remove characters that are invalid in XML tag names
-            # Valid: letters, digits, hyphens, underscores, periods (but not at start)
-            name = re.sub(r'[^a-zA-Z0-9_\-.]', '', name)
-            # Tag names can't start with digits, hyphens, or periods
-            name = re.sub(r'^[^a-zA-Z_]+', '', name)
-            # Default if empty after sanitization
-            return name.lower() if name else 'section'
-
-        def escape_xml_content(content: str) -> str:
-            """Escape special XML characters in content."""
-            return html_escape(content, quote=False)
-
-        # Simple conversion - could be enhanced with more sophisticated parsing
-        lines = text.split('\n')
-        xml_parts = ["<instructions>"]
-
-        for line in lines:
-            line = line.strip()
-            if line:
-                if line.endswith(':'):
-                    # Section header - sanitize tag name
-                    tag = sanitize_tag_name(line[:-1])
-                    xml_parts.append(f"  <{tag}>")
-                else:
-                    # Content - escape special characters
-                    escaped_line = escape_xml_content(line)
-                    xml_parts.append(f"    {escaped_line}")
-
-        xml_parts.append("</instructions>")
-
-        return '\n'.join(xml_parts)
+        """Group heading-delimited instructions as ordered siblings under one root."""
+        root = Element("instructions")
+        section = root
+        lines: list[str] = []
+        for line in text.split("\n"):
+            heading = line.strip()
+            if heading.endswith(":"):
+                section.text = "\n".join(lines) or None
+                lines.clear()
+                # Keep the tag naming used by existing standardized prompts.
+                tag = re.sub(r"[^a-zA-Z0-9_.-]", "", heading[:-1].strip().replace(" ", "_"))
+                tag = re.sub(r"^[^a-zA-Z_]+", "", tag).lower() or "section"
+                section = SubElement(root, tag)
+            else:
+                lines.append(line)
+        section.text = "\n".join(lines) or None
+        return self._serialize_prompt_xml(root)

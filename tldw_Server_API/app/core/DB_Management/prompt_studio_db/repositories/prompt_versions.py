@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Optional
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.prompt_studio_db.prompt_fields import (
     _prepare_prompt_record_fields as prepare_prompt_record_fields,
 )
@@ -40,6 +41,21 @@ class PromptVersionsRepository:
         if not row:
             raise InputError(f"Prompt {prompt_id} not found or already deleted")  # noqa: TRY003
         return db._row_to_dict(cursor, row) or {}
+
+    def _next_history_version(self, conn: Any, project_id: int, name: str) -> int:
+        """Allocate the next number when explicitly deriving from a historical version."""
+        db = self.session
+        if db.backend_type == BackendType.POSTGRESQL:
+            # Serialize competing allocations, including conversions from different parents.
+            db._cursor_exec(
+                conn, "SELECT id FROM prompt_studio_projects WHERE id = ? FOR NO KEY UPDATE", (project_id,)
+            )
+        cursor = db._cursor_exec(
+            conn,
+            "SELECT COALESCE(MAX(version_number), 0) FROM prompt_studio_prompts WHERE project_id = ? AND name = ?",
+            (project_id, name),
+        )
+        return int(cursor.fetchone()[0]) + 1
 
     def _insert(self, conn: Any, *, source: dict[str, Any], version: int, fields: dict[str, Any],
                 few_shot_examples: Any, modules_config: Any, parent_id: int, change_description: str,
@@ -92,6 +108,7 @@ class PromptVersionsRepository:
         few_shot_examples: Optional[Any] = None,
         modules_config: Optional[Any] = None,
         client_id: Optional[str] = None,
+        allow_historical_parent: bool = False,
     ) -> dict[str, Any]:
         if not change_description:
             raise InputError("change_description is required")  # noqa: TRY003
@@ -108,11 +125,15 @@ class PromptVersionsRepository:
                     user_prompt=user_prompt,
                     current_prompt=current,
                 )
+                version = (
+                    self._next_history_version(conn, current["project_id"], name or current["name"])
+                    if allow_historical_parent else int(current["version_number"]) + 1
+                )
                 return self._insert(
                     conn,
                     source=current,
                     name=name,
-                    version=int(current.get("version_number", 0)) + 1,
+                    version=version,
                     fields=fields,
                     few_shot_examples=(
                         few_shot_examples if few_shot_examples is not None else current.get("few_shot_examples")
@@ -158,12 +179,7 @@ class PromptVersionsRepository:
                         f"Version {target_version} not found for prompt {current.get('name')}"
                     )
                 target = db._row_to_dict(cursor, target_row) or {}
-                cursor = db._cursor_exec(
-                    conn,
-                    "SELECT COALESCE(MAX(version_number), 0) FROM prompt_studio_prompts WHERE project_id = ? AND name = ?",
-                    key,
-                )
-                max_row = cursor.fetchone()
+                version = self._next_history_version(conn, *key)
                 fields = prepare_prompt_record_fields(
                     prompt_format=target.get("prompt_format"),
                     prompt_schema_version=target.get("prompt_schema_version"),
@@ -174,7 +190,7 @@ class PromptVersionsRepository:
                 return self._insert(
                     conn,
                     source=target,
-                    version=(int(max_row[0]) if max_row else 0) + 1,
+                    version=version,
                     fields=fields,
                     few_shot_examples=target.get("few_shot_examples"),
                     modules_config=target.get("modules_config"),

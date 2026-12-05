@@ -1755,6 +1755,7 @@ class PromptStudioDatabase:
         few_shot_examples: Optional[Any] = None,
         modules_config: Optional[Any] = None,
         client_id: Optional[str] = None,
+        allow_historical_parent: bool = False,
     ) -> dict[str, Any]:
         return PromptVersionsRepository(self._impl).create(
             prompt_id,
@@ -1768,6 +1769,7 @@ class PromptStudioDatabase:
             few_shot_examples=few_shot_examples,
             modules_config=modules_config,
             client_id=client_id,
+            allow_historical_parent=allow_historical_parent,
         )
 
     def revert_prompt_to_version(
