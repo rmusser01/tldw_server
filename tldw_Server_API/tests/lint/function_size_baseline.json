@@ -329,11 +329,6 @@
     "params": 2,
     "reason": null
   },
-  "tldw_Server_API.app.core.DB_Management.Evaluations_DB:EvaluationsDatabase._initialize_database": {
-    "lines": 328,
-    "params": 1,
-    "reason": null
-  },
   "tldw_Server_API.app.core.DB_Management.Guardian_DB:GuardianDB._ensure_schema": {
     "lines": 330,
     "params": 1,
@@ -472,11 +467,6 @@
   "tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_claims_collection_structures:ensure_postgres_claims_extensions": {
     "lines": 475,
     "params": 2,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.DB_Management.migrations_v5_unified_evaluations:migrate_to_unified_evaluations": {
-    "lines": 330,
-    "params": 1,
     "reason": null
   },
   "tldw_Server_API.app.core.Data_Tables.jobs_worker:_handle_job": {
