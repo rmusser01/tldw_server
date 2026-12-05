@@ -295,13 +295,110 @@ def _mark_media_embeddings_error(*, user_id: str, media_id: int, error_message: 
         db.mark_embeddings_error(int(media_id), str(error_message))
 
 
-def _project_job_error(*, payload, user_id, media_id, error_message):
+_LEGACY_MIN_GENERATION = -(1 << 63)
+
+
+def _legacy_root_id(
+    *, root_uuid: str | None, job: dict[str, Any] | None, user_id: str
+) -> int | None:
+    if root_uuid:
+        try:
+            UUID(str(root_uuid))
+        except ValueError:
+            return None  # Some old standalone stages used a non-UUID artifact key.
+        root = _jobs_manager().get_job_by_uuid(str(root_uuid))
+        if root and str(root.get("owner_user_id")) == str(user_id) and root.get("domain") == _EMBEDDINGS_DOMAIN:
+            return int(root["id"])
+        return None
+    if job and job.get("id") is not None:
+        return int(job["id"])
+    return None
+
+
+def _resolve_error_generation(
+    *,
+    payload: dict[str, Any],
+    user_id: str,
+    media_id: int,
+    root_uuid: str | None = None,
+    job: dict[str, Any] | None = None,
+) -> int:
+    raw = payload.get("media_generation")
+    if raw is not None and raw != "":
+        return int(raw)
+    resolved_root_uuid = root_uuid if root_uuid is not None else _root_job_uuid(payload)
+    job_id = str((job or {}).get("uuid") or (job or {}).get("id") or "")
+    artifact_dir: Path | None = None
+    if resolved_root_uuid or job_id:
+        try:
+            artifact_dir = _artifact_dir(user_id, resolved_root_uuid, media_id, job_id)
+            stamp = artifact_dir / "media-generation"
+            if stamp.exists():
+                return int(stamp.read_text(encoding="ascii"))
+        except Exception as exc:
+            logger.debug(
+                "Failed to inspect media-generation stamp "
+                f"(user_id={user_id}, media_id={media_id}): {exc}"
+            )
+            artifact_dir = None
+    try:
+        root_id = _legacy_root_id(root_uuid=resolved_root_uuid, job=job, user_id=user_id)
+    except Exception as exc:
+        logger.debug(
+            "Failed to resolve legacy root id for error projection "
+            f"(user_id={user_id}, media_id={media_id}): {exc}"
+        )
+        root_id = None
+    if root_id is not None:
+        return -(1 << 62) + root_id
+    if artifact_dir is not None:
+        with contextlib.suppress(OSError):
+            times = [
+                p.stat().st_mtime_ns
+                for p in (_chunk_artifact_path(artifact_dir), _embedding_artifact_path(artifact_dir))
+                if p.exists()
+            ]
+            if times:
+                return _LEGACY_MIN_GENERATION + min(times)
+    return _LEGACY_MIN_GENERATION
+
+
+def _project_job_error(
+    *,
+    payload: dict[str, Any],
+    user_id: str,
+    media_id: int,
+    error_message: str,
+    root_uuid: str | None = None,
+    job: dict[str, Any] | None = None,
+) -> None:
     # A failure still belongs to its root Job, but an older root must not
     # invalidate the Media readiness of a successfully published newer root.
-    with media_status_current(user_id, _embedding_config_for_user(), media_id,
-                             int(payload.get("media_generation") or 0)) as superseded:
-        if superseded is None:
-            _mark_media_embeddings_error_safely(user_id=user_id, media_id=media_id, error_message=error_message)
+    try:
+        generation = _resolve_error_generation(
+            payload=payload,
+            user_id=user_id,
+            media_id=media_id,
+            root_uuid=root_uuid,
+            job=job,
+        )
+        with media_status_current(
+            user_id,
+            _embedding_config_for_user(),
+            media_id,
+            generation,
+        ) as superseded:
+            if superseded is None:
+                _mark_media_embeddings_error_safely(
+                    user_id=user_id,
+                    media_id=media_id,
+                    error_message=error_message,
+                )
+    except Exception as exc:
+        logger.warning(
+            "Failed to project media embeddings error state "
+            f"(user_id={user_id}, media_id={media_id}): {exc}"
+        )
 
 
 def _mark_media_embeddings_error_safely(
@@ -623,24 +720,17 @@ def _empty_stage_result(result, model, provider):
 def _media_generation(payload, artifact_dir: Path, *, root_uuid, job, user_id) -> int:
     """Pin legacy roots below modern admissions, ordered by original work, not delivery."""
     generation = payload.get("media_generation")
-    if generation is not None:
-        return int(generation)
+    if generation is not None and generation != "":
+        resolved = int(generation)
+        payload["media_generation"] = resolved
+        return resolved
     stamp = artifact_dir / "media-generation"
     if stamp.exists():
-        return int(stamp.read_text(encoding="ascii"))
+        resolved = int(stamp.read_text(encoding="ascii"))
+        payload["media_generation"] = resolved
+        return resolved
 
-    root_id = None
-    if root_uuid:
-        try:
-            UUID(str(root_uuid))
-        except ValueError:
-            pass  # Some old standalone stages used a non-UUID artifact key.
-        else:
-            root = _jobs_manager().get_job_by_uuid(str(root_uuid))
-            if root and str(root.get("owner_user_id")) == str(user_id) and root.get("domain") == "embeddings":
-                root_id = int(root["id"])
-    elif job.get("id") is not None:
-        root_id = int(job["id"])
+    root_id = _legacy_root_id(root_uuid=root_uuid, job=job, user_id=user_id)
     if root_id is not None:
         order = -(1 << 62) + root_id
     else:
@@ -648,7 +738,7 @@ def _media_generation(payload, artifact_dir: Path, *, root_uuid, job, user_id) -
         # even if the first upgraded storage delivery occurs much later.
         times = [p.stat().st_mtime_ns for p in (_chunk_artifact_path(artifact_dir), _embedding_artifact_path(artifact_dir))
                  if p.exists()]
-        order = -(1 << 63) + min(times, default=artifact_dir.stat().st_mtime_ns)
+        order = _LEGACY_MIN_GENERATION + min(times, default=artifact_dir.stat().st_mtime_ns)
     # Atomically publish one immutable marker even if two deliveries race.
     with tempfile.NamedTemporaryFile(dir=artifact_dir, delete=False) as tmp:
         temporary = Path(tmp.name)
@@ -656,14 +746,14 @@ def _media_generation(payload, artifact_dir: Path, *, root_uuid, job, user_id) -
             tmp.write(str(order).encode("ascii"))
             tmp.flush()
             os.fsync(tmp.fileno())
-            try:
+            with contextlib.suppress(FileExistsError):
                 os.link(temporary, stamp)
-            except FileExistsError:
-                pass
         finally:
             tmp.close()
             temporary.unlink(missing_ok=True)
-    return int(stamp.read_text(encoding="ascii"))
+    resolved = int(stamp.read_text(encoding="ascii"))
+    payload["media_generation"] = resolved
+    return resolved
 
 
 def _publish_media(user_id, media_id, generation, texts, embeddings, metadatas, model):
@@ -1353,6 +1443,8 @@ async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
                     user_id=user_id,
                     media_id=media_id,
                     error_message=str(exc),
+                    root_uuid=root_uuid,
+                    job=job,
                 )
         raise
     except Exception as exc:
@@ -1363,6 +1455,8 @@ async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
                 user_id=user_id,
                 media_id=media_id,
                 error_message=str(exc),
+                root_uuid=root_uuid,
+                job=job,
             )
         raise
 

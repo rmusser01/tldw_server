@@ -239,10 +239,8 @@ async def _handle_stage_message(
             media_id_val = locals().get("media_id")
             if user_id_val is not None and media_id_val is not None:
                 jobs_worker._project_job_error(
-                    payload=payload_val,
-                    user_id=user_id_val,
-                    media_id=media_id_val,
-                    error_message=str(exc),
+                    payload=payload_val, user_id=user_id_val, media_id=media_id_val,
+                    error_message=str(exc), root_uuid=root_uuid_val, job=locals().get("job"),
                 )
         await _send_dlq(client, stage=stage, payload=payload_val, error=str(exc))
     except Exception as exc:
@@ -255,10 +253,8 @@ async def _handle_stage_message(
             media_id_val = locals().get("media_id")
             if user_id_val is not None and media_id_val is not None:
                 jobs_worker._project_job_error(
-                    payload=payload_val,
-                    user_id=user_id_val,
-                    media_id=media_id_val,
-                    error_message=str(exc),
+                    payload=payload_val, user_id=user_id_val, media_id=media_id_val,
+                    error_message=str(exc), root_uuid=root_uuid_val, job=locals().get("job"),
                 )
         await _send_dlq(client, stage=stage, payload=payload_val, error=str(exc))
 

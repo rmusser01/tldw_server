@@ -591,3 +591,153 @@ async def test_inline_cancel_before_native_worker_starts_does_not_publish(monkey
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(request, 2)
     operation.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_journal_or_parse_failure_in_error_projection_still_dlqs_and_preserves_original_error(
+    tmp_path, monkeypatch
+):
+    from contextlib import contextmanager
+
+    from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
+
+    config = {"USER_DB_BASE_DIR": str(tmp_path), "chroma_client_settings": {"backend": "persistent"}}
+    monkeypatch.setattr(jobs_worker, "_embedding_config_for_user", lambda: config)
+    monkeypatch.setattr(jobs_worker, "_artifact_dir", lambda *args: tmp_path)
+    roots = Mock()
+    monkeypatch.setattr(jobs_worker, "_update_root_job", roots)
+
+    @contextmanager
+    def broken_journal(*_args, **_kwargs):
+        raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(jobs_worker, "media_status_current", broken_journal)
+
+    # 1. Redis worker must catch the journal failure during error projection and still route to DLQ.
+    redis = InMemoryAsyncRedis(decode_responses=True)
+    queues = redis_worker.redis_pipeline.load_queues()
+    await redis_worker._handle_stage_message(
+        stage="storage",
+        message_id="1-0",
+        streams=queues,
+        client=redis,
+        fields={
+            "root_job_uuid": "redis-fail",
+            "user_id": "43",
+            "media_id": "1",
+            "media_generation": "1",
+            "embedding_model": "fixture",
+            "embedding_provider": "openai",
+        },
+    )
+    dlq_entries = await redis.xrange(f"{redis_worker.redis_pipeline.dlq_prefix()}:storage")
+    assert len(dlq_entries) == 1  # nosec B101
+    assert "artifacts missing" in dlq_entries[0][1]["error"]  # nosec B101
+    assert roots.call_args.kwargs["status"] == "failed"  # nosec B101
+
+    # 2. Jobs worker must re-raise the original EmbeddingsJobError even if journal or generation parsing fails.
+    for media_generation in (1, "not-an-integer"):
+        with pytest.raises(jobs_worker.EmbeddingsJobError, match="artifacts missing"):
+            await jobs_worker._handle_job(
+                {
+                    "job_type": "embeddings_storage",
+                    "owner_user_id": "43",
+                    "payload": {
+                        "media_id": 1,
+                        "media_generation": media_generation,
+                        "root_job_uuid": "jobs-fail",
+                        "embedding_provider": "openai",
+                        "embedding_model": "fixture",
+                    },
+                }
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registered", [True, False])
+async def test_older_preupgrade_failure_does_not_overwrite_newer_preupgrade_publication(
+    tmp_path, monkeypatch, registered
+):
+    import json
+    import os
+
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    config = {"USER_DB_BASE_DIR": str(tmp_path), "chroma_client_settings": {"backend": "persistent"}}
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    monkeypatch.setattr(jobs_worker, "_embedding_config_for_user", lambda: config)
+    monkeypatch.setattr(jobs_worker, "_artifact_dir", lambda user, root, *_: tmp_path / root)
+    monkeypatch.setattr(jobs_worker, "_load_media_content", lambda *_: {"media_item": {"title": "fixture"}})
+    jobs = JobManager(db_path=tmp_path / "jobs.db")
+    monkeypatch.setattr(jobs_worker, "_jobs_manager", lambda: jobs)
+
+    roots = {}
+    for label in ("older", "newer", "newest"):
+        if registered:
+            row = jobs.create_job(
+                domain="embeddings",
+                queue="default",
+                job_type="embeddings_pipeline",
+                payload={"media_id": 1},
+                owner_user_id="43",
+            )
+            roots[label] = row["uuid"]
+        else:
+            roots[label] = label
+        (tmp_path / roots[label]).mkdir()
+
+    # Publish the "newer" pre-upgrade generation (negative generation).
+    newer_dir = tmp_path / roots["newer"]
+    for name, data in (("chunks.json", [{"text": "newer"}]), ("embeddings.json", [[1.0, 0.0]])):
+        artifact = newer_dir / name
+        artifact.write_text(json.dumps(data))
+        os.utime(artifact, (86400 * 2, 86400 * 2))
+
+    newer_payload = {}
+    await jobs_worker._handle_storage_job(
+        {"uuid": "newer"},
+        newer_payload,
+        media_id=1,
+        user_id="43",
+        embedding_model="fixture",
+        embedding_provider="openai",
+        root_uuid=roots["newer"],
+    )
+    assert isinstance(newer_payload.get("media_generation"), int) and newer_payload["media_generation"] < 0  # nosec B101
+
+    # Now an older pre-upgrade job (no media_generation in payload, missing artifacts) fails.
+    mark_error = Mock()
+    monkeypatch.setattr(jobs_worker, "_mark_media_embeddings_error_safely", mark_error)
+    monkeypatch.setattr(jobs_worker, "_update_root_job", Mock())
+    with pytest.raises(jobs_worker.EmbeddingsJobError, match="artifacts missing"):
+        await jobs_worker._handle_job(
+            {
+                "job_type": "embeddings_storage",
+                "owner_user_id": "43",
+                "payload": {
+                    "media_id": 1,
+                    "root_job_uuid": roots["older"],
+                    "embedding_provider": "openai",
+                    "embedding_model": "fixture",
+                },
+            }
+        )
+    mark_error.assert_not_called()
+
+    # A newer registered pre-upgrade failure after the older publication still marks error.
+    if registered:
+        with pytest.raises(jobs_worker.EmbeddingsJobError, match="artifacts missing"):
+            await jobs_worker._handle_job(
+                {
+                    "job_type": "embeddings_storage",
+                    "owner_user_id": "43",
+                    "payload": {
+                        "media_id": 1,
+                        "root_job_uuid": roots["newest"],
+                        "embedding_provider": "openai",
+                        "embedding_model": "fixture",
+                    },
+                }
+            )
+        mark_error.assert_called_once()
