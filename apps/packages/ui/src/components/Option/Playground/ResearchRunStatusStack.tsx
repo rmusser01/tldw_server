@@ -43,8 +43,10 @@ export const ResearchRunStatusStack: React.FC<ResearchRunStatusStackProps> = ({
   const visibleRuns = [...activeRuns, ...visibleTerminalRuns]
 
   React.useEffect(() => {
-    setShowAllTerminal(false)
-  }, [runs])
+    if (terminalRuns.length <= CHAT_LINKED_RESEARCH_VISIBLE_TERMINAL_ROWS) {
+      setShowAllTerminal(false)
+    }
+  }, [terminalRuns.length])
 
   if (runs.length === 0) {
     return null

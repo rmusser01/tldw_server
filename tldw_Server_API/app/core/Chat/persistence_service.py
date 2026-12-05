@@ -14,6 +14,12 @@ from tldw_Server_API.app.core.Chat.generation_metadata import (
     sanitize_generation_metadata,
 )
 from tldw_Server_API.app.core.Chat.knowledge_save import strip_reasoning_blocks
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    PROVIDER_CONTINUATION_KEY,
+    RETAINED_THINKING_KEY,
+    sanitize_provider_continuation,
+    sanitize_retained_thinking,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, NotFoundError
 from tldw_Server_API.app.core.LLM_Calls.provider_results import MOONSHOT_REASONING_KEY, bounded_moonshot_reasoning
 
@@ -152,11 +158,28 @@ def assistant_generation_extra(message: Mapping[str, Any]) -> dict[str, Any]:
     """
     if message.get("role") != "assistant":
         return {}
-    extra = sanitize_generation_metadata(message.get("generation_metadata"))
+    raw_gen = message.get("generation_metadata")
+    extra = sanitize_generation_metadata(raw_gen)
     if extra.get("provider") == "moonshot":
         reasoning = bounded_moonshot_reasoning(message.get(MOONSHOT_REASONING_KEY))
         if reasoning is not None:
             extra[MOONSHOT_REASONING_KEY] = reasoning
+    raw_thinking = (
+        raw_gen.get(RETAINED_THINKING_KEY)
+        if isinstance(raw_gen, Mapping) and RETAINED_THINKING_KEY in raw_gen
+        else message.get(RETAINED_THINKING_KEY)
+    )
+    cleaned_thinking = sanitize_retained_thinking(raw_thinking)
+    if cleaned_thinking is not None:
+        extra[RETAINED_THINKING_KEY] = cleaned_thinking
+    raw_continuation = (
+        raw_gen.get(PROVIDER_CONTINUATION_KEY)
+        if isinstance(raw_gen, Mapping) and PROVIDER_CONTINUATION_KEY in raw_gen
+        else message.get(PROVIDER_CONTINUATION_KEY)
+    )
+    cleaned_continuation = sanitize_provider_continuation(raw_continuation)
+    if cleaned_continuation is not None:
+        extra[PROVIDER_CONTINUATION_KEY] = cleaned_continuation
     return extra
 
 

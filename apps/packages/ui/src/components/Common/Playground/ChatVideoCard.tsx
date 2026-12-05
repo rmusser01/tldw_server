@@ -1,0 +1,167 @@
+import React from "react"
+import type {
+  ChatVideoGenerationRecord,
+  LiveVideoSessionRecord,
+  VideoTombstoneV1
+} from "@/services/chat-video-client"
+
+export interface ChatVideoTombstoneCardProps {
+  tombstone: VideoTombstoneV1
+}
+
+const TOMBSTONE_REASON_LABEL: Record<VideoTombstoneV1["reason"], string> = {
+  ephemeral_not_saved: "Ephemeral preview not saved",
+  transfer_unsupported: "Video unavailable after transfer",
+  expired: "Generated video expired",
+  provider_unavailable: "Video provider unavailable"
+}
+
+export const ChatVideoTombstoneCard: React.FC<ChatVideoTombstoneCardProps> = ({
+  tombstone
+}) => (
+  <div
+    data-testid="video-tombstone-card"
+    className="rounded-xl border border-border bg-surface2 p-3 text-xs text-text"
+  >
+    <div className="flex items-center justify-between gap-2">
+      <span className="font-semibold text-text">
+        {TOMBSTONE_REASON_LABEL[tombstone.reason]}
+      </span>
+      <span className="rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-text-muted">
+        {tombstone.mime_type}
+      </span>
+    </div>
+    {tombstone.prompt_summary && (
+      <p className="mt-1 text-text-muted">{tombstone.prompt_summary}</p>
+    )}
+    <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] text-text-subtle">
+      <span>Asset: {tombstone.asset_id}</span>
+      {typeof tombstone.duration_seconds === "number" && (
+        <span>Duration: {tombstone.duration_seconds}s</span>
+      )}
+    </div>
+  </div>
+)
+
+export interface ChatVideoPlaybackCardProps {
+  generation: ChatVideoGenerationRecord
+  saving?: boolean
+  onSaveCopy?: (generationId: string) => void
+}
+
+export const ChatVideoPlaybackCard: React.FC<ChatVideoPlaybackCardProps> = ({
+  generation,
+  saving = false,
+  onSaveCopy
+}) => {
+  const isDurable = generation.persistence_mode === "durable_copy"
+  return (
+    <div
+      data-testid="chat-video-playback-card"
+      className="space-y-2 rounded-xl border border-border bg-surface2 p-3 text-xs text-text"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate font-medium text-text">
+          {generation.prompt}
+        </span>
+        <span className="shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-text-muted">
+          {isDurable ? "Saved copy" : "Ephemeral preview"}
+        </span>
+      </div>
+      {generation.playback_url ? (
+        <video
+          controls
+          playsInline
+          src={generation.playback_url}
+          className="max-h-72 w-full rounded-lg border border-border bg-surface"
+        />
+      ) : (
+        <div className="rounded-lg border border-border bg-surface p-3 text-text-muted">
+          Video preview ready ({generation.duration_seconds}s · {generation.aspect_ratio})
+        </div>
+      )}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-text-subtle">
+          {isDurable
+            ? `Durable copy: ${generation.saved_copy_id}`
+            : "Preview stays ephemeral until you save a copy."}
+        </span>
+        {!isDurable && onSaveCopy && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => onSaveCopy(generation.generation_id)}
+            className="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+          >
+            {saving ? "Saving…" : "Save copy"}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export interface LiveVideoControlBarProps {
+  session: LiveVideoSessionRecord
+  onControl: (
+    action: "pause" | "resume" | "mute_video" | "unmute_video" | "stop"
+  ) => void
+}
+
+export const LiveVideoControlBar: React.FC<LiveVideoControlBarProps> = ({
+  session,
+  onControl
+}) => (
+  <div
+    data-testid="live-video-control-bar"
+    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface2 px-3 py-2 text-xs text-text"
+  >
+    <div className="flex items-center gap-2">
+      <span className="font-medium text-text">
+        Live {session.source} ({session.state})
+      </span>
+      <span className="text-[11px] text-text-muted">
+        Live frames are never saved
+      </span>
+    </div>
+    <div className="flex items-center gap-1.5">
+      {session.state === "active" ? (
+        <button
+          type="button"
+          onClick={() => onControl("pause")}
+          className="rounded border border-border bg-surface px-2 py-1 text-xs text-text hover:bg-surface2"
+        >
+          Pause
+        </button>
+      ) : session.state === "paused" ? (
+        <button
+          type="button"
+          onClick={() => onControl("resume")}
+          className="rounded border border-border bg-surface px-2 py-1 text-xs text-text hover:bg-surface2"
+        >
+          Resume
+        </button>
+      ) : null}
+      {session.state !== "stopped" && (
+        <>
+          <button
+            type="button"
+            onClick={() =>
+              onControl(session.video_muted ? "unmute_video" : "mute_video")
+            }
+            className="rounded border border-border bg-surface px-2 py-1 text-xs text-text hover:bg-surface2"
+          >
+            {session.video_muted ? "Show video" : "Hide video"}
+          </button>
+          <button
+            type="button"
+            onClick={() => onControl("stop")}
+            className="rounded bg-primary px-2 py-1 text-xs font-medium text-primary-foreground hover:opacity-90"
+          >
+            Stop
+          </button>
+        </>
+      )}
+    </div>
+  </div>
+)

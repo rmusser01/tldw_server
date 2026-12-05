@@ -1,0 +1,458 @@
+/**
+ * Browser Sync v2 H4 Client Engine (F04, F06, F07 / ADR-138).
+ *
+ * Enforces monotonic durable ``consent_revision`` detach fencing so held in-flight
+ * responses after disable/detach can never re-enable sync or flush detached backlog,
+ * idempotent ``client_envelope_id`` replay, CAS conflict recording/resolution, and
+ * atomic receiver-gated chat attachment & structured-state manifest staging.
+ */
+
+import { db } from "@/db/dexie/schema"
+import type {
+  SyncAttachmentManifestRow,
+  SyncConflictRow,
+  SyncConsentStateRow,
+  SyncOutboxRow
+} from "@/db/dexie/types"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { stripProviderContinuationForFork } from "@/utils/retained-thinking"
+
+export type SyncH4ConflictAction = "overwrite" | "duplicate_rename" | "skip"
+
+const DEFAULT_SCOPE_KEY = "default"
+
+const sanitizePayload = (
+  payload: Record<string, unknown>
+): Record<string, unknown> => {
+  const copy = { ...payload }
+  if (copy.extra_metadata && typeof copy.extra_metadata === "object") {
+    copy.extra_metadata = stripProviderContinuationForFork(
+      copy.extra_metadata as Record<string, unknown>
+    )
+  }
+  return copy
+}
+
+export class ChatSyncV2Client {
+  private readonly scopeKey: string
+  private readonly deviceId: string
+  private activeAbortController: AbortController | null = null
+
+  constructor(options?: { scopeKey?: string; deviceId?: string }) {
+    this.scopeKey = options?.scopeKey ?? DEFAULT_SCOPE_KEY
+    this.deviceId =
+      options?.deviceId ??
+      `web-${typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : Date.now()}`
+  }
+
+  async getLocalConsent(): Promise<SyncConsentStateRow> {
+    const existing = await db.syncConsentState.get(this.scopeKey)
+    if (existing) return existing
+    const initial: SyncConsentStateRow = {
+      scopeKey: this.scopeKey,
+      consentRevision: 1,
+      syncEnabled: true,
+      detachedEpochs: {},
+      lastCursorByDataset: {},
+      updatedAt: Date.now()
+    }
+    await db.syncConsentState.put(initial)
+    return initial
+  }
+
+  async refreshConsentFromServer(): Promise<SyncConsentStateRow> {
+    const localBefore = await this.getLocalConsent()
+    const res = await tldwClient.request<{
+      consent_revision: number
+      sync_enabled: boolean
+      detached_epochs: Record<string, number>
+    }>({ path: "/api/v1/sync/v2/chat/consent", method: "GET" })
+    // Never allow a stale server response with a lower revision to regress local detach state!
+    const localNow = await this.getLocalConsent()
+    if (
+      res.consent_revision < localNow.consentRevision ||
+      localNow.consentRevision > localBefore.consentRevision
+    ) {
+      return localNow
+    }
+    const merged: SyncConsentStateRow = {
+      ...localNow,
+      consentRevision: res.consent_revision,
+      syncEnabled: res.sync_enabled,
+      detachedEpochs: res.detached_epochs ?? {},
+      updatedAt: Date.now()
+    }
+    await db.syncConsentState.put(merged)
+    return merged
+  }
+
+  /**
+   * Disable sync or detach a dataset atomically (F04):
+   * - Aborts any in-flight transport call immediately.
+   * - Bumps local ``consentRevision`` monotonically BEFORE calling server so any
+   *   already-dispatched promise resolving later is discarded.
+   * - Marks pending outbox items from the detached dataset/prior epoch as ``discarded_detached``.
+   */
+  async updateConsent(options: {
+    syncEnabled: boolean
+    detachDatasetId?: string
+  }): Promise<SyncConsentStateRow> {
+    this.activeAbortController?.abort()
+    this.activeAbortController = null
+
+    const current = await this.getLocalConsent()
+    const optimisticRev = current.consentRevision + 1
+    const nextDetached = { ...current.detachedEpochs }
+    if (options.detachDatasetId) {
+      nextDetached[options.detachDatasetId] = optimisticRev
+    }
+    const fencedLocal: SyncConsentStateRow = {
+      ...current,
+      consentRevision: optimisticRev,
+      syncEnabled: options.syncEnabled,
+      detachedEpochs: nextDetached,
+      updatedAt: Date.now()
+    }
+    await db.syncConsentState.put(fencedLocal)
+
+    // Discard detached/stale pending outbox items so they can never flush after re-enable.
+    const pending = await db.syncOutbox.where("status").equals("pending").toArray()
+    for (const row of pending) {
+      if (
+        !options.syncEnabled ||
+        (options.detachDatasetId && row.datasetId === options.detachDatasetId)
+      ) {
+        await db.syncOutbox.put({ ...row, status: "discarded_detached" })
+      }
+    }
+
+    const res = await tldwClient.request<{
+      consent_revision: number
+      sync_enabled: boolean
+      detached_epochs: Record<string, number>
+    }>({
+      path: "/api/v1/sync/v2/chat/consent",
+      method: "POST",
+      body: {
+        sync_enabled: options.syncEnabled,
+        ...(options.detachDatasetId
+          ? { detach_dataset_id: options.detachDatasetId }
+          : {})
+      }
+    })
+
+    const latest = await this.getLocalConsent()
+    const finalRev = Math.max(latest.consentRevision, res.consent_revision)
+    const synced: SyncConsentStateRow = {
+      ...latest,
+      consentRevision: finalRev,
+      syncEnabled: latest.consentRevision > res.consent_revision ? latest.syncEnabled : res.sync_enabled,
+      detachedEpochs: {
+        ...res.detached_epochs,
+        ...latest.detachedEpochs
+      },
+      updatedAt: Date.now()
+    }
+    await db.syncConsentState.put(synced)
+    return synced
+  }
+
+  async enqueueMutation(input: {
+    datasetId: string
+    domain: "chat.conversation" | "chat.message"
+    objectId: string
+    operation: "upsert" | "append" | "edit" | "tombstone" | "restore"
+    payload: Record<string, unknown>
+    baseRevision?: number | null
+    baseContentHash?: string | null
+    manifestId?: string | null
+    clientEnvelopeId?: string
+  }): Promise<SyncOutboxRow | null> {
+    const consent = await this.getLocalConsent()
+    if (!consent.syncEnabled) return null
+    const detachedEpoch = consent.detachedEpochs[input.datasetId]
+    if (detachedEpoch !== undefined && detachedEpoch >= consent.consentRevision) {
+      return null
+    }
+    const row: SyncOutboxRow = {
+      clientEnvelopeId:
+        input.clientEnvelopeId ??
+        `${this.deviceId}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      datasetId: input.datasetId,
+      consentRevision: consent.consentRevision,
+      domain: input.domain,
+      objectId: input.objectId,
+      operation: input.operation,
+      baseRevision: input.baseRevision ?? null,
+      baseContentHash: input.baseContentHash ?? null,
+      manifestId: input.manifestId ?? null,
+      payload: sanitizePayload(input.payload),
+      status: "pending",
+      createdAt: Date.now()
+    }
+    await db.syncOutbox.put(row)
+    return row
+  }
+
+  async flushOutbox(datasetId: string): Promise<{
+    acceptedCount: number
+    conflictCount: number
+    fencedOut: boolean
+  }> {
+    const consentAtStart = await this.getLocalConsent()
+    if (!consentAtStart.syncEnabled) {
+      return { acceptedCount: 0, conflictCount: 0, fencedOut: true }
+    }
+    const detachedAt = consentAtStart.detachedEpochs[datasetId]
+    if (detachedAt !== undefined && detachedAt >= consentAtStart.consentRevision) {
+      return { acceptedCount: 0, conflictCount: 0, fencedOut: true }
+    }
+
+    const pending = (
+      await db.syncOutbox.where("datasetId").equals(datasetId).toArray()
+    ).filter(
+      (row) =>
+        row.status === "pending" &&
+        row.consentRevision === consentAtStart.consentRevision
+    )
+    if (pending.length === 0) {
+      return { acceptedCount: 0, conflictCount: 0, fencedOut: false }
+    }
+
+    const controller = new AbortController()
+    this.activeAbortController = controller
+    const res = await tldwClient.request<{
+      consent_revision: number
+      accepted: Array<{
+        client_envelope_id: string
+        object_id: string
+        server_cursor: number
+        object_revision: number
+      }>
+      conflicts: Array<{
+        conflict_id: string
+        client_envelope_id: string
+        domain: "chat.conversation" | "chat.message"
+        object_id: string
+        server_revision: number
+        local_payload: Record<string, unknown>
+        remote_payload: Record<string, unknown>
+      }>
+      next_cursor: number
+    }>({
+      path: "/api/v1/sync/v2/chat/push",
+      method: "POST",
+      signal: controller.signal,
+      body: {
+        dataset_id: datasetId,
+        device_id: this.deviceId,
+        expected_consent_revision: consentAtStart.consentRevision,
+        envelopes: pending.map((item) => ({
+          client_envelope_id: item.clientEnvelopeId,
+          domain: item.domain,
+          object_id: item.objectId,
+          operation: item.operation,
+          base_revision: item.baseRevision,
+          base_content_hash: item.baseContentHash,
+          manifest_id: item.manifestId,
+          payload: item.payload
+        }))
+      }
+    })
+
+    // Post-flight consent_revision fence: ignore late response if user disabled/detached mid-flight!
+    const consentAfter = await this.getLocalConsent()
+    if (
+      !consentAfter.syncEnabled ||
+      consentAfter.consentRevision !== consentAtStart.consentRevision
+    ) {
+      return { acceptedCount: 0, conflictCount: 0, fencedOut: true }
+    }
+
+    const ackedIds = new Set(res.accepted.map((a) => a.client_envelope_id))
+    const conflictIds = new Set(res.conflicts.map((c) => c.client_envelope_id))
+    for (const item of pending) {
+      if (ackedIds.has(item.clientEnvelopeId)) {
+        await db.syncOutbox.put({ ...item, status: "acked" })
+      } else if (conflictIds.has(item.clientEnvelopeId)) {
+        await db.syncOutbox.put({ ...item, status: "conflict" })
+      }
+    }
+
+    for (const conflict of res.conflicts) {
+      const row: SyncConflictRow = {
+        conflictId: conflict.conflict_id,
+        datasetId,
+        domain: conflict.domain,
+        objectId: conflict.object_id,
+        clientEnvelopeId: conflict.client_envelope_id,
+        serverRevision: conflict.server_revision,
+        localPayload: conflict.local_payload,
+        remotePayload: conflict.remote_payload,
+        status: "unresolved",
+        createdAt: Date.now()
+      }
+      await db.syncConflicts.put(row)
+    }
+
+    return {
+      acceptedCount: res.accepted.length,
+      conflictCount: res.conflicts.length,
+      fencedOut: false
+    }
+  }
+
+  async pullDataset(datasetId: string): Promise<{
+    envelopes: Array<Record<string, unknown>>
+    heldManifestIds: string[]
+    fencedOut: boolean
+  }> {
+    const consentAtStart = await this.getLocalConsent()
+    if (!consentAtStart.syncEnabled) {
+      return { envelopes: [], heldManifestIds: [], fencedOut: true }
+    }
+    const afterCursor = consentAtStart.lastCursorByDataset[datasetId] ?? 0
+    const params = new URLSearchParams({
+      dataset_id: datasetId,
+      expected_consent_revision: String(consentAtStart.consentRevision),
+      after_cursor: String(afterCursor)
+    })
+    const res = await tldwClient.request<{
+      envelopes: Array<Record<string, unknown>>
+      held_manifest_ids: string[]
+      next_cursor: number
+    }>({
+      path: `/api/v1/sync/v2/chat/pull?${params.toString()}`,
+      method: "GET"
+    })
+
+    const consentAfter = await this.getLocalConsent()
+    if (
+      !consentAfter.syncEnabled ||
+      consentAfter.consentRevision !== consentAtStart.consentRevision
+    ) {
+      return { envelopes: [], heldManifestIds: [], fencedOut: true }
+    }
+
+    await db.syncConsentState.put({
+      ...consentAfter,
+      lastCursorByDataset: {
+        ...consentAfter.lastCursorByDataset,
+        [datasetId]: res.next_cursor
+      },
+      updatedAt: Date.now()
+    })
+
+    return {
+      envelopes: res.envelopes,
+      heldManifestIds: res.held_manifest_ids,
+      fencedOut: false
+    }
+  }
+
+  async stageAttachmentManifest(input: {
+    datasetId: string
+    manifestId: string
+    conversationId: string
+    requiredBlobs: SyncAttachmentManifestRow["requiredBlobs"]
+    forkLineage?: Record<string, unknown>
+    settings?: Record<string, unknown>
+    tombstones?: Array<Record<string, unknown>>
+  }): Promise<SyncAttachmentManifestRow> {
+    const consent = await this.getLocalConsent()
+    const res = await tldwClient.request<{
+      manifest_id: string
+      state: "staging" | "ready"
+    }>({
+      path: "/api/v1/sync/v2/chat/manifests",
+      method: "POST",
+      body: {
+        dataset_id: input.datasetId,
+        expected_consent_revision: consent.consentRevision,
+        manifest_id: input.manifestId,
+        conversation_id: input.conversationId,
+        required_blobs: input.requiredBlobs,
+        fork_lineage: input.forkLineage ?? null,
+        settings: input.settings ?? null,
+        tombstones: input.tombstones ?? []
+      }
+    })
+    const row: SyncAttachmentManifestRow = {
+      manifestId: res.manifest_id,
+      datasetId: input.datasetId,
+      conversationId: input.conversationId,
+      state: res.state,
+      requiredBlobs: input.requiredBlobs,
+      stagedBlobs: [],
+      tombstones: input.tombstones ?? [],
+      updatedAt: Date.now()
+    }
+    await db.syncAttachmentManifests.put(row)
+    return row
+  }
+
+  async markManifestBlobStaged(
+    datasetId: string,
+    manifestId: string,
+    blobHash: string
+  ): Promise<SyncAttachmentManifestRow | null> {
+    const consent = await this.getLocalConsent()
+    const res = await tldwClient.request<{
+      manifest_id: string
+      state: "staging" | "ready"
+      staged_blobs: string[]
+    }>({
+      path: `/api/v1/sync/v2/chat/manifests/${encodeURIComponent(manifestId)}/stage-blob`,
+      method: "POST",
+      body: {
+        dataset_id: datasetId,
+        expected_consent_revision: consent.consentRevision,
+        blob_hash: blobHash
+      }
+    })
+    const existing = await db.syncAttachmentManifests.get(manifestId)
+    if (!existing) return null
+    const updated: SyncAttachmentManifestRow = {
+      ...existing,
+      state: res.state,
+      stagedBlobs: res.staged_blobs,
+      updatedAt: Date.now()
+    }
+    await db.syncAttachmentManifests.put(updated)
+    return updated
+  }
+
+  async resolveConflict(
+    conflictId: string,
+    action: SyncH4ConflictAction
+  ): Promise<{ conflictId: string; status: "resolved"; createdDuplicateId: string | null }> {
+    const existing = await db.syncConflicts.get(conflictId)
+    if (!existing) {
+      throw new Error(`Sync conflict not found: ${conflictId}`)
+    }
+    const consent = await this.getLocalConsent()
+    const res = await tldwClient.request<{
+      conflict_id: string
+      status: "resolved"
+      created_duplicate_id: string | null
+    }>({
+      path: `/api/v1/sync/v2/chat/conflicts/${encodeURIComponent(conflictId)}/resolve`,
+      method: "POST",
+      body: {
+        dataset_id: existing.datasetId,
+        expected_consent_revision: consent.consentRevision,
+        action
+      }
+    })
+    await db.syncConflicts.put({
+      ...existing,
+      status: "resolved",
+      resolutionAction: action
+    })
+    return {
+      conflictId: res.conflict_id,
+      status: res.status,
+      createdDuplicateId: res.created_duplicate_id
+    }
+  }
+}

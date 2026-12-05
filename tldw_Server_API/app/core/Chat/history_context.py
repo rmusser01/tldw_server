@@ -1001,7 +1001,22 @@ async def build_context_and_messages(
     if versioned:
         if regenerate_reply_id is not None or continue_reply_id is not None:
             overlap_cut = len(request_messages)
-        formatted_history = cs._history_for_request(history_snapshot, selected_content, character_card, continue_prefix)
+        effective_target_provider = (
+            (runtime_state or {}).get("resolved_target_provider")
+            or getattr(request_data, "api_provider", None)
+        )
+        effective_target_model = (
+            (runtime_state or {}).get("resolved_target_model")
+            or getattr(request_data, "model", None)
+        )
+        formatted_history = cs._history_for_request(
+            history_snapshot,
+            selected_content,
+            character_card,
+            continue_prefix,
+            target_provider=effective_target_provider,
+            target_model=effective_target_model,
+        )
         if server_existing_input is not None:
             existing_dictionary_content = assistant_context.pop("history_dictionary_user_content", [])
             if existing_dictionary_content:

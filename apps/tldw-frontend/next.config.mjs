@@ -205,6 +205,9 @@ const nextConfig = {
       '@': '../packages/ui/src',
       '~': '../packages/ui/src',
       '@web': '.',
+      'react': './node_modules/react',
+      'react-dom': './node_modules/react-dom',
+      '@tanstack/react-virtual': './node_modules/@tanstack/react-virtual',
       'pa-tesseract.js': './node_modules/pa-tesseract.js',
       'react-router-dom': './extension/shims/react-router-dom.tsx',
       '@plasmohq/storage': './extension/shims/plasmo-storage.ts',
@@ -227,6 +230,13 @@ const nextConfig = {
     config.resolve.alias['@'] = path.resolve(__dirname, '../packages/ui/src');
     config.resolve.alias['~'] = path.resolve(__dirname, '../packages/ui/src');
     config.resolve.alias['@web'] = path.resolve(__dirname, '.');
+    // Force a single React + TanStack Virtual instance across @tldw/ui and Next.js
+    config.resolve.alias['react'] = path.resolve(__dirname, 'node_modules/react');
+    config.resolve.alias['react-dom'] = path.resolve(__dirname, 'node_modules/react-dom');
+    config.resolve.alias['@tanstack/react-virtual'] = path.resolve(
+      __dirname,
+      'node_modules/@tanstack/react-virtual'
+    );
     config.resolve.alias['pa-tesseract.js'] = paTesseractPath;
     config.resolve.alias['react-router-dom'] = path.resolve(
       __dirname,

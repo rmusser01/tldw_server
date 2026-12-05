@@ -11,7 +11,7 @@ import math
 import os
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from datetime import datetime, timezone
 from typing import Any, Optional, Union
 
@@ -28,6 +28,12 @@ from tldw_Server_API.app.core.Chat.generation_metadata import (
     GENERATION_STATUS_STOPPED,
     MOONSHOT_REASONING_EVENT,
     sanitize_usage,
+)
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    PROVIDER_CONTINUATION_KEY,
+    RETAINED_THINKING_KEY,
+    sanitize_provider_continuation,
+    sanitize_retained_thinking,
 )
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.LLM_Calls import bounded_daemon as bounded_daemon_module
@@ -1090,6 +1096,10 @@ class StreamingResponseHandler:
         # as opposed to a local policy, size or transform failure.
         self.finish_reason: Optional[str] = None
         self.usage: Optional[dict[str, int]] = None
+        # Structured retained thinking & run-bound provider continuation (D03 / ADR-138).
+        self.retained_thinking_blocks: list[dict[str, Any]] = []
+        self.retained_thinking_size = 0
+        self.provider_continuation: Optional[dict[str, Any]] = None
         # The provider's whole usage block (tier, cache counts, cost), read as the
         # provider-level recorder reads it; it goes to the usage record, not to metadata.
         self.stream_usage = _StreamUsage()
@@ -1219,6 +1229,91 @@ class StreamingResponseHandler:
             return GENERATION_STATUS_INTERRUPTED
         return GENERATION_STATUS_COMPLETE
 
+    def _accumulate_thinking_delta(self, delta: Mapping[str, Any]) -> None:
+        """Accumulate structured reasoning/thinking deltas within bounded memory (D03)."""
+        max_budget = min(int(self.max_response_size or 131_072), 131_072)
+        if self.retained_thinking_size >= max_budget:
+            return
+        raw_details = delta.get("reasoning_details")
+        if isinstance(raw_details, list):
+            for item in raw_details:
+                if not isinstance(item, Mapping):
+                    continue
+                detail_type = str(item.get("type") or "reasoning").strip().lower()
+                if detail_type in {"reasoning.encrypted", "redacted_thinking"}:
+                    data = item.get("data") or item.get("encrypted") or item.get("text")
+                    if isinstance(data, str) and data:
+                        self.retained_thinking_blocks.append({"type": "redacted_thinking", "data": data})
+                        self.retained_thinking_size += len(data)
+                else:
+                    text = item.get("text") or item.get("thinking") or item.get("summary")
+                    if isinstance(text, str) and text:
+                        blk_type = "thinking" if detail_type == "thinking" else "reasoning"
+                        sig = item.get("signature") if isinstance(item.get("signature"), str) else None
+                        if (
+                            self.retained_thinking_blocks
+                            and self.retained_thinking_blocks[-1].get("type") == blk_type
+                            and not sig
+                            and not self.retained_thinking_blocks[-1].get("signature")
+                        ):
+                            self.retained_thinking_blocks[-1]["text"] = (
+                                self.retained_thinking_blocks[-1].get("text", "") + text
+                            )
+                        else:
+                            blk: dict[str, Any] = {"type": blk_type, "text": text}
+                            if sig:
+                                blk["signature"] = sig
+                            self.retained_thinking_blocks.append(blk)
+                        self.retained_thinking_size += len(text)
+            return
+        for field_name, blk_type in (
+            ("thinking", "thinking"),
+            ("reasoning_content", "reasoning"),
+            ("reasoning", "reasoning"),
+            ("analysis", "reasoning"),
+        ):
+            piece = delta.get(field_name)
+            if isinstance(piece, str) and piece:
+                sig = delta.get("thinking_signature") or delta.get("signature")
+                if (
+                    self.retained_thinking_blocks
+                    and self.retained_thinking_blocks[-1].get("type") == blk_type
+                    and not sig
+                    and not self.retained_thinking_blocks[-1].get("signature")
+                ):
+                    self.retained_thinking_blocks[-1]["text"] = (
+                        self.retained_thinking_blocks[-1].get("text", "") + piece
+                    )
+                else:
+                    blk = {"type": blk_type, "text": piece}
+                    if isinstance(sig, str) and sig:
+                        blk["signature"] = sig
+                    self.retained_thinking_blocks.append(blk)
+                self.retained_thinking_size += len(piece)
+                break
+
+    def _record_provider_continuation(self, payload: Mapping[str, Any]) -> None:
+        """Capture optional run-bound continuation handles from provider SSE payloads."""
+        if not isinstance(payload, Mapping):
+            return
+        explicit = payload.get(PROVIDER_CONTINUATION_KEY)
+        if isinstance(explicit, Mapping):
+            self.provider_continuation = dict(explicit)
+            return
+        updates: dict[str, Any] = {}
+        for key in ("response_id", "previous_response_id", "thread_id", "state_token"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                updates[key] = val.strip()
+        resp_id = payload.get("id")
+        if "response_id" not in updates and isinstance(resp_id, str) and resp_id.startswith("resp_"):
+            updates["response_id"] = resp_id
+        if updates:
+            current = dict(self.provider_continuation or {})
+            current.update(updates)
+            current["run_scoped"] = True
+            self.provider_continuation = current
+
     def generation_snapshot(self) -> dict[str, Any]:
         """Return the generation metadata the stream itself observed."""
         snapshot: dict[str, Any] = {"generation_status": self.generation_status()}
@@ -1226,6 +1321,18 @@ class StreamingResponseHandler:
             snapshot["finish_reason"] = self.finish_reason
         if self.usage:
             snapshot["usage"] = dict(self.usage)
+        if self.retained_thinking_blocks:
+            cleaned_thinking = sanitize_retained_thinking(
+                {
+                    "blocks": self.retained_thinking_blocks,
+                    "model_id": self.model_name,
+                    "signature_intact": True,
+                }
+            )
+            if cleaned_thinking is not None:
+                snapshot[RETAINED_THINKING_KEY] = cleaned_thinking
+        if self.provider_continuation:
+            snapshot[PROVIDER_CONTINUATION_KEY] = dict(self.provider_continuation)
         return snapshot
 
     def _save_callback_kwargs(self, save_callback: Callable[..., Any]) -> dict[str, Any]:
@@ -1770,6 +1877,8 @@ class StreamingResponseHandler:
                                 ):
                                     self.semantic_output_seen = True
                                     first_output_pending = True
+                                    self._accumulate_thinking_delta(delta)
+                                self._record_provider_continuation(data)
                                 reasoning = delta.get("reasoning_content")
                                 if reasoning is None:
                                     reasoning = extra_reasoning

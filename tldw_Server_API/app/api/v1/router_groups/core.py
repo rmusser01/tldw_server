@@ -163,6 +163,34 @@ def iter_core_router_specs() -> Iterable[RouterSpec]:
             tags=("chat-macros",),
             route_key="chat-macros",
         ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.native_forks",
+            log_name="native_forks",
+            prefix=f"{API_V1_PREFIX}",
+            tags=("chat-native-forks",),
+            route_key="chat",
+        ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.sync_chat_h4",
+            log_name="sync_chat_h4",
+            prefix=f"{API_V1_PREFIX}",
+            tags=("sync-v2-chat-h4",),
+            route_key="sync",
+        ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.citations_verify",
+            log_name="citations_verify",
+            prefix=f"{API_V1_PREFIX}",
+            tags=("rag-citations",),
+            route_key="chat",
+        ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.chat_videos",
+            log_name="chat_videos",
+            prefix=f"{API_V1_PREFIX}",
+            tags=("chat-videos-and-speculative-voice",),
+            route_key="chat",
+        ),
     ):
         append_imported_router_spec(specs, chat_spec)
 

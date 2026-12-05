@@ -1,0 +1,128 @@
+import React from "react"
+import type { SyncConflictRow } from "@/db/dexie/types"
+import type { SyncH4ConflictAction } from "@/services/sync-v2/client"
+
+export interface SyncConflictDrawerProps {
+  open: boolean
+  conflicts: SyncConflictRow[]
+  resolvingId?: string | null
+  onResolve: (conflictId: string, action: SyncH4ConflictAction) => void
+  onClose: () => void
+}
+
+const previewText = (payload: Record<string, unknown>): string => {
+  if (typeof payload.content === "string") return payload.content
+  if (typeof payload.title === "string") return payload.title
+  return JSON.stringify(payload, null, 2)
+}
+
+export const SyncConflictDrawer: React.FC<SyncConflictDrawerProps> = ({
+  open,
+  conflicts,
+  resolvingId,
+  onResolve,
+  onClose
+}) => {
+  if (!open) return null
+
+  const unresolved = conflicts.filter((c) => c.status === "unresolved")
+
+  return (
+    <aside
+      role="dialog"
+      aria-label="Sync conflict resolution"
+      className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-border bg-surface text-text shadow-xl"
+    >
+      <div className="flex items-center justify-between border-b border-border px-4 py-3">
+        <div>
+          <h2 className="text-sm font-semibold text-text">
+            Sync Conflicts ({unresolved.length})
+          </h2>
+          <p className="text-xs text-text-muted">
+            Concurrent edits were preserved without silent overwrite.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface"
+        >
+          Close
+        </button>
+      </div>
+
+      <div className="flex-1 space-y-3 overflow-y-auto p-4">
+        {unresolved.length === 0 ? (
+          <p className="rounded-lg border border-border bg-surface2 p-3 text-xs text-text-muted">
+            All sync conflicts are resolved.
+          </p>
+        ) : (
+          unresolved.map((conflict) => {
+            const busy = resolvingId === conflict.conflictId
+            return (
+              <div
+                key={conflict.conflictId}
+                className="space-y-2.5 rounded-xl border border-border bg-surface2 p-3"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-text">
+                    {conflict.domain} · {conflict.objectId.slice(0, 12)}
+                  </span>
+                  <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] text-text-muted">
+                    Server rev {conflict.serverRevision}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 text-xs">
+                  <div className="rounded-lg border border-border bg-surface p-2">
+                    <div className="mb-1 text-[11px] font-medium text-text-muted">
+                      This device
+                    </div>
+                    <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words font-sans text-text">
+                      {previewText(conflict.localPayload)}
+                    </pre>
+                  </div>
+                  <div className="rounded-lg border border-border bg-surface p-2">
+                    <div className="mb-1 text-[11px] font-medium text-text-muted">
+                      Server copy
+                    </div>
+                    <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words font-sans text-text">
+                      {previewText(conflict.remotePayload)}
+                    </pre>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onResolve(conflict.conflictId, "duplicate_rename")}
+                    className="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                  >
+                    Keep Both
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onResolve(conflict.conflictId, "overwrite")}
+                    className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text hover:bg-surface2 disabled:opacity-50"
+                  >
+                    Use Mine
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onResolve(conflict.conflictId, "skip")}
+                    className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text-muted hover:text-text disabled:opacity-50"
+                  >
+                    Keep Server
+                  </button>
+                </div>
+              </div>
+            )
+          })
+        )}
+      </div>
+    </aside>
+  )
+}

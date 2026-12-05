@@ -13,11 +13,17 @@ import {
   detectLorebookKeywordConflicts,
   getLorebookBudgetStatus,
 } from "@/utils/lorebook-debug";
+import { DictionaryDebugPanel } from "./DictionaryDebugPanel";
 
 type Props = {
   serverChatId: string | null;
   settingsFingerprint: string;
   serverChatAssistantKind?: "character" | "persona" | null;
+  serverTurnDiagnostics?: WorldBookProcessDiagnostic[] | null;
+  dictionaryIds?: number[];
+  scanDepth?: number;
+  tokenBudget?: number;
+  recursiveScanning?: boolean;
 };
 
 type LorebookDiagnosticRow = WorldBookProcessDiagnostic & {
@@ -92,10 +98,19 @@ export const LorebookDebugPanel: React.FC<Props> = ({
   serverChatId,
   settingsFingerprint,
   serverChatAssistantKind,
+  serverTurnDiagnostics,
+  dictionaryIds,
+  scanDepth,
+  tokenBudget,
+  recursiveScanning,
 }) => {
   const { t } = useTranslation(["playground", "common"]);
   const [open, setOpen] = React.useState(false);
   const [isExporting, setIsExporting] = React.useState(false);
+  const [latestScanText, setLatestScanText] = React.useState("");
+  const [resolvedDictionaryIds, setResolvedDictionaryIds] = React.useState<number[]>(
+    dictionaryIds ?? [],
+  );
 
   const query = useQuery({
     queryKey: [
@@ -140,25 +155,75 @@ export const LorebookDebugPanel: React.FC<Props> = ({
         offset: 0,
       });
       const scanText = toLatestTurnScanText(messages);
+      setLatestScanText(scanText);
       if (!scanText) {
         return {
           entriesMatched: 0,
           tokensUsed: 0,
           booksUsed: 0,
-          tokenBudget: DEFAULT_LOREBOOK_TOKEN_BUDGET,
+          tokenBudget: tokenBudget ?? DEFAULT_LOREBOOK_TOKEN_BUDGET,
           budgetExhausted: false,
           skippedEntriesDueToBudget: 0,
           diagnostics: [],
         };
       }
 
-      const response = await tldwClient.processWorldBookContext({
-        text: scanText,
-        character_id: characterId,
-        scan_depth: 3,
-        token_budget: DEFAULT_LOREBOOK_TOKEN_BUDGET,
-        recursive_scanning: true,
-      });
+      // Read real conversation-level lorebook/dictionary settings instead of hardcoding scan_depth=3.
+      let effectiveScanDepth = scanDepth ?? 3;
+      let effectiveTokenBudget = tokenBudget ?? DEFAULT_LOREBOOK_TOKEN_BUDGET;
+      let effectiveRecursive = recursiveScanning ?? true;
+      try {
+        const settingsRes = await tldwClient.getChatSettings(serverChatId);
+        const s = (settingsRes?.settings ?? {}) as Record<string, unknown>;
+        if (typeof s.lorebook_scan_depth === "number" && s.lorebook_scan_depth > 0) {
+          effectiveScanDepth = s.lorebook_scan_depth;
+        }
+        if (typeof s.lorebook_token_budget === "number" && s.lorebook_token_budget > 0) {
+          effectiveTokenBudget = s.lorebook_token_budget;
+        }
+        if (typeof s.lorebook_recursive_scanning === "boolean") {
+          effectiveRecursive = s.lorebook_recursive_scanning;
+        }
+        const ctxDicts = (s.conversationContext as Record<string, unknown> | undefined)
+          ?.chat_dictionary_ids;
+        const topDicts = s.chat_dictionary_ids;
+        const mergedDicts = Array.from(
+          new Set([
+            ...(dictionaryIds ?? []),
+            ...(Array.isArray(ctxDicts) ? ctxDicts : []),
+            ...(Array.isArray(topDicts) ? topDicts : []),
+          ].filter((id): id is number => typeof id === "number" && id > 0)),
+        );
+        setResolvedDictionaryIds(mergedDicts);
+      } catch {
+        // Best-effort settings read; keep prop defaults.
+      }
+
+      const response =
+        Array.isArray(serverTurnDiagnostics) && serverTurnDiagnostics.length > 0
+          ? {
+              entries_matched: serverTurnDiagnostics.length,
+              tokens_used: serverTurnDiagnostics.reduce(
+                (acc, row) => acc + Number((row as { tokens?: number }).tokens || 0),
+                0,
+              ),
+              books_used: new Set(
+                serverTurnDiagnostics
+                  .map((r) => r.world_book_id)
+                  .filter((id): id is number => typeof id === "number"),
+              ).size,
+              token_budget: effectiveTokenBudget,
+              budget_exhausted: false,
+              skipped_entries_due_to_budget: 0,
+              diagnostics: serverTurnDiagnostics,
+            }
+          : await tldwClient.processWorldBookContext({
+              text: scanText,
+              character_id: characterId,
+              scan_depth: effectiveScanDepth,
+              token_budget: effectiveTokenBudget,
+              recursive_scanning: effectiveRecursive,
+            });
 
       let worldBookNameById = new Map<number, string>();
       try {
@@ -587,6 +652,11 @@ export const LorebookDebugPanel: React.FC<Props> = ({
                       ))}
                     </div>
                   )}
+                  <DictionaryDebugPanel
+                    sampleText={latestScanText}
+                    dictionaryIds={resolvedDictionaryIds}
+                    enabled={open}
+                  />
                 </div>
               )}
             </>

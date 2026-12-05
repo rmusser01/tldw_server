@@ -4112,8 +4112,7 @@ export const PlaygroundForm = ({
     !temporaryChat &&
     Boolean(serverChatId) &&
     followUpResearchDraftQuery.length > 0;
-  const showFollowUpResearchButton =
-    Boolean(attachedResearchContext) && canLaunchFollowUpResearch;
+  const showFollowUpResearchButton = canLaunchFollowUpResearch;
 
   const openFollowUpResearchModal = React.useCallback(() => {
     if (!canLaunchFollowUpResearch) return;
