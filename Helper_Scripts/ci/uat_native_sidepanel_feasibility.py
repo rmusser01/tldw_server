@@ -33,6 +33,13 @@ LAUNCH_CHECKPOINTS = {
     "ready",
 }
 LAUNCH_EXCEPTION_CLASSES = {"none", "Error", "TimeoutError", "TypeError", "SyntaxError", "unclassified"}
+MANIFEST_OBSERVATION_FIELDS = {
+    "artifactLocalized",
+    "artifactDeclaresLocale",
+    "runtimeLocalePresent",
+    "runtimeLocaleValid",
+    "remainderEqual",
+}
 
 
 def public_launch_observation(data: object) -> dict:
@@ -55,6 +62,22 @@ def public_launch_observation(data: object) -> dict:
     ):
         if not isinstance(observed[field], str) or observed[field] not in allowed:
             return {"availability": "invalid"}
+    return {"availability": "present", **observed}
+
+
+def public_manifest_observation(data: object) -> dict:
+    """Publish only exact boolean manifest facts, never keys or manifest values."""
+    if not isinstance(data, dict):
+        return {"availability": "invalid"}
+    if "manifestObservation" not in data:
+        return {"availability": "missing"}
+    observed = data["manifestObservation"]
+    if (
+        not isinstance(observed, dict)
+        or set(observed) != MANIFEST_OBSERVATION_FIELDS
+        or any(type(value) is not bool for value in observed.values())
+    ):
+        return {"availability": "invalid"}
     return {"availability": "present", **observed}
 
 
@@ -115,6 +138,7 @@ def validate_native(data: dict) -> None:
         "phase",
         "nativePageCount",
         "launchObservation",
+        "manifestObservation",
     }:
         raise ValueError("Unexpected native receipt fields")
     if public_launch_observation(data) != {
@@ -125,6 +149,15 @@ def validate_native(data: dict) -> None:
         "contextReturned": True,
     }:
         raise ValueError("Native launch did not prove a returned context and completed setup")
+    if public_manifest_observation(data) != {
+        "availability": "present",
+        "artifactLocalized": True,
+        "artifactDeclaresLocale": False,
+        "runtimeLocalePresent": True,
+        "runtimeLocaleValid": True,
+        "remainderEqual": True,
+    }:
+        raise ValueError("Runtime manifest did not preserve the exact localized artifact")
     extension = data.get("extensionId", "")
     if not re.fullmatch("[a-p]{32}", extension):
         raise ValueError("Invalid extension identity")
@@ -205,6 +238,7 @@ def main() -> None:
         "feasibilityPassed": False,
         "sourceSha": SOURCE_SHA,
         "launchObservation": {"availability": "missing"},
+        "manifestObservation": {"availability": "missing"},
     }
     output = Path(os.environ["UAT_CAPSULE_DIR"]).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -284,8 +318,10 @@ def main() -> None:
             capsule["browserExit"] = exitcode
             if receipt.is_file():
                 capsule["launchObservation"] = {"availability": "invalid"}
+                capsule["manifestObservation"] = {"availability": "invalid"}
                 raw = json.loads(receipt.read_text(encoding="utf-8"))
                 capsule["launchObservation"] = public_launch_observation(raw)
+                capsule["manifestObservation"] = public_manifest_observation(raw)
                 if not isinstance(raw, dict):
                     raise ValueError("Invalid native receipt")
                 stages = {

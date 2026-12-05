@@ -12,7 +12,7 @@
 
 **First-gate source checkpoint:** The bounded unit now exists in four disjoint files: .github/workflows/uat-native-sidepanel-feasibility.yml; Helper_Scripts/ci/uat_native_sidepanel_feasibility.py; Helper_Scripts/ci/uat_native_sidepanel_feasibility.spec.cjs; Helper_Scripts/ci/test_uat_native_sidepanel_feasibility.py. It uses the existing Playwright framework and artifact-integrity API with a stdlib-only ownership/receipt wrapper patterned on the existing hosted diagnostic. It does not import/start the application, provider or official database fixtures. The source checkout is exact5ed; the diagnostic is separately pinned to its push SHA and the existing temporary branch, with disjoint paths/concurrency. One case, workers1/retries0,180000ms, headed Chromium/Xvfb; no private Playwright API or tab/storage/config fallback.
 
-**Current addendum:** The original first hosted feasibility attempt failed. Root has approved only the bounded closed launch-observation repair below; the original source review/hashes remain historical. New independent review and a genuinely new semantic hosted diagnostic are required. Later provider/protocol implementation remains held.
+**Current addendum:** Both retained hosted feasibility attempts failed. The closed launch observation now identifies the new419 failure at manifest-match, before Settings. Root approved the narrow runtime-added current_locale correction below plus strict closed manifest evidence; the earlier source review/hashes remain historical. Independent review and genuinely new semantic hosted qualification remain required. Later provider/protocol implementation stays held.
 
 ## ADR check
 
@@ -178,6 +178,104 @@ initial normal frozen-source resolution must consume its reviewed
 actual API/SDK metadata before official provisioning. Do not post-install
 downgrade or edit application5ed. The current surface-only workflow installs no
 backend and needs no such change; no Task177 file was edited for this repair.
+
+### Approved runtime-manifest comparison correction —2026-12-04
+
+Root approved this bounded repair within the same three source files, this plan
+and canonical Task127; the workflow remains byte exact. Before edits, current
+Native plan/task/source/workflow bytes and modes were snapshotted under
+`/private/tmp/task127-manifest-comparison.qqai9phu/baseline`. The task baseline
+SHA256 was `c2d846e4f77b7f9f25e3e0e1e50af851fa59e31fa3643f9de5736f7ad933194a`,
+including root's recent notes. No earlier task snapshot was restored, and status,
+ACs, DoD and historical implementation notes remain unchanged. ADR assessment
+remains no new durable rule under the existing contracts above.
+
+The specifically approved one capsule reread is now **resolved**. Both original
+identities match: artifact15894668584 ZIP595B SHA256
+`3c0e6972669263fb3d52eacc7237b9ce3feb162336187bade743b4abf32d53b9` and
+JSON782B SHA256 `811da4004ac2c493fe1db15aede3ebbbf8fa877a423940119011d975437283c0`.
+For run47436557189/job145403090911/observer419/application5ed, the closed
+projection reports present launch observation, manifest-match/failed/Error and
+contextReturned=true. BrowserExit1/browser/ValueError, sourceCleanBefore/After,
+artifactVerifiedAfter and ownedGroupGone are retained. Settings and native UI
+were not reached; initial zero contexts/pages do not establish observed absence.
+This agent performed no log/artifact GET or reread. The first953 failure's
+underlying cause remains UNKNOWN.
+
+The source defect is an overstrict disk/runtime assumption. Frozen5ed
+`apps/extension/wxt.config.ts:34` declares default_locale=en. Chromium's
+[unpacked loader](https://chromium.googlesource.com/chromium/src/+/main/extensions/common/file_util.cc#309)
+localizes the manifest before constructing the extension;
+[LocalizeManifest](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/extensions/common/extension_l10n_util.cc#368)
+adds the desired locale under
+[current_locale](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/extensions/common/manifest_constants.h#63).
+The [runtime binding](https://raw.githubusercontent.com/chromium/chromium/main/extensions/renderer/api/runtime_hooks_delegate.cc#L445)
+returns that loaded object, rather than freshly parsing disk bytes. These public
+sources establish an expected extra-field failure shape; the consumed hosted
+receipt does not identify the actual differing field or prove a sole cause.
+Existing packaged-extension tests separately compare script hashes and selected
+runtime permissions, not whole raw runtime/disk manifest equality.
+
+The actual spec now adapts only runtime-added current_locale on the in-memory
+readback, only when the disk artifact declares a valid locale and does not itself
+declare current_locale. Locale strings must be ASCII language forms with two or
+three letters followed by up to three underscore/hyphen subtags of two through
+eight alphanumerics, at most32 characters. No locale value is rewritten or
+published. Every other property/value/array order remains subject to exact
+equality; no unknown-key removal, permission normalization, manifest rewrite or
+artifact mutation occurs. The original manifest assertion remains byte exact.
+
+The private receipt adds only five boolean manifestObservation facts:
+artifactLocalized, artifactDeclaresLocale, runtimeLocalePresent,
+runtimeLocaleValid and remainderEqual. The remainder is checked using Node's
+stdlib isDeepStrictEqual; the original Playwright full comparison still follows.
+An additional assertion requires true/false/true/true/true respectively, so a
+missing or malformed locale cannot pass through an otherwise equal object.
+Python independently requires that exact completed observation and every older
+native/report/identity/no-TAB/artifact/source/cleanup verdict. Its public
+projection admits only the exact field set and actual booleans, otherwise closed
+missing/invalid availability. The capsule defaults missing, becomes invalid
+before JSON parsing, and projects before the original nonzero-exit refusal. No
+raw manifest, arbitrary key, locale value or exception text is added to output.
+
+Local verification, with the actual hosted comparator still unexecuted:
+
+- Original16 pure unittest cases passed in0.002s before edits. Genuine unchanged
+  comparator/schema RED:2 assertion failures in0.048s, natural1. The correct
+  localized runtime object was rejected, and missing manifest evidence was
+  wrongly admitted. The same2 controls then passed in0.063s; the entire final
+  module24PASS in1.212s, natural0/no skips. Those2 overlap the24, not extra cases.
+- Eight new tests execute the actual checked-in pure helper and manifest-match
+  block through a fixed Node stdlib assert/util/vm harness, with1s VM/5s owned
+  subprocess bounds. They never import the full CJS spec, Playwright or any app.
+  Negative controls retain exact rejection for changed version/permissions/
+  background/sidepanel, unknown/missing fields and array order, malformed/missing
+  locale, unlocalized or disk-declared locale, and missing/false/nonboolean/extra
+  receipt facts. Only fixed source and synthetic JSON enter the helper; no SDK or
+  application behavior is faked. The child environment allows only PATH and
+  Windows system-root keys, excluding NODE_OPTIONS and credentials.
+- The precollection BaseException import guard blocks application, OTel/SDK,
+  model/runtime and Playwright modules. Every run reports zero forbidden modules
+  loaded; no browser/build/app/server/SDK/service/DB/model/install/download starts.
+- Ruff and Black120 baseline/current checks, Node syntax and Python compilation
+  without execution pass. Acorn is unavailable locally and was not installed;
+  exact whole-byte inverse checks instead restore all three prior source files.
+  All16 original test method ASTs are exact; only the synthetic native receipt
+  gains the required literal boolean metadata. All14 original direct expect
+  calls and both polls remain, with one extra metadata assertion. Every old
+  launch/UI/worker/case/cleanup budget, resource hash and workflow is unchanged.
+- Raw Bandit baseline5LOW/current7LOW: all five inherited finding AST fingerprints
+  remain. New test-only B404 and B603 cover the fixed shell-free Node subprocess;
+  no MEDIUM/HIGH/errors/nosec/skipped checks. Both raw scans naturally exit1, not a
+  security-clean claim. Independent review of the two new LOW findings remains
+  required. The four Task155 source fingerprints remain unchanged.
+
+Root independent source/index review, normal publication and a new hosted native
+case remain pending. Any remaining manifest mismatch still fails closed and is
+not labelled localization without evidence. No browser user gesture, actionable
+SIDE_PANEL, later protocol/provider scene, original unavailable Gemma/input or
+full native/release result is qualified by these pure controls. Application5ed
+and the surface-only workflow remain immutable; no Task177 or155 source changed.
 
 ## Stage 2: Add focused fixture/admission controls after approval
 **Goal:** Establish independently named current fixtures and meaningful failure controls without weakening application boundaries.

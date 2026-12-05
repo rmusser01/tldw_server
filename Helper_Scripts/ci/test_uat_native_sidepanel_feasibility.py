@@ -4,6 +4,9 @@ import copy
 import importlib.util
 import itertools
 import json
+import os
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -57,6 +60,7 @@ def native_receipt():
         "pageErrors": 0,
         "phase": "complete",
         "launchObservation": launch_observation(),
+        "manifestObservation": manifest_observation(),
     }
 
 
@@ -345,6 +349,181 @@ class NativeLaunchObservationTests(unittest.TestCase):
         self.assertNotIn("context.addInitScript(", spec)
         self.assertNotIn("chrome.storage.", spec)
         self.assertNotIn("sidePanel.open(", spec)
+
+
+def manifest_observation():
+    """Expected closed evidence for this localized, otherwise exact artifact."""
+    return {
+        "artifactLocalized": True,
+        "artifactDeclaresLocale": False,
+        "runtimeLocalePresent": True,
+        "runtimeLocaleValid": True,
+        "remainderEqual": True,
+    }
+
+
+def artifact_manifest():
+    """A complete synthetic identity for the real manifest comparison boundary."""
+    return {
+        "manifest_version": 3,
+        "name": "Owned synthetic extension",
+        "version": "1.0.0",
+        "default_locale": "en",
+        "permissions": ["sidePanel", "storage"],
+        "background": {"service_worker": "background.js"},
+        "side_panel": {"default_path": "sidepanel.html"},
+        "options_ui": {"page": "options.html", "open_in_tab": True},
+    }
+
+
+def run_actual_manifest_comparison(manifest, observed):
+    """Execute only the checked-in pure helper/comparison, never the spec imports."""
+    source = DRIVER.with_suffix(".spec.cjs").read_text(encoding="utf-8")
+    start = source.find("function prepareManifestComparison(")
+    helper = source[start : source.index("\nfunction closedLaunchExceptionClass(", start)] if start >= 0 else ""
+    comparison = source[
+        source.index("    receipt.launchObservation.checkpoint = 'manifest-match'") : source.index(
+            "    receipt.launchObservation.checkpoint = 'options-page'"
+        )
+    ]
+    node = shutil.which("node")
+    if node is None:
+        raise RuntimeError("The existing Node executable is required for pure comparison controls")
+    script = r"""
+const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const { isDeepStrictEqual } = require('node:util')
+const vm = require('node:vm')
+const input = JSON.parse(readFileSync(0, 'utf8'))
+const receipt = { launchObservation: {} }
+const context = {
+  manifest: input.manifest, observedManifest: input.observed,
+  receipt, isDeepStrictEqual,
+  expect: actual => ({ toEqual: expected => assert.deepStrictEqual(actual, expected) }),
+}
+let accepted = false
+let exceptionClass = 'none'
+try {
+  vm.runInNewContext(input.helper + '\n' + input.comparison, context, { timeout: 1000 })
+  accepted = true
+} catch (error) {
+  exceptionClass = ['AssertionError', 'Error', 'TypeError'].includes(error.name) ? error.name : 'unclassified'
+}
+process.stdout.write(JSON.stringify({ accepted, exceptionClass, observation: receipt.manifestObservation ?? null }))
+"""
+    result = subprocess.run(
+        [node, "--input-type=commonjs", "--eval", script],
+        input=json.dumps({"helper": helper, "comparison": comparison, "manifest": manifest, "observed": observed}),
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=5,
+        env={key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "WINDIR") if key in os.environ},
+    )
+    return json.loads(result.stdout)
+
+
+class NativeManifestComparisonTests(unittest.TestCase):
+    def test_actual_comparator_accepts_only_the_runtime_added_locale(self):
+        manifest = artifact_manifest()
+        runtime = copy.deepcopy(manifest)
+        runtime["current_locale"] = "en_US"
+        result = run_actual_manifest_comparison(manifest, runtime)
+        self.assertIs(result["accepted"], True)
+        self.assertEqual(result["observation"], manifest_observation())
+
+    def test_every_other_manifest_identity_field_still_compares_exactly(self):
+        for change in ("version", "permissions", "background", "sidepanel", "unknown", "missing", "order"):
+            with self.subTest(change=change):
+                manifest = artifact_manifest()
+                runtime = copy.deepcopy(manifest)
+                runtime["current_locale"] = "en_US"
+                if change == "version":
+                    runtime["version"] = "2.0.0"
+                elif change == "permissions":
+                    runtime["permissions"].append("tabs")
+                elif change == "background":
+                    runtime["background"]["service_worker"] = "foreign.js"
+                elif change == "sidepanel":
+                    runtime["side_panel"]["default_path"] = "foreign.html"
+                elif change == "unknown":
+                    runtime["unexpected"] = True
+                elif change == "missing":
+                    del runtime["options_ui"]
+                else:
+                    runtime["permissions"].reverse()
+                result = run_actual_manifest_comparison(manifest, runtime)
+                self.assertIs(result["accepted"], False)
+                self.assertIs(result["observation"]["remainderEqual"], False)
+
+    def test_missing_or_malformed_runtime_locale_is_refused_without_copying_it(self):
+        private = "synthetic-private-locale-value"
+        for value in (None, False, 1, "", "x" * 33, "en_US\n", "en__US", private, [], {"private": private}):
+            with self.subTest(value=value):
+                manifest = artifact_manifest()
+                runtime = copy.deepcopy(manifest)
+                runtime["current_locale"] = value
+                result = run_actual_manifest_comparison(manifest, runtime)
+                self.assertIs(result["accepted"], False)
+                self.assertIs(result["observation"]["runtimeLocaleValid"], False)
+                self.assertNotIn(private, json.dumps(result))
+        result = run_actual_manifest_comparison(artifact_manifest(), artifact_manifest())
+        self.assertIs(result["accepted"], False)
+        self.assertIs(result["observation"]["runtimeLocalePresent"], False)
+
+    def test_unlocalized_or_artifact_declared_locale_is_not_adapted(self):
+        for change in ("unlocalized", "declared"):
+            with self.subTest(change=change):
+                manifest = artifact_manifest()
+                if change == "unlocalized":
+                    del manifest["default_locale"]
+                else:
+                    manifest["current_locale"] = "en_US"
+                runtime = copy.deepcopy(manifest)
+                runtime["current_locale"] = "en_US"
+                self.assertIs(run_actual_manifest_comparison(manifest, runtime)["accepted"], False)
+
+    def test_successful_manifest_observation_preserves_all_native_admission(self):
+        data = native_receipt()
+        data["manifestObservation"] = manifest_observation()
+        gate.validate_native(data)
+
+    def test_missing_manifest_observation_cannot_qualify(self):
+        data = native_receipt()
+        data.pop("manifestObservation", None)
+        with self.assertRaises(ValueError):
+            gate.validate_native(data)
+
+    def test_every_manifest_guard_must_be_present_true_or_false_as_required(self):
+        for field, expected in manifest_observation().items():
+            for value in (not expected, 1, None, "private-sentinel", [], {}):
+                with self.subTest(field=field, value=value):
+                    data = native_receipt()
+                    data["manifestObservation"] = manifest_observation()
+                    data["manifestObservation"][field] = value
+                    with self.assertRaises(ValueError):
+                        gate.validate_native(data)
+            data = native_receipt()
+            data["manifestObservation"] = manifest_observation()
+            del data["manifestObservation"][field]
+            with self.assertRaises(ValueError):
+                gate.validate_native(data)
+
+    def test_manifest_projection_is_closed_for_missing_malformed_or_private_fields(self):
+        self.assertEqual(gate.public_manifest_observation({}), {"availability": "missing"})
+        for value in (None, False, [], "private-sentinel", {}, manifest_observation() | {"private": "sentinel"}):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    gate.public_manifest_observation({"manifestObservation": value}), {"availability": "invalid"}
+                )
+        expected = {"availability": "present", **manifest_observation()}
+        self.assertEqual(gate.public_manifest_observation({"manifestObservation": manifest_observation()}), expected)
+        for field in manifest_observation():
+            data = {"manifestObservation": manifest_observation()}
+            data["manifestObservation"][field] = "private-sentinel"
+            projected = gate.public_manifest_observation(data)
+            self.assertEqual(projected, {"availability": "invalid"})
+            self.assertNotIn("private-sentinel", json.dumps(projected))
 
 
 if __name__ == "__main__":

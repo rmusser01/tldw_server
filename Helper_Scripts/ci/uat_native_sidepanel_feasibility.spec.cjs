@@ -3,11 +3,30 @@ const { createRequire } = require('node:module')
 const { readFileSync, writeFileSync } = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const { isDeepStrictEqual } = require('node:util')
 
 const source = process.env.UAT_SOURCE_ROOT
 const frontendRequire = createRequire(path.join(source, 'apps/tldw-frontend/package.json'))
 const { test, expect, chromium } = frontendRequire('@playwright/test')
 const title = 'opens an actual docked sidepanel through the existing Settings button'
+
+function prepareManifestComparison(manifest, observedManifest) {
+  // Chromium localizes loaded manifests and adds current_locale in RAM.
+  // Only that browser-owned field is adapted; disk/resource bytes stay exact.
+  const isLocale = value => typeof value === 'string' && value.length <= 32 &&
+    /^[A-Za-z]{2,3}(?:[_-][A-Za-z0-9]{2,8}){0,3}$/.test(value)
+  const artifactLocalized = isLocale(manifest.default_locale)
+  const artifactDeclaresLocale = Object.hasOwn(manifest, 'current_locale')
+  const runtimeLocalePresent = Object.hasOwn(observedManifest, 'current_locale')
+  const runtimeLocaleValid = runtimeLocalePresent && isLocale(observedManifest.current_locale)
+  if (artifactLocalized && !artifactDeclaresLocale && runtimeLocaleValid) {
+    delete observedManifest.current_locale
+  }
+  return {
+    artifactLocalized, artifactDeclaresLocale, runtimeLocalePresent, runtimeLocaleValid,
+    remainderEqual: isDeepStrictEqual(observedManifest, manifest),
+  }
+}
 
 function closedLaunchExceptionClass(error) {
   let name
@@ -69,6 +88,11 @@ test(title, async () => {
     receipt.launchObservation.checkpoint = 'manifest-readback'
     const observedManifest = await worker.evaluate(() => chrome.runtime.getManifest())
     receipt.launchObservation.checkpoint = 'manifest-match'
+    receipt.manifestObservation = prepareManifestComparison(manifest, observedManifest)
+    expect(receipt.manifestObservation).toEqual({
+      artifactLocalized: true, artifactDeclaresLocale: false,
+      runtimeLocalePresent: true, runtimeLocaleValid: true, remainderEqual: true,
+    })
     expect(observedManifest).toEqual(manifest)
     receipt.launchObservation.checkpoint = 'options-page'
     const options = await context.newPage()
