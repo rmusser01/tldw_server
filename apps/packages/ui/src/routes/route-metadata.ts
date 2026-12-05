@@ -362,13 +362,14 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/chat-workspace",
+    canonicalPath: "/chat",
     label: "Chat Workspace",
     group: "workspace",
-    surface: "advanced_self_hosted",
+    surface: "redirect",
     availability: webAndExtension,
-    nav: "secondary",
+    nav: "hidden",
     requiresBackend: true,
-    rationale: "Workspace-focused chat route with runtime and approvals."
+    rationale: "Consolidated into unified /chat workspace-bound workbench (ADR-097 / Horizon 3)."
   }),
   defineRoute({
     path: "/knowledge",
@@ -1506,12 +1507,14 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/chat/agent",
+    canonicalPath: "/chat",
     label: "Agent Chat",
     group: "chat",
-    surface: "advanced_self_hosted",
+    surface: "redirect",
+    nav: "hidden",
     requiresH1: false,
-    h1ExceptionReason: "Pre-governance page pending heading audit.",
-    rationale: "Agent-driven chat surface route."
+    h1ExceptionReason: "Redirect route consolidated into /chat?mode=agent (ADR-097 / Horizon 3).",
+    rationale: "Consolidated WebUI agent chat route redirecting to /chat?mode=agent."
   }),
   defineRoute({
     path: "/moderation",

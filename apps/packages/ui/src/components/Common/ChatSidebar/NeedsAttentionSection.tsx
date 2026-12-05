@@ -4,6 +4,7 @@ import {
   AlertCircle,
   Check,
   ChevronDown,
+  HelpCircle,
   Loader2,
   Mail,
   ShieldAlert,
@@ -25,6 +26,8 @@ const getAttentionIcon = (kind: ChatAttentionKind) => {
   switch (kind) {
     case "needs_approval":
       return <ShieldAlert className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
+    case "ask_user":
+      return <HelpCircle className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
     case "blocked_failed":
       return <AlertCircle className="size-3.5 shrink-0 text-danger" aria-hidden="true" />
     case "running":

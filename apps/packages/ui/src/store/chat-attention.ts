@@ -9,6 +9,7 @@ export const CHAT_ATTENTION_LOCAL_STORAGE_KEY = "tldw:chat-attention-local:v1"
 
 export type ChatAttentionKind =
   | "needs_approval"
+  | "ask_user"
   | "blocked_failed"
   | "running"
   | "unseen_result"
@@ -25,6 +26,10 @@ export interface ChatAttentionItem {
   label: string
   updatedAt: number
   capturedRevision?: number
+  conversationId?: string | null
+  sessionId?: string | null
+  isFleetChild?: boolean
+  parentSessionId?: string | null
 }
 
 export interface ManualUnreadEntry {
@@ -44,6 +49,7 @@ export interface UnseenResultEntry {
 
 export const ATTENTION_PRIORITY_BY_KIND: Record<ChatAttentionKind, number> = {
   needs_approval: 0,
+  ask_user: 0,
   blocked_failed: 1,
   running: 2,
   unseen_result: 3,
@@ -52,20 +58,35 @@ export const ATTENTION_PRIORITY_BY_KIND: Record<ChatAttentionKind, number> = {
 
 export const ATTENTION_LABEL_BY_KIND: Record<ChatAttentionKind, string> = {
   needs_approval: "Needs approval",
+  ask_user: "Needs input",
   blocked_failed: "Blocked / Failed",
   running: "Running",
   unseen_result: "Unseen result",
   manual_unread: "Unread"
 }
 
+export interface AttentionAgentRunInput {
+  sessionId: string
+  conversationId?: string | null
+  title?: string | null
+  state?: string | null
+  pendingPermissionsCount?: number
+  pendingAskUserCount?: number
+  updatedAt?: string | number | Date | null
+  isFleetChild?: boolean
+  parentSessionId?: string | null
+}
+
 export interface AttentionProjectionInput {
   ownerKey?: string
   acpSessions?: Array<{
     sessionId: string
+    conversationId?: string | null
     title?: string | null
     state?: string | null
     updatedAt?: string | number | Date | null
   }>
+  agentRuns?: AttentionAgentRunInput[]
   failedServerChatIds?: Array<{
     chatId: string
     title?: string | null
@@ -79,6 +100,25 @@ export interface AttentionProjectionInput {
   }>
   unseenResults?: UnseenResultEntry[]
   manualUnread?: ManualUnreadEntry[]
+}
+
+/**
+ * Canonical navigation target for an attention row (H3.5):
+ * Agent sessions route into `/chat?session=<acpId>` (or `/chat?chat=<convId>&session=<acpId>`).
+ */
+export function resolveAttentionRoute(item: ChatAttentionItem): string | null {
+  if (item.targetKind === "acp") {
+    const params = new URLSearchParams()
+    if (item.conversationId) {
+      params.set("chat", item.conversationId)
+    }
+    params.set("session", item.sessionId || item.id)
+    return `/chat?${params.toString()}`
+  }
+  if (item.targetKind === "server") {
+    return `/chat?chat=${encodeURIComponent(item.id)}`
+  }
+  return null
 }
 
 const toTimestamp = (value?: string | number | Date | null): number => {
@@ -117,7 +157,21 @@ export function projectAttentionQueue(
         priority: ATTENTION_PRIORITY_BY_KIND.needs_approval,
         title,
         label: ATTENTION_LABEL_BY_KIND.needs_approval,
-        updatedAt
+        updatedAt,
+        conversationId: session.conversationId ?? null,
+        sessionId: id,
+      })
+    } else if (session.state === "waiting_ask_user") {
+      candidates.push({
+        id,
+        targetKind: "acp",
+        kind: "ask_user",
+        priority: ATTENTION_PRIORITY_BY_KIND.ask_user,
+        title,
+        label: ATTENTION_LABEL_BY_KIND.ask_user,
+        updatedAt,
+        conversationId: session.conversationId ?? null,
+        sessionId: id,
       })
     } else if (session.state === "error") {
       candidates.push({
@@ -127,9 +181,11 @@ export function projectAttentionQueue(
         priority: ATTENTION_PRIORITY_BY_KIND.blocked_failed,
         title,
         label: ATTENTION_LABEL_BY_KIND.blocked_failed,
-        updatedAt
+        updatedAt,
+        conversationId: session.conversationId ?? null,
+        sessionId: id,
       })
-    } else if (session.state === "running" || session.state === "connecting") {
+    } else if (session.state === "running" || session.state === "connecting" || session.state === "reconciling") {
       candidates.push({
         id,
         targetKind: "acp",
@@ -137,7 +193,56 @@ export function projectAttentionQueue(
         priority: ATTENTION_PRIORITY_BY_KIND.running,
         title,
         label: ATTENTION_LABEL_BY_KIND.running,
-        updatedAt
+        updatedAt,
+        conversationId: session.conversationId ?? null,
+        sessionId: id,
+      })
+    }
+  }
+
+  for (const run of input.agentRuns || []) {
+    const id = String(run.sessionId || "").trim()
+    if (!id) continue
+    const baseTitle = String(run.title || "").trim() || `Agent ${id.slice(0, 8)}`
+    const title = run.isFleetChild ? `${baseTitle} (subagent)` : baseTitle
+    const updatedAt = toTimestamp(run.updatedAt)
+    const common = {
+      id,
+      targetKind: "acp" as const,
+      title,
+      updatedAt,
+      conversationId: run.conversationId ?? null,
+      sessionId: id,
+      isFleetChild: Boolean(run.isFleetChild),
+      parentSessionId: run.parentSessionId ?? null,
+    }
+    if ((run.pendingPermissionsCount || 0) > 0 || run.state === "waiting_permission") {
+      candidates.push({
+        ...common,
+        kind: "needs_approval",
+        priority: ATTENTION_PRIORITY_BY_KIND.needs_approval,
+        label: ATTENTION_LABEL_BY_KIND.needs_approval,
+      })
+    } else if ((run.pendingAskUserCount || 0) > 0 || run.state === "waiting_ask_user") {
+      candidates.push({
+        ...common,
+        kind: "ask_user",
+        priority: ATTENTION_PRIORITY_BY_KIND.ask_user,
+        label: ATTENTION_LABEL_BY_KIND.ask_user,
+      })
+    } else if (run.state === "error" || run.state === "failed") {
+      candidates.push({
+        ...common,
+        kind: "blocked_failed",
+        priority: ATTENTION_PRIORITY_BY_KIND.blocked_failed,
+        label: ATTENTION_LABEL_BY_KIND.blocked_failed,
+      })
+    } else if (run.state === "running" || run.state === "connecting" || run.state === "reconciling") {
+      candidates.push({
+        ...common,
+        kind: "running",
+        priority: ATTENTION_PRIORITY_BY_KIND.running,
+        label: ATTENTION_LABEL_BY_KIND.running,
       })
     }
   }

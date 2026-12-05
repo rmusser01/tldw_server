@@ -53,7 +53,7 @@ class CanonicalWorkspaceBridgeConflictError(ValueError):
     """Raised when a canonical workspace bridge would create an ambiguous link."""
 
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 CANONICAL_WORKSPACE_ID_METADATA_KEY = "canonical_workspace_id"
 CANONICAL_WORKSPACE_SOURCE_METADATA_KEY = "canonical_workspace_source"
 CANONICAL_WORKSPACE_LINK_STATUS_METADATA_KEY = "link_status"
@@ -173,6 +173,121 @@ _SCHEMA_V4_SQL = """\
 CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_one_running_per_task
 ON runs(task_id)
 WHERE status = 'running';
+"""
+
+_SCHEMA_V5_SQL = """\
+CREATE TABLE IF NOT EXISTS scratch_workspaces (
+    scratch_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    session_key TEXT NOT NULL,
+    root_path TEXT NOT NULL,
+    promoted_workspace_id TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    expires_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scratch_ws_user_session
+    ON scratch_workspaces(user_id, session_key, status);
+
+CREATE TABLE IF NOT EXISTS turn_diff_snapshots (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    workspace_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL,
+    root_path TEXT NOT NULL,
+    files_json TEXT NOT NULL DEFAULT '[]',
+    reverted INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_turn_diff_ws_attempt
+    ON turn_diff_snapshots(user_id, workspace_id, attempt_id);
+
+CREATE TABLE IF NOT EXISTS turn_diff_feedback (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    workspace_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    hunk_index INTEGER NOT NULL DEFAULT 0,
+    line_number INTEGER,
+    comment TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turn_diff_fb_attempt
+    ON turn_diff_feedback(user_id, workspace_id, attempt_id);
+
+CREATE TABLE IF NOT EXISTS subagent_worktrees (
+    worktree_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    workspace_id TEXT NOT NULL,
+    parent_session_id TEXT NOT NULL,
+    child_session_id TEXT NOT NULL,
+    branch_name TEXT NOT NULL,
+    worktree_path TEXT NOT NULL,
+    base_commit TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subagent_wt_ws
+    ON subagent_worktrees(user_id, workspace_id, status);
+
+CREATE TABLE IF NOT EXISTS fleet_children (
+    child_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    parent_session_id TEXT NOT NULL,
+    child_session_id TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running',
+    consent_scope TEXT NOT NULL DEFAULT 'child_isolated',
+    worktree_id TEXT,
+    parent_child_id TEXT,
+    budget_tokens INTEGER,
+    used_tokens INTEGER NOT NULL DEFAULT 0,
+    result_summary TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_fleet_children_parent
+    ON fleet_children(user_id, parent_session_id, status);
+
+CREATE TABLE IF NOT EXISTS supervisor_mailbox (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    parent_session_id TEXT NOT NULL,
+    child_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    delivered INTEGER NOT NULL DEFAULT 0,
+    acked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    acked_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_supervisor_mailbox_once
+    ON supervisor_mailbox(parent_session_id, child_id, event_type);
+
+CREATE TABLE IF NOT EXISTS agent_lesson_proposals (
+    proposal_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    actor_role TEXT NOT NULL DEFAULT 'supervisor',
+    source_session_id TEXT,
+    source_attempt_id TEXT,
+    target_note_id TEXT,
+    expected_note_version INTEGER,
+    title TEXT NOT NULL,
+    markdown TEXT NOT NULL,
+    payload_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending_review',
+    idempotency_key TEXT,
+    committed_note_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_lessons_user_status
+    ON agent_lesson_proposals(user_id, status, created_at DESC);
 """
 
 
@@ -300,6 +415,10 @@ class OrchestrationDB:
                 # Migrate v3 → v4
                 self._migrate_v3_to_v4(conn)
                 current_version = 4
+
+            if current_version < 5:
+                conn.executescript(_SCHEMA_V5_SQL)
+                current_version = 5
 
             conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
             conn.commit()

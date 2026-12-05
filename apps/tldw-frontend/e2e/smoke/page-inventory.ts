@@ -133,7 +133,12 @@ const EXTRA_PAGES: PageEntry[] = [
   // Chat
   // ═══════════════════════════════════════════════════════════════════════════
   { path: "/chat", name: "Chat", category: "chat", expectedTestId: "chat-input" },
-  { path: "/chat/agent", name: "Agent Chat", category: "chat" },
+  {
+    path: "/chat/agent",
+    name: "Agent Chat (Redirect)",
+    category: "chat",
+    skip: "Consolidated redirect to /chat?mode=agent (ADR-097 / Horizon 3)."
+  },
   { path: "/persona", name: "Persona Chat", category: "chat" },
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -215,7 +220,12 @@ const EXTRA_PAGES: PageEntry[] = [
   { path: "/integrations", name: "Integrations", category: "workspace" },
   { path: "/scheduled-tasks", name: "Scheduled Tasks", category: "workspace" },
   { path: "/watchlists", name: "Watchlists", category: "workspace" },
-  { path: "/chat-workspace", name: "Chat Workspace", category: "workspace" },
+  {
+    path: "/chat-workspace",
+    name: "Chat Workspace (Redirect)",
+    category: "workspace",
+    skip: "Consolidated redirect to /chat?workspace=... (ADR-097 / Horizon 3)."
+  },
   {
     path: "/chatbooks",
     name: "Chatbooks",

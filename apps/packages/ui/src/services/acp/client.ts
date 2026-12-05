@@ -254,9 +254,140 @@ export class ACPRestClient {
    */
   async getUpdates(sessionId: string, limit = 100): Promise<Array<Record<string, unknown>>> {
     const response = await this.request<{ updates: Array<Record<string, unknown>> }>(
-      `/api/v1/acp/sessions/${sessionId}/updates?limit=${limit}`
+      `/api/v1/acp/sessions/${encodeURIComponent(sessionId)}/updates?limit=${limit}`
     )
     return response.updates
+  }
+
+  /**
+   * Submit a scoped permission decision via REST (D5 parity with WS permission_response)
+   */
+  async submitPermissionDecision(
+    sessionId: string,
+    requestId: string,
+    payload: {
+      approved: boolean
+      scope?: "once" | "session_exact" | "tier"
+      batch_approve_tier?: string
+      attempt_id?: string | null
+      generation?: number
+    }
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      `/api/v1/acp/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/decision`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    )
+  }
+
+  /**
+   * Revoke all cached session-scoped permission grants for an ACP session
+   */
+  async revokeSessionGrants(sessionId: string): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      `/api/v1/acp/sessions/${encodeURIComponent(sessionId)}/permissions/revoke`,
+      { method: "POST" }
+    )
+  }
+
+  /**
+   * Answer a structured ask-user decision card via REST
+   */
+  async answerAskUser(
+    sessionId: string,
+    requestId: string,
+    payload: {
+      selected_option_ids?: string[]
+      free_text?: string | null
+      attempt_id?: string | null
+      generation?: number
+    }
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      `/api/v1/acp/sessions/${encodeURIComponent(sessionId)}/ask-user/${encodeURIComponent(requestId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    )
+  }
+
+  /**
+   * Queue a non-interrupting steering directive for the next safe tool boundary
+   */
+  async sendSteer(
+    sessionId: string,
+    payload: {
+      content: string
+      attempt_id?: string | null
+      generation?: number
+      command_id?: string
+    }
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      `/api/v1/acp/sessions/${encodeURIComponent(sessionId)}/steer`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    )
+  }
+
+  /**
+   * Issue an interrupting redirect directive preserving completed tool calls
+   */
+  async sendRedirect(
+    sessionId: string,
+    payload: {
+      content: string
+      attempt_id?: string | null
+      generation?: number
+      command_id?: string
+    }
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      `/api/v1/acp/sessions/${encodeURIComponent(sessionId)}/redirect`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    )
+  }
+
+  /**
+   * Toggle dispatch hold for new prompts on this session
+   */
+  async setDispatchHold(
+    sessionId: string,
+    payload: { held: boolean; reason?: string | null }
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      `/api/v1/acp/sessions/${encodeURIComponent(sessionId)}/dispatch-hold`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    )
+  }
+
+  /**
+   * Fetch typed Plan/Todo list for a session
+   */
+  async getPlan(sessionId: string): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      `/api/v1/acp/sessions/${encodeURIComponent(sessionId)}/plan`
+    )
+  }
+
+  /**
+   * Fetch capabilities & effective policy preview for a session
+   */
+  async getCapabilitiesPreview(sessionId: string): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      `/api/v1/acp/sessions/${encodeURIComponent(sessionId)}/capabilities-preview`
+    )
   }
 }
 
@@ -283,9 +414,9 @@ export class ACPWebSocketClient {
   ) {}
 
   /**
-   * Connect to the WebSocket endpoint for a session
+   * Connect to the WebSocket endpoint for a session (with optional sequence replay)
    */
-  async connect(sessionId: string): Promise<void> {
+  async connect(sessionId: string, options?: { lastSequence?: number }): Promise<void> {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       console.warn("WebSocket already connected")
       return
@@ -299,9 +430,12 @@ export class ACPWebSocketClient {
     const params = new URLSearchParams()
     if (authParams.token) params.set("token", authParams.token)
     if (authParams.api_key) params.set("api_key", authParams.api_key)
+    if (options?.lastSequence && options.lastSequence > 0) {
+      params.set("last_sequence", String(options.lastSequence))
+    }
 
     const query = params.toString()
-    const url = `${wsUrl}/api/v1/acp/sessions/${sessionId}/stream${query ? `?${query}` : ""}`
+    const url = `${wsUrl}/api/v1/acp/sessions/${encodeURIComponent(sessionId)}/stream${query ? `?${query}` : ""}`
 
     this.ws = new WebSocket(url)
 
@@ -349,23 +483,102 @@ export class ACPWebSocketClient {
   respondToPermission(
     requestId: string,
     approved: boolean,
-    batchApproveTier?: string
+    batchApproveTier?: string,
+    options?: { scope?: "once" | "session_exact" | "tier"; attemptId?: string | null; generation?: number }
   ): void {
     this.send({
       type: "permission_response",
       request_id: requestId,
       approved,
+      scope: options?.scope,
       batch_approve_tier: batchApproveTier as any,
+      attempt_id: options?.attemptId,
+      generation: options?.generation,
     })
   }
 
   /**
-   * Send a cancel request
+   * Answer a structured ask-user prompt via WebSocket
    */
-  cancelOperation(sessionId: string): void {
+  answerAskUser(
+    requestId: string,
+    payload: {
+      selectedOptionIds?: string[]
+      freeText?: string | null
+      attemptId?: string | null
+      generation?: number
+    }
+  ): void {
+    this.send({
+      type: "ask_user_response",
+      request_id: requestId,
+      selected_option_ids: payload.selectedOptionIds,
+      free_text: payload.freeText,
+      attempt_id: payload.attemptId,
+      generation: payload.generation,
+    })
+  }
+
+  /**
+   * Queue a steer directive via WebSocket
+   */
+  sendSteer(
+    sessionId: string,
+    content: string,
+    options?: { attemptId?: string | null; generation?: number; commandId?: string }
+  ): void {
+    this.send({
+      type: "steer",
+      session_id: sessionId,
+      content,
+      attempt_id: options?.attemptId,
+      generation: options?.generation,
+      command_id: options?.commandId,
+    })
+  }
+
+  /**
+   * Issue an interrupting redirect via WebSocket
+   */
+  sendRedirect(
+    sessionId: string,
+    content: string,
+    options?: { attemptId?: string | null; generation?: number; commandId?: string }
+  ): void {
+    this.send({
+      type: "redirect",
+      session_id: sessionId,
+      content,
+      attempt_id: options?.attemptId,
+      generation: options?.generation,
+      command_id: options?.commandId,
+    })
+  }
+
+  /**
+   * Toggle dispatch hold via WebSocket
+   */
+  setDispatchHold(sessionId: string, held: boolean, reason?: string | null): void {
+    this.send({
+      type: "dispatch_hold",
+      session_id: sessionId,
+      held,
+      reason,
+    })
+  }
+
+  /**
+   * Send a cancel request (optionally attempt/generation-fenced)
+   */
+  cancelOperation(
+    sessionId: string,
+    options?: { attemptId?: string | null; generation?: number }
+  ): void {
     this.send({
       type: "cancel",
       session_id: sessionId,
+      attempt_id: options?.attemptId,
+      generation: options?.generation,
     })
   }
 
@@ -374,11 +587,13 @@ export class ACPWebSocketClient {
    */
   sendPrompt(
     sessionId: string,
-    prompt: Array<{ role: "system" | "user" | "assistant"; content: string }>
+    prompt: Array<{ role: "system" | "user" | "assistant"; content: string }>,
+    options?: { commandId?: string }
   ): void {
     this.send({
       type: "prompt",
       session_id: sessionId,
+      command_id: options?.commandId,
       prompt,
     })
   }

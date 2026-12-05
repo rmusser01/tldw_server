@@ -2339,3 +2339,293 @@ async def submit_review(
     d = updated.to_dict()
     d["reviews"] = reviews
     return TaskResponse(**d)
+
+
+# ---------------------------------------------------------------------------
+# Horizon 3: Async Subagent Fleets & Supervisor Mailbox (A12-A14)
+# ---------------------------------------------------------------------------
+
+from tldw_Server_API.app.core.Agent_Orchestration.fleet_supervisor_service import (
+    FleetPolicyError,
+    FleetSupervisorService,
+)
+from tldw_Server_API.app.core.Workspaces.subagent_worktree_service import (
+    SubagentWorktreeService,
+    WorktreeConflictError,
+)
+
+
+class FleetSpawnChildRequest(BaseModel):
+    label: str = Field(default="", max_length=200)
+    child_session_id: str | None = None
+    parent_child_id: str | None = None
+    workspace_id: str | None = None
+    use_worktree: bool = False
+    budget_tokens: int | None = Field(default=None, ge=1)
+    max_concurrent_children: int = Field(default=4, ge=1, le=32)
+    shared_fleet_budget: int | None = Field(default=None, ge=1)
+
+
+class FleetChildCancelRequest(BaseModel):
+    reason: str = Field(default="cancelled_by_user", max_length=500)
+
+
+class FleetChildDirectiveRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=16000)
+
+
+class FleetChildCompleteRequest(BaseModel):
+    status: Literal["completed", "failed", "cancelled"] = "completed"
+    result_summary: str = Field(default="", max_length=8000)
+    used_tokens: int | None = Field(default=None, ge=0)
+
+
+@router.post(
+    "/fleets/{parent_session_id}/children",
+    status_code=201,
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.manage"))
+    ],
+)
+async def spawn_fleet_child(
+    parent_session_id: str,
+    payload: FleetSpawnChildRequest,
+    user: User = Depends(get_request_user),
+    canonical_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+) -> dict[str, Any]:
+    """Spawn an isolated child subagent run with optional survivor Git worktree."""
+    uid = _user_id_int(user)
+    db = get_orchestration_db(uid)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=db)
+    worktree_info: dict[str, Any] | None = None
+    resolved_child_session = payload.child_session_id
+
+    if payload.use_worktree:
+        if not payload.workspace_id:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "workspace_id_required", "message": "workspace_id is required when use_worktree is true."},
+            )
+        ws = canonical_db.get_workspace(payload.workspace_id)
+        if not ws:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        if bool(ws.get("native_chat_admission_closed")) or bool(ws.get("deleted")):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "workspace_closing", "message": "Workspace is closing."},
+            )
+        root = canonical_db.get_workspace_primary_root(payload.workspace_id)
+        root_raw = str((root or {}).get("absolute_root") or (root or {}).get("host_path") or "").strip()
+        if not root_raw:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "workspace_no_root", "message": "Workspace has no primary root for worktree creation."},
+            )
+        import uuid as _uuid
+
+        resolved_child_session = resolved_child_session or f"acp_child_{_uuid.uuid4().hex[:14]}"
+        wt_svc = SubagentWorktreeService(user_id=uid, orchestration_db=db)
+        try:
+            worktree_info = await _run_sync(
+                lambda: wt_svc.create_worktree(
+                    workspace_id=payload.workspace_id,
+                    repo_root=root_raw,
+                    parent_session_id=parent_session_id,
+                    child_session_id=resolved_child_session,
+                )
+            )
+        except WorktreeConflictError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": exc.code, "message": exc.message},
+            ) from exc
+
+    try:
+        child = await _run_sync(
+            lambda: svc.spawn_child(
+                parent_session_id=parent_session_id,
+                label=payload.label,
+                child_session_id=resolved_child_session,
+                worktree_id=(worktree_info or {}).get("worktree_id"),
+                parent_child_id=payload.parent_child_id,
+                budget_tokens=payload.budget_tokens,
+                max_concurrent_children=payload.max_concurrent_children,
+                shared_fleet_budget=payload.shared_fleet_budget,
+            )
+        )
+    except FleetPolicyError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    return {"child": child, "worktree": worktree_info}
+
+
+@router.get(
+    "/fleets/{parent_session_id}/children",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.read"))
+    ],
+)
+async def list_fleet_children(
+    parent_session_id: str,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    return await _run_sync(lambda: svc.list_children(parent_session_id=parent_session_id))
+
+
+@router.post(
+    "/fleets/{parent_session_id}/children/{child_id}/cancel",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.manage"))
+    ],
+)
+async def cancel_fleet_child(
+    parent_session_id: str,
+    child_id: str,
+    payload: FleetChildCancelRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    try:
+        child, mailbox_entry, created = await _run_sync(
+            lambda: svc.cancel_child(
+                parent_session_id=parent_session_id,
+                child_id=child_id,
+                reason=payload.reason,
+            )
+        )
+    except FleetPolicyError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+    if created:
+        await svc.publish_supervisor_wake(parent_session_id=parent_session_id, mailbox_entry=mailbox_entry)
+    return {"child": child, "mailbox_entry": mailbox_entry, "wake_created": created}
+
+
+@router.post(
+    "/fleets/{parent_session_id}/children/{child_id}/steer",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.manage"))
+    ],
+)
+async def steer_fleet_child(
+    parent_session_id: str,
+    child_id: str,
+    payload: FleetChildDirectiveRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    try:
+        return await _run_sync(
+            lambda: svc.steer_child(
+                parent_session_id=parent_session_id,
+                child_id=child_id,
+                content=payload.content,
+                mode="steer",
+            )
+        )
+    except FleetPolicyError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@router.post(
+    "/fleets/{parent_session_id}/children/{child_id}/follow-up",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.manage"))
+    ],
+)
+async def follow_up_fleet_child(
+    parent_session_id: str,
+    child_id: str,
+    payload: FleetChildDirectiveRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    try:
+        return await _run_sync(
+            lambda: svc.steer_child(
+                parent_session_id=parent_session_id,
+                child_id=child_id,
+                content=payload.content,
+                mode="redirect",
+            )
+        )
+    except FleetPolicyError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@router.post(
+    "/fleets/{parent_session_id}/children/{child_id}/complete",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.manage"))
+    ],
+)
+async def complete_fleet_child(
+    parent_session_id: str,
+    child_id: str,
+    payload: FleetChildCompleteRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    try:
+        child, mailbox_entry, created = await _run_sync(
+            lambda: svc.complete_child(
+                parent_session_id=parent_session_id,
+                child_id=child_id,
+                status=payload.status,
+                result_summary=payload.result_summary,
+                used_tokens=payload.used_tokens,
+            )
+        )
+    except FleetPolicyError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+    if created:
+        await svc.publish_supervisor_wake(parent_session_id=parent_session_id, mailbox_entry=mailbox_entry)
+    return {"child": child, "mailbox_entry": mailbox_entry, "wake_created": created}
+
+
+@router.get(
+    "/fleets/{parent_session_id}/mailbox",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.read"))
+    ],
+)
+async def list_fleet_mailbox(
+    parent_session_id: str,
+    include_acked: bool = Query(default=False),
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    items = await _run_sync(
+        lambda: svc.list_mailbox(parent_session_id=parent_session_id, include_acked=include_acked)
+    )
+    return {"parent_session_id": parent_session_id, "messages": items}
+
+
+@router.post(
+    "/fleets/{parent_session_id}/mailbox/{message_id}/ack",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.manage"))
+    ],
+)
+async def ack_fleet_mailbox_message(
+    parent_session_id: str,
+    message_id: str,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    try:
+        return await _run_sync(
+            lambda: svc.ack_mailbox(parent_session_id=parent_session_id, message_id=message_id)
+        )
+    except FleetPolicyError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+

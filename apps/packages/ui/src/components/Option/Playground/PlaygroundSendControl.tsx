@@ -200,6 +200,13 @@ export interface PlaygroundSendControlProps {
   sendMenuOpen: boolean
   onSendMenuChange: (open: boolean) => void
 
+  // Horizon 3 active agent run delivery mode (Steer / Redirect / Queue + Stop)
+  agentRunActive?: boolean
+  agentSendMode?: "steer" | "redirect" | "queue"
+  onAgentSendModeChange?: (mode: "steer" | "redirect" | "queue") => void
+  onAgentSteer?: () => void
+  onAgentRedirect?: () => void
+
   t: (key: string, defaultValue?: string, options?: any) => any
 }
 
@@ -229,12 +236,24 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
       connectionPending = false,
       sendMenuOpen,
       onSendMenuChange,
+      agentRunActive = false,
+      agentSendMode = "queue",
+      onAgentSendModeChange,
+      onAgentSteer,
+      onAgentRedirect,
       t
     } = props
 
     const activeCharacterSendBlocker =
       characterChatSendBlocker?.active === true
     const shouldQueuePrimaryAction = isSending && isConnectionReady
+    const activeAgentActionLabel = agentRunActive
+      ? agentSendMode === "steer"
+        ? (t("playground:composer.agentSteer", "Steer") as string)
+        : agentSendMode === "redirect"
+          ? (t("playground:composer.agentRedirect", "Redirect") as string)
+          : (t("playground:composer.agentQueue", "Queue after run") as string)
+      : null
     const primaryActionLabel = activeCharacterSendBlocker
       ? characterChatSendBlocker.actionLabel
       : isPreparingDocuments
@@ -242,7 +261,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
             "playground:documentProcessing.preparingForSend",
             "Preparing documents"
           )
-      : sendLabel
+      : activeAgentActionLabel ?? sendLabel
     const isMac =
       typeof navigator !== "undefined" &&
       /mac/i.test(navigator.platform || "")
@@ -315,11 +334,19 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
       !shouldQueuePrimaryAction
     const controlSize = isMobileViewport ? "large" : "middle"
     const handlePrimaryButtonClick =
-      activeCharacterSendBlocker || shouldQueuePrimaryAction
+      activeCharacterSendBlocker || shouldQueuePrimaryAction || agentRunActive
         ? () => {
             onStopListening()
             if (activeCharacterSendBlocker) {
               characterChatSendBlocker.onAction()
+              return
+            }
+            if (agentRunActive && agentSendMode === "steer" && onAgentSteer) {
+              onAgentSteer()
+              return
+            }
+            if (agentRunActive && agentSendMode === "redirect" && onAgentRedirect) {
+              onAgentRedirect()
               return
             }
             onSubmitForm()
@@ -380,6 +407,26 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
             trigger={["click"]}
             menu={{
               items: [
+                ...(agentRunActive && onAgentSendModeChange
+                  ? [
+                      {
+                        key: "agent-steer",
+                        label: t("playground:composer.agentSteer", "Steer at next safe boundary"),
+                        onClick: () => onAgentSendModeChange("steer"),
+                      },
+                      {
+                        key: "agent-redirect",
+                        label: t("playground:composer.agentRedirect", "Redirect now (interrupt)"),
+                        onClick: () => onAgentSendModeChange("redirect"),
+                      },
+                      {
+                        key: "agent-queue",
+                        label: t("playground:composer.agentQueue", "Queue after run"),
+                        onClick: () => onAgentSendModeChange("queue"),
+                      },
+                      { type: "divider" as const },
+                    ]
+                  : []),
                 {
                   key: 1,
                   label: (

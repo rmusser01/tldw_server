@@ -2,15 +2,24 @@ import React from "react";
 import { Drawer, Tooltip } from "antd";
 import {
   FileCode2,
+  FileDiff,
   Maximize2,
   MessageSquareQuote,
   Minimize2,
+  Network,
   PanelRight,
+  Terminal,
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-export type PlaygroundWorkbenchTab = "inspect" | "canvas" | "side-chat";
+export type PlaygroundWorkbenchTab =
+  | "inspect"
+  | "canvas"
+  | "side-chat"
+  | "changes"
+  | "terminal"
+  | "fleet";
 export type PlaygroundWorkbenchWidth = "standard" | "wide";
 
 export type PlaygroundWorkbenchSlotProps = {
@@ -21,11 +30,19 @@ export type PlaygroundWorkbenchSlotProps = {
   isDesktopViewport: boolean;
   hasCanvas: boolean;
   hasSideChat: boolean;
+  /** True when agent mode, an active ACP run, or a workspace/scratch binding is active. */
+  hasAgentWorkbench?: boolean;
+  changesCount?: number;
+  runningTerminalCount?: number;
+  runningFleetCount?: number;
   inspectAttentionDot?: boolean;
   canvasUnreadCount?: number;
   inspectContent: React.ReactNode;
   canvasContent: React.ReactNode;
   sideChatContent: React.ReactNode;
+  changesContent?: React.ReactNode;
+  terminalContent?: React.ReactNode;
+  fleetContent?: React.ReactNode;
   onReturnFocus?: (tab: PlaygroundWorkbenchTab) => void;
 };
 
@@ -42,11 +59,18 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
   isDesktopViewport,
   hasCanvas,
   hasSideChat,
+  hasAgentWorkbench = false,
+  changesCount = 0,
+  runningTerminalCount = 0,
+  runningFleetCount = 0,
   inspectAttentionDot = false,
   canvasUnreadCount = 0,
   inspectContent,
   canvasContent,
   sideChatContent,
+  changesContent,
+  terminalContent,
+  fleetContent,
   onReturnFocus,
 }) => {
   const { t } = useTranslation(["playground", "common"]);
@@ -90,6 +114,12 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
 
   const showCanvasTab = hasCanvas || activeTab === "canvas";
   const showSideChatTab = hasSideChat || activeTab === "side-chat";
+  const showChangesTab =
+    hasAgentWorkbench || changesCount > 0 || activeTab === "changes";
+  const showTerminalTab =
+    hasAgentWorkbench || runningTerminalCount > 0 || activeTab === "terminal";
+  const showFleetTab =
+    hasAgentWorkbench || runningFleetCount > 0 || activeTab === "fleet";
   const tabs: Array<{
     id: PlaygroundWorkbenchTab;
     label: string;
@@ -133,6 +163,52 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
           },
         ]
       : []),
+    ...(showChangesTab
+      ? [
+          {
+            id: "changes" as const,
+            label: t("playground:workbench.changes", "Changes"),
+            icon: <FileDiff className="h-3.5 w-3.5" aria-hidden="true" />,
+            badge:
+              changesCount > 0 ? (
+                <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary-foreground">
+                  {changesCount}
+                </span>
+              ) : null,
+          },
+        ]
+      : []),
+    ...(showTerminalTab
+      ? [
+          {
+            id: "terminal" as const,
+            label: t("playground:workbench.terminal", "Terminal"),
+            icon: <Terminal className="h-3.5 w-3.5" aria-hidden="true" />,
+            badge:
+              runningTerminalCount > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rounded-full bg-primary"
+                />
+              ) : null,
+          },
+        ]
+      : []),
+    ...(showFleetTab
+      ? [
+          {
+            id: "fleet" as const,
+            label: t("playground:workbench.fleet", "Fleet"),
+            icon: <Network className="h-3.5 w-3.5" aria-hidden="true" />,
+            badge:
+              runningFleetCount > 0 ? (
+                <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary-foreground">
+                  {runningFleetCount}
+                </span>
+              ) : null,
+          },
+        ]
+      : []),
   ];
 
   const widthToggleLabel =
@@ -149,7 +225,13 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
       ? canvasContent
       : activeTab === "side-chat"
         ? sideChatContent
-        : inspectContent;
+        : activeTab === "changes"
+          ? changesContent
+          : activeTab === "terminal"
+            ? terminalContent
+            : activeTab === "fleet"
+              ? fleetContent
+              : inspectContent;
 
   const headerBar = (
     <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 py-2">
@@ -275,7 +357,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
       aria-label={t("playground:workbench.landmark", "Chat workbench") as string}
       className={`hidden h-full min-h-0 shrink-0 flex-col border-l border-border bg-surface text-text lg:flex ${
         widthMode === "wide"
-          ? "w-[min(480px,50vw)] min-w-[360px]"
+          ? "w-[min(640px,55vw)] max-w-[calc(100vw-520px)] min-w-[360px]"
           : "w-[360px] min-w-[320px] max-w-[42vw]"
       }`}
     >

@@ -971,6 +971,51 @@ async def seed_builtin_skills(
     return {"seeded": seeded, "count": len(seeded)}
 
 
+from pydantic import BaseModel as _BaseModel, Field as _Field
+
+
+class SkillTrustApprovalRequest(_BaseModel):
+    expected_version: int = _Field(..., ge=1)
+    expected_content_sha256: str = _Field(..., min_length=16, max_length=128)
+
+
+@router.post(
+    "/{skill_name}/trust",
+    response_model=dict,
+    status_code=status.HTTP_200_OK,
+    summary="Explicitly approve owner trust for a managed skill version and digest",
+)
+async def approve_skill_trust(
+    skill_name: str,
+    request: SkillTrustApprovalRequest,
+    principal: CurrentPrincipal,
+    service: SkillsService = Depends(get_skills_service),
+) -> dict:
+    """Bind explicit owner trust to a skill's exact version and content_sha256."""
+    try:
+        return await service.approve_skill_trust(
+            skill_name,
+            expected_version=request.expected_version,
+            expected_content_sha256=request.expected_content_sha256,
+            actor_id=str(getattr(principal, "user_id", "") or ""),
+        )
+    except SkillNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Skill '{skill_name}' not found",
+        ) from None
+    except SkillConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "skill_trust_digest_conflict", "message": str(exc)},
+        ) from exc
+    except SkillValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+
 #
 # End of skills.py
 #######################################################################################################################

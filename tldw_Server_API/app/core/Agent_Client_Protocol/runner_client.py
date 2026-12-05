@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import hashlib
 import json
 import time
 import uuid
@@ -187,9 +188,69 @@ def _resolve_runtime_permission_outcome(
     }
 
 
+def _exact_tool_input_hash(tool_name: str, tool_arguments: Any) -> str:
+    canonical = json.dumps(
+        {"tool": str(tool_name), "args": tool_arguments},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+async def _publish_acp_bus_event(
+    session_id: str,
+    kind_name: str,
+    payload: dict[str, Any],
+    *,
+    metadata: dict[str, Any] | None = None,
+) -> int:
+    """Publish a live ACP runtime event onto the session's SessionEventBus."""
+    try:
+        from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import (
+            get_or_create_session_event_bus,
+        )
+        from tldw_Server_API.app.core.Agent_Client_Protocol.events import (
+            AgentEvent,
+            AgentEventKind,
+        )
+
+        bus = get_or_create_session_event_bus(str(session_id))
+        kind_map = {
+            "agent_thought_chunk": AgentEventKind.THINKING,
+            "thought": AgentEventKind.THINKING,
+            "thinking": AgentEventKind.THINKING,
+            "tool_call": AgentEventKind.TOOL_CALL,
+            "tool_call_update": AgentEventKind.TOOL_RESULT,
+            "tool_result": AgentEventKind.TOOL_RESULT,
+            "file_change": AgentEventKind.FILE_CHANGE,
+            "terminal_output": AgentEventKind.TERMINAL_OUTPUT,
+            "permission_request": AgentEventKind.PERMISSION_REQUEST,
+            "permission_response": AgentEventKind.PERMISSION_RESPONSE,
+            "prompt_complete": AgentEventKind.COMPLETION,
+            "prompt_settled": AgentEventKind.STATUS_CHANGE,
+            "error": AgentEventKind.ERROR,
+            "token_usage": AgentEventKind.TOKEN_USAGE,
+        }
+        event_kind = kind_map.get(kind_name, AgentEventKind.LIFECYCLE)
+        event = AgentEvent(
+            session_id=str(session_id),
+            kind=event_kind,
+            payload=dict(payload),
+            metadata=dict(metadata or {}),
+        )
+        await bus.publish(event)
+        return int(event.sequence)
+    except Exception:
+        return 0
+
+
 @dataclass
 class ActivePrompt:
     """Own permission futures until this prompt's actual call settles."""
+    attempt_id: str = field(default_factory=lambda: f"att_{uuid.uuid4().hex[:16]}")
+    generation: int = 1
+    command_id: str | None = None
     cancelled: bool = False
     permission_ids: set[str] = field(default_factory=set)
     task: asyncio.Task[ACPMessage] | None = None
@@ -200,6 +261,7 @@ class ActivePrompt:
     native_bytes: int = 0
     native_overflow: bool = False
     capture_closed: bool = False
+    started_at: float = field(default_factory=time.time)
 
     def close_native_capture(self) -> None:
         """Stop capture synchronously when the actual prompt reply is read."""
@@ -234,6 +296,9 @@ class PendingPermission:
     tool_name: str
     tool_arguments: dict[str, Any]
     acp_message_id: Any  # The original ACP message ID for responding
+    tier: str = "individual"
+    attempt_id: str | None = None
+    generation: int = 0
     approval_requirement: str | None = None
     governance_reason: str | None = None
     deny_reason: str | None = None
@@ -241,6 +306,7 @@ class PendingPermission:
     runtime_narrowing_reason: str | None = None
     policy_snapshot_fingerprint: str | None = None
     created_at: float = field(default_factory=time.monotonic)
+    expires_at: float = field(default_factory=lambda: time.monotonic() + PERMISSION_TIMEOUT_SECONDS)
     # Future is created when permission request is processed, not at dataclass init
     # This avoids the deprecated asyncio.get_event_loop() call
     future: asyncio.Future | None = field(default=None)
@@ -254,6 +320,8 @@ class SessionWebSocketRegistry:
     pending_permissions: dict[str, PendingPermission] = field(default_factory=dict)
     # Tiers that are batch-approved for this session
     batch_approved_tiers: set[str] = field(default_factory=set)
+    # Exact (tool_name, tool_arguments) SHA-256 grants approved for this session
+    exact_approved_hashes: set[str] = field(default_factory=set)
 
 
 def _pending_permission_to_metadata(pending: PendingPermission | None) -> dict[str, Any]:
@@ -278,6 +346,60 @@ class ACPRuntimePolicySupportMixin:
     _runtime_policy_refresh_lock: asyncio.Lock
     _ws_registry: dict[str, SessionWebSocketRegistry]
     _runtime_policy_log_label: str
+
+    def get_active_attempt_snapshot(self, session_id: str) -> dict[str, Any] | None:
+        active_prompts = getattr(self, "_active_prompts", None)
+        if not isinstance(active_prompts, dict):
+            return None
+        op = active_prompts.get(session_id)
+        if op is None:
+            return None
+        return {
+            "attempt_id": op.attempt_id,
+            "generation": op.generation,
+            "command_id": op.command_id,
+            "cancelled": op.cancelled,
+            "pending_permission_ids": sorted(op.permission_ids),
+            "started_at": op.started_at,
+        }
+
+    def list_pending_permissions_snapshot(self, session_id: str) -> list[dict[str, Any]]:
+        registry = self._ws_registry.get(session_id)
+        if registry is None:
+            return []
+        now_mono = time.monotonic()
+        items: list[dict[str, Any]] = []
+        for pending in list(registry.pending_permissions.values()):
+            remaining = max(0, int(pending.expires_at - now_mono))
+            items.append(
+                {
+                    "type": "permission_request",
+                    "request_id": pending.request_id,
+                    "session_id": pending.session_id,
+                    "attempt_id": pending.attempt_id,
+                    "generation": pending.generation,
+                    "tool_name": pending.tool_name,
+                    "tool_arguments": pending.tool_arguments,
+                    "tier": pending.tier,
+                    "approval_requirement": pending.approval_requirement,
+                    "governance_reason": pending.governance_reason,
+                    "provenance_summary": pending.provenance_summary,
+                    "runtime_narrowing_reason": pending.runtime_narrowing_reason,
+                    "policy_snapshot_fingerprint": pending.policy_snapshot_fingerprint,
+                    "timeout_seconds": remaining,
+                }
+            )
+        return items
+
+    def revoke_session_grants(self, session_id: str) -> dict[str, int]:
+        registry = self._ws_registry.get(session_id)
+        if registry is None:
+            return {"revoked_tiers": 0, "revoked_exact_grants": 0}
+        tiers = len(registry.batch_approved_tiers)
+        exacts = len(registry.exact_approved_hashes)
+        registry.batch_approved_tiers.clear()
+        registry.exact_approved_hashes.clear()
+        return {"revoked_tiers": tiers, "revoked_exact_grants": exacts}
 
     async def _get_acp_session_store(self) -> Any:
         from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
@@ -538,6 +660,7 @@ def _merge_runtime_and_governance_permission_outcome(
     batch_tier_approved: bool,
     runtime_outcome: dict[str, Any],
     governance: dict[str, Any] | None,
+    exact_input_approved: bool = False,
 ) -> dict[str, Any]:
     merged = dict(runtime_outcome or {})
     runtime_action = str(merged.get("action") or "deny").strip().lower() or "deny"
@@ -547,7 +670,7 @@ def _merge_runtime_and_governance_permission_outcome(
 
     approval_outcome = ACPGovernanceCoordinator.resolve_permission_outcome(
         tier=tier,
-        batch_tier_approved=batch_tier_approved,
+        batch_tier_approved=(batch_tier_approved or exact_input_approved),
         governance=governance,
     )
     if approval_outcome == "deny":
@@ -555,6 +678,12 @@ def _merge_runtime_and_governance_permission_outcome(
         merged["approval_requirement"] = "denied"
         merged["deny_reason"] = "governance_denied"
         merged["governance_reason"] = "governance_denied"
+        return merged
+
+    if exact_input_approved:
+        merged["action"] = "approve"
+        merged["approval_requirement"] = "allow"
+        merged.pop("deny_reason", None)
         return merged
 
     if runtime_action == "prompt" or approval_outcome == "prompt":
@@ -584,6 +713,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         self._updates: dict[str, deque[dict[str, Any]]] = defaultdict(make_session_update_queue)
         self._session_owners: dict[str, int] = {}
         self._active_prompts: dict[str, ActivePrompt] = {}
+        self._session_generations: dict[str, int] = {}
         self._agent_capabilities: dict[str, Any] = {}
         # WebSocket registry per session
         self._ws_registry: dict[str, SessionWebSocketRegistry] = {}
@@ -880,11 +1010,20 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
     async def prompt(
         self, session_id: str, prompt: list[dict[str, Any]], *,
         on_native_text: Callable[[str], None] | None = None,
+        attempt_id: str | None = None,
+        command_id: str | None = None,
     ) -> dict[str, Any]:
         if session_id in self._active_prompts:
             raise ACPResponseError("A prompt is already active for this session")
         wire_prompt = normalize_prompt_content(prompt)
-        operation = ActivePrompt(on_native_text=on_native_text)
+        generation = self._session_generations.get(session_id, 0) + 1
+        self._session_generations[session_id] = generation
+        operation = ActivePrompt(
+            attempt_id=attempt_id or f"att_{uuid.uuid4().hex[:16]}",
+            generation=generation,
+            command_id=command_id,
+            on_native_text=on_native_text,
+        )
         self._active_prompts[session_id] = operation
         try:
             governance = await self.check_prompt_governance(session_id, prompt)
@@ -920,8 +1059,14 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         try:
             if operation.cancelled:
                 raise ACPResponseError("Prompt cancelled before dispatch")
+            rpc_params: dict[str, Any] = {
+                "sessionId": session_id,
+                "prompt": prompt,
+                "attemptId": operation.attempt_id,
+                "generation": operation.generation,
+            }
             response = await self._client.call(
-                "session/prompt", {"sessionId": session_id, "prompt": prompt}, timeout_sec=0,
+                "session/prompt", rpc_params, timeout_sec=0,
                 on_response_received=operation.close_native_capture,
             )
             if operation.cancelled and not (
@@ -940,6 +1085,17 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             await asyncio.gather(operation.stop_task, return_exceptions=True)
         if self._active_prompts.get(session_id) is operation:
             try:
+                await _publish_acp_bus_event(
+                    session_id,
+                    "prompt_settled",
+                    {
+                        "type": "prompt_settled",
+                        "session_id": session_id,
+                        "attempt_id": operation.attempt_id,
+                        "generation": operation.generation,
+                        "cancelled": operation.cancelled,
+                    },
+                )
                 # Browser backpressure must not retain a completed RPC's admission.
                 async with asyncio.timeout(1):
                     await self._broadcast_to_session(session_id, {
@@ -971,6 +1127,16 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
     async def _retire_prompt_permissions(self, session_id: str, operation: ActivePrompt) -> None:
         """Cancel only this operation's futures before Stop or close is sent."""
         operation.cancelled = True
+        try:
+            from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+                get_acp_interactive_control_hub,
+            )
+
+            get_acp_interactive_control_hub().cancel_ask_user_for_session(
+                session_id, attempt_id=operation.attempt_id
+            )
+        except Exception:
+            pass
         async with self._ws_registry_lock:
             registry = self._ws_registry.get(session_id)
             for request_id in operation.permission_ids:
@@ -979,20 +1145,38 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
                     pending.future.set_result({"outcome": "cancelled"})
             operation.permission_ids.clear()
 
-    async def cancel(self, session_id: str) -> None:
+    async def cancel(
+        self,
+        session_id: str,
+        *,
+        attempt_id: str | None = None,
+        generation: int | None = None,
+    ) -> bool:
         operation = self._active_prompts.get(session_id)
         if operation is None:
-            return
+            return False
+        if attempt_id is not None and operation.attempt_id != attempt_id:
+            return False
+        if generation is not None and int(generation) > 0 and operation.generation != int(generation):
+            return False
         # Register the Stop before yielding. Actual RPC settlement then retains
         # this operation's admission until its bound control send has finished.
         operation.cancelled = True
         if operation.stop_task is None:
             operation.stop_task = asyncio.create_task(self._send_operation_stop(session_id, operation))
         await asyncio.shield(operation.stop_task)
+        return True
 
     async def _send_operation_stop(self, session_id: str, operation: ActivePrompt) -> None:
         await self._retire_prompt_permissions(session_id, operation)
-        await self._client.notify("session/cancel", {"sessionId": session_id})
+        await self._client.notify(
+            "session/cancel",
+            {
+                "sessionId": session_id,
+                "attemptId": operation.attempt_id,
+                "generation": operation.generation,
+            },
+        )
 
     async def close_session(self, session_id: str) -> None:
         operation = self._active_prompts.get(session_id)
@@ -1092,6 +1276,10 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         request_id: str,
         approved: bool,
         batch_approve_tier: str | None = None,
+        *,
+        scope: str | None = None,
+        attempt_id: str | None = None,
+        generation: int | None = None,
     ) -> bool:
         """Respond to a pending permission request.
 
@@ -1102,10 +1290,16 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             logger.warning("No registry for session {} when responding to permission", session_id)
             return False
 
-        pending = registry.pending_permissions.pop(request_id, None)
+        pending = registry.pending_permissions.get(request_id)
         if not pending:
             logger.warning("Permission request {} not found for session {}", request_id, session_id)
             return False
+        if attempt_id is not None and pending.attempt_id and pending.attempt_id != attempt_id:
+            return False
+        if generation is not None and int(generation) > 0 and pending.generation != int(generation):
+            return False
+
+        registry.pending_permissions.pop(request_id, None)
         operation = self._active_prompts.get(session_id)
         if operation is None or operation.cancelled or request_id not in operation.permission_ids:
             if pending.future is not None and not pending.future.done():
@@ -1113,16 +1307,36 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             return False
         operation.permission_ids.discard(request_id)
 
-        # Handle batch approval tier
-        if approved and batch_approve_tier:
-            registry.batch_approved_tiers.add(batch_approve_tier)
-            logger.info("Batch-approved tier {} for session {}", batch_approve_tier, session_id)
+        # Handle session exact-input or tier grants
+        effective_scope = (scope or "").strip().lower()
+        if approved and effective_scope == "session_exact":
+            registry.exact_approved_hashes.add(
+                _exact_tool_input_hash(pending.tool_name, pending.tool_arguments)
+            )
+        if approved and (batch_approve_tier or effective_scope == "session_tier"):
+            tier_to_approve = batch_approve_tier or pending.tier
+            if tier_to_approve:
+                registry.batch_approved_tiers.add(tier_to_approve)
+                logger.info("Batch-approved tier {} for session {}", tier_to_approve, session_id)
 
         # Resolve the permission future
         outcome = "approved" if approved else "denied"
-        if not pending.future.done():
+        if pending.future is not None and not pending.future.done():
             pending.future.set_result({"outcome": outcome})
 
+        await _publish_acp_bus_event(
+            session_id,
+            "permission_response",
+            {
+                "type": "permission_response",
+                "request_id": request_id,
+                "session_id": session_id,
+                "attempt_id": pending.attempt_id,
+                "generation": pending.generation,
+                "approved": bool(approved),
+                "scope": effective_scope or ("session_tier" if batch_approve_tier else "once"),
+            },
+        )
         return True
 
     def _determine_permission_tier(self, tool_name: str) -> str:
@@ -1152,6 +1366,26 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             if isinstance(content, dict) and content.get("type") == "text" and isinstance(content.get("text"), str):
                 operation.capture_native_text(content["text"])
 
+        if kind in {"plan", "plan_update"}:
+            try:
+                from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+                    get_acp_interactive_control_hub,
+                )
+
+                raw_tasks = update.get("tasks") or update.get("entries") or params.get("tasks") or []
+                if isinstance(raw_tasks, list):
+                    op_now = self._active_prompts.get(session_id)
+                    plan_snap = get_acp_interactive_control_hub().update_plan(
+                        session_id,
+                        tasks=raw_tasks,
+                        attempt_id=op_now.attempt_id if op_now else None,
+                        generation=op_now.generation if op_now else 0,
+                    )
+                    await _publish_acp_bus_event(session_id, "plan_update", plan_snap)
+                    await self._broadcast_to_session(session_id, plan_snap)
+            except Exception:
+                pass
+
         # Queue update for polling clients
         self._updates[str(session_id)].append(bounded_session_update_payload(params))
 
@@ -1169,9 +1403,57 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             "prompt_active": prompt_active,
             "data": params,
         }
+        seq = await _publish_acp_bus_event(
+            session_id,
+            str(kind),
+            update_message,
+            metadata={
+                "attempt_id": operation.attempt_id if operation is not None else None,
+                "generation": operation.generation if operation is not None else 0,
+            },
+        )
+        if seq > 0:
+            update_message["sequence"] = seq
         await self._broadcast_to_session(session_id, update_message)
 
     async def _handle_request(self, msg: ACPMessage) -> ACPMessage:
+        if msg.method == "session/ask_user":
+            params = msg.params or {}
+            session_id = str(params.get("sessionId") or "")
+            operation = self._active_prompts.get(session_id)
+            if operation is None or operation.cancelled:
+                return ACPMessage(jsonrpc="2.0", id=msg.id, result={"outcome": "cancelled"})
+            from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+                get_acp_interactive_control_hub,
+            )
+
+            hub = get_acp_interactive_control_hub()
+            try:
+                pending_ask = hub.create_ask_user(
+                    session_id=session_id,
+                    question=str(params.get("question") or ""),
+                    options=params.get("options") if isinstance(params.get("options"), list) else [],
+                    allow_free_text=bool(params.get("allowFreeText", params.get("allow_free_text", True))),
+                    multi_select=bool(params.get("multiSelect", params.get("multi_select", False))),
+                    timeout_seconds=int(params.get("timeoutSeconds", params.get("timeout_seconds", 300))),
+                    attempt_id=operation.attempt_id,
+                    generation=operation.generation,
+                )
+            except ValueError as exc:
+                return ACPMessage(jsonrpc="2.0", id=msg.id, error={"code": -32602, "message": str(exc)})
+            card = pending_ask.to_wire_card()
+            seq = await _publish_acp_bus_event(
+                session_id,
+                "ask_user_request",
+                card,
+                metadata={"attempt_id": operation.attempt_id, "generation": operation.generation},
+            )
+            if seq > 0:
+                card["sequence"] = seq
+            await self._broadcast_to_session(session_id, card)
+            outcome = await hub.wait_for_ask_user(pending_ask)
+            return ACPMessage(jsonrpc="2.0", id=msg.id, result=outcome)
+
         if msg.method != "session/request_permission":
             return ACPMessage(jsonrpc="2.0", id=msg.id, error={"code": -32601, "message": "method not found"})
 
@@ -1186,6 +1468,8 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         # Determine permission tier
         tier = self._determine_permission_tier(tool_name)
         registry = self._ws_registry.get(session_id)
+        exact_hash = _exact_tool_input_hash(tool_name, tool_arguments)
+        exact_input_approved = bool(registry and exact_hash in registry.exact_approved_hashes)
         batch_tier_approved = bool(registry and tier in registry.batch_approved_tiers)
         runtime_snapshot = await self._get_runtime_policy_snapshot(
             session_id,
@@ -1203,6 +1487,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             batch_tier_approved=batch_tier_approved,
             runtime_outcome=runtime_outcome,
             governance=governance,
+            exact_input_approved=exact_input_approved,
         )
         if self._active_prompts.get(session_id) is not operation or operation.cancelled:
             return ACPMessage(jsonrpc="2.0", id=msg.id, result={"outcome": {"outcome": "cancelled"}})
@@ -1223,23 +1508,15 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             )
 
         if permission_outcome["action"] == "approve":
-            logger.debug("Auto-approving {} (runtime policy)", tool_name)
+            logger.debug("Auto-approving {} (runtime policy or exact grant)", tool_name)
             return ACPMessage(
                 jsonrpc="2.0",
                 id=msg.id,
                 result={"outcome": {"outcome": "approved"}},
             )
 
-        # Check if we have WebSocket connections to ask for permission
-        if not self.has_websocket_connections(session_id):
-            logger.warning("ACP permission request auto-cancelled (no WebSocket connections)")
-            return ACPMessage(
-                jsonrpc="2.0",
-                id=msg.id,
-                result={"outcome": {"outcome": "cancelled"}},
-            )
-
-        # Create pending permission with future for async response
+        # D5: Park pending permission with stable server deadline even with 0 WS observers
+        # so reconnecting WebSockets or REST decision endpoints can resolve it cleanly.
         request_id = str(uuid.uuid4())
         pending = PendingPermission(
             request_id=request_id,
@@ -1247,6 +1524,9 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             tool_name=tool_name,
             tool_arguments=tool_arguments,
             acp_message_id=msg.id,
+            tier=tier,
+            attempt_id=operation.attempt_id,
+            generation=operation.generation,
             approval_requirement=permission_outcome.get("approval_requirement"),
             governance_reason=permission_outcome.get("governance_reason"),
             deny_reason=permission_outcome.get("deny_reason"),
@@ -1265,11 +1545,13 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             self._ws_registry[session_id].pending_permissions[request_id] = pending
             operation.permission_ids.add(request_id)
 
-        # Broadcast permission request to WebSocket clients
+        # Broadcast permission request to any attached WS observers & publish to EventBus
         permission_message = {
             "type": "permission_request",
             "request_id": request_id,
             "session_id": session_id,
+            "attempt_id": operation.attempt_id,
+            "generation": operation.generation,
             "tool_name": tool_name,
             "tool_arguments": tool_arguments,
             "tier": tier,
@@ -1282,22 +1564,17 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         }
         if isinstance(governance, dict) and governance:
             permission_message["governance"] = governance
+        seq = await _publish_acp_bus_event(
+            session_id,
+            "permission_request",
+            permission_message,
+            metadata={"attempt_id": operation.attempt_id, "generation": operation.generation},
+        )
+        if seq > 0:
+            permission_message["sequence"] = seq
         await self._broadcast_to_session(session_id, permission_message)
 
-        # Re-check connections after broadcast - all might have failed
-        if not self.has_websocket_connections(session_id):
-            logger.warning("ACP permission request auto-cancelled (all WebSocket connections failed during broadcast)")
-            # Clean up pending permission
-            async with self._ws_registry_lock:
-                if session_id in self._ws_registry:
-                    self._ws_registry[session_id].pending_permissions.pop(request_id, None)
-            return ACPMessage(
-                jsonrpc="2.0",
-                id=msg.id,
-                result={"outcome": {"outcome": "cancelled"}},
-            )
-
-        # Wait for permission response with timeout
+        # Wait for permission response (WS or REST) until server deadline
         try:
             result = await asyncio.wait_for(
                 pending.future,
@@ -1311,14 +1588,10 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             )
         except asyncio.TimeoutError:
             logger.warning("Permission request {} timed out for tool {}", request_id, tool_name)
-            # Clean up pending permission
-            async with self._ws_registry_lock:
-                if session_id in self._ws_registry:
-                    self._ws_registry[session_id].pending_permissions.pop(request_id, None)
             return ACPMessage(
                 jsonrpc="2.0",
                 id=msg.id,
-                result={"outcome": {"outcome": "cancelled"}},
+                result={"outcome": {"outcome": "denied", "deny_reason": "permission_timeout"}},
             )
         finally:
             operation.permission_ids.discard(request_id)

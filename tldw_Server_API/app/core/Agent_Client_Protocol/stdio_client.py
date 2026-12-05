@@ -67,6 +67,8 @@ class ACPStdioClient:
         self._notification_handler: NotificationHandler | None = None
         self._permission_sessions: set[str] = set()
         self._permission_tasks: dict[str, asyncio.Task] = {}
+        self._session_request_tasks: dict[str, dict[str, asyncio.Task]] = {}
+        self._max_session_request_tasks: int = 8
 
     def _register_permission_session(self, session_id: str) -> None:
         """Register only a successfully created, owner-bound runner session."""
@@ -75,24 +77,40 @@ class ACPStdioClient:
     async def _unregister_permission_session(self, session_id: str) -> None:
         """Retire the session before joining its permission handler."""
         self._permission_sessions.discard(session_id)
-        task = self._permission_tasks.pop(session_id, None)
-        if task is not None:
+        tasks: list[asyncio.Task] = []
+        legacy = self._permission_tasks.pop(session_id, None)
+        if legacy is not None:
+            tasks.append(legacy)
+        session_map = self._session_request_tasks.pop(session_id, None)
+        if session_map:
+            tasks.extend(session_map.values())
+        for task in tasks:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _close_permission_tasks(self) -> None:
         """Settle all tracked permission handlers on transport closure."""
         self._permission_sessions.clear()
         tasks = list(self._permission_tasks.values())
+        for session_map in self._session_request_tasks.values():
+            tasks.extend(session_map.values())
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._permission_tasks.clear()
+        self._session_request_tasks.clear()
 
-    def _permission_task_done(self, session_id: str, task: asyncio.Task) -> None:
+    def _permission_task_done(self, session_id: str, task: asyncio.Task, request_key: str | None = None) -> None:
         if self._permission_tasks.get(session_id) is task:
             self._permission_tasks.pop(session_id, None)
+        if request_key is not None:
+            session_map = self._session_request_tasks.get(session_id)
+            if session_map is not None and session_map.get(request_key) is task:
+                session_map.pop(request_key, None)
+                if not session_map:
+                    self._session_request_tasks.pop(session_id, None)
         if not task.cancelled() and task.exception() is not None:
             logger.warning("ACP permission response task failed")
 
@@ -241,19 +259,33 @@ class ACPStdioClient:
                     await self._handle_notification(msg)
                     continue
                 if msg.method and msg.id is not None:
-                    if msg.method == "session/request_permission":
+                    if msg.method in {"session/request_permission", "session/ask_user"}:
                         params = msg.params if isinstance(msg.params, dict) else {}
                         session_id = params.get("sessionId")
                         if not isinstance(session_id, str) or session_id not in self._permission_sessions:
                             await self._send_error(msg.id, -32600, "unknown permission session")
-                        elif session_id in self._permission_tasks and not self._permission_tasks[session_id].done():
-                            await self._send_error(msg.id, -32600, "permission request already active")
                         else:
-                            task = asyncio.create_task(self._handle_request(msg))
-                            self._permission_tasks[session_id] = task
-                            task.add_done_callback(lambda done, owned=session_id: self._permission_task_done(owned, done))
+                            session_map = self._session_request_tasks.setdefault(session_id, {})
+                            active_count = sum(1 for t in session_map.values() if not t.done())
+                            if active_count >= self._max_session_request_tasks:
+                                await self._send_error(msg.id, -32001, "too many concurrent session requests")
+                            else:
+                                req_key = f"{msg.method}:{msg.id}"
+                                task = asyncio.create_task(self._handle_request(msg))
+                                session_map[req_key] = task
+                                self._permission_tasks[session_id] = task
+                                task.add_done_callback(
+                                    lambda done, owned=session_id, rk=req_key: self._permission_task_done(
+                                        owned, done, rk
+                                    )
+                                )
                     else:
-                        await self._handle_request(msg)
+                        task = asyncio.create_task(self._handle_request(msg))
+                        task.add_done_callback(
+                            lambda done: logger.warning("ACP request task failed")
+                            if not done.cancelled() and done.exception() is not None
+                            else None
+                        )
                     continue
 
                 if msg.id is not None:

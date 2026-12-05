@@ -1,10 +1,13 @@
 /**
  * useACPAgents - React Query hook for fetching available ACP agents
+ * using the canonical connection configuration (H3.5 fix).
  */
 
+import { useMemo } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { useStorage } from "@plasmohq/storage/hook"
+import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { ACPRestClient } from "@/services/acp/client"
+import { buildACPClientConfig } from "@/services/acp/connection"
 import type { ACPAgentListResponse } from "@/services/acp/types"
 
 export interface UseACPAgentsOptions {
@@ -22,36 +25,29 @@ export interface UseACPAgentsReturn {
 
 export function useACPAgents(options: UseACPAgentsOptions = {}): UseACPAgentsReturn {
   const { enabled = true } = options
+  const { config: connectionConfig } = useCanonicalConnectionConfig()
 
-  // Server config from storage
-  const [serverUrl] = useStorage("serverUrl", "http://localhost:8000")
-  const [authMode] = useStorage("authMode", "single-user")
-  const [apiKey] = useStorage("apiKey", "")
-  const [accessToken] = useStorage("accessToken", "")
-
-  // Create REST client
-  const restClient = new ACPRestClient({
-    serverUrl,
-    getAuthHeaders: async () => {
-      const headers: Record<string, string> = {}
-      if (authMode === "single-user" && apiKey) {
-        headers["X-API-KEY"] = apiKey
-      } else if (authMode === "multi-user" && accessToken) {
-        headers["Authorization"] = `Bearer ${accessToken}`
-      }
-      return headers
-    },
-    getAuthParams: async () => ({
-      token: authMode === "multi-user" ? accessToken : undefined,
-      api_key: authMode === "single-user" ? apiKey : undefined,
-    }),
-  })
+  const restClient = useMemo(
+    () => (connectionConfig ? new ACPRestClient(buildACPClientConfig(connectionConfig)) : null),
+    [connectionConfig]
+  )
 
   const query = useQuery({
-    queryKey: ["acp", "agents", serverUrl],
-    queryFn: () => restClient.getAvailableAgents(),
-    enabled,
-    staleTime: 5 * 60 * 1000, // Cache for 5 minutes
+    queryKey: [
+      "acp",
+      "agents",
+      connectionConfig?.serverUrl ?? "",
+      connectionConfig?.authMode ?? "",
+      connectionConfig?.authSource ?? "",
+    ],
+    queryFn: () => {
+      if (!restClient) {
+        throw new Error("Connection config unavailable")
+      }
+      return restClient.getAvailableAgents()
+    },
+    enabled: enabled && Boolean(restClient),
+    staleTime: 5 * 60 * 1000,
     retry: 2,
   })
 

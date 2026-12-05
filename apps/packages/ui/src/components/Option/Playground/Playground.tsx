@@ -29,6 +29,14 @@ import {
   type PlaygroundWorkbenchWidth,
 } from "./PlaygroundWorkbenchSlot";
 import {
+  ConnectedChangesPanel,
+  ConnectedFleetPanel,
+  ConnectedTerminalPanel,
+  ConnectedWorkspaceBindingBar,
+  useAgentWorkbenchRouteSync,
+} from "./PlaygroundAgentWorkbenchPanels";
+import { useAgentWorkbenchStore } from "@/store/agent-workbench";
+import {
   PlaygroundConversationInspector,
   type InspectorContextCapacity,
 } from "./PlaygroundConversationInspector";
@@ -2447,9 +2455,37 @@ const PlaygroundContent = () => {
   const normalizedWorkbenchTab: PlaygroundWorkbenchTab | null =
     workbenchTab === "inspect" ||
     workbenchTab === "canvas" ||
-    workbenchTab === "side-chat"
+    workbenchTab === "side-chat" ||
+    workbenchTab === "changes" ||
+    workbenchTab === "terminal" ||
+    workbenchTab === "fleet"
       ? workbenchTab
       : null;
+
+  const agentModeEnabled = useAgentWorkbenchStore((s) => s.agentModeEnabled);
+  const agentActiveSessionId = useAgentWorkbenchStore((s) => s.activeSessionId);
+  const agentActiveWorkspaceId = useAgentWorkbenchStore((s) => s.activeWorkspaceId);
+  const agentActiveScratchId = useAgentWorkbenchStore((s) => s.activeScratchId);
+  const agentChangesCount = useAgentWorkbenchStore(
+    (s) => Object.keys(s.turnDiffsByAttemptId).length
+  );
+  const agentRunningTerminalCount = useAgentWorkbenchStore(
+    (s) => Object.values(s.terminalsById).filter((t) => t.running).length
+  );
+  const agentRunningFleetCount = useAgentWorkbenchStore((s) =>
+    Object.values(s.fleetByParentSessionId)
+      .flat()
+      .filter((c) => c.status === "running").length
+  );
+  const hasAgentWorkbench = Boolean(
+    agentModeEnabled ||
+      agentActiveSessionId ||
+      agentActiveWorkspaceId ||
+      agentActiveScratchId ||
+      agentChangesCount > 0 ||
+      agentRunningTerminalCount > 0 ||
+      agentRunningFleetCount > 0
+  );
 
   const handleWorkbenchTabChange = React.useCallback(
     (nextTab: PlaygroundWorkbenchTab | null) => {
@@ -2489,6 +2525,8 @@ const PlaygroundContent = () => {
       setWorkbenchTab,
     ],
   );
+
+  useAgentWorkbenchRouteSync(handleWorkbenchTabChange);
 
   const handleWorkbenchReturnFocus = React.useCallback(
     (closingTab: PlaygroundWorkbenchTab) => {
@@ -4885,6 +4923,10 @@ const PlaygroundContent = () => {
             isDesktopViewport={isDesktopViewport}
             hasCanvas={Boolean(activeArtifact) || artifactHistoryCount > 0}
             hasSideChat={hasActiveSideChat}
+            hasAgentWorkbench={hasAgentWorkbench}
+            changesCount={agentChangesCount}
+            runningTerminalCount={agentRunningTerminalCount}
+            runningFleetCount={agentRunningFleetCount}
             inspectAttentionDot={
               serverReadinessState === "blocked" ||
               serverReadinessState === "degraded" ||
@@ -4896,16 +4938,23 @@ const PlaygroundContent = () => {
               <PlaygroundConversationInspector
                 contextContent={cockpitLeftRail}
                 personalContextContent={
-                  <PlaygroundInspectorContextAddons
-                    active={normalizedWorkbenchTab === "inspect"}
-                    onApplyStagedMediaIds={(mediaIds) => {
-                      if (mediaIds.length > 0) {
-                        setRagMediaIds(
-                          Array.from(new Set([...(ragMediaIds || []), ...mediaIds]))
-                        );
-                      }
-                    }}
-                  />
+                  <div className="space-y-3">
+                    {hasAgentWorkbench ? (
+                      <ConnectedWorkspaceBindingBar
+                        sessionKey={serverChatId || stableHistoryId || "chat-session"}
+                      />
+                    ) : null}
+                    <PlaygroundInspectorContextAddons
+                      active={normalizedWorkbenchTab === "inspect"}
+                      onApplyStagedMediaIds={(mediaIds) => {
+                        if (mediaIds.length > 0) {
+                          setRagMediaIds(
+                            Array.from(new Set([...(ragMediaIds || []), ...mediaIds]))
+                          );
+                        }
+                      }}
+                    />
+                  </div>
                 }
                 runtimeContent={cockpitRightRail}
                 messages={messages as any}
@@ -4935,6 +4984,9 @@ const PlaygroundContent = () => {
                 onDiscard={handleDiscardSideChat}
               />
             }
+            changesContent={<ConnectedChangesPanel />}
+            terminalContent={<ConnectedTerminalPanel />}
+            fleetContent={<ConnectedFleetPanel />}
           />
         )}
       </div>

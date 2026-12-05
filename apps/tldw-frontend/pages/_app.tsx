@@ -68,6 +68,14 @@ const IndependentBuddyHost = dynamic(
   { ssr: false }
 )
 
+const BrowserExecutionHost = dynamic(
+  () =>
+    import("@/components/Common/BrowserExecutionHost").then(
+      (module) => module.BrowserExecutionHost
+    ),
+  { ssr: false }
+)
+
 // Ordered to match high-traffic navigation:
 // - Route-registry eager imports (chat/media/media-multi/research)
 // - Default sidebar shortcut selections (prompts/characters/dictionaries/world-books/knowledge)
@@ -573,7 +581,10 @@ export default function App({ Component, pageProps }: AppProps) {
     </OptionLayout>
   )
 
-  const gatedContent = isPublicAuthRoute ? (
+  const isChatRedirectRoute =
+    routePath === "/chat/agent" || routePath === "/chat-workspace"
+
+  const gatedContent = isPublicAuthRoute || isChatRedirectRoute ? (
     <Component {...pageProps} />
   ) : shouldBypassGates ? (
     layoutContent
@@ -596,9 +607,12 @@ export default function App({ Component, pageProps }: AppProps) {
             </ErrorBoundary>
           ) : null}
           <ErrorBoundary>
+            <BrowserExecutionHost />
+          </ErrorBoundary>
+          <ErrorBoundary>
             <ServerReadinessGate
-              bypass={shouldBypassGates}
-              blocking={routePath !== "/chat"}
+              bypass={shouldBypassGates || isChatRedirectRoute}
+              blocking={routePath !== "/chat" && !isChatRedirectRoute}
               allowDegraded={shouldAllowDegradedReadiness}
               configuredServerUrl={configuredServerUrl}
               nonBlocking={isAuthenticated}>
