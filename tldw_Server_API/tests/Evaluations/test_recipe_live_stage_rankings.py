@@ -1,5 +1,6 @@
 """Exercise the actual Jobs adapter and pipeline with a small offline retrieval backend."""
 
+import contextlib
 from math import log2
 from pathlib import Path
 
@@ -11,9 +12,24 @@ from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import build_recipe_r
 from tldw_Server_API.app.core.Evaluations.recipe_runs_service import RecipeRunsService
 from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution as live
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
+from tldw_Server_API.app.core.RAG.rag_service.pipeline import rerank as rerank_stage
 from tldw_Server_API.app.core.RAG.rag_service.types import Document
 from tldw_Server_API.tests.Evaluations.test_recipe_runs_jobs_worker import _rag_run_config
 from tldw_Server_API.tests.helpers.run_config_spy import spy_from_kwargs
+
+
+def _spy_stage_rankings(monkeypatch):
+    captured = []
+    real_capture = worker.capture_evaluation_stage_rankings
+
+    @contextlib.contextmanager
+    def spy():
+        with real_capture() as rankings:
+            captured.append(rankings)
+            yield rankings
+
+    monkeypatch.setattr(worker, "capture_evaluation_stage_rankings", spy)
+    return captured
 
 
 def _setup(tmp_path, monkeypatch, owner, *, rerank, strategy=None):
@@ -64,6 +80,7 @@ def test_live_tuning_persists_actual_bounded_rankings(tmp_path, monkeypatch, own
     db, service, job = _setup(tmp_path, monkeypatch, owner, rerank=rerank, strategy=strategy)
     calls = []
     pipeline_options = spy_from_kwargs(monkeypatch)
+    stage_captures = _spy_stage_rankings(monkeypatch)
 
     class Corpus:
         def __init__(self, db_paths, *, user_id, **kwargs):
@@ -113,7 +130,10 @@ def test_live_tuning_persists_actual_bounded_rankings(tmp_path, monkeypatch, own
     assert query["metrics"]["post_rerank_hit_count"] == len(expected)  # nosec B101
     expected_ndcg = (1 if keep else 0) if rerank and strategy != "none" else 1 / log2(3)
     assert query["metrics"]["post_rerank_ndcg_at_k"] == pytest.approx(expected_ndcg, abs=1e-6)  # nosec B101
-    assert "private" not in str(pipeline_options["evaluation_stage_rankings"])  # nosec B101
+    assert "evaluation_stage_rankings" not in pipeline_options  # nosec B101
+    assert len(stage_captures) == 1  # nosec B101
+    assert "private" not in str(stage_captures[0])  # nosec B101
+    assert rerank_stage.get_evaluation_stage_rankings() is None  # nosec B101
     assert "private" not in str(first + final)  # nosec B101
     assert first[0]["start"] == 0 and first[0]["end"] == 7  # nosec B101
 
@@ -206,11 +226,13 @@ def test_unavailable_reranker_does_not_publish_a_truncated_fallback(tmp_path, mo
     with managed_media_database("pytest", db_path=get_user_media_db_path("51")) as media:
         for title in ("North", "South"):
             media.add_media_with_keywords(title=title, media_type="text", content="catalog " + title, keywords=[])
-    options = spy_from_kwargs(monkeypatch)
+    stage_captures = _spy_stage_rankings(monkeypatch)
     monkeypatch.setattr(up, "create_reranker", None)
     with pytest.raises(worker.RecipeRunJobError, match="pipeline error"):
         worker.handle_recipe_run_job(job, db=db, service=service)
-    capture = options["evaluation_stage_rankings"]
+    assert len(stage_captures) == 1  # nosec B101
+    capture = stage_captures[0]
     assert capture["final_k"] == len(capture["reranked_documents"]) == 2  # nosec B101
     assert capture["pre_rerank_documents"] == capture["reranked_documents"]  # nosec B101
+    assert rerank_stage.get_evaluation_stage_rankings() is None  # nosec B101
     assert db.get_recipe_run(job["payload"]["run_id"]).metadata["jobs"]["worker_state"] == "failed"  # nosec B101

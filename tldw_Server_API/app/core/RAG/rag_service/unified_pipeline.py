@@ -2374,8 +2374,8 @@ async def unified_rag_pipeline(
 
 
 async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
-    stage_rankings = rcfg.runtime.evaluation_stage_rankings
     state = _run_state.PipelineState(rcfg)
+    stage_rankings = _rerank.get_evaluation_stage_rankings()
     try:
         _prepare.prepare_request(rcfg, state)
 
@@ -2520,7 +2520,7 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             # ========== RERANKING ==========
             if stage_rankings is not None:
                 stage_rankings["pre_rerank_documents"] = _rerank.ranking_identities(
-                    state.result.documents, rcfg.retrieval.top_k,
+                    state.result.documents or [], state.top_k,
                 )
             await _rerank.run_rerank(rcfg, state)
 
@@ -2585,9 +2585,9 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             )
 
         if stage_rankings is not None:
-            limit = stage_rankings.setdefault("final_k", rcfg.retrieval.top_k)
+            limit = stage_rankings.setdefault("final_k", state.top_k)
             stage_rankings["reranked_documents"] = _rerank.ranking_identities(
-                state.result.documents, limit,
+                state.result.documents or [], limit,
             )
 
         # Convert to Pydantic response

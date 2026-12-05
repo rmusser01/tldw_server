@@ -12,7 +12,7 @@ This module imports nothing from ``unified_pipeline``, so any module may import 
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from types import MappingProxyType
-from typing import Any, Callable, Literal, Optional, TypedDict
+from typing import Any, Callable, Literal, Optional
 
 from ..request_resolution import ResolvedRAGRequest
 from ..retrieval_plan import RetrievalPlan
@@ -47,14 +47,6 @@ class ScopeOptions:
     workspace_id: Any = None  # read from **kwargs
 
 
-class EvaluationStageRankings(TypedDict, total=False):
-    """Request-local evidence for a retrieval recipe. Missing stages differ from empty lists."""
-
-    pre_rerank_documents: list[dict[str, Any]]
-    reranked_documents: list[dict[str, Any]]
-    final_k: int
-
-
 @dataclass(frozen=True, slots=True)
 class RuntimeHandles:
     """The ``runtime`` group of pipeline parameters."""
@@ -70,8 +62,6 @@ class RuntimeHandles:
     media_db: Any = None
     chacha_db: Any = None
     research_progress_callback: Optional[Callable] = None
-    # Per-call recipe sink, kept out of the public request and response.
-    evaluation_stage_rankings: Optional[EvaluationStageRankings] = None
     prompts_db_path: Any = None  # read from **kwargs
     world_books_db_path: Any = None  # read from **kwargs
     chat_dictionaries_db_path: Any = None  # read from **kwargs

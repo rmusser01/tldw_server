@@ -55,7 +55,7 @@ from tldw_Server_API.app.core.Persona.robustness_eval import (
     PersonaRobustnessCase,
     PersonaRobustnessEval,
 )
-from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_config import EvaluationStageRankings
+from tldw_Server_API.app.core.RAG.rag_service.pipeline.rerank import capture_evaluation_stage_rankings
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _LOCAL_SUMMARIZATION_PROVIDERS = {
@@ -402,9 +402,7 @@ async def _run_unified_rag_request(
     user_id: str | None,
 ) -> dict[str, Any]:
     payload = request.model_dump(exclude_none=True) if hasattr(request, "model_dump") else dict(request)
-    rankings: EvaluationStageRankings = {}
     payload.update(
-        evaluation_stage_rankings=rankings,
         debug_mode=False,
         enable_cache=False,
         enable_generation=False,
@@ -418,7 +416,8 @@ async def _run_unified_rag_request(
         adaptive_hybrid_weights=False,
         track_cost=False,
     )
-    response = await run_live_retrieval_request(request_payload=payload, user_id=user_id)
+    with capture_evaluation_stage_rankings() as rankings:
+        response = await run_live_retrieval_request(request_payload=payload, user_id=user_id)
     errors = response.get("errors") or response.get("error")
     if errors:
         raise ValueError("Live recipe retrieval reported a pipeline error")

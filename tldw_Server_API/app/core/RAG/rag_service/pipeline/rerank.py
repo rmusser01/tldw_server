@@ -2,8 +2,10 @@
 
 import asyncio
 import contextlib
+import contextvars
 import time
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
@@ -12,6 +14,35 @@ from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
     from .run_state import PipelineState
+
+
+class EvaluationStageRankings(TypedDict, total=False):
+    """Request-local evidence for a retrieval recipe. Missing stages differ from empty lists."""
+
+    pre_rerank_documents: list[dict[str, Any]]
+    reranked_documents: list[dict[str, Any]]
+    final_k: int
+
+
+_EVALUATION_STAGE_RANKINGS: contextvars.ContextVar[EvaluationStageRankings | None] = (
+    contextvars.ContextVar("rag_evaluation_stage_rankings", default=None)
+)
+
+
+def get_evaluation_stage_rankings() -> EvaluationStageRankings | None:
+    """Return the active request-local evaluation stage ranking sink, if any."""
+    return _EVALUATION_STAGE_RANKINGS.get()
+
+
+@contextlib.contextmanager
+def capture_evaluation_stage_rankings() -> Iterator[EvaluationStageRankings]:
+    """Scope a request-local stage-ranking sink around a live evaluation retrieval call."""
+    rankings: EvaluationStageRankings = {}
+    token = _EVALUATION_STAGE_RANKINGS.set(rankings)
+    try:
+        yield rankings
+    finally:
+        _EVALUATION_STAGE_RANKINGS.reset(token)
 
 
 def ranking_identities(documents: list[Any], limit: int) -> list[dict[str, Any]]:
@@ -229,7 +260,6 @@ async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
         )
     ]
     try:
-        limit = rcfg.rerank.rerank_top_k or state.top_k
         if state.include_rerank_snapshots and isinstance(state.result.metadata, dict):
             state.result.metadata["pre_rerank_documents"] = up._serialize_rerank_debug_documents(
                 state.result.documents,
@@ -296,8 +326,9 @@ async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
         state.result.documents = [sd.document for sd in reranked[:limit]]
     else:
         state.result.documents = reranked[:limit]
-    if rcfg.runtime.evaluation_stage_rankings is not None:
-        rcfg.runtime.evaluation_stage_rankings["final_k"] = limit
+    stage_rankings = _EVALUATION_STAGE_RANKINGS.get()
+    if stage_rankings is not None:
+        stage_rankings["final_k"] = limit
     if state.include_rerank_snapshots and isinstance(state.result.metadata, dict):
         state.result.metadata["reranked_documents"] = up._serialize_rerank_debug_documents(
             state.result.documents,
