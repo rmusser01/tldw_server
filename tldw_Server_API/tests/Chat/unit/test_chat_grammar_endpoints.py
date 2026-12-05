@@ -14,7 +14,9 @@ from tldw_Server_API.app.api.v1.schemas.chat_grammar_schemas import (
     ChatGrammarUpdate,
 )
 from tldw_Server_API.app.core.Character_Chat.chat_grammar import ChatGrammarService
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -43,9 +45,21 @@ def open_grammar_db(request, tmp_path):
 
 def _grammar_client(db):
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(chat_grammar_endpoints.router)
     app.dependency_overrides[chat_grammar_endpoints.get_chacha_db_for_user] = lambda: db
     return TestClient(app)
+
+
+def test_grammar_db_construction_leaves_no_pinned_checkout(open_grammar_db):
+    db = open_grammar_db()
+    assert getattr(db._local, "conn", None) is None  # nosec B101
+    assert getattr(db._local, "checkout_guard", None) is None  # nosec B101
+    if db.backend_type == BackendType.POSTGRESQL:
+        raw_pool = getattr(db.backend.get_pool(), "_pool", None)
+        if raw_pool is not None and hasattr(raw_pool, "get_stats"):
+            stats = raw_pool.get_stats()
+            assert stats["pool_size"] == stats["pool_available"]  # nosec B101
 
 
 def test_saved_fields_survive_upgrade_patch_and_reopen(open_grammar_db):

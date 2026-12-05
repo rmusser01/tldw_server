@@ -3093,13 +3093,14 @@ class CharactersRAGDB:
             else:
                 with self._sqlite_schema_init_lock_for_path(self.db_path_str):
                     self._initialize_schema_sqlite()
+            return
         elif self.backend_type == BackendType.POSTGRESQL:
             self._initialize_schema_postgres()
+            return
         else:
             raise NotImplementedError(
                 f"Schema initialization not implemented for backend {self.backend_type}"
             )
-        self.ensure_chat_grammars_table()
 
     @classmethod
     def _sqlite_schema_init_lock_for_path(cls, db_path_str: str) -> threading.RLock:
@@ -3195,6 +3196,7 @@ class CharactersRAGDB:
         self.ensure_message_metadata_table()
         self._ensure_persona_live_voice_session_summaries_table()
         self._ensure_conversation_settings_table()
+        self.ensure_chat_grammars_table()
         if legacy_target == target_version:
             if target_version >= 85:
                 from tldw_Server_API.app.core.DB_Management.chacha.persona_transcript_store import (
@@ -3254,7 +3256,9 @@ class CharactersRAGDB:
 
     def _initialize_schema_postgres(self):
         """Bootstrap or migrate the ChaCha schema on PostgreSQL."""
-        return schema_bootstrap._initialize_schema_postgres(self.ctx)
+        result = schema_bootstrap._initialize_schema_postgres(self.ctx)
+        self.ensure_chat_grammars_table()
+        return result
 
     def refresh_postgres_tsvectors(self, connection=None) -> None:
         """Populate/refresh tsvector columns backing Postgres FTS searches."""
@@ -11426,51 +11430,25 @@ class CharactersRAGDB:
             raise
 
     # --- Chat Grammar Methods ---
-    def ensure_chat_grammars_table(self) -> None:
+    def ensure_chat_grammars_table(self, *, connection: Any | None = None) -> None:
         """Initialize the grammar library and upgrade older per-user databases."""
         postgres = self.backend_type == BackendType.POSTGRESQL
-        flag = "BOOLEAN NOT NULL DEFAULT FALSE" if postgres else "INTEGER NOT NULL DEFAULT 0"
-        stamp = "TIMESTAMPTZ" if postgres else "TEXT"
+        if connection is not None:
+            conn = (
+                connection
+                if not postgres or isinstance(connection, BackendConnectionWrapper)
+                else BackendConnectionWrapper(self, connection, self.backend, operation_owned=False)
+            )
+            _ensure_chat_grammars_table_on_connection(conn, postgres=postgres)
+            return
+        if postgres:
+            backend = self.backend
+            with backend.transaction() as raw_conn:
+                conn = BackendConnectionWrapper(self, raw_conn, backend, operation_owned=False)
+                _ensure_chat_grammars_table_on_connection(conn, postgres=True)
+            return
         with self.transaction() as conn:
-            if postgres:
-                ready = conn.execute("""
-                    SELECT count(*) = 2 AND to_regclass('idx_chat_grammars_client_active_updated') IS NOT NULL AS ready
-                    FROM pg_attribute WHERE attrelid = to_regclass('chat_grammars') AND NOT attisdropped
-                      AND attname IN ('validation_error', 'last_validated_at')
-                """).fetchone()
-                if ready["ready"]:
-                    return
-                conn.execute("SELECT pg_advisory_xact_lock(hashtext('chat_grammars'), hashtext(current_schema()))")
-            else:
-                columns = {row[1] for row in conn.execute("PRAGMA table_info(chat_grammars)")}
-                if {"validation_error", "last_validated_at"} <= columns and any(
-                    row[1] == "idx_chat_grammars_client_active_updated"
-                    for row in conn.execute("PRAGMA index_list(chat_grammars)")
-                ):
-                    return
-            conn.execute(f"""
-                CREATE TABLE IF NOT EXISTS chat_grammars(
-                    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, description TEXT,
-                    grammar_text TEXT NOT NULL, validation_status TEXT NOT NULL DEFAULT 'unchecked',
-                    validation_error TEXT, last_validated_at {stamp}, is_archived {flag},
-                    created_at {stamp} NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    last_modified {stamp} NOT NULL DEFAULT CURRENT_TIMESTAMP, deleted {flag},
-                    client_id TEXT NOT NULL DEFAULT 'unknown', version INTEGER NOT NULL DEFAULT 1
-                )
-            """)
-            if postgres:
-                conn.execute("ALTER TABLE chat_grammars ADD COLUMN IF NOT EXISTS validation_error TEXT")
-                conn.execute("ALTER TABLE chat_grammars ADD COLUMN IF NOT EXISTS last_validated_at TIMESTAMPTZ")
-            else:
-                columns = {row[1] for row in conn.execute("PRAGMA table_info(chat_grammars)")}
-                if "validation_error" not in columns:
-                    conn.execute("ALTER TABLE chat_grammars ADD COLUMN validation_error TEXT")
-                if "last_validated_at" not in columns:
-                    conn.execute("ALTER TABLE chat_grammars ADD COLUMN last_validated_at TEXT")
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_chat_grammars_client_active_updated
-                ON chat_grammars(client_id, deleted, is_archived, last_modified DESC)
-            """)
+            _ensure_chat_grammars_table_on_connection(conn, postgres=False)
 
     @staticmethod
     def _normalize_chat_grammar_name(name: str) -> str:
@@ -11658,73 +11636,11 @@ class CharactersRAGDB:
         expected_version: int,
     ) -> bool:
         """Update a saved chat grammar using optimistic version checks."""
-        return bool(self.update_chat_grammar_record(grammar_id, updates, expected_version=expected_version))
-
-    def update_chat_grammar_record(
-        self, grammar_id: str, updates: dict[str, Any], *, expected_version: int,
-    ) -> dict[str, Any]:
-        """Return the exact revision committed by an optimistic grammar edit."""
-        allowed_fields = {
-            "name", "description", "grammar_text", "validation_status", "validation_error", "last_validated_at", "is_archived",
-        }
-        update_data = {key: value for key, value in dict(updates or {}).items() if key in allowed_fields}
-        if not update_data:
-            raise InputError("No valid chat grammar fields were provided.")  # noqa: TRY003
-        if "name" in update_data:
-            update_data["name"] = self._normalize_chat_grammar_name(str(update_data["name"] or ""))
-        if "grammar_text" in update_data:
-            update_data["grammar_text"] = self._normalize_chat_grammar_text(str(update_data["grammar_text"] or ""))
-        if "validation_status" in update_data:
-            update_data["validation_status"] = self._normalize_chat_grammar_validation_status(
-                update_data["validation_status"]
-            )
-
-        if isinstance(update_data.get("last_validated_at"), datetime):
-            update_data["last_validated_at"] = update_data["last_validated_at"].isoformat()
-        active_value = False if self.backend_type == BackendType.POSTGRESQL else 0
-        with self.transaction() as conn:
-            if "name" in update_data:
-                duplicate = conn.execute(
-                    """
-                    SELECT id FROM chat_grammars
-                     WHERE client_id = ? AND deleted = ? AND LOWER(name) = LOWER(?) AND id <> ?
-                     LIMIT 1
-                    """,
-                    (self.client_id, active_value, update_data["name"], str(grammar_id)),
-                ).fetchone()
-                if duplicate is not None:
-                    raise ConflictError(
-                        "Chat grammar name already exists.",
-                        entity="chat_grammars",
-                        entity_id=update_data["name"],
-                    )  # noqa: TRY003
-
-            assignments = [f"{field} = ?" for field in update_data]
-            assignments.extend(["last_modified = ?", "version = version + 1"])
-            params = (*update_data.values(), self._get_current_utc_timestamp_iso(), str(grammar_id),
-                      self.client_id, active_value, expected_version)
-            row = conn.execute(
-                f"UPDATE chat_grammars SET {', '.join(assignments)} "  # nosec B608
-                "WHERE id = ? AND client_id = ? AND deleted = ? AND version = ? RETURNING *",
-                params,
-            ).fetchone()
-            if row is None:
-                self._raise_for_stale_chat_grammar(conn, grammar_id, expected_version)
-                raise InputError(f"Chat grammar {grammar_id} not found.")  # noqa: TRY003
-            return self._chat_grammar_from_row(row)
-
-    def _raise_for_stale_chat_grammar(self, conn: Any, grammar_id: str, expected_version: int) -> None:
-        """Distinguish a lost version race from a missing record after a conditional write."""
-        row = conn.execute(
-            "SELECT version FROM chat_grammars WHERE id = ? AND client_id = ?",
-            (str(grammar_id), self.client_id),
-        ).fetchone()
-        if row is not None and int(row["version"]) != int(expected_version):
-            raise ConflictError("Version mismatch", entity="chat_grammars", entity_id=grammar_id)  # noqa: TRY003
+        return bool(update_chat_grammar_record(self, grammar_id, updates, expected_version=expected_version))
 
     def archive_chat_grammar(self, grammar_id: str, *, expected_version: int) -> dict[str, Any]:
         """Archive a grammar using the same version check as PATCH."""
-        return self.update_chat_grammar_record(grammar_id, {"is_archived": True}, expected_version=expected_version)
+        return update_chat_grammar_record(self, grammar_id, {"is_archived": True}, expected_version=expected_version)
 
     def delete_chat_grammar(
         self, grammar_id: str, *, expected_version: int, hard_delete: bool = False,
@@ -11743,7 +11659,7 @@ class CharactersRAGDB:
                     (self._get_current_utc_timestamp_iso(), *params),
                 ).fetchone()
             if row is None:
-                self._raise_for_stale_chat_grammar(conn, grammar_id, expected_version)
+                _raise_for_stale_chat_grammar(conn, self.client_id, grammar_id, expected_version)
             return row is not None
 
     # --- Prompt Preset Methods ---
@@ -11961,6 +11877,139 @@ class CharactersRAGDB:
                 ),
             )
             return bool(getattr(cursor, "rowcount", 0))
+
+
+def _ensure_chat_grammars_table_on_connection(conn: Any, *, postgres: bool) -> None:
+    """Create or upgrade the chat_grammars table on an existing connection/transaction."""
+    flag = "BOOLEAN NOT NULL DEFAULT FALSE" if postgres else "INTEGER NOT NULL DEFAULT 0"
+    stamp = "TIMESTAMPTZ" if postgres else "TEXT"
+    if postgres:
+        ready = conn.execute("""
+            SELECT count(*) = 2 AND to_regclass('idx_chat_grammars_client_active_updated') IS NOT NULL AS ready
+            FROM pg_attribute WHERE attrelid = to_regclass('chat_grammars') AND NOT attisdropped
+              AND attname IN ('validation_error', 'last_validated_at')
+        """).fetchone()
+        if ready and ready["ready"]:
+            return
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('chat_grammars'), hashtext(current_schema()))")
+    else:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(chat_grammars)")}
+        if {"validation_error", "last_validated_at"} <= columns and any(
+            row[1] == "idx_chat_grammars_client_active_updated"
+            for row in conn.execute("PRAGMA index_list(chat_grammars)")
+        ):
+            return
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS chat_grammars(
+            id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, description TEXT,
+            grammar_text TEXT NOT NULL, validation_status TEXT NOT NULL DEFAULT 'unchecked',
+            validation_error TEXT, last_validated_at {stamp}, is_archived {flag},
+            created_at {stamp} NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            last_modified {stamp} NOT NULL DEFAULT CURRENT_TIMESTAMP, deleted {flag},
+            client_id TEXT NOT NULL DEFAULT 'unknown', version INTEGER NOT NULL DEFAULT 1
+        )
+    """)
+    if postgres:
+        conn.execute("ALTER TABLE chat_grammars ADD COLUMN IF NOT EXISTS validation_error TEXT")
+        conn.execute("ALTER TABLE chat_grammars ADD COLUMN IF NOT EXISTS last_validated_at TIMESTAMPTZ")
+    else:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(chat_grammars)")}
+        if "validation_error" not in columns:
+            conn.execute("ALTER TABLE chat_grammars ADD COLUMN validation_error TEXT")
+        if "last_validated_at" not in columns:
+            conn.execute("ALTER TABLE chat_grammars ADD COLUMN last_validated_at TEXT")
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_chat_grammars_client_active_updated
+        ON chat_grammars(client_id, deleted, is_archived, last_modified DESC)
+    """)
+
+
+def _raise_for_stale_chat_grammar(
+    conn: Any,
+    client_id: str,
+    grammar_id: str,
+    expected_version: int,
+) -> None:
+    """Distinguish a lost version race from a missing record after a conditional write."""
+    row = conn.execute(
+        "SELECT version FROM chat_grammars WHERE id = ? AND client_id = ?",
+        (str(grammar_id), client_id),
+    ).fetchone()
+    if row is not None and int(row["version"]) != int(expected_version):
+        raise ConflictError("Version mismatch", entity="chat_grammars", entity_id=grammar_id)  # noqa: TRY003
+
+
+def update_chat_grammar_record(
+    db: CharactersRAGDB,
+    grammar_id: str,
+    updates: dict[str, Any],
+    *,
+    expected_version: int,
+) -> dict[str, Any]:
+    """Return the exact revision committed by an optimistic grammar edit."""
+    allowed_fields = {
+        "name",
+        "description",
+        "grammar_text",
+        "validation_status",
+        "validation_error",
+        "last_validated_at",
+        "is_archived",
+    }
+    update_data = {key: value for key, value in dict(updates or {}).items() if key in allowed_fields}
+    if not update_data:
+        raise InputError("No valid chat grammar fields were provided.")  # noqa: TRY003
+    if "name" in update_data:
+        update_data["name"] = db._normalize_chat_grammar_name(str(update_data["name"] or ""))
+    if "grammar_text" in update_data:
+        update_data["grammar_text"] = db._normalize_chat_grammar_text(str(update_data["grammar_text"] or ""))
+    if "validation_status" in update_data:
+        update_data["validation_status"] = db._normalize_chat_grammar_validation_status(
+            update_data["validation_status"]
+        )
+
+    if isinstance(update_data.get("last_validated_at"), datetime):
+        update_data["last_validated_at"] = update_data["last_validated_at"].isoformat()
+    active_value = False if db.backend_type == BackendType.POSTGRESQL else 0
+    with db.transaction() as conn:
+        if "name" in update_data:
+            duplicate = conn.execute(
+                """
+                SELECT id FROM chat_grammars
+                 WHERE client_id = ? AND deleted = ? AND LOWER(name) = LOWER(?) AND id <> ?
+                 LIMIT 1
+                """,
+                (db.client_id, active_value, update_data["name"], str(grammar_id)),
+            ).fetchone()
+            if duplicate is not None:
+                raise ConflictError(
+                    "Chat grammar name already exists.",
+                    entity="chat_grammars",
+                    entity_id=update_data["name"],
+                )  # noqa: TRY003
+
+        assignments = [f"{field} = ?" for field in update_data]
+        assignments.extend(["last_modified = ?", "version = version + 1"])
+        params = (
+            *update_data.values(),
+            db._get_current_utc_timestamp_iso(),
+            str(grammar_id),
+            db.client_id,
+            active_value,
+            expected_version,
+        )
+        row = conn.execute(
+            f"UPDATE chat_grammars SET {', '.join(assignments)} "  # nosec B608
+            "WHERE id = ? AND client_id = ? AND deleted = ? AND version = ? RETURNING *",
+            params,
+        ).fetchone()
+        if row is None:
+            _raise_for_stale_chat_grammar(conn, db.client_id, grammar_id, expected_version)
+            raise InputError(f"Chat grammar {grammar_id} not found.")  # noqa: TRY003
+        record = db._chat_grammar_from_row(row)
+        if record is None:
+            raise CharactersRAGDBError(f"Updated chat grammar {grammar_id} could not be decoded.")  # noqa: TRY003
+        return record
 
 
 def _delegate_store_method(store_attr: str, method_name: str) -> Callable[..., Any]:

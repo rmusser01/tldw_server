@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    update_chat_grammar_record,
 )
 
 _CHAT_GRAMMAR_NONCRITICAL_EXCEPTIONS = (
@@ -117,7 +118,7 @@ class ChatGrammarService:
         if not updates:
             raise InputError("No grammar updates were provided")
         version = self._expected_version(grammar_id, expected_version)
-        return self.db.update_chat_grammar_record(grammar_id, updates, expected_version=version)
+        return update_chat_grammar_record(self.db, grammar_id, updates, expected_version=version)
 
     def _expected_version(self, grammar_id: str, expected_version: int | None) -> int:
         if expected_version is not None:
