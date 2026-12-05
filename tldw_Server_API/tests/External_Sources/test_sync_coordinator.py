@@ -682,3 +682,73 @@ async def test_reference_pdf_attachment_uses_connector_conversion_and_retries_fa
     retried = await sync_reference_manager_source(**args)
     assert (retried["failed"], retried["imported"], retried["cursor"]) == (0, 1, "next-page")
     assert convert.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_reference_sync_reuses_legacy_unicode_metadata_then_its_provider_binding(
+    connectors_db,
+    media_db,
+    monkeypatch,
+):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.External_Sources import reference_manager_import as importer
+    from tldw_Server_API.app.core.External_Sources.reference_manager_types import NormalizedReferenceItem
+
+    account, source = await _create_account_and_source_for_provider(connectors_db, provider="zotero")
+    media_id, _, _ = media_db.add_media_with_keywords(
+        url="https://example.org/prior",
+        title="original.pdf",
+        media_type="document",
+        content="Prior import",
+        safe_metadata=json.dumps({"title": "ＡＩ：研究", "authors": "佐藤", "year": 2020}),
+        keywords=[],
+    )
+    item = NormalizedReferenceItem(
+        provider="zotero", provider_item_key="new-catalog-key", title="AI 研究", authors="佐藤", year="2020"
+    )
+    connector = SimpleNamespace(
+        list_collection_items=AsyncMock(return_value=([item], None)),
+        list_item_attachments=AsyncMock(return_value=[]),
+    )
+
+    @asynccontextmanager
+    async def transaction():
+        yield connectors_db
+
+    args = {
+        "connectors_pool": SimpleNamespace(transaction=transaction),
+        "connector": connector,
+        "account": account,
+        "source": source,
+        "sync_state": None,
+        "media_db": media_db,
+        "job_id": "legacy",
+        "convert_bytes_to_text": AsyncMock(),
+    }
+    first = await importer.sync_reference_manager_source(**args)
+    binding = await svc.get_reference_item_binding(
+        connectors_db,
+        source_id=source["id"],
+        provider="zotero",
+        provider_item_key=item.provider_item_key,
+    )
+    assert (first["failed"], first["duplicates"], first["imported"]) == (0, 1, 0)
+    assert (binding["media_id"], binding["dedupe_match_reason"]) == (media_id, "metadata_fingerprint")
+
+    def unexpected_lookup(*_args):
+        pytest.fail("provider binding must win before DOI, download, hash or fingerprint work")
+
+    monkeypatch.setattr(importer, "_find_doi_match", unexpected_lookup)
+    monkeypatch.setattr(importer, "_load_item_attachments", unexpected_lookup)
+    second = await importer.sync_reference_manager_source(**args)
+    binding = await svc.get_reference_item_binding(
+        connectors_db,
+        source_id=source["id"],
+        provider="zotero",
+        provider_item_key=item.provider_item_key,
+    )
+    assert (second["failed"], second["duplicates"], second["imported"]) == (0, 1, 0)
+    assert (binding["media_id"], binding["dedupe_match_reason"]) == (media_id, "same_provider_item")
