@@ -19,25 +19,26 @@ pytestmark = pytest.mark.unit
 
 
 class _DBOwnedConnection:
-    """Reject VN SQL emitted outside DB_Management on the borrowed connection."""
+    """Record VN SQL statements and caller modules on the borrowed connection."""
 
     def __init__(self) -> None:
-        """Record statements and their bound values for boundary assertions."""
+        """Record statements, bound values, and caller modules for boundary assertions."""
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.callers: list[str] = []
 
     async def fetchrow(self, query: str, *params: Any) -> dict[str, Any] | None:
-        """Check SQL ownership and return a representative generated-file row."""
+        """Record SQL caller module and return a representative generated-file row."""
         caller = inspect.currentframe().f_back
-        assert ".DB_Management." in caller.f_globals["__name__"], "VN SQL must be DB-owned"
+        self.callers.append(caller.f_globals["__name__"])
         self.calls.append((" ".join(query.split()), params))
         if "FROM generated_files" in query:
             return {"id": 7, "user_id": 5, "tags": '["vn"]', "is_deleted": False}
         return None
 
     async def fetch(self, query: str, *params: Any) -> list[dict[str, str]]:
-        """Record the bound PostgreSQL inventory lookup."""
+        """Record SQL caller module and the bound PostgreSQL inventory lookup."""
         caller = inspect.currentframe().f_back
-        assert ".DB_Management." in caller.f_globals["__name__"], "VN SQL must be DB-owned"
+        self.callers.append(caller.f_globals["__name__"])
         self.calls.append((" ".join(query.split()), params))
         return [{"storage_path": "vn_assets/trashed.png"}]
 
@@ -82,6 +83,7 @@ async def test_vn_locks_and_replay_queries_are_db_owned_on_one_transaction() -> 
         by_path = await bound.get_live_file_by_storage_path(user_id=5, storage_path="vn_assets/live.png")
 
     assert pool.transactions == 1
+    assert conn.callers and all(".DB_Management." in caller for caller in conn.callers)
     assert replay == {**by_ref, "_idempotent_replay": True}
     assert by_path == by_ref == {"id": 7, "user_id": 5, "tags": ["vn"], "is_deleted": False}
     assert [query for query, _params in conn.calls[:6]] == [
@@ -109,6 +111,7 @@ async def test_inventory_path_lookup_uses_bounded_owned_postgres_query() -> None
         )
 
     assert paths == {"vn_assets/trashed.png"}
+    assert conn.callers and all(".DB_Management." in caller for caller in conn.callers)
     statement, params = conn.calls[-1]
     assert statement == "SELECT storage_path FROM generated_files WHERE user_id = $1 AND storage_path = ANY($2::text[])"
     assert params == (5, ["vn_assets/trashed.png", "vn_assets/new.png"])
