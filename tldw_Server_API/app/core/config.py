@@ -37,6 +37,7 @@ from tldw_Server_API.app.core.config_sections.auth import (
 from tldw_Server_API.app.core.config_sections.chat import load_chat_queued_execution
 from tldw_Server_API.app.core.config_sections.database import database_url_env
 from tldw_Server_API.app.core.config_sections.precedence import resolve
+from tldw_Server_API.app.core.config_sections.providers import local_provider_api_key
 from tldw_Server_API.app.core.config_sections.rag import (
     contextual_defaults,
     resolve_default_llm_model,
@@ -3984,7 +3985,7 @@ def _build_and_log_configs(
         # Local-Models
         kobold_api_ip = config_parser_object.get('Local-API', 'kobold_api_IP', fallback='http://127.0.0.1:5000/api/v1/generate')
         kobold_openai_api_IP = config_parser_object.get('Local-API', 'kobold_openai_api_IP', fallback='http://127.0.0.1:5001/v1/chat/completions')
-        kobold_api_key = config_parser_object.get('Local-API', 'kobold_api_key', fallback='')
+        kobold_api_key = local_provider_api_key(config_parser_object, 'kobold_api_key', env=env, fallback='')
         kobold_streaming = config_parser_object.get('Local-API', 'kobold_streaming', fallback='False')
         kobold_temperature = config_parser_object.get('Local-API', 'kobold_temperature', fallback='0.7')
         kobold_top_p = config_parser_object.get('Local-API', 'kobold_top_p', fallback='0.95')
@@ -3995,7 +3996,7 @@ def _build_and_log_configs(
         kobold_api_retry_delay = config_parser_object.get('Local-API', 'kobold_api_retry_delay', fallback='5')
 
         llama_api_IP = config_parser_object.get('Local-API', 'llama_api_IP', fallback='http://127.0.0.1:8080/v1/chat/completions')
-        llama_api_key = config_parser_object.get('Local-API', 'llama_api_key', fallback='')
+        llama_api_key = local_provider_api_key(config_parser_object, 'llama_api_key', env=env, fallback='')
         llama_model = config_parser_object.get('Local-API', 'llama_model', fallback=None)
         llama_streaming = config_parser_object.get('Local-API', 'llama_streaming', fallback='False')
         llama_temperature = config_parser_object.get('Local-API', 'llama_temperature', fallback='0.7')
@@ -4008,7 +4009,7 @@ def _build_and_log_configs(
         llama_api_retry_delay = config_parser_object.get('Local-API', 'llama_api_retry_delay', fallback='5')
 
         ooba_api_IP = config_parser_object.get('Local-API', 'ooba_api_IP', fallback='http://127.0.0.1:5000/v1/chat/completions')
-        ooba_api_key = config_parser_object.get('Local-API', 'ooba_api_key', fallback='')
+        ooba_api_key = local_provider_api_key(config_parser_object, 'ooba_api_key', env=env, fallback='')
         ooba_streaming = config_parser_object.get('Local-API', 'ooba_streaming', fallback='False')
         ooba_temperature = config_parser_object.get('Local-API', 'ooba_temperature', fallback='0.7')
         ooba_top_p = config_parser_object.get('Local-API', 'ooba_top_p', fallback='0.95')
@@ -4020,7 +4021,7 @@ def _build_and_log_configs(
         ooba_api_retry_delay = config_parser_object.get('Local-API', 'ooba_api_retry_delay', fallback='5')
 
         tabby_api_IP = config_parser_object.get('Local-API', 'tabby_api_IP', fallback='http://127.0.0.1:5000/api/v1/generate')
-        tabby_api_key = config_parser_object.get('Local-API', 'tabby_api_key', fallback=None)
+        tabby_api_key = local_provider_api_key(config_parser_object, 'tabby_api_key', env=env, fallback=None)
         tabby_model = config_parser_object.get(
             'Local-API',
             'tabby_model',
@@ -4037,7 +4038,7 @@ def _build_and_log_configs(
         tabby_api_retry_delay = config_parser_object.get('Local-API', 'tabby_api_retry_delay', fallback='5')
 
         vllm_api_url = config_parser_object.get('Local-API', 'vllm_api_IP', fallback='http://127.0.0.1:500/api/v1/chat/completions')
-        vllm_api_key = config_parser_object.get('Local-API', 'vllm_api_key', fallback=None)
+        vllm_api_key = local_provider_api_key(config_parser_object, 'vllm_api_key', env=env, fallback=None)
         vllm_model = config_parser_object.get('Local-API', 'vllm_model', fallback=None)
         vllm_streaming = config_parser_object.get('Local-API', 'vllm_streaming', fallback='False')
         vllm_temperature = config_parser_object.get('Local-API', 'vllm_temperature', fallback='0.7')
@@ -4050,7 +4051,7 @@ def _build_and_log_configs(
         vllm_api_retry_delay = config_parser_object.get('Local-API', 'vllm_api_retry_delay', fallback='5')
 
         ollama_api_url = config_parser_object.get('Local-API', 'ollama_api_IP', fallback='http://127.0.0.1:11434/api/generate')
-        ollama_api_key = config_parser_object.get('Local-API', 'ollama_api_key', fallback=None)
+        ollama_api_key = local_provider_api_key(config_parser_object, 'ollama_api_key', env=env, fallback=None)
         ollama_model = config_parser_object.get('Local-API', 'ollama_model', fallback=None)
         ollama_streaming = config_parser_object.get('Local-API', 'ollama_streaming', fallback='False')
         ollama_temperature = config_parser_object.get('Local-API', 'ollama_temperature', fallback='0.7')
@@ -4061,7 +4062,7 @@ def _build_and_log_configs(
         ollama_api_retry_delay = config_parser_object.get('Local-API', 'ollama_api_retry_delay', fallback='5')
 
         aphrodite_api_url = config_parser_object.get('Local-API', 'aphrodite_api_IP', fallback='http://127.0.0.1:8080/v1/chat/completions')
-        aphrodite_api_key = config_parser_object.get('Local-API', 'aphrodite_api_key', fallback='')
+        aphrodite_api_key = local_provider_api_key(config_parser_object, 'aphrodite_api_key', env=env, fallback='')
         aphrodite_model = config_parser_object.get('Local-API', 'aphrodite_model', fallback='')
         aphrodite_max_tokens = config_parser_object.get('Local-API', 'aphrodite_max_tokens', fallback='4096')
         aphrodite_streaming = config_parser_object.get('Local-API', 'aphrodite_streaming', fallback='False')
