@@ -1740,6 +1740,7 @@ async def unified_batch_endpoint(
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
 
+    admission_complete = False
     try:
         requested_units = len(request.queries or [])
         limit_checker = _billing_deps.require_within_limit(LimitCategory.RAG_QUERIES_DAY, requested_units)
@@ -1767,6 +1768,7 @@ async def unified_batch_endpoint(
             resolved_settings = _resolved_rag_settings(request, current_user, _BATCH_ROUND2_DEFAULT_FIELDS)
             await enforce_llm_quota(getattr(current_user, "id", None), provider=_rag_llm_providers(resolved_settings))
 
+        admission_complete = True
         logger.info(
             f"Batch RAG search: {requested_units} queries, "
             f"user={current_user.username if current_user else 'anonymous'}"
@@ -1902,14 +1904,18 @@ async def unified_batch_endpoint(
 
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001 - surface as HTTP 500 with context
-        logger.error(f"Batch search error: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Batch search failed due to an internal error."
-        ) from e
+    except Exception as exc:  # noqa: BLE001 - pass through admission decisions only
+        if not admission_complete and isinstance(exc, HTTPException):
+            # FastAPI builds a new error response from the exception's headers.
+            exc.headers = {**_billing_deps.billing_headers(response), **(exc.headers or {})}
+            raise
+        logger.error("Batch RAG search failed due to an internal error")
+        raise_detached_error(
+            HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Batch search failed due to an internal error.",
+            )
+        )
     finally:
         await credential_runtime.close()
 

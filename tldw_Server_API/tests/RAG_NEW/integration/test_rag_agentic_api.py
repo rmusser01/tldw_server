@@ -510,34 +510,32 @@ def test_rag_batch_names_the_providers_of_the_resolved_request(
     client_with_agentic_overrides, monkeypatch, default_on, admitted
 ):
     """A server default that turns on another LLM stage keeps the 402 on a batch, as on search (TASK-13956)."""
-    from fastapi import HTTPException
+    from unittest.mock import AsyncMock
 
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402
 
     asked, _marked = _over_the_limit_with_own_keys(monkeypatch, {"openai"})
-    reached: list[bool] = []
-
-    def _past_the_check(*_args, **_kwargs):
-        """The batch's next step after the quota check: stop an admitted request before any work."""
-        reached.append(True)
-        raise HTTPException(status_code=418, detail="the quota check let the request through")
+    pipeline = AsyncMock(return_value=[unified_pipeline.UnifiedSearchResult(query="q", documents=[], errors=[])])
 
     monkeypatch.setattr(
         rag_ep, "_search_agent_setting", lambda env_key, _key: "true" if env_key == default_on else None
     )
-    monkeypatch.setattr(rag_ep, "_resolve_kanban_db_path", _past_the_check)
+    monkeypatch.setattr(unified_pipeline, "unified_batch_pipeline", pipeline)
     resp = client_with_agentic_overrides.post(
         "/api/v1/rag/batch",
         json={"queries": ["q"], "enable_generation": True, "generation_provider": "openai"},
     )
 
     if admitted:
-        assert resp.status_code == 418, resp.text
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["successful"] == 1
         assert asked == ["openai"]
+        pipeline.assert_awaited_once()
     else:
         assert_llm_quota_402(resp)
-        assert reached == []
+        pipeline.assert_not_awaited()
 
 
 def test_rag_agentic_search_smoke_api(client_with_agentic_overrides, monkeypatch):

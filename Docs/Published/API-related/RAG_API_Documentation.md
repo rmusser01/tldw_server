@@ -157,6 +157,8 @@ curl -X POST http://localhost:8000/api/v1/rag/batch \
   }'
 ```
 
+A batch consumes one RAG query unit per query. Organization or quota denials occur before any query runs. A billing limit refusal returns `402` for a soft block or `429` for a hard block, with the limit details, `Retry-After`, `X-Billing-Limit`, and `X-Billing-Usage`. Missing required organization access returns `403`. An admitted batch approaching its limit may carry `X-Billing-Warning`.
+
 ### Resume A Batch
 
 ```bash
