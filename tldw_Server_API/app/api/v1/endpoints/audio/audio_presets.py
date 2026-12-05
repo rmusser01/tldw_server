@@ -67,7 +67,6 @@ _BROWSER_TTS_WARNING = AudioPresetValidationWarning(
     message="Browser TTS presets depend on the current browser and must be revalidated before use.",
     field="config.provider",
 )
-_MAX_AUDIO_PRESETS_PER_USER = 200
 
 
 def _user_id(request_user: User) -> str:
@@ -194,11 +193,6 @@ def create_audio_preset_endpoint(
     data["config"] = _normalize_audio_preset_config(str(data["kind"]), data.get("config") or {})
     user_id = _user_id(request_user)
     try:
-        total_presets = media_db.count_audio_presets(user_id=user_id)
-        if total_presets >= _MAX_AUDIO_PRESETS_PER_USER:
-            raise ConflictError(
-                f"Audio preset limit reached ({_MAX_AUDIO_PRESETS_PER_USER} per user)."
-            )
         return media_db.create_audio_preset(
             user_id=user_id,
             kind=str(data["kind"]),
