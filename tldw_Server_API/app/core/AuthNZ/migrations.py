@@ -6,7 +6,7 @@ import contextlib
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Optional
 
@@ -33,12 +33,7 @@ from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     ensure_sqlite_session_last_activity,
 )
 from tldw_Server_API.app.core.DB_Management.migrations import Migration, MigrationManager, migration_foreign_keys
-from tldw_Server_API.app.core.Infrastructure import distributed_lock
-from tldw_Server_API.app.core.Infrastructure.distributed_lock import (
-    LockAcquisitionError,
-    RedisLock,
-    acquire_migration_lock,
-)
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import acquire_migration_lock
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime as _is_explicit_pytest_runtime
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
 from tldw_Server_API.app.core.testing import is_truthy as _is_truthy
@@ -6485,10 +6480,8 @@ def get_authnz_migrations() -> list[Migration]:
             rollback_081_drop_admin_dependency_health_history,
         ),
         Migration(
-            82,
-            "Harden admin webhooks schema and create admin settings table",
-            migration_082_harden_admin_webhooks_and_create_admin_settings,
-            foreign_keys_off=True,
+            82, "Harden admin webhooks schema and create admin settings table",
+            migration_082_harden_admin_webhooks_and_create_admin_settings, foreign_keys_off=True,
         ),
         Migration(
             83,
@@ -6502,10 +6495,8 @@ def get_authnz_migrations() -> list[Migration]:
             migration_084_scope_account_lockouts_by_attempt_type,
         ),
         Migration(
-            85,
-            "Remove api_keys.scope default",
-            migration_085_remove_api_keys_scope_default,
-            foreign_keys_off=True,
+            85, "Remove api_keys.scope default",
+            migration_085_remove_api_keys_scope_default, foreign_keys_off=True,
         ),
         Migration(
             86,
@@ -6514,10 +6505,8 @@ def get_authnz_migrations() -> list[Migration]:
             rollback_086_drop_prototype_workspace_tables,
         ),
         Migration(
-            87,
-            "Expand share_tokens resource_type for prototype workspace links",
-            migration_087_expand_share_tokens_resource_type_for_prototypes,
-            foreign_keys_off=True,
+            87, "Expand share_tokens resource_type for prototype workspace links",
+            migration_087_expand_share_tokens_resource_type_for_prototypes, foreign_keys_off=True,
         ),
         Migration(
             88,
@@ -6535,16 +6524,12 @@ def get_authnz_migrations() -> list[Migration]:
             migration_090_seed_notification_permissions,
         ),
         Migration(
-            91,
-            "Add durable user profile version anchor",
-            migration_091_add_user_profile_version,
-            foreign_keys_off=True,
+            91, "Add durable user profile version anchor",
+            migration_091_add_user_profile_version, foreign_keys_off=True,
         ),
         Migration(
-            92,
-            "Harden profile candidate version timestamps",
-            migration_092_harden_profile_candidate_timestamps,
-            foreign_keys_off=True,
+            92, "Harden profile candidate version timestamps",
+            migration_092_harden_profile_candidate_timestamps, foreign_keys_off=True,
         ),
         Migration(
             93,
@@ -6937,12 +6922,12 @@ def apply_authnz_migrations(db_path: Path, target_version: int = None) -> None:
         target_version: Target migration version (None = latest)
     """
 
-    with _authnz_migration_lock(db_path) as check_ownership:
-        _apply_authnz_migrations_locked(db_path, target_version, check_ownership)
+    with _authnz_migration_lock(db_path):
+        _apply_authnz_migrations_locked(db_path, target_version)
 
 
 @contextlib.contextmanager
-def _authnz_migration_lock(db_path: Path) -> Iterator[Optional[Callable[[], None]]]:
+def _authnz_migration_lock(db_path: Path) -> Iterator[None]:
     """Serialize changes to the same SQLite AuthNZ ledger in both directions."""
     with acquire_migration_lock(
         lock_dir=str(Path(db_path).parent) if db_path else None,
@@ -6952,25 +6937,11 @@ def _authnz_migration_lock(db_path: Path) -> Iterator[Optional[Callable[[], None
         allow_file_fallback_on_redis_error=(
             _is_test_mode() or _is_explicit_pytest_runtime()
         ),
-    ) as lock:
-        if isinstance(lock, RedisLock):
-            # Maintained leases expose a synchronized checkpoint which also remembers a lost renewal.
-            # The original Redis lock exposes only its token-checked renew operation.
-            def check_ownership() -> None:
-                checkpoint = getattr(distributed_lock, "check_migration_lock_ownership", None)
-                if checkpoint is not None:
-                    checkpoint()
-                elif not lock.renew():
-                    raise LockAcquisitionError(f"Redis migration lease ownership lost for '{lock.key}'")
-
-            yield check_ownership
-        else:
-            yield None
+    ):
+        yield
 
 
-def _apply_authnz_migrations_locked(
-    db_path: Path, target_version: Optional[int] = None, check_ownership: Optional[Callable[[], None]] = None
-) -> None:
+def _apply_authnz_migrations_locked(db_path: Path, target_version: Optional[int] = None) -> None:
     """Inner migration logic, called while holding the distributed lock."""
     manager = MigrationManager(db_path)
     try:
@@ -6987,7 +6958,7 @@ def _apply_authnz_migrations_locked(
         manager.add_migration(migration)
 
     # Apply migrations
-    manager.migrate(target_version, check_ownership=check_ownership)
+    manager.migrate(target_version)
 
     logger.info(f"Applied AuthNZ migrations to {db_path}")
 
@@ -7003,10 +6974,10 @@ def rollback_authnz_migrations(db_path: Path, target_version: int = 0) -> None:
     manager = MigrationManager(db_path)
     if manager.get_current_version() <= target_version:
         return
-    with _authnz_migration_lock(db_path) as check_ownership:
+    with _authnz_migration_lock(db_path):
         for migration in get_authnz_migrations():
             manager.add_migration(migration)
-        manager.rollback(target_version, check_ownership=check_ownership)
+        manager.rollback(target_version)
 
     logger.info(f"Rolled back AuthNZ migrations to version {target_version}")
 

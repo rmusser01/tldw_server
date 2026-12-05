@@ -94,7 +94,9 @@ def _recorded_version(conn: sqlite3.Connection) -> int:
 
 
 def _verify_ownership(check: Optional[Callable[[], None]]) -> None:
-    if check is not None:
+    if check is None:
+        check_migration_lock_ownership()
+    else:
         check()
 
 
@@ -190,7 +192,6 @@ class MigrationManager:
                         _run_callback(conn, migration.apply)
 
                         # Record migration
-                        check_migration_lock_ownership()
                         conn.execute("""
                             INSERT INTO schema_migrations (version, name, applied_at)
                             VALUES (?, ?, ?)

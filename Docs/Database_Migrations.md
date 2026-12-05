@@ -136,10 +136,12 @@ only when a caller explicitly allows it during Redis setup.
 
 The Redis lease lasts five minutes and renews at one-third of that interval
 while schema work runs. The runners confirm the owning token before each
-version and before recording success. A failed renewal, expired key, or
-replacement token makes the current run fail. Check the database's version
-and migration history before retrying. Earlier committed versions and any
-writes explicitly committed by a legacy migration callback can remain.
+version and before committing the recorded result. A failed renewal, expired
+key, or replacement token rolls back the in-flight SQLite step and makes the
+current run fail. Check the database's version and migration history before
+retrying. Earlier committed versions remain; only databases interrupted on an
+older build before managed callback transactions can contain partial writes
+committed by a legacy migration callback without a recorded version.
 
 ## Temporary document upload handoffs
 

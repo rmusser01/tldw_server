@@ -14,7 +14,11 @@ import pytest
 
 from tldw_Server_API.app.core.AuthNZ import migrations as auth
 from tldw_Server_API.app.core.DB_Management.migrations import Migration, MigrationManager
-from tldw_Server_API.app.core.Infrastructure.distributed_lock import acquire_migration_lock
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import (
+    LockAcquisitionError,
+    _active_lease_check,
+    acquire_migration_lock,
+)
 
 
 def sql(path, statement, args=()):
@@ -276,6 +280,63 @@ def test_lease_loss_while_the_ledger_is_updated_rolls_back_callback_and_marker(t
         else:
             manager.migrate(3, check_ownership=check_owner)
     assert snapshot(path) == before  # nosec B101 - pytest assertion
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_default_lease_fencing_checks_twice_per_step_and_aborts_on_loss(tmp_path, reverse):
+    path = tmp_path / "default_lease.sqlite"
+    auth.apply_authnz_migrations(path, 3 if reverse else 2)
+    calls = 0
+    owned = True
+
+    def lease_check() -> None:
+        nonlocal calls
+        calls += 1
+        if not owned:
+            raise LockAcquisitionError("lease lost")
+
+    def lose_lease(conn: sqlite3.Connection) -> None:
+        nonlocal owned
+        if reverse:
+            auth.rollback_003_drop_api_keys_table(conn)
+        else:
+            auth.migration_003_create_api_keys_table(conn)
+        owned = False
+
+    token = _active_lease_check.set(lease_check)
+    try:
+        # Normal single step checks exactly twice: pre-step and pre-commit.
+        if reverse:
+            auth.rollback_authnz_migrations(path, 2)
+        else:
+            auth.apply_authnz_migrations(path, 3)
+        assert calls == 2  # nosec B101 - pytest assertion
+
+        # Reset state and verify direct MigrationManager aborts and rolls back on lease loss without explicit kwarg.
+        if reverse:
+            auth.apply_authnz_migrations(path, 3)
+        else:
+            auth.rollback_authnz_migrations(path, 2)
+        calls = 0
+        before = snapshot(path)
+        manager = MigrationManager(path)
+        manager.add_migration(
+            Migration(
+                3,
+                "api_keys",
+                auth.migration_003_create_api_keys_table if reverse else lose_lease,
+                lose_lease if reverse else auth.rollback_003_drop_api_keys_table,
+            )
+        )
+        with pytest.raises(LockAcquisitionError, match="lease lost"):
+            if reverse:
+                manager.rollback(2)
+            else:
+                manager.migrate(3)
+        assert calls == 2  # nosec B101 - pytest assertion
+        assert snapshot(path) == before  # nosec B101 - pytest assertion
+    finally:
+        _active_lease_check.reset(token)
 
 
 def test_same_version_concurrent_generic_managers_run_each_callback_once(tmp_path, monkeypatch):
