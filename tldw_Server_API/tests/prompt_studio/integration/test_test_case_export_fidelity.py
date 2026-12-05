@@ -215,3 +215,151 @@ def test_tag_column_upgrade_and_legacy_writers(prompt_studio_dual_backend_db):
             assert stored.fetchone()[0] is None  # nosec B101
     finally:
         reopened.close()
+
+
+def test_for_export_retries_contention_without_duplicating_rows_and_wraps_db_errors(monkeypatch):
+    import sqlite3
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.Prompts_DB import DatabaseError
+
+    row_a = {"name": "a", "description": None, "inputs": '{"k": 1}', "expected_outputs": None, "tags": "t1", "tag_list_json": None, "is_golden": 1}
+    row_b = {"name": "b", "description": None, "inputs": '{"k": 2}', "expected_outputs": None, "tags": "t2", "tag_list_json": None, "is_golden": 0}
+
+    class _FakeCursor:
+        def __init__(self, pages, *, fail_after_first=False):
+            self._pages = list(pages)
+            self._fail_after_first = fail_after_first
+            self.closed = False
+
+        def fetchmany(self, _size):
+            if self._pages:
+                return self._pages.pop(0)
+            if self._fail_after_first:
+                raise sqlite3.OperationalError("database is locked")
+            return []
+
+        def close(self):
+            self.closed = True
+
+    class _FakeSession:
+        backend_type = BackendType.SQLITE
+
+        def __init__(self):
+            self.attempts = 0
+            self.cursors = []
+            self.fatal_error = None
+
+        def _execute(self, _query, _params):
+            self.attempts += 1
+            if self.fatal_error is not None:
+                raise self.fatal_error
+            if self.attempts == 1:
+                cur = _FakeCursor([[row_a]], fail_after_first=True)
+            else:
+                cur = _FakeCursor([[row_a], [row_b]])
+            self.cursors.append(cur)
+            return cur
+
+        def _row_to_dict(self, _cursor, row):
+            return dict(row)
+
+    monkeypatch.setattr(repository, "_EXPORT_PAGE_SIZE", 1)
+    session = _FakeSession()
+    repo = repository.TestCasesRepository(session)
+
+    records = repo.for_export(7)
+    assert session.attempts == 2  # nosec B101
+    assert [r["name"] for r in records] == ["a", "b"]  # nosec B101
+    assert all(cur.closed for cur in session.cursors)  # nosec B101
+
+    session.fatal_error = sqlite3.OperationalError("disk I/O error")
+    with pytest.raises(DatabaseError, match="Failed to export test cases for project 7") as exc_info:
+        repo.for_export(7)
+    assert isinstance(exc_info.value.__cause__, sqlite3.OperationalError)  # nosec B101
+
+
+def test_for_export_postgres_closes_cursor_and_allows_nested_exports(monkeypatch):
+    from contextlib import contextmanager
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError as BackendDatabaseError
+    from tldw_Server_API.app.core.DB_Management.Prompts_DB import DatabaseError
+
+    all_rows = [
+        {"name": f"case-{i}", "description": None, "inputs": "{}", "expected_outputs": None, "tags": None, "tag_list_json": None, "is_golden": False}
+        for i in range(3)
+    ]
+
+    class _FetchCursor:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class _PgConn:
+        def __init__(self, open_cursors, executed, *, fail_on_fetch=False):
+            self._open_cursors = open_cursors
+            self._executed = executed
+            self._fail_on_fetch = fail_on_fetch
+            self._remaining = []
+
+        def execute(self, sql, _params=None):
+            self._executed.append(sql)
+            if sql.startswith("DECLARE ps_case_export "):
+                if "ps_case_export" in self._open_cursors:
+                    raise BackendDatabaseError('cursor "ps_case_export" already exists')
+                self._open_cursors.add("ps_case_export")
+                self._remaining = list(all_rows)
+                return _FetchCursor([])
+            if sql.startswith("FETCH FORWARD "):
+                if self._fail_on_fetch:
+                    raise BackendDatabaseError("connection lost during fetch")
+                batch = self._remaining[:2]
+                self._remaining = self._remaining[2:]
+                return _FetchCursor(batch)
+            if sql == "CLOSE ps_case_export":
+                self._open_cursors.remove("ps_case_export")
+                return _FetchCursor([])
+            raise AssertionError(f"Unexpected SQL: {sql}")
+
+    class _FakePgSession:
+        backend_type = BackendType.POSTGRESQL
+
+        def __init__(self):
+            self.open_cursors: set[str] = set()
+            self.executed: list[str] = []
+            self.fail_on_fetch = False
+
+        @contextmanager
+        def transaction(self):
+            conn = _PgConn(self.open_cursors, self.executed, fail_on_fetch=self.fail_on_fetch)
+            try:
+                yield conn
+            except Exception:
+                # PostgreSQL rollback / ROLLBACK TO SAVEPOINT closes transaction-local cursors.
+                self.open_cursors.discard("ps_case_export")
+                raise
+
+        def _row_to_dict(self, _cursor, row):
+            return dict(row)
+
+    monkeypatch.setattr(repository, "_EXPORT_PAGE_SIZE", 2)
+    session = _FakePgSession()
+    repo = repository.TestCasesRepository(session)
+
+    first = repo.for_export(9)
+    second = repo.for_export(9)
+    assert [r["name"] for r in first] == ["case-0", "case-1", "case-2"]  # nosec B101
+    assert [r["name"] for r in second] == ["case-0", "case-1", "case-2"]  # nosec B101
+    assert session.open_cursors == set()  # nosec B101
+    assert session.executed.count("CLOSE ps_case_export") == 2  # nosec B101
+    assert session.executed[-1] == "CLOSE ps_case_export"  # nosec B101
+
+    session.executed.clear()
+    session.fail_on_fetch = True
+    with pytest.raises(DatabaseError, match="Failed to export test cases for project 9") as exc_info:
+        repo.for_export(9)
+    assert isinstance(exc_info.value.__cause__, BackendDatabaseError)  # nosec B101
+    assert "CLOSE ps_case_export" not in session.executed  # nosec B101
+    assert session.open_cursors == set()  # nosec B101
