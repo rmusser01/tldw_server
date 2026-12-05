@@ -3,6 +3,7 @@ activity, runtime bindings and source-review plans (TASK-13950.22 PR I2)."""
 
 from __future__ import annotations
 
+import collections.abc
 import contextlib
 import json
 import re
@@ -793,7 +794,13 @@ class WorkspaceStore:
         )
         try:
             with self._ctx.transaction() as conn:
-                conn.execute(query, params)
+                # This insert can hit an invisible or concurrently-created target.
+                # PostgreSQL needs a rollback before the ownership read below.
+                nested_postgres = (
+                    self._ctx.backend_type == BackendType.POSTGRESQL and self._ctx.connection_state().tx_depth > 1
+                )
+                with _workspace_savepoint(conn) if nested_postgres else contextlib.nullcontext():
+                    conn.execute(query, params)
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
             # Race condition: another thread inserted between our check and insert.
             existing = self.get_workspace(workspace_id)
@@ -3262,6 +3269,33 @@ class WorkspaceStore:
         row = cursor.fetchone()
         return dict(row) if row else None
 
+    def _existing_workspace_migration_claim(
+        self, migration_id: str, idempotency_key: str, manifest_hash: str
+    ) -> dict[str, Any] | None:
+        """Return a matching winner, including receipts, or reject conflicting identifiers."""
+        existing = self._get_workspace_migration_session_by_idempotency_key(idempotency_key)
+        if existing is None:
+            existing = self.get_workspace_migration_session(migration_id)
+        if existing is None:
+            return None
+        # Session identifiers are global on shared PostgreSQL. The stored
+        # workspace enforces the owner's visibility, including soft-deleted rows.
+        if self.get_workspace(existing["target_workspace_id"], include_deleted=True) is None:
+            raise NotFoundError("Workspace not found")  # noqa: TRY003
+        if existing["id"] != migration_id:
+            raise ConflictError(  # noqa: TRY003
+                "Workspace migration idempotency key is already used by another migration.",
+                entity="workspace_migration_sessions",
+                entity_id=idempotency_key,
+            )
+        if existing["idempotency_key"] != idempotency_key or existing["manifest_hash"] != manifest_hash:
+            raise ConflictError(  # noqa: TRY003
+                "Workspace migration already exists with different idempotency data.",
+                entity="workspace_migration_sessions",
+                entity_id=migration_id,
+            )
+        return existing
+
     def upsert_workspace_migration_session(self, data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         """Create a workspace migration session or return the existing idempotent session."""
         migration_id = str(data.get("id") or "").strip()
@@ -3275,82 +3309,83 @@ class WorkspaceStore:
                 "id, idempotency_key, target_workspace_id, target_workspace_name, and manifest_hash are required."
             )
 
-        existing = self.get_workspace_migration_session(migration_id)
-        existing_by_key = self._get_workspace_migration_session_by_idempotency_key(idempotency_key)
-        if existing_by_key is not None and existing_by_key["id"] != migration_id:
-            raise ConflictError(  # noqa: TRY003
-                "Workspace migration idempotency key is already used by another migration.",
-                entity="workspace_migration_sessions",
-                entity_id=idempotency_key,
+        with self._ctx.transaction(preserve_existing=True) as conn:
+            existing = self._existing_workspace_migration_claim(migration_id, idempotency_key, manifest_hash)
+            if existing is not None:
+                return existing, False
+            now = self._ctx.utc_now_iso()
+            manifest_json = serialize_workspace_migration_json(data.get("manifest"), "manifest", default={})
+            diagnostics_json = serialize_workspace_migration_json(
+                data.get("diagnostics"),
+                "diagnostics",
+                default={},
             )
-        if existing is not None:
-            if existing["idempotency_key"] != idempotency_key or existing["manifest_hash"] != manifest_hash:
-                raise ConflictError(  # noqa: TRY003
-                    "Workspace migration already exists with different idempotency data.",
-                    entity="workspace_migration_sessions",
-                    entity_id=migration_id,
-                )
-            return existing, False
-
-        self.upsert_workspace(
-            target_workspace_id,
-            target_workspace_name,
-            study_materials_policy="workspace",
-            initial_assistant_opt_out=True,
-        )
-
-        now = self._ctx.utc_now_iso()
-        manifest_json = serialize_workspace_migration_json(data.get("manifest"), "manifest", default={})
-        diagnostics_json = serialize_workspace_migration_json(
-            data.get("diagnostics"),
-            "diagnostics",
-            default={},
-        )
-        declared_chunks_json = serialize_workspace_migration_json(
-            data.get("declared_chunks"),
-            "declared_chunks",
-            default=[],
-        )
-        false_value = False if self._ctx.backend_type == BackendType.POSTGRESQL else 0
-        params = (
-            migration_id,
-            target_workspace_id,
-            target_workspace_name,
-            source_product,
-            idempotency_key,
-            manifest_hash,
-            manifest_json,
-            diagnostics_json,
-            declared_chunks_json,
-            "created",
-            false_value,
-            now,
-            now,
-            1,
-        )
-        with self._ctx.transaction() as conn:
+            declared_chunks_json = serialize_workspace_migration_json(
+                data.get("declared_chunks"),
+                "declared_chunks",
+                default=[],
+            )
+            false_value = False if self._ctx.backend_type == BackendType.POSTGRESQL else 0
+            params = (
+                migration_id,
+                target_workspace_id,
+                target_workspace_name,
+                source_product,
+                idempotency_key,
+                manifest_hash,
+                manifest_json,
+                diagnostics_json,
+                declared_chunks_json,
+                "created",
+                false_value,
+                now,
+                now,
+                1,
+            )
             try:
-                conn.execute(
-                    "INSERT INTO workspace_migration_sessions ("
-                    "id, target_workspace_id, target_workspace_name, source_product, idempotency_key, "
-                    "manifest_hash, manifest_json, diagnostics_json, declared_chunks_json, status, "
-                    "client_delete_eligible, created_at, updated_at, version"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    params,
+                with _workspace_savepoint(conn):
+                    self.upsert_workspace(
+                        target_workspace_id,
+                        target_workspace_name,
+                        study_materials_policy="workspace",
+                        initial_assistant_opt_out=True,
+                    )
+                    conn.execute(
+                        "INSERT INTO workspace_migration_sessions ("
+                        "id, target_workspace_id, target_workspace_name, source_product, idempotency_key, "
+                        "manifest_hash, manifest_json, diagnostics_json, declared_chunks_json, status, "
+                        "client_delete_eligible, created_at, updated_at, version"
+                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        params,
+                    )
+                    created = self.get_workspace_migration_session(migration_id)
+                    if created is None:
+                        raise CharactersRAGDBError(  # noqa: TRY003
+                            f"Failed to read workspace migration '{migration_id}' after create."
+                        )
+                    return created, True
+            except (sqlite3.DatabaseError, BackendDatabaseError, ConflictError) as exc:
+                sqlite_unique = getattr(exc, "sqlite_errorcode", None) in (
+                    sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY,
+                    sqlite3.SQLITE_CONSTRAINT_UNIQUE,
                 )
-            except sqlite3.IntegrityError as exc:
-                raced = self.get_workspace_migration_session(migration_id)
-                if raced is not None and raced["idempotency_key"] == idempotency_key and raced["manifest_hash"] == manifest_hash:
+                if not sqlite_unique and not isinstance(exc, (UniqueConstraintError, ConflictError)):
+                    raise CharactersRAGDBError("Failed to create workspace migration.") from exc  # noqa: TRY003
+                # The speculative target write has been rolled back, even if the
+                # caller catches the conflict and commits its own surrounding work.
+                raced = self._existing_workspace_migration_claim(migration_id, idempotency_key, manifest_hash)
+                if raced is not None:
                     return raced, False
+                if isinstance(exc, ConflictError):
+                    raise
+                if self._ctx.backend_type == BackendType.POSTGRESQL:
+                    # A global primary key can conflict with an invisible winner.
+                    raise NotFoundError("Workspace not found") from exc  # noqa: TRY003
                 raise ConflictError(  # noqa: TRY003
                     "Workspace migration could not be created due to a uniqueness conflict.",
                     entity="workspace_migration_sessions",
                     entity_id=migration_id,
                 ) from exc
-        created = self.get_workspace_migration_session(migration_id)
-        if created is None:
-            raise CharactersRAGDBError(f"Failed to read workspace migration '{migration_id}' after create.")  # noqa: TRY003
-        return created, True
 
     def _declared_workspace_migration_chunks(self, session: dict[str, Any]) -> list[dict[str, Any]]:
         parsed = parse_workspace_migration_json(session.get("declared_chunks_json"), fallback=[])
@@ -6477,3 +6512,16 @@ class WorkspaceStore:
             raise CharactersRAGDBError(f"Failed to delete source review plan: {exc}") from exc  # noqa: TRY003
         except BackendDatabaseError as exc:
             raise CharactersRAGDBError(f"Failed to delete source review plan: {exc}") from exc  # noqa: TRY003
+
+
+@contextlib.contextmanager
+def _workspace_savepoint(conn: Any) -> collections.abc.Iterator[None]:
+    """Undo just this write when the enclosing transaction belongs to a caller."""
+    conn.execute("SAVEPOINT workspace_write")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK TO SAVEPOINT workspace_write")
+        conn.execute("RELEASE SAVEPOINT workspace_write")
+        raise
+    conn.execute("RELEASE SAVEPOINT workspace_write")
