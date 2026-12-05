@@ -230,3 +230,163 @@ async def test_independent_writer_retries_replay_without_double_counting(audit, 
     finally:
         await second.stop()
     assert_committed(audit, event_ids)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pre_seal_outcome", ["commit", "fail"])
+async def test_stop_drains_late_threshold_worker_before_spill_and_pool_close(
+    audit, monkeypatch, pre_seal_outcome
+):
+    entered, release = asyncio.Event(), asyncio.Event()
+    update = audit._update_daily_stats
+    spill = audit._spill_events_to_fallback
+    calls = 0
+    trace: list[str] = []
+
+    async def controlled_update(db, events):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            entered.set()
+            await release.wait()
+            if pre_seal_outcome == "fail":
+                raise OSError("injected pre-seal write failure")
+            await update(db, events)
+            return
+        trace.append("worker_started")
+        await asyncio.sleep(0)
+        if pre_seal_outcome == "fail":
+            trace.append("worker_failed")
+            raise OSError("injected worker write failure")
+        await update(db, events)
+        trace.append("worker_committed")
+
+    async def tracked_spill(events):
+        trace.append("spill")
+        return await spill(events)
+
+    event_ids = await submit(audit, 1)
+    with monkeypatch.context() as patch:
+        patch.setattr(audit, "_update_daily_stats", controlled_update)
+        patch.setattr(audit, "_spill_events_to_fallback", tracked_spill)
+        stopping = asyncio.create_task(audit.stop())
+        worker = None
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            event_ids += await submit(audit, 5)
+            worker = audit._requested_flush_task
+            assert worker is not None
+            assert not worker.done()
+        finally:
+            release.set()
+            if pre_seal_outcome == "fail":
+                with pytest.raises(AuditShutdownError):
+                    await asyncio.wait_for(stopping, 10)
+            else:
+                await asyncio.wait_for(stopping, 10)
+
+    assert worker is not None
+    assert worker.done()
+    assert audit._requested_flush_task is None
+    assert audit._flush_requested is False
+    assert audit._db_pool is None
+    await asyncio.sleep(0)
+    assert audit._db_pool is None
+
+    if pre_seal_outcome == "fail":
+        assert "worker_failed" in trace
+        assert "spill" in trace
+        assert trace.index("worker_failed") < trace.index("spill")
+        await audit.initialize(start_background_tasks=False)
+        assert await audit.replay_fallback_queue() == len(event_ids)
+        await audit.stop()
+    else:
+        assert "worker_committed" in trace
+    assert_committed(audit, event_ids)
+
+
+@pytest.mark.asyncio
+async def test_stop_cancellation_clears_late_threshold_worker_before_pool_close(audit, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    update = audit._update_daily_stats
+
+    async def blocked(db, events):
+        entered.set()
+        await release.wait()
+        await update(db, events)
+
+    event_ids = await submit(audit, 1)
+    with monkeypatch.context() as patch:
+        patch.setattr(audit, "_update_daily_stats", blocked)
+        stopping = asyncio.create_task(audit.stop())
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            event_ids += await submit(audit, 5)
+            worker = audit._requested_flush_task
+            assert worker is not None
+            assert not worker.done()
+            stopping.cancel()
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(stopping, 10)
+
+    assert worker.done()
+    assert audit._requested_flush_task is None
+    assert audit._flush_requested is False
+    assert audit._db_pool is None
+    await audit.initialize(start_background_tasks=False)
+    await audit.stop()
+    assert_committed(audit, event_ids)
+
+
+@pytest.mark.parametrize("via_stop", [True, False])
+def test_cross_loop_reinitialize_reenables_threshold_flushes(tmp_path, monkeypatch, via_stop):
+    service = UnifiedAuditService(
+        db_path=str(tmp_path / f"cross_loop_{via_stop}.db"),
+        storage_mode="per_user",
+        buffer_size=5,
+        enable_pii_detection=False,
+        enable_risk_scoring=False,
+        inline_io=False,
+    )
+
+    loop1 = asyncio.new_event_loop()
+    try:
+        loop1.run_until_complete(service.initialize(start_background_tasks=False))
+        if not via_stop and service._db_pool is not None:
+            loop1.run_until_complete(service._db_pool.close())
+            service._db_pool = None
+
+        async def stalled_drain():
+            await asyncio.Event().wait()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "_drain_requested_flushes", stalled_drain)
+            first_ids = loop1.run_until_complete(submit(service, 5))
+        stale_worker = service._requested_flush_task
+        assert stale_worker is not None
+        assert not stale_worker.done()
+    finally:
+        loop1.close()
+
+    assert not stale_worker.done()
+
+    async def recover_and_trigger_flush():
+        if via_stop:
+            await service.stop()
+            assert service._requested_flush_task is None
+            assert service._flush_requested is False
+            assert service._db_pool is None
+        await service.initialize(start_background_tasks=False)
+        assert service._requested_flush_task is None
+        assert service._flush_requested is False
+        second_ids = await submit(service, 5)
+        worker = service._requested_flush_task
+        assert worker is not None
+        assert worker.get_loop() is asyncio.get_running_loop()
+        await asyncio.wait_for(worker, 5)
+        assert_committed(service, first_ids + second_ids)
+        await service.stop()
+
+    asyncio.run(recover_and_trigger_flush())
