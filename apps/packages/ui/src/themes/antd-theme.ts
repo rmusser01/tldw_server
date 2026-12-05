@@ -170,6 +170,7 @@ export function buildAntdThemeConfig(
       colorBgContainer: rgbTripleToHex(tokens.surface),
       colorBgElevated: rgbTripleToHex(tokens.elevated),
       colorLink: link,
+      colorTextSecondary: secondaryText,
       colorTextPlaceholder: placeholder,
       colorTextDescription: secondaryText,
       colorTextTertiary: secondaryText,
