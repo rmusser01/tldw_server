@@ -327,24 +327,32 @@ class TestCasesRepository:
             "SELECT name, description, inputs, expected_outputs, tags, tag_list_json, is_golden "
             f"FROM prompt_studio_test_cases{where_clause}{_ORDER}"  # nosec B608
         )
-        records = []
-        if db.backend_type == BackendType.POSTGRESQL:
-            # Backend execute buffers each result. A transaction-local portal keeps each
-            # fetch bounded and applies the usual tenant session on its owned connection.
-            with db.transaction() as conn:
-                conn.execute("DECLARE ps_case_export NO SCROLL CURSOR FOR " + query, params)
-                while True:
-                    cursor = conn.execute(f"FETCH FORWARD {_EXPORT_PAGE_SIZE} FROM ps_case_export")
-                    rows = cursor.fetchall()
-                    records.extend(self._format(cursor, row) for row in rows)
-                    if len(rows) < _EXPORT_PAGE_SIZE:
-                        break
-        else:
-            # An active SQLite SELECT pins its view without requesting a writer lock.
-            with closing(db._execute(query, params)) as cursor:
-                while rows := cursor.fetchmany(_EXPORT_PAGE_SIZE):
-                    records.extend(self._format(cursor, row) for row in rows)
-        return records
+
+        def _read() -> list[dict[str, Any]]:
+            records: list[dict[str, Any]] = []
+            if db.backend_type == BackendType.POSTGRESQL:
+                # Backend execute buffers each result. A transaction-local portal keeps each
+                # fetch bounded and applies the usual tenant session on its owned connection.
+                with db.transaction() as conn:
+                    conn.execute("DECLARE ps_case_export NO SCROLL CURSOR FOR " + query, params)
+                    while True:
+                        cursor = conn.execute(f"FETCH FORWARD {_EXPORT_PAGE_SIZE} FROM ps_case_export")
+                        rows = cursor.fetchall()
+                        records.extend(self._format(cursor, row) for row in rows)
+                        if len(rows) < _EXPORT_PAGE_SIZE:
+                            break
+                    conn.execute("CLOSE ps_case_export")
+            else:
+                # An active SQLite SELECT pins its view without requesting a writer lock.
+                with closing(db._execute(query, params)) as cursor:
+                    while rows := cursor.fetchmany(_EXPORT_PAGE_SIZE):
+                        records.extend(self._format(cursor, row) for row in rows)
+            return records
+
+        try:
+            return run_with_contention_retry(_read)
+        except DB_ERRORS as exc:
+            raise DatabaseError(f"Failed to export test cases for project {project_id}: {exc}") from exc  # noqa: TRY003
 
     def list(
         self,
