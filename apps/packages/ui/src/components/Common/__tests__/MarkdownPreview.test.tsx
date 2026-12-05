@@ -1,8 +1,9 @@
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import Markdown from "../Markdown"
 import { useArtifactsStore } from "@/store/artifacts"
+import { toPlainPreview } from "@/utils/plain-text-preview"
 import { MarkdownPreview } from "../MarkdownPreview"
 
 vi.mock("react-i18next", () => ({
@@ -18,6 +19,91 @@ vi.mock("@plasmohq/storage/hook", () => ({
 
 beforeAll(async () => {
   await import("../Markdown")
+})
+
+it("keeps the same Markdown semantics in Chat and Notes previews", async () => {
+  const content = [
+    "```c",
+    "#include <stdio.h>",
+    "```",
+    "",
+    "Run `main()` after the check.",
+    "",
+    "| Input | Expected |",
+    "| --- | --- |",
+    "| Sample | Pass |",
+    "",
+    "- [x] Complete",
+    "- [ ] Pending",
+    "",
+    "1. Prepare",
+    "2. Run",
+    "",
+    "The formula is $x^2 + y^2$."
+  ].join("\n")
+  render(
+    <>
+      <section aria-label="Chat reply">
+        <Markdown message={content} />
+      </section>
+      <section aria-label="Notes preview">
+        <MarkdownPreview content={content} />
+      </section>
+    </>
+  )
+
+  const chat = screen.getByRole("region", { name: "Chat reply" })
+  const notes = screen.getByRole("region", { name: "Notes preview" })
+  await within(notes).findByRole("columnheader", { name: "Input" })
+
+  const semantics = (pane: HTMLElement) => ({
+    table: within(within(pane).getByRole("table")).getAllByRole("row").map((row) =>
+      Array.from(row.children, (cell) => cell.textContent)
+    ),
+    fencedCode: pane.querySelector("pre .whitespace-pre")?.textContent,
+    inlineCode: pane.querySelector("p code")?.textContent,
+    checklist: Array.from(
+      pane.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+      ({ checked, disabled }) => ({ checked, disabled })
+    ),
+    ordered: Array.from(pane.querySelectorAll("ol li"), (item) => item.textContent),
+    math: pane.querySelector('math annotation[encoding="application/x-tex"]')?.textContent
+  })
+
+  const chatSemantics = semantics(chat)
+  expect(chatSemantics).toMatchInlineSnapshot(`
+    {
+      "checklist": [
+        {
+          "checked": true,
+          "disabled": true,
+        },
+        {
+          "checked": false,
+          "disabled": true,
+        },
+      ],
+      "fencedCode": "#include <stdio.h>",
+      "inlineCode": "main()",
+      "math": "x^2 + y^2",
+      "ordered": [
+        "Prepare",
+        "Run",
+      ],
+      "table": [
+        [
+          "Input",
+          "Expected",
+        ],
+        [
+          "Sample",
+          "Pass",
+        ],
+      ],
+    }
+  `)
+  expect(semantics(notes)).toEqual(chatSemantics)
+  expect(toPlainPreview(content)).toBe("#include <stdio.h>")
 })
 
 describe("MarkdownPreview typography", () => {
