@@ -20,15 +20,25 @@ authenticated_users = _authenticated_users
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-@pytest.mark.parametrize("queued", [False, True], ids=["media-add", "media-ingest-job"])
-async def test_pdf_visuals_are_persisted_for_the_upload_owner(authenticated_users, monkeypatch, tmp_path, queued):
-    env = authenticated_users
-    alice, bob = env.users
+@pytest.fixture
+def visual_rag_upload_env(monkeypatch, tmp_path):
     monkeypatch.setenv("VISUAL_RAG_ENABLE", "true")
     monkeypatch.setenv("VISUAL_RAG_MAX_IMAGES_PER_MEDIA", "1")
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.sqlite"))
     monkeypatch.delenv("JOBS_DB_URL", raising=False)
     visual_ingestion._visual_rag_settings.cache_clear()
+    try:
+        yield
+    finally:
+        visual_ingestion._visual_rag_settings.cache_clear()
+
+
+@pytest.mark.parametrize("queued", [False, True], ids=["media-add", "media-ingest-job"])
+async def test_pdf_visuals_are_persisted_for_the_upload_owner(
+    authenticated_users, visual_rag_upload_env, monkeypatch, queued
+):
+    env = authenticated_users
+    alice, bob = env.users
     env.app.include_router(ingest_jobs.router, prefix="/api/v1/media")
 
     detections = [{"label": "table", "score": score, "bbox": [1, 2, 3, 4]} for score in [0.9, 0.4]]
@@ -49,59 +59,56 @@ async def test_pdf_visuals_are_persisted_for_the_upload_owner(authenticated_user
         "generate_embeddings": "false",
     }
     url = "/api/v1/media/ingest/jobs" if queued else "/api/v1/media/add"
-    try:
-        response = await env.client.post(
-            url,
-            files={"files": ("tables.pdf", raw, "application/pdf")},
-            headers={"X-API-KEY": key["key"]},
-            data=form,
+    response = await env.client.post(
+        url,
+        files={"files": ("tables.pdf", raw, "application/pdf")},
+        headers={"X-API-KEY": key["key"]},
+        data=form,
+    )
+    assert response.status_code == 200, response.text
+    if queued:
+        manager = worker._jobs_manager()
+        job_id = response.json()["jobs"][0]["id"]
+        queued_job = manager.get_job(job_id)
+        sdk = WorkerSDK(
+            manager, worker._build_worker_config(worker_id="pdf-visual-test", queue=queued_job["queue"])
         )
-        assert response.status_code == 200, response.text
-        if queued:
-            manager = worker._jobs_manager()
-            job_id = response.json()["jobs"][0]["id"]
-            queued_job = manager.get_job(job_id)
-            sdk = WorkerSDK(
-                manager, worker._build_worker_config(worker_id="pdf-visual-test", queue=queued_job["queue"])
+
+        async def handle(job):
+            try:
+                return await worker._handle_job(job, manager, worker._ProgressState())
+            finally:
+                sdk.stop()
+
+        await asyncio.wait_for(sdk.run(handler=handle), timeout=15)
+        completed = manager.get_job(job_id)
+        assert completed["status"] == "completed", completed.get("error")
+        media_id = completed["result"]["media_id"]
+    else:
+        media_id = response.json()["results"][0]["db_id"]
+
+    assert media_id
+    with managed_media_database(str(alice.id), db_path=str(alice.path), initialize=False) as db:
+        assert "An offline PDF" in db.get_media_by_id(media_id)["content"]
+        rows = db.list_visual_documents_for_media(media_id)
+        assert [(row["caption"], row["page_number"], row["media_id"]) for row in rows] == [
+            ("Detected table", 1, media_id)
+        ]
+        original_rows = rows
+    if not queued:
+        for overwrite in ("false", "true"):
+            replay = await env.client.post(
+                url,
+                files={"files": ("tables.pdf", raw, "application/pdf")},
+                headers={"X-API-KEY": key["key"]},
+                data={**form, "overwrite_existing": overwrite},
             )
-
-            async def handle(job):
-                try:
-                    return await worker._handle_job(job, manager, worker._ProgressState())
-                finally:
-                    sdk.stop()
-
-            await asyncio.wait_for(sdk.run(handler=handle), timeout=15)
-            completed = manager.get_job(job_id)
-            assert completed["status"] == "completed", completed.get("error")
-            media_id = completed["result"]["media_id"]
-        else:
-            media_id = response.json()["results"][0]["db_id"]
-
-        assert media_id
+            assert replay.status_code == 200, replay.text
+            assert replay.json()["results"][0]["db_id"] == media_id
         with managed_media_database(str(alice.id), db_path=str(alice.path), initialize=False) as db:
-            assert "An offline PDF" in db.get_media_by_id(media_id)["content"]
-            rows = db.list_visual_documents_for_media(media_id)
-            assert [(row["caption"], row["page_number"], row["media_id"]) for row in rows] == [
-                ("Detected table", 1, media_id)
-            ]
-            original_rows = rows
-        if not queued:
-            for overwrite in ("false", "true"):
-                replay = await env.client.post(
-                    url,
-                    files={"files": ("tables.pdf", raw, "application/pdf")},
-                    headers={"X-API-KEY": key["key"]},
-                    data={**form, "overwrite_existing": overwrite},
-                )
-                assert replay.status_code == 200, replay.text
-                assert replay.json()["results"][0]["db_id"] == media_id
-            with managed_media_database(str(alice.id), db_path=str(alice.path), initialize=False) as db:
-                assert db.list_visual_documents_for_media(media_id, include_deleted=True) == original_rows
-        with managed_media_database(str(bob.id), db_path=str(bob.path), initialize=False) as db:
-            assert db.list_visual_documents_for_media(media_id) == []
-    finally:
-        visual_ingestion._visual_rag_settings.cache_clear()
+            assert db.list_visual_documents_for_media(media_id, include_deleted=True) == original_rows
+    with managed_media_database(str(bob.id), db_path=str(bob.path), initialize=False) as db:
+        assert db.list_visual_documents_for_media(media_id) == []
 
 
 @pytest.mark.parametrize("mode", ["disabled", "empty", "failed-media-write", "failed-visual-write", "document"])

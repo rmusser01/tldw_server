@@ -250,3 +250,38 @@ def test_identical_regions_with_unknown_geometry_survive_replay(visual_media):
     assert len({row["uuid"] for row in original}) == 2
     assert persist("table", "table") == 0
     assert db.list_visual_documents_for_media(media_id, include_deleted=True) == original
+
+
+@pytest.mark.unit
+def test_visual_document_reconcile_writes_sync_log_events(visual_media):
+    import json
+
+    db, media_id, persist = visual_media
+    assert persist("table") == 1
+    entity_uuid = db.list_visual_documents_for_media(media_id)[0]["uuid"]
+
+    assert persist() == 0
+    assert db.list_visual_documents_for_media(media_id) == []
+
+    assert persist("table") == 0
+    restored = db.list_visual_documents_for_media(media_id)
+    assert [(row["uuid"], row["version"]) for row in restored] == [(entity_uuid, 3)]
+
+    with db.transaction() as conn:
+        events = conn.execute(
+            "SELECT entity_uuid, operation, version, payload FROM sync_log "
+            "WHERE entity = 'VisualDocuments' ORDER BY change_id"
+        ).fetchall()
+
+    assert [(event["entity_uuid"], event["operation"], event["version"]) for event in events] == [
+        (entity_uuid, "create", 1),
+        (entity_uuid, "delete", 2),
+        (entity_uuid, "update", 3),
+    ]
+    assert json.loads(events[0]["payload"]) == {
+        "media_id": media_id,
+        "caption": "Detected table",
+        "ocr_text": "",
+    }
+    assert json.loads(events[1]["payload"]) == {"media_id": media_id, "deleted": True}
+    assert json.loads(events[2]["payload"]) == {"media_id": media_id, "deleted": False}

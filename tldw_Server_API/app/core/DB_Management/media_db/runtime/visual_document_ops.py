@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import json
 from typing import Any
 import uuid
 
@@ -21,7 +20,7 @@ def _safe_log_visual_document_sync_event(
     entity_uuid: str,
     operation: str,
     version: int,
-    payload: str,
+    payload: dict[str, Any] | None,
 ) -> None:
     try:
         self._log_sync_event(
@@ -81,11 +80,11 @@ def insert_visual_document(
         "prev_version": None,
         "merge_parent_uuid": None,
     }
-    placeholders = ", ".join([f":{key}" for key in data])
+    placeholders = ", ".join("?" for _ in data)
     columns = ", ".join(data.keys())
     sql = f"INSERT INTO VisualDocuments ({columns}) VALUES ({placeholders})"  # nosec B608
     try:
-        self._execute_with_connection(conn, sql, data)
+        self._execute_with_connection(conn, sql, tuple(data.values()))
         _safe_log_visual_document_sync_event(
             self,
             conn,
@@ -93,13 +92,11 @@ def insert_visual_document(
             entity_uuid=new_uuid,
             operation="create",
             version=1,
-            payload=json.dumps(
-                {
-                    "media_id": media_id,
-                    "caption": caption or "",
-                    "ocr_text": ocr_text or "",
-                }
-            ),
+            payload={
+                "media_id": media_id,
+                "caption": caption or "",
+                "ocr_text": ocr_text or "",
+            },
         )
     except Exception as exc:
         raise DatabaseError(f"Failed to insert VisualDocument: {exc}") from exc  # noqa: TRY003
@@ -114,8 +111,8 @@ def list_visual_documents_for_media(
 ) -> list[dict[str, Any]]:
     """Return visual-document rows for a media item ordered by document position."""
     conn = self.get_connection()
-    clauses: list[str] = ["media_id = :media_id"]
-    params: dict[str, Any] = {"media_id": media_id}
+    clauses: list[str] = ["media_id = ?"]
+    params: tuple[Any, ...] = (media_id,)
     if not include_deleted:
         clauses.append("deleted = FALSE")
     where_sql = " AND ".join(clauses)
@@ -156,7 +153,7 @@ def soft_delete_visual_documents_for_media(
                 entity_uuid=f"media:{media_id}",
                 operation="delete",
                 version=1,
-                payload=json.dumps({"media_id": media_id, "mode": "hard"}),
+                payload={"media_id": media_id, "mode": "hard"},
             )
             return
 
@@ -181,7 +178,7 @@ def soft_delete_visual_documents_for_media(
                 entity_uuid=v_uuid,
                 operation="delete",
                 version=new_version,
-                payload=json.dumps({"media_id": media_id}),
+                payload={"media_id": media_id},
             )
     except Exception as exc:
         raise DatabaseError(f"Failed to delete VisualDocuments for media_id={media_id}: {exc}") from exc  # noqa: TRY003
@@ -238,7 +235,7 @@ def reconcile_pdf_visual_documents(db: Any, media_id: int, candidates: dict[str,
                 entity_uuid=entity_uuid,
                 operation="update" if active else "delete",
                 version=version,
-                payload=json.dumps({"media_id": media_id, "deleted": not active}),
+                payload={"media_id": media_id, "deleted": not active},
             )
 
         created = 0

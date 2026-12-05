@@ -5693,6 +5693,38 @@ def is_bodyless_parsed_email(result: dict[str, Any]) -> bool:
     )
 
 
+def _persist_doc_media_with_visuals(
+    worker_db: MediaDatabase,
+    media_writer: Any,
+    db_add_kwargs: dict[str, Any],
+    media_type: str,
+    final_result: dict[str, Any],
+    db_path: str,
+    client_id: str,
+) -> tuple[Any, Any, Any]:
+    """Persist a document row and atomically reconcile PDF visual detections when present."""
+    details = final_result.get("analysis_details") or {}
+    visual_scan = media_type == "pdf" and isinstance(details, dict) and bool(details.get("vlm"))
+    with worker_db.transaction() if visual_scan else contextlib.nullcontext():
+        media_id_local, media_uuid_local, db_message_local = media_writer.add_media_with_keywords(**db_add_kwargs)
+        # A deduplication or URL-canonicalization receipt can carry an existing media id.
+        if visual_scan and media_id_local and str(db_message_local).endswith(
+            ("' added.", "' updated to new version.", "' is already up-to-date.")
+        ):
+            from tldw_Server_API.app.core.Ingestion_Media_Processing.visual_ingestion import (
+                persist_visual_documents_from_analysis,
+            )
+
+            persist_visual_documents_from_analysis(
+                db=worker_db,
+                db_path=db_path,
+                client_id=client_id,
+                media_id=media_id_local,
+                analysis_details=details,
+            )
+    return media_id_local, media_uuid_local, db_message_local
+
+
 async def persist_doc_item_and_children(
     *,
     final_result: dict[str, Any],
@@ -5922,24 +5954,9 @@ async def persist_doc_item_and_children(
                     media_writer = _resolve_media_writer(worker_db)
                     if not pdf_job_step_allowed(PDF_SAVE_PROGRESS_PERCENT, "Saving media"):
                         return _PDF_SAVE_CANCELLED
-                    details = final_result.get("analysis_details") or {}
-                    visual_scan = media_type == "pdf" and isinstance(details, dict) and bool(details.get("vlm"))
-                    with worker_db.transaction() if visual_scan else contextlib.nullcontext():
-                        media_id_local, media_uuid_local, db_message_local = media_writer.add_media_with_keywords(
-                            **db_add_kwargs
-                        )
-                        # A deduplication or URL-canonicalization receipt can carry an existing media id.
-                        if visual_scan and media_id_local and str(db_message_local).endswith(
-                            ("' added.", "' updated to new version.", "' is already up-to-date.")
-                        ):
-                            from tldw_Server_API.app.core.Ingestion_Media_Processing.visual_ingestion import (
-                                persist_visual_documents_from_analysis,
-                            )
-
-                            persist_visual_documents_from_analysis(
-                                db=worker_db, db_path=db_path, client_id=client_id, media_id=media_id_local,
-                                analysis_details=details,
-                            )
+                    media_id_local, media_uuid_local, db_message_local = _persist_doc_media_with_visuals(
+                        worker_db, media_writer, db_add_kwargs, media_type, final_result, db_path, client_id
+                    )
                     email_graph_local: dict[str, Any] | None = None
                     if media_type == "email" and media_id_local:
                         native_persist_started = time.perf_counter()
