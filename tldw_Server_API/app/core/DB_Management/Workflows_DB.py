@@ -3659,7 +3659,8 @@ class WorkflowsDatabase:
         sql = "DELETE FROM workflow_artifacts WHERE artifact_id = ? AND created_at < ? AND COALESCE(uri, '') = ?"
         params = (artifact_id, cutoff, uri)
         use_backend = self._using_backend()
-        with self.backend.transaction() if use_backend else self._conn as conn:
+        guard = contextlib.nullcontext() if use_backend else self._sqlite_conn_guard(self._conn)
+        with guard, (self.backend.transaction() if use_backend else self._conn) as conn:
             if use_backend:
                 removed = self._execute_backend(sql, params, connection=conn).rowcount
             else:

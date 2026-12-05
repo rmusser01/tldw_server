@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -15,7 +16,10 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, Da
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.File_Artifacts.file_artifacts_service import FileArtifactsService
+from tldw_Server_API.app.core.File_Artifacts.file_artifacts_service import (
+    DEFAULT_EXPORT_TTL_SECONDS,
+    FileArtifactsService,
+)
 from tldw_Server_API.app.services import file_artifacts_export_gc_service as gc
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -325,13 +329,19 @@ async def test_inflight_historical_download_keeps_its_bytes_after_same_path_refr
         export_storage_path=path.name,
         export_expires_at=FUTURE,
     )
+    import asyncio
+
     body = []
+
+    async def receive():
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
 
     async def send(message):
         if message["type"] == "http.response.body":
             body.append(message["body"])
 
-    await response({"type": "http", "method": "GET", "headers": []}, None, send)
+    await response({"type": "http", "method": "GET", "headers": []}, receive, send)
     assert b"".join(body) == b"old"
     assert db.get_file_artifact(row.id) == fresh
     assert path.read_bytes() == b"newer"
@@ -437,3 +447,144 @@ async def test_historical_offset_does_not_collect_an_active_response(stores):
     assert Path(response.path).read_bytes() == b"old"
     await response.background()
     assert not path.exists()
+
+
+async def test_gc_does_not_unlink_inflight_generation_download_past_expiry_before_recovery(stores):
+    db, outputs = stores
+    now = datetime.now(timezone.utc)
+    expires_soon = (now + timedelta(seconds=30)).isoformat()
+    row = db.create_file_artifact(
+        file_type="data_table",
+        title="Roster",
+        structured_json="{}",
+        validation_json="{}",
+    )
+    gen_name = f"file_{row.id}_{uuid4().hex}.csv"
+    path = outputs / gen_name
+    path.write_bytes(b"inflight")
+    row = db.update_file_artifact_export(
+        row.id,
+        export_status="ready",
+        export_format="csv",
+        export_storage_path=gen_name,
+        export_content_type="text/csv",
+        export_bytes=8,
+        export_expires_at=expires_soon,
+    )
+
+    response = await download(db, row)
+    assert Path(response.path) == path
+
+    after_expiry_before_recover = (now + timedelta(seconds=60)).isoformat()
+    assert await gc._purge_expired_exports_for_user(USER_ID, after_expiry_before_recover) == (0, 0)
+    assert path.exists()
+    assert Path(response.path).read_bytes() == b"inflight"
+    assert db.get_file_artifact(row.id).export_storage_path == gen_name
+
+    await response.background()
+    assert not path.exists()
+    assert db.get_file_artifact(row.id).export_status == "none"
+
+
+async def test_replacing_consumed_export_preserves_recovery_window(stores):
+    db, outputs = stores
+    now = datetime.now(timezone.utc)
+    expires_soon = (now + timedelta(seconds=30)).isoformat()
+    row = db.create_file_artifact(
+        file_type="data_table",
+        title="Roster",
+        structured_json="{}",
+        validation_json="{}",
+    )
+    old_name = f"file_{row.id}_{uuid4().hex}.csv"
+    old_path = outputs / old_name
+    old_path.write_bytes(b"old-stream")
+    row = db.update_file_artifact_export(
+        row.id,
+        export_status="ready",
+        export_format="csv",
+        export_storage_path=old_name,
+        export_content_type="text/csv",
+        export_bytes=10,
+        export_expires_at=expires_soon,
+    )
+
+    response = await download(db, row)
+    assert Path(response.path) == old_path
+
+    new_name = f"file_{row.id}_{uuid4().hex}.csv"
+    new_path = outputs / new_name
+    new_path.write_bytes(b"new-export")
+    db.update_file_artifact_export(
+        row.id,
+        export_status="ready",
+        export_format="csv",
+        export_storage_path=new_name,
+        export_content_type="text/csv",
+        export_bytes=10,
+        export_expires_at=FUTURE,
+    )
+
+    after_expiry_before_recover = (now + timedelta(seconds=60)).isoformat()
+    assert await gc._purge_expired_exports_for_user(USER_ID, after_expiry_before_recover) == (0, 0)
+    assert old_path.exists()
+    assert Path(response.path).read_bytes() == b"old-stream"
+    assert new_path.read_bytes() == b"new-export"
+
+    after_recover = (now + timedelta(seconds=DEFAULT_EXPORT_TTL_SECONDS + 60)).isoformat()
+    assert await gc._purge_expired_exports_for_user(USER_ID, after_recover) == (1, 1)
+    assert not old_path.exists()
+    assert new_path.read_bytes() == b"new-export"
+    assert db.get_file_artifact(row.id).export_storage_path == new_name
+
+
+async def test_replacing_consumed_export_without_cleanup_row_uses_recovery_ttl(stores):
+    db, outputs = stores
+    now = datetime.now(timezone.utc)
+    row = db.create_file_artifact(
+        file_type="data_table",
+        title="LegacyConsumed",
+        structured_json="{}",
+        validation_json="{}",
+    )
+    old_name = f"file_{row.id}_{uuid4().hex}.csv"
+    old_path = outputs / old_name
+    old_path.write_bytes(b"legacy-old")
+    row = db.update_file_artifact_export(
+        row.id,
+        export_status="ready",
+        export_format="csv",
+        export_storage_path=old_name,
+        export_content_type="text/csv",
+        export_bytes=10,
+        export_expires_at=None,
+    )
+    assert db.consume_file_artifact_export(
+        row.id,
+        consumed_at=now.isoformat(),
+        expected=row.export_ref,
+        cleanup_due_at=None,
+    )
+
+    new_name = f"file_{row.id}_{uuid4().hex}.csv"
+    new_path = outputs / new_name
+    new_path.write_bytes(b"fresh")
+    db.update_file_artifact_export(
+        row.id,
+        export_status="ready",
+        export_format="csv",
+        export_storage_path=new_name,
+        export_content_type="text/csv",
+        export_bytes=5,
+        export_expires_at=FUTURE,
+    )
+
+    before_ttl = (now + timedelta(seconds=60)).isoformat()
+    assert await gc._purge_expired_exports_for_user(USER_ID, before_ttl) == (0, 0)
+    assert old_path.exists()
+    assert old_path.read_bytes() == b"legacy-old"
+
+    after_ttl = (now + timedelta(seconds=DEFAULT_EXPORT_TTL_SECONDS + 60)).isoformat()
+    assert await gc._purge_expired_exports_for_user(USER_ID, after_ttl) == (1, 1)
+    assert not old_path.exists()
+    assert new_path.read_bytes() == b"fresh"

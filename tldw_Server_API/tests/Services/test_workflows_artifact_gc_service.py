@@ -190,3 +190,62 @@ async def test_expired_workflow_file_is_hidden_and_retried_after_unlink_failure(
         assert events[0]["payload_json"]["file_deleted"] is (not absent_on_retry)
     finally:
         db.close()
+
+
+def test_clean_expired_artifact_holds_sqlite_conn_guard_across_unlink(monkeypatch, tmp_path):
+    import threading
+
+    from tldw_Server_API.app.core.DB_Management import Workflows_DB
+
+    db = Workflows_DB.WorkflowsDatabase(db_path=str(tmp_path / "workflows.db"), backend=None)
+    try:
+        monkeypatch.setattr(Workflows_DB, "_utcnow_iso", lambda: "2000-01-01T00:00:00+00:00")
+        db.create_run(run_id="run", tenant_id="default", user_id="1", inputs={}, definition_snapshot={})
+        path = tmp_path / "report.txt"
+        path.write_bytes(b"report")
+        db.add_artifact(
+            artifact_id="report",
+            tenant_id="default",
+            run_id="run",
+            step_run_id=None,
+            type="text",
+            uri=path.as_uri(),
+            mime_type="text/plain",
+            metadata={"workdir": str(tmp_path)},
+        )
+
+        acquired_during_unlink: list[bool] = []
+
+        def probe_lock_from_other_thread() -> None:
+            acquired = db._conn_lock.acquire(blocking=False)
+            if acquired:
+                db._conn_lock.release()
+            acquired_during_unlink.append(acquired)
+
+        def fail_unlink() -> None:
+            worker = threading.Thread(target=probe_lock_from_other_thread)
+            worker.start()
+            worker.join(timeout=5)
+            raise PermissionError("simulated unlink failure")
+
+        with pytest.raises(PermissionError):
+            db.clean_expired_artifact("report", "2020-01-01", path.as_uri(), fail_unlink)
+
+        assert acquired_during_unlink == [False]
+        assert [row["artifact_id"] for row in db.list_artifacts_older_than("2020-01-01")] == ["report"]
+
+        # Verify the lock is released after transaction rollback.
+        acquired_after: list[bool] = []
+
+        def probe_after() -> None:
+            acquired = db._conn_lock.acquire(blocking=False)
+            if acquired:
+                db._conn_lock.release()
+            acquired_after.append(acquired)
+
+        worker = threading.Thread(target=probe_after)
+        worker.start()
+        worker.join(timeout=5)
+        assert acquired_after == [True]
+    finally:
+        db.close()
