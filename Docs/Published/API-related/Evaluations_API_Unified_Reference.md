@@ -107,6 +107,8 @@ curl -H "Authorization: Bearer sk-..." https://api.example.com/api/v1/evaluation
 Unified evaluation endpoints include standard response headers that surface current limits and remaining allowances:
 
 - X-RateLimit-Tier
+- `X-RateLimit-Source` identifies the evaluation admission path on successful runs. `resource_governor` means the governor admitted the request. `legacy_local` means the local daily evaluation and token quota checks ran without a governor decision.
+- `X-RateLimit-Fallback-Reason: rg_decision_unavailable` is present when an enabled governor could not provide a decision. Disabled-governor and custom-tier requests omit this header.
 - X-RateLimit-PerMinute-Limit
 - X-RateLimit-PerMinute-Remaining
 - X-RateLimit-Daily-Limit
