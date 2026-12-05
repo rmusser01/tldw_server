@@ -102,19 +102,84 @@ def public_native_capability_observation(data: object) -> dict:
     if "nativeCapabilityObservation" not in data:
         return {"availability": "missing"}
     value = data["nativeCapabilityObservation"]
-    if not isinstance(value, dict) or set(value) != {"cdp", "views"}:
+    if not isinstance(value, dict) or set(value) != {"inputs", "cdp", "views"}:
         return {"availability": "invalid"}
-    cdp, views = value["cdp"], value["views"]
+    inputs, cdp, views = value["inputs"], value["cdp"], value["views"]
     if (
-        not isinstance(cdp, dict)
-        or set(cdp) != {"status", "targetCounts", "sessionDetached"}
+        not isinstance(inputs, dict)
+        or set(inputs) != {"extensionIdValid", "nativeWindowIdValid"}
+        or any(type(item) is not bool for item in inputs.values())
+        or not isinstance(cdp, dict)
+        or set(cdp) != {"status", "targetCounts", "sessionDetached", "queryEntered", "rejection"}
         or not isinstance(views, dict)
-        or set(views) != {"status", "windowCount", "visibility", "focused"}
+        or set(views)
+        != {
+            "status",
+            "windowCount",
+            "visibility",
+            "focused",
+            "foregroundWindow",
+            "windowQueryEntered",
+            "queryEntered",
+            "windowIdsEqual",
+            "rejection",
+        }
         or any(
             type(row["status"]) is not str or row["status"] not in NATIVE_CAPABILITY_STATUSES for row in (cdp, views)
         )
         or cdp["sessionDetached"] is not None
         and type(cdp["sessionDetached"]) is not bool
+        or type(cdp["queryEntered"]) is not bool
+        or type(cdp["rejection"]) is not str
+        or cdp["rejection"] not in {"none", "invalid-extension-id"}
+        or type(views["foregroundWindow"]) is not str
+        or views["foregroundWindow"] not in {"unobserved", "valid", "invalid", "unsupported", "failed"}
+        or type(views["rejection"]) is not str
+        or views["rejection"]
+        not in {
+            "none",
+            "unobserved",
+            "invalid-extension-id",
+            "foreground-window-unavailable",
+            "invalid-foreground-window",
+        }
+        or any(
+            views[key] is not None and type(views[key]) is not bool
+            for key in (
+                "windowQueryEntered",
+                "queryEntered",
+                "windowIdsEqual",
+            )
+        )
+    ):
+        return {"availability": "invalid"}
+    if not inputs["extensionIdValid"]:
+        if (
+            any(row["status"] != "invalid" or row["rejection"] != "invalid-extension-id" for row in (cdp, views))
+            or cdp["queryEntered"] is not False
+            or views["queryEntered"] is not False
+            or views["windowQueryEntered"] is not False
+            or views["foregroundWindow"] != "unobserved"
+        ):
+            return {"availability": "invalid"}
+    elif cdp["rejection"] != "none" or views["rejection"] == "invalid-extension-id":
+        return {"availability": "invalid"}
+    if views["foregroundWindow"] in {"valid", "failed"} and views["windowQueryEntered"] is not True:
+        return {"availability": "invalid"}
+    if views["foregroundWindow"] in {"unobserved", "unsupported"} and views["windowQueryEntered"] is True:
+        return {"availability": "invalid"}
+    if views["foregroundWindow"] == "valid" and inputs["nativeWindowIdValid"]:
+        if type(views["windowIdsEqual"]) is not bool:
+            return {"availability": "invalid"}
+    elif views["windowIdsEqual"] is not None:
+        return {"availability": "invalid"}
+    if (
+        views["queryEntered"] is True
+        and (views["windowQueryEntered"] is not True or views["foregroundWindow"] != "valid")
+        or views["rejection"] == "invalid-foreground-window"
+        and (views["foregroundWindow"] != "invalid" or views["queryEntered"] is not False)
+        or views["rejection"] == "foreground-window-unavailable"
+        and (views["foregroundWindow"] != "unsupported" or views["queryEntered"] is not False)
     ):
         return {"availability": "invalid"}
     counts = cdp["targetCounts"]
@@ -125,13 +190,21 @@ def public_native_capability_observation(data: object) -> dict:
             or any(type(count) is not int or not 0 <= count <= 8 for count in counts.values())
             or sum(counts.values()) > 8
             or cdp["sessionDetached"] is not True
+            or cdp["queryEntered"] is not True
         ):
             return {"availability": "invalid"}
     elif counts is not None:
         return {"availability": "invalid"}
     count = views["windowCount"]
     if views["status"] == "observed":
-        if type(count) is not int or not 0 <= count <= 8:
+        if (
+            type(count) is not int
+            or not 0 <= count <= 8
+            or views["queryEntered"] is not True
+            or views["windowQueryEntered"] is not True
+            or views["foregroundWindow"] != "valid"
+            or views["rejection"] != "none"
+        ):
             return {"availability": "invalid"}
         if count == 1:
             if views["visibility"] not in ("visible", "hidden") or type(views["focused"]) is not bool:
@@ -142,6 +215,7 @@ def public_native_capability_observation(data: object) -> dict:
         return {"availability": "invalid"}
     return {
         "availability": "present",
+        "inputs": dict(inputs),
         "cdp": {**cdp, "targetCounts": dict(counts) if counts is not None else None},
         "views": dict(views),
     }

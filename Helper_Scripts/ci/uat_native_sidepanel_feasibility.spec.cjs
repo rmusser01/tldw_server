@@ -56,10 +56,31 @@ function ownedNativeTargetCounts(response, extensionId) {
   return counts
 }
 
+async function readForegroundOptionsWindow() {
+  let queryEntered = false
+  const reply = (status, windowId = null) => ({ status, windowId, queryEntered })
+  try {
+    if (typeof globalThis.chrome?.windows?.getCurrent !== 'function') return reply('unsupported')
+    queryEntered = true
+    const window = await chrome.windows.getCurrent()
+    const id = window?.id
+    return Number.isInteger(id) && id >= 0 && id <= 2147483647 ? reply('valid', id) : reply('invalid')
+  } catch { return reply('failed') }
+}
+
+function closedForegroundWindow(value) {
+  if (!value || Array.isArray(value) || Object.keys(value).sort().join(',') !== 'queryEntered,status,windowId' ||
+      !['valid', 'invalid', 'unsupported', 'failed'].includes(value.status) || typeof value.queryEntered !== 'boolean') return false
+  if (value.status === 'valid') return value.queryEntered && Number.isInteger(value.windowId) && value.windowId >= 0 && value.windowId <= 2147483647
+  return value.windowId === null && value.queryEntered === (value.status !== 'unsupported')
+}
+
 function readOwnedExtensionViews({ extensionId, windowId }) {
-  const empty = status => ({ status, windowCount: null, visibility: 'unobserved', focused: null })
+  let queryEntered = false
+  const empty = status => ({ status, windowCount: null, visibility: 'unobserved', focused: null, queryEntered })
   try {
     if (typeof globalThis.chrome?.extension?.getViews !== 'function') return empty('unsupported')
+    queryEntered = true
     const views = chrome.extension.getViews({ windowId })
     if (!Array.isArray(views) || views.length > 128) return empty('invalid')
     const owned = []
@@ -72,31 +93,38 @@ function readOwnedExtensionViews({ extensionId, windowId }) {
       if (url.host === extensionId && url.pathname === '/sidepanel.html' && !url.username && !url.password) owned.push(view)
       if (owned.length > 8) return empty('invalid')
     }
-    if (owned.length !== 1) return { status: 'observed', windowCount: owned.length, visibility: 'unobserved', focused: null }
+    if (owned.length !== 1) return { status: 'observed', windowCount: owned.length, visibility: 'unobserved', focused: null, queryEntered }
     const document = owned[0].document
     if (!['visible', 'hidden'].includes(document?.visibilityState) || typeof document.hasFocus !== 'function') return empty('invalid')
     const focused = document.hasFocus()
     if (typeof focused !== 'boolean') return empty('invalid')
-    return { status: 'observed', windowCount: 1, visibility: document.visibilityState, focused }
+    return { status: 'observed', windowCount: 1, visibility: document.visibilityState, focused, queryEntered }
   } catch { return empty('failed') }
 }
 
 function closedNativeViewFacts(value) {
-  if (!value || Array.isArray(value) || Object.keys(value).sort().join(',') !== 'focused,status,visibility,windowCount' ||
-      !['observed', 'unsupported', 'invalid', 'failed', 'timed-out'].includes(value.status)) return false
+  if (!value || Array.isArray(value) || Object.keys(value).sort().join(',') !== 'focused,queryEntered,status,visibility,windowCount' ||
+      !['observed', 'unsupported', 'invalid', 'failed', 'timed-out'].includes(value.status) || typeof value.queryEntered !== 'boolean') return false
   if (value.status !== 'observed') return value.windowCount === null && value.visibility === 'unobserved' && value.focused === null
-  if (!Number.isInteger(value.windowCount) || value.windowCount < 0 || value.windowCount > 8) return false
+  if (!value.queryEntered || !Number.isInteger(value.windowCount) || value.windowCount < 0 || value.windowCount > 8) return false
   return value.windowCount === 1 ? ['visible', 'hidden'].includes(value.visibility) && typeof value.focused === 'boolean' :
     value.visibility === 'unobserved' && value.focused === null
 }
 
 async function observeNativeCapabilities(context, options, extensionId, windowId, deadline) {
-  const emptyCdp = status => ({ status, targetCounts: null, sessionDetached: null })
-  const emptyViews = status => ({ status, windowCount: null, visibility: 'unobserved', focused: null })
-  const result = { cdp: emptyCdp('timed-out'), views: emptyViews('timed-out') }
-  if (typeof extensionId !== 'string' || !/^[a-p]{32}$/.test(extensionId) ||
-      !Number.isInteger(windowId) || windowId < 0 || windowId > 2147483647) {
-    return { cdp: emptyCdp('invalid'), views: emptyViews('invalid') }
+  const inputs = {
+    extensionIdValid: typeof extensionId === 'string' && /^[a-p]{32}$/.test(extensionId),
+    nativeWindowIdValid: Number.isInteger(windowId) && windowId >= 0 && windowId <= 2147483647,
+  }
+  const emptyCdp = (status, queryEntered = false, rejection = 'none') => ({ status, targetCounts: null, sessionDetached: null, queryEntered, rejection })
+  const emptyViews = (status, details = {}) => ({
+    status, windowCount: null, visibility: 'unobserved', focused: null,
+    foregroundWindow: 'unobserved', windowQueryEntered: false, queryEntered: false,
+    windowIdsEqual: null, rejection: 'none', ...details,
+  })
+  const result = { inputs, cdp: emptyCdp('timed-out'), views: emptyViews('timed-out') }
+  if (!inputs.extensionIdValid) {
+    return { inputs, cdp: emptyCdp('invalid', false, 'invalid-extension-id'), views: emptyViews('invalid', { rejection: 'invalid-extension-id' }) }
   }
   const remaining = Math.min(1000, deadline - performance.now())
   if (!Number.isFinite(remaining) || remaining <= 0) return result
@@ -119,27 +147,43 @@ async function observeNativeCapabilities(context, options, extensionId, windowId
       if (expired) return emptyCdp('timed-out')
       if (!session || typeof session.send !== 'function' || typeof session.detach !== 'function') observed = emptyCdp('invalid')
       else {
+        result.cdp.queryEntered = true
         const response = await session.send('Target.getTargets')
         if (expired) return emptyCdp('timed-out')
         const counts = ownedNativeTargetCounts(response, extensionId)
-        observed = counts ? { status: 'observed', targetCounts: counts, sessionDetached: null } : emptyCdp('invalid')
+        observed = counts ? { ...emptyCdp('observed', true), targetCounts: counts } : emptyCdp('invalid', true)
       }
-    } catch { observed = emptyCdp('failed') }
+    } catch { observed = emptyCdp('failed', result.cdp.queryEntered) }
     finally {
       if (session) {
         const detached = await detach()
         observed.sessionDetached = detached
-        if (!detached) observed = { ...emptyCdp('failed'), sessionDetached: false }
+        if (!detached) observed = { ...emptyCdp('failed', observed.queryEntered), sessionDetached: false }
       }
     }
     return observed
   }
   const views = async () => {
+    let details = { windowQueryEntered: null, queryEntered: null, rejection: 'unobserved' }
     try {
-      if (typeof options?.evaluate !== 'function') return emptyViews('unsupported')
-      const observed = await options.evaluate(readOwnedExtensionViews, { extensionId, windowId })
-      return closedNativeViewFacts(observed) ? observed : emptyViews('invalid')
-    } catch { return emptyViews('failed') }
+      if (typeof options?.evaluate !== 'function') return emptyViews('unsupported', { foregroundWindow: 'unsupported', rejection: 'foreground-window-unavailable' })
+      Object.assign(result.views, details)
+      const foreground = await options.evaluate(readForegroundOptionsWindow)
+      if (expired) return emptyViews('timed-out', details)
+      if (!closedForegroundWindow(foreground)) return emptyViews('invalid', { foregroundWindow: 'invalid', windowQueryEntered: null, rejection: 'invalid-foreground-window' })
+      details = {
+        foregroundWindow: foreground.status, windowQueryEntered: foreground.queryEntered, queryEntered: false,
+        windowIdsEqual: foreground.status === 'valid' && inputs.nativeWindowIdValid ? foreground.windowId === windowId : null,
+        rejection: foreground.status === 'invalid' ? 'invalid-foreground-window' : foreground.status === 'unsupported' ? 'foreground-window-unavailable' : 'none',
+      }
+      if (foreground.status !== 'valid') return emptyViews(foreground.status, details)
+      details.queryEntered = null
+      details.rejection = 'unobserved'
+      Object.assign(result.views, details)
+      const observed = await options.evaluate(readOwnedExtensionViews, { extensionId, windowId: foreground.windowId })
+      if (expired) return emptyViews('timed-out', details)
+      return closedNativeViewFacts(observed) ? { ...emptyViews(observed.status, details), ...observed, rejection: 'none' } : emptyViews('invalid', details)
+    } catch { return emptyViews('failed', details) }
   }
   const timeout = new Promise(resolve => {
     timer = setTimeout(() => { expired = true; void detach(); resolve() }, remaining)
