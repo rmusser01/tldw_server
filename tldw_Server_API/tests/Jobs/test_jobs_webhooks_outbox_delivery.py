@@ -173,6 +173,7 @@ async def test_backend_wire_envelope_and_hmac_are_identical(monkeypatch, cursor)
             )
         )
     assert calls == expected
+    assert cursor.read_text(encoding="utf-8") == "14"
 
 
 async def test_transient_transport_and_http_failures_retry_in_order(monkeypatch, cursor):
