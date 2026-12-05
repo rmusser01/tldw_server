@@ -2480,7 +2480,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     >
       <Form form={form} layout="vertical" className="mt-4">
         <div className="mb-4 rounded-lg border border-border bg-surface p-3">
-          <div className="mb-2 text-sm font-medium">
+          <div className="mb-2 text-sm font-medium text-text">
             {t("watchlists:jobs.form.modeLabel", "Setup mode")}
           </div>
           <Radio.Group
@@ -2490,10 +2490,26 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
             buttonStyle="solid"
             size="small"
           >
-            <Radio.Button value="basic" data-testid="job-form-mode-basic">
+            <Radio.Button
+              value="basic"
+              data-testid="job-form-mode-basic"
+              className={
+                authoringMode !== "basic"
+                  ? "dark:!bg-surface2 dark:!text-text dark:!border-border"
+                  : undefined
+              }
+            >
               {t("watchlists:jobs.form.modeBasic", "Basic")}
             </Radio.Button>
-            <Radio.Button value="advanced" data-testid="job-form-mode-advanced">
+            <Radio.Button
+              value="advanced"
+              data-testid="job-form-mode-advanced"
+              className={
+                authoringMode !== "advanced"
+                  ? "dark:!bg-surface2 dark:!text-text dark:!border-border"
+                  : undefined
+              }
+            >
               {t("watchlists:jobs.form.modeAdvanced", "Advanced")}
             </Radio.Button>
           </Radio.Group>

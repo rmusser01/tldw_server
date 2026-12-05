@@ -29,6 +29,7 @@ Address all HCI/UX audit findings (A1-G4) and approved product decisions: fix P0
 ADR check: ADR required: yes. ADR path: Docs/ADR/141-watchlists-cadence-ia-and-ecosystem-boundaries.md. Reason: Establishes durable WebUI /watchlists 5-tab cadence IA, canonical Templates/scheduled-synthesis boundary with /collections, removal of unmounted legacy watchlist_alert_rules router, and server-backed Watchlists overview/CSV/WS contracts.
 Final live WCAG 2.2 AA axe-core verification passed with 0 violations across desktop_light_briefing, desktop_light_updates, desktop_light_alerts, desktop_dark_briefing, and mobile_light_briefing (down from 13 serious contrast violations pre-fix). Confirmed rendered Markdown in OutputPreviewDrawer (h1+strong, 0 pre) and 3/3 feed rows visible above fold at 1024x768. ESLint clean (0 errors) and backlog task format ratchet 4/4 passing.
 PR: https://github.com/rmusser01/tldw_server/pull/4397
+Live UAT + CI polish: verified isolated live FastAPI + Next.js stack (14/14 live API/DB checks, all 5 tabs, adjacent routes, dark/mobile 0px overflow, 0 axe violations); fixed ItemsTab unread smart-count double subtraction, RunDetailDrawer dark-mode Descriptions contrast & 2-col layout + StatusTag nowrap, JobFormModal dark-mode Setup mode toggle contrast, RunSourceResults source_name fallback, and all Frontend CI Shared UI lint checks (extracted WatchlistChatHandoffBanner, typed watchlists.ts API paths, unconditional Modal.useModal, pruned stale suppression).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

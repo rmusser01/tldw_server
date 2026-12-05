@@ -637,25 +637,8 @@ export const ItemsTab: React.FC = () => {
       alertMatches: Number(alertCounts.all || 0)
     }
   }, { refetchInterval: ITEMS_POLL_INTERVAL_MS })
-  const rawSmartCounts = smartCountsQuery.data ?? EMPTY_SMART_COUNTS
-  // Exclude unread filtered/duplicate noise items from badge inflation when viewing the default readable stream.
-  const hiddenUnreadNoiseCount = useMemo(() => {
-    if (statusFilter !== "all") return 0
-    return rawItems.filter(
-      (item) => !item.reviewed && (item.status === "filtered" || item.status === "duplicate")
-    ).length
-  }, [rawItems, statusFilter])
-  const smartCounts = useMemo(
-    () =>
-      hiddenUnreadNoiseCount > 0
-        ? {
-            ...rawSmartCounts,
-            unread: Math.max(0, rawSmartCounts.unread - hiddenUnreadNoiseCount),
-            todayUnread: Math.max(0, rawSmartCounts.todayUnread - hiddenUnreadNoiseCount)
-          }
-        : rawSmartCounts,
-    [hiddenUnreadNoiseCount, rawSmartCounts]
-  )
+  // Backend /items/smart-counts already excludes filtered and repeated duplicate rows from unread/todayUnread.
+  const smartCounts = smartCountsQuery.data ?? EMPTY_SMART_COUNTS
   const { refetch: reloadSources } = sourcesQuery
   const { refetch: reloadItems } = itemsQuery
   const { isStale: smartCountsStale, refetch: reloadSmartCounts } = smartCountsQuery

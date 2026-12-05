@@ -96,7 +96,10 @@ export const RunSourceResults: React.FC<RunSourceResultsProps> = ({
             {results.map((result, index) => {
               const paused = isPausedStatus(result.status)
               const visual = getSourceStatusVisual(result.status, !paused, t)
-              const name = result.name ?? t("watchlists:runs.sources.unknown", "Unknown feed")
+              const name =
+                result.name ??
+                (result as { source_name?: string }).source_name ??
+                t("watchlists:runs.sources.unknown", "Unknown feed")
               const sourceId = result.id
               const resuming = sourceId != null && Boolean(resumingSourceIds?.includes(sourceId))
               return (
