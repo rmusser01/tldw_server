@@ -574,14 +574,13 @@ class KokoroAdapter(TTSAdapter):
             try:
                 resource_manager = await get_resource_manager()
                 if self.kokoro_instance:
-                    register_result = resource_manager.register_model(
+                    await self._register_managed_model(
+                        resource_manager,
                         provider=self.provider_name.lower(),
                         model_instance=self.kokoro_instance,
                         cleanup_callback=self._model_slot_cleanup("kokoro_instance"),
                         model_key=f"onnx:{self.model_path}",
                     )
-                    if asyncio.iscoroutine(register_result):
-                        await register_result
             except _KOKORO_NONCRITICAL_EXCEPTIONS:
                 pass
 
@@ -659,14 +658,13 @@ class KokoroAdapter(TTSAdapter):
             try:
                 resource_manager = await get_resource_manager()
                 if self.kokoro_pt_model is not None:
-                    register_result = resource_manager.register_model(
+                    await self._register_managed_model(
+                        resource_manager,
                         provider=self.provider_name.lower(),
                         model_instance=self.kokoro_pt_model,
                         cleanup_callback=self._model_slot_cleanup("kokoro_pt_model", self.kokoro_pt_pipelines.clear),
                         model_key=f"torch:{self.model_path}",
                     )
-                    if asyncio.iscoroutine(register_result):
-                        await register_result
             except _KOKORO_NONCRITICAL_EXCEPTIONS:
                 pass
             return True
@@ -689,14 +687,13 @@ class KokoroAdapter(TTSAdapter):
                 try:
                     resource_manager = await get_resource_manager()
                     if self.model_pt is not None:
-                        register_result = resource_manager.register_model(
+                        await self._register_managed_model(
+                            resource_manager,
                             provider=self.provider_name.lower(),
                             model_instance=self.model_pt,
                             cleanup_callback=self._model_slot_cleanup("model_pt"),
                             model_key=f"torch:{self.model_path}",
                         )
-                        if asyncio.iscoroutine(register_result):
-                            await register_result
                 except _KOKORO_NONCRITICAL_EXCEPTIONS:
                     pass
                 return True
@@ -750,7 +747,7 @@ class KokoroAdapter(TTSAdapter):
                 f"{self.provider_name} not initialized",
                 provider=self.provider_name
             )
-        if self._deferred_model_load and not self._model_is_loaded():
+        if not self._model_is_loaded():
             loaded = await self._ensure_model_loaded()
             if not loaded:
                 raise TTSProviderNotConfiguredError(

@@ -1036,8 +1036,44 @@ class TTSResourceManager:
         if pending is not None:
             await pending
 
-    async def unregister_model(self, provider: str) -> None:
-        """Unregister every active model belonging to a provider."""
+    async def unregister_model_key(
+        self,
+        provider: str,
+        model_key: Optional[str] = None,
+        *,
+        model_instance: Any = None,
+        cleanup_callback: Optional[Callable] = None,
+        run_cleanup: bool = True,
+    ) -> bool:
+        """Unregister one specific cached model entry if present and matching optional identity filters."""
+        cache_key = self._normalize_cache_key(provider, model_key)
+        if not cache_key:
+            return False
+        entry: Optional[ModelCacheEntry] = None
+        with self._model_cache_lock:
+            current = self._model_cache.get(cache_key)
+            if current is not None:
+                model_matches = model_instance is None or current.model is model_instance
+                callback_matches = cleanup_callback is None or current.cleanup_callback is cleanup_callback
+                if model_matches and callback_matches:
+                    entry = self._model_cache.pop(cache_key)
+        if entry is None:
+            return False
+        if run_cleanup and entry.cleanup_callback is not None:
+            pending = _run_model_cleanups(
+                [(f"Error in model cleanup for {entry.cache_key}", entry.cleanup_callback)]
+            )
+            if pending is not None:
+                await pending
+        del entry
+        self._cleanup_device_cache()
+        return True
+
+    async def unregister_model(self, provider: str, model_key: Optional[str] = None) -> None:
+        """Unregister active model(s) belonging to a provider (or one specific model_key)."""
+        if model_key is not None:
+            await self.unregister_model_key(provider, model_key)
+            return
         await self._release_models(provider)
 
     async def create_streaming_session(self, provider: str) -> str:

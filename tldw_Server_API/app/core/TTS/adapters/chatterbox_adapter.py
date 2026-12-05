@@ -1380,14 +1380,13 @@ class ChatterboxAdapter(TTSAdapter):
                 try:
                     from ..tts_resource_manager import get_resource_manager
                     resource_manager = await get_resource_manager()
-                    register_result = resource_manager.register_model(
+                    await self._register_managed_model(
+                        resource_manager,
                         provider=self.provider_name.lower(),
                         model_instance=self.model_multi,
                         cleanup_callback=self._model_slot_cleanup("model_multi", lambda: self._drop_family_conditionals(family)),
                         model_key=f"multi:{self.device}",
                     )
-                    if asyncio.iscoroutine(register_result):
-                        await register_result
                 except _CHATTERBOX_RUNTIME_EXCEPTIONS:
                     pass
             return self.model_multi
@@ -1405,14 +1404,13 @@ class ChatterboxAdapter(TTSAdapter):
                 try:
                     from ..tts_resource_manager import get_resource_manager
                     resource_manager = await get_resource_manager()
-                    register_result = resource_manager.register_model(
+                    await self._register_managed_model(
+                        resource_manager,
                         provider=self.provider_name.lower(),
                         model_instance=self.model_turbo,
                         cleanup_callback=self._model_slot_cleanup("model_turbo", lambda: self._drop_family_conditionals(family)),
                         model_key=f"turbo:{self.device}",
                     )
-                    if asyncio.iscoroutine(register_result):
-                        await register_result
                 except _CHATTERBOX_RUNTIME_EXCEPTIONS:
                     pass
             return self.model_turbo
@@ -1431,14 +1429,13 @@ class ChatterboxAdapter(TTSAdapter):
                 try:
                     from ..tts_resource_manager import get_resource_manager
                     resource_manager = await get_resource_manager()
-                    register_result = resource_manager.register_model(
+                    await self._register_managed_model(
+                        resource_manager,
                         provider=self.provider_name.lower(),
                         model_instance=self.model_en,
                         cleanup_callback=self._model_slot_cleanup("model_en", lambda: self._drop_family_conditionals(family)),
                         model_key=f"en:{self.device}",
                     )
-                    if asyncio.iscoroutine(register_result):
-                        await register_result
                 except _CHATTERBOX_RUNTIME_EXCEPTIONS:
                     pass
             return self.model_en
@@ -1459,14 +1456,13 @@ class ChatterboxAdapter(TTSAdapter):
             try:
                 from ..tts_resource_manager import get_resource_manager
                 resource_manager = await get_resource_manager()
-                register_result = resource_manager.register_model(
+                await self._register_managed_model(
+                    resource_manager,
                     provider=self.provider_name.lower(),
                     model_instance=self.model_vc,
                     cleanup_callback=self._model_slot_cleanup("model_vc"),
                     model_key=f"vc:{self.device}",
                 )
-                if asyncio.iscoroutine(register_result):
-                    await register_result
             except _CHATTERBOX_RUNTIME_EXCEPTIONS:
                 pass
         return self.model_vc
