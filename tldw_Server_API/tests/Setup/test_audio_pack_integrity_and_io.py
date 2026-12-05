@@ -13,6 +13,7 @@ from fastapi import FastAPI
 
 from tldw_Server_API.app.api.v1.endpoints import setup
 from tldw_Server_API.app.core.Setup import audio_pack_service as packs
+from tldw_Server_API.app.core.Setup import audio_readiness_store, setup_manager
 from tldw_Server_API.app.core.Setup.audio_readiness_store import AudioReadinessStore
 
 
@@ -25,8 +26,8 @@ def pack_case(tmp_path, monkeypatch):
     assets = [{"asset_path": str(model)}]
     store.update(installed_asset_manifests=assets)
     monkeypatch.setattr(packs, "CONFIG_ROOT", tmp_path)
-    monkeypatch.setattr(setup.setup_manager, "get_status_snapshot", lambda: {"enabled": True})
-    monkeypatch.setattr(setup.audio_readiness_store, "get_audio_readiness_store", lambda: store)
+    monkeypatch.setattr(setup_manager, "get_status_snapshot", lambda: {"enabled": True})
+    monkeypatch.setattr(audio_readiness_store, "get_audio_readiness_store", lambda: store)
     packs.write_audio_pack_manifest(pack_name="sample.json", bundle_id="cpu_local", installed_assets=assets)
     return model, store
 
@@ -107,8 +108,10 @@ def test_invalid_local_digests_block_import(pack_case, invalid):
     path = packs.resolve_audio_pack_path("sample.json")
     manifest = json.loads(path.read_text())
     manifest["checksums"]["assets"][str(model)] = invalid
+    _use_legacy_checksum(manifest)
     path.write_text(json.dumps(manifest))
-    with pytest.raises(ValueError, match="asset checksum"):
+    assert "asset_checksum_unverifiable" in packs.validate_audio_pack_manifest("sample.json")["issue_codes"]
+    with pytest.raises(ValueError, match="Invalid audio asset checksum"):
         packs.register_imported_audio_pack("sample.json", readiness_store=store)
     assert store.load()["imported_packs"] == []
 

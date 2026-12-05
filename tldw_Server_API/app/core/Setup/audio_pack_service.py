@@ -5,7 +5,6 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
-import os
 import platform
 import re
 import stat
@@ -16,6 +15,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.audio import audio_pack_asset_roots_env
 from tldw_Server_API.app.core.Setup import setup_manager
 from tldw_Server_API.app.core.Setup.audio_readiness_store import AudioReadinessStore
 from tldw_Server_API.app.core.Setup.audio_bundle_catalog import (
@@ -127,9 +127,7 @@ def _audio_asset_roots() -> tuple[Path, ...]:
         pass  # The optional hub installer is unavailable.
     else:
         roots.append(Path(HF_HUB_CACHE))
-    roots.extend(
-        Path(entry) for entry in os.getenv("TLDW_AUDIO_PACK_ASSET_ROOTS", "").split(os.pathsep) if entry
-    )
+    roots.extend(Path(entry) for entry in audio_pack_asset_roots_env())
     return tuple(root.expanduser().resolve() for root in roots)
 
 
