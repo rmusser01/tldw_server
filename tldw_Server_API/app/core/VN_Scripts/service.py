@@ -87,9 +87,13 @@ class VNScriptService:
             initial_diagnostics=initial_diagnostics,
         )
 
-    def list_scripts(self, *, limit: int = 50, offset: int = 0) -> tuple[list[dict[str, Any]], int]:
+    def list_scripts(
+        self, *, limit: int = 50, offset: int = 0, include_drafts: bool = True
+    ) -> tuple[list[dict[str, Any]], int]:
         """List scripts owned by the current user."""
-        return self.repo.list_scripts(owner_user_id=self.owner_user_id, limit=limit, offset=offset)
+        return self.repo.list_scripts(
+            owner_user_id=self.owner_user_id, limit=limit, offset=offset, include_drafts=include_drafts
+        )
 
     def list_templates(self) -> list[dict[str, Any]]:
         """List built-in starter templates as preview-safe catalog entries."""
@@ -283,11 +287,14 @@ class VNScriptService:
 
     def get_draft(self, script_id: int) -> dict[str, Any]:
         """Return the mutable script draft."""
-        self._require_script(script_id)
-        draft = self.repo.get_draft(script_id, owner_user_id=self.owner_user_id)
-        if draft is None:
+        return self.get_script_with_draft(script_id)["draft"]
+
+    def get_script_with_draft(self, script_id: int) -> dict[str, Any]:
+        """Load the owned script and require its draft in the same SQLite snapshot."""
+        script = self._require_script(script_id)
+        if script["draft"] is None:
             raise ValueError("script_not_found")
-        return draft
+        return script
 
     def get_draft_graph(
         self,
@@ -299,8 +306,27 @@ class VNScriptService:
         generation_profiles: Mapping[str, ProfileRow] | None = None,
     ) -> dict[str, Any]:
         """Return a computed authoring graph for the stored draft without persistence."""
-        script = self._require_script(script_id)
-        draft_row = self.get_draft(script_id)
+        return self.build_stored_draft_graph(
+            self.get_script_with_draft(script_id),
+            audio_refs=audio_refs,
+            policy_profile=policy_profile,
+            generation_profile=generation_profile,
+            generation_profiles=generation_profiles,
+        )
+
+    def build_stored_draft_graph(
+        self,
+        script: Mapping[str, Any],
+        *,
+        audio_refs: Mapping[str, Mapping[str, Any]] | None = None,
+        policy_profile: ProfileRow | None = None,
+        generation_profile: ProfileRow | None = None,
+        generation_profiles: Mapping[str, ProfileRow] | None = None,
+    ) -> dict[str, Any]:
+        """Build the graph from the owned snapshot used to resolve its profile and audio references."""
+        if script["owner_user_id"] != self.owner_user_id:
+            raise ValueError("script_not_found")
+        draft_row = script["draft"]
         validation = self.validate_draft_payload(
             script,
             draft_row["draft"],
@@ -312,7 +338,7 @@ class VNScriptService:
         return build_script_authoring_graph(
             draft_row["draft"],
             source="stored_draft",
-            script_id=script_id,
+            script_id=int(script["id"]),
             base_revision=int(draft_row["revision"]),
             validation_diagnostics=validation,
             validation_context_source="current_draft_context",

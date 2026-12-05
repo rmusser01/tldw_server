@@ -539,6 +539,177 @@ def test_snippet_apply_stale_revision_conflicts_before_anchor_validation(
     assert details["current_revision"] == 2
 
 
+@pytest.fixture
+def script_selects(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch
+) -> list[str]:
+    """Trace the VN reads on the connection used by each HTTP request."""
+    from collections.abc import AsyncIterator
+
+    statements: list[str] = []
+    db = chacha_dbs[42]
+
+    def record(sql: str) -> None:
+        normalized = " ".join(sql.lower().split())
+        if normalized.startswith("select ") and ("vn_scripts" in normalized or "vn_script_drafts" in normalized):
+            statements.append(normalized)
+
+    async def traced_db() -> AsyncIterator[CharactersRAGDB]:
+        connection = db.get_connection()
+        connection.set_trace_callback(record)
+        try:
+            yield db
+        finally:
+            connection.set_trace_callback(None)
+
+    monkeypatch.setitem(client.app.dependency_overrides, get_chacha_db_for_user, traced_db)
+    return statements
+
+
+def test_metadata_page_uses_two_reads_without_draft_data(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], script_selects: list[str]
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
+
+    db = chacha_dbs[42]
+    repo = VNScriptsRepository.initialized(db)
+    fields = {
+        "primary_asset_pack_id": 7,
+        "policy_profile_id": "local_default",
+        "generation_profile_id": "story_default",
+        "generation_profiles": {"voice": "alternate"},
+        "initial_draft": {"note": "stored program"},
+        "initial_diagnostics": {"valid": False, "errors": [{"code": "stored"}], "warnings": []},
+    }
+    ids = [repo.create_script(owner_user_id=42, title=f"Script {n}", **fields)["id"] for n in range(100)]
+    repo.create_script(owner_user_id=7, title="Other owner", **fields)
+    deleted = repo.create_script(owner_user_id=42, title="Deleted", **fields)
+    repo.soft_delete_script(deleted["id"], owner_user_id=42)
+    with db.transaction() as conn:
+        conn.execute("UPDATE vn_scripts SET updated_at = '2025-01-01'")
+        conn.execute("UPDATE vn_scripts SET updated_at = '2025-02-01' WHERE id = ?", (ids[0],))
+    ordered = [ids[0], *reversed(ids[1:])]
+    for limit, offset in ((100, 0), (1, 0), (3, 98), (3, 100)):
+        script_selects.clear()
+        response = client.get("/api/v1/vn/vn-scripts/scripts", params={"limit": limit, "offset": offset})
+        assert response.status_code == 200
+        page = response.json()
+        assert len(script_selects) == 2, script_selects
+        assert all("vn_script_drafts" not in query for query in script_selects)
+        assert [item["id"] for item in page["items"]] == ordered[offset : offset + limit]
+        next_offset = offset + limit if offset + limit < 100 else None
+        assert (page["total"], page["next_offset"], page["has_more"]) == (100, next_offset, next_offset is not None)
+        if page["items"] and offset == 0:
+            assert page["items"][0] == {
+                "id": ids[0],
+                "title": "Script 0",
+                "description": None,
+                "status": "draft",
+                "primary_asset_pack_id": 7,
+                "policy_profile_id": "local_default",
+                "generation_profile_id": "story_default",
+                "generation_profiles": {"default": "story_default", "voice": "alternate"},
+                "content_rating": "general",
+            }
+
+    detailed, total = repo.list_scripts(owner_user_id=42, limit=1)
+    assert total == 100
+    assert detailed[0]["draft"] == repo.get_draft(ids[0], owner_user_id=42)
+    assert detailed[0]["draft"]["draft"] == fields["initial_draft"]
+    assert detailed[0]["draft"]["diagnostics"] == fields["initial_diagnostics"]
+    assert detailed[0]["draft"]["revision"] == 1
+
+
+def test_stored_graph_reads_one_authoritative_script_and_draft(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], script_selects: list[str]
+) -> None:
+    asset_pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft"
+    saved = client.put(url, json={"if_revision": 0, "draft": _program(asset_pack_id)})
+    assert saved.status_code == 200
+    script_selects.clear()
+    response = client.get(f"{url}/graph")
+    assert response.status_code == 200
+    assert response.json()["base_revision"] == saved.json()["revision"]
+    assert len(script_selects) == 1, script_selects
+    assert "vn_scripts" in script_selects[0] and "vn_script_drafts" in script_selects[0]
+
+
+def test_stored_graph_reuses_revision_while_audio_lookup_is_suspended(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from tldw_Server_API.app.api.v1.endpoints.vn_scripts import _generated_files_repo
+
+    asset_pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft"
+    pause = Event()
+    started = Event()
+    release = Event()
+
+    class AudioFiles:
+        async def get_files_by_ids(self, ids: list[int]) -> list[dict[str, Any]]:
+            if ids == [11] and pause.is_set():
+                started.set()
+                if not await asyncio.to_thread(release.wait, 10):
+                    pytest.fail("Graph audio lookup never resumed")
+            return [{"id": file_id, "user_id": 42, "mime_type": "audio/mpeg"} for file_id in ids]
+
+    def program(label: str, file_id: int) -> dict[str, Any]:
+        return {
+            **_program(asset_pack_id),
+            "entry_label": label,
+            "labels": {label: [{"op": "play_bgm", "media_ref": label}, {"op": "end"}]},
+            "media_refs": {label: {"generated_file_id": file_id, "mime_type": "audio/mpeg"}},
+        }
+
+    monkeypatch.setitem(client.app.dependency_overrides, _generated_files_repo, AudioFiles)
+    first = client.put(url, json={"if_revision": 0, "draft": program("first", 11)})
+    assert first.json()["diagnostics"]["valid"] is True
+    original = client.get(f"{url}/graph").json()
+    pause.set()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.get, f"{url}/graph")
+        try:
+            assert started.wait(10), "Graph did not reach its audio lookup"
+            edited = client.put(url, json={"if_revision": 1, "draft": program("second", 22)})
+            assert edited.status_code == 200
+            assert edited.json()["revision"] == 2
+        finally:
+            release.set()
+        observed = pending.result(timeout=10)
+    assert observed.status_code == 200
+    assert observed.json() == original
+    assert (
+        original["base_revision"],
+        original["outline"]["entry_label"],
+        original["validation_diagnostics"]["valid"],
+    ) == (1, "first", True)
+    latest = client.get(f"{url}/graph").json()
+    assert (latest["base_revision"], latest["outline"]["entry_label"], latest["validation_diagnostics"]["valid"]) == (
+        2,
+        "second",
+        True,
+    )
+    assert client.get(url).json() == edited.json()
+
+
+def test_stored_graph_requires_an_owned_draft(client: TestClient, chacha_dbs: dict[int, CharactersRAGDB]) -> None:
+    db = chacha_dbs[42]
+    asset_pack_id, _ = _create_asset_pack(db)
+    script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
+    with db.transaction() as conn:
+        conn.execute("UPDATE vn_script_drafts SET owner_user_id = 7 WHERE script_id = ?", (script_id,))
+    assert client.get(url).status_code == 200
+    assert client.get(f"{url}/draft").status_code == 404
+    assert client.get(f"{url}/draft/graph").status_code == 404
+
+
 def test_draft_graph_endpoint_returns_stored_graph(
     client: TestClient,
     chacha_dbs: dict[int, CharactersRAGDB],

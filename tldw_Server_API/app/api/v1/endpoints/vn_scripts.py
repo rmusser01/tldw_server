@@ -181,7 +181,7 @@ async def list_scripts(
 ) -> VNScriptListResponse:
     """List owned VN scripts."""
     bounded_limit, bounded_offset = _bounded_pagination(limit, offset)
-    rows, total = service.list_scripts(limit=bounded_limit, offset=bounded_offset)
+    rows, total = service.list_scripts(limit=bounded_limit, offset=bounded_offset, include_drafts=False)
     return VNScriptListResponse(
         items=[VNScriptResponse.model_validate(row) for row in rows],
         **_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
@@ -244,20 +244,19 @@ async def get_draft_graph(
 ) -> VNScriptAuthoringGraphResponse:
     """Compute the authoring graph for the stored draft without persistence."""
     try:
-        script = service.get_script(script_id)
+        script = service.get_script_with_draft(script_id)
         policy_profile, generation_profile, generation_profiles = await _resolve_script_profiles(
             script,
             profile_store=profile_store,
         )
-        draft = service.get_draft(script_id)["draft"]
         audio_refs = await _resolve_accessible_audio_refs(
-            draft,
+            script["draft"]["draft"],
             files_repo=files_repo,
             owner_user_id=service.owner_user_id,
         )
         return VNScriptAuthoringGraphResponse.model_validate(
-            service.get_draft_graph(
-                script_id,
+            service.build_stored_draft_graph(
+                script,
                 audio_refs=audio_refs,
                 policy_profile=policy_profile,
                 generation_profile=generation_profile,
