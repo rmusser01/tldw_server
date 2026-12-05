@@ -540,7 +540,6 @@ async def _apply_snapshot_changes(
     return result_summary
 
 
-@owns_chacha_checkouts
 @contextlib.asynccontextmanager
 async def _enabled_publication(pool, *, source_id: int, user_id: int):
     """Serialize sink publication with disable and let the DB wrapper finish before reporting a skip."""
@@ -552,6 +551,7 @@ async def _enabled_publication(pool, *, source_id: int, user_id: int):
     raise _SourceDisabled(_DISABLED_SOURCE_ERROR)
 
 
+@owns_chacha_checkouts
 async def _process_sync_job(
     jm,
     jid: int,

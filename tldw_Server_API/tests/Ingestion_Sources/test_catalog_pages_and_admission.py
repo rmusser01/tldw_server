@@ -8,6 +8,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
+from starlette.datastructures import UploadFile
 
 from tldw_Server_API.app.api.v1.endpoints import ingestion_sources as api
 from tldw_Server_API.app.core.AuthNZ import database
@@ -111,6 +112,8 @@ async def browse(pool, monkeypatch):
         assert (await client.get(f"{path}{sources[1]['id']}/items", params={"limit": 1})).status_code == 404
         for invalid in [0, 201]:
             assert (await client.get(path, params={"limit": invalid})).status_code == 422
+        for invalid in [0, 2**31]:
+            assert (await client.get(path, params={"cursor": invalid})).status_code == 422
         assert (await client.get(items, params={"cursor": "\x00"})).status_code == 422
 
         async with pool.transaction() as db:
@@ -180,16 +183,21 @@ async def admission(pool, monkeypatch, tmp_path):
         # A disabled source takes precedence over a malformed archive body.
         assert (await client.post(f"{path}/archive", files={"archive": ("bad.zip", b"bad zip")})).status_code == 409
         assert (await client.patch(path, json={"enabled": True})).status_code == 200
-        stream = api._stream_archive_upload_to_temp_file
+        original_read = UploadFile.read
+        disabled = False
 
-        async def disable_during_upload(*args, **kwargs):
-            staged = await stream(*args, **kwargs)
-            assert (await client.patch(path, json={"enabled": False})).status_code == 200
-            return staged
+        async def disable_during_upload(self, size=-1):
+            nonlocal disabled
+            chunk = await original_read(self, size)
+            if not disabled:
+                disabled = True
+                assert (await client.patch(path, json={"enabled": False})).status_code == 200
+            return chunk
 
         with monkeypatch.context() as patch:
-            patch.setattr(api, "_stream_archive_upload_to_temp_file", disable_during_upload)
+            patch.setattr(UploadFile, "read", disable_during_upload)
             assert (await client.post(f"{path}/archive", files=files)).status_code == 409
+        assert disabled
         assert jobs.list_jobs(domain=worker.DOMAIN) == []
         async with pool.transaction() as db:
             assert await service.list_source_artifacts(db, source_id=source_id) == []

@@ -450,7 +450,7 @@ async def list_ingestion_sources(
     current_user: User = Depends(get_request_user),
     paged: bool = False,
     limit: _PageSize = None,
-    cursor: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+    cursor: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None,
 ):
     """Browse owned sources by ID. Set paged, limit or cursor for a bounded page."""
     db_pool = await _database.get_db_pool()
