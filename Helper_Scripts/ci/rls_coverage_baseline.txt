@@ -279,7 +279,6 @@ usage_log
 user_config_overrides
 user_notifications
 user_permissions
-user_prompt_configs
 user_provider_secrets
 user_rate_limits
 user_roles
