@@ -5,6 +5,10 @@ including Anki APKG packaging, structured Q&A import, asset references, SM-2 and
 FSRS schedulers, and study assistant utilities. API CRUD lives in the
 flashcards endpoint and DB adapters; this package holds portable card logic.
 
+## Creating cards through MCP
+
+`flashcards.create` and `flashcards.create_bulk` accept a front and back without a deck in an unscoped session. In a workspace, supply a deck that belongs to that workspace. Each card accepts up to 50 tags of up to 64 characters each. The card and its keyword links commit together, including the entire batch for bulk creation. Both `flashcards.tags.get` and the REST tags endpoint return the stored keyword spelling.
+
 ## Start Here
 
 - APKG import/export: `apkg_importer.py` and `apkg_exporter.py`.
