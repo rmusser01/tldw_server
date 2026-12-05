@@ -57,6 +57,11 @@ const STATES: SaveIndicatorState[] = [
 ]
 
 describe("NotesSaveStatus text contrast", () => {
+  it("uses the shared caption size for the visible save status", () => {
+    render(<NotesSaveStatus state="dirty" />)
+    expect(screen.getByTestId("notes-save-status")).toHaveClass("text-caption")
+  })
+
   it.each(STATES.flatMap((state) => (["light", "dark"] as const).map((mode) => ({ state, mode }))))(
     "keeps the $state status readable on every $mode surface",
     ({ state, mode }) => {

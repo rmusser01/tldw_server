@@ -353,6 +353,8 @@ describe("NotesManagerPage stage 3 toolbar and metrics", () => {
       "Write your note here... (Markdown supported)"
     ) as HTMLTextAreaElement
 
+    expect(screen.getByTestId("notes-editor-metrics")).toHaveClass("text-caption")
+    expect(screen.getByTestId("notes-editor-provenance")).toHaveClass("text-caption")
     expect(screen.getByTestId("notes-editor-metrics")).toHaveTextContent(
       "0 words · 0 chars · 0 mins read"
     )

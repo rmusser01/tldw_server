@@ -288,6 +288,9 @@ describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
     expect(within(manualList).getByRole('button', { name: 'Linked note' })).toBeInTheDocument()
     expect(within(backlinksList).getByRole('button', { name: 'Referencing note' })).toBeInTheDocument()
 
+    expect(screen.getByTestId('notes-related-heading')).toHaveClass('text-label')
+    expect(screen.getByTestId('notes-backlinks-heading')).toHaveClass('text-label')
+
     const backlinksPanel = screen.getByTestId('notes-backlinks-heading').closest('div')
     expect(backlinksPanel).toHaveTextContent('Referencing note')
     expect(backlinksPanel).not.toHaveTextContent('Linked note')
