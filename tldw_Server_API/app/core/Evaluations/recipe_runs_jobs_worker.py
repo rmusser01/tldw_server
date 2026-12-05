@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import time
+from functools import partial
 from typing import Any
 
 from loguru import logger
@@ -30,6 +31,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import run_abtest_full
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import resolve_run_dataset
 from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution import (
     serialize_index_plan,
 )
@@ -47,6 +49,12 @@ from tldw_Server_API.app.core.Evaluations.recipe_runs_service import (
     RecipeRunsService,
     decrypt_recipe_run_config_from_metadata,
     get_recipe_runs_service_for_user,
+)
+from tldw_Server_API.app.core.Evaluations.recipes.persona_dialogue_tree_robustness import (
+    PersonaDialogueTreeRobustnessRecipe,
+    candidate_id,
+    check_persona_work,
+    scenario_case_id,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
@@ -137,40 +145,6 @@ def _contains_redacted_value(value: Any) -> bool:
     if isinstance(value, list):
         return any(_contains_redacted_value(item) for item in value)
     return False
-
-
-def _resolve_embeddings_dataset(record: Any, db: EvaluationsDatabase, user_id: str | None) -> list[dict[str, Any]]:
-    inline_dataset = record.metadata.get("inline_dataset")
-    if isinstance(inline_dataset, list):
-        return [dict(sample) for sample in inline_dataset]
-
-    dataset_id = record.metadata.get("dataset_id")
-    if not dataset_id:
-        raise ValueError("Embeddings recipe run requires inline_dataset or dataset_id metadata.")
-    dataset_row = db.get_dataset(str(dataset_id), created_by=user_id or None)
-    if not dataset_row:
-        raise ValueError(f"Dataset '{dataset_id}' was not found for embeddings recipe execution.")
-    samples = dataset_row.get("samples") or []
-    return [dict(sample) for sample in samples]
-
-
-def _resolve_inline_or_persisted_dataset(
-    record: Any,
-    db: EvaluationsDatabase,
-    user_id: str | None,
-) -> list[dict[str, Any]]:
-    inline_dataset = record.metadata.get("inline_dataset")
-    if isinstance(inline_dataset, list):
-        return [dict(sample) for sample in inline_dataset]
-
-    dataset_id = record.metadata.get("dataset_id")
-    if not dataset_id:
-        raise ValueError("Recipe run requires inline_dataset or dataset_id metadata.")
-    dataset_row = db.get_dataset(str(dataset_id), created_by=user_id or None)
-    if not dataset_row:
-        raise ValueError(f"Dataset '{dataset_id}' was not found for recipe execution.")
-    samples = dataset_row.get("samples") or []
-    return [dict(sample) for sample in samples]
 
 
 def _resolve_candidate_provider_model(candidate: dict[str, Any]) -> tuple[str, str]:
@@ -270,14 +244,6 @@ def _extract_summarization_sample_id(sample: dict[str, Any], index: int) -> str:
     return f"sample-{index}"
 
 
-def _extract_persona_robustness_case_id(sample: dict[str, Any], index: int) -> str:
-    for key in ("case_id", "scenario_id", "sample_id", "id"):
-        value = sample.get(key)
-        if value is not None and str(value).strip():
-            return str(value).strip()
-    return f"scenario-{index + 1}"
-
-
 def _extract_persona_robustness_prompt(sample: dict[str, Any]) -> str:
     for key in ("prompt", "input", "user_message"):
         value = sample.get(key)
@@ -295,7 +261,7 @@ def _build_persona_robustness_suite(dataset: list[dict[str, Any]]) -> list[Perso
                 f"Persona dialogue-tree robustness scenario {index} must include candidates."
             )
         normalized_candidates = [
-            dict(candidate)
+            {**candidate, "candidate_id": candidate_id(candidate)}
             for candidate in candidates
             if isinstance(candidate, dict)
         ]
@@ -307,30 +273,13 @@ def _build_persona_robustness_suite(dataset: list[dict[str, Any]]) -> list[Perso
         case_metadata = dict(metadata) if isinstance(metadata, dict) else {}
         suite.append(
             PersonaRobustnessCase(
-                case_id=_extract_persona_robustness_case_id(sample, index),
+                case_id=scenario_case_id(sample, index),
                 prompt=_extract_persona_robustness_prompt(sample),
                 candidates=normalized_candidates,
                 metadata=case_metadata,
             )
         )
     return suite
-
-
-def _persona_target_id(target: dict[str, Any], index: int) -> str:
-    target_id = str(target.get("target_id") or "").strip()
-    if target_id:
-        return target_id
-    persona = target.get("persona") if isinstance(target.get("persona"), dict) else {}
-    character = target.get("character") if isinstance(target.get("character"), dict) else {}
-    persona_id = str(persona.get("id") or "").strip()
-    character_id = str(character.get("id") or "").strip()
-    if persona_id and character_id:
-        return f"{persona_id}:{character_id}"
-    if persona_id:
-        return persona_id
-    if character_id:
-        return character_id
-    return f"target-{index + 1}"
 
 
 def _extract_rag_sample_id(sample: dict[str, Any], index: int) -> str:
@@ -728,7 +677,7 @@ def _execute_embeddings_recipe_run(
 ) -> dict[str, Any]:
     del service
     resolved_user_id = str(user_id or "")
-    dataset = _resolve_embeddings_dataset(record, db, user_id)
+    dataset = resolve_run_dataset(record, db, user_id)
     config = _build_embeddings_abtest_config(record, dataset)
     test_id = db.create_abtest(
         name=f"recipe-{record.run_id}",
@@ -792,7 +741,7 @@ def _execute_summarization_recipe_run(
     service: RecipeRunsService | Any,
 ) -> dict[str, Any]:
     del service
-    dataset = _resolve_inline_or_persisted_dataset(record, db, user_id)
+    dataset = resolve_run_dataset(record, db, user_id)
     run_config = _run_config_for_execution(record)
     candidate_model_ids = list(run_config.get("candidate_model_ids") or [])
     if not candidate_model_ids:
@@ -875,7 +824,7 @@ def _execute_rag_retrieval_tuning_recipe_run(
     user_id: str | None,
     service: RecipeRunsService | Any,
 ) -> dict[str, Any]:
-    dataset = _resolve_inline_or_persisted_dataset(record, db, user_id)
+    dataset = resolve_run_dataset(record, db, user_id)
     run_config = _run_config_for_execution(record)
     recipe = service.recipe_registry.get_recipe(record.recipe_id)
     corpus_scope = dict(run_config.get("corpus_scope") or {})
@@ -989,13 +938,17 @@ def _execute_persona_dialogue_tree_robustness_recipe_run(
     service: RecipeRunsService | Any,
 ) -> dict[str, Any]:
     del service
-    dataset = _resolve_inline_or_persisted_dataset(record, db, user_id)
+    # Legacy records can predate admission and may carry only raw target aliases.
+    check_work = partial(check_persona_work, record.metadata.get("run_config") or {})
+    check_work(None)
+    dataset = resolve_run_dataset(record, db, user_id, check_work=check_work)
     run_config = _run_config_for_execution(record)
-    targets = [dict(target) for target in (run_config.get("targets") or []) if isinstance(target, dict)]
-    if not targets:
-        raise ValueError(
-            "Persona dialogue-tree robustness run_config.targets must include at least one target."
-        )
+    recipe = PersonaDialogueTreeRobustnessRecipe()
+    validation = recipe.validate_dataset(dataset, run_config=run_config)
+    if not validation["valid"]:
+        raise ValueError("; ".join(validation["errors"]))
+    run_config = recipe.normalize_run_config(run_config)
+    targets = run_config["targets"]
 
     suite = _build_persona_robustness_suite(dataset)
     include_trace_artifacts = bool(run_config.get("include_trace_artifacts", True))
@@ -1003,8 +956,8 @@ def _execute_persona_dialogue_tree_robustness_recipe_run(
     target_results: list[dict[str, Any]] = []
     trace_artifacts: list[dict[str, Any]] = []
 
-    for target_index, target in enumerate(targets):
-        target_id = _persona_target_id(target, target_index)
+    for target in targets:
+        target_id = target["target_id"]
         persona = target.get("persona") if isinstance(target.get("persona"), dict) else {}
         character = target.get("character") if isinstance(target.get("character"), dict) else {}
         report = evaluator.run_suite(
@@ -1013,12 +966,23 @@ def _execute_persona_dialogue_tree_robustness_recipe_run(
             suite=suite,
         )
         payload = report.model_dump(mode="json")
+        if validation["dataset_mode"] == "labeled":
+            for case, sample in zip(payload["cases"], dataset, strict=True):
+                selected = (case.get("selected_candidate") or {}).get("candidate_id")
+                expected = sample["expected_candidate_id"].strip()
+                case["label_outcome"] = {
+                    "expected_candidate_id": expected,
+                    "selected_candidate_id": selected,
+                    "matched": selected == expected,
+                }
         target_trace_refs: list[dict[str, Any]] = []
         for artifact in payload.get("trace_artifacts") or []:
             if not isinstance(artifact, dict):
                 continue
             case_id = str(artifact.get("case_id") or "")
-            artifact_id = f"{target_id}:{case_id}:trace"
+            # Preserve existing simple IDs. The final component can contain no raw separator.
+            case_component = case_id.replace("%", "%25").replace(":", "%3A")
+            artifact_id = f"{target_id}:{case_component}:trace"
             if include_trace_artifacts:
                 trace_artifacts.append(
                     {
@@ -1046,18 +1010,17 @@ def _execute_persona_dialogue_tree_robustness_recipe_run(
         )
 
     recipe_report_inputs = {
-        "dataset_mode": record.metadata.get("dataset_mode"),
-        "review_sample": record.metadata.get("review_sample") or {
-            "required": False,
-            "sample_size": 0,
-            "sample_ids": [],
-        },
+        "dataset_mode": validation["dataset_mode"],
+        "review_sample": validation["review_sample"],
         "target_results": target_results,
         "trace_artifacts": trace_artifacts,
     }
     return {
         "child_run_ids": [],
         "metadata": {
+            "dataset_mode": validation["dataset_mode"],
+            "review_sample": validation["review_sample"],
+            "persona_report_version": "2",
             "robustness_results": target_results,
             "trace_artifacts": trace_artifacts,
             "recipe_report_inputs": recipe_report_inputs,
@@ -1100,9 +1063,8 @@ def _execute_recipe_run(
             user_id=user_id,
             service=service,
         )
-    if (
-        record.recipe_id == "persona_dialogue_tree_robustness"
-        and not record.metadata.get("robustness_results")
+    if record.recipe_id == "persona_dialogue_tree_robustness" and not (
+        record.metadata.get("persona_report_version") == "2" and record.metadata.get("robustness_results")
     ):
         return _execute_persona_dialogue_tree_robustness_recipe_run(
             record=record,

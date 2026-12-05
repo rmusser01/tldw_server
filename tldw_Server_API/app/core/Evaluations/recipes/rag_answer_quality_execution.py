@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import resolve_run_dataset
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
@@ -166,7 +167,7 @@ def _execute_rag_answer_quality_recipe_run(
     evaluation_mode: str,
     service: Any = None,
 ) -> dict[str, Any]:
-    dataset = _resolve_inline_or_persisted_dataset(record, db=db, user_id=user_id)
+    dataset = resolve_run_dataset(record, db, user_id)
     candidates = _normalize_candidates(run_config.get("candidates"))
     if not candidates:
         raise ValueError(
@@ -816,32 +817,6 @@ def _aggregate_candidate_metrics(
         "quality_score": quality_score,
         "grounding_gate_passed": grounding >= grounding_threshold,
     }
-
-
-def _resolve_inline_or_persisted_dataset(
-    record: Any,
-    *,
-    db: Any,
-    user_id: str | None,
-) -> list[dict[str, Any]]:
-    inline_dataset = record.metadata.get("inline_dataset")
-    if isinstance(inline_dataset, list):
-        return [dict(sample) for sample in inline_dataset]
-
-    dataset = record.metadata.get("dataset")
-    if isinstance(dataset, list):
-        return [dict(sample) for sample in dataset]
-
-    dataset_id = record.metadata.get("dataset_id")
-    if isinstance(dataset_id, str) and dataset_id.strip():
-        dataset_row = db.get_dataset(dataset_id.strip(), created_by=user_id or None)
-        if not dataset_row:
-            raise ValueError(
-                f"rag_answer_quality fixed-context dataset '{dataset_id}' was not found."
-            )
-        samples = dataset_row.get("samples") or []
-        return [dict(sample) for sample in samples]
-    raise ValueError("rag_answer_quality fixed-context runs require inline or persisted datasets.")
 
 
 def _normalize_candidates(value: Any) -> list[dict[str, Any]]:
