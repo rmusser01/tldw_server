@@ -40,6 +40,24 @@ def test_serialize_audio_output_wav_wraps_numpy_audio():
     assert decoded.size > 0
 
 
+@pytest.mark.parametrize("empty", [[], np.array([], dtype=np.int32)])
+def test_empty_primary_tokens_take_precedence_over_alias(empty):
+    tokens, _ = tokenizer_service._normalize_tokens({"tokens": empty, "codes": [1]})
+    assert tokens == []  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("stereo", "expected"),
+    [
+        (np.array([[100, 200], [-300, -100], [32000, 32000]], dtype=np.int16), [150, -200, 32000]),
+        (np.array([[0.25, 0.75], [-0.5, 0.0]], dtype=np.float32), [16383, -8191]),
+    ],
+)
+def test_serialize_stereo_averages_samples_in_their_original_units(stereo, expected):
+    output = tokenizer_service._serialize_audio_output(stereo, 24000, "pcm")
+    np.testing.assert_array_equal(np.frombuffer(output, dtype=np.int16), expected)
+
+
 def test_serialize_audio_output_wav_passthrough():
     buf = io.BytesIO()
     sf.write(buf, np.zeros(240, dtype=np.float32), 24000, format="WAV", subtype="PCM_16")
