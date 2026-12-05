@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.Ingestion_Sources.archive_snapshot import (
 from tldw_Server_API.app.core.Ingestion_Sources.jobs import reconcile_archive_upload_page
 from tldw_Server_API.app.core.Ingestion_Sources.service import (
     list_sources_for_retention_cleanup,
+    lock_archive_source,
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
@@ -56,11 +57,16 @@ async def run_ingestion_sources_cleanup_once() -> dict[str, int]:
 
     for source in rows:
         source_id = int(source["id"])
+        user_id = int(source["user_id"])
         if str(source.get("active_job_id") or "").strip():
             results["skipped_active"] += 1
             continue
         try:
             async with pool.transaction() as db:
+                current = await lock_archive_source(db, source_id=source_id, user_id=user_id)
+                if not current or str(current.get("active_job_id") or "").strip():
+                    results["skipped_active"] += 1
+                    continue
                 await prune_archive_source_retention(db, source_id=source_id)
             results["pruned"] += 1
         except _NONCRITICAL_EXCEPTIONS as exc:

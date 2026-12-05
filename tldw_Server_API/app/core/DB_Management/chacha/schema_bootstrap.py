@@ -959,6 +959,18 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
         raise CharactersRAGDBError(f"Unexpected error applying schema for '{ctx.schema_name}': {e}") from e  # noqa: TRY003
 
 
+def _ensure_ingestion_receipt_table_postgres(backend: Any, conn: Any) -> None:
+    """Create the additive ingestion sink receipts table and owner RLS policy."""
+    from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import (
+        SINK_RECEIPT_DDL,
+        SINK_RECEIPT_RLS,
+    )
+
+    if not backend.table_exists("ingestion_sink_receipts", connection=conn):
+        for statement in (SINK_RECEIPT_DDL, *SINK_RECEIPT_RLS):
+            backend.execute(statement, connection=conn)
+
+
 def _verify_ingestion_receipt_owner_policy(ctx, conn: Any) -> None:
     """Require the sole forced owner policy for receipts shared with Media."""
     rows = ctx.backend.execute(
@@ -1071,11 +1083,7 @@ def _initialize_schema_postgres(ctx):
             return
 
     with postgres_schema_migration(backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
-        from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL, SINK_RECEIPT_RLS
-
-        if not backend.table_exists("ingestion_sink_receipts", connection=conn):
-            for statement in (SINK_RECEIPT_DDL, *SINK_RECEIPT_RLS):
-                backend.execute(statement, connection=conn)
+        _ensure_ingestion_receipt_table_postgres(backend, conn)
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
         if _postgres_schema_is_current(ctx, conn, repair_flashcard_sessions=True):
             if target_version >= 74:

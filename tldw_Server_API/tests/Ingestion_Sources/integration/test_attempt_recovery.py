@@ -44,16 +44,19 @@ async def runtime(tmp_path, monkeypatch):
     monkeypatch.setenv("INGESTION_SOURCE_ALLOWED_ROOTS", str(root))
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.sqlite"))
+    monkeypatch.setenv("INGESTION_SOURCES_POLL_INTERVAL_SECONDS", "0")
     monkeypatch.delenv("JOBS_DB_URL", raising=False)
     catalog = Catalog(tmp_path / "source.sqlite")
 
     async def pool():
         return catalog
 
+    jm = JobManager()
     monkeypatch.setattr(worker, "get_db_pool", pool)
+    monkeypatch.setattr(worker, "JobManager", lambda: jm)
     async with catalog.transaction() as db:
         await ensure_ingestion_sources_schema(db)
-    return path, catalog, JobManager()
+    return path, catalog, jm
 
 
 async def make_source(catalog, path, sink, policy="canonical"):
@@ -386,8 +389,6 @@ async def test_worker_survives_driver_contention_with_owner_scoped_fence(runtime
 
     monkeypatch.setattr(jm, "acquire_next_job", acquire_with_scope)
     monkeypatch.setattr(jm, "lock_live_lease", contended_guard)
-    monkeypatch.setattr(worker, "JobManager", lambda: jm)
-    monkeypatch.setenv("INGESTION_SOURCES_POLL_INTERVAL_SECONDS", "0")
     await asyncio.wait_for(worker.run_ingestion_sources_worker(stop), 20)
     assert set(scopes) == {(True, None, worker.DOMAIN), (False, "1", worker.DOMAIN)}
     assert jm.get_job(next_job["id"])["status"] == "completed"
