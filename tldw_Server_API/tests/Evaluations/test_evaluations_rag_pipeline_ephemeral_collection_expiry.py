@@ -18,6 +18,7 @@ class OwnerVectors:
     def __init__(self, existing, failing=()):
         self.existing = set(existing)
         self.failing = set(failing)
+        self.closed = 0
 
     async def initialize(self):
         pass
@@ -30,7 +31,7 @@ class OwnerVectors:
         self.existing.remove(name)
 
     async def close(self):
-        pass
+        self.closed += 1
 
 
 @pytest.mark.asyncio
@@ -40,24 +41,28 @@ async def test_manual_cleanup_reconciles_interrupted_delete_and_retries_transien
         db.register_ephemeral_collection(name, ttl_seconds=0)
     vectors = OwnerVectors({"outage", "later"}, failing={"outage"})
     monkeypatch.setattr(
-        routes._unified_evaluation_service,
-        "get_unified_evaluation_service_for_user",
+        "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
         lambda _owner: SimpleNamespace(db=db),
     )
-    monkeypatch.setattr(routes._vector_stores, "create_from_settings_for_user", lambda *_: vectors)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.RAG.rag_service.vector_stores.create_from_settings_for_user",
+        lambda *_: vectors,
+    )
     owner = SimpleNamespace(id=7, id_str="7")
 
     result = await routes.cleanup_ephemeral_collections(current_user=owner)
     assert (result.expired_count, result.deleted_count, result.errors) == (3, 2, ["Collection cleanup failed"])
+    assert vectors.closed == 1
     assert db.list_expired_ephemeral_collections() == ["outage"]
 
     vectors.failing.clear()
     result = await routes.cleanup_ephemeral_collections(current_user=owner)
     assert (result.expired_count, result.deleted_count, result.errors) == (1, 1, None)
+    assert vectors.closed == 2
 
 
-@pytest.mark.asyncio
-async def test_worker_pages_owners_and_preserves_live_collections(tmp_path, monkeypatch):
+@pytest.fixture
+def ephemeral_worker_harness(tmp_path, monkeypatch):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     ids = list(range(60, 0, -1))
     pages = []
@@ -96,19 +101,27 @@ async def test_worker_pages_owners_and_preserves_live_collections(tmp_path, monk
 
     monkeypatch.setattr(worker, "_create_vector_store_adapter", adapter)
     monkeypatch.setattr(worker, "_sleep_or_stop", finish_tick)
+    return SimpleNamespace(tmp_path=tmp_path, ids=ids, pages=pages, ticks=ticks, stop=stop, stores=stores)
+
+
+@pytest.mark.asyncio
+async def test_worker_pages_owners_and_preserves_live_collections(ephemeral_worker_harness):
+    h = ephemeral_worker_harness
     await worker._run_ephemeral_cleanup_loop(
         {"AUTH_MODE": "multi_user", "SINGLE_USER_FIXED_ID": "1", "EPHEMERAL_CLEANUP_INTERVAL_SEC": 1},
-        stop_event=stop,
+        stop_event=h.stop,
     )
-    assert len(pages) == len(ticks) >= 2
-    assert pages[0][0] is None and pages[1][0] == 61 - pages[0][1]
-    assert all(0 < limit < len(ids) for _, limit in pages)
-    assert all("live" in vectors.existing for vectors in stores.values())
-    assert [owner for owner in ("60", "44", "15", "1") if "shared" in stores[owner].existing] == ["44"]
+    assert len(h.pages) == len(h.ticks) >= 2
+    assert h.pages[0][0] is None and h.pages[1][0] == 61 - h.pages[0][1]
+    assert all(0 < limit < len(h.ids) for _, limit in h.pages)
+    assert all("live" in vectors.existing for vectors in h.stores.values())
+    assert [owner for owner in ("60", "44", "15", "1") if "shared" in h.stores[owner].existing] == ["44"]
+    assert all(h.stores[owner].closed >= 1 for owner in ("60", "15", "1"))
+    assert h.stores["44"].closed == 0
     assert EvaluationsDatabase(str(DatabasePaths.get_evaluations_db_path(60))).list_expired_ephemeral_collections() == [
         "outage"
     ]
-    assert not (tmp_path / "58").exists()
+    assert not (h.tmp_path / "58").exists()
 
 
 def test_sqlite_duplicate_registration_preserves_live_metadata(tmp_path):
@@ -175,6 +188,62 @@ async def test_stale_cleanup_cannot_delete_a_later_build_of_same_namespace(tmp_p
             "SELECT collection_name, run_id, namespace FROM ephemeral_collections WHERE deleted_at IS NULL"
         ).fetchall()
     assert {tuple(row) for row in rows} == {(built[1], "first", namespace), (built[2], "second", namespace)}
+
+
+@pytest.mark.asyncio
+async def test_runner_immediate_cleanup_closes_vector_adapter_even_on_delete_error(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Evaluations.eval_runner import EvaluationRunner
+
+    runner = EvaluationRunner(str(tmp_path / "cleanup_close.db"))
+    vectors = OwnerVectors(set())
+
+    async def build(*, collection_name, **kwargs):
+        vectors.existing.add(collection_name)
+        vectors.failing.add(collection_name)
+        return {"total_chunks": 1}
+
+    monkeypatch.setattr(runner, "_build_ephemeral_index", build)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.eval_runner.create_from_settings_for_user",
+        lambda *_: vectors,
+    )
+    spec = {
+        "rag_pipeline": {
+            "index_namespace": "close-on-error",
+            "cleanup_collections": True,
+            "custom_metrics": False,
+        }
+    }
+
+    await runner._execute_rag_pipeline_run(
+        run_id="close-check", samples=[], eval_spec=spec, eval_config={}, run_user_id="7"
+    )
+    assert vectors.closed == 1
+
+
+def test_owned_ephemeral_collections_rls_policy_is_installed_with_postgres_schema():
+    from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import (
+        build_owned_ephemeral_collections_rls_sql,
+    )
+
+    statements = build_owned_ephemeral_collections_rls_sql()
+    policy_sql = " ".join("\n".join(statements).split())
+    assert "ALTER TABLE owned_ephemeral_collections ENABLE ROW LEVEL SECURITY;" in policy_sql
+    assert "ALTER TABLE owned_ephemeral_collections FORCE ROW LEVEL SECURITY;" in policy_sql
+    assert (
+        "USING (user_id = NULLIF(current_setting('app.current_user_id'::text, true), ''::text))"
+        in policy_sql
+    )
+    assert (
+        "WITH CHECK (user_id = NULLIF(current_setting('app.current_user_id'::text, true), ''::text))"
+        in policy_sql
+    )
+
+    captured: list[str] = []
+    fake_backend = SimpleNamespace(create_tables=lambda schema, connection=None: captured.append(schema))
+    EvaluationsDatabase.create_postgres_schema(fake_backend, connection=object())
+    assert len(captured) == 1
+    assert all(stmt in captured[0] for stmt in statements)
 
 
 @pytest.mark.integration

@@ -4,6 +4,7 @@ RAG pipeline preset and cleanup endpoints extracted from evaluations_unified.
 
 
 import asyncio
+import inspect
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from loguru import logger
@@ -211,16 +212,23 @@ async def cleanup_ephemeral_collections(
             return PipelineCleanupResponse(expired_count=0, deleted_count=0)
         from tldw_Server_API.app.core.config import settings as app_settings
         adapter = _vector_stores.create_from_settings_for_user(app_settings, user_id)
-        await adapter.initialize()
         deleted = 0
         errors: list[str] = []
-        for name in expired:
-            try:
-                await delete_ephemeral_collection(db, adapter, name, user_id=user_id)
-                deleted += 1
-            except Exception:  # noqa: BLE001 - one transient backend error must not block other entries
-                logger.warning("Failed to delete expired collection")
-                errors.append("Collection cleanup failed")
+        try:
+            await adapter.initialize()
+            for name in expired:
+                try:
+                    await delete_ephemeral_collection(db, adapter, name, user_id=user_id)
+                    deleted += 1
+                except Exception:  # noqa: BLE001 - one transient backend error must not block other entries
+                    logger.warning("Failed to delete expired collection")
+                    errors.append("Collection cleanup failed")
+        finally:
+            close = getattr(adapter, "close", None)
+            if close is not None:
+                maybe_closed = close()
+                if inspect.isawaitable(maybe_closed):
+                    await maybe_closed
         return PipelineCleanupResponse(expired_count=len(expired), deleted_count=deleted, errors=errors or None)
     except _PIPELINE_ENDPOINT_EXCEPTIONS as e:
         logger.error("Cleanup failed")
