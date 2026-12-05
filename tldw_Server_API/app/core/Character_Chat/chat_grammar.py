@@ -41,7 +41,6 @@ class ChatGrammarService:
 
     def __init__(self, db: CharactersRAGDB):
         self.db = db
-        self.db.ensure_chat_grammars_table()
 
     def create_grammar(
         self,
@@ -117,15 +116,16 @@ class ChatGrammarService:
         """Update a saved grammar and return the refreshed record."""
         if not updates:
             raise InputError("No grammar updates were provided")
-        current = self.db.get_chat_grammar(grammar_id, include_archived=True, include_deleted=True)
-        if current is None or bool(current.get("deleted")):
+        version = self._expected_version(grammar_id, expected_version)
+        return self.db.update_chat_grammar_record(grammar_id, updates, expected_version=version)
+
+    def _expected_version(self, grammar_id: str, expected_version: int | None) -> int:
+        if expected_version is not None:
+            return expected_version
+        current = self.db.get_chat_grammar(grammar_id, include_archived=True)
+        if current is None:
             raise InputError(f"Grammar {grammar_id} not found")
-        version = int(expected_version if expected_version is not None else current["version"])
-        self.db.update_chat_grammar(grammar_id, updates, expected_version=version)
-        updated = self.db.get_chat_grammar(grammar_id, include_archived=True, include_deleted=True)
-        if updated is None:
-            raise CharactersRAGDBError(f"Updated grammar {grammar_id} could not be reloaded")
-        return updated
+        return int(current["version"])
 
     def archive_grammar(
         self,
@@ -134,15 +134,8 @@ class ChatGrammarService:
         expected_version: int | None = None,
     ) -> dict[str, Any]:
         """Archive a grammar without deleting its stored text."""
-        current = self.db.get_chat_grammar(grammar_id, include_archived=True, include_deleted=True)
-        if current is None or bool(current.get("deleted")):
-            raise InputError(f"Grammar {grammar_id} not found")
-        version = int(expected_version if expected_version is not None else current["version"])
-        self.db.archive_chat_grammar(grammar_id, expected_version=version)
-        archived = self.db.get_chat_grammar(grammar_id, include_archived=True, include_deleted=True)
-        if archived is None:
-            raise CharactersRAGDBError(f"Archived grammar {grammar_id} could not be reloaded")
-        return archived
+        version = self._expected_version(grammar_id, expected_version)
+        return self.db.archive_chat_grammar(grammar_id, expected_version=version)
 
     def delete_grammar(
         self,

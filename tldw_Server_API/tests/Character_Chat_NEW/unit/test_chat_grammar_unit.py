@@ -11,6 +11,23 @@ from tldw_Server_API.app.core.Character_Chat.chat_grammar import ChatGrammarServ
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 
 
+@pytest.mark.unit
+def test_warm_grammar_reads_issue_only_page_count_and_detail_queries(tmp_path):
+    db = CharactersRAGDB(tmp_path / "queries.db", client_id="owner")
+    try:
+        key = db.insert_chat_grammar({"name": "One", "grammar_text": "root"})
+        queries = []
+        db.get_connection().set_trace_callback(queries.append)
+        service = ChatGrammarService(db)
+        assert service.list_grammars()[0]["id"] == key  # nosec B101
+        assert service.count_grammars() == 1  # nosec B101
+        assert service.get_grammar(key)["id"] == key  # nosec B101
+        operations = [q.strip().split()[0].upper() for q in queries if "chat_grammars" in q.lower()]
+        assert operations == ["SELECT", "SELECT", "SELECT"]  # nosec B101
+    finally:
+        db.close_connection()
+
+
 class TestChatGrammarService:
     """Test grammar-library CRUD operations."""
 
