@@ -77,6 +77,8 @@
   - `EMAIL_GMAIL_CONNECTOR_ENABLED` to expose the Gmail provider in connector APIs
 - Concurrency & Performance:
   - Import/sync jobs are queued through Jobs with source-scoped fencing and idempotent reservation
+  - A new Google Drive source keeps its watch token (or a token obtained before listing) as a pending bootstrap position. The worker lists the selected file or folder and its configured descendants before promoting that position to the incremental cursor.
+  - OneDrive reads the complete initial Graph delta enumeration, including repeated items and tombstones, and selects the configured subtree by item and parent IDs before downloading content. The final page supplies the replay position. An interrupted scan or transfer leaves the source eligible for another bootstrap. The next sync replays changes from the saved position.
   - Pagination and cursor-based delta sync are used for large sources
 - Error Handling:
   - Consistent HTTP 4xx/5xx; policy evaluation yields 403 with reason; token refresh envelope helpers covered by tests

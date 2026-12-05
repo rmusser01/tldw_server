@@ -303,8 +303,8 @@ def test_add_drive_source_provisions_webhook_subscription_and_cursor(connectors_
     assert subscribe_calls[0]["callback_url"] == "http://testserver/api/v1/connectors/providers/drive/webhook"
     assert sync_state_updates[0]["source_id"] == 601
     assert sync_state_updates[0]["sync_mode"] == "hybrid"
-    assert sync_state_updates[0]["cursor"] == "drive-cursor-1"
-    assert sync_state_updates[0]["cursor_kind"] == "drive_start_page_token"
+    assert sync_state_updates[0]["bootstrap_cursor"] == "drive-cursor-1"
+    assert "cursor" not in sync_state_updates[0]
     assert sync_state_updates[0]["webhook_status"] == "active"
     assert sync_state_updates[0]["webhook_subscription_id"] == "drive-chan-1"
     assert sync_state_updates[0]["webhook_expires_at"] == "2026-03-10T00:00:00Z"
