@@ -8374,6 +8374,32 @@ class SyncDatabase:
         )
         return inserted
 
+    @contextmanager
+    def _atomic_write_scope(self, connection: Any | None) -> Iterator[Any]:
+        """Run one atomic write attempt in a transaction or nested savepoint."""
+        if connection is None:
+            with self.backend.transaction() as conn:
+                yield conn
+            return
+        with self.backend.transaction(connection) as conn:
+            self.execute("SAVEPOINT sync_insert_envelopes_atomic", connection=conn)
+            try:
+                yield conn
+            except BaseException:  # noqa: BLE001 - rollback partial writes inside caller transaction.
+                self.execute(
+                    "ROLLBACK TO SAVEPOINT sync_insert_envelopes_atomic",
+                    connection=conn,
+                )
+                self.execute(
+                    "RELEASE SAVEPOINT sync_insert_envelopes_atomic",
+                    connection=conn,
+                )
+                raise
+            self.execute(
+                "RELEASE SAVEPOINT sync_insert_envelopes_atomic",
+                connection=conn,
+            )
+
     def insert_envelopes_atomic(
         self,
         envelopes: Sequence[SyncEnvelopeCreate],
@@ -8401,7 +8427,7 @@ class SyncDatabase:
             raise SyncStoreError("Atomic Sync append requires mutation group metadata")
 
         try:
-            with self.backend.transaction(connection) as conn:
+            with self._atomic_write_scope(connection) as conn:
                 for envelope in plan:
                     if (
                         envelope.domain in {"notes.task", "notes.task_activity"}
