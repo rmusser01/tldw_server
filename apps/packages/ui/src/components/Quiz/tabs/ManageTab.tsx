@@ -776,6 +776,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   )
   const managedOsceCreateUncertain = managingOsceQuiz != null &&
     osceCreateUncertainQuizIds.has(managingOsceQuiz.id)
+  const managedOsceCreateReloading = reconcilingOsceCreateQuizId === managingOsceQuiz?.id
 
   React.useEffect(() => {
     onDirtyStateChange?.(osceEditorDirty)
@@ -1980,6 +1981,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         <Alert
           variant="info"
           role="alert"
+          className="break-words"
           title={t("option:quiz.quizDeletedUndoPrompt", {
             defaultValue: "Quiz deleted: {{name}}",
             name: pendingQuizUndoName
@@ -1996,6 +1998,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         <Alert
           variant="info"
           role="alert"
+          className="break-words"
           title={t("option:quiz.questionDeletedUndoPrompt", {
             defaultValue: "Question deleted: {{question}}",
             question: pendingQuestionUndoText
@@ -2110,14 +2113,18 @@ export const ManageTab: React.FC<ManageTabProps> = ({
             <Alert
               variant="warning"
               title="Station creation status is unknown."
-              action={{
-                label: "Reload station list",
-                loading: reconcilingOsceCreateQuizId === managingOsceQuiz.id,
-                onClick: () => void reconcileOsceCreate()
-              }}
               className="mb-4"
             >
-              Refresh the station list before creating another station to avoid a duplicate.
+              <p>Refresh the station list before creating another station to avoid a duplicate.</p>
+              <Button
+                className="mt-2"
+                aria-label="Reload station list"
+                aria-busy={managedOsceCreateReloading}
+                loading={managedOsceCreateReloading}
+                onClick={() => void reconcileOsceCreate()}
+              >
+                Reload station list
+              </Button>
             </Alert>
           ) : null}
 
