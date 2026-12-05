@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, Da
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Personalization import companion_activity
 
 
 @pytest.fixture(params=("sqlite", "postgres"))
@@ -44,8 +45,7 @@ def client(db, monkeypatch):
     app.dependency_overrides[get_request_user] = lambda: User(id=1, username="reader", is_active=True)
     app.dependency_overrides[get_db_pool] = lambda: None
     app.dependency_overrides[get_collections_db_for_user] = lambda: db
-    monkeypatch.setattr(reading_highlights, "record_reading_highlight_created", lambda **kwargs: None)
-    monkeypatch.setattr(reading_highlights, "record_reading_highlight_updated", lambda **kwargs: None)
+    monkeypatch.setattr(companion_activity, "record_companion_activity", lambda **kwargs: None)
     with TestClient(app) as http:
         yield http
 
@@ -201,8 +201,7 @@ def test_partial_bulk_reanchor_rolls_back_both_states(db, monkeypatch):
 def test_archived_save_through_reading_api(client, db, tmp_path, monkeypatch):
     monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(lambda cls, user_id: db))
     monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda user_id: tmp_path)
-    monkeypatch.setattr(reading, "is_collections_reading_archive_controls_enabled", lambda: True)
-    monkeypatch.setattr(reading, "record_reading_item_saved", lambda **kwargs: None)
+    monkeypatch.setenv("COLLECTIONS_READING_ARCHIVE_CONTROLS_ENABLED", "1")
     enqueue = AsyncMock()
     monkeypatch.setattr(reading_service, "enqueue_embeddings_job_for_item", enqueue)
     response = client.post(
