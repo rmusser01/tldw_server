@@ -57,22 +57,25 @@ async def test_background_worker_respects_independent_cancellation(tmp_path, mon
     evaluation = peer.create_evaluation(
         "race",
         "model_graded" if boundary == "rag_completion" else "exact_match",
-        {"sub_type": "rag_pipeline"} if boundary == "rag_completion" else {},
+        {"sub_type": "rag_pipeline", "rag_pipeline": {"custom_metrics": False}} if boundary == "rag_completion" else {},
         created_by="owner",
     )
     run = peer.create_run(evaluation)
+    eval_config = {"webhook_url": "https://example.test/hook"}
     if boundary == "start":
         assert peer.update_run_status(run, "cancelled")
-    samples = AsyncMock(return_value=[])
-    monkeypatch.setattr(runner, "_get_samples", samples)
-    if boundary == "failure":
+    elif boundary == "failure":
+        original = runner.db.update_run_status
 
-        async def fail_after_cancel(*_args):
-            assert peer.update_run_status(run, "cancelled")
-            raise ValueError("worker failed after cancellation")
+        def cancel_before_failure(*args, **kwargs):
+            status = kwargs.get("status") if "status" in kwargs else (args[1] if len(args) > 1 else None)
+            if status == "failed":
+                assert peer.update_run_status(run, "cancelled")
+            return original(*args, **kwargs)
 
-        samples.side_effect = fail_after_cancel
-    elif boundary in {"progress", "completion", "rag_completion"}:
+        monkeypatch.setattr(runner.db, "update_run_status", cancel_before_failure)
+    else:
+        eval_config["dataset_override"] = {"samples": []}
         method = "update_run_progress" if boundary == "progress" else "store_run_results"
         original = getattr(runner.db, method)
 
@@ -81,15 +84,22 @@ async def test_background_worker_respects_independent_cancellation(tmp_path, mon
             return original(*args, **kwargs)
 
         monkeypatch.setattr(runner.db, method, cancel_before_write)
-    rag = AsyncMock(return_value=({}, {}))
-    monkeypatch.setattr(runner, "_execute_rag_pipeline_run", rag)
-    direct_delivery = AsyncMock()
-    monkeypatch.setattr(runner, "_send_webhook", direct_delivery)
+
+    direct_delivery: list[tuple[object, ...]] = []
+    webhook_events: list[WebhookEvent] = []
+
+    async def record_direct_webhook(*args, **kwargs):
+        direct_delivery.append((args, kwargs))
+
+    async def record_service_webhook(**kwargs):
+        webhook_events.append(kwargs["event"])
+
+    monkeypatch.setattr(runner, "_send_webhook", record_direct_webhook)
     service.enable_webhooks = True
-    service.webhook_manager = SimpleNamespace(send_webhook=AsyncMock())
+    service.webhook_manager = SimpleNamespace(send_webhook=record_service_webhook)
 
     try:
-        await service._run_evaluation_async(run, evaluation, {"webhook_url": "https://example.test/hook"}, "owner")
+        await service._run_evaluation_async(run, evaluation, eval_config, "owner")
     except asyncio.CancelledError:
         pass
 
@@ -98,14 +108,12 @@ async def test_background_worker_respects_independent_cancellation(tmp_path, mon
     assert saved["results"] is None
     assert saved["error_message"] is None
     if boundary == "start":
-        samples.assert_not_awaited()
+        assert saved["started_at"] is None
+        assert saved["progress"] is None
     if boundary == "progress":
         assert saved["progress"] is None
-    direct_delivery.assert_not_awaited()
-    assert all(
-        call.kwargs["event"] == WebhookEvent.EVALUATION_CANCELLED
-        for call in service.webhook_manager.send_webhook.await_args_list
-    )
+    assert direct_delivery == []
+    assert all(event == WebhookEvent.EVALUATION_CANCELLED for event in webhook_events)
 
 
 @pytest.mark.integration
