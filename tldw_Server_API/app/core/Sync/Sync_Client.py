@@ -134,10 +134,21 @@ def _max_change_id(changes: list[dict]) -> int:
     return max_change_id
 
 
+def _normalize_sync_timestamp(value: Any) -> Any:
+    """Normalize datetime timestamps from DB cursors to canonical UTC ISO-8601 Z strings."""
+    if isinstance(value, datetime):
+        parsed = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return value
+
+
 def _parse_sync_timestamp(value: object) -> datetime:
     """Parse sync timestamps into timezone-aware UTC datetimes."""
     if value is None:
         return _SYNC_EPOCH
+    if isinstance(value, datetime):
+        parsed = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
     raw = str(value).strip()
     if not raw:
         return _SYNC_EPOCH
@@ -553,7 +564,7 @@ class ClientSyncEngine:
         remote_version = change['version']
         remote_client_id = change['client_id']
         # SyncLogEntry may serialize its optional server timestamp as null.
-        authoritative_timestamp = change.get('server_timestamp') or change['timestamp']
+        authoritative_timestamp = _normalize_sync_timestamp(change.get('server_timestamp') or change['timestamp'])
         raw_payload = change.get('payload')
         validation_error = _validate_sync_entity_operation(entity, operation)
         if validation_error:
@@ -647,7 +658,7 @@ class ClientSyncEngine:
         operation = str(change['operation'])
         remote_version = change['version']
         remote_client_id = change['client_id']
-        authoritative_timestamp = change.get('server_timestamp') or change['timestamp']
+        authoritative_timestamp = _normalize_sync_timestamp(change.get('server_timestamp') or change['timestamp'])
         raw_payload = change.get('payload')
         payload = _decode_sync_payload(raw_payload) if raw_payload else {}
 

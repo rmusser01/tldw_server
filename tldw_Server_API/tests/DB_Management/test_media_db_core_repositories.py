@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import sys
 from types import SimpleNamespace
 
 import pytest

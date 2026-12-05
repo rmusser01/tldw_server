@@ -4,7 +4,7 @@ import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from threading import Event
 from time import monotonic, sleep
 from unittest.mock import AsyncMock, Mock
@@ -526,6 +526,18 @@ def test_reference_merge_preserves_a_public_edit_and_targets_the_latest_version(
         assert json.loads(rows[0]["safe_metadata"]) == {"historical": {"source": "archive"}}  # nosec B101
 
 
+def _canonical_timestamp(value) -> str:
+    """Normalize DB datetime or ISO-8601 values to canonical UTC millisecond Z strings."""
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        raw = str(value).strip()
+        parsed = datetime.fromisoformat(f"{raw[:-1]}+00:00" if raw.endswith("Z") else raw)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def _version_state(db, uuid):
     row = db.execute_query(
         """SELECT dv.uuid, dv.version, dv.client_id, dv.safe_metadata, dv.last_modified,
@@ -534,13 +546,16 @@ def _version_state(db, uuid):
         (uuid,),
     ).fetchone()
     state = dict(row)
-    state["last_modified"] = datetime.fromisoformat(str(state["last_modified"]))
+    state["last_modified"] = _canonical_timestamp(state["last_modified"])
     return state
 
 
 def _wire_event(event):
     """Convert the cursor's unpacked JSON into the client engine's change envelope."""
     data = jsonable_encoder(event)
+    data["timestamp"] = _canonical_timestamp(event["timestamp"])
+    if event.get("server_timestamp") is not None:
+        data["server_timestamp"] = _canonical_timestamp(event["server_timestamp"])
     data["payload"] = json.dumps(data["payload"])
     return SyncLogEntry.model_validate(data).model_dump(mode="json")
 
@@ -596,7 +611,7 @@ def test_inplace_version_emits_one_replayable_metadata_change(version_store, met
         ]
         wire_change = _wire_event(events[0])
         state = _version_state(db, result["uuid"])
-        assert state["last_modified"] == datetime.fromisoformat(wire_change["timestamp"])  # nosec B101
+        assert state["last_modified"] == wire_change["timestamp"]  # nosec B101
         assert state["client_id"] == "401"
         assert state["safe_metadata"] == events[0]["payload"]["safe_metadata"]
         assert (state["doi"], state["pmid"], state["pmcid"], state["arxiv_id"], state["s2_paper_id"]) == (
