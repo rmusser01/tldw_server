@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.config_sections.rag import (
     contextual_defaults,
     resolve_default_llm_model,
     resolve_default_llm_provider,
+    resolve_rag_llm_settings,
 )
 from tldw_Server_API.app.core.config_sections.redis import resolve_redis_url
 from tldw_Server_API.app.core.config_sections.types import ConfigParserLike
@@ -59,7 +60,6 @@ from tldw_Server_API.app.core.testing import (
     is_test_mode,
     is_truthy,
 )
-from tldw_Server_API.app.core.Utils.provider_identity import canonical_provider_name
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.config_sections import ConfigSections
@@ -4336,23 +4336,6 @@ def _build_and_log_configs(
         chat_dict_replacement_strategy = config_parser_object.get('Chat-Dictionaries', 'chat_dictionary_replacement_strategy', fallback='character_lore_first')
         chat_dict_max_tokens = config_parser_object.get('Chat-Dictionaries', 'chat_dictionary_max_tokens', fallback='1000')
         default_rag_prompt = config_parser_object.get('Chat-Dictionaries', 'default_rag_prompt', fallback='')
-        configured_rag_provider = (
-            config_parser_object.get('RAG', 'default_llm_provider', fallback=None)
-            if config_parser_object.has_section('RAG') else None
-        )
-        resolved_rag_provider = resolve_default_llm_provider(config_parser_object, env=env)
-        rag_default_llm_provider = resolved_rag_provider.value
-        resolved_rag_model = resolve_default_llm_model(config_parser_object, env=env)
-        rag_default_llm_model = resolved_rag_model.value
-        if (
-            resolved_rag_provider.source == "env"
-            and resolved_rag_model.source != "env"
-            and canonical_provider_name(str(configured_rag_provider or "").strip() or default_api)
-            != canonical_provider_name(rag_default_llm_provider)
-        ):
-            # Preserve model/provider provenance before environment merging loses it.
-            # Generation resolves the selected provider's own configured model.
-            rag_default_llm_model = None
 
         # Auto-Save Values
         save_character_chats = config_parser_object.get('Auto-Save', 'save_character_chats', fallback='False')
@@ -5415,8 +5398,7 @@ def _build_and_log_configs(
                 'save_rag_chats': save_rag_chats,
             },
             'default_api': default_api,
-            'RAG_DEFAULT_LLM_PROVIDER': rag_default_llm_provider,
-            'RAG_DEFAULT_LLM_MODEL': rag_default_llm_model,
+            **resolve_rag_llm_settings(config_parser_object, env, default_api),
             'local_api_timeout': local_api_timeout,
             'STT_Settings': {
                 'default_stt_provider': default_stt_provider,

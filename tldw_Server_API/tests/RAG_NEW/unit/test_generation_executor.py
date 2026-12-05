@@ -913,11 +913,14 @@ async def test_grader_error_result_preserves_runtime_trust_state(
             "verification_available": False,
         }
     elif stage == "document":
-        assert result.method == "llm_heuristic"  # nosec B101
-        assert result.metadata == {}  # nosec B101
+        assert result.method == "score_fallback"  # nosec B101
+        assert result.metadata == {"error": "invalid_verdict", "verification_available": False}  # nosec B101
     else:
         assert result.method == "error_fallback"  # nosec B101
-        assert result.metadata == {"parse_error": True}  # nosec B101
+        expected_metadata = {"parse_error": True}
+        if stage == "groundedness":
+            expected_metadata["verification_available"] = False
+        assert result.metadata == expected_metadata  # nosec B101
     assert "private-provider-detail" not in str(result)  # nosec B101
     assert pool.active_count == 0  # nosec B101
     assert release_count == 1  # nosec B101 - one admitted call, one release

@@ -201,6 +201,12 @@ Built-in profiles:
 
 When changing profile defaults, check both the direct helpers in `profiles.py` and endpoint application in `rag_unified.py`. The public schema currently constrains `rag_profile` to `fast`, `balanced`, and `accuracy`, so exposing `production`, `research`, or `cheap` through the request model is a separate API compatibility decision.
 
+### Grading provider and verdicts
+
+The document relevance, groundedness and utility graders select the request override, then their stage settings in `[RAG]`, then the RAG default, then the system provider. Models follow the selected provider. An unset model lets that provider choose its own default.
+
+Document filtering requires both a positive verdict and a score at or above the threshold. Rejected documents contribute zero to the mean that triggers query rewriting. An unusable verdict follows `grading_fallback_to_score` and marks verification unavailable. The pipeline's existing all-filtered fallback records `fallback_to_original` if it keeps the original documents. A malformed groundedness judgment reports unavailable verification and zero confidence. A timeout retains its distinct timeout marker.
+
 ## Testing Guide
 
 Use the project virtual environment before running Python tests:
