@@ -3829,12 +3829,16 @@ def _maybe_trigger_character_memory_extraction(
     provider = extraction_cfg.get("provider") or "openai"
     model = extraction_cfg.get("model")
 
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
+
+    @owns_chacha_checkouts(independent=True)
     def _run_extraction() -> None:
         from tldw_Server_API.app.api.v1.endpoints.character_memory import (
             get_or_create_character_persona_profile,
         )
         from tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction import (
             extract_character_memories,
+            persist_extracted_memories,
         )
 
         try:
@@ -3842,8 +3846,7 @@ def _maybe_trigger_character_memory_extraction(
             existing = db.list_persona_memory_entries(
                 user_id=user_id, persona_id=persona_id, include_archived=True, include_deleted=False, limit=1000,
             )
-            messages = db.get_messages_for_conversation(chat_id, limit=50, offset=0) or []
-            messages = [m for m in messages if not m.get("deleted")]
+            messages = db.get_recent_memory_messages(chat_id, 50, conversation_client_id=conversation["client_id"])
             if not messages:
                 return
 
@@ -3855,25 +3858,13 @@ def _maybe_trigger_character_memory_extraction(
                 api_endpoint=provider,
                 model=model,
             )
-            for mem in extraction.unique:
-                try:
-                    db.add_persona_memory_entry({
-                        "persona_id": persona_id,
-                        "user_id": user_id,
-                        "memory_type": mem["category"],
-                        "content": mem["content"],
-                        "salience": mem["salience"],
-                        "source_conversation_id": chat_id,
-                    })
-                except Exception as exc:
-                    logger.debug("Failed to persist auto-extracted memory: {}", exc)
-            if extraction.unique:
-                logger.info(
-                    "Auto-extracted {} character memories for chat {} (char={})",
-                    len(extraction.unique), chat_id, char_name,
-                )
+            saved = persist_extracted_memories(
+                db, extraction.unique, user_id=user_id, persona_id=persona_id, chat_id=chat_id,
+            )
+            if saved:
+                logger.info("Auto-extracted {} character memories for chat {} (char={})", len(saved), chat_id, char_name)
         except Exception as exc:
-            logger.warning("Background character memory extraction failed: {}", exc)
+            logger.warning("Background character memory extraction failed ({})", type(exc).__name__)
 
     background_tasks.add_task(_run_extraction)
 
