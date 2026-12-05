@@ -1513,12 +1513,8 @@ async def process_audiobook_job(
                 chapter_title = chapter.title or f"Chapter {chapter.index + 1}"
                 chapter_titles.append(chapter_title)
 
-                if effective_per_chapter:
-                    base_filename = f"{chapter_prefix}_audio.{base_format}"
-                    base_path = outputs_dir / base_filename
-                else:
-                    base_filename = f"{chapter_prefix}_audio_tmp.{base_format}"
-                    base_path = temp_outputs_dir / base_filename
+                base_filename = f"{chapter_prefix}_audio{'' if effective_per_chapter else '_tmp'}.{base_format}"
+                base_path = (outputs_dir if effective_per_chapter else temp_outputs_dir) / base_filename
 
                 max_chars = _get_chapter_chunk_max_chars()
                 segments = (

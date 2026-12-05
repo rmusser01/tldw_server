@@ -1266,6 +1266,8 @@ async def export_subtitles(
     metadata: dict[str, object] = {}
     if alignment_meta:
         metadata.update(alignment_meta)
+        metadata.pop("download_filename", None)
+        metadata.pop("original_title", None)
     if request.metadata:
         metadata.update(request.metadata)
     if request.project_id and "project_id" not in metadata:
