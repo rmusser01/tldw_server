@@ -50,7 +50,9 @@ describe("NotesManagerPage task activity notice", () => {
       />
     )
 
-    expect(screen.getByTestId("notes-task-activity-notice")).toHaveTextContent(
+    const notice = screen.getByTestId("notes-task-activity-notice")
+    expect(notice).toHaveClass("text-caption")
+    expect(notice).toHaveTextContent(
       "agent-1 via notes.tasks.set_status changed 1 task in Task note."
     )
 
