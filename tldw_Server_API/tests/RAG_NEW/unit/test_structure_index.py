@@ -538,13 +538,15 @@ def mounted_reprocess_client(db):
 
 
 def test_mounted_reprocess_replaces_full_structure_and_rolls_back_failed_index(structure_store, monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints.media import reprocess
     from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 
     db = structure_store
     mid = ingest(db, [span(0, 21, ["Before"])])
     result = [span(0, 18, ["First"], text="replacement body")]
-    monkeypatch.setattr(reprocess._Chunking, "improved_chunking_process", lambda *_args, **_kwargs: result)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chunking.improved_chunking_process",
+        lambda *_args, **_kwargs: result,
+    )
     request = {"perform_chunking": True, "chunk_method": "sentences", "chunk_size": 10, "generate_embeddings": False}
     url = f"/api/v1/media/{mid}/reprocess"
     with mounted_reprocess_client(db) as http:
