@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories import (
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_repository import (
     MediaLookupRepository,
+    bounded_media_page_size,
     visible_trash_filter,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository import (
@@ -684,6 +685,7 @@ def get_paginated_files(
     results_per_page: int = 50,
 ) -> tuple[list[dict[str, Any]], int, int, int]:
     """Return paginated active media rows using the database's native list method."""
+    results_per_page = bounded_media_page_size(results_per_page)
     db_instance = unwrap_media_database_like(db)
     if is_media_database_like(db_instance):
         return MediaLookupRepository.from_legacy_db(db_instance).paginated_files(
@@ -804,6 +806,7 @@ def get_paginated_trash_files(
     search: str | None = None,
 ) -> tuple[list[dict[str, Any]], int, int, int]:
     """Return paginated trashed media rows using the database's native list method."""
+    results_per_page = bounded_media_page_size(results_per_page)
     db_instance = unwrap_media_database_like(db)
     if is_media_database_like(db_instance):
         return MediaLookupRepository.from_legacy_db(db_instance).paginated_trash(
