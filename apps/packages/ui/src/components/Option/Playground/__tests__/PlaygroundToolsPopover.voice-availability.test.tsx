@@ -138,6 +138,16 @@ describe("PlaygroundToolsPopover voice availability", () => {
       name: "Voice settings"
     })
 
+    expect(screen.getByText("Images")).toHaveClass("text-label")
+    expect(screen.getByText("Web search")).toHaveClass("text-label")
+    expect(screen.getByRole("button", { name: "Advanced" })).toHaveClass("text-label")
+    expect(voiceSettingsButton.closest(".text-body")).toBeInTheDocument()
+    expect(
+      screen.getByText("Web search is unavailable on this server.")
+    ).toHaveClass("text-caption")
+    expect(
+      screen.getByTestId("voice-settings-fields").closest(".text-caption")
+    ).toBeInTheDocument()
     expect(voiceSettingsButton).toBeDisabled()
     expect(screen.getByTestId("voice-tooltip")).toHaveAttribute(
       "data-title",
