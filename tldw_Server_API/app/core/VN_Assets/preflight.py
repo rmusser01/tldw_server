@@ -2,6 +2,8 @@
 
 from collections.abc import Sequence
 
+from loguru import logger
+
 from tldw_Server_API.app.core.config import route_enabled
 from tldw_Server_API.app.core.Image_Generation.adapter_registry import get_registry
 from tldw_Server_API.app.core.Image_Generation.config import get_image_generation_config, resolve_image_generation_model
@@ -9,13 +11,16 @@ from tldw_Server_API.app.core.Image_Generation.listing import list_image_models_
 from tldw_Server_API.app.core.Image_Generation.request_validation import validate_image_generation_request
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.VN_Assets.recipe import requested_generation_dimensions
+from tldw_Server_API.app.core.VN_Assets.storage import registered_pack_storage
 from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import (
     VNAssetGenerationPreflightResponse,
     VNAssetGenerationStorage,
+    VNAssetItemResponse,
     VNAssetPackResponse,
     VNAssetSlotPreflight,
     VNAssetSlotResponse,
 )
+from tldw_Server_API.app.services import storage_quota_service
 from tldw_Server_API.app.services.worker_startup_policy import worker_route_default
 
 
@@ -91,3 +96,33 @@ def generation_preflight(
             unknown_output_count=unknown_output_count,
         ),
     )
+
+
+async def populate_preflight_storage(
+    preflight: VNAssetGenerationPreflightResponse,
+    items: Sequence[VNAssetItemResponse],
+    *,
+    owner_user_id: int,
+    pack_id: int,
+) -> VNAssetGenerationPreflightResponse:
+    """Populate advisory storage usage and quota fields on a preflight response."""
+    storage = preflight.storage
+    has_registered_items = any(item.generated_file_id is not None for item in items)
+    estimate = storage.estimated_output_bytes
+    if not has_registered_items:
+        storage.registered_bytes = storage.approved_bytes = 0
+    try:
+        if has_registered_items or (estimate and storage.unknown_output_count == 0):
+            storage_service = await storage_quota_service.get_storage_service()
+            if has_registered_items:
+                files_repo = await storage_service.get_generated_files_repo()
+                storage.registered_bytes, storage.approved_bytes = await registered_pack_storage(
+                    files_repo, items, owner_user_id=owner_user_id,
+                )
+            if estimate and storage.unknown_output_count == 0:
+                storage.estimate_fits_quota, _ = await storage_service.check_combined_quota(
+                    owner_user_id, estimate,
+                )
+    except Exception as exc:
+        logger.warning("VN storage preflight unavailable for pack {} ({})", pack_id, type(exc).__name__)
+    return preflight

@@ -9,8 +9,8 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.endpoints import vn_assets
 from tldw_Server_API.app.api.v1.endpoints.vn_assets import router as vn_assets_router
+from tldw_Server_API.app.services import storage_quota_service
 from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
     VNAssetBulkReviewRequest,
     VNAssetCleanupRequest,
@@ -272,7 +272,7 @@ def test_generation_preflight_reports_owned_storage_and_advisory_estimate(
     storage = AsyncMock(
         return_value=SimpleNamespace(get_generated_files_repo=AsyncMock(return_value=files), check_combined_quota=quota),
     )
-    monkeypatch.setattr(vn_assets, "get_storage_service", storage)
+    monkeypatch.setattr(storage_quota_service, "get_storage_service", storage)
 
     response = client.get(f"/api/v1/vn/vn-assets/packs/{pack.id}/generation/preflight")
 
@@ -301,7 +301,7 @@ def test_generation_preflight_keeps_estimate_when_storage_is_unavailable(
         pack.id, VNAssetSlotCreate(asset_type="sprite", slot_key="neutral", width=320, height=256, variant_count=1),
     )
     service.repo.create_item(pack_id=pack.id, slot_id=slot.id, generated_file_id=101)
-    monkeypatch.setattr(vn_assets, "get_storage_service", AsyncMock(side_effect=OSError("unavailable")))
+    monkeypatch.setattr(storage_quota_service, "get_storage_service", AsyncMock(side_effect=OSError("unavailable")))
 
     response = client.get(f"/api/v1/vn/vn-assets/packs/{pack.id}/generation/preflight")
 
@@ -330,7 +330,7 @@ def test_generation_preflight_checks_ownership_before_reading_configuration(
     registry = Mock()
     monkeypatch.setattr(preflight, "get_registry", registry)
     storage = AsyncMock()
-    monkeypatch.setattr(vn_assets, "get_storage_service", storage)
+    monkeypatch.setattr(storage_quota_service, "get_storage_service", storage)
     pack = service.create_pack(VNAssetPackCreate(title="Private", primary_character_id=character_id))
     current_user_id["value"] = 43
     response = client.get(f"/api/v1/vn/vn-assets/packs/{pack.id}/generation/preflight")
