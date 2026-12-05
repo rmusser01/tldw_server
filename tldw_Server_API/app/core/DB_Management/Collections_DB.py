@@ -5954,7 +5954,7 @@ class CollectionsDatabase:
         total = int(self.backend.execute(cq, tuple(params)).scalar or 0)
         sq = (
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
-            f"FROM outputs WHERE {where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?"
+            f"FROM outputs WHERE {where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
         )
         rows = self.backend.execute(sq, tuple(params + [limit, offset])).rows
         return [CollectionsDatabase.OutputArtifactRow(**row) for row in rows], total
