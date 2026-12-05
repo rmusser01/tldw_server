@@ -81,6 +81,50 @@ def test_write_only_fresh_filters_rotate_preserve_rows_and_open_readers(tmp_path
     assert list(tmp_path.glob("audit.db.*.archive*")) == archives
 
 
+def test_short_retention_oversized_db_archives_again_after_rows_age_out(tmp_path):
+    path = tmp_path / "audit.db"
+    now = datetime.now()
+
+    auditor = sf.SecurityAuditor(str(path), max_size_mb=0, max_age_days=7, rotation_check_interval=86400)
+    for name in ("recent", "past7"):
+        view(auditor, name)
+    with closing(sqlite3.connect(path)) as con, con:
+        for name, age in [("recent", 3), ("past7", 10)]:
+            con.execute(
+                "UPDATE audit_log SET timestamp=?,created_at=? WHERE resource=?",
+                ((now - timedelta(days=age)).isoformat(), 100 + age, name),
+            )
+
+    # First rotation archives before removing rows older than 7 days.
+    view(sf.SecurityAuditor(str(path), max_size_mb=0, max_age_days=7, rotation_check_interval=0), "first")
+    first_archives = set(tmp_path.glob("audit.db.*.archive*"))
+    assert len(first_archives) == 1
+    assert set(events(path)) == {"recent", "first"}
+
+    # Immediate re-check with only rows under 7 days old does not rotate again.
+    view(sf.SecurityAuditor(str(path), max_size_mb=0, max_age_days=7, rotation_check_interval=0), "still-fresh")
+    assert set(tmp_path.glob("audit.db.*.archive*")) == first_archives
+
+    # Age prior rows to 12 days (> 7 days, still < 30 days): maintenance must
+    # archive them before deleting under max_age_days=7.
+    with closing(sqlite3.connect(path)) as con, con:
+        con.execute(
+            "UPDATE audit_log SET timestamp=?",
+            ((now - timedelta(days=12)).isoformat(),),
+        )
+    view(sf.SecurityAuditor(str(path), max_size_mb=0, max_age_days=7, rotation_check_interval=0), "second")
+    all_archives = set(tmp_path.glob("audit.db.*.archive*"))
+    assert len(all_archives) == 2
+    (second_archive,) = all_archives - first_archives
+    if second_archive.suffix == ".gz":
+        extracted = tmp_path / "second_archive.db"
+        with gzip.open(second_archive, "rb") as src, extracted.open("wb") as out:
+            shutil.copyfileobj(src, out)
+        second_archive = extracted
+    assert set(events(second_archive)) == {"recent", "first", "still-fresh", "second"}
+    assert set(events(path)) == {"second"}
+
+
 def test_fresh_auditors_apply_the_interval_to_write_only_traffic(tmp_path, monkeypatch):
     path = tmp_path / "audit.db"
     seed(path)
