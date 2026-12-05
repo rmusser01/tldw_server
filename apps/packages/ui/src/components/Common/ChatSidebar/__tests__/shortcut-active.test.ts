@@ -27,4 +27,3 @@ describe("isSidebarShortcutRouteActive", () => {
     expect(isSidebarShortcutRouteActive("/media/", "/media/#content")).toBe(true)
   })
 })
-

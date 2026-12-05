@@ -24,4 +24,3 @@ export const isSidebarShortcutRouteActive = (
 
   return current === target || current.startsWith(`${target}/`)
 }
-

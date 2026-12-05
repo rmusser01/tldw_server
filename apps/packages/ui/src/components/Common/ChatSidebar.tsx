@@ -254,8 +254,7 @@ export function ChatSidebar({
               source: (activeServerChatId ? "server" : "local") as
                 | "server"
                 | "local",
-              title: activeServerChatTitle || undefined,
-              updatedAt: Date.now()
+              title: activeServerChatTitle || undefined
             }
           ]
         : []
