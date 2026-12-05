@@ -4,6 +4,7 @@ import asyncio
 import json
 import multiprocessing
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -493,3 +494,163 @@ async def test_concurrent_publication_into_empty_destination_is_rechecked_under_
         resume.set()
     assert await first == str(destination)  # nosec B101
     assert calls == ["harbor/demo"]  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_unnormalized_save_directory_rejects_models_root_without_creating_stray_dirs(tmp_path):
+    mgr = manager(tmp_path)
+    calls = []
+    fake_provider(mgr, calls)
+    with pytest.raises(ModelDownloadError, match="allowed directories"):
+        await mgr.download_model("huggingface", "harbor/demo", save_directory="foo/..")
+    assert calls == []  # nosec B101
+    assert not (tmp_path / "foo").exists()  # nosec B101
+    assert list(tmp_path.iterdir()) == []  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_unnormalized_nested_save_directory_canonicalizes_destination_and_lock_scope(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Infrastructure import distributed_lock
+
+    first, second = manager(tmp_path), manager(tmp_path)
+    entered, release, contended = threading.Event(), threading.Event(), threading.Event()
+    first_calls, second_calls = [], []
+    fake_provider(first, first_calls, entered=entered, release=release)
+    fake_provider(second, second_calls)
+
+    original_acquire = distributed_lock._acquire_platform_file_lock
+
+    def observe_contention(fd):
+        try:
+            return original_acquire(fd)
+        except OSError:
+            contended.set()
+            raise
+
+    monkeypatch.setattr(distributed_lock, "_acquire_platform_file_lock", observe_contention)
+
+    pending_first = asyncio.create_task(
+        first.download_model("huggingface", "harbor/demo", save_directory="target/sub/..")
+    )
+    pending_second = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)  # nosec B101
+        assert not (tmp_path / "target" / "sub").exists()  # nosec B101
+        pending_second = asyncio.create_task(
+            second.download_model("huggingface", "harbor/demo", save_directory="target")
+        )
+        assert await asyncio.to_thread(contended.wait, 5)  # nosec B101
+    finally:
+        release.set()
+    saved_first = Path(await pending_first)
+    saved_second = Path(await pending_second)
+    expected = (tmp_path / "target").resolve()
+    assert saved_first == expected  # nosec B101
+    assert saved_second == expected  # nosec B101
+    assert not (tmp_path / "target" / "sub").exists()  # nosec B101
+    assert first_calls == ["harbor/demo"]  # nosec B101
+    assert second_calls == []  # nosec B101
+    assert (expected / "model.safetensors").read_text() == "harbor/demo"  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_symlink_save_directory_preserves_symlink_for_allowlist_and_ownership_checks(tmp_path):
+    models_dir = tmp_path / "models"
+    outside_dir = tmp_path / "outside"
+    models_dir.mkdir()
+    outside_dir.mkdir()
+    real_target = models_dir / "real_target"
+    real_target.mkdir()
+    (real_target / "notes.txt").write_text("keep")
+
+    outside_link = models_dir / "outside_link"
+    outside_link.symlink_to(outside_dir)
+    inside_link = models_dir / "inside_link"
+    inside_link.symlink_to(real_target)
+
+    mgr = manager(models_dir)
+    calls = []
+    fake_provider(mgr, calls)
+
+    with pytest.raises(ModelDownloadError, match="allowed directories"):
+        await mgr.download_model("huggingface", "harbor/demo", save_directory="outside_link")
+    with pytest.raises(ModelDownloadError, match="occupied"):
+        await mgr.download_model("huggingface", "harbor/demo", save_directory="inside_link")
+    assert calls == []  # nosec B101
+    assert files_in(real_target) == {"notes.txt": b"keep"}  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_download_waiting_on_file_lock_aborts_promptly(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Infrastructure import distributed_lock
+
+    first, second = manager(tmp_path), manager(tmp_path)
+    entered, release, contended = threading.Event(), threading.Event(), threading.Event()
+    first_calls, second_calls = [], []
+    fake_provider(first, first_calls, entered=entered, release=release)
+    fake_provider(second, second_calls)
+
+    original_acquire = distributed_lock._acquire_platform_file_lock
+
+    def observe_contention(fd):
+        try:
+            return original_acquire(fd)
+        except OSError:
+            contended.set()
+            raise
+
+    monkeypatch.setattr(distributed_lock, "_acquire_platform_file_lock", observe_contention)
+
+    holder = asyncio.create_task(first.download_model("huggingface", "harbor/demo", save_directory="chosen"))
+    waiter = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)  # nosec B101
+        waiter = asyncio.create_task(second.download_model("huggingface", "prairie/demo", save_directory="chosen"))
+        assert await asyncio.to_thread(contended.wait, 5)  # nosec B101
+
+        started = time.monotonic()
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(waiter, timeout=2.0)
+        assert time.monotonic() - started < 2.0  # nosec B101
+        assert not holder.done()  # nosec B101
+        assert second_calls == []  # nosec B101
+    finally:
+        release.set()
+        if waiter is not None:
+            await asyncio.gather(waiter, return_exceptions=True)
+
+    saved = Path(await holder)
+    assert saved == (tmp_path / "chosen").resolve()  # nosec B101
+    assert (saved / "model.safetensors").read_text() == "harbor/demo"  # nosec B101
+    assert first_calls == ["harbor/demo"]  # nosec B101
+
+
+def test_precancelled_publish_skips_mkdir_and_releases_lock_if_cancelled_on_acquire(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
+    from tldw_Server_API.app.core.Local_LLM.huggingface_model_store import _acquire_publish_lock, publish_model
+
+    cancelled = threading.Event()
+    cancelled.set()
+    nested_destination = tmp_path / "nested" / "chosen"
+    publish_model("harbor/demo", nested_destination, cancelled, lambda: pytest.fail("provider must not load"))
+    assert not (tmp_path / "nested").exists()  # nosec B101
+    assert list(tmp_path.iterdir()) == []  # nosec B101
+
+    race_cancel = threading.Event()
+    lock_path = tmp_path / ".tldw-hf-race.lock"
+    original_acquire = FileLock.acquire
+
+    def acquire_then_cancel(self):
+        acquired = original_acquire(self)
+        race_cancel.set()
+        return acquired
+
+    monkeypatch.setattr(FileLock, "acquire", acquire_then_cancel)
+    with _acquire_publish_lock(lock_path, race_cancel) as acquired:
+        assert acquired is False  # nosec B101
+    monkeypatch.setattr(FileLock, "acquire", original_acquire)
+
+    probe = FileLock(lock_path, timeout=0)
+    assert probe.acquire() is True  # nosec B101
+    probe.release()

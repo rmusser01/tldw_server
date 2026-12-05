@@ -7,16 +7,30 @@ import json
 import os
 import re
 import tempfile
+import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Event
 
-from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock, LockAcquisitionError
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import ModelDownloadError
 
 _MANIFEST = ".tldw-hf-install.json"
 _STAGE_PREFIX = ".tldw-hf-stage-"
+_LOCK_TIMEOUT_SECONDS = 60.0
+_LOCK_POLL_INTERVAL_SECONDS = 0.1
+
+
+def canonicalize_destination(path: Path) -> Path:
+    """Resolve a destination path lexically and through symlinks while preserving a final symlink."""
+    try:
+        if path.is_symlink():
+            return path.parent.resolve() / path.name
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ModelDownloadError("Model save path must resolve under allowed directories.") from exc
 
 
 def default_directory(root: Path, source: str) -> Path:
@@ -125,6 +139,39 @@ def _reuse_destination(source: str, destination: Path) -> bool:
     return False
 
 
+@contextmanager
+def _acquire_publish_lock(
+    lock_path: Path,
+    cancelled: Event,
+    *,
+    timeout: float = _LOCK_TIMEOUT_SECONDS,
+    poll_interval: float = _LOCK_POLL_INTERVAL_SECONDS,
+) -> Iterator[bool]:
+    """Acquire a destination FileLock without blocking cancellation for the full lock timeout."""
+    deadline = time.monotonic() + timeout
+    lock = FileLock(lock_path, timeout=0)
+    acquired = False
+    try:
+        while not cancelled.is_set():
+            if lock.acquire():
+                if cancelled.is_set():
+                    lock.release()
+                    break
+                acquired = True
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise LockAcquisitionError(
+                    f"Failed to acquire file lock {lock_path} within {timeout}s"
+                )
+            if cancelled.wait(min(poll_interval, remaining)):
+                break
+        yield acquired
+    finally:
+        if acquired:
+            lock.release()
+
+
 def publish_model(
     source: str,
     destination: Path,
@@ -132,16 +179,21 @@ def publish_model(
     load_classes: Callable,
 ) -> str:
     """Build in an owned sibling directory and expose the complete install with one rename."""
+    if cancelled.is_set():
+        return str(destination)
+    destination = canonicalize_destination(destination)
     if any(part.startswith(_STAGE_PREFIX) for part in destination.parts):
         raise ModelDownloadError("The destination uses a reserved temporary directory.")
     # Only a verified hit is conclusive before taking the lock. Another publisher can fill an empty destination.
     if installed_model(destination) == (True, source):
         return str(destination)
+    if cancelled.is_set():
+        return str(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     lock_key = hashlib.sha256(os.fsencode(unicodedata.normalize("NFC", destination.name).casefold())).hexdigest()
     lock_path = destination.parent / f".tldw-hf-{lock_key}.lock"
-    with FileLock(lock_path):
-        if cancelled.is_set() or _reuse_destination(source, destination):
+    with _acquire_publish_lock(lock_path, cancelled) as acquired:
+        if not acquired or cancelled.is_set() or _reuse_destination(source, destination):
             return str(destination)
         with tempfile.TemporaryDirectory(prefix=_STAGE_PREFIX, dir=destination.parent) as temporary:
             staged = Path(temporary)

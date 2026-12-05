@@ -12,7 +12,12 @@ from typing import Any, Optional
 from loguru import logger
 
 from tldw_Server_API.app.core.Local_LLM import handler_utils
-from tldw_Server_API.app.core.Local_LLM.huggingface_model_store import default_directory, installed_model, publish_model
+from tldw_Server_API.app.core.Local_LLM.huggingface_model_store import (
+    canonicalize_destination,
+    default_directory,
+    installed_model,
+    publish_model,
+)
 from tldw_Server_API.app.core.Local_LLM.LLM_Base_Handler import BaseLLMHandler
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import (
     InferenceError,
@@ -175,6 +180,7 @@ class HuggingFaceHandler(BaseLLMHandler):
             self.models_dir / Path(save_directory).expanduser()
             if save_directory else default_directory(self.models_dir, model_identifier)
         )
+        destination = canonicalize_destination(destination)
         if not self._is_path_allowed(destination) or not self._is_path_allowed(destination.parent):
             raise ModelDownloadError("Model save path must resolve under allowed directories.")
         cancelled = Event()
