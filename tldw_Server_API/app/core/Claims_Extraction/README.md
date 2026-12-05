@@ -75,3 +75,24 @@ signals and evidence while an answer is being produced.
   alignment tests close to parser changes.
 - Strict-parse mode should fail loudly for malformed model output; fallback mode
   should remain useful without hiding parser defects in tests.
+
+### Streamed RAG claim overlays
+
+`POST /api/v1/rag/search/stream` accepts `enable_claims`, `claim_extractor`,
+`claim_verifier`, the confidence threshold and the normal evidence/concurrency
+settings. Its optional claims calls use the claims provider/model and the
+request owner's credential runtime. Credentials are resolved on the first admitted
+gateway call. Local-only extraction and verification can run when the cloud
+provider is unavailable. One response shares one claims job budget,
+including APS windows. Provider accounting records the actual gateway calls.
+
+The stream considers the newest two sentence fragments after more than 200
+new characters and at least 0.4 seconds since its last submission. A delimiter
+is a period, exclamation mark or question mark followed by whitespace. Each
+fragment retains its last 4,096 Unicode code points. A long unfinished first
+sentence becomes eligible after its first delimiter. Answer deltas retain
+their original content. While one overlay is running, the latest eligible
+tail replaces queued work. At EOF the stream allows 0.4 seconds for the final
+overlay and reports `claims_timeout` when that opportunity expires.
+Unavailable judgments remain unverified. The response releases credentials
+after any admitted provider work and its usage marking settle.

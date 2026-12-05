@@ -1301,6 +1301,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_retrieval*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_reranker*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_runtime_provider_call.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_stream_claims_tail.py
               tldw_Server_API/tests/RAG_NEW/unit/test_streaming_executor.py
               tldw_Server_API/tests/RAG_NEW/unit/test_two_tier_reranker.py
               tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py
@@ -3068,6 +3069,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_retrieval*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_reranker*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_runtime_provider_call.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_stream_claims_tail.py
               tldw_Server_API/tests/RAG_NEW/unit/test_streaming_executor.py
               tldw_Server_API/tests/RAG_NEW/unit/test_two_tier_reranker.py
               tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py
@@ -4643,6 +4645,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_retrieval*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_reranker*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_runtime_provider_call.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_stream_claims_tail.py
               tldw_Server_API/tests/RAG_NEW/unit/test_streaming_executor.py
               tldw_Server_API/tests/RAG_NEW/unit/test_two_tier_reranker.py
               tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py
@@ -6122,6 +6125,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_retrieval*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_reranker*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_runtime_provider_call.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_stream_claims_tail.py
               tldw_Server_API/tests/RAG_NEW/unit/test_streaming_executor.py
               tldw_Server_API/tests/RAG_NEW/unit/test_two_tier_reranker.py
               tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py
@@ -7592,6 +7596,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_retrieval*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_reranker*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_runtime_provider_call.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_stream_claims_tail.py
               tldw_Server_API/tests/RAG_NEW/unit/test_streaming_executor.py
               tldw_Server_API/tests/RAG_NEW/unit/test_two_tier_reranker.py
               tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py
