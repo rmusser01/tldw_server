@@ -442,6 +442,23 @@ export const Header: React.FC<Props> = ({
             ? startCharacterChat
             : undefined
         }
+        canSaveTemporaryChat={
+          headerActionPolicy.showChatSessionActions &&
+          Boolean(temporaryChat) &&
+          !serverChatId &&
+          (messages?.length ?? 0) > 0
+        }
+        onSaveTemporaryChat={
+          headerActionPolicy.showChatSessionActions
+            ? () => {
+                if (typeof window !== "undefined") {
+                  window.dispatchEvent(
+                    new CustomEvent("tldw:save-temporary-chat")
+                  )
+                }
+              }
+            : undefined
+        }
         activeCharacterName={
           effectiveAssistantState?.kind === "character"
             ? effectiveAssistantState.displayName

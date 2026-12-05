@@ -255,7 +255,8 @@ export const useChatShortcuts = (
       shortcut: configuredShortcuts.newChat,
       action: newChat,
       enabled,
-      description: 'Start new chat'
+      description: 'Start new chat',
+      ignoreIfEditable: true
     }
   ]
 
@@ -387,7 +388,8 @@ export const useQuickChatShortcuts = (
       shortcut: configuredShortcuts.toggleQuickChatHelper,
       action: toggleQuickChatAction,
       enabled,
-      description: 'Toggle Quick Chat Helper'
+      description: 'Toggle Quick Chat Helper',
+      ignoreIfEditable: true
     }
   ]
 

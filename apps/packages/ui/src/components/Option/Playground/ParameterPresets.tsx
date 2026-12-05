@@ -251,7 +251,7 @@ export const ParameterPresetsDropdown: React.FC<Props> = ({
             className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition-colors ${
               currentPreset === preset.key
                 ? "border-primary bg-primary/10 text-primary"
-                : "border-border bg-surface hover:border-primary/50 hover:bg-surface-hover"
+                : "border-border bg-surface hover:border-primary/50 hover:bg-surface2"
             }`}
           >
             <span

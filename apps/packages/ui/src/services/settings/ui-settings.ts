@@ -118,6 +118,12 @@ export const CHAT_MESSAGE_VIEW_SETTING = defineSetting(
     : "transcript"
 )
 
+export const CHAT_DEVELOPER_TOOLS_SETTING = defineSetting(
+  "chatDeveloperTools",
+  false,
+  (value) => coerceBoolean(value, false)
+)
+
 export const CHAT_MESSAGE_OPACITY_SETTING = defineSetting(
   "chatMessageOpacity",
   60,
@@ -400,6 +406,7 @@ const SIDEBAR_SERVER_CHAT_FILTER_VALUES = [
   "all",
   "character",
   "non_character",
+  "archived",
   "trash"
 ] as const
 export type SidebarServerChatFilterValue =
@@ -648,7 +655,8 @@ const coerceSidebarShortcutSelection = (
   const legacyMap: Record<string, SidebarShortcutId> = {
     knowledge: "knowledge-qa",
     "multi-item": "multi-item-review",
-    "moderation-playground": "moderation-rules"
+    "moderation-playground": "moderation-rules",
+    "chat-workspace": "chat"
   }
   const unique = new Set<SidebarShortcutId>()
   for (const entry of value) {

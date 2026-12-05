@@ -27,6 +27,7 @@ class ACPStreamClient:
     send_bytes: Callable[[bytes], Awaitable[None]]
     rpc_timeout_sec: float | None = None
     max_buffer_bytes: int = ACP_STREAM_BUFFER_MAX_BYTES
+    max_concurrent_requests: int = 32
     _request_handler: RequestHandler | None = None
     _notification_handler: NotificationHandler | None = None
 
@@ -35,6 +36,7 @@ class ACPStreamClient:
             self.rpc_timeout_sec = ACP_DEFAULT_RPC_TIMEOUT_SECONDS
         self._pending: dict[str, asyncio.Future] = {}
         self._response_observers: dict[str, Callable[[], None]] = {}
+        self._request_tasks: dict[str, asyncio.Task[None]] = {}
         self._next_id = 1
         self._write_lock = asyncio.Lock()
         self._buffer = bytearray()
@@ -56,6 +58,12 @@ class ACPStreamClient:
 
     async def close(self) -> None:
         self._running = False
+        tasks = list(self._request_tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._request_tasks.clear()
         self._drain_pending("ACP connection closed")
 
     async def call(
@@ -123,10 +131,13 @@ class ACPStreamClient:
             self._drain_pending("ACP stream buffer exceeded limit")
             raise ACPResponseError("ACP stream buffer exceeded limit")
         self._buffer.extend(data)
+        spawned_request = False
         while True:
             try:
                 idx = self._buffer.index(b"\n")
             except ValueError:
+                if spawned_request:
+                    await asyncio.sleep(0)
                 return
             line = bytes(self._buffer[:idx]).strip()
             del self._buffer[: idx + 1]
@@ -150,7 +161,20 @@ class ACPStreamClient:
                 await self._handle_notification(msg)
                 continue
             if msg.method and msg.id is not None:
-                await self._handle_request(msg)
+                if len(self._request_tasks) >= max(1, int(self.max_concurrent_requests)):
+                    await self._send_error(msg.id, -32001, "runner overloaded")
+                    continue
+                task_key = f"{msg.method}:{msg.id}:{id(msg)}"
+                task = asyncio.create_task(self._handle_request(msg))
+                self._request_tasks[task_key] = task
+                spawned_request = True
+
+                def _cleanup_request_task(done: asyncio.Task[None], key: str = task_key) -> None:
+                    self._request_tasks.pop(key, None)
+                    if not done.cancelled() and done.exception() is not None:
+                        logger.warning("ACP stream request task failed: {}", done.exception())
+
+                task.add_done_callback(_cleanup_request_task)
                 continue
 
             if msg.id is not None:

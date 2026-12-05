@@ -51,10 +51,13 @@ type Session struct {
 	runErr       <-chan error
 	promptMu     sync.Mutex
 	activePrompt *sessionPromptOperation
+	nextGen      int64
 	closed       bool
 }
 
 type sessionPromptOperation struct {
+	attemptID         string
+	generation        int64
 	ctx               context.Context
 	cancel            context.CancelFunc
 	done              chan struct{}
@@ -73,6 +76,22 @@ func (s *Session) cancelPrompt() {
 	if s.activePrompt != nil {
 		s.activePrompt.cancel()
 	}
+}
+
+func (s *Session) cancelPromptMatching(attemptID string, generation int64) bool {
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	if s.activePrompt == nil {
+		return false
+	}
+	if generation > 0 && s.activePrompt.generation != generation {
+		return false
+	}
+	if attemptID != "" && s.activePrompt.attemptID != "" && s.activePrompt.attemptID != attemptID {
+		return false
+	}
+	s.activePrompt.cancel()
+	return true
 }
 
 // Linearize the last authority check with the synchronous local effect. Never
@@ -136,6 +155,8 @@ func (r *Runner) handleUpstreamRequest(msg *RPCMessage) (*RPCResponse, error) {
 		return r.handleSessionPrompt(msg)
 	case "session/cancel":
 		return r.handleSessionCancel(msg)
+	case "session/steer", "session/redirect":
+		return r.handleSessionControlForward(msg)
 	case "session/close", "_tldw/session/close":
 		return r.handleSessionClose(msg)
 	case "session/load":
@@ -298,11 +319,16 @@ func (r *Runner) handleSessionNew(msg *RPCMessage) (*RPCResponse, error) {
 		},
 	}
 
-	initResp, err := downstream.Call(context.Background(), "initialize", initParams)
+	initCtx, initCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer initCancel()
+	initResp, err := downstream.Call(initCtx, "initialize", initParams)
 	if err != nil {
+		r.terminateProcess(cmd)
+		downstream.markClosed(err)
 		return NewErrorResponse(msg.ID, ErrInternal, fmt.Sprintf("downstream initialize failed: %v", err)), nil
 	}
 	if initResp != nil && initResp.Error != nil {
+		r.terminateProcess(cmd)
 		return &RPCResponse{JSONRPC: JSONRPCVersion, ID: msg.ID, Error: initResp.Error}, nil
 	}
 	if initResp != nil && initResp.Result != nil {
@@ -319,11 +345,16 @@ func (r *Runner) handleSessionNew(msg *RPCMessage) (*RPCResponse, error) {
 
 	downstreamParams, err := stripSessionRoutingParams(msg.Params)
 	if err != nil {
+		r.terminateProcess(cmd)
 		return NewErrorResponse(msg.ID, ErrInvalidParams, "invalid session/new params"), nil
 	}
 
-	resp, err := downstream.CallRaw(context.Background(), "session/new", downstreamParams)
+	newCtx, newCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer newCancel()
+	resp, err := downstream.CallRaw(newCtx, "session/new", downstreamParams)
 	if err != nil {
+		r.terminateProcess(cmd)
+		downstream.markClosed(err)
 		return NewErrorResponse(msg.ID, ErrInternal, fmt.Sprintf("downstream session/new failed: %v", err)), nil
 	}
 	if resp.Error != nil {
@@ -360,7 +391,9 @@ func stripSessionRoutingParams(raw json.RawMessage) (json.RawMessage, error) {
 }
 
 type sessionPromptParams struct {
-	SessionID string `json:"sessionId"`
+	SessionID  string `json:"sessionId"`
+	AttemptID  string `json:"attemptId,omitempty"`
+	Generation int64  `json:"generation,omitempty"`
 }
 
 func (r *Runner) handleSessionPrompt(msg *RPCMessage) (*RPCResponse, error) {
@@ -382,8 +415,21 @@ func (r *Runner) handleSessionPrompt(msg *RPCMessage) (*RPCResponse, error) {
 		session.promptMu.Unlock()
 		return NewErrorResponse(msg.ID, ErrInvalidReq, "session prompt already active"), nil
 	}
+	session.nextGen++
+	gen := params.Generation
+	if gen <= 0 {
+		gen = session.nextGen
+	} else if gen > session.nextGen {
+		session.nextGen = gen
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	operation := &sessionPromptOperation{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	operation := &sessionPromptOperation{
+		attemptID:  params.AttemptID,
+		generation: gen,
+		ctx:        ctx,
+		cancel:     cancel,
+		done:       make(chan struct{}),
+	}
 	session.activePrompt = operation
 	session.promptMu.Unlock()
 	go func() {
@@ -422,8 +468,14 @@ func (r *Runner) handleSessionCancel(msg *RPCMessage) (*RPCResponse, error) {
 	var params sessionPromptParams
 	if err := json.Unmarshal(msg.Params, &params); err == nil {
 		if session := r.getSession(params.SessionID); session != nil {
-			session.cancelPrompt()
-			_ = session.downstream.NotifyRaw("session/cancel", msg.Params)
+			if params.Generation > 0 || params.AttemptID != "" {
+				if session.cancelPromptMatching(params.AttemptID, params.Generation) {
+					_ = session.downstream.NotifyRaw("session/cancel", msg.Params)
+				}
+			} else {
+				session.cancelPrompt()
+				_ = session.downstream.NotifyRaw("session/cancel", msg.Params)
+			}
 		}
 	}
 
@@ -431,6 +483,30 @@ func (r *Runner) handleSessionCancel(msg *RPCMessage) (*RPCResponse, error) {
 		return nil, nil
 	}
 	return NewResultResponse(msg.ID, nil), nil
+}
+
+func (r *Runner) handleSessionControlForward(msg *RPCMessage) (*RPCResponse, error) {
+	var params sessionPromptParams
+	if err := json.Unmarshal(msg.Params, &params); err != nil || params.SessionID == "" {
+		return NewErrorResponse(msg.ID, ErrInvalidParams, "invalid control params"), nil
+	}
+	session := r.getSession(params.SessionID)
+	if session == nil {
+		return NewErrorResponse(msg.ID, ErrInvalidParams, "unknown session"), nil
+	}
+	callCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	resp, err := session.downstream.CallRaw(callCtx, msg.Method, msg.Params)
+	if err != nil {
+		return NewErrorResponse(msg.ID, ErrInternal, fmt.Sprintf("downstream %s failed: %v", msg.Method, err)), nil
+	}
+	if resp != nil && resp.Error != nil {
+		return &RPCResponse{JSONRPC: JSONRPCVersion, ID: msg.ID, Error: resp.Error}, nil
+	}
+	if resp != nil && len(resp.Result) > 0 {
+		return NewResultResponse(msg.ID, json.RawMessage(resp.Result)), nil
+	}
+	return NewResultResponse(msg.ID, map[string]bool{"accepted": true}), nil
 }
 
 func (r *Runner) handleSessionClose(msg *RPCMessage) (*RPCResponse, error) {
@@ -443,7 +519,9 @@ func (r *Runner) handleSessionClose(msg *RPCMessage) (*RPCResponse, error) {
 	if session != nil {
 		session.cancelPrompt()
 		if capabilityEnabled(session.capabilities, "sessionCapabilities", "close") {
-			resp, err := session.downstream.CallRaw(context.Background(), "session/close", msg.Params)
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer closeCancel()
+			resp, err := session.downstream.CallRaw(closeCtx, "session/close", msg.Params)
 			if err != nil {
 				r.cleanupSession(params.SessionID)
 				return NewErrorResponse(msg.ID, ErrInternal, fmt.Sprintf("downstream session/close failed: %v", err)), nil
@@ -1112,9 +1190,35 @@ func (r *Runner) handleDownstreamRequest(session *Session, msg *RPCMessage) (*RP
 		return r.handleTerminalRelease(session, msg)
 	case "session/request_permission":
 		return r.handlePermissionRequest(session, msg)
+	case "session/ask_user":
+		return r.handleAskUserRequest(session, msg)
 	default:
 		return NewErrorResponse(msg.ID, ErrMethodNotFound, "method not found"), nil
 	}
+}
+
+func (r *Runner) handleAskUserRequest(session *Session, msg *RPCMessage) (*RPCResponse, error) {
+	if r.upstream == nil {
+		return NewResultResponse(msg.ID, map[string]interface{}{"outcome": "cancelled"}), nil
+	}
+	var params map[string]json.RawMessage
+	var sessionID string
+	if session == nil || json.Unmarshal(msg.Params, &params) != nil || json.Unmarshal(params["sessionId"], &sessionID) != nil || sessionID == "" || r.getSession(sessionID) != session {
+		return NewErrorResponse(msg.ID, ErrInvalidParams, "invalid session/ask_user sessionId"), nil
+	}
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if operation := session.currentPrompt(); operation != nil {
+		ctx = operation.ctx
+	} else {
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+	}
+	resp, err := r.upstream.CallRaw(ctx, "session/ask_user", msg.Params)
+	if err != nil || resp == nil || resp.Error != nil {
+		return NewResultResponse(msg.ID, map[string]interface{}{"outcome": "cancelled"}), nil
+	}
+	return NewResultResponse(msg.ID, json.RawMessage(resp.Result)), nil
 }
 
 func (r *Runner) handlePermissionRequest(session *Session, msg *RPCMessage) (*RPCResponse, error) {
@@ -1131,9 +1235,13 @@ func (r *Runner) handlePermissionRequest(session *Session, msg *RPCMessage) (*RP
 		return NewErrorResponse(msg.ID, ErrInvalidParams, "invalid session/request_permission sessionId"), nil
 	}
 
-	ctx := context.Background()
+	var ctx context.Context
+	var cancel context.CancelFunc
 	if operation := session.currentPrompt(); operation != nil {
 		ctx = operation.ctx
+	} else {
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
 	}
 	resp, err := r.upstream.CallRaw(ctx, "session/request_permission", msg.Params)
 	if err != nil || resp == nil {
@@ -1445,7 +1553,11 @@ func (r *Runner) handleTerminalWait(session *Session, msg *RPCMessage) (*RPCResp
 		return NewErrorResponse(msg.ID, ErrInvalidParams, "sessionId mismatch"), nil
 	}
 
-	status, err := session.terminal.WaitForExit(params.TerminalID)
+	waitCtx := context.Background()
+	if operation := session.currentPrompt(); operation != nil {
+		waitCtx = operation.ctx
+	}
+	status, err := session.terminal.WaitForExitContext(waitCtx, params.TerminalID)
 	if err != nil {
 		return NewErrorResponse(msg.ID, ErrInternal, err.Error()), nil
 	}

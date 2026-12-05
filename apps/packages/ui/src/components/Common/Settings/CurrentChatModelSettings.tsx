@@ -1126,9 +1126,24 @@ export const CurrentChatModelSettings = ({
     return (
       <>
         {modalContextHolder}
-        <p className="mb-3 text-xs text-text-subtle">
-          {sceneOnly ? t("modelSettings.localSceneHelp", "This scene is saved on this device. Verify your server account to edit model defaults.") : t("modelSettings.scopeHelp", "Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat.")}
-        </p>
+        <div className="mb-3 space-y-2">
+          {!sceneOnly ? (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
+              <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
+                {t("modelSettings.scopePillConversation", "This conversation")}
+              </span>
+              <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
+                {t("modelSettings.scopePillModelDefault", "Provider:model default")}
+              </span>
+              <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
+                {t("modelSettings.scopePillDevice", "Device preference")}
+              </span>
+            </div>
+          ) : null}
+          <p className="text-xs text-text-subtle">
+            {sceneOnly ? t("modelSettings.localSceneHelp", "This scene is saved on this device. Verify your server account to edit model defaults.") : t("modelSettings.scopeHelp", "Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat.")}
+          </p>
+        </div>
         {profileUnavailable && !sceneUnavailable ? (
           <p role="status">{t("playground:actor.defaultUnavailable", "Character defaults are unavailable. You can still edit and save this scene.")}</p>
         ) : null}
