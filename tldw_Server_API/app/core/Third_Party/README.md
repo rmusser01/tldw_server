@@ -95,3 +95,14 @@ Provider adapters for external scholarly/metadata services used by the Paper Sea
   - XML/HTML parsing can be brittle (arXiv/PMC); prefer small, defensive transformations.
 - Follow-up candidates:
   - Expand provider parity (additional OSF preprint servers), add cache hints, and consider adapter‑level metrics (success rate/latency per provider).
+
+## Publication year filters
+
+The IEEE Xplore, Springer Nature, Scopus and PubMed search routes accept independent, inclusive `from_year` and `to_year` limits. For example, `from_year=2020` includes papers from 2020 onward. Supplying only `to_year=2020` includes earlier publications, even those predating the earliest year the form accepts as input.
+
+- IEEE uses the separate `start_year` and `end_year` filters. [IEEE filtering parameters](https://developer.ieee.org/docs/read/metadata_api_details/Filtering_Parameters)
+- Springer uses `datefrom` and `dateto` on the publication date, from January 1 through December 31 of the specified years. [Springer query parameters](https://dev.springernature.com/docs/supported-query-params/)
+- Scopus accepts an inclusive `date` range. A single bound uses a strict `PUBYEAR` comparison against the adjacent year. [Scopus Search API](https://dev.elsevier.com/documentation/ScopusSearchAPI.wadl) and [Scopus search syntax](https://dev.elsevier.com/sc_search_tips.html)
+- PubMed ESearch requires both date parameters for a range. An omitted side uses the first or last four-digit calendar year, preserving historical and future publications. [NCBI ESearch date parameters](https://www.ncbi.nlm.nih.gov/sites/books/NBK25499/#chapter4.ESearch)
+
+IEEE, Springer and Scopus put a reversed pair in chronological order. PubMed retains the supplied order, which yields an empty result for a reversed pair.
