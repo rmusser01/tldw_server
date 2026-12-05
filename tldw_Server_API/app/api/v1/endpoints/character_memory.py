@@ -12,6 +12,7 @@ a lightweight ``persona_profiles`` row created on first use (convention:
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
@@ -119,6 +120,8 @@ def _fetch_memory_by_id(
 
 def _row_to_response(row: dict[str, Any], character_id: str) -> CharacterMemoryResponse:
     """Convert a persona_memory_entries row dict to API response."""
+    created_at = row.get("created_at", "")
+    last_modified = row.get("last_modified", "")
     return CharacterMemoryResponse(
         id=row["id"],
         character_id=character_id,
@@ -127,8 +130,8 @@ def _row_to_response(row: dict[str, Any], character_id: str) -> CharacterMemoryR
         salience=float(row.get("salience", 0.0)),
         source_conversation_id=row.get("source_conversation_id"),
         archived=bool(row.get("archived", False)),
-        created_at=row.get("created_at", ""),
-        last_modified=row.get("last_modified", ""),
+        created_at=created_at.isoformat() if isinstance(created_at, datetime) else created_at,
+        last_modified=last_modified.isoformat() if isinstance(last_modified, datetime) else last_modified,
     )
 
 
