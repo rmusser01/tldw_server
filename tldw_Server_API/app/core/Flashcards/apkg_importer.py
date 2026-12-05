@@ -193,24 +193,33 @@ def _rewrite_media_html_to_markdown(
 
 
 def _read_note_batch(
-    conn: sqlite3.Connection, first_id: int, last_id: int,
+    conn: sqlite3.Connection, batch_ids: list[Any],
 ) -> Iterator[tuple[sqlite3.Row, sqlite3.Row | None, bool]]:
     """Read fields only for selected IDs; keep one primary card and reverse flag per note."""
+    if not batch_ids:
+        return
+    if any(nid is None for nid in batch_ids) or len(set(batch_ids)) != len(batch_ids):
+        raise APKGImportError("Invalid APKG collection schema")
+
+    # Parameterized IN-clause placeholders only; all note IDs are bound separately.
+    placeholders = ",".join("?" for _ in batch_ids)
+    notes_sql = f"SELECT id, mid, tags, flds FROM notes WHERE id IN ({placeholders}) ORDER BY id LIMIT ?"  # nosec B608
+    notes_rows = conn.execute(notes_sql, (*batch_ids, len(batch_ids) + 1)).fetchall()
+    if len(notes_rows) != len(batch_ids):
+        raise APKGImportError("Invalid APKG collection schema")
+
     primary_cards = {}
     reverse_ids = set()
-    for card in conn.execute(
-        """SELECT nid, did, ord, type, queue, due, ivl, factor, reps, lapses
-           FROM cards WHERE nid IN (SELECT id FROM notes WHERE id BETWEEN ? AND ?)
-           ORDER BY nid, (ord = 0) DESC, ord, id""",
-        (first_id, last_id),
-    ):
+    cards_sql = (
+        "SELECT nid, did, ord, type, queue, due, ivl, factor, reps, lapses "
+        f"FROM cards WHERE nid IN ({placeholders}) "  # nosec B608
+        "ORDER BY nid, (ord = 0) DESC, ord, id"
+    )
+    for card in conn.execute(cards_sql, batch_ids):
         primary_cards.setdefault(card["nid"], card)
         if card["ord"] == 1:
             reverse_ids.add(card["nid"])
-    for note in conn.execute(
-        "SELECT id, mid, tags, flds FROM notes WHERE id BETWEEN ? AND ? ORDER BY id",
-        (first_id, last_id),
-    ):
+    for note in notes_rows:
         yield note, primary_cards.get(note["id"]), note["id"] in reverse_ids
 
 
@@ -338,11 +347,14 @@ def _import_referenced_media(
             if name in media:
                 referenced_by.setdefault(name, []).append(index)
 
+    if max_file_bytes is not None:
+        for name in referenced_by:
+            if media[name].file_size > max_file_bytes:
+                raise APKGImportError(f"Image exceeds max size of {max_file_bytes} bytes")
+
     asset_ids_by_note: dict[int, dict[str, str]] = {}
     for name, indices in referenced_by.items():
         info = media[name]
-        if max_file_bytes is not None and info.file_size > max_file_bytes:
-            raise APKGImportError(f"Image exceeds max size of {max_file_bytes} bytes")
         with zf.open(info) as member:
             content = member.read(info.file_size)
         mime_type = _guess_media_mime(name, content)
@@ -397,7 +409,8 @@ def _read_collection_rows(
         ids = note_ids.fetchmany(batch_size)
         if not ids:
             break
-        for note_row, primary_card, reverse in _read_note_batch(conn, ids[0][0], ids[-1][0]):
+        batch_ids = [row[0] for row in ids]
+        for note_row, primary_card, reverse in _read_note_batch(conn, batch_ids):
             note_index += 1
             mid = _to_int(note_row["mid"], 0)
             tags = _parse_note_tags(note_row["tags"])

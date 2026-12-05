@@ -773,7 +773,8 @@ def _get_flashcards_apkg_max_media_bytes() -> int:
                 "Invalid FLASHCARDS_APKG_MAX_MEDIA_BYTES={!r}; falling back to derived default.",
                 raw_bytes,
             )
-    return max(get_max_flashcard_asset_bytes() * 10, get_max_flashcard_asset_bytes())
+    max_asset_bytes = get_max_flashcard_asset_bytes()
+    return max(max_asset_bytes * 10, max_asset_bytes)
 
 
 @router.post("/decks", response_model=Deck)
