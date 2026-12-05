@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+from collections.abc import Iterator
+from pathlib import Path
 
 from loguru import logger
 
@@ -37,16 +39,26 @@ async def run_reading_import_jobs_worker() -> None:
     jm = JobManager()
     sdk = WorkerSDK(jm, cfg)
     logger.info(f"Reading import worker starting: queue={queue} worker_id={worker_id}")
-    staged = staged_reading_imports()
-    more = await asyncio.to_thread(reclaim_settled_reading_imports, jm, staged)
+    staged: Iterator[Path] | None = None
+    more = False
 
-    async def reconcile() -> None:
+    async def reconcile_once() -> None:
         nonlocal more, staged
-        while True:
-            await asyncio.sleep(1 if more else 300)
-            if not more:
+        try:
+            if not more or staged is None:
                 staged = staged_reading_imports()
             more = await asyncio.to_thread(reclaim_settled_reading_imports, jm, staged)
+        except Exception as exc:
+            more = False
+            staged = None
+            logger.bind(error_type=type(exc).__name__).warning("Reading import reconciliation pass failed")
+
+    await reconcile_once()
+
+    async def reconcile() -> None:
+        while True:
+            await asyncio.sleep(1 if more else 300)
+            await reconcile_once()
 
     recovery = asyncio.create_task(reconcile())
     try:

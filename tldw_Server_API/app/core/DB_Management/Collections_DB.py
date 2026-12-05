@@ -4845,29 +4845,6 @@ class CollectionsDatabase:
                 prev_hash = existing_row.get("content_hash")
 
         if item_id is not None and not created:
-            fields: list[str] = [
-                "origin = ?",
-                "origin_type = ?",
-                "origin_id = ?",
-                "url = ?",
-                "canonical_url = ?",
-                "domain = ?",
-                "title = ?",
-                "summary = ?",
-                "notes = ?",
-                "content_hash = ?",
-                "word_count = ?",
-                "published_at = ?",
-                "status = ?",
-                "favorite = ?",
-                "metadata_json = ?",
-                "media_id = ?",
-                "job_id = ?",
-                "run_id = ?",
-                "source_id = ?",
-                "read_at = ?",
-                "updated_at = ?",
-            ]
             params = (
                 origin,
                 origin_type,
@@ -4894,7 +4871,14 @@ class CollectionsDatabase:
                 self.user_id,
             )
             self.backend.execute(
-                f"UPDATE content_items SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
+                """
+                UPDATE content_items
+                SET origin = ?, origin_type = ?, origin_id = ?, url = ?, canonical_url = ?, domain = ?,
+                    title = ?, summary = ?, notes = ?, content_hash = ?, word_count = ?, published_at = ?,
+                    status = ?, favorite = ?, metadata_json = ?, media_id = ?, job_id = ?, run_id = ?,
+                    source_id = ?, read_at = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
                 params,
                 connection=connection,
             )

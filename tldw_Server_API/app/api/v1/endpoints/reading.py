@@ -5,6 +5,7 @@ import html
 import json
 import os
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from uuid import uuid4
@@ -165,6 +166,22 @@ _READING_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     UnicodeDecodeError,
     ValueError,
+)
+
+try:
+    import psycopg  # type: ignore
+
+    _READING_DB_BACKEND_EXCEPTIONS: tuple[type[BaseException], ...] = (
+        DatabaseError,
+        sqlite3.Error,
+        psycopg.Error,
+    )
+except ImportError:
+    _READING_DB_BACKEND_EXCEPTIONS = (DatabaseError, sqlite3.Error)
+
+_READING_IMPORT_ENQUEUE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    *_READING_NONCRITICAL_EXCEPTIONS,
+    *_READING_DB_BACKEND_EXCEPTIONS,
 )
 
 
@@ -866,7 +883,7 @@ async def import_reading_items(
             priority=5,
             max_retries=3,
         )
-    except _READING_NONCRITICAL_EXCEPTIONS as exc:
+    except _READING_IMPORT_ENQUEUE_EXCEPTIONS as exc:
         logger.error("reading_import_job_create_failed")
         if staged_path is None:
             raise HTTPException(status_code=500, detail="reading_import_failed") from exc

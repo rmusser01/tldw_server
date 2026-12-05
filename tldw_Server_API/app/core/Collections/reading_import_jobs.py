@@ -250,11 +250,15 @@ def staged_reading_imports() -> Iterator[Path]:
 
 def reclaim_settled_reading_imports(jm: JobManager, staged: Iterator[Path]) -> bool:
     """Recover a bounded batch of missed callbacks or out-of-worker cancellations."""
-    batch = list(islice(staged, 32))
+    try:
+        batch = list(islice(staged, 32))
+    except Exception as exc:
+        logger.bind(error_type=type(exc).__name__).warning("Reading import cleanup enumeration deferred")
+        return False
     for path in batch:
         owner = path.parent.parent.name
         token = path.name.removeprefix("reading_job_")
-        if not owner.isdecimal() or path.parent.is_symlink() or path.parent.parent.is_symlink():
+        if not owner.isdecimal():
             continue
         try:
             job_uuid = UUID(hex=token)
@@ -263,6 +267,8 @@ def reclaim_settled_reading_imports(jm: JobManager, staged: Iterator[Path]) -> b
         if token != job_uuid.hex:
             continue
         try:
+            if path.parent.is_symlink() or path.parent.parent.is_symlink():
+                continue
             job = jm.get_job_or_archived_by_uuid(str(job_uuid), domain=READING_IMPORT_DOMAIN, owner_user_id=owner)
             if job and job.get("job_type") == READING_IMPORT_JOB_TYPE and job.get("status") in {
                 "completed", "failed", "cancelled", "quarantined",

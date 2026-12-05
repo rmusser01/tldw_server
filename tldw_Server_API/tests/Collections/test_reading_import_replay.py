@@ -3,6 +3,7 @@
 import asyncio
 import sqlite3
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -264,4 +265,111 @@ async def test_queued_cancellation_reclaims_only_cancelled_upload(reading_client
     monkeypatch.setattr(worker.WorkerSDK, "run", stop_before_acquire)
     await worker.run_reading_import_jobs_worker()
     assert jm.get_job(queued_id)["status"] == "queued" and queued_stage.is_file()  # nosec B101
+    assert not cancelled_stage.exists()  # nosec B101
+
+
+async def test_enqueue_sqlite_error_before_commit_cleans_staged_file(reading_client, monkeypatch):
+    def fail_before_commit(manager, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(JobManager, "create_job", fail_before_commit)
+    reply = reading_client.post(
+        "/api/v1/reading/import", files={"file": ("books.csv", CSV, "text/csv")}
+    )
+    assert reply.status_code == 500  # nosec B101
+    assert reply.json()["detail"] == "reading_import_failed"  # nosec B101
+    assert list(DatabasePaths.get_user_reading_imports_dir(222).iterdir()) == []  # nosec B101
+
+
+async def test_enqueue_sqlite_error_after_commit_recovers_job_and_retains_stage(reading_client, monkeypatch):
+    create = JobManager.create_job
+
+    def committed_then_db_error(manager, **kwargs):
+        create(manager, **kwargs)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(JobManager, "create_job", committed_then_db_error)
+        reply = reading_client.post(
+            "/api/v1/reading/import", files={"file": ("books.csv", CSV, "text/csv")}
+        )
+    assert reply.status_code == 202  # nosec B101
+    job_id = reply.json()["job_id"]
+    jm = JobManager()
+    stage = DatabasePaths.get_user_reading_imports_dir(222) / jm.get_job(job_id)["payload"]["file_token"]
+    assert stage.is_file()  # nosec B101
+    await run_one(monkeypatch)
+    row = jm.get_job(job_id)
+    assert (row["status"], row["result"]["imported"]) == ("completed", 2)  # nosec B101
+    assert not stage.exists()  # nosec B101
+
+
+async def test_reclaim_defers_oserror_during_enumeration_and_symlink_checks(reading_client, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Collections.reading_import_jobs import reclaim_settled_reading_imports
+
+    jm = JobManager()
+
+    def broken_enumeration():
+        raise OSError("permission denied")
+        yield tmp_path  # pragma: no cover
+
+    assert reclaim_settled_reading_imports(jm, broken_enumeration()) is False  # nosec B101
+
+    cancelled_id, cancelled_stage = enqueue(reading_client)
+    assert jm.cancel_job(cancelled_id)  # nosec B101
+    unreadable_stage = tmp_path / "users" / "999" / "reading_imports" / f"reading_job_{uuid4().hex}"
+    original_is_symlink = Path.is_symlink
+
+    def fail_on_unreadable_parent(path: Path) -> bool:
+        if path == unreadable_stage.parent:
+            raise OSError("stale NFS file handle")
+        return original_is_symlink(path)
+
+    monkeypatch.setattr(Path, "is_symlink", fail_on_unreadable_parent)
+    assert reclaim_settled_reading_imports(jm, iter([unreadable_stage, cancelled_stage])) is False  # nosec B101
+    assert not cancelled_stage.exists()  # nosec B101
+
+
+async def test_worker_reconciliation_survives_startup_and_periodic_oserror(reading_client, monkeypatch):
+    cancelled_id, cancelled_stage = enqueue(reading_client)
+    jm = JobManager()
+    assert jm.cancel_job(cancelled_id)  # nosec B101
+
+    original_staged = worker.staged_reading_imports
+    original_reclaim = worker.reclaim_settled_reading_imports
+    original_sleep = asyncio.sleep
+    reclaimed = asyncio.Event()
+    sleep_delays: list[float] = []
+    calls = 0
+
+    def flaky_staged():
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            raise OSError("staged directory temporarily unavailable")
+        return original_staged()
+
+    def tracking_reclaim(manager, staged):
+        more = original_reclaim(manager, staged)
+        reclaimed.set()
+        return more
+
+    async def fast_sleep(delay):
+        if delay in (1, 300) and not reclaimed.is_set():
+            sleep_delays.append(delay)
+            await original_sleep(0)
+            return
+        await original_sleep(delay)
+
+    async def wait_until_reclaimed(self, **kwargs):
+        await asyncio.wait_for(reclaimed.wait(), timeout=5)
+
+    monkeypatch.setattr(worker, "staged_reading_imports", flaky_staged)
+    monkeypatch.setattr(worker, "reclaim_settled_reading_imports", tracking_reclaim)
+    monkeypatch.setattr(worker.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(worker.WorkerSDK, "run", wait_until_reclaimed)
+
+    await asyncio.wait_for(worker.run_reading_import_jobs_worker(), timeout=10)
+    assert calls == 3  # nosec B101
+    assert sleep_delays == [300, 300]  # nosec B101
     assert not cancelled_stage.exists()  # nosec B101
