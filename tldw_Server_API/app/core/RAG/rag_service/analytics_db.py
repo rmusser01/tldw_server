@@ -95,6 +95,31 @@ class AnalyticsDatabase:
         "analytics_events",
     )
 
+    # Leave room for the shared metric parameters under SQLite's 999-variable limit.
+    _DOCUMENT_BATCH_SIZE = 250
+    _DOCUMENT_UPSERT = """
+        WITH hashes(document_hash) AS (VALUES {hash_rows})
+        INSERT INTO document_performance (
+            document_hash, document_type, chunk_size, retrieval_count, citation_count,
+            feedback_positive, feedback_negative, avg_relevance_score,
+            relevance_score_sum, relevance_score_count, last_accessed
+        )
+        SELECT document_hash, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
+          FROM hashes
+         WHERE TRUE
+         ORDER BY document_hash
+        ON CONFLICT(document_hash) DO UPDATE SET
+            retrieval_count = COALESCE(document_performance.retrieval_count, 0) + excluded.retrieval_count,
+            citation_count = COALESCE(document_performance.citation_count, 0) + excluded.citation_count,
+            feedback_positive = COALESCE(document_performance.feedback_positive, 0) + excluded.feedback_positive,
+            feedback_negative = COALESCE(document_performance.feedback_negative, 0) + excluded.feedback_negative,
+            relevance_score_sum = document_performance.relevance_score_sum + excluded.relevance_score_sum,
+            relevance_score_count = document_performance.relevance_score_count + excluded.relevance_score_count,
+            avg_relevance_score = (document_performance.relevance_score_sum + excluded.relevance_score_sum)
+                / NULLIF(document_performance.relevance_score_count + excluded.relevance_score_count, 0),
+            last_accessed = CURRENT_TIMESTAMP
+    """
+
     _SCHEMA_SQLITE = """
     CREATE TABLE IF NOT EXISTS search_analytics (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -123,6 +148,8 @@ class AnalyticsDatabase:
         chunk_size INTEGER,
         retrieval_count INTEGER DEFAULT 0,
         avg_relevance_score REAL,
+        relevance_score_sum REAL NOT NULL DEFAULT 0,
+        relevance_score_count INTEGER NOT NULL DEFAULT 0,
         citation_count INTEGER DEFAULT 0,
         feedback_positive INTEGER DEFAULT 0,
         feedback_negative INTEGER DEFAULT 0,
@@ -250,6 +277,8 @@ class AnalyticsDatabase:
         chunk_size INTEGER,
         retrieval_count INTEGER DEFAULT 0,
         avg_relevance_score DOUBLE PRECISION,
+        relevance_score_sum DOUBLE PRECISION NOT NULL DEFAULT 0,
+        relevance_score_count BIGINT NOT NULL DEFAULT 0,
         citation_count INTEGER DEFAULT 0,
         feedback_positive INTEGER DEFAULT 0,
         feedback_negative INTEGER DEFAULT 0,
@@ -351,7 +380,7 @@ class AnalyticsDatabase:
 
     _INDEX_STATEMENTS: tuple[str, ...] = (
         "CREATE INDEX IF NOT EXISTS idx_search_timestamp ON search_analytics(timestamp DESC)",
-        "CREATE INDEX IF NOT EXISTS idx_document_hash ON document_performance(document_hash)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_document_performance_unique_hash ON document_performance(document_hash)",
         "CREATE INDEX IF NOT EXISTS idx_feedback_session ON feedback_analytics(session_hash)",
         "CREATE INDEX IF NOT EXISTS idx_error_type ON error_tracking(error_type, timestamp DESC)",
         "CREATE INDEX IF NOT EXISTS idx_feature_name ON feature_usage(feature_name, timestamp DESC)",
@@ -493,13 +522,57 @@ class AnalyticsDatabase:
         schema = self._SCHEMA_SQLITE if backend.backend_type == BackendType.SQLITE else self._SCHEMA_POSTGRES
         try:
             with backend.transaction() as conn:
+                if backend.backend_type == BackendType.POSTGRESQL:
+                    # Catalog creation and legacy-column detection must serialize across processes.
+                    self._execute_on_backend(
+                        backend, conn, "SELECT pg_advisory_xact_lock(hashtext('rag_analytics_bootstrap'))"
+                    )
+                had_documents = backend.table_exists("document_performance", connection=conn)
                 backend.create_tables(schema, connection=conn)
+                if had_documents:
+                    self._migrate_document_scores(backend, conn)
                 for statement in self._INDEX_STATEMENTS:
                     self._execute_on_backend(backend, conn, statement)
             logger.info("Analytics database initialized at {}", target_identifier)
         except Exception as exc:
             logger.error("Failed to initialize analytics database: {}", exc)
             raise
+
+    def _migrate_document_scores(self, backend: DatabaseBackend, conn) -> None:
+        """Keep one sample per known historical mean and combine duplicate hash rows."""
+        columns = backend.get_table_info("document_performance", connection=conn)
+        if any(column["name"] == "relevance_score_count" for column in columns):
+            return
+
+        # PostgreSQL takes an exclusive table lock at the first ALTER; SQLite's
+        # BEGIN IMMEDIATE already holds the write lock through unique-index creation.
+        backend.create_tables(
+            """
+            ALTER TABLE document_performance ADD COLUMN relevance_score_sum DOUBLE PRECISION NOT NULL DEFAULT 0;
+            ALTER TABLE document_performance ADD COLUMN relevance_score_count BIGINT NOT NULL DEFAULT 0;
+            UPDATE document_performance
+               SET relevance_score_sum = avg_relevance_score, relevance_score_count = 1
+             WHERE avg_relevance_score IS NOT NULL;
+            UPDATE document_performance
+               SET retrieval_count = totals.retrievals, citation_count = totals.citations,
+                   feedback_positive = totals.positive, feedback_negative = totals.negative,
+                   relevance_score_sum = totals.score_sum, relevance_score_count = totals.samples,
+                   avg_relevance_score = totals.mean, last_accessed = totals.latest
+              FROM (
+                  SELECT MIN(id) AS keep_id, SUM(retrieval_count) AS retrievals,
+                         SUM(citation_count) AS citations, SUM(feedback_positive) AS positive,
+                         SUM(feedback_negative) AS negative, SUM(relevance_score_sum) AS score_sum,
+                         SUM(relevance_score_count) AS samples, AVG(avg_relevance_score) AS mean,
+                         MAX(last_accessed) AS latest
+                    FROM document_performance GROUP BY document_hash HAVING COUNT(*) > 1
+              ) AS totals
+             WHERE document_performance.id = totals.keep_id;
+            DELETE FROM document_performance
+             WHERE id NOT IN (SELECT MIN(id) FROM document_performance GROUP BY document_hash);
+            DROP INDEX IF EXISTS idx_document_hash;
+            """,
+            connection=conn,
+        )
 
     def _prepare_backend_statement(
         self,
@@ -629,68 +702,30 @@ class AnalyticsDatabase:
             logger.error("Failed to record search analytics: {}", exc)
 
     def record_document_performance(self, doc_data: dict[str, Any]) -> None:
+        """Record one document observation for existing callers."""
         try:
-            with self.transaction() as conn:
-                doc_hash = hashlib.sha256(str(doc_data.get('document_id', '')).encode()).hexdigest()[:16]
-                existing = self._fetchone(
-                    conn,
-                    """
-                    SELECT id, retrieval_count, citation_count,
-                           feedback_positive, feedback_negative
-                      FROM document_performance
-                     WHERE document_hash = ?
-                    """,
-                    (doc_hash,),
-                )
+            self.record_document_performance_batch([doc_data.get("document_id", "")], doc_data)
+        except Exception:  # noqa: BLE001 - single-document analytics are best effort
+            logger.error("Failed to record document performance")
 
-                if existing:
-                    self._execute(
-                        conn,
-                        """
-                        UPDATE document_performance
-                           SET retrieval_count = retrieval_count + ?,
-                               citation_count = citation_count + ?,
-                               feedback_positive = feedback_positive + ?,
-                               feedback_negative = feedback_negative + ?,
-                               avg_relevance_score =
-                                   (avg_relevance_score * retrieval_count + ?) /
-                                   (retrieval_count + 1),
-                               last_accessed = CURRENT_TIMESTAMP
-                         WHERE document_hash = ?
-                        """,
-                        (
-                            1 if doc_data.get('retrieved') else 0,
-                            1 if doc_data.get('cited') else 0,
-                            1 if doc_data.get('feedback') == 'positive' else 0,
-                            1 if doc_data.get('feedback') == 'negative' else 0,
-                            doc_data.get('relevance_score', 0),
-                            doc_hash,
-                        ),
-                    )
-                else:
-                    self._execute(
-                        conn,
-                        """
-                        INSERT INTO document_performance (
-                            document_hash, document_type, chunk_size,
-                            retrieval_count, avg_relevance_score, citation_count,
-                            feedback_positive, feedback_negative, last_accessed
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                        """,
-                        (
-                            doc_hash,
-                            doc_data.get('document_type'),
-                            doc_data.get('chunk_size'),
-                            1 if doc_data.get('retrieved') else 0,
-                            doc_data.get('relevance_score', 0),
-                            1 if doc_data.get('cited') else 0,
-                            1 if doc_data.get('feedback') == 'positive' else 0,
-                            1 if doc_data.get('feedback') == 'negative' else 0,
-                        ),
-                    )
-                logger.debug("Recorded document performance for hash: {}", doc_hash)
-        except Exception as exc:  # noqa: BLE001 - analytics should not break request flow
-            logger.error("Failed to record document performance: {}", exc)
+    def record_document_performance_batch(self, document_ids: list[str], doc_data: dict[str, Any]) -> None:
+        """Apply one submission to its distinct documents atomically, in bounded statements."""
+        # Use the same lock acquisition order across chunk boundaries on PostgreSQL.
+        hashes = sorted({hashlib.sha256(str(doc).encode()).hexdigest()[:16] for doc in document_ids})
+        if not hashes:
+            return
+        score = doc_data.get("relevance_score")
+        metrics = (
+            doc_data.get("document_type"), doc_data.get("chunk_size"),
+            int(bool(doc_data.get("retrieved"))), int(bool(doc_data.get("cited"))),
+            int(doc_data.get("feedback") == "positive"), int(doc_data.get("feedback") == "negative"),
+            score, score if score is not None else 0.0, int(score is not None),
+        )
+        with self.transaction() as conn:
+            for offset in range(0, len(hashes), self._DOCUMENT_BATCH_SIZE):
+                chunk = hashes[offset:offset + self._DOCUMENT_BATCH_SIZE]
+                statement = self._DOCUMENT_UPSERT.format(hash_rows=", ".join(["(?)"] * len(chunk)))
+                self._execute(conn, statement, (*chunk, *metrics))
 
     def record_feedback(self, feedback_data: dict[str, Any]) -> None:
         try:
