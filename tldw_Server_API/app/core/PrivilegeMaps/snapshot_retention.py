@@ -35,12 +35,12 @@ def _snapshot_sql(is_postgres: bool) -> tuple[str, str]:
         if is_postgres
         else "date(replace(replace(generated_at, 'Z', ''), '+00:00', ''), '-3 days', 'weekday 4')"
     )
-    # Keep the scheduler's scope buckets and timestamp-only ordering for weekly representatives.
+    # Keep the scheduler's scope buckets and deterministic ordering for weekly representatives.
     duplicates = f"""
         SELECT snapshot_id, snapshot_time FROM (
             SELECT snapshot_id, {timestamp} AS snapshot_time, ROW_NUMBER() OVER (
                 PARTITION BY COALESCE(org_id, '__global__'), COALESCE(team_id, '__none__'), {week}
-                ORDER BY {timestamp}
+                ORDER BY {timestamp}, snapshot_id ASC
             ) AS position
             FROM privilege_snapshots
             WHERE {timestamp} >= ? AND {timestamp} < ?

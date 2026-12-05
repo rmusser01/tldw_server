@@ -49,7 +49,6 @@ from tldw_Server_API.app.core.DB_Management.DB_Backups import (
     restore_sqlite_database_file,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.privilege_snapshot_retention import count_newly_prunable_snapshots
 from tldw_Server_API.app.core.exceptions import (
     InvalidBackupIdError,
     InvalidBackupPathError,
@@ -59,6 +58,7 @@ from tldw_Server_API.app.core.exceptions import (
     UnknownBackupDatasetError,
     UnsupportedBackupBackendError,
 )
+from tldw_Server_API.app.core.PrivilegeMaps.snapshot_retention import count_newly_prunable_snapshots
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.Utils import get_project_relative_path
 
