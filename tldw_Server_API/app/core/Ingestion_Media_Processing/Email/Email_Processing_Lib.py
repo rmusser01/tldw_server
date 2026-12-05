@@ -103,20 +103,18 @@ def _addresses_from_header(msg: Message, header_name: str) -> str:
 
 
 def _part_payload_to_text(part: Message) -> str:
+    """Decode using the declared charset, then UTF-8, then lossless Latin-1."""
     payload = part.get_payload(decode=True)
     if payload is None:
         return ""
-    charset = (part.get_content_charset() or "utf-8").lower()
-    for enc in [charset, "utf-8", "latin-1"]:
-        try:
-            return payload.decode(enc, errors="ignore")
-        except _EMAIL_NONCRITICAL_EXCEPTIONS:
-            continue
-    # Fallback
+    charset = part.get_content_charset()
+    if charset and charset != "utf-8":
+        with contextlib.suppress(LookupError, ValueError):
+            return payload.decode(charset)
     try:
-        return payload.decode("utf-8", errors="ignore")
-    except _EMAIL_NONCRITICAL_EXCEPTIONS:
-        return ""
+        return payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return payload.decode("latin-1")
 
 
 def _email_html_sanitization_enabled() -> bool:
