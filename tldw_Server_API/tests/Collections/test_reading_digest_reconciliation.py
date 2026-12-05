@@ -158,7 +158,7 @@ def mounted(scheduler, dbs, actor, monkeypatch):
     app.include_router(reading.router, prefix="/api/v1")
     app.dependency_overrides[reading.get_request_user] = lambda: SimpleNamespace(id=actor[0], tenant_id=actor[1])
     app.dependency_overrides[reading.get_collections_db_for_user] = lambda: dbs[actor[0]]
-    monkeypatch.setattr(reading, "get_reading_digest_scheduler", lambda: scheduler)
+    monkeypatch.setattr(digests, "_INSTANCE", scheduler)
     return app
 
 
@@ -267,6 +267,7 @@ async def test_postgres_owner_pages_continue_past_an_unroutable_historical_owner
 
 @pytest.mark.asyncio
 async def test_sqlite_fixed_owner_failure_does_not_hide_other_user_stores(tmp_path, monkeypatch):
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
     monkeypatch.setitem(digests.core_settings, "SINGLE_USER_FIXED_ID", 1)
     (tmp_path / "22").mkdir()
