@@ -1,7 +1,6 @@
 import React from "react"
 import DOMPurify from "dompurify"
 import {
-  Alert,
   Button,
   Card,
   Checkbox,
@@ -40,7 +39,6 @@ import {
   SearchOutlined,
   ShareAltOutlined,
   WarningOutlined,
-  UndoOutlined,
   UploadOutlined
 } from "@ant-design/icons"
 import {
@@ -56,6 +54,7 @@ import {
   useUpdateQuestionMutation,
   useUpdateQuizMutation
 } from "../hooks"
+import { Alert } from "@/components/ui/primitives"
 import { tldwAuth, tldwClient } from "@/services/tldw"
 import { importQuizzesJson, listQuestions } from "@/services/quizzes"
 import type {
@@ -1979,43 +1978,33 @@ export const ManageTab: React.FC<ManageTabProps> = ({
 
       {pendingQuizUndoName && (
         <Alert
-          type="info"
-          showIcon
+          variant="info"
+          role="alert"
           title={t("option:quiz.quizDeletedUndoPrompt", {
             defaultValue: "Quiz deleted: {{name}}",
             name: pendingQuizUndoName
           })}
-          action={(
-            <Button
-              type="link"
-              size="small"
-              icon={<UndoOutlined />}
-              onClick={handleUndoQuizDelete}
-            >
-              {t("option:quiz.undo", { defaultValue: "Undo" })}
-            </Button>
-          )}
+          action={{
+            label: t("option:quiz.undo", { defaultValue: "Undo" }),
+            onClick: handleUndoQuizDelete,
+            variant: "text"
+          }}
         />
       )}
 
       {pendingQuestionUndoText && (
         <Alert
-          type="info"
-          showIcon
+          variant="info"
+          role="alert"
           title={t("option:quiz.questionDeletedUndoPrompt", {
             defaultValue: "Question deleted: {{question}}",
             question: pendingQuestionUndoText
           })}
-          action={(
-            <Button
-              type="link"
-              size="small"
-              icon={<UndoOutlined />}
-              onClick={handleUndoQuestionDelete}
-            >
-              {t("option:quiz.undo", { defaultValue: "Undo" })}
-            </Button>
-          )}
+          action={{
+            label: t("option:quiz.undo", { defaultValue: "Undo" }),
+            onClick: handleUndoQuestionDelete,
+            variant: "text"
+          }}
         />
       )}
 
@@ -2119,31 +2108,26 @@ export const ManageTab: React.FC<ManageTabProps> = ({
 
           {managedOsceCreateUncertain ? (
             <Alert
-              type="warning"
-              showIcon
+              variant="warning"
               title="Station creation status is unknown."
-              description="Refresh the station list before creating another station to avoid a duplicate."
-              action={(
-                <Button
-                  aria-label="Reload station list"
-                  loading={reconcilingOsceCreateQuizId === managingOsceQuiz.id}
-                  onClick={() => void reconcileOsceCreate()}
-                >
-                  Reload station list
-                </Button>
-              )}
+              action={{
+                label: "Reload station list",
+                loading: reconcilingOsceCreateQuizId === managingOsceQuiz.id,
+                onClick: () => void reconcileOsceCreate()
+              }}
               className="mb-4"
-            />
+            >
+              Refresh the station list before creating another station to avoid a duplicate.
+            </Alert>
           ) : null}
 
           {osceStationsQuery.isLoading ? (
             <Skeleton active paragraph={{ rows: 3 }} />
           ) : osceStationsQuery.error ? (
             <Alert
-              type="error"
-              showIcon
+              variant="error"
               title="Failed to load stations."
-              action={<Button onClick={() => void osceStationsQuery.refetch()}>Retry</Button>}
+              action={{ label: "Retry", onClick: () => void osceStationsQuery.refetch() }}
             />
           ) : sortedOsceStations.length === 0 && !creatingOsceStation ? (
             <Empty description="No stations yet" />
@@ -2238,55 +2222,54 @@ export const ManageTab: React.FC<ManageTabProps> = ({
 
       {selectedQuizIds.size > 0 && (
         <Alert
-          type="info"
-          showIcon
+          variant="info"
+          role="alert"
           title={t("option:quiz.bulkSelectionMessage", {
             defaultValue: "{{count}} quiz(es) selected",
             count: selectedQuizIds.size
           })}
-          action={(
-            <Space>
+        >
+          <Space wrap>
+            <Button
+              size="small"
+              onClick={clearQuizSelection}
+              disabled={bulkDeleteInFlight || bulkExportInFlight}
+            >
+              {t("common:clear", { defaultValue: "Clear" })}
+            </Button>
+            <Button
+              size="small"
+              onClick={() => executeBulkExport()}
+              loading={bulkExportInFlight}
+              disabled={bulkDeleteInFlight || bulkExportInFlight}
+              data-testid="manage-bulk-export"
+            >
+              {t("option:quiz.exportSelected", { defaultValue: "Export Selected" })}
+            </Button>
+            <Popconfirm
+              title={t("option:quiz.bulkDeleteConfirmTitle", {
+                defaultValue: "Delete selected quizzes?"
+              })}
+              description={t("option:quiz.bulkDeleteConfirmDescription", {
+                defaultValue: "This will permanently delete {{count}} quiz(es).",
+                count: selectedQuizIds.size
+              })}
+              okText={t("common:delete", { defaultValue: "Delete" })}
+              cancelText={t("common:cancel", { defaultValue: "Cancel" })}
+              onConfirm={() => executeBulkDelete()}
+            >
               <Button
                 size="small"
-                onClick={clearQuizSelection}
-                disabled={bulkDeleteInFlight || bulkExportInFlight}
+                danger
+                loading={bulkDeleteInFlight}
+                disabled={bulkExportInFlight}
+                data-testid="manage-bulk-delete"
               >
-                {t("common:clear", { defaultValue: "Clear" })}
+                {t("option:quiz.deleteSelected", { defaultValue: "Delete Selected" })}
               </Button>
-              <Button
-                size="small"
-                onClick={() => executeBulkExport()}
-                loading={bulkExportInFlight}
-                disabled={bulkDeleteInFlight || bulkExportInFlight}
-                data-testid="manage-bulk-export"
-              >
-                {t("option:quiz.exportSelected", { defaultValue: "Export Selected" })}
-              </Button>
-              <Popconfirm
-                title={t("option:quiz.bulkDeleteConfirmTitle", {
-                  defaultValue: "Delete selected quizzes?"
-                })}
-                description={t("option:quiz.bulkDeleteConfirmDescription", {
-                  defaultValue: "This will permanently delete {{count}} quiz(es).",
-                  count: selectedQuizIds.size
-                })}
-                okText={t("common:delete", { defaultValue: "Delete" })}
-                cancelText={t("common:cancel", { defaultValue: "Cancel" })}
-                onConfirm={() => executeBulkDelete()}
-              >
-                <Button
-                  size="small"
-                  danger
-                  loading={bulkDeleteInFlight}
-                  disabled={bulkExportInFlight}
-                  data-testid="manage-bulk-delete"
-                >
-                  {t("option:quiz.deleteSelected", { defaultValue: "Delete Selected" })}
-                </Button>
-              </Popconfirm>
-            </Space>
-          )}
-        />
+            </Popconfirm>
+          </Space>
+        </Alert>
       )}
 
       {quizzes.length === 0 ? (
