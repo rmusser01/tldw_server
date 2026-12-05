@@ -6,7 +6,7 @@ import defaultTheme from "tailwindcss/defaultTheme.js"
 /** @typedef {{path: string, source: string}} Source */
 /** @typedef {{path: string, code: string, message: string, severity: "error" | "coverage", line?: number, column?: number}} Diagnostic */
 /** @typedef {{path: string, start: number, end: number, owner: string, kind: string}} Definition */
-/** @typedef {{semanticColors: Set<string>, semanticTextColors?: Set<string>, cssVariables: Set<string>, radiusClasses: Set<string>, radiusValues: Set<string>, definitionPaths: string[]}} SurfaceAuthority */
+/** @typedef {{semanticColors: Set<string>, semanticTextColors?: Set<string>, declaredColorNames?: Set<string>, nonColorUtilityNames?: Set<string>, cssVariables: Set<string>, radiusClasses: Set<string>, radiusValues: Set<string>, definitionPaths: string[]}} SurfaceAuthority */
 /** @typedef {{surfaces: Record<Surface, SurfaceAuthority>, definitionScopes: Definition[], diagnostics: Diagnostic[]}} Authority */
 
 const WEB_CONFIG = "apps/tldw-frontend/tailwind.config.js"
@@ -65,8 +65,26 @@ const ADMIN_VARIABLES = new Set([
   "destructive", "destructive-foreground", "border", "input", "ring", "popover", "popover-foreground",
   "chart-1", "chart-2", "radius",
 ].map(name => `--${name}`))
+const COLOR_PROPERTIES = Object.keys(defaultTheme).filter(name =>
+  name.endsWith("Color") || ["fill", "stroke", "gradientColorStops"].includes(name))
+const NON_COLOR_PREFIXES = {
+  backgroundImage: ["bg"],
+  backgroundPosition: ["bg"],
+  backgroundSize: ["bg"],
+  borderWidth: ["border", "border-t", "border-r", "border-b", "border-l", "border-x", "border-y", "border-s", "border-e"],
+  boxShadow: ["shadow"],
+  divideWidth: ["divide-x", "divide-y"],
+  fontSize: ["text"],
+  gradientColorStopPositions: ["from", "via", "to"],
+  outlineOffset: ["outline-offset"],
+  outlineWidth: ["outline"],
+  ringOffsetWidth: ["ring-offset"],
+  ringWidth: ["ring"],
+  strokeWidth: ["stroke"],
+  textDecorationThickness: ["decoration"],
+}
 const THEME_PROPERTIES = new Set([
-  "colors", "textColor", "borderRadius", "fontFamily", "fontSize", "boxShadow", "backgroundImage", "maskImage", "keyframes", "animation",
+  "colors", ...COLOR_PROPERTIES, ...Object.keys(NON_COLOR_PREFIXES), "borderRadius", "fontFamily", "maskImage", "keyframes", "animation",
 ])
 
 /** Unwrap syntax only; never evaluate calls, getters, imports or computed keys. */
@@ -344,8 +362,30 @@ export function buildTokenAuthority({ sources }) {
     const colorScale = readScale("colors")
     const colors = flatten(colorScale)
     // Tailwind defaults textColor to the effective colors scale unless theme.textColor replaces it.
-    const textColors = [theme, extend].some(({ entries, unknownKeys }) => entries.has("textColor") || unknownKeys)
-      ? flatten(readScale("textColor", colorScale)) : undefined
+    const textColorScale = [theme, extend].some(({ entries, unknownKeys }) => entries.has("textColor") || unknownKeys)
+      ? readScale("textColor", colorScale) : undefined
+    const textColors = textColorScale ? flatten(textColorScale) : undefined
+    const utilityColorScales = COLOR_PROPERTIES.filter(name =>
+      name !== "textColor" && (theme.entries.has(name) || extend.entries.has(name))).map(name => readScale(name))
+    const colorScales = textColorScale ? [colorScale, textColorScale, ...utilityColorScales] : [colorScale, ...utilityColorScales]
+    const completeScale = scale => !scale.unknownKeys && [...scale.entries.values()].every(value =>
+      typeof value === "string" || (value !== undefined && completeScale(value)))
+    const nonColorUtilityNames = new Set()
+    let completeUtilities = true
+    for (const layer of [theme, extend]) {
+      for (const [name, prefixes] of Object.entries(NON_COLOR_PREFIXES)) {
+        const prop = layer.entries.get(name)
+        if (!prop) continue
+        const options = object(valueOf(prop), name)
+        if (!options || options.unknownKeys) completeUtilities = false
+        for (const option of options?.entries.keys() ?? []) {
+          for (const prefix of prefixes) nonColorUtilityNames.add(option === "DEFAULT" ? prefix : `${prefix}-${option}`)
+        }
+      }
+    }
+    const completeTheme = [root, theme, extend].every(container => !container.unknownKeys) && !root.entries.has("presets")
+    const declaredColorNames = completeTheme && completeUtilities && colorScales.every(completeScale)
+      ? new Set(colorScales.flatMap(scale => [...flatten(scale).keys()])) : undefined
     const radiusScale = readScale("borderRadius")
     const radii = flatten(radiusScale)
     if (!colors.size && !textColors?.size && !radii.size) {
@@ -358,6 +398,8 @@ export function buildTokenAuthority({ sources }) {
       path: themeProp.getSourceFile().fileName,
       colors,
       textColors,
+      declaredColorNames,
+      nonColorUtilityNames,
       radii: new Map([...radiusDefaults, ...radii]),
     }
   }
@@ -383,6 +425,8 @@ export function buildTokenAuthority({ sources }) {
     }
     target.semanticColors = semantic(config.colors)
     if (config.textColors) target.semanticTextColors = semantic(config.textColors)
+    target.declaredColorNames = config.declaredColorNames
+    target.nonColorUtilityNames = config.nonColorUtilityNames
     for (const [name, value] of config.radii) {
       target.radiusClasses.add(name === "" || name === "DEFAULT" ? "rounded" : `rounded-${name}`)
       target.radiusValues.add(value)
