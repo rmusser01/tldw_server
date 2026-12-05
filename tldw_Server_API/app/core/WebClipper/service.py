@@ -14,6 +14,7 @@ from typing import Any, cast
 from urllib.parse import quote
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
     CharactersRAGDB,
@@ -859,22 +860,17 @@ class WebClipperService:
         desired_keyword_ids: set[int] = set()
 
         for identity, text in normalized_keywords.items():
+            if identity in existing_ids_by_text:
+                desired_keyword_ids.add(existing_ids_by_text[identity])
+                continue
             try:
-                if identity in existing_ids_by_text:
-                    keyword_id = existing_ids_by_text[identity]
-                else:
-                    existing_keyword = self.db.get_keyword_by_text(text)
-                    if existing_keyword is not None:
-                        keyword_id = int(existing_keyword["id"])
-                    else:
-                        keyword_id = self.db.add_keyword(text)
-                        if keyword_id is None:
-                            warnings.append(f"Keyword '{text}' could not be created.")
-                            continue
+                keyword_id = self._get_or_create_keyword_id(text)
+                if keyword_id is None:
+                    warnings.append(f"Keyword '{text}' could not be created.")
+                    continue
                 desired_keyword_ids.add(keyword_id)
-                if keyword_id not in existing_ids_by_text.values():
-                    self.db.link_note_to_keyword(note_id, keyword_id)
-            except CharactersRAGDBError as exc:
+                self.db.link_note_to_keyword(note_id, keyword_id)
+            except (CharactersRAGDBError, UniqueConstraintError) as exc:
                 warnings.append(f"Keyword '{text}' could not be linked: {exc}")
 
         for existing_keyword in existing_keywords:
@@ -886,6 +882,18 @@ class WebClipperService:
                 self.db.unlink_note_from_keyword(note_id, keyword_id)
             except CharactersRAGDBError as exc:
                 warnings.append(f"Keyword '{keyword_text}' could not be removed: {exc}")
+
+    def _get_or_create_keyword_id(self, text: str) -> int | None:
+        """Resolve the active owner-visible keyword even if another save creates it first."""
+        row = self.db.get_keyword_by_text(text)
+        if row is None:
+            try:
+                return self.db.add_keyword(text)
+            except (ConflictError, UniqueConstraintError):
+                row = self.db.get_keyword_by_text(text)
+                if row is None:
+                    raise
+        return int(row["id"])
 
     def _sync_note_folder(self, note_id: str, folder_id: int | None, warnings: list[str]) -> None:
         if folder_id is None:
