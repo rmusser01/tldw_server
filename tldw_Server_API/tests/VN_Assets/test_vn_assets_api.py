@@ -122,7 +122,10 @@ def pack_with_items(
 
 @pytest.fixture
 def runtime_file(
-    pack_with_items: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    pack_with_items: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> SimpleNamespace:
     path = tmp_path / "fixture.png"
     Image.new("RGB", (1, 1)).save(path)
@@ -141,12 +144,9 @@ def runtime_file(
     async def get_files_by_ids(file_ids: list[int]) -> list[dict]:
         return [records[file_id] for file_id in file_ids if file_id in records]
 
-    async def get_files_repo() -> SimpleNamespace:
-        return SimpleNamespace(get_files_by_ids=get_files_by_ids)
-
-    monkeypatch.setattr(vn_assets_endpoint, "_generated_files_repo", get_files_repo)
+    client.app.dependency_overrides[vn_assets_endpoint._runtime_file_records_loader] = lambda: get_files_by_ids
     monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", staticmethod(lambda user_id: tmp_path))
-    return SimpleNamespace(path=path, record=record, records=records)
+    return SimpleNamespace(path=path, record=record, records=records, load_records=get_files_by_ids)
 
 
 def test_create_pack_endpoint_returns_pack(
@@ -440,17 +440,16 @@ def test_readiness_uses_same_metadata_snapshot_for_slots_and_file_validation(
     service: VNAssetPackService,
     pack_with_items: SimpleNamespace,
     runtime_file: SimpleNamespace,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service.review_item(pack_with_items.draft_item_id, VNAssetReviewRequest(review_status="rejected"))
-    load_records = vn_assets_endpoint._load_runtime_file_records
+    load_records = runtime_file.load_records
 
     async def reject_after_fetch(file_ids: list[int]) -> list[dict]:
         records = await load_records(file_ids)
         service.review_item(pack_with_items.approved_item_id, VNAssetReviewRequest(review_status="rejected"))
         return records
 
-    monkeypatch.setattr(vn_assets_endpoint, "_load_runtime_file_records", reject_after_fetch)
+    client.app.dependency_overrides[vn_assets_endpoint._runtime_file_records_loader] = lambda: reject_after_fetch
     url = f"/api/v1/vn/vn-assets/packs/{pack_with_items.id}/readiness"
 
     first = client.get(url)
@@ -519,7 +518,6 @@ def test_approval_rejects_storage_changed_during_validation(
     service: VNAssetPackService,
     pack_with_items: SimpleNamespace,
     runtime_file: SimpleNamespace,
-    monkeypatch: pytest.MonkeyPatch,
     bulk: bool,
 ) -> None:
     pack_id = pack_with_items.id
@@ -535,14 +533,14 @@ def test_approval_rejects_storage_changed_during_validation(
 
     attach_file(1002)
     runtime_file.records[1002] = {**runtime_file.record, "id": 1002, "source_ref": f"vn_asset_item:{changed_id}"}
-    load_records = vn_assets_endpoint._load_runtime_file_records
+    load_records = runtime_file.load_records
 
     async def replace_after_fetch(file_ids: list[int]) -> list[dict]:
         records = await load_records(file_ids)
         attach_file(1003)
         return records
 
-    monkeypatch.setattr(vn_assets_endpoint, "_load_runtime_file_records", replace_after_fetch)
+    client.app.dependency_overrides[vn_assets_endpoint._runtime_file_records_loader] = lambda: replace_after_fetch
     base = f"/api/v1/vn/vn-assets/packs/{pack_id}/items"
     if bulk:
         response = client.post(

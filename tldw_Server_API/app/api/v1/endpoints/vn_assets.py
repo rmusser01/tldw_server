@@ -7,7 +7,7 @@ import inspect
 import json
 import os
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -720,6 +720,10 @@ async def _load_runtime_file_records(file_ids: list[int]) -> list[dict[str, Any]
     return await files_repo.get_files_by_ids(file_ids)
 
 
+def _runtime_file_records_loader() -> Callable[[list[int]], Awaitable[list[dict[str, Any]]]]:
+    return _load_runtime_file_records
+
+
 def _raise_runtime_asset_conflict(issues: list[VNAssetRuntimeIssue]) -> None:
     if issues:
         raise HTTPException(
@@ -733,12 +737,16 @@ def _raise_runtime_asset_conflict(issues: list[VNAssetRuntimeIssue]) -> None:
 
 
 async def _validate_approval_assets(
-    service: VNAssetPackService, pack_id: int, item_ids: list[int],
+    service: VNAssetPackService,
+    pack_id: int,
+    item_ids: list[int],
+    *,
+    load_file_records: Callable[[list[int]], Awaitable[list[dict[str, Any]]]] = _load_runtime_file_records,
 ) -> dict[int, VNAssetApprovalFile]:
     items = [service.get_item_for_pack(pack_id, item_id) for item_id in dict.fromkeys(item_ids)]
     references = [VNAssetRuntimeReference(item.id, item.generated_file_id, item.mime_type) for item in items]
     issues = await inspect_runtime_assets(
-        references, user_id=service.owner_user_id, load_file_records=_load_runtime_file_records,
+        references, user_id=service.owner_user_id, load_file_records=load_file_records,
     )
     _raise_runtime_asset_conflict(issues)
     return {ref.item_id: (ref.file_id, ref.mime_type) for ref in references if ref.file_id is not None}
@@ -1688,11 +1696,18 @@ async def review_item(
     item_id: int,
     request: VNAssetReviewRequest,
     service: VNAssetPackService = Depends(_service),
+    load_file_records: Callable[[list[int]], Awaitable[list[dict[str, Any]]]] = Depends(
+        _runtime_file_records_loader
+    ),
 ) -> VNAssetItemResponse:
     try:
         verified_file = None
         if request.review_status == "approved":
-            verified_file = (await _validate_approval_assets(service, pack_id, [item_id]))[item_id]
+            verified_file = (
+                await _validate_approval_assets(
+                    service, pack_id, [item_id], load_file_records=load_file_records
+                )
+            )[item_id]
         return service.review_item_for_pack(pack_id, item_id, request, verified_file=verified_file)
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
@@ -1766,11 +1781,16 @@ async def bulk_review_items(
     pack_id: int,
     request: VNAssetBulkReviewRequest,
     service: VNAssetPackService = Depends(_service),
+    load_file_records: Callable[[list[int]], Awaitable[list[dict[str, Any]]]] = Depends(
+        _runtime_file_records_loader
+    ),
 ) -> list[VNAssetItemResponse]:
     try:
         verified_files = None
         if request.review_status == "approved":
-            verified_files = await _validate_approval_assets(service, pack_id, request.item_ids)
+            verified_files = await _validate_approval_assets(
+                service, pack_id, request.item_ids, load_file_records=load_file_records
+            )
         return service.bulk_review_items_for_pack(pack_id, request, verified_files=verified_files)
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
@@ -1881,6 +1901,9 @@ async def set_preferred_item(
 async def get_manifest(
     pack_id: int,
     service: VNAssetPackService = Depends(_service),
+    load_file_records: Callable[[list[int]], Awaitable[list[dict[str, Any]]]] = Depends(
+        _runtime_file_records_loader
+    ),
 ) -> VNAssetManifestResponse:
     try:
         manifest = service.build_manifest(pack_id)
@@ -1889,7 +1912,7 @@ async def get_manifest(
     issues = await inspect_runtime_assets(
         manifest_runtime_references(manifest.assets),
         user_id=service.owner_user_id,
-        load_file_records=_load_runtime_file_records,
+        load_file_records=load_file_records,
     )
     _raise_runtime_asset_conflict(issues)
     return manifest
@@ -1917,9 +1940,12 @@ def get_generation_preflight(
 async def get_readiness(
     pack_id: int,
     service: VNAssetPackService = Depends(_service),
+    load_file_records: Callable[[list[int]], Awaitable[list[dict[str, Any]]]] = Depends(
+        _runtime_file_records_loader
+    ),
 ) -> VNAssetReadinessResponse:
     try:
-        return await service.get_runtime_readiness(pack_id, load_file_records=_load_runtime_file_records)
+        return await service.get_runtime_readiness(pack_id, load_file_records=load_file_records)
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
 
