@@ -39,7 +39,7 @@ from tldw_Server_API.app.services.osce_generator import (
 )
 from tldw_Server_API.app.services.osce_practice import utc_now
 from tldw_Server_API.app.services.quiz_generation_metrics import QuizGenerationMetrics
-from tldw_Server_API.app.services.quiz_source_resolver import resolve_quiz_sources
+from tldw_Server_API.app.services.quiz_source_resolver import MAX_EVIDENCE_ITEMS, resolve_quiz_sources
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -1798,11 +1798,22 @@ async def generate_quiz_from_sources(
         metrics.profile = normalized_profile
         normalized_sources = _normalize_sources(sources)
         metrics.start(normalized_sources)
+        deterministic = is_test_mode() and _call_quiz_generation_llm is _ORIGINAL_CALL_QUIZ_GENERATION_LLM
+        limits: dict[str, int] = {}
+        # OSCE validates citation uniqueness across the selected source, including
+        # chunks outside its generation prompt. Keep that verification input intact.
+        if normalized_profile != "osce_scenario":
+            if deterministic:
+                sample_count = max(2 if normalized_profile == "emq" else 1, num_questions)
+                limits["max_items"] = min(MAX_EVIDENCE_ITEMS, sample_count)
+            else:
+                limits["max_content_chars"] = MAX_CONTENT_CHARS
         evidence = await asyncio.to_thread(
             resolve_quiz_sources,
             normalized_sources,
             db=db,
             media_db=media_db,
+            **limits,
         )
 
         metrics.phase = "validation"
@@ -1899,7 +1910,7 @@ async def generate_quiz_from_sources(
             }
 
         metrics.phase = "validation"
-        if is_test_mode() and _call_quiz_generation_llm is _ORIGINAL_CALL_QUIZ_GENERATION_LLM:
+        if deterministic:
             questions = _build_test_mode_questions(
                 evidence=evidence,
                 normalized_sources=normalized_sources,
