@@ -103,6 +103,12 @@ This document outlines provider-specific paper search endpoints under `/api/v1/p
 - Provider HTTP/5xx/4xx -> HTTP 502 (best-effort mapping)
 - Unexpected internal -> HTTP 500
 
+### Batch ingestion outcomes
+
+`POST /api/v1/paper-search/ingest/batch` returns one result per submitted paper, in input order. Each successful result carries the committed Media ID and UUID. If a paper cannot be resolved, downloaded, parsed or saved, its result carries an error and the batch continues. Failed results omit PDF URLs, which can contain private provider query parameters.
+
+Retry the failed items, or resubmit the batch using the same source identifiers. The Media repository reuses existing matching records. Request validation and admission apply to the whole request. Explicit cancellation stops subsequent papers. Earlier commits remain available, and a storage operation already dispatched when a client cancels can finish.
+
 ## Notes
 
 - Tests mock provider functions; no external network in CI.
