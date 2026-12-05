@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 from collections import deque
 from collections.abc import AsyncIterator
 from time import monotonic
@@ -12,6 +13,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Claims_Extraction.budget_guard import (
+    ClaimsBudgetExhaustedError,
     ClaimsJobContext,
     estimate_claims_tokens,
     resolve_claims_job_budget,
@@ -140,7 +142,10 @@ class StreamClaims:
             tokens=estimate_claims_tokens(full_prompt),
             cost_usd=estimate_claims_cost(provider=self.provider, model=self.model or "", text=full_prompt),
         ):
-            raise RuntimeError("Claims budget exhausted")
+            raise ClaimsBudgetExhaustedError(
+                self.budget.exhausted_reason,
+                strict=self.budget.strict,
+            )
         try:
             # ClaimsEngine runs gateway adapters in owned, bounded worker threads.
             # Local NER/NLI and rejected budget reservations never need a credential.
@@ -170,6 +175,8 @@ class StreamClaims:
                 )
             if not text.strip() or text.lstrip().lower().startswith("error:"):
                 raise ValueError("Empty or failed claims reply")
+        except concurrent.futures.CancelledError:
+            raise asyncio.CancelledError from None
         except Exception:  # noqa: BLE001 - the optional provider boundary exposes a bounded failure
             self.failed = True
             # Shared extractors can log their exception. Keep provider diagnostics private.

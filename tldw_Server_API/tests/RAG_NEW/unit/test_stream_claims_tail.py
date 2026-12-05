@@ -237,3 +237,115 @@ async def test_unconfirmed_credential_usage_can_be_marked_on_a_later_overlay():
         await claims.run_pending()
     assert runtime.mark_used.await_count == 2  # nosec B101
     runtime.mark_used.assert_awaited_with(handle)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_resolution_raises_asyncio_cancelled_without_marking_failed():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    entered = asyncio.Event()
+
+    async def slow_resolve(*_args, **_kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    runtime = SimpleNamespace(resolve=AsyncMock(side_effect=slow_resolve), mark_used=AsyncMock())
+    context = SimpleNamespace(query="q", documents=[], metadata={}, credential_runtime=runtime)
+    claims = stream_claims.StreamClaims(context, lambda _analyze: SimpleNamespace(), {})
+
+    worker = asyncio.create_task(asyncio.to_thread(claims.analyze, prompt="verify this claim"))
+    await asyncio.wait_for(entered.wait(), 5)
+    assert claims._resolution is not None  # nosec B101
+    claims._resolution.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(worker, 5)
+    assert claims.failed is False  # nosec B101
+    assert claims.used is False  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_claims_budget_exhaustion_records_budget_event_without_polluting_provider_errors(monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core import config
+    from tldw_Server_API.app.core.Claims_Extraction import claims_engine, monitoring
+    from tldw_Server_API.app.core.Claims_Extraction.budget_guard import ClaimsBudgetExhaustedError
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    provider, model = "budget-test-provider", "budget-test-model"
+    monkeypatch.setitem(config.settings, "CLAIMS_LLM_PROVIDER", provider)
+    monkeypatch.setitem(config.settings, "CLAIMS_LLM_MODEL", model)
+    monkeypatch.setattr(claims_engine, "_claims_local_nli_enabled", lambda: False)
+    monkeypatch.setattr(claims_engine, "should_throttle_claims_provider", lambda **_: (False, None))
+
+    budget_events: list[dict[str, str]] = []
+    provider_errors: list[dict[str, object]] = []
+    orig_record_provider = claims_engine.record_claims_provider_request
+
+    def track_budget(**kwargs):
+        budget_events.append(kwargs)
+
+    def track_provider(**kwargs):
+        if kwargs.get("error"):
+            provider_errors.append(kwargs)
+        orig_record_provider(**kwargs)
+
+    monkeypatch.setattr(claims_engine, "record_claims_budget_exhausted", track_budget)
+    monkeypatch.setattr(claims_engine, "record_claims_provider_request", track_provider)
+
+    stats_key = (provider, model)
+    with monitoring._CLAIMS_PROVIDER_STATS_LOCK:
+        monitoring._CLAIMS_PROVIDER_STATS.pop(stats_key, None)
+
+    try:
+        doc = Document(
+            id="d1",
+            content="The observatory stands on the northern ridge.",
+            metadata={},
+            source=DataSource.MEDIA_DB,
+            score=0.95,
+        )
+        context = SimpleNamespace(query="Where is the observatory?", documents=[doc], metadata={}, user_id=1)
+        claims = stream_claims.StreamClaims(
+            context,
+            claims_engine.ClaimsEngine,
+            {"claims_budget_tokens": 1, "claim_extractor": "claimify", "claim_verifier": "llm"},
+        )
+        output = await claims.engine.run(
+            answer="The observatory stands on the northern ridge.",
+            query=context.query,
+            documents=context.documents,
+            claim_extractor="claimify",
+            claim_verifier="llm",
+            claims_max=1,
+            job_context=claims.job,
+            job_budget=claims.budget,
+        )
+        assert output["summary"]["budget"]["exhausted"] is True  # nosec B101
+        assert claims.failed is False  # nosec B101
+        assert {evt["mode"] for evt in budget_events} == {"extract", "verify"}  # nosec B101
+
+        # Also verify direct ClaimsBudgetExhaustedError raised during verification itself.
+        def deny_verify(*_args, **_kwargs):
+            raise ClaimsBudgetExhaustedError("cost_usd", strict=False)
+
+        verifier = claims_engine.HybridClaimVerifier(deny_verify)
+        verdict = await verifier.verify(
+            claim=claims_engine.Claim(id="c1", text="The observatory stands on the northern ridge."),
+            query=context.query,
+            base_documents=[doc],
+            mode="llm",
+            job_context=claims.job,
+        )
+        assert verdict.rationale == "Budget exhausted"  # nosec B101
+        assert any(evt["mode"] == "verify" and evt["reason"] == "cost_usd" for evt in budget_events)  # nosec B101
+        assert provider_errors == []  # nosec B101
+        with monitoring._CLAIMS_PROVIDER_STATS_LOCK:
+            stats = monitoring._CLAIMS_PROVIDER_STATS.get(stats_key)
+        assert stats is None or stats.errors == 0  # nosec B101
+    finally:
+        with monitoring._CLAIMS_PROVIDER_STATS_LOCK:
+            monitoring._CLAIMS_PROVIDER_STATS.pop(stats_key, None)

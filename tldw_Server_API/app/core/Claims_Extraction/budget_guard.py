@@ -42,6 +42,15 @@ def estimate_claims_tokens(text: str) -> int:
     return max(1, int(len(text) / 4))
 
 
+class ClaimsBudgetExhaustedError(RuntimeError):
+    """Raised when a per-job claims budget denies another provider call."""
+
+    def __init__(self, reason: str | None = None, *, strict: bool = False) -> None:
+        self.reason = reason or "budget"
+        self.strict = bool(strict)
+        super().__init__("Claims budget exhausted")
+
+
 @dataclass
 class ClaimsJobContext:
     user_id: int | None = None
