@@ -97,7 +97,7 @@ class RagSecurityAuditStore:
                 if now - last_checked < self.interval:
                     return
                 cutoff = (datetime.fromtimestamp(now) - timedelta(days=self.max_age_days)).isoformat()
-                rotation_cutoff = (datetime.fromtimestamp(now) - timedelta(days=30)).isoformat()
+                rotation_cutoff = max(cutoff, (datetime.fromtimestamp(now) - timedelta(days=30)).isoformat())
                 # A file containing only recent rows cannot shrink by rotating again.
                 page_count = conn.execute("PRAGMA page_count").fetchone()[0]
                 page_size = conn.execute("PRAGMA page_size").fetchone()[0]
@@ -114,7 +114,7 @@ class RagSecurityAuditStore:
                         conn.execute("UPDATE rag_audit_maintenance SET last_checked=? WHERE singleton=1", (now,))
                         return
                     archived = True
-                    cutoff = max(cutoff, rotation_cutoff)
+                    cutoff = rotation_cutoff
                 try:
                     deleted = conn.execute("DELETE FROM audit_log WHERE timestamp < ?", (cutoff,)).rowcount
                 except sqlite3.Error as exc:
