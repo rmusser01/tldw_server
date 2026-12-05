@@ -94,6 +94,76 @@ NATIVE_CAPABILITY_TYPES = (
 )
 NATIVE_CAPABILITY_STATUSES = {"observed", "unsupported", "invalid", "failed", "timed-out"}
 
+TARGET_FACT_GROUPS = (
+    ("contextValid", "contextMissing", "contextInvalid"),
+    ("attachedTrue", "attachedFalse", "attachedUnknown"),
+    ("subtypePresent", "subtypeAbsent", "subtypeInvalid"),
+    ("sameContext", "differentContext", "unknownContext"),
+)
+PUBLIC_PAGE_COUNTS = (
+    "total",
+    "sidepanel",
+    "options",
+    "empty",
+    "other",
+    "pageEvents",
+    "closedPages",
+    "sidepanelSeenPages",
+)
+
+
+def _valid_target_facts(value: object, count: int) -> bool:
+    """Require exact closed aggregates; ambiguous references never prove equality."""
+    fields = {"optionsTargets", "optionsReference"} | {key for group in TARGET_FACT_GROUPS for key in group}
+    if not isinstance(value, dict) or set(value) != fields:
+        return False
+    if any(type(value[key]) is not int or not 0 <= value[key] <= 8 for key in fields - {"optionsReference"}):
+        return False
+    reference = value["optionsReference"]
+    if type(reference) is not str or reference not in {"missing", "unique", "ambiguous", "invalid"}:
+        return False
+    options = value["optionsTargets"]
+    if (
+        reference == "missing"
+        and options != 0
+        or reference in {"unique", "invalid"}
+        and options != 1
+        or reference == "ambiguous"
+        and options < 2
+        or any(sum(value[key] for key in group) != count for group in TARGET_FACT_GROUPS)
+    ):
+        return False
+    compared = value["sameContext"] + value["differentContext"]
+    return compared == (value["contextValid"] if reference == "unique" else 0)
+
+
+def public_page_observation(data: object) -> dict:
+    """Project synchronous public Page counts without URLs, IDs or Page substitutes."""
+    if not isinstance(data, dict):
+        return {"availability": "invalid"}
+    if "publicPageObservation" not in data:
+        return {"availability": "missing"}
+    value = data["publicPageObservation"]
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"status", "listenerCleanup", *PUBLIC_PAGE_COUNTS}
+        or type(value["status"]) is not str
+        or value["status"] not in {"observed", "invalid"}
+        or type(value["listenerCleanup"]) is not bool
+    ):
+        return {"availability": "invalid"}
+    if value["status"] == "invalid":
+        if any(value[key] is not None for key in PUBLIC_PAGE_COUNTS):
+            return {"availability": "invalid"}
+    elif (
+        value["listenerCleanup"] is not True
+        or any(type(value[key]) is not int or not 0 <= value[key] <= 16 for key in PUBLIC_PAGE_COUNTS)
+        or value["total"] != sum(value[key] for key in ("sidepanel", "options", "empty", "other"))
+        or value["sidepanelSeenPages"] < value["sidepanel"]
+    ):
+        return {"availability": "invalid"}
+    return {"availability": "present", **value}
+
 
 def public_native_capability_observation(data: object) -> dict:
     """Project optional closed facts without weakening native Page admission."""
@@ -110,7 +180,7 @@ def public_native_capability_observation(data: object) -> dict:
         or set(inputs) != {"extensionIdValid", "nativeWindowIdValid"}
         or any(type(item) is not bool for item in inputs.values())
         or not isinstance(cdp, dict)
-        or set(cdp) != {"status", "targetCounts", "sessionDetached", "queryEntered", "rejection"}
+        or set(cdp) != {"status", "targetCounts", "targetFacts", "sessionDetached", "queryEntered", "rejection"}
         or not isinstance(views, dict)
         or set(views)
         != {
@@ -191,9 +261,10 @@ def public_native_capability_observation(data: object) -> dict:
             or sum(counts.values()) > 8
             or cdp["sessionDetached"] is not True
             or cdp["queryEntered"] is not True
+            or not _valid_target_facts(cdp["targetFacts"], sum(counts.values()))
         ):
             return {"availability": "invalid"}
-    elif counts is not None:
+    elif counts is not None or cdp["targetFacts"] is not None:
         return {"availability": "invalid"}
     count = views["windowCount"]
     if views["status"] == "observed":
@@ -216,7 +287,11 @@ def public_native_capability_observation(data: object) -> dict:
     return {
         "availability": "present",
         "inputs": dict(inputs),
-        "cdp": {**cdp, "targetCounts": dict(counts) if counts is not None else None},
+        "cdp": {
+            **cdp,
+            "targetCounts": dict(counts) if counts is not None else None,
+            "targetFacts": dict(cdp["targetFacts"]) if cdp["targetFacts"] is not None else None,
+        },
         "views": dict(views),
     }
 
@@ -261,6 +336,11 @@ def validate_report(report: dict) -> None:
 
 def validate_native(data: dict) -> None:
     """Reject tab lookalikes, foreign targets and unsupported completion claims."""
+    if "publicPageObservation" in data:
+        pages = public_page_observation(data)
+        if pages.get("availability") != "present" or pages.get("status") != "observed":
+            raise ValueError("Invalid optional public Page observation or listener cleanup")
+        data = {key: value for key, value in data.items() if key != "publicPageObservation"}
     if "nativeCapabilityObservation" in data:
         if public_native_capability_observation(data)["availability"] != "present":
             raise ValueError("Invalid optional native capability observation")
@@ -384,6 +464,7 @@ def main() -> None:
         "launchObservation": {"availability": "missing"},
         "manifestObservation": {"availability": "missing"},
         "nativeCapabilityObservation": {"availability": "missing"},
+        "publicPageObservation": {"availability": "missing"},
     }
     output = Path(os.environ["UAT_CAPSULE_DIR"]).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -465,10 +546,12 @@ def main() -> None:
                 capsule["launchObservation"] = {"availability": "invalid"}
                 capsule["manifestObservation"] = {"availability": "invalid"}
                 capsule["nativeCapabilityObservation"] = {"availability": "invalid"}
+                capsule["publicPageObservation"] = {"availability": "invalid"}
                 raw = json.loads(receipt.read_text(encoding="utf-8"))
                 capsule["launchObservation"] = public_launch_observation(raw)
                 capsule["manifestObservation"] = public_manifest_observation(raw)
                 capsule["nativeCapabilityObservation"] = public_native_capability_observation(raw)
+                capsule["publicPageObservation"] = public_page_observation(raw)
                 if not isinstance(raw, dict):
                     raise ValueError("Invalid native receipt")
                 stages = {

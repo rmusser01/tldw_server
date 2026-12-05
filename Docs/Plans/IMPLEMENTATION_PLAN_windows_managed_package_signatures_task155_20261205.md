@@ -89,3 +89,51 @@ Correction evidence: actual-main RED2FAIL/31PASS/0.326s demonstrated both pre-di
 The parent initializes owned identity to unknown, takes one stat snapshot for each identity comparison, and marks verifierDispatchAttempted before invoking the helper. An uncaptured dispatch exception leaves verifierInvocations unknown/null, rather than claiming no child. Only literal retired=True is credited. Exact scratch cleanup is attempted before dispatch or after explicit returned retirement; missing identity, substitution, symlink and reparse never authorize deletion. Successful cleanup retains the primary refusal/cancel reason. The complete parent source outside main is byte-identical; removing only the main change restores the prior whole bytes. Every original31 method and fixture definition is AST-identical; the control module projects exactly to its prior AST after removing only new lifecycle classes/stdlib imports.
 
 Scoped Ruff/Black PASS, Bandit remains the exact same2LOW B404/B603 sites with0M/H/errors/suppression. Existing actionlint/YAML evidence carries forward against byte-identical workflow; no unnecessary replay. Original nine/native-held four and PS1/workflow bytes+modes are exact. Initial frozen manifest b9add18f8cdaa86791586da26e90c121a90474e029699c289e4a314e052e12b1 is preserved historically; a separately named successor binds this correction. Source review/publication and all actual managed/signature/P1/P03/ordinary/native/product qualification remain open.
+
+## Capacity128 follow-up: approved bounded design before implementation
+
+Root associated this follow-up with Task155 through official APPENV/backlog-py before edits; original AC/DoD remain exact. Root owns the task, shared records, review and Git/publication. This unit owns only the existing Python parent, PowerShell child, pure control module and this plan. Historical b9/lifecycle/c03d manifests remain unchanged; a separately named capacity128 manifest will bind this successor.
+
+The once-consumed E5 run47498710101/job145607610090/artifact15923358433 reports `dependency_final_record_limit`, 64 valid unique retained records, five pinned NuGet rows, dispatch once, successful child/scratch retirement and 11078ms elapsed. It exposes neither the next assembly identity nor the complete closure size. Parent null/default fields are refusal projections, not phase-not-attempted or signature-success evidence; sourceIntact=false is a final guard not reached. Reader99401 remains idle; no evidence is fetched again.
+
+Approved change: pair the existing PowerShell record guard and Python consumer from64 to128. Dynamic/name/full-identity, path/basename, public root/reparse/size/held-hash, five pinned NuGet version/hash/path, platform-family and duplicate checks precede the producer count guard and remain unchanged. The initial/final passes share the retained dictionary; the bound covers their union. No new assembly loading, tool, package, configuration, schema, root or family is introduced.
+
+128 records do not guarantee a 65536-byte reply: the permitted 512-byte identities alone can consume that capacity. Preserve the independent child serialization and parent pre-parse byte refusals, without truncating successful evidence. Keep input16384, loaded/queued/unloaded graph512, references128, file100MiB, work174s/retirement177s/total180s, strict crypto/revocation/signature controls, null telemetry, admission and every native/product hold exact. More permitted existing-closure records may require additional bounded hashing/handles; absolute retirement and byte limits still apply.
+
+ADR check: **ADR required: no.** This changes a finite diagnostic metadata capacity, not a durable trust, runtime or architecture rule. Existing accepted rationale and Proposed Windows decisions stay unchanged. Root approved the one-time128 bound; a same count/overflow failure on the next, third hosted attempt requires STOP/reassessment, not a256 increment or retry loop.
+
+### Capacity stage C1: Genuine consumer RED
+**Goal**: Exercise actual unchanged parent consumption of independently fixed65/128-record complete public replies.
+**Success Criteria**: Both replies remain below65536 and fail specifically at the old capacity; no SDK/PowerShell/app/native/runtime import or start. Add behavior tests while keeping all44 original methods intact.
+**Tests**: Guarded pure stdlib unittest profile; serialized protocol values only, never fabricated installed assemblies/SDK modules or actual signature proof.
+**Status**: Complete
+
+### Capacity stage C2: Minimal paired capacity correction
+**Goal**: Change only the two existing record-count literals to128.
+**Success Criteria**:128 accepted;129 rejected despite fitting the byte cap; invalid final rows, duplicates, missing pinned NuGet and damaged mandatory proof still refuse. No other production-source delta.
+**Tests**: Exact byte-boundary and oversized128-row refusal controls; source-only PowerShell/consumer boundary agreement. Actual PowerShell execution remains hosted-only.
+**Status**: Complete
+
+### Capacity stage C3: Verify, preserve and freeze
+**Goal**: Freeze three sources plus this plan for independent review.
+**Success Criteria**: Complete original44-method preservation or explicit justified input adjustment; whole parent/child inverse, syntax, scoped baseline/current Ruff/Black stdin/raw Bandit/quality, no suppression or new security finding. No task/shared-record edits by this implementer.
+**Tests**: Full existing pure module plus new controls; no passed-proof replay after final unchanged source. Root adds the canonical task hash to the combined manifest.
+**Status**: Complete
+
+### Capacity stage C4: Independent review and one changed-source hosted observation
+**Goal**: Root reviews actual/index scope and publishes through the normal Native/TEMP process.
+**Success Criteria**: Root accepts the bounded source; actual runtime/signature/timing and all dependent gates remain open until source-bound hosted evidence. A third same capacity failure stops this approach.
+**Tests**: No hosted execution by this implementer, no native acceptance promotion, no local SDK/PowerShell/browser/model/app/service/network execution.
+**Status**: In Progress
+
+### Capacity128 verification and freeze receipt
+
+Genuine pre-fix consumer RED: **2 FAIL /0.021s/natural exit1**, with both65- and128-record complete replies independently asserted below65536bytes. Both reach actual `read_reply` → `assembly_rows` and fail with `dependency_unbound`; zero runtime-guard attempts and restored import hook. Parent/child hashes at RED were the unchanged E5 `cafdd3d7d888a65866819f5920b57343c37ce120a4013c48c68ea8c53c5e4ce0` / `a882b479f3dd7c773661906e61c42c4d6f3a05be408e28713c6e2da9b0083fc2`.
+
+Only the paired record-cap literals then change. The full guarded module is **54 PASS /0.456s/natural exit0**: all44 original methods plus10 new methods, `runtimeGuardAttempts=0`, `importHookRestored=true`. No original boundary input was adjusted. Positive65/128 replies consume every row;129 short rows refuse below the byte cap. Invalid final rows, duplicate names, missing pinned NuGet and damaged crypto/policy/telemetry/closure/cleanup proof still refuse. Exact65536-byte valid JSON is accepted,65537 refused; a128-row payload that passes per-row validation but exceeds the byte cap returns `capture_overflow`. These are serialized consumer protocol inputs, not fabricated installed assemblies, real package verdicts or signature execution.
+
+The PowerShell128/129 boundary is source-only: its one guard matches the independently exercised consumer limit. No PowerShell/.NET SDK or actual reflection/assembly/file checks were run locally. Whole-byte inverses prove the entire parent and child recover E5 after restoring their single count literals, preserving every other validation, signature/telemetry/trust guard, source/input/output/graph/ref/file/deadline/admission condition and native hold. The control module recovers its entire original AST and bytes after removing only the new helper, class and `re` import. All44 original test methods and all77 original function definitions are individually byte/AST-exact. The original plan prefix is also byte-exact; this follow-up preserves its history.
+
+APPENV Python3.12 syntax compilation passes for both original and current Python files. Static-environment baseline/current Ruff and separate Black120 stdin checks all exit0. The unchanged scoped quality scanner reports baseline/current empty flags; no detector or baseline edit. Raw Bandit baseline/current remains exactly **1 LOW B404 +1 LOW B603**, with identical full finding fingerprints,0MEDIUM/HIGH/errors/skips and no suppression. These inherited process sites retain the reviewed fixed absolute allowlisted program/literal argv/shell-false/bounded-pipe/owned-retirement disposition; no process-wrapper code changes. Workflow hash remains `757827880d76cc3754b56a1b558c153d16f5396233efac7e009a0aff9c661176`, so prior workflow review applies without replay.
+
+The separately named capacity128 source/plan manifest and raw evidence are under `/private/tmp/task155-capacity128.ShbMnG`; prior b9/lifecycle/c03d manifests are untouched. Root adds the canonical Task155 hash after its note update and independently reviews actual/index source before normal Native/TEMP publication. This implementer edits no task/shared record or Git state, fetches no evidence, starts no local PowerShell/SDK/application/network/thread/loop, and leaves reader99401 idle. All actual signature/closure/runtime compatibility/timing, P1/P03/compiler/ordinary/native/G1–G6/product qualification remains open. If the third hosted attempt again fails count/overflow, stop and reassess this approach; do not increase to256.
