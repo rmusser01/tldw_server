@@ -79,6 +79,9 @@ def _audiobook_download_name(row) -> str | None:
         return None
     if not all(ch.isalnum() or ch in "_.-" for ch in filename) or filename in {".", ".."}:
         return None
+    row_format = str(getattr(row, "format", "")).lstrip(".").lower()
+    if not row_format or PathlibPath(filename).suffix.lstrip(".").lower() != row_format:
+        return None
     if row.title != original_title:
         return f"{_sanitize_title_for_filename(row.title)}{PathlibPath(filename).suffix}"
     return filename

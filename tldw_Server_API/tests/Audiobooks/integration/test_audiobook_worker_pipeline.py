@@ -934,9 +934,10 @@ def test_failed_audiobook_quota_keeps_previous_audio(run_owned_book, client_user
     assert (delivery.status_code, delivery.content) == (200, b"First manuscript.")
 
 
-def test_merge_package_and_temporary_segments_belong_to_each_job(run_owned_book, client_user_only, monkeypatch):
+@pytest.fixture
+def capture_merged_audio_paths(monkeypatch):
+    """Patch AudioConverter merge/convert/package helpers to record touched paths."""
     paths = set()
-    temp_paths = DatabasePaths.get_user_temp_outputs_dir(1)
 
     async def concatenate(inputs, output_path, *args, **kwargs):
         paths.update((*inputs, output_path))
@@ -950,6 +951,16 @@ def test_merge_package_and_temporary_segments_belong_to_each_job(run_owned_book,
     monkeypatch.setattr(AudioConverter, "concat_audio_files", concatenate)
     monkeypatch.setattr(AudioConverter, "convert_format", convert)
     monkeypatch.setattr(AudioConverter, "package_m4b_with_chapters", concatenate)
+    return paths
+
+
+def test_merge_package_and_temporary_segments_belong_to_each_job(
+    run_owned_book,
+    client_user_only,
+    capture_merged_audio_paths,
+):
+    paths = capture_merged_audio_paths
+    temp_paths = DatabasePaths.get_user_temp_outputs_dir(1)
     output = {"merge": True, "per_chapter": False, "formats": ["wav", "mp3", "m4b"]}
     files = {}
     previous_paths = set()
@@ -1006,6 +1017,67 @@ def test_audiobook_legacy_storage_and_download_labels(client_user_only, run_owne
     downloaded = client_user_only.get("/api/v1/outputs/download/by-name", params={"title": "Friendly new title"})
     assert downloaded.content == b"New content."
     assert "Friendly_new_title.mp3" in downloaded.headers["content-disposition"]
+
+
+def test_persisted_subtitle_from_worker_alignment_downloads_with_subtitle_extension(
+    client_user_only,
+    run_owned_book,
+):
+    book = run_owned_book("Subtitle Book", ["Hello subtitle world."])
+    db = CollectionsDatabase(1)
+    alignment = next(
+        row
+        for row in db.list_output_artifacts(job_id=book["job_id"])[0]
+        if row.type == "audiobook_alignment"
+    )
+    alignment_meta = json.loads(alignment.metadata_json)
+    assert alignment_meta["download_filename"].endswith(".json")
+
+    for fmt in ("srt", "vtt"):
+        exported = client_user_only.post(
+            "/api/v1/audiobooks/subtitles",
+            json={
+                "format": fmt,
+                "mode": "sentence",
+                "variant": "wide",
+                "alignment_output_id": alignment.id,
+                "persist": True,
+            },
+        )
+        assert exported.status_code == 200, exported.text
+        subtitle_id = int(exported.headers["X-Subtitle-Output-Id"])
+        subtitle_row = db.get_output_artifact(subtitle_id)
+        subtitle_meta = json.loads(subtitle_row.metadata_json)
+        assert "download_filename" not in subtitle_meta
+        assert "original_title" not in subtitle_meta
+
+        download = client_user_only.get(exported.headers["X-Subtitle-Download-Url"])
+        assert download.status_code == 200
+        disposition = unquote(download.headers["content-disposition"])
+        assert f".{fmt}" in disposition
+        assert ".json" not in disposition
+        assert "Hello subtitle world." in download.text
+
+    outputs_dir = DatabasePaths.get_user_outputs_dir(1)
+    mismatched_name = "subtitle_mismatched.vtt"
+    (outputs_dir / mismatched_name).write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n", encoding="utf-8")
+    mismatched = db.create_output_artifact(
+        type_="audiobook_subtitle",
+        title="Mismatched Subtitle",
+        format_="vtt",
+        storage_path=mismatched_name,
+        metadata_json=json.dumps(
+            {
+                "download_filename": "Subtitle_Book_ch_001_alignment.json",
+                "original_title": "Mismatched Subtitle",
+            }
+        ),
+    )
+    fallback_download = client_user_only.get(f"/api/v1/outputs/{mismatched.id}/download")
+    assert fallback_download.status_code == 200
+    fallback_disposition = unquote(fallback_download.headers["content-disposition"])
+    assert mismatched_name in fallback_disposition
+    assert ".json" not in fallback_disposition
 
 
 def test_audiobook_artifacts_endpoint_lists_outputs(
