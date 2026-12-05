@@ -1433,51 +1433,43 @@ def fetch_all_keywords(db: MediaDbLike | MediaDbReadLike) -> list[str]:
 def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 100) -> list[str]:
     """Return up to ``limit`` active keywords matching ``query`` (TASK-13516).
 
-    Autocomplete contract: prefix matches (``q%``) come first, ordered by the
-    backend-aware keyword ordering; the remainder of the budget is filled
-    with infix-only matches (``%q%``). At most two ``LIMIT``-bounded keyword
-    SELECTs are issued — never a full-table fetch filtered in Python.
+    An empty query returns the first page in the backend's keyword order.
+    Filtered suggestions match a literal case-insensitive substring and rank
+    prefixes first, preserving the same order within each group. Native reads
+    transfer at most ``limit`` rows across both groups.
     """
     if limit is None or limit <= 0:
         return []
     normalized_query = str(query or "").strip()
     db_instance = unwrap_media_database_like(db)
     if is_media_database_like(db_instance):
-        literal = (
-            normalized_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        )
         order_expr = db_instance._keyword_order_expression("keyword")
-        is_postgres = getattr(db_instance, "backend_type", None) == BackendType.POSTGRESQL
-        if is_postgres:
-            like_clause = "keyword ILIKE ? ESCAPE '\\'"
-            not_like_clause = "keyword NOT ILIKE ? ESCAPE '\\'"
+        select = "SELECT keyword FROM Keywords WHERE deleted = ?"
+        order_limit = f"ORDER BY {order_expr} LIMIT ?"
+        if not normalized_query:
+            cursor = db_instance.execute_query(f"{select} {order_limit}", (False, limit))
+            return [row["keyword"] for row in cursor.fetchall()]
+
+        if getattr(db_instance, "backend_type", None) == BackendType.POSTGRESQL:
+            position = "strpos(lower(keyword), lower(?))"
         else:
-            like_clause = "keyword LIKE ? ESCAPE '\\' COLLATE NOCASE"
-            not_like_clause = "keyword NOT LIKE ? ESCAPE '\\' COLLATE NOCASE"
-        prefix_sql = (
-            f"SELECT keyword FROM Keywords "  # nosec B608
-            f"WHERE deleted = ? AND {like_clause} "
-            f"ORDER BY {order_expr} LIMIT ?"
-        )
-        cursor = db_instance.execute_query(prefix_sql, (False, f"{literal}%", limit))
-        results = [row["keyword"] for row in cursor.fetchall()]
-        if not normalized_query or len(results) >= limit:
-            return results
-        infix_sql = (
-            f"SELECT keyword FROM Keywords "  # nosec B608
-            f"WHERE deleted = ? AND {like_clause} "
-            f"AND {not_like_clause} "
-            f"ORDER BY {order_expr} LIMIT ?"
-        )
-        cursor = db_instance.execute_query(
-            infix_sql, (False, f"%{literal}%", f"{literal}%", limit - len(results))
-        )
-        return results + [row["keyword"] for row in cursor.fetchall()]
+            position = "instr(media_unicode_lower(keyword), media_unicode_lower(?))"
+        results = []
+        # Position 1 is a prefix; any later position is an infix-only match.
+        for comparison in ("= 1", "> 1"):
+            sql = f"{select} AND {position} {comparison} {order_limit}"
+            cursor = db_instance.execute_query(sql, (False, normalized_query, limit - len(results)))
+            results.extend(row["keyword"] for row in cursor.fetchall())
+            if len(results) == limit:
+                break
+        return results
 
     # A reader that has not adopted ``search_keywords`` but still lists its
     # keywords: filter that list here, ranking prefix matches before infix ones.
     fetch_all_keywords = getattr(db_instance, "fetch_all_keywords", None)
     if callable(fetch_all_keywords) and not callable(getattr(db_instance, "search_keywords", None)):
+        if not normalized_query:
+            return fetch_all_keywords()[:limit]
         needle = normalize_keyword_identity(normalized_query)
         matches = [
             (keyword, normalize_keyword_identity(str(keyword)))
