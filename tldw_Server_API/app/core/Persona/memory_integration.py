@@ -14,6 +14,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -556,7 +557,13 @@ def _deterministic_backfill_entry_id(*parts: str) -> str:
     return f"persona_mem_{digest[:24]}"
 
 
+class _PersonaMemoryBackfillError(RuntimeError):
+    """Domain error with a safe, explicit backfill failure message."""
+
+
 def _is_unique_entry_conflict(exc: Exception) -> bool:
+    if isinstance(exc, UniqueConstraintError) or isinstance(exc.__cause__, UniqueConstraintError):
+        return True
     message = str(exc).strip().lower()
     if "unique constraint failed" in message:
         return True
@@ -575,7 +582,7 @@ def _reconcile_existing_backfill(
         return False
     if hidden and not existing["archived"] and not existing["deleted"]:
         if not db.set_persona_memory_archived(**scope, archived=True):
-            raise RuntimeError("Could not archive the existing destination memory for backfill")
+            raise _PersonaMemoryBackfillError("Could not archive the existing destination memory for backfill")
     return True
 
 
@@ -797,13 +804,14 @@ def backfill_persona_memory_from_legacy(
     events_offset, events_after = _backfill_position(saved, "events")
 
     chacha_db = None
+    normalized_user_id: str | None = None
     try:
         legacy_db, normalized_user_id = _get_db_for_user(user_id)
         if not _is_profile_opted_in(legacy_db, normalized_user_id):
             return empty_result
         chacha_db, _ = _open_chacha_db_for_user(user_id)
         if not _ensure_persona_profile_for_memory(chacha_db, user_id=normalized_user_id, persona_id=persona_id):
-            raise RuntimeError("Destination persona profile is unavailable for backfill")
+            raise _PersonaMemoryBackfillError("Destination persona profile is unavailable for backfill")
 
         processed_semantic = 0
         inserted_semantic = 0
@@ -907,6 +915,13 @@ def backfill_persona_memory_from_legacy(
             completed=completed,
         )
     except Exception as exc:
+        logger.bind(
+            exception_type=type(exc).__name__,
+            user_id=normalized_user_id,
+            persona_id=persona_id,
+        ).warning("Persona memory backfill failed")
+        if isinstance(exc, _PersonaMemoryBackfillError):
+            raise
         raise RuntimeError(
             f"Persona memory backfill failed ({type(exc).__name__}). Retry from the last successful checkpoint."
         ) from None

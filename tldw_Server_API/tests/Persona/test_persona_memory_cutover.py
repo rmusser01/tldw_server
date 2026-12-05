@@ -6,6 +6,7 @@ import sqlite3
 import pytest
 
 from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB, Personalization_DB
+from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB, SemanticMemory, UsageEvent
@@ -141,14 +142,26 @@ def test_partial_native_batch_retries_from_last_successful_checkpoint(legacy, ph
 
 def test_unavailable_destination_profile_cannot_finish_an_enabled_cutover(legacy, monkeypatch):
     legacy.add_semantic_memory(SemanticMemory(OWNER, "one memory"))
+    warnings = []
+    sink_id = memory.logger.add(warnings.append, level="WARNING", filter=memory.__name__)
 
     def unavailable(*_args, **_kwargs):
         raise ChaChaNotes_DB.CharactersRAGDBError("temporary destination error")
 
-    with monkeypatch.context() as fault:
-        fault.setattr(ChaChaNotes_DB.CharactersRAGDB, "create_persona_profile", unavailable)
-        with pytest.raises(RuntimeError, match="backfill"):
-            backfill()
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(ChaChaNotes_DB.CharactersRAGDB, "create_persona_profile", unavailable)
+            with pytest.raises(RuntimeError, match="Destination persona profile is unavailable for backfill"):
+                backfill()
+    finally:
+        memory.logger.remove(sink_id)
+
+    assert len(warnings) == 1  # nosec B101
+    record = warnings[0].record
+    assert record["message"] == "Persona memory backfill failed"  # nosec B101
+    assert record["extra"]["user_id"] == OWNER  # nosec B101
+    assert record["extra"]["persona_id"] == PERSONA  # nosec B101
+    assert record["extra"]["exception_type"] == "_PersonaMemoryBackfillError"  # nosec B101
     assert backfill().inserted_semantic == 1  # nosec B101
 
 
@@ -248,3 +261,99 @@ def test_different_persona_entry_is_not_a_completed_retry(legacy, destination, e
         destination.get_persona_memory_entry_by_id(entry_id=entry_id, user_id=OWNER, persona_id=other)["content"]
         == "other record"
     )  # nosec B101
+
+
+def test_is_unique_entry_conflict_handles_redacted_backend_unique_errors():
+    wrapped = ChaChaNotes_DB.CharactersRAGDBError("insert failed")
+    wrapped.__cause__ = UniqueConstraintError("PostgreSQL query execution failed")
+
+    assert memory._is_unique_entry_conflict(UniqueConstraintError("PostgreSQL query execution failed"))  # nosec B101
+    assert memory._is_unique_entry_conflict(UniqueConstraintError("SQLite query execution failed"))  # nosec B101
+    assert memory._is_unique_entry_conflict(wrapped)  # nosec B101
+    assert memory._is_unique_entry_conflict(
+        sqlite3.IntegrityError("UNIQUE constraint failed: persona_memory_entries.id")
+    )  # nosec B101
+    assert memory._is_unique_entry_conflict(
+        RuntimeError('duplicate key value violates unique constraint "persona_memory_entries_pkey"')
+    )  # nosec B101
+    assert not memory._is_unique_entry_conflict(
+        ChaChaNotes_DB.CharactersRAGDBError("PostgreSQL query execution failed")
+    )  # nosec B101
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "wrapped-cause"])
+def test_backfill_replay_accepts_redacted_postgres_unique_constraint_error(legacy, monkeypatch, wrapped):
+    source_id = legacy.add_semantic_memory(SemanticMemory(OWNER, "Pine"))
+    assert backfill().inserted_semantic == 1  # nosec B101
+    legacy.update_memory(source_id, OWNER, hidden=True)
+
+    def raise_redacted_conflict(*_args, **_kwargs):
+        conflict = UniqueConstraintError("PostgreSQL query execution failed")
+        if wrapped:
+            raise ChaChaNotes_DB.CharactersRAGDBError("insert failed") from conflict
+        raise conflict
+
+    with monkeypatch.context() as fault:
+        fault.setattr(ChaChaNotes_DB.CharactersRAGDB, "add_persona_memory_entry", raise_redacted_conflict)
+        replay = backfill()
+
+    assert replay.completed and replay.inserted_semantic == 0 and replay.skipped_semantic == 1  # nosec B101
+    db = ChaChaNotes_DB.CharactersRAGDB(DatabasePaths.get_chacha_db_path(OWNER), client_id=OWNER)
+    try:
+        stored = entries(db)
+        assert stored["Pine"]["archived"]  # nosec B101
+    finally:
+        db.close_all_connections()
+
+
+def test_backfill_preserves_archive_failure_message_and_logs_warning(legacy, monkeypatch):
+    source_id = legacy.add_semantic_memory(SemanticMemory(OWNER, "Hidden pine"))
+    assert backfill().inserted_semantic == 1  # nosec B101
+    legacy.update_memory(source_id, OWNER, hidden=True)
+
+    warnings = []
+    sink_id = memory.logger.add(warnings.append, level="WARNING", filter=memory.__name__)
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(ChaChaNotes_DB.CharactersRAGDB, "set_persona_memory_archived", lambda *_a, **_kw: False)
+            with pytest.raises(RuntimeError, match="Could not archive the existing destination memory for backfill"):
+                backfill()
+    finally:
+        memory.logger.remove(sink_id)
+
+    assert len(warnings) == 1  # nosec B101
+    record = warnings[0].record
+    assert record["message"] == "Persona memory backfill failed"  # nosec B101
+    assert record["extra"]["user_id"] == OWNER  # nosec B101
+    assert record["extra"]["persona_id"] == PERSONA  # nosec B101
+    assert record["extra"]["exception_type"] == "_PersonaMemoryBackfillError"  # nosec B101
+
+
+def test_backfill_sanitizes_unexpected_error_and_logs_structured_warning(legacy, monkeypatch):
+    legacy.add_semantic_memory(SemanticMemory(OWNER, "Sensitive fault"))
+    warnings = []
+    sink_id = memory.logger.add(warnings.append, level="WARNING", filter=memory.__name__)
+
+    def explode(*_args, **_kwargs):
+        raise ChaChaNotes_DB.CharactersRAGDBError("secret-token-999 at /private/chacha.db")
+
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(ChaChaNotes_DB.CharactersRAGDB, "add_persona_memory_entry", explode)
+            with pytest.raises(RuntimeError) as exc_info:
+                backfill()
+    finally:
+        memory.logger.remove(sink_id)
+
+    assert str(exc_info.value) == (
+        "Persona memory backfill failed (CharactersRAGDBError). Retry from the last successful checkpoint."
+    )  # nosec B101
+    assert len(warnings) == 1  # nosec B101
+    record = warnings[0].record
+    rendered = str(warnings[0])
+    assert record["message"] == "Persona memory backfill failed"  # nosec B101
+    assert record["extra"]["exception_type"] == "CharactersRAGDBError"  # nosec B101
+    assert record["extra"]["user_id"] == OWNER  # nosec B101
+    assert record["extra"]["persona_id"] == PERSONA  # nosec B101
+    assert "secret-token-999" not in rendered  # nosec B101
+    assert "/private/chacha.db" not in rendered  # nosec B101
