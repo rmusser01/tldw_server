@@ -1,19 +1,35 @@
-from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 
 
 class _FakeMetadataDB:
-    def __init__(self, index_error=None):
+    def __init__(
+        self,
+        index_error=None,
+        *,
+        probe_result=None,
+        probe_error=None,
+        savepoint_errors=None,
+    ):
         from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 
         self.backend_type = BackendType.SQLITE
         self.index_error = index_error
+        self.probe_result = probe_result
+        self.probe_error = probe_error
+        self.savepoint_errors = dict(savepoint_errors or {})
         self.queries = []
 
-    def execute_query(self, query, params, connection=None):
+    def execute_query(self, query, params=(), connection=None):
         self.queries.append((query, params, connection))
+        for prefix, error in self.savepoint_errors.items():
+            if query.startswith(prefix):
+                raise error
+        if "to_regclass(" in query:
+            if self.probe_error is not None:
+                raise self.probe_error
+            return SimpleNamespace(fetchone=lambda: self.probe_result)
         if "DocumentVersionIdentifiers" in query and self.index_error is not None:
             raise self.index_error
         return SimpleNamespace(rowcount=1)
@@ -120,7 +136,7 @@ def test_update_version_safe_metadata_skips_missing_identifier_table_for_legacy_
     assert len(db.queries) == 2
 
 
-def test_update_version_safe_metadata_uses_on_conflict_upsert_on_postgres():
+def test_update_version_safe_metadata_uses_on_conflict_upsert_and_savepoint_on_postgres():
     from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
     from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
         update_version_safe_metadata_in_transaction,
@@ -129,9 +145,112 @@ def test_update_version_safe_metadata_uses_on_conflict_upsert_on_postgres():
     db = _FakeMetadataDB()
     db.backend_type = BackendType.POSTGRESQL
     update_version_safe_metadata_in_transaction(
-        db=db, dv_id=7, safe_metadata_json="{}", merged_metadata={"doi": "10.1000/x"},
-        connection=SimpleNamespace(transaction=nullcontext),
+        db=db,
+        dv_id=7,
+        safe_metadata_json="{}",
+        merged_metadata={"doi": "10.1000/x"},
+        connection=object(),
     )
 
-    ident_sql = next(query for query, _params, _conn in db.queries if "DocumentVersionIdentifiers" in query)
+    queries = [query for query, _params, _conn in db.queries]
+    assert "SAVEPOINT document_version_identifiers" in queries
+    assert "RELEASE SAVEPOINT document_version_identifiers" in queries
+    ident_sql = next(query for query in queries if "DocumentVersionIdentifiers" in query)
     assert "ON CONFLICT (dv_id) DO UPDATE" in ident_sql
+
+
+def test_version_write_savepoint_releases_only_on_success_and_preserves_primary_error():
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
+        version_write_savepoint,
+    )
+
+    ok_db = _FakeMetadataDB()
+    with version_write_savepoint(ok_db, object()):
+        pass
+    assert [q for q, _, _ in ok_db.queries] == [
+        "SAVEPOINT document_version_write",
+        "RELEASE SAVEPOINT document_version_write",
+    ]
+
+    failing_cleanup_db = _FakeMetadataDB(
+        savepoint_errors={"RELEASE SAVEPOINT": DatabaseError("cleanup boom")}
+    )
+    with pytest.raises(RuntimeError, match="primary failure"):
+        with version_write_savepoint(failing_cleanup_db, object()):
+            raise RuntimeError("primary failure")
+    assert [q for q, _, _ in failing_cleanup_db.queries] == [
+        "SAVEPOINT document_version_write",
+        "ROLLBACK TO SAVEPOINT document_version_write",
+        "RELEASE SAVEPOINT document_version_write",
+    ]
+
+
+@pytest.mark.parametrize(
+    "cause_name",
+    ["ConstraintViolationError", "AuthorizationDeniedError", "TransientContentionError"],
+)
+def test_write_version_identifiers_postgres_skips_regclass_probe_for_known_non_missing_causes(
+    cause_name,
+):
+    from tldw_Server_API.app.core.DB_Management.backends import base as backend_base
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
+        write_version_identifiers,
+    )
+
+    cause_cls = getattr(backend_base, cause_name)
+    wrapped = DatabaseError("Backend query execution failed")
+    wrapped.__cause__ = cause_cls("redacted backend error")
+    db = _FakeMetadataDB(index_error=wrapped)
+    db.backend_type = BackendType.POSTGRESQL
+
+    with pytest.raises(DatabaseError, match="Backend query execution failed"):
+        write_version_identifiers(db, 11, {"doi": "10.1000/x"}, object())
+
+    queries = [q for q, _, _ in db.queries]
+    assert not any("to_regclass" in q for q in queries)
+    assert "ROLLBACK TO SAVEPOINT document_version_identifiers" in queries
+    assert "RELEASE SAVEPOINT document_version_identifiers" in queries
+
+
+def test_write_version_identifiers_postgres_probe_failure_does_not_mask_original_error():
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
+        write_version_identifiers,
+    )
+
+    db = _FakeMetadataDB(
+        index_error=DatabaseError("original backend write error"),
+        probe_error=DatabaseError("probe failed"),
+    )
+    db.backend_type = BackendType.POSTGRESQL
+
+    with pytest.raises(DatabaseError, match="original backend write error"):
+        write_version_identifiers(db, 11, {"doi": "10.1000/x"}, object())
+
+    assert any("to_regclass" in q for q, _, _ in db.queries)
+
+
+def test_write_version_identifiers_postgres_tolerates_absent_legacy_table():
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
+        write_version_identifiers,
+    )
+
+    db = _FakeMetadataDB(
+        index_error=DatabaseError("redacted undefined table"),
+        probe_result={"absent": True},
+    )
+    db.backend_type = BackendType.POSTGRESQL
+
+    write_version_identifiers(db, 11, {"doi": "10.1000/x"}, object())
+
+    queries = [q for q, _, _ in db.queries]
+    assert "SAVEPOINT document_version_identifiers" in queries
+    assert "ROLLBACK TO SAVEPOINT document_version_identifiers" in queries
+    assert "RELEASE SAVEPOINT document_version_identifiers" in queries
+    assert any("to_regclass" in q for q in queries)

@@ -10,22 +10,74 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    AuthorizationDeniedError,
+    BackendType,
+    ConstraintViolationError,
+    TransientContentionError,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
+
+_KNOWN_NON_MISSING_TABLE_ERRORS = (
+    ConstraintViolationError,
+    AuthorizationDeniedError,
+    TransientContentionError,
+)
+
+_SAVEPOINT_SQL: dict[str, tuple[str, str, str]] = {
+    "document_version_write": (
+        "SAVEPOINT document_version_write",
+        "ROLLBACK TO SAVEPOINT document_version_write",
+        "RELEASE SAVEPOINT document_version_write",
+    ),
+    "document_version_identifiers": (
+        "SAVEPOINT document_version_identifiers",
+        "ROLLBACK TO SAVEPOINT document_version_identifiers",
+        "RELEASE SAVEPOINT document_version_identifiers",
+    ),
+}
+
+
+@contextmanager
+def _named_savepoint(db: Any, connection: Any, name: str) -> Iterator[None]:
+    """Run a block inside a named savepoint without masking the primary exception."""
+    save_sql, rollback_sql, release_sql = _SAVEPOINT_SQL[name]
+    db.execute_query(save_sql, (), connection=connection)
+    try:
+        yield
+    except BaseException:
+        try:
+            db.execute_query(rollback_sql, (), connection=connection)
+            db.execute_query(release_sql, (), connection=connection)
+        except Exception as cleanup_exc:
+            logger.warning(
+                "Savepoint {} rollback/release failed during error cleanup: {}",
+                name,
+                type(cleanup_exc).__name__,
+            )
+        raise
+    else:
+        db.execute_query(release_sql, (), connection=connection)
 
 
 @contextmanager
 def version_write_savepoint(db: Any, connection: Any) -> Iterator[None]:
     """Keep a failed version and identifier write out of the caller's transaction."""
-    db.execute_query("SAVEPOINT document_version_write", (), connection=connection)
-    try:
+    with _named_savepoint(db, connection, "document_version_write"):
         yield
-    except BaseException:
-        db.execute_query("ROLLBACK TO SAVEPOINT document_version_write", (), connection=connection)
-        raise
-    finally:
-        db.execute_query("RELEASE SAVEPOINT document_version_write", (), connection=connection)
+
+
+def _has_known_non_missing_table_cause(exc: BaseException) -> bool:
+    """Return True when the exception chain already proves the table is not missing."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, _KNOWN_NON_MISSING_TABLE_ERRORS):
+            return True
+        current = current.__cause__
+    return False
 
 
 def update_version_safe_metadata_in_transaction(
@@ -83,7 +135,11 @@ def write_version_identifiers(db: Any, dv_id: int, metadata: Mapping[str, Any], 
     )
     # PostgreSQL needs a savepoint to continue the version write after a missing legacy index.
     try:
-        with connection.transaction() if postgres else nullcontext():
+        with (
+            _named_savepoint(db, connection, "document_version_identifiers")
+            if postgres
+            else nullcontext()
+        ):
             result = db.execute_query(sql, params, connection=connection)
             if result.rowcount != 1:
                 raise DatabaseError("Document version identifier write did not affect one row")
@@ -92,11 +148,21 @@ def write_version_identifiers(db: Any, dv_id: int, metadata: Mapping[str, Any], 
         missing_index = "documentversionidentifiers" in message and (
             "no such table" in message or "does not exist" in message or "undefined table" in message
         )
-        if postgres:
+        if postgres and not _has_known_non_missing_table_cause(exc):
             # The native backend redacts driver errors. Verify the relation after the savepoint rollback.
-            missing_index = db.execute_query(
-                "SELECT to_regclass('documentversionidentifiers') IS NULL AS absent", connection=connection
-            ).fetchone()["absent"]
+            try:
+                probe_row = db.execute_query(
+                    "SELECT to_regclass('documentversionidentifiers') IS NULL AS absent",
+                    (),
+                    connection=connection,
+                ).fetchone()
+                missing_index = bool(probe_row["absent"]) if probe_row is not None else False
+            except Exception as probe_exc:
+                logger.warning(
+                    "Failed to probe DocumentVersionIdentifiers existence after write error: {}",
+                    type(probe_exc).__name__,
+                )
+                missing_index = False
         if not missing_index and "unsupported upsert" not in message:
             raise
         logger.debug("Identifier index unavailable on legacy store for document version {}", dv_id)
