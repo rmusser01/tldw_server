@@ -245,7 +245,7 @@ async def test_shared_transport_failure_settles_and_next_dispatch_runs(
         return httpx.Response(200, request=httpx.Request(method, url), text="ok")
 
     if adapter == "httpx":
-        monkeypatch.setattr(http_client, "aiohttp", None)
+        monkeypatch.setattr(http_client, "resolve_afetch_transport", lambda *_args, **_kwargs: adapter)
     monkeypatch.setattr(egress, "evaluate_url_policy", policy)
     monkeypatch.setattr(http_client, "_aiohttp_request_io", send)
     monkeypatch.setattr(http_client, "_httpx_arequest_io", send)
