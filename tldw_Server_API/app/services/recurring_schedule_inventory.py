@@ -1,11 +1,11 @@
 """Distinguish unreadable schedule stores from confirmed absence during a rescan."""
 
 from dataclasses import dataclass, field
-from stat import S_ISDIR
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.services import _scheduler_common
 
 
 @dataclass
@@ -29,18 +29,12 @@ def local_schedule_stores(fixed_owner: int | str | None) -> ScheduleStoreInvento
     except (TypeError, ValueError):
         inventory.complete = False
     try:
-        for entry in DatabasePaths.get_user_db_base_dir().iterdir():
-            try:
-                owner = int(entry.name)
-            except ValueError:
-                continue
-            try:
-                if S_ISDIR(entry.stat().st_mode):
-                    inventory.owners.add(owner)
-            except FileNotFoundError:
-                continue
-            except OSError:
-                inventory.complete = False
+        base_dir = DatabasePaths.get_user_db_base_dir()
+        discovered, complete = _scheduler_common.enumerate_user_ids_with_status_cached(base_dir)
+        inventory.owners.update(discovered)
+        if not complete:
+            logger.warning("Recurring schedule owner discovery was incomplete")
+            inventory.complete = False
     except (OSError, RuntimeError, ValueError) as exc:
         logger.bind(error_type=type(exc).__name__).warning("Recurring schedule owner discovery was incomplete")
         inventory.complete = False
