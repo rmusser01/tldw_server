@@ -47,7 +47,7 @@ import sys  # noqa: E402
 import tempfile  # noqa: E402
 import threading  # noqa: E402
 import uuid  # noqa: E402
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from configparser import ConfigParser  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 from functools import cached_property, wraps  # noqa: E402
@@ -2578,6 +2578,20 @@ class CharactersRAGDB:
             return TransactionContextManager(self)
         return BackendManagedTransaction(self, preserve_existing=preserve_existing)
 
+    @contextlib.contextmanager
+    def savepoint_transaction(self) -> Iterator[Any]:
+        """Keep one compound operation atomic, including within a caller-owned transaction."""
+        with self.transaction() as conn:
+            conn.execute("SAVEPOINT chacha_compound_write")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT chacha_compound_write")
+                conn.execute("RELEASE SAVEPOINT chacha_compound_write")
+                raise
+            else:
+                conn.execute("RELEASE SAVEPOINT chacha_compound_write")
+
     # --- Schema Initialization and Migration ---
     @classmethod
     def _prepare_sqlite_schema_drift_fixture(
@@ -2915,6 +2929,24 @@ class CharactersRAGDB:
             row,
             ["capture_metadata_json", "analysis_json", "content_budget_json"],
         ) if row else None
+
+    def lock_note_clipper_state(self, clip_id: str, *, conn: Any) -> tuple[dict, dict] | None:
+        """Lock the live owner note before its sidecar, as note delete/restore also do."""
+        postgres = self.backend_type == BackendType.POSTGRESQL
+        owner = "client_id = ? AND " if postgres else ""
+        params = (self.client_id,) if postgres else ()
+        lock = " FOR UPDATE" if postgres else ""
+        query = (
+            f"SELECT * FROM notes WHERE {owner}deleted = ? AND id = "  # nosec B608 - fixed owner predicate and lock
+            f"(SELECT note_id FROM note_clipper_documents WHERE {owner}clip_id = ? AND deleted = ?){lock}"
+        )
+        note = conn.execute(query, (*params, False, *params, clip_id, False)).fetchone()
+        if note is None:
+            return None
+        document = self._fetch_note_clipper_document_row(column="clip_id", value=clip_id, conn=conn)
+        if document is None or document["note_id"] != note["id"]:
+            return None
+        return dict(note), document
 
     def get_note_clipper_document_by_clip_id(self, clip_id: str) -> dict[str, Any] | None:
         """Return the active clipper document for a clip id."""

@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 from tldw_Server_API.app.core.Sync.v2 import server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import GuardedProductMutation
 from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import (
     NotesOrganizationCoordinator,
     PlannedNotesMutation,
@@ -178,11 +179,14 @@ def capture_plan(
     *,
     source: str,
     key: str,
+    guarded_mutation: GuardedProductMutation | None = None,
 ) -> object:
     """Append a complete plan before loading its materialized product result."""
 
     if plan.steps:
-        result = coordinator.capture(steps=plan.steps, source=source, idempotency_key=key)
+        result = coordinator.capture(
+            steps=plan.steps, source=source, idempotency_key=key, guarded_mutation=guarded_mutation
+        )
         if not result.fully_applied:
             raise SyncStoreError("Notes organization projection is incomplete")
     return plan.load_result()
@@ -203,6 +207,7 @@ def capture_note_upsert(
     key: str | None = None,
     request_fingerprint: str | None = None,
     server_routing_metadata: Mapping[str, object] | None = None,
+    guarded_mutation: GuardedProductMutation | None = None,
 ) -> dict[str, object]:
     """Capture a note and its requested organization state as one batch."""
 
@@ -225,7 +230,7 @@ def capture_note_upsert(
         result_domain="notes.note",
     )
     if replay is not None:
-        result = capture_plan(coordinator, replay, source=source, key=capture_key)
+        result = capture_plan(coordinator, replay, source=source, key=capture_key, guarded_mutation=guarded_mutation)
         if not isinstance(result, dict):
             raise SyncStoreError("Note projection did not return a note")
         return result
@@ -264,13 +269,17 @@ def capture_note_upsert(
                 "message_id": message_id,
             },
             routing_metadata=routing_metadata,
+            # A guarded local sidecar was planned against this exact product revision.
+            object_revision=(
+                expected_version + 1 if guarded_mutation is not None and expected_version is not None else None
+            ),
             stable_key=capture_key,
         ),
         keywords=keywords,
         folder_paths=folder_paths,
     )
     plan = coordinator.bind_request(plan, fingerprint)
-    result = capture_plan(coordinator, plan, source=source, key=capture_key)
+    result = capture_plan(coordinator, plan, source=source, key=capture_key, guarded_mutation=guarded_mutation)
     if not isinstance(result, dict):
         raise SyncStoreError("Note projection did not return a note")
     return result
