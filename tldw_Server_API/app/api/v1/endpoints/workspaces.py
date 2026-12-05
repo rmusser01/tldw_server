@@ -1,6 +1,8 @@
 """Workspace lifecycle CRUD endpoints."""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -8,8 +10,20 @@ from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+    WebSocketException,
+    status,
+)
 from loguru import logger
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
@@ -1988,9 +2002,14 @@ def _collect_workspace_instructions(
             "items": [],
         }
 
-    root_id = str(primary.get("id") or primary.get("root_id") or "") or None
-    root_kind = str(primary.get("kind") or primary.get("root_kind") or "") or None
-    raw_path = str(primary.get("host_path") or primary.get("path") or "").strip() or None
+    root_id = str(primary.get("root_id") or primary.get("id") or "") or None
+    root_kind = (
+        str(primary.get("backend") or primary.get("kind") or primary.get("root_kind") or "") or None
+    )
+    raw_path = (
+        str(primary.get("absolute_root") or primary.get("host_path") or primary.get("path") or "").strip()
+        or None
+    )
 
     if root_kind != "host_local" or not raw_path:
         return {
@@ -2851,3 +2870,656 @@ async def delete_note(
         db.workspace_store.delete_workspace_note(workspace_id, note_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to delete workspace note") from exc
+
+
+# ── Horizon 3: Scratch, Files, Turn Diffs, Persistent PTY & Worktrees ────────
+
+from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import PTYSessionManager
+from tldw_Server_API.app.core.Workspaces.scratch_workspace_service import ScratchWorkspaceService
+from tldw_Server_API.app.core.Workspaces.subagent_worktree_service import (
+    SubagentWorktreeService,
+    WorktreeConflictError,
+)
+from tldw_Server_API.app.core.Workspaces.turn_diff_service import (
+    TurnDiffConflictError,
+    TurnDiffService,
+)
+
+_PTY_MANAGER = PTYSessionManager()
+
+
+def get_pty_session_manager() -> PTYSessionManager:
+    """Return the process-wide persistent PTY session manager."""
+    return _PTY_MANAGER
+
+
+def _workspace_user_id_int(current_user: User) -> int:
+    uid = getattr(current_user, "id_int", None)
+    if uid is not None:
+        return int(uid)
+    try:
+        return int(current_user.id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Numeric user ID required") from exc
+
+
+def _require_workspace_open(db: CharactersRAGDB, workspace_id: str) -> dict[str, Any]:
+    """Enforce ADR-050 close fence on mutating workspace operations."""
+    ws = _require_workspace(db, workspace_id)
+    if bool(ws.get("native_chat_admission_closed")) or bool(ws.get("deleted")):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "workspace_closing",
+                "message": "Workspace is closing or deleted; mutating operations are fenced.",
+            },
+        )
+    return ws
+
+
+def _resolve_workspace_root_path(db: CharactersRAGDB, workspace_id: str) -> Path:
+    root = db.get_workspace_primary_root(workspace_id)
+    if not isinstance(root, dict):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "workspace_no_root", "message": "Workspace has no primary project root."},
+        )
+    raw = str(root.get("absolute_root") or root.get("host_path") or "").strip()
+    if not raw:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "workspace_root_unresolved", "message": "Workspace primary root path is empty."},
+        )
+    resolved = Path(raw).resolve()
+    if not resolved.exists() or not resolved.is_dir():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "workspace_root_missing", "message": "Workspace primary root directory does not exist."},
+        )
+    return resolved
+
+
+class ScratchWorkspaceCreateRequest(BaseModel):
+    session_key: str = Field(..., min_length=1, max_length=256)
+    ttl_hours: int = Field(default=72, ge=1, le=720)
+
+
+class ScratchWorkspacePromoteRequest(BaseModel):
+    workspace_name: str = Field(default="Promoted Scratch", min_length=1, max_length=200)
+    workspace_id: str | None = None
+
+
+class TurnDiffRecordRequest(BaseModel):
+    before_contents: dict[str, str | None] = Field(default_factory=dict)
+
+
+class TurnDiffFeedbackRequest(BaseModel):
+    file_path: str = Field(..., min_length=1)
+    hunk_index: int = Field(default=0, ge=0)
+    line_number: int | None = Field(default=None, ge=1)
+    comment: str = Field(..., min_length=1, max_length=4000)
+
+
+class TurnDiffUndoRequest(BaseModel):
+    paths: list[str] | None = None
+    expected_new_sha256_by_path: dict[str, str | None] | None = None
+
+
+class WorkspaceTerminalCreateRequest(BaseModel):
+    authority_lane: str = Field(default="user_cli")
+    cols: int = Field(default=120, ge=20, le=500)
+    rows: int = Field(default=32, ge=5, le=200)
+
+
+class WorkspaceWorktreeCreateRequest(BaseModel):
+    parent_session_id: str = Field(..., min_length=1)
+    child_session_id: str = Field(..., min_length=1)
+
+
+class WorkspaceWorktreeApplyRequest(BaseModel):
+    expected_base_commit: str | None = None
+
+
+@router.post(
+    "/scratch",
+    status_code=201,
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    summary="Create or retrieve isolated per-session scratch workspace",
+)
+async def create_scratch_workspace(
+    body: ScratchWorkspaceCreateRequest,
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    svc = ScratchWorkspaceService(user_id=_workspace_user_id_int(current_user))
+    try:
+        return await run_in_threadpool(
+            lambda: svc.get_or_create(session_key=body.session_key, ttl_hours=body.ttl_hours)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/scratch/{scratch_id}/promote",
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    summary="Promote a private scratch workspace to a canonical Workspace",
+)
+async def promote_scratch_workspace(
+    scratch_id: str,
+    body: ScratchWorkspacePromoteRequest,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    svc = ScratchWorkspaceService(user_id=_workspace_user_id_int(current_user))
+    try:
+        return await run_in_threadpool(
+            lambda: svc.promote_to_workspace(
+                scratch_id=scratch_id,
+                chacha_db=db,
+                workspace_name=body.workspace_name,
+                workspace_id=body.workspace_id,
+            )
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/scratch/{scratch_id}",
+    dependencies=[Depends(WORKSPACES_DELETE_RATE_LIMIT)],
+    summary="Clean up a private scratch workspace",
+)
+async def delete_scratch_workspace(
+    scratch_id: str,
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    svc = ScratchWorkspaceService(user_id=_workspace_user_id_int(current_user))
+    return await run_in_threadpool(lambda: svc.cleanup_scratch(scratch_id))
+
+
+@router.get(
+    "/{workspace_id}/files/read",
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    summary="Read a workspace-confined file",
+)
+async def read_workspace_file(
+    workspace_id: str,
+    path: str = Query(..., min_length=1),
+    max_bytes: int = Query(default=131072, ge=1, le=1048576),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _ = current_user
+    _require_workspace(db, workspace_id)
+    root_dir = _resolve_workspace_root_path(db, workspace_id)
+    target = (root_dir / path).resolve()
+    if not target.is_relative_to(root_dir):
+        raise HTTPException(status_code=403, detail={"code": "path_escape", "message": "Path escapes workspace root."})
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    raw = target.read_bytes()
+    truncated = len(raw) > max_bytes
+    sliced = raw[:max_bytes]
+    return {
+        "workspace_id": workspace_id,
+        "path": str(target.relative_to(root_dir)),
+        "content": sliced.decode("utf-8", errors="replace"),
+        "size_bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "truncated": truncated,
+    }
+
+
+@router.get(
+    "/{workspace_id}/files/search",
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    summary="Search text inside workspace-confined files",
+)
+async def search_workspace_files(
+    workspace_id: str,
+    q: str = Query(..., min_length=1, max_length=256),
+    max_results: int = Query(default=50, ge=1, le=200),
+    max_file_bytes: int = Query(default=262144, ge=1024, le=1048576),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _ = current_user
+    _require_workspace(db, workspace_id)
+    root_dir = _resolve_workspace_root_path(db, workspace_id)
+    needle = q.lower()
+
+    def _scan() -> list[dict[str, Any]]:
+        matches: list[dict[str, Any]] = []
+        skip_dirs = {".git", "node_modules", ".venv", "__pycache__", ".next"}
+        for candidate in sorted(root_dir.rglob("*")):
+            if len(matches) >= max_results:
+                break
+            if any(part in skip_dirs for part in candidate.parts):
+                continue
+            if not candidate.is_file() or candidate.is_symlink():
+                continue
+            try:
+                resolved = candidate.resolve()
+                if not resolved.is_relative_to(root_dir):
+                    continue
+                if resolved.stat().st_size > max_file_bytes:
+                    continue
+                text = resolved.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            rel = str(resolved.relative_to(root_dir))
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                if needle in line.lower():
+                    matches.append({"path": rel, "line": line_no, "text": line[:300]})
+                    if len(matches) >= max_results:
+                        break
+        return matches
+
+    results = await run_in_threadpool(_scan)
+    return {"workspace_id": workspace_id, "query": q, "matches": results}
+
+
+@router.get(
+    "/{workspace_id}/turns/{attempt_id}/diff",
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    summary="Get persisted per-turn unified diff and anchored feedback",
+)
+async def get_workspace_turn_diff(
+    workspace_id: str,
+    attempt_id: str,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _require_workspace(db, workspace_id)
+    svc = TurnDiffService(user_id=_workspace_user_id_int(current_user))
+    diff_doc = await run_in_threadpool(lambda: svc.get_turn_diff(workspace_id=workspace_id, attempt_id=attempt_id))
+    if diff_doc is None:
+        raise HTTPException(status_code=404, detail="Turn diff not found")
+    return diff_doc
+
+
+@router.post(
+    "/{workspace_id}/turns/{attempt_id}/diff",
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    summary="Record a per-turn diff snapshot",
+)
+async def record_workspace_turn_diff(
+    workspace_id: str,
+    attempt_id: str,
+    body: TurnDiffRecordRequest,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _require_workspace_open(db, workspace_id)
+    root_dir = _resolve_workspace_root_path(db, workspace_id)
+    svc = TurnDiffService(user_id=_workspace_user_id_int(current_user))
+    try:
+        return await run_in_threadpool(
+            lambda: svc.record_turn_diff(
+                workspace_id=workspace_id,
+                attempt_id=attempt_id,
+                root_path=root_dir,
+                before_contents=body.before_contents,
+            )
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/{workspace_id}/turns/{attempt_id}/feedback",
+    status_code=201,
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    summary="Attach anchored hunk/line review feedback to a turn diff",
+)
+async def add_workspace_turn_diff_feedback(
+    workspace_id: str,
+    attempt_id: str,
+    body: TurnDiffFeedbackRequest,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _require_workspace_open(db, workspace_id)
+    svc = TurnDiffService(user_id=_workspace_user_id_int(current_user))
+    try:
+        return await run_in_threadpool(
+            lambda: svc.add_feedback(
+                workspace_id=workspace_id,
+                attempt_id=attempt_id,
+                file_path=body.file_path,
+                hunk_index=body.hunk_index,
+                line_number=body.line_number,
+                comment=body.comment,
+            )
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/{workspace_id}/turns/{attempt_id}/undo",
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    summary="Execute sha256-guarded undo for a turn diff",
+)
+async def undo_workspace_turn_diff(
+    workspace_id: str,
+    attempt_id: str,
+    body: TurnDiffUndoRequest,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _require_workspace_open(db, workspace_id)
+    svc = TurnDiffService(user_id=_workspace_user_id_int(current_user))
+    try:
+        return await run_in_threadpool(
+            lambda: svc.guarded_undo(
+                workspace_id=workspace_id,
+                attempt_id=attempt_id,
+                paths=body.paths,
+                expected_new_sha256_by_path=body.expected_new_sha256_by_path,
+            )
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except TurnDiffConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": exc.code,
+                "message": str(exc),
+                "path": exc.path,
+                "expected_sha256": exc.expected_sha256,
+                "actual_sha256": exc.actual_sha256,
+            },
+        ) from exc
+
+
+@router.get(
+    "/{workspace_id}/terminals",
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    summary="List persistent PTY terminals for a workspace",
+)
+async def list_workspace_terminals(
+    workspace_id: str,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _require_workspace(db, workspace_id)
+    uid = _workspace_user_id_int(current_user)
+    return {
+        "workspace_id": workspace_id,
+        "terminals": _PTY_MANAGER.list_terminals(user_id=uid, workspace_id=workspace_id),
+    }
+
+
+@router.post(
+    "/{workspace_id}/terminals",
+    status_code=201,
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    summary="Spawn a persistent reattachable PTY terminal for a workspace",
+)
+async def create_workspace_terminal(
+    workspace_id: str,
+    body: WorkspaceTerminalCreateRequest,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _require_workspace_open(db, workspace_id)
+    root_dir = _resolve_workspace_root_path(db, workspace_id)
+    uid = _workspace_user_id_int(current_user)
+    try:
+        return await run_in_threadpool(
+            lambda: _PTY_MANAGER.create_terminal(
+                user_id=uid,
+                workspace_id=workspace_id,
+                cwd=root_dir,
+                authority_lane=body.authority_lane,
+                cols=body.cols,
+                rows=body.rows,
+            )
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/{workspace_id}/terminals/{terminal_id}",
+    dependencies=[Depends(WORKSPACES_DELETE_RATE_LIMIT)],
+    summary="Explicitly close a workspace PTY terminal",
+)
+async def close_workspace_terminal(
+    workspace_id: str,
+    terminal_id: str,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _require_workspace(db, workspace_id)
+    uid = _workspace_user_id_int(current_user)
+    try:
+        return await run_in_threadpool(
+            lambda: _PTY_MANAGER.close_terminal(terminal_id=terminal_id, user_id=uid)
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.websocket("/{workspace_id}/terminals/{terminal_id}/stream")
+async def stream_workspace_terminal(
+    websocket: WebSocket,
+    workspace_id: str,
+    terminal_id: str,
+    from_seq: int = Query(default=0, ge=0),
+) -> None:
+    """Bidirectional persistent PTY stream with scrollback replay and detach-safe lifecycle."""
+    from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import (
+        _acp_ws_subprotocol,
+        _authenticate_ws,
+    )
+
+    try:
+        user_id = await _authenticate_ws(websocket, required_scope="write")
+    except WebSocketException as exc:
+        with contextlib.suppress(Exception):
+            await websocket.close(code=exc.code)
+        return
+
+    try:
+        sub_id, queue, meta = _PTY_MANAGER.subscribe(
+            terminal_id=terminal_id,
+            user_id=int(user_id),
+            from_seq=from_seq,
+        )
+    except KeyError:
+        with contextlib.suppress(Exception):
+            await websocket.close(code=4404)
+        return
+
+    if meta.get("workspace_id") != workspace_id:
+        _PTY_MANAGER.unsubscribe(terminal_id=terminal_id, user_id=int(user_id), subscriber_id=sub_id)
+        with contextlib.suppress(Exception):
+            await websocket.close(code=4404)
+        return
+
+    await websocket.accept(subprotocol=_acp_ws_subprotocol(websocket))
+    await websocket.send_json({"type": "state", "terminal": meta})
+
+    async def _pump_out() -> None:
+        while True:
+            frame = await queue.get()
+            await websocket.send_json(frame)
+
+    pump_task = asyncio.create_task(_pump_out())
+    try:
+        while True:
+            msg = await websocket.receive_json()
+            msg_type = str(msg.get("type") or "").strip().lower()
+            if msg_type == "stdin":
+                data = str(msg.get("data") or "")
+                caller_lane = str(msg.get("caller_lane") or "user_cli")
+                try:
+                    _PTY_MANAGER.write_input(
+                        terminal_id=terminal_id,
+                        user_id=int(user_id),
+                        data=data,
+                        caller_lane=caller_lane,
+                    )
+                except PermissionError as exc:
+                    await websocket.send_json({"type": "error", "code": str(exc)})
+                except RuntimeError as exc:
+                    await websocket.send_json({"type": "error", "code": str(exc)})
+            elif msg_type == "resize":
+                updated = _PTY_MANAGER.resize(
+                    terminal_id=terminal_id,
+                    user_id=int(user_id),
+                    cols=int(msg.get("cols") or 120),
+                    rows=int(msg.get("rows") or 32),
+                )
+                await websocket.send_json({"type": "state", "terminal": updated})
+            elif msg_type == "signal":
+                try:
+                    _PTY_MANAGER.send_signal(
+                        terminal_id=terminal_id,
+                        user_id=int(user_id),
+                        sig_name=str(msg.get("signal") or "SIGINT"),
+                    )
+                except ValueError as exc:
+                    await websocket.send_json({"type": "error", "code": str(exc)})
+            elif msg_type == "close":
+                res = _PTY_MANAGER.close_terminal(terminal_id=terminal_id, user_id=int(user_id))
+                if not res.get("cleanup_complete"):
+                    await websocket.send_json({"type": "cleanup_warning", **res})
+                else:
+                    await websocket.send_json({"type": "closed", **res})
+                break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        pump_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await pump_task
+        # Detach observer ONLY — PTY process continues running for later reattach (W06).
+        _PTY_MANAGER.unsubscribe(terminal_id=terminal_id, user_id=int(user_id), subscriber_id=sub_id)
+
+
+@router.get(
+    "/{workspace_id}/worktrees",
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    summary="List survivor subagent Git worktrees for a workspace",
+)
+async def list_workspace_worktrees(
+    workspace_id: str,
+    parent_session_id: str | None = Query(default=None),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _require_workspace(db, workspace_id)
+    svc = SubagentWorktreeService(user_id=_workspace_user_id_int(current_user))
+    items = await run_in_threadpool(
+        lambda: svc.list_worktrees(workspace_id=workspace_id, parent_session_id=parent_session_id)
+    )
+    return {"workspace_id": workspace_id, "worktrees": items}
+
+
+@router.post(
+    "/{workspace_id}/worktrees",
+    status_code=201,
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    summary="Create an isolated survivor Git worktree for a subagent run",
+)
+async def create_workspace_worktree(
+    workspace_id: str,
+    body: WorkspaceWorktreeCreateRequest,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _require_workspace_open(db, workspace_id)
+    root_dir = _resolve_workspace_root_path(db, workspace_id)
+    svc = SubagentWorktreeService(user_id=_workspace_user_id_int(current_user))
+    try:
+        return await run_in_threadpool(
+            lambda: svc.create_worktree(
+                workspace_id=workspace_id,
+                repo_root=root_dir,
+                parent_session_id=body.parent_session_id,
+                child_session_id=body.child_session_id,
+            )
+        )
+    except WorktreeConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+
+
+@router.get(
+    "/{workspace_id}/worktrees/{worktree_id}/diff",
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    summary="Preview diff of a survivor subagent worktree",
+)
+async def diff_workspace_worktree(
+    workspace_id: str,
+    worktree_id: str,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _require_workspace(db, workspace_id)
+    svc = SubagentWorktreeService(user_id=_workspace_user_id_int(current_user))
+    try:
+        return await run_in_threadpool(lambda: svc.diff_worktree(worktree_id))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post(
+    "/{workspace_id}/worktrees/{worktree_id}/apply",
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    summary="Apply a survivor subagent worktree onto the primary workspace root",
+)
+async def apply_workspace_worktree(
+    workspace_id: str,
+    worktree_id: str,
+    body: WorkspaceWorktreeApplyRequest,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _require_workspace_open(db, workspace_id)
+    root_dir = _resolve_workspace_root_path(db, workspace_id)
+    svc = SubagentWorktreeService(user_id=_workspace_user_id_int(current_user))
+    try:
+        return await run_in_threadpool(
+            lambda: svc.apply_worktree(
+                worktree_id=worktree_id,
+                repo_root=root_dir,
+                expected_base_commit=body.expected_base_commit,
+            )
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except WorktreeConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+
+
+@router.post(
+    "/{workspace_id}/worktrees/{worktree_id}/discard",
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    summary="Discard a survivor subagent worktree and its dedicated branch",
+)
+async def discard_workspace_worktree(
+    workspace_id: str,
+    worktree_id: str,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    _require_workspace(db, workspace_id)
+    root_dir = _resolve_workspace_root_path(db, workspace_id)
+    svc = SubagentWorktreeService(user_id=_workspace_user_id_int(current_user))
+    try:
+        return await run_in_threadpool(
+            lambda: svc.discard_worktree(worktree_id=worktree_id, repo_root=root_dir)
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+

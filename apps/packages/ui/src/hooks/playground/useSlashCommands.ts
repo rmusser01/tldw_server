@@ -9,6 +9,8 @@ import {
   useServerSlashCommandPayload
 } from "@/hooks/chat/server-slash-commands"
 import { useConnectionStore } from "@/store/connection"
+import { browserExecutionHost } from "@/services/execution-host/BrowserExecutionHostClient"
+import { useAgentWorkbenchStore } from "@/store/agent-workbench"
 
 /**
  * A parsed composer submission. Resolving one never runs a command: the
@@ -25,13 +27,32 @@ export type SlashSubmissionIntent = {
   imageCommandMissingProvider: boolean
   /** The command a submitted `/command` draft asks to run, if any. */
   slashCommand?: SlashCommandItem
+  /** Remainder arguments passed to local Console slash commands (C03). */
+  commandArgs?: string
+  /** True when the command executes purely locally and must never leak as an LLM prompt. */
+  localOnly?: boolean
+  /** Populated when the draft begins with an unrecognized `/command` (C03 two-Enter guard). */
+  unknownSlashCommand?: string
+  /** True on 1st Enter for an unknown `/command` so draft is retained until 2nd unchanged Enter. */
+  requiresSecondEnterConfirm?: boolean
 }
 
 /** Run the command a submitted draft resolved to. Call only on submit. */
 export const executeSlashCommand = (
-  intent: { slashCommand?: SlashCommandItem } | null | undefined
+  intent:
+    | {
+        slashCommand?: SlashCommandItem & { actionWithArgs?: (args: string) => void }
+        commandArgs?: string
+      }
+    | null
+    | undefined
 ) => {
-  intent?.slashCommand?.action?.()
+  if (!intent?.slashCommand) return
+  if (typeof intent.slashCommand.actionWithArgs === "function") {
+    intent.slashCommand.actionWithArgs(intent.commandArgs || "")
+    return
+  }
+  intent.slashCommand.action?.()
 }
 
 export type UseSlashCommandsParams = {
@@ -47,6 +68,19 @@ export type UseSlashCommandsParams = {
   onNewChat: () => void
   /** Drop the open chat's saved draft (a standalone command's own text). */
   clearSourceDraft?: () => void
+  onSteer?: (instruction: string) => void
+  onRedirect?: (instruction: string) => void
+  onStopAgent?: () => void
+  onToggleDispatchHold?: () => void
+  onRunSkill?: (skillArgs: string) => void
+  onOpenMcp?: () => void
+  onOpenCli?: (command: string) => void
+  onDraftLesson?: (title: string) => void
+}
+
+type LocalSlashCommandItem = SlashCommandItem & {
+  localOnly?: boolean
+  actionWithArgs?: (args: string) => void
 }
 
 export function useSlashCommands({
@@ -59,7 +93,15 @@ export function useSlashCommands({
   imageBackendLabel,
   currentMessage,
   onNewChat,
-  clearSourceDraft
+  clearSourceDraft,
+  onSteer,
+  onRedirect,
+  onStopAgent,
+  onToggleDispatchHold,
+  onRunSkill,
+  onOpenMcp,
+  onOpenCli,
+  onDraftLesson
 }: UseSlashCommandsParams) {
   const { t } = useTranslation(["playground", "common"])
   const serverOnline = useConnectionStore((state) => state.state.isConnected)
@@ -69,8 +111,20 @@ export function useSlashCommands({
   const [slashMenuOpened, setSlashMenuOpened] = React.useState(false)
   if (slashMenuOpen && !slashMenuOpened) setSlashMenuOpened(true)
   const serverPayload = useServerSlashCommandPayload(serverOnline && slashMenuOpened)
+  const [pendingUnknownSlashDraft, setPendingUnknownSlashDraft] = React.useState<string | null>(
+    null
+  )
 
-  const localCommands = React.useMemo<SlashCommandItem[]>(
+  React.useEffect(() => {
+    if (
+      pendingUnknownSlashDraft !== null &&
+      currentMessage.trim() !== pendingUnknownSlashDraft
+    ) {
+      setPendingUnknownSlashDraft(null)
+    }
+  }, [currentMessage, pendingUnknownSlashDraft])
+
+  const localCommands = React.useMemo<LocalSlashCommandItem[]>(
     () => [
       {
         id: "slash-search",
@@ -193,6 +247,208 @@ export function useSlashCommands({
         // Leaves "/note " in the composer; the composer's note picker
         // searches the text after it (decision [4], note-mentions.ts).
         insertText: "/note "
+      },
+      {
+        id: "slash-steer",
+        command: "steer",
+        label: t("playground:composer.slashSteer", "Steer active agent"),
+        description: t(
+          "playground:composer.slashSteerDesc",
+          "Queue guidance for the next safe tool boundary"
+        ),
+        keywords: ["agent", "steer", "guide"],
+        localOnly: true,
+        action: () => undefined,
+        actionWithArgs: (args) => {
+          const text = args.trim()
+          if (!text) return
+          if (onSteer) {
+            onSteer(text)
+            return
+          }
+          const store = useAgentWorkbenchStore.getState()
+          if (store.activeSessionId) {
+            const run = store.runsBySessionId[store.activeSessionId]
+            void browserExecutionHost.steerRun(store.activeSessionId, text, {
+              attemptId: run?.attemptId,
+              generation: run?.generation,
+            })
+          }
+        },
+      },
+      {
+        id: "slash-redirect",
+        command: "redirect",
+        label: t("playground:composer.slashRedirect", "Redirect active agent"),
+        description: t(
+          "playground:composer.slashRedirectDesc",
+          "Interrupt current generation and redirect the agent"
+        ),
+        keywords: ["agent", "redirect", "pivot"],
+        localOnly: true,
+        action: () => undefined,
+        actionWithArgs: (args) => {
+          const text = args.trim()
+          if (!text) return
+          if (onRedirect) {
+            onRedirect(text)
+            return
+          }
+          const store = useAgentWorkbenchStore.getState()
+          if (store.activeSessionId) {
+            const run = store.runsBySessionId[store.activeSessionId]
+            void browserExecutionHost.redirectRun(store.activeSessionId, text, {
+              attemptId: run?.attemptId,
+              generation: run?.generation,
+            })
+          }
+        },
+      },
+      {
+        id: "slash-stop",
+        command: "stop",
+        label: t("playground:composer.slashStop", "Stop active agent run"),
+        description: t(
+          "playground:composer.slashStopDesc",
+          "Cancel the active attempt and pause queued dispatches"
+        ),
+        keywords: ["agent", "cancel", "stop", "abort"],
+        localOnly: true,
+        action: () => {
+          if (onStopAgent) {
+            onStopAgent()
+            return
+          }
+          const store = useAgentWorkbenchStore.getState()
+          if (store.activeSessionId) {
+            const run = store.runsBySessionId[store.activeSessionId]
+            void browserExecutionHost.cancelAttempt(
+              store.activeSessionId,
+              run?.attemptId,
+              run?.generation
+            )
+          }
+        },
+      },
+      {
+        id: "slash-dispatch-hold",
+        command: "dispatch-hold",
+        label: t("playground:composer.slashDispatchHold", "Toggle dispatch hold"),
+        description: t(
+          "playground:composer.slashDispatchHoldDesc",
+          "Pause or resume new agent prompt dispatches"
+        ),
+        keywords: ["agent", "hold", "pause", "queue"],
+        localOnly: true,
+        action: () => {
+          if (onToggleDispatchHold) {
+            onToggleDispatchHold()
+            return
+          }
+          const store = useAgentWorkbenchStore.getState()
+          if (store.activeSessionId) {
+            const run = store.runsBySessionId[store.activeSessionId]
+            void browserExecutionHost.setDispatchHold(
+              store.activeSessionId,
+              !run?.dispatchHeld
+            )
+          }
+        },
+      },
+      {
+        id: "slash-skill",
+        command: "skill",
+        label: t("playground:composer.slashSkill", "Run managed skill"),
+        description: t(
+          "playground:composer.slashSkillDesc",
+          "Invoke a trusted managed skill by name"
+        ),
+        keywords: ["skill", "prompt", "workflow"],
+        localOnly: true,
+        action: () => undefined,
+        actionWithArgs: (args) => {
+          if (onRunSkill) {
+            onRunSkill(args.trim())
+            return
+          }
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("tldw:chat-slash-skill", {
+                detail: { args: args.trim() },
+              })
+            )
+          }
+        },
+      },
+      {
+        id: "slash-mcp",
+        command: "mcp",
+        label: t("playground:composer.slashMcp", "Open MCP tools"),
+        description: t(
+          "playground:composer.slashMcpDesc",
+          "Inspect and configure connected MCP servers"
+        ),
+        keywords: ["mcp", "tools", "servers"],
+        localOnly: true,
+        action: () => {
+          if (onOpenMcp) {
+            onOpenMcp()
+            return
+          }
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("tldw:open-mcp-tools"))
+          }
+        },
+      },
+      {
+        id: "slash-cli",
+        command: "cli",
+        label: t("playground:composer.slashCli", "Open workspace terminal"),
+        description: t(
+          "playground:composer.slashCliDesc",
+          "Open the persistent user CLI terminal tab"
+        ),
+        keywords: ["cli", "terminal", "shell", "pty"],
+        localOnly: true,
+        action: () => undefined,
+        actionWithArgs: (args) => {
+          if (onOpenCli) {
+            onOpenCli(args.trim())
+            return
+          }
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("tldw:open-workbench-tab", {
+                detail: { tab: "terminal", command: args.trim() },
+              })
+            )
+          }
+        },
+      },
+      {
+        id: "slash-lesson",
+        command: "lesson",
+        label: t("playground:composer.slashLesson", "Draft agent lesson"),
+        description: t(
+          "playground:composer.slashLessonDesc",
+          "Create a foreground lesson review card"
+        ),
+        keywords: ["lesson", "note", "memory", "skill"],
+        localOnly: true,
+        action: () => undefined,
+        actionWithArgs: (args) => {
+          if (onDraftLesson) {
+            onDraftLesson(args.trim())
+            return
+          }
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("tldw:draft-agent-lesson", {
+                detail: { title: args.trim() },
+              })
+            )
+          }
+        },
       }
     ],
     [
@@ -200,6 +456,14 @@ export function useSlashCommands({
       handleImageUpload,
       imageBackendDefaultTrimmed,
       imageBackendLabel,
+      onDraftLesson,
+      onOpenCli,
+      onOpenMcp,
+      onRedirect,
+      onRunSkill,
+      onSteer,
+      onStopAgent,
+      onToggleDispatchHold,
       setChatMode,
       onNewChat,
       setWebSearch,
@@ -257,7 +521,8 @@ export function useSlashCommands({
 
   const parseSlashInput = React.useCallback((text: string) => {
     const trimmed = text.trimStart()
-    const match = trimmed.match(/^\/(\w+)(?:\s+([\s\S]*))?$/)
+    // Supports hyphenated Console slash commands (C03)
+    const match = trimmed.match(/^\/([a-zA-Z0-9][\w-]*)(?:\s+([\s\S]*))?$/)
     if (!match) return null
     return {
       command: match[1].toLowerCase(),
@@ -308,16 +573,42 @@ export function useSlashCommands({
   const parseSlashCommand = React.useCallback(
     (
       text: string
-    ): { handled: boolean; message: string; command?: SlashCommandItem } => {
+    ): {
+      handled: boolean
+      message: string
+      command?: LocalSlashCommandItem
+      commandArgs?: string
+      localOnly?: boolean
+      unknownCommand?: string
+    } => {
       const parsed = parseSlashInput(text)
       if (!parsed) {
         return { handled: false, message: text }
       }
       const command = slashCommandLookup.get(parsed.command)
-      if (!command?.action) {
-        return { handled: false, message: text }
+      if (!command || (!command.action && !command.actionWithArgs)) {
+        return {
+          handled: false,
+          message: text,
+          unknownCommand: parsed.command,
+        }
       }
-      return { handled: true, message: parsed.remainder, command }
+      if (command.localOnly) {
+        return {
+          handled: true,
+          message: "",
+          command,
+          commandArgs: parsed.remainder,
+          localOnly: true,
+        }
+      }
+      return {
+        handled: true,
+        message: parsed.remainder,
+        command,
+        commandArgs: parsed.remainder,
+        localOnly: false,
+      }
     },
     [parseSlashInput, slashCommandLookup]
   )
@@ -337,6 +628,19 @@ export function useSlashCommands({
         }
       }
       const slashResult = parseSlashCommand(rawMessage)
+      if (slashResult.unknownCommand) {
+        const needsSecondEnter = rawMessage.trim() !== pendingUnknownSlashDraft
+        return {
+          handled: needsSecondEnter,
+          message: rawMessage,
+          imageBackendOverride: undefined,
+          isImageCommand: false,
+          invalidImageCommand: false,
+          imageCommandMissingProvider: false,
+          unknownSlashCommand: slashResult.unknownCommand,
+          requiresSecondEnterConfirm: needsSecondEnter,
+        }
+      }
       return {
         handled: slashResult.handled,
         message: slashResult.handled ? slashResult.message : rawMessage,
@@ -344,10 +648,37 @@ export function useSlashCommands({
         isImageCommand: false,
         invalidImageCommand: false,
         imageCommandMissingProvider: false,
-        ...(slashResult.command ? { slashCommand: slashResult.command } : {})
+        ...(slashResult.command ? { slashCommand: slashResult.command } : {}),
+        ...(slashResult.commandArgs !== undefined
+          ? { commandArgs: slashResult.commandArgs }
+          : {}),
+        ...(slashResult.localOnly ? { localOnly: true } : {}),
       }
     },
-    [parseSlashCommand, parseImageSlashCommand]
+    [parseSlashCommand, parseImageSlashCommand, pendingUnknownSlashDraft]
+  )
+
+  /**
+   * C03 two-Enter literal send guard for unknown `/foo` commands.
+   * 1st Enter retains the draft and asks for confirmation;
+   * 2nd unchanged Enter allows sending literally as plain user text.
+   */
+  const confirmOrRejectUnknownSlash = React.useCallback(
+    (rawMessage: string): { allowLiteralSend: boolean; unknownCommand?: string } => {
+      const intent = resolveSubmissionIntent(rawMessage)
+      if (!intent.unknownSlashCommand) {
+        setPendingUnknownSlashDraft(null)
+        return { allowLiteralSend: true }
+      }
+      const normalized = rawMessage.trim()
+      if (pendingUnknownSlashDraft === normalized) {
+        setPendingUnknownSlashDraft(null)
+        return { allowLiteralSend: true, unknownCommand: intent.unknownSlashCommand }
+      }
+      setPendingUnknownSlashDraft(normalized)
+      return { allowLiteralSend: false, unknownCommand: intent.unknownSlashCommand }
+    },
+    [pendingUnknownSlashDraft, resolveSubmissionIntent]
   )
 
   const activeImageCommand = React.useMemo(
@@ -379,7 +710,8 @@ export function useSlashCommands({
         requestAnimationFrame(() => textareaRef.current?.focus())
         return
       }
-      if (!command.action) {
+      const localCmd = command as LocalSlashCommandItem
+      if (!command.action && !localCmd.actionWithArgs) {
         // A server command: leave it in the composer for its arguments.
         formSetFieldValue("message", `/${command.command} `)
         requestAnimationFrame(() => textareaRef.current?.focus())
@@ -388,9 +720,12 @@ export function useSlashCommands({
       const focusBefore = document.activeElement
       if (command.standalone) {
         runStandaloneCommand(command, parsed?.remainder || "", (value) => formSetFieldValue("message", value))
+      } else if (localCmd.actionWithArgs) {
+        localCmd.actionWithArgs(parsed?.remainder || "")
+        formSetFieldValue("message", localCmd.localOnly ? "" : parsed?.remainder || "")
       } else {
         command.action?.()
-        formSetFieldValue("message", parsed?.remainder || "")
+        formSetFieldValue("message", localCmd.localOnly ? "" : parsed?.remainder || "")
       }
       // A command that moved focus (/model opens the model picker) keeps it.
       if (document.activeElement !== focusBefore) return
@@ -412,6 +747,8 @@ export function useSlashCommands({
     parseImageSlashCommand,
     parseSlashCommand,
     resolveSubmissionIntent,
+    confirmOrRejectUnknownSlash,
+    pendingUnknownSlashDraft,
     activeImageCommand,
     handleSlashCommandSelect,
     runStandaloneCommand

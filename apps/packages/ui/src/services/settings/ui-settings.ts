@@ -655,7 +655,8 @@ const coerceSidebarShortcutSelection = (
   const legacyMap: Record<string, SidebarShortcutId> = {
     knowledge: "knowledge-qa",
     "multi-item": "multi-item-review",
-    "moderation-playground": "moderation-rules"
+    "moderation-playground": "moderation-rules",
+    "chat-workspace": "chat"
   }
   const unique = new Set<SidebarShortcutId>()
   for (const entry of value) {

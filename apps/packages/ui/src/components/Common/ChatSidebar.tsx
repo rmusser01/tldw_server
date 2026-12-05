@@ -45,10 +45,12 @@ import { FolderChatList } from "./ChatSidebar/FolderChatList"
 import { NeedsAttentionSection } from "./ChatSidebar/NeedsAttentionSection"
 import {
   projectAttentionQueue,
+  resolveAttentionRoute,
   useChatAttentionStore,
   type ChatAttentionItem
 } from "@/store/chat-attention"
 import { useACPSessionsStore } from "@/store/acp-sessions"
+import { useAgentWorkbenchStore } from "@/store/agent-workbench"
 import {
   serverChatSaveStatusStore,
   toServerChatSaveStatus
@@ -188,6 +190,8 @@ export function ChatSidebar({
     (state) => state.clearUnseenResult
   )
   const acpSessionsMap = useACPSessionsStore((state) => state.sessions)
+  const workbenchRunsBySessionId = useAgentWorkbenchStore((state) => state.runsBySessionId)
+  const fleetByParentSessionId = useAgentWorkbenchStore((state) => state.fleetByParentSessionId)
   const [saveStatusEntries, setSaveStatusEntries] = React.useState(
     () => serverChatSaveStatusStore.getState().entries
   )
@@ -215,6 +219,33 @@ export function ChatSidebar({
       updatedAt: session.updatedAt
     }))
 
+    const agentRuns = [
+      ...Object.values(workbenchRunsBySessionId || {}).map((run) => ({
+        sessionId: run.sessionId,
+        conversationId: run.conversationId ?? null,
+        title: run.title,
+        state: run.state,
+        pendingPermissionsCount: run.pendingPermissions.length,
+        pendingAskUserCount: run.pendingAskUsers.length,
+        updatedAt: run.updatedAt,
+        isFleetChild: run.isFleetChild,
+        parentSessionId: run.parentSessionId ?? null,
+      })),
+      ...Object.entries(fleetByParentSessionId || {}).flatMap(([parentId, children]) =>
+        children
+          .filter((child) => child.status === "running" || child.status === "failed")
+          .map((child) => ({
+            sessionId: child.child_session_id,
+            conversationId: workbenchRunsBySessionId[parentId]?.conversationId ?? null,
+            title: child.label || child.child_id,
+            state: child.status,
+            updatedAt: child.created_at,
+            isFleetChild: true,
+            parentSessionId: parentId,
+          }))
+      ),
+    ]
+
     const runningChats =
       activeStreaming && !location.pathname.startsWith("/chat")
         ? [
@@ -232,6 +263,7 @@ export function ChatSidebar({
     return projectAttentionQueue({
       ownerKey: attentionOwnerKey,
       acpSessions,
+      agentRuns,
       failedServerChatIds,
       runningChats,
       unseenResults: Object.values(unseenResultById || {}),
@@ -244,16 +276,19 @@ export function ChatSidebar({
     activeServerChatTitle,
     activeStreaming,
     attentionOwnerKey,
+    fleetByParentSessionId,
     location.pathname,
     manualUnreadById,
     saveStatusEntries,
-    unseenResultById
+    unseenResultById,
+    workbenchRunsBySessionId,
   ])
 
   const handleSelectAttentionItem = React.useCallback(
     (item: ChatAttentionItem) => {
       if (item.targetKind === "acp") {
-        navigate(`/acp-playground?session=${encodeURIComponent(item.id)}`)
+        const targetRoute = resolveAttentionRoute(item) || `/chat?session=${encodeURIComponent(item.id)}`
+        navigate(targetRoute)
         onConversationSelected?.()
         return
       }

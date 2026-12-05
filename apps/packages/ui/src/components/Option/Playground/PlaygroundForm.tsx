@@ -90,6 +90,7 @@ import { useMilestoneStore } from "@/store/milestones";
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig";
 import { usePromptLocalAuthority } from "@/hooks/usePromptLocalAuthority";
 import { useChatMoodBadgePreference } from "@/hooks/useChatMoodBadgePreference";
+import { AgentZone3Dock } from "./AgentZone3Dock";
 import {
   resolveStickyComposerTextareaMaxHeight,
   type ComposerDockLayoutMetrics,
@@ -6589,6 +6590,7 @@ export const PlaygroundForm = ({
                     <div
                       className="flex w-full min-w-0 flex-col"
                     >
+                      <AgentZone3Dock />
                       <PlaygroundChatErrorBanner
                         error={chatErrorBanner}
                         diagnosticsLabel={
