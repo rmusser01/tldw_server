@@ -294,18 +294,21 @@ def _cached_nemo_model(key: str, load: Callable[[], Any]) -> Any:
         return pending[1].result()
     try:
         model = load()
-        with _model_cache_lock:
-            if generation == _model_cache_generation and model is not None:
-                _model_cache[key] = model
-        future.set_result(model)
-        return model
     except BaseException as error:
+        with _model_cache_lock:
+            if _model_loads.get(key) == (generation, future):
+                _model_loads.pop(key, None)
+            _model_cache_lock.notify_all()
         future.set_exception(error)
         raise
-    finally:
-        with _model_cache_lock:
-            del _model_loads[key]
-            _model_cache_lock.notify_all()
+    with _model_cache_lock:
+        if generation == _model_cache_generation and model is not None:
+            _model_cache[key] = model
+        if _model_loads.get(key) == (generation, future):
+            _model_loads.pop(key, None)
+        _model_cache_lock.notify_all()
+    future.set_result(model)
+    return model
 
 
 def _legacy_nemo_device(*, torch_backend: bool = True) -> str:
@@ -466,26 +469,27 @@ def _load_controlled_nemo_model(
     )
 
     def load():
-        try:
-            model = (
-                model_class.restore_from(str(local_path), map_location=device)
-                if local_path is not None
-                else model_class.from_pretrained(hub_model_id)
-            )
-            if configure_decoding:
-                model.change_decoding_strategy(None)
-            model = _move_nemo_model(
-                model,
-                device=device,
-                dtype_name=dtype_name,
-            )
-        except (STTExecutionPlanError, STTExecutionUnsupportedError):
-            raise
-        except Exception:
-            raise STTExecutionUnsupportedError(f"Controlled local {provider} artifact could not be loaded") from None
-        return model
+        model = (
+            model_class.restore_from(str(local_path), map_location=device)
+            if local_path is not None
+            else model_class.from_pretrained(hub_model_id)
+        )
+        if configure_decoding:
+            model.change_decoding_strategy(None)
+        return _move_nemo_model(
+            model,
+            device=device,
+            dtype_name=dtype_name,
+        )
 
-    model = _cached_nemo_model(cache_key, load)
+    try:
+        model = _cached_nemo_model(cache_key, load)
+    except (STTExecutionPlanError, STTExecutionUnsupportedError):
+        raise
+    except Exception:
+        raise STTExecutionUnsupportedError(f"Controlled local {provider} artifact could not be loaded") from None
+    if model is None:
+        raise STTExecutionUnsupportedError(f"Controlled local {provider} artifact could not be loaded")
     if execution_route is None:
         return model
     return SttLoadedRuntime(
@@ -556,7 +560,11 @@ def load_canary_model(
             logging.exception(f"Failed to load Canary model: {e}")
             return None
 
-    return _cached_nemo_model(_standard_nemo_key("canary", device), load)
+    try:
+        return _cached_nemo_model(_standard_nemo_key("canary", device), load)
+    except Exception as e:
+        logging.exception(f"Failed to load Canary model: {e}")
+        return None
 
 
 def load_parakeet_model(

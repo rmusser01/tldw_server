@@ -43,7 +43,8 @@ class Model:
 
     def transcribe(self, *args, **kwargs):
         self.entered.set()
-        assert self.finish.wait(5)
+        if not self.finish.wait(5):
+            raise TimeoutError("timed out waiting for transcription finish signal")
         return ["transcript"]
 
 
@@ -240,3 +241,97 @@ def test_unload_releases_idle_models(offline):
     assert idle() is not None
     nemo.unload_nemo_models()
     assert idle() is None
+
+
+@pytest.mark.parametrize("controlled", [False, True])
+def test_immediate_retry_on_settled_future_does_not_observe_stale_failure(offline, controlled):
+    entered, release = Event(), Event()
+    calls = []
+    retry_outcomes = []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("timed out waiting to release failing load")
+            raise RuntimeError("transient hub failure")
+        return Model()
+
+    offline(flaky)
+    load_model = (lambda: nemo.load_canary_model(device="cpu")) if controlled else nemo.load_canary_model
+    key = nemo._standard_nemo_key("canary", "cpu")
+
+    def retry_immediately(_done_future):
+        try:
+            retry_outcomes.append(("ok", load_model()))
+        except Exception as exc:
+            retry_outcomes.append(("err", exc))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(load_model)
+        try:
+            assert entered.wait(3)
+            with nemo._model_cache_lock:
+                in_flight = nemo._model_loads[key][1]
+            in_flight.add_done_callback(retry_immediately)
+        finally:
+            release.set()
+        if controlled:
+            with pytest.raises(STTExecutionUnsupportedError):
+                first.result(timeout=3)
+        else:
+            assert first.result(timeout=3) is None
+
+    assert len(retry_outcomes) == 1
+    assert retry_outcomes[0][0] == "ok"
+    assert isinstance(retry_outcomes[0][1], Model)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("provider", ["canary", "parakeet"])
+@pytest.mark.parametrize("first_mode", ["legacy", "controlled"])
+def test_overlapping_legacy_and_controlled_failure_preserve_caller_contracts(offline, provider, first_mode):
+    entered, joined, release = Event(), Event(), Event()
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(1)
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("timed out waiting to release failing load")
+        raise RuntimeError("hub unavailable")
+
+    offline(fail)
+    load_fn = getattr(nemo, f"load_{provider}_model")
+    legacy_call = load_fn
+    controlled_call = lambda: load_fn(device="cpu")
+    first_call, second_call = (
+        (legacy_call, controlled_call) if first_mode == "legacy" else (controlled_call, legacy_call)
+    )
+    key = nemo._standard_nemo_key(provider, "cpu")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(first_call)
+        try:
+            assert entered.wait(3)
+            with nemo._model_cache_lock:
+                in_flight = nemo._model_loads[key][1]
+            orig_result = in_flight.result
+
+            def wait_after_join(*args, **kwargs):
+                joined.set()
+                return orig_result(*args, **kwargs)
+
+            in_flight.result = wait_after_join
+            second = pool.submit(second_call)
+            assert joined.wait(3)
+        finally:
+            release.set()
+
+        legacy_future, controlled_future = (first, second) if first_mode == "legacy" else (second, first)
+        assert legacy_future.result(timeout=3) is None
+        with pytest.raises(STTExecutionUnsupportedError):
+            controlled_future.result(timeout=3)
+
+    assert len(calls) == 1
