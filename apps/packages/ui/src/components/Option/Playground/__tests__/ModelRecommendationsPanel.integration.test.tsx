@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { ModelRecommendationsPanel } from "../ModelRecommendationsPanel"
 import type { ModelRecommendationAction } from "../model-recommendations"
 
-const t = ((key: string, fallback?: string) => fallback || key) as any
+const t = (key: string, fallback: string) => fallback || key
 
 describe("ModelRecommendationsPanel integration", () => {
   it("wires recommendation actions, dismiss controls, and insights shortcut", async () => {
@@ -47,20 +47,27 @@ describe("ModelRecommendationsPanel integration", () => {
     )
 
     expect(screen.getByTestId("model-recommendations-panel")).toBeInTheDocument()
+    expect(screen.getByText("Model recommendations")).toHaveClass("text-label")
     expect(
       screen.getByText("Enable JSON mode for structured output")
-    ).toBeInTheDocument()
+    ).toHaveClass("text-body")
+    expect(screen.getByText("Structured output was requested.")).toHaveClass(
+      "text-caption"
+    )
     expect(
       screen.getByText("Reduce truncation risk before sending")
     ).toBeInTheDocument()
 
-    await user.click(screen.getByRole("button", { name: "Open insights" }))
-    await user.click(screen.getByRole("button", { name: "Enable JSON" }))
+    const insights = screen.getByRole("button", { name: "Open insights" })
+    expect(within(insights).getByText("Open insights")).toHaveClass("text-caption")
+    await user.click(insights)
+    const enableJson = screen.getByRole("button", { name: "Enable JSON" })
+    expect(within(enableJson).getByText("Enable JSON")).toHaveClass("text-caption")
+    await user.click(enableJson)
     await user.click(screen.getByRole("button", { name: "Adjust context" }))
     await user.click(
-      screen.getByTestId("model-recommendation-structured-json-mode").querySelector(
-        "button[aria-label='Dismiss recommendation']"
-      ) as HTMLElement
+      within(screen.getByTestId("model-recommendation-structured-json-mode"))
+        .getByRole("button", { name: "Dismiss recommendation" })
     )
 
     expect(onOpenInsights).toHaveBeenCalledTimes(1)
