@@ -32,11 +32,12 @@ from datetime import datetime, timedelta, timezone
 from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TextIO
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import aiofiles
 import aiofiles.os
+import yaml
 from loguru import logger
 
 from tldw_Server_API.app.core.config import ACTUAL_PROJECT_ROOT, load_comprehensive_config, settings as core_settings
@@ -285,6 +286,20 @@ def _build_import_result(
         logger.debug("Import failed: No items were successfully imported or skipped")
         return False, "No items were imported", sync_result
 
+
+
+def _read_note_markdown(stream: TextIO) -> tuple[str | None, str]:
+    """Read a fenced YAML header and preserve the note's own Markdown and line endings."""
+    if stream.readline().rstrip(" \t\r\n") == "---":
+        header = []
+        for line in stream:
+            if line.rstrip(" \t\r\n") == "---":
+                # The exporter writes one blank line after the closing fence.
+                newline = line[len(line.rstrip("\r\n")):]
+                return "".join(header), stream.read().removeprefix(newline)
+            header.append(line)
+    stream.seek(0)
+    return None, stream.read()
 
 
 class ChatbookService:
@@ -6351,21 +6366,6 @@ class ChatbookService:
         notes_dir.mkdir(parents=True, exist_ok=True)
         template_settings = self._resolve_template_settings(manifest)
 
-        def _yaml_scalar(value: Any) -> str:
-            """Render a safe YAML scalar for frontmatter."""
-            text = "" if value is None else str(value)
-            needs_quote = False
-            if text.strip() != text:
-                needs_quote = True
-            if any(ch in text for ch in ['\n', '\r', ':', '#', '{', '}', '[', ']', ',', '&', '*', '!', '|', '>', '%', '@', '`']):
-                needs_quote = True
-            if text.startswith(("-", "?", " ")):
-                needs_quote = True
-            if needs_quote:
-                escaped = text.replace("\\", "\\\\").replace('"', '\\"')
-                return f"\"{escaped}\""
-            return text
-
         for note_id in note_ids:
             try:
                 # Get note
@@ -6402,11 +6402,12 @@ class ChatbookService:
                     # Write frontmatter
                     f.write("---\n")
                     f.write(f"id: {note['id']}\n")
-                    f.write(f"title: {_yaml_scalar(note_data['title'])}\n")
                     f.write(f"created_at: {note_data['created_at']}\n")
+                    strings = {"title": "" if note_data["title"] is None else str(note_data["title"])}
                     for field in ("conversation_id", "message_id"):
                         if note_data[field] is not None:
-                            f.write(f"{field}: {_yaml_scalar(note_data[field])}\n")
+                            strings[field] = str(note_data[field])
+                    yaml.safe_dump(strings, f, sort_keys=False)
                     f.write("---\n\n")
                     f.write(str(note_data['content']))
 
@@ -6953,33 +6954,26 @@ class ChatbookService:
                     status.warnings.append(f"Note file not found: {note_path}")
                     continue
 
-                # Parse markdown with frontmatter
-                with open(note_file, encoding='utf-8', newline='') as f:
-                    content = f.read()
-
-                # Extract frontmatter
-                note_content = content
+                with open(note_file, encoding="utf-8", newline="") as f:
+                    frontmatter, note_content = _read_note_markdown(f)
                 note_title = f"Imported Note {note_id}"
                 parsed = {}
-
-                if content.startswith('---'):
-                    parts = content.split('---', 2)
-                    if len(parts) >= 3:
-                        # Parse frontmatter for title
-                        frontmatter = parts[1].strip()
-                        try:
-                            import yaml  # type: ignore
-                            parsed = yaml.safe_load(frontmatter) if frontmatter else {}
-                            if isinstance(parsed, dict) and parsed.get('title') is not None:
-                                note_title = str(parsed.get('title'))
-                            else:
-                                note_title = _extract_title_frontmatter(frontmatter, note_title)
-                        except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                            note_title = _extract_title_frontmatter(frontmatter, note_title)
-                        body = parts[2]
-                        newline = "\r\n" if body.startswith("\r\n") else "\n"
-                        separator = newline * 2 if body.startswith(newline * 2) else newline
-                        note_content = body.removeprefix(separator)
+                if frontmatter:
+                    try:
+                        header = yaml.compose(frontmatter, Loader=yaml.SafeLoader)
+                    except yaml.YAMLError:
+                        header = None
+                    if isinstance(header, yaml.MappingNode):
+                        # Titles and link IDs are text, even when an older exporter left them unquoted.
+                        parsed = {
+                            key.value: value.value for key, value in header.value
+                            if isinstance(key, yaml.ScalarNode) and isinstance(value, yaml.ScalarNode)
+                            and (key.value == "title" or value.tag != "tag:yaml.org,2002:null")
+                        }
+                    if "title" in parsed:
+                        note_title = parsed["title"] or note_title
+                    else:
+                        note_title = _extract_title_frontmatter(frontmatter, note_title)
 
                 note_title = self._render_chatbook_text(
                     note_title,
@@ -7005,8 +6999,8 @@ class ChatbookService:
                 elif existing and conflict_resolution == ConflictResolution.RENAME:
                     note_title = self._generate_unique_name(note_title, "note")
 
-                source_conversation = parsed.get("conversation_id") if isinstance(parsed, dict) else None
-                source_message = parsed.get("message_id") if isinstance(parsed, dict) else None
+                source_conversation = parsed.get("conversation_id")
+                source_message = parsed.get("message_id")
                 conversation_id = self._resolve_import_conversation_id(source_conversation, conversation_id_map, status)
                 message_id = None
                 if source_message is not None:
