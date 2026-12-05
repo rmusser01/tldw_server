@@ -255,6 +255,14 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     WatchlistReportReadiness,
     WatchlistSchedulePreviewRequest,
     WatchlistSchedulePreviewResponse,
+    WatchlistsOverviewAlertsSummary,
+    WatchlistsOverviewItemsSummary,
+    WatchlistsOverviewJobsSummary,
+    WatchlistsOverviewOutputsSummary,
+    WatchlistsOverviewProblemRun,
+    WatchlistsOverviewRunsSummary,
+    WatchlistsOverviewSourcesSummary,
+    WatchlistsOverviewSummaryResponse,
     WatchlistSummary,
     WatchlistsListResponse,
     WatchlistUpdateRequest,
@@ -2013,6 +2021,165 @@ def _read_log_tail(
         return None, 0, None, False
 
 
+_OVERVIEW_DELIVERY_ATTENTION_STATUSES = frozenset({"failed", "error", "partial", "warning"})
+_OVERVIEW_AUDIO_ATTENTION_STATUSES = frozenset(
+    {"enqueue_failed", "failed", "error", "configuration_required", "queue_unavailable"}
+)
+
+
+def _normalize_overview_status_text(value: Any) -> str:
+    text = re.sub(r"[_-]+", " ", str(value or "").strip().lower())
+    return re.sub(r"\s+", " ", text)
+
+
+def _output_has_delivery_issue(metadata: dict[str, Any]) -> bool:
+    deliveries = metadata.get("deliveries")
+    if isinstance(deliveries, list):
+        for entry in deliveries:
+            if isinstance(entry, dict):
+                if _normalize_overview_status_text(entry.get("status")) in _OVERVIEW_DELIVERY_ATTENTION_STATUSES:
+                    return True
+            elif isinstance(entry, str):
+                if _normalize_overview_status_text(entry) in _OVERVIEW_DELIVERY_ATTENTION_STATUSES:
+                    return True
+        return False
+    if isinstance(deliveries, dict):
+        for entry in deliveries.values():
+            if isinstance(entry, str):
+                if _normalize_overview_status_text(entry) in _OVERVIEW_DELIVERY_ATTENTION_STATUSES:
+                    return True
+            elif isinstance(entry, dict):
+                if _normalize_overview_status_text(entry.get("status")) in _OVERVIEW_DELIVERY_ATTENTION_STATUSES:
+                    return True
+        return False
+    return False
+
+
+def _output_has_audio_issue(metadata: dict[str, Any]) -> bool:
+    audio = metadata.get("audio") if isinstance(metadata.get("audio"), dict) else {}
+    requested = bool(
+        metadata.get("audio_briefing_requested") is True
+        or metadata.get("generate_audio") is True
+        or audio.get("requested") is True
+        or audio.get("enabled") is True
+    )
+    status_val = (
+        metadata.get("audio_briefing_status")
+        or metadata.get("audio_status")
+        or audio.get("status")
+    )
+    status_key = _normalize_overview_status_text(status_val).replace(" ", "_")
+    if status_key in _OVERVIEW_AUDIO_ATTENTION_STATUSES:
+        return True
+    return requested and status_key == "skipped"
+
+
+def _summarize_watchlist_outputs(
+    watchlists_db: WatchlistsDatabase,
+    collections_db: CollectionsDatabase,
+    *,
+    watchlist_id: int | None,
+) -> WatchlistsOverviewOutputsSummary:
+    scoped_job_ids: list[int] | None = None
+    if watchlist_id is not None:
+        scoped_job_ids = _list_watchlist_job_ids(watchlists_db, watchlist_id)
+        if not scoped_job_ids:
+            return WatchlistsOverviewOutputsSummary()
+
+    total = 0
+    expired = 0
+    delivery_issues = 0
+    audio_issues = 0
+    page_limit = 500
+    offset = 0
+    while True:
+        rows, _reported_total = collections_db.list_output_artifacts(
+            job_ids=scoped_job_ids,
+            limit=page_limit,
+            offset=offset,
+            metadata_origin="watchlists",
+        )
+        if not rows:
+            break
+        for row in rows:
+            metadata = _parse_output_metadata(row)
+            if metadata.get("origin") != "watchlists":
+                continue
+            total += 1
+            if _is_expired(metadata.get("expires_at")):
+                expired += 1
+            if _output_has_delivery_issue(metadata):
+                delivery_issues += 1
+            if _output_has_audio_issue(metadata):
+                audio_issues += 1
+        if len(rows) < page_limit:
+            break
+        offset += len(rows)
+
+    return WatchlistsOverviewOutputsSummary(
+        total=total,
+        expired=expired,
+        delivery_issues=delivery_issues,
+        audio_issues=audio_issues,
+    )
+
+
+@router.get(
+    "/overview",
+    response_model=WatchlistsOverviewSummaryResponse,
+    summary="Get aggregated Watchlists overview summary",
+)
+async def get_watchlists_overview(
+    watchlist_id: int | None = Query(None, ge=1),
+    target_user_id: int | None = Query(
+        None,
+        ge=1,
+        description="Admin-only: inspect overview summary for another user ID.",
+    ),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+    collections_db=Depends(get_collections_db_for_user),
+):
+    resolved_user_id, target_db = await _resolve_target_watchlists_context(
+        current_user=current_user,
+        current_db=db,
+        target_user_id=target_user_id,
+    )
+    target_collections_db = _resolve_collections_db_for_target_user(
+        current_user,
+        collections_db,
+        resolved_user_id,
+    )
+    _ensure_watchlist_exists(target_db, watchlist_id)
+    summary = target_db.get_overview_summary(watchlist_id=watchlist_id)
+    outputs_summary = _summarize_watchlist_outputs(
+        target_db,
+        target_collections_db,
+        watchlist_id=watchlist_id,
+    )
+    runs_data = summary["runs"]
+    return WatchlistsOverviewSummaryResponse(
+        watchlist_id=summary["watchlist_id"],
+        sources=WatchlistsOverviewSourcesSummary(**summary["sources"]),
+        jobs=WatchlistsOverviewJobsSummary(**summary["jobs"]),
+        runs=WatchlistsOverviewRunsSummary(
+            total=runs_data["total"],
+            running=runs_data["running"],
+            pending=runs_data["pending"],
+            failed=runs_data["failed"],
+            partial=runs_data["partial"],
+            source_error_runs=runs_data["source_error_runs"],
+            recent_problem_runs=[
+                WatchlistsOverviewProblemRun(**entry)
+                for entry in runs_data["recent_problem_runs"]
+            ],
+        ),
+        outputs=outputs_summary,
+        alerts=WatchlistsOverviewAlertsSummary(**summary["alerts"]),
+        items=WatchlistsOverviewItemsSummary(**summary["items"]),
+    )
+
+
 @router.post("/sources", response_model=Source, summary="Create a source")
 async def create_source(
     payload: SourceCreateRequest = Body(...),
@@ -2079,6 +2246,8 @@ async def list_sources(
     q: str | None = Query(None),
     tags: list[str] | None = Query(None, description="Filter by tag names (AND semantics)"),
     groups: list[int] | None = Query(None, description="Filter by group IDs (OR semantics)"),
+    source_type: str | None = Query(None, description="Filter by source type (e.g. rss, site, forum)"),
+    type_: str | None = Query(None, alias="type", description="Alias for source_type"),
     watchlist_id: int | None = Query(None, ge=1),
     target_user_id: int | None = Query(
         None,
@@ -2098,6 +2267,7 @@ async def list_sources(
     limit = size
     offset = (page - 1) * limit
     _ensure_watchlist_exists(target_db, watchlist_id)
+    effective_source_type = (source_type or type_ or "").strip() or None
     rows, total = target_db.list_sources(
         q=q,
         tag_names=tags,
@@ -2105,6 +2275,7 @@ async def list_sources(
         offset=offset,
         group_ids=groups,
         watchlist_id=watchlist_id,
+        source_type=effective_source_type,
     )
     # Batch-fetch group IDs to avoid N+1
     source_ids = [int(r.id) for r in rows]
@@ -2509,6 +2680,8 @@ async def get_source_seen_stats(
         latest_seen_at=stats.get("latest_seen_at"),
         defer_until=getattr(src, "defer_until", None),
         consec_not_modified=getattr(src, "consec_not_modified", None),
+        consec_errors=int(getattr(src, "consec_errors", 0) or 0),
+        last_success_at=getattr(src, "last_success_at", None),
         recent_keys=recent_keys,
     )
 
@@ -4433,6 +4606,10 @@ async def list_runs_for_job(
 @router.get("/runs", response_model=RunsListResponse, summary="List runs across all jobs")
 async def list_runs_global(
     q: str | None = Query(None, description="Filter by job name/description, run status, or run id (text)"),
+    status: str | None = Query(
+        None,
+        description="Exact run status or comma-separated statuses, e.g. failed,partial",
+    ),
     watchlist_id: int | None = Query(None, ge=1),
     target_user_id: int | None = Query(
         None,
@@ -4453,7 +4630,13 @@ async def list_runs_global(
     limit = size
     offset = (page - 1) * limit
     _ensure_watchlist_exists(target_db, watchlist_id)
-    rows, total = target_db.list_runs(q=q, limit=limit, offset=offset, watchlist_id=watchlist_id)
+    rows, total = target_db.list_runs(
+        q=q,
+        limit=limit,
+        offset=offset,
+        watchlist_id=watchlist_id,
+        status=status,
+    )
     items = [
         Run(
             id=r.id,
@@ -4497,6 +4680,11 @@ async def list_runs_global(
 async def export_runs_csv(
     scope: str = Query("global", pattern="^(global|job)$"),
     job_id: int | None = Query(None, ge=1),
+    watchlist_id: int | None = Query(None, ge=1),
+    status: str | None = Query(
+        None,
+        description="Exact run status or comma-separated statuses, e.g. failed,partial",
+    ),
     target_user_id: int | None = Query(
         None,
         ge=1,
@@ -4519,6 +4707,7 @@ async def export_runs_csv(
         current_db=db,
         target_user_id=target_user_id,
     )
+    _ensure_watchlist_exists(target_db, watchlist_id)
     """Return a CSV export of runs with basic counters.
 
     Columns: id,job_id,status,started_at,finished_at,items_found,items_ingested,filters_include,filters_exclude,filters_flag
@@ -4556,7 +4745,13 @@ async def export_runs_csv(
         scan_offset = 0
         scan_limit = 1000
         while True:
-            scan_rows, _scan_total = target_db.list_runs(q=q, limit=scan_limit, offset=scan_offset)
+            scan_rows, _scan_total = target_db.list_runs(
+                q=q,
+                limit=scan_limit,
+                offset=scan_offset,
+                watchlist_id=watchlist_id,
+                status=status,
+            )
             if not scan_rows:
                 break
             for row in scan_rows:
@@ -4586,9 +4781,21 @@ async def export_runs_csv(
     if scope == "job":
         if not job_id:
             raise HTTPException(status_code=400, detail="job_id_required")
-        rows, total = target_db.list_runs_for_job(job_id, limit=limit, offset=offset)
+        rows, total = target_db.list_runs_for_job(
+            job_id,
+            limit=limit,
+            offset=offset,
+            watchlist_id=watchlist_id,
+            status=status,
+        )
     else:
-        rows, total = target_db.list_runs(q=q, limit=limit, offset=offset)
+        rows, total = target_db.list_runs(
+            q=q,
+            limit=limit,
+            offset=offset,
+            watchlist_id=watchlist_id,
+            status=status,
+        )
     headers = [
         "id",
         "job_id",
@@ -5019,7 +5226,7 @@ async def stream_run(websocket: WebSocket, run_id: int):
             )
             if chunk:
                 await stream.send_json({"type": "log", "text": chunk})
-            elif run.status not in {"running", "queued"}:
+            elif (run.status or "").strip().lower() not in {"running", "queued", "pending"}:
                 await stream.send_json({"type": "complete", "status": run.status})
                 break
             else:

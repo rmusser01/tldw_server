@@ -14,7 +14,7 @@ import {
   message
 } from "antd"
 import type { ColumnsType } from "antd/es/table"
-import { Download } from "lucide-react"
+import { Copy, Download } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { LOADING_STATE_LABEL } from "@/design-system"
 import { Alert } from "@/components/ui"
@@ -35,21 +35,36 @@ import {
   fetchWatchlistOutputs,
   fetchWatchlistSources,
   fetchScrapedItems,
+  getWatchlistRunBriefing,
   getWatchlistRunDiagnostics,
   getWatchlistRunAudio,
   getRunDetails,
-  retryWatchlistRunAudio,
-  retryWatchlistRunDelivery,
+  retryWatchlistBriefingStage,
   triggerWatchlistRun,
-  updateScrapedItem
+  updateScrapedItem,
+  updateWatchlistSource
 } from "@/services/watchlists"
+import {
+  createWatchlistArtifactObjectUrl,
+  fetchWatchlistArtifactBlob,
+  revokeWatchlistArtifactObjectUrl
+} from "@/services/watchlists-artifacts"
 import {
   buildWatchlistsRunWebSocketUrl,
   parseWatchlistsRunStreamPayload
 } from "@/services/watchlists-stream"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
-import type { PaginatedResponse, RunDetailResponse, RunStatus, ScrapedItem, WatchlistRunAudioStatus } from "@/types/watchlists"
+import type {
+  PaginatedResponse,
+  RunDetailResponse,
+  RunStatsValue,
+  RunStatus,
+  ScrapedItem,
+  WatchlistBriefingProjection,
+  WatchlistBriefingRetryStage,
+  WatchlistRunAudioStatus
+} from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { safeExternalUrl } from "@/utils/safe-external-url"
 import { StatusTag } from "../shared"
@@ -167,6 +182,11 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const [retryingRun, setRetryingRun] = useState(false)
   const [retryingDelivery, setRetryingDelivery] = useState(false)
   const [retryingAudio, setRetryingAudio] = useState(false)
+  const [pendingUnknownDeliveryStage, setPendingUnknownDeliveryStage] =
+    useState<WatchlistBriefingRetryStage | null>(null)
+  const [downloadingArtifactUrl, setDownloadingArtifactUrl] = useState<string | null>(null)
+  const [resumingSourceIds, setResumingSourceIds] = useState<number[]>([])
+  const [logSearchQuery, setLogSearchQuery] = useState("")
   const [exportingDiagnostics, setExportingDiagnostics] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
   const translationRef = useRef(t)
@@ -264,7 +284,21 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const audioQuery = useWatchlistsQuery("run-audio", audioParams, ({ signal }) => getWatchlistRunAudio(runId!, signal), {
     enabled: runOpen && Boolean(audioTaskId)
   })
-  const audioStatus = audioQuery.data
+  const briefingQuery = useWatchlistsQuery<WatchlistBriefingProjection | null>(
+    "run-briefing",
+    { runId },
+    async ({ signal }) => {
+      if (runId == null || typeof getWatchlistRunBriefing !== "function") return null
+      try {
+        return await getWatchlistRunBriefing(runId, signal)
+      } catch {
+        return null
+      }
+    },
+    { enabled: runOpen }
+  )
+  const briefing = briefingQuery.data ?? null
+  const audioStatus = audioQuery.data ?? briefing?.audio ?? undefined
   const audioStatusLoading = audioQuery.isLoading
   const audioStatusError = audioQuery.error
     ? audioQuery.error.message || t("watchlists:runs.detail.audioStatusError", "Failed to load audio status")
@@ -335,7 +369,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     })
   }
 
-  const applyRunSnapshot = (
+  const applyRunSnapshot = useCallback((
     run: {
       id: number
       job_id: number
@@ -343,9 +377,10 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       started_at?: string | null
       finished_at?: string | null
     },
-    stats: Record<string, number>,
+    stats: Record<string, RunStatsValue>,
     errorMsg?: string | null
   ) => {
+    let mergedStatsForList: Record<string, RunStatsValue> = { ...stats }
     setData((prev) => {
       if (!prev) {
         return {
@@ -363,6 +398,13 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
           filtered_sample: null
         }
       }
+      const mergedStats: Record<string, RunStatsValue> = { ...(prev.stats || {}) }
+      Object.entries(stats).forEach(([key, value]) => {
+        if (value !== undefined) {
+          mergedStats[key] = value
+        }
+      })
+      mergedStatsForList = mergedStats
       return {
         ...prev,
         id: run.id,
@@ -370,7 +412,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
         status: run.status,
         started_at: run.started_at ?? prev.started_at,
         finished_at: run.finished_at ?? prev.finished_at,
-        stats,
+        stats: mergedStats,
         error_msg: errorMsg ?? prev.error_msg
       }
     })
@@ -379,10 +421,10 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       status: run.status as RunStatus,
       started_at: run.started_at ?? null,
       finished_at: run.finished_at ?? null,
-      stats,
+      stats: mergedStatsForList,
       error_msg: errorMsg ?? null
     })
-  }
+  }, [patchRunLists, setData])
 
   useEffect(() => {
     currentStatusRef.current = data?.status || null
@@ -412,6 +454,8 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     setCancelState("idle")
     setStreamError(null)
     setLastStreamEventAt(null)
+    setPendingUnknownDeliveryStage(null)
+    setLogSearchQuery("")
     if (!open) {
       setItemsPagination({ runId, page: 1, size: 20 })
       setStreamState("disconnected")
@@ -554,6 +598,8 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             setStreamState("disconnected")
             manuallyClosedRef.current = true
             closeStream()
+            void refreshWatchlistsQuery("run-detail", runId)
+            void refreshWatchlistsQuery("items", { run_id: runId }, { exact: false })
           }
         }
 
@@ -606,7 +652,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       closeStream()
       setStreamState("disconnected")
     }
-  }, [open, runId, streamingEnabled, hostedMode, t, patchRunLists, setData])
+  }, [open, runId, streamingEnabled, hostedMode, t, patchRunLists, setData, applyRunSnapshot, refreshWatchlistsQuery])
 
   // Calculate duration
   const calculateDuration = (): string => {
@@ -743,7 +789,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       title: t("watchlists:runs.detail.itemsColumns.title", "Title"),
       dataIndex: "title",
       key: "title",
-      width: 280,
+      width: 220,
       render: (title: string | null, record) => {
         const safeUrl = safeExternalUrl(record.url)
         return (
@@ -773,14 +819,14 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       title: t("watchlists:runs.detail.itemsColumns.status", "Status"),
       dataIndex: "status",
       key: "status",
-      width: 110,
+      width: 100,
       render: (_status: string, record) => renderItemStatus(record)
     },
     {
       title: t("watchlists:runs.detail.itemsColumns.reviewed", "Reviewed"),
       dataIndex: "reviewed",
       key: "reviewed",
-      width: 110,
+      width: 85,
       render: (_: boolean, record) => (
         <Switch
           checked={record.reviewed}
@@ -794,7 +840,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       title: t("watchlists:runs.detail.itemsColumns.source", "Source"),
       dataIndex: "source_id",
       key: "source_id",
-      width: 180,
+      width: 130,
       render: (sourceId: number) => {
         const sourceReference = t(
           "watchlists:runs.detail.itemsSourceReference",
@@ -815,7 +861,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       title: t("watchlists:runs.detail.itemsColumns.published", "Published"),
       dataIndex: "published_at",
       key: "published_at",
-      width: 150,
+      width: 110,
       render: (date: string | null) =>
         date ? (
           <span className="text-sm text-text-muted">
@@ -829,7 +875,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       title: t("watchlists:runs.detail.itemsColumns.created", "Ingested"),
       dataIndex: "created_at",
       key: "created_at",
-      width: 150,
+      width: 110,
       render: (date: string) => (
         <span className="text-sm text-text-muted">
           {formatRelativeTime(date, t)}
@@ -996,24 +1042,81 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     }
   }
 
-  const handleRetryDelivery = async () => {
+  const resolveDeliveryRetryStage = (): WatchlistBriefingRetryStage => {
+    const emailStage = briefing?.stages?.["deliver:email"]
+    const chatbookStage = briefing?.stages?.["deliver:chatbook"]
+    if (
+      emailStage &&
+      (emailStage.status === "failed" ||
+        emailStage.outcome === "failed" ||
+        emailStage.outcome === "unknown" ||
+        emailStage.retryable)
+    ) {
+      return "deliver:email"
+    }
+    if (
+      chatbookStage &&
+      (chatbookStage.status === "failed" ||
+        chatbookStage.outcome === "failed" ||
+        chatbookStage.outcome === "unknown" ||
+        chatbookStage.retryable)
+    ) {
+      return "deliver:chatbook"
+    }
+    if (briefing?.delivery?.chatbook && !briefing?.delivery?.email) {
+      return "deliver:chatbook"
+    }
+    return "deliver:email"
+  }
+
+  const isUnknownDeliveryOutcome = (stage: WatchlistBriefingRetryStage): boolean => {
+    const stageInfo = briefing?.stages?.[stage]
+    return stageInfo?.outcome === "unknown" || briefing?.delivery_status === "unknown"
+  }
+
+  const handleRetryDelivery = async (
+    options?: { stage?: WatchlistBriefingRetryStage; confirmUnknown?: boolean }
+  ) => {
     if (!runId || retryingDelivery) return
+    const targetStage = options?.stage ?? resolveDeliveryRetryStage()
+    if (!options?.confirmUnknown && isUnknownDeliveryOutcome(targetStage)) {
+      setPendingUnknownDeliveryStage(targetStage)
+      return
+    }
     setRetryingDelivery(true)
     try {
-      const result = await retryWatchlistRunDelivery(runId)
-      if (!result.retried) {
+      const projection = await retryWatchlistBriefingStage(runId, targetStage, {
+        ...(options?.confirmUnknown ? { confirm_unknown_delivery_retry: true } : {})
+      })
+      setPendingUnknownDeliveryStage(null)
+      if (projection) {
+        setQueryData<WatchlistBriefingProjection | null>("run-briefing", { runId }, () => projection)
+      }
+      const stageOutcome = projection?.stages?.[targetStage]?.status
+      if (stageOutcome === "skipped") {
         message.warning(
-          result.message || t("watchlists:runs.detail.deliveryRetrySkipped", "Delivery retry was not started.")
+          t("watchlists:runs.detail.deliveryRetrySkipped", "Delivery retry was not started.")
         )
         return
       }
       message.success(
         t("watchlists:runs.detail.deliveryRetrySuccess", "Delivery retry completed for output #{{id}}.", {
-          id: result.output_id ?? "-"
+          id:
+            (projection?.output && typeof projection.output.id === "number"
+              ? projection.output.id
+              : null) ?? "-"
         })
       )
-      void invalidateWatchlists("run-detail", "outputs", "overview")
+      void invalidateWatchlists("run-detail", "run-briefing", "outputs", "overview")
     } catch (err) {
+      const detail = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase()
+      if (
+        !options?.confirmUnknown &&
+        (detail.includes("confirm_unknown_delivery_retry") || detail.includes("unknown"))
+      ) {
+        setPendingUnknownDeliveryStage(targetStage)
+        return
+      }
       console.error("Failed to retry delivery:", err)
       message.error(t("watchlists:runs.detail.deliveryRetryError", "Failed to retry delivery"))
     } finally {
@@ -1025,37 +1128,106 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     if (!runId || retryingAudio) return
     setRetryingAudio(true)
     try {
-      const result = await retryWatchlistRunAudio(runId)
-      if (!result.retried) {
+      const projection = await retryWatchlistBriefingStage(runId, "generate_audio")
+      if (projection) {
+        setQueryData<WatchlistBriefingProjection | null>("run-briefing", { runId }, () => projection)
+      }
+      const audioStage = projection?.stages?.generate_audio
+      if (audioStage?.status === "skipped") {
         message.warning(
-          result.message || t("watchlists:runs.detail.audioRetrySkipped", "Audio retry was not started.")
+          t("watchlists:runs.detail.audioRetrySkipped", "Audio retry was not started.")
         )
         return
       }
-      if (result.task_id) {
-        const taskId = result.task_id
+      const nextAudio = projection?.audio
+      const nextTaskId = nextAudio?.task_id ?? audioStage?.task_id ?? audioStage?.scheduler_task_id
+      if (nextAudio) {
+        setQueryData<WatchlistRunAudioStatus>("run-audio", audioParams, () => nextAudio)
+        if (nextTaskId) {
+          setQueryData<WatchlistRunAudioStatus>("run-audio", { runId, taskId: nextTaskId }, () => nextAudio)
+        }
+      } else if (nextTaskId) {
         const pending: WatchlistRunAudioStatus = {
           run_id: runId,
-          task_id: taskId,
+          task_id: nextTaskId,
           status: "pending",
           audio_uri: null,
           download_url: null,
           error: null
         }
         setQueryData<WatchlistRunAudioStatus>("run-audio", audioParams, () => pending)
-        setQueryData<WatchlistRunAudioStatus>("run-audio", { runId, taskId }, () => pending)
+        setQueryData<WatchlistRunAudioStatus>("run-audio", { runId, taskId: nextTaskId }, () => pending)
       } else {
         void invalidateWatchlists("run-audio")
       }
       message.success(
         t("watchlists:runs.detail.audioRetrySuccess", "Audio retry queued.")
       )
-      void invalidateWatchlists("run-detail", "outputs", "overview")
+      void invalidateWatchlists("run-detail", "run-briefing", "outputs", "overview")
     } catch (err) {
       console.error("Failed to retry audio:", err)
       message.error(t("watchlists:runs.detail.audioRetryError", "Failed to retry audio"))
     } finally {
       setRetryingAudio(false)
+    }
+  }
+
+  const handleDownloadAudioArtifact = async (
+    downloadUrl: string,
+    filename: string,
+    mimeType?: string | null
+  ) => {
+    if (downloadingArtifactUrl) return
+    setDownloadingArtifactUrl(downloadUrl)
+    try {
+      const blob = await fetchWatchlistArtifactBlob(downloadUrl, {
+        mimeType: mimeType || undefined
+      })
+      const objectUrl = createWatchlistArtifactObjectUrl(blob)
+      try {
+        const anchor = document.createElement("a")
+        anchor.href = objectUrl
+        anchor.download = filename
+        document.body.appendChild(anchor)
+        anchor.click()
+        document.body.removeChild(anchor)
+      } finally {
+        revokeWatchlistArtifactObjectUrl(objectUrl)
+      }
+    } catch (err) {
+      console.error("Failed to download audio artifact:", err)
+      message.error(
+        err instanceof Error && err.message
+          ? err.message
+          : "Failed to download audio artifact"
+      )
+    } finally {
+      setDownloadingArtifactUrl(null)
+    }
+  }
+
+  const handleResumeSource = async (sourceId: number) => {
+    if (resumingSourceIds.includes(sourceId) || typeof updateWatchlistSource !== "function") return
+    setResumingSourceIds((prev) => [...prev, sourceId])
+    try {
+      await updateWatchlistSource(sourceId, { active: true })
+      message.success(t("watchlists:sources.enabled", "Source enabled"))
+      void invalidateWatchlists("sources", "run-detail", "overview")
+    } catch (err) {
+      console.error("Failed to resume source:", err)
+      message.error(t("watchlists:sources.toggleError", "Failed to update source"))
+    } finally {
+      setResumingSourceIds((prev) => prev.filter((id) => id !== sourceId))
+    }
+  }
+
+  const handleCopyLogs = async () => {
+    if (!data?.log_text) return
+    try {
+      await navigator.clipboard.writeText(data.log_text)
+      message.success("Logs copied to clipboard")
+    } catch {
+      message.error("Could not copy logs to clipboard")
     }
   }
 
@@ -1115,25 +1287,30 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       : audioStatusError
         ? t("watchlists:runs.detail.audioStatusUnavailable", "Unknown")
         : audioSummary.statusLabel
-    const renderArtifact = (artifact: AudioArtifactSummary, key: string) => (
-      <div key={key}>
-        <div className="font-medium text-text">{artifact.label}</div>
-        {artifact.displayName ? <div>{artifact.displayName}</div> : null}
-        {artifact.downloadUrl ? (
-          <a
-            href={artifact.downloadUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="text-primary hover:underline"
-            aria-label={t("watchlists:runs.detail.openAudioArtifactAria", "Open {{label}}", {
-              label: artifact.label
-            })}
-          >
-            {t("watchlists:runs.detail.openAudioArtifact", "Open")}
-          </a>
-        ) : null}
-      </div>
-    )
+    const renderArtifact = (artifact: AudioArtifactSummary, key: string) => {
+      const artifactUrl = artifact.downloadUrl
+      const filename = artifact.displayName || `${artifact.label.toLowerCase().replace(/\s+/g, "_")}`
+      return (
+        <div key={key}>
+          <div className="font-medium text-text">{artifact.label}</div>
+          {artifact.displayName ? <div>{artifact.displayName}</div> : null}
+          {artifactUrl ? (
+            <Button
+              type="link"
+              size="small"
+              className="px-0 h-auto"
+              loading={downloadingArtifactUrl === artifactUrl}
+              aria-label={t("watchlists:runs.detail.openAudioArtifactAria", "Open {{label}}", {
+                label: artifact.label
+              })}
+              onClick={() => void handleDownloadAudioArtifact(artifactUrl, filename, artifact.mimeType)}
+            >
+              {t("watchlists:runs.detail.openAudioArtifact", "Open")}
+            </Button>
+          ) : null}
+        </div>
+      )
+    }
 
     return (
       <div
@@ -1195,14 +1372,21 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
               {t("watchlists:runs.detail.audioFinalAvailable", "Final audio available")}
             </span>
             {audioSummary.downloadUrl && (
-              <a
-                href={audioSummary.downloadUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="text-primary hover:underline"
+              <Button
+                type="link"
+                size="small"
+                className="px-0 h-auto"
+                loading={downloadingArtifactUrl === audioSummary.downloadUrl}
+                onClick={() =>
+                  void handleDownloadAudioArtifact(
+                    audioSummary.downloadUrl!,
+                    `watchlists_run_${runId}_audio.mp3`,
+                    audioStatus?.mime_type ?? "audio/mpeg"
+                  )
+                }
               >
                 {t("watchlists:runs.detail.audioDownloadFinal", "Download final audio")}
-              </a>
+              </Button>
             )}
           </div>
         )}
@@ -1257,7 +1441,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
           {renderAudioStatusPanel()}
 
           {data && (
-            <Descriptions column={2} size="small" bordered>
+            <Descriptions column={{ xs: 1, sm: 2 }} size="small" bordered>
               <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.status", "Status")}>
                 <StatusTag status={data.status} />
               </Descriptions.Item>
@@ -1290,7 +1474,12 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             </Descriptions>
           )}
 
-          <RunSourceResults statuses={data?.stats?.source_statuses} onEditSource={handleEditSource} />
+          <RunSourceResults
+            statuses={data?.stats?.source_statuses}
+            onEditSource={handleEditSource}
+            onResumeSource={(sourceId) => void handleResumeSource(sourceId)}
+            resumingSourceIds={resumingSourceIds}
+          />
 
           {data?.error_msg && (
             <div className="mt-4 space-y-3">
@@ -1374,7 +1563,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                     size="small"
                     loading={retryingDelivery}
                     disabled={(linkedOutputCount ?? 0) <= 0}
-                    onClick={handleRetryDelivery}
+                    onClick={() => void handleRetryDelivery()}
                   >
                     {t("watchlists:runs.detail.retryDelivery", "Retry delivery")}
                   </Button>
@@ -1387,6 +1576,28 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                     {t("watchlists:runs.detail.downloadDiagnostics", "Download diagnostics")}
                   </Button>
                 </div>
+                {pendingUnknownDeliveryStage && (
+                  <Alert
+                    variant="warning"
+                    title="Previous delivery outcome is unknown"
+                    data-testid="unknown-delivery-confirm-alert"
+                    action={{
+                      label: "Retry anyway",
+                      loading: retryingDelivery,
+                      onClick: () =>
+                        void handleRetryDelivery({
+                          stage: pendingUnknownDeliveryStage,
+                          confirmUnknown: true
+                        })
+                    }}
+                    secondaryAction={{
+                      label: t("common:cancel", "Cancel"),
+                      onClick: () => setPendingUnknownDeliveryStage(null)
+                    }}
+                  >
+                    The previous delivery attempt may have succeeded without confirming. Retrying could send a duplicate message.
+                  </Alert>
+                )}
               </div>
             </Alert>
           )}
@@ -1522,9 +1733,46 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             </Alert>
           )}
           {data?.log_text ? (
-            <pre className="bg-bg text-text p-4 rounded-lg font-mono text-xs max-h-96 overflow-auto whitespace-pre-wrap border border-border">
-              {data.log_text}
-            </pre>
+            (() => {
+              const allLines = data.log_text.split("\n")
+              const normalizedQuery = logSearchQuery.trim().toLowerCase()
+              const filteredLines = normalizedQuery
+                ? allLines.filter((line) => line.toLowerCase().includes(normalizedQuery))
+                : allLines
+              return (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                      <input
+                        type="search"
+                        value={logSearchQuery}
+                        onChange={(e) => setLogSearchQuery(e.target.value)}
+                        placeholder="Filter logs..."
+                        aria-label="Filter logs"
+                        data-testid="run-logs-search-input"
+                        className="h-7 w-full max-w-xs rounded-md border border-border bg-surface px-2 text-xs text-text placeholder:text-text-subtle focus:border-primary focus:outline-none"
+                      />
+                      {normalizedQuery && (
+                        <span className="text-xs text-text-muted tabular-nums" data-testid="run-logs-match-count">
+                          {filteredLines.length} / {allLines.length} lines
+                        </span>
+                      )}
+                    </div>
+                    <Button
+                      size="small"
+                      icon={<Copy className="h-3.5 w-3.5" />}
+                      onClick={() => void handleCopyLogs()}
+                      data-testid="run-logs-copy-button"
+                    >
+                      Copy logs
+                    </Button>
+                  </div>
+                  <pre className="bg-bg text-text p-4 rounded-lg font-mono text-xs max-h-96 overflow-auto whitespace-pre-wrap border border-border">
+                    {filteredLines.length > 0 ? filteredLines.join("\n") : "No matching log lines."}
+                  </pre>
+                </div>
+              )
+            })()
           ) : data?.log_path ? (
             <div className="text-sm text-text-muted">
               {t("watchlists:runs.detail.logsPath", "Logs stored at {{path}}", { path: data.log_path })}
@@ -1554,22 +1802,24 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             isConstrained ? (
               renderConstrainedItems()
             ) : (
-              <Table
-                dataSource={items}
-                columns={itemColumns}
-                rowKey="id"
-                scroll={{ x: 980 }}
-                aria-label={t("watchlists:runs.detail.itemsTableAria", "Run items table")}
-                loading={itemsLoading}
-                pagination={{
-                  current: itemsPage,
-                  pageSize: itemsPageSize,
-                  total: itemsTotal,
-                  showSizeChanger: true,
-                  onChange: (page, size) => setItemsPagination({ runId, page, size })
-                }}
-                size="small"
-              />
+              <div className="overflow-x-auto">
+                <Table
+                  dataSource={items}
+                  columns={itemColumns}
+                  rowKey="id"
+                  scroll={{ x: "max-content" }}
+                  aria-label={t("watchlists:runs.detail.itemsTableAria", "Run items table")}
+                  loading={itemsLoading}
+                  pagination={{
+                    current: itemsPage,
+                    pageSize: itemsPageSize,
+                    total: itemsTotal,
+                    showSizeChanger: true,
+                    onChange: (page, size) => setItemsPagination({ runId, page, size })
+                  }}
+                  size="small"
+                />
+              </div>
             )
           )}
         </div>
@@ -1607,7 +1857,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                 ? t("watchlists:runs.cancelFailedRetry", "Cancel failed. Retry.")
                 : t("watchlists:runs.cancelRun", "Cancel run")}
           </Button>
-        ) : data && runStatus === "failed" && !data.error_msg ? (
+        ) : data && (runStatus === "failed" || runStatus === "partial") ? (
           <Button
             size="small"
             type="primary"

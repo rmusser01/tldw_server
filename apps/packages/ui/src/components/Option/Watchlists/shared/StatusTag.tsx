@@ -1,5 +1,5 @@
 import React from "react"
-import { AlertTriangle, Ban, CheckCircle2, Circle, Clock3, LoaderCircle, type LucideIcon } from "lucide-react"
+import { AlertTriangle, Ban, CheckCircle2, Circle, Clock3, LoaderCircle, XCircle, type LucideIcon } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { getDesignSystemState, type DesignSystemStateKey } from "@/design-system"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
@@ -60,10 +60,10 @@ const STATUS_CONFIG: Record<string, {
     labelKey: "watchlists:runs.statusLabels.failed",
     fallbackLabel: "Failed",
     iconToken: "failed",
-    icon: AlertTriangle
+    icon: XCircle
   },
   cancelled: {
-    stateKey: "degraded",
+    stateKey: "empty",
     labelKey: "watchlists:runs.statusLabels.cancelled",
     fallbackLabel: "Cancelled",
     iconToken: "cancelled",

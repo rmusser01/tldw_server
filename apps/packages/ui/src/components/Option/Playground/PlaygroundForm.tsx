@@ -145,7 +145,10 @@ import {
 } from "@/services/tldw/voice-conversation";
 import {
   buildWatchlistChatHint,
+  getWatchlistChatMediaIds,
   normalizeWatchlistChatHandoffPayload,
+  sanitizeWatchlistReturnPath,
+  type WatchlistChatHandoffPayload,
 } from "@/services/tldw/watchlist-chat-handoff";
 import { saveActorSettingsForChat } from "@/services/actor-settings";
 import {
@@ -3712,26 +3715,103 @@ export const PlaygroundForm = ({
     cleanMediaHandoffRoute();
   };
 
+  const currentDraftMessageRef = React.useRef<string>("");
+  currentDraftMessageRef.current = String(form.values.message || "");
+  const handledWatchlistHandoffsRef = React.useRef<Map<string, number>>(
+    new Map(),
+  );
+  const [watchlistHandoffContext, setWatchlistHandoffContext] = React.useState<{
+    title: string;
+    returnPath: string;
+  } | null>(null);
+
+  const getWatchlistHandoffDedupeKey = (
+    payload: WatchlistChatHandoffPayload,
+  ): { key: string; transient: boolean } => {
+    if (payload.handoffId) {
+      return { key: `id:${payload.handoffId}`, transient: false };
+    }
+    if (typeof payload.createdAt === "number") {
+      return { key: `ts:${payload.createdAt}`, transient: false };
+    }
+    const sig = payload.articles
+      .map(
+        (article) =>
+          `${article.sourceType || "item"}:${article.mediaId || ""}:${article.title || ""}:${article.url || ""}:${(article.content || "").slice(0, 80)}`,
+      )
+      .join("|");
+    return { key: `sig:${sig}`, transient: true };
+  };
+
   const applyDiscussWatchlistPayload = React.useCallback(
-    (rawPayload: unknown, options?: { clearAfterUse?: boolean }) => {
+    (rawPayload: unknown) => {
+      void clearSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
       const payload = normalizeWatchlistChatHandoffPayload(rawPayload);
       if (!payload) {
-        if (options?.clearAfterUse) {
-          void clearSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
-        }
         return;
       }
-      if (options?.clearAfterUse) {
-        void clearSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
+
+      const now = Date.now();
+      const { key, transient } = getWatchlistHandoffDedupeKey(payload);
+      const previousSeenAt = handledWatchlistHandoffsRef.current.get(key);
+      if (
+        previousSeenAt !== undefined &&
+        (!transient || now - previousSeenAt < 3000)
+      ) {
+        return;
       }
-      setChatMode("normal");
-      setRagMediaIds(null);
+      handledWatchlistHandoffsRef.current.set(key, now);
+
+      const mediaIds = getWatchlistChatMediaIds(payload);
+      if (mediaIds.length > 0) {
+        usePlaygroundSessionStore.getState().markSourceSelectionIntent();
+        setChatMode("rag");
+        setRagMediaIds(mediaIds);
+        setFileRetrievalEnabled(true);
+      }
+
+      const firstArticle = payload.articles[0];
+      const fallbackTitle =
+        firstArticle?.sourceType === "output"
+          ? t("playground:watchlistHandoff.untitledReport", "Untitled report")
+          : t("playground:watchlistHandoff.untitledArticle", "Untitled article");
+      const baseTitle = firstArticle?.title || fallbackTitle;
+      const contextTitle =
+        payload.articles.length > 1
+          ? t(
+              "playground:watchlistHandoff.multipleItems",
+              "{{title}} (+{{count}} more)",
+              {
+                title: baseTitle,
+                count: payload.articles.length - 1,
+              },
+            )
+          : baseTitle;
+      setWatchlistHandoffContext({
+        title: contextTitle,
+        returnPath:
+          sanitizeWatchlistReturnPath(payload.returnPath) || "/watchlists",
+      });
+
       const hint = buildWatchlistChatHint(payload);
       if (!hint) return;
-      setMessageValue(hint, { collapseLarge: true, forceCollapse: true });
+      const existingDraft = currentDraftMessageRef.current;
+      const mergedDraft =
+        existingDraft.trim().length > 0
+          ? `${existingDraft.replace(/\s+$/, "")}\n\n${hint}`
+          : hint;
+      currentDraftMessageRef.current = mergedDraft;
+      setMessageValue(mergedDraft, { collapseLarge: true, forceCollapse: true });
       textAreaFocus();
     },
-    [setChatMode, setMessageValue, setRagMediaIds, textAreaFocus],
+    [
+      setChatMode,
+      setFileRetrievalEnabled,
+      setMessageValue,
+      setRagMediaIds,
+      t,
+      textAreaFocus,
+    ],
   );
 
   // Seed composer when a watchlist item requests discussion
@@ -3740,7 +3820,7 @@ export const PlaygroundForm = ({
     void (async () => {
       const payload = await getSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
       if (cancelled || !payload) return;
-      applyDiscussWatchlistPayload(payload, { clearAfterUse: true });
+      applyDiscussWatchlistPayload(payload);
     })();
     return () => {
       cancelled = true;
@@ -6314,6 +6394,57 @@ export const PlaygroundForm = ({
               <QuickPromptInsertionReview form={form} ready={draftReady} destinationKey={handoffDestinationKey}
                 captureGuard={captureHandoffGuard} textareaRef={textareaRef}
                 setMessageValue={(value) => restoreMessageValue(value, { wasExpanded: true })} />
+              {watchlistHandoffContext ? (
+                <div
+                  role="status"
+                  data-testid="playground-watchlist-handoff-banner"
+                  className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5 text-xs text-text"
+                >
+                  <div className="min-w-0 flex-1 truncate">
+                    <span className="font-medium">
+                      {t(
+                        "playground:watchlistHandoff.fromWatchlists",
+                        "From Watchlists:",
+                      )}
+                    </span>{" "}
+                    <span
+                      className="text-text-muted"
+                      title={watchlistHandoffContext.title}
+                    >
+                      {watchlistHandoffContext.title}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="playground-watchlist-handoff-return"
+                      className="text-xs font-medium text-primary hover:underline"
+                      onClick={() =>
+                        navigate(
+                          watchlistHandoffContext.returnPath || "/watchlists",
+                        )
+                      }
+                    >
+                      {t(
+                        "playground:watchlistHandoff.returnToWatchlists",
+                        "Return to Watchlists",
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="playground-watchlist-handoff-dismiss"
+                      aria-label={t(
+                        "playground:watchlistHandoff.dismiss",
+                        "Dismiss Watchlists context",
+                      )}
+                      className="rounded px-1.5 py-0.5 text-text-muted hover:bg-surface hover:text-text"
+                      onClick={() => setWatchlistHandoffContext(null)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              ) : null}
               {mediaHandoffConflict ? (
                 <div role="status" aria-label={t("mediaHandoff.conflictLabel", "Media handoff conflict")} className="mb-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
                   <p>{t("mediaHandoff.conflict", "Your composer already has a draft. Insert the media source, replace your draft, or cancel the import.")}</p>

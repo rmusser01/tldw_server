@@ -6,16 +6,21 @@ import {
   createWatchlistOutputPreset,
   createWatchlistJob,
   deleteWatchlistOutputPreset,
+  fetchClaimClusters,
+  fetchJobClaimClusters,
   fetchWatchlistGroups,
   fetchJobOutputTemplates,
   fetchWatchlistOutputPresets,
   fetchWatchlistTemplates,
   previewWatchlistJob,
+  subscribeJobToCluster,
   testWatchlistAudioSettings,
+  unsubscribeJobFromCluster,
   updateWatchlistJob,
   updateWatchlistOutputPreset
 } from "@/services/watchlists"
 import type {
+  ClaimCluster,
   JobOutputPrefs,
   JobScope,
   PreviewItem,
@@ -46,6 +51,14 @@ import { useScopeSources } from "./useScopeSources"
 import { useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { FilterBuilder } from "./FilterBuilder"
 import { SchedulePicker } from "./SchedulePicker"
+
+const getDefaultBrowserTimezone = (): string => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+  } catch {
+    return "UTC"
+  }
+}
 import { findInvalidEmailRecipients } from "./email-utils"
 import { analyzeScheduleFrequency, MIN_SCHEDULE_INTERVAL_MINUTES } from "./schedule-frequency"
 import {
@@ -299,8 +312,11 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   const [authoringMode, setAuthoringMode] = useState<AuthoringMode>("basic")
   const [basicStep, setBasicStep] = useState<BasicStepId>("scope")
   const [filters, setFilters] = useState<WatchlistFilter[]>([])
+  const [requireInclude, setRequireInclude] = useState<boolean | null>(null)
   const [schedule, setSchedule] = useState<string | null>(null)
-  const [timezone, setTimezone] = useState("UTC")
+  const [timezone, setTimezone] = useState<string>(() => getDefaultBrowserTimezone())
+  const [pendingClusterIds, setPendingClusterIds] = useState<number[]>([])
+  const [clusterMutatingIds, setClusterMutatingIds] = useState<number[]>([])
   const [outputPreset, setOutputPreset] = useState<OutputPresetId | undefined>(undefined)
   const [outputPrefsBase, setOutputPrefsBase] = useState<JobOutputPrefs>({})
   const [presetMutationError, setPresetMutationError] = useState<string | null>(null)
@@ -370,6 +386,69 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   )
 
   const jobId = initialValues?.id
+  const claimClustersQuery = useWatchlistsQuery<ClaimCluster[]>(
+    "claim-clusters",
+    { limit: 100 },
+    ({ signal }) =>
+      typeof fetchClaimClusters === "function"
+        ? fetchClaimClusters({ limit: 100 }, signal).catch(() => [])
+        : Promise.resolve([]),
+    { enabled: open }
+  )
+  const availableClaimClusters = Array.isArray(claimClustersQuery.data)
+    ? claimClustersQuery.data
+    : []
+  const jobClustersQuery = useWatchlistsQuery(
+    "job-claim-clusters",
+    { jobId },
+    ({ signal }) =>
+      jobId != null && typeof fetchJobClaimClusters === "function"
+        ? fetchJobClaimClusters(jobId, signal).catch(() => [])
+        : Promise.resolve([]),
+    { enabled: open && Boolean(jobId) }
+  )
+  const subscribedClusterIds = useMemo(() => {
+    if (jobId != null) {
+      return (jobClustersQuery.data ?? []).map((sub) => sub.cluster_id)
+    }
+    return pendingClusterIds
+  }, [jobId, jobClustersQuery.data, pendingClusterIds])
+
+  const handleToggleClusterSubscription = async (clusterId: number, subscribe: boolean) => {
+    if (jobId == null) {
+      setPendingClusterIds((prev) =>
+        subscribe
+          ? Array.from(new Set([...prev, clusterId]))
+          : prev.filter((id) => id !== clusterId)
+      )
+      return
+    }
+    if (
+      clusterMutatingIds.includes(clusterId) ||
+      typeof subscribeJobToCluster !== "function" ||
+      typeof unsubscribeJobFromCluster !== "function"
+    ) {
+      return
+    }
+    setClusterMutatingIds((prev) => [...prev, clusterId])
+    try {
+      if (subscribe) {
+        await subscribeJobToCluster(jobId, clusterId)
+      } else {
+        await unsubscribeJobFromCluster(jobId, clusterId)
+      }
+      await invalidateWatchlists("job-claim-clusters")
+      message.success(
+        subscribe ? "Subscribed monitor to topic cluster" : "Unsubscribed monitor from topic cluster"
+      )
+    } catch (err) {
+      console.error("Failed to update cluster subscription:", err)
+      message.error("Failed to update tracked topic subscription")
+    } finally {
+      setClusterMutatingIds((prev) => prev.filter((id) => id !== clusterId))
+    }
+  }
+
   const previewParams = { limit: JOB_PREVIEW_LIMIT, per_source: JOB_PREVIEW_PER_SOURCE }
   const previewQuery = useWatchlistsQuery("job-preview", { jobId, ...previewParams }, ({ signal }) =>
     jobId == null ? Promise.resolve(null) : previewWatchlistJob(jobId, previewParams, signal),
@@ -1039,8 +1118,14 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         })
         setScope(initialValues.scope || {})
         setFilters(initialValues.job_filters?.filters || [])
+        setRequireInclude(
+          typeof initialValues.job_filters?.require_include === "boolean"
+            ? initialValues.job_filters.require_include
+            : null
+        )
+        setPendingClusterIds([])
         setSchedule(initialValues.schedule_expr || null)
-        setTimezone(initialValues.timezone || "UTC")
+        setTimezone(initialValues.timezone || getDefaultBrowserTimezone())
         setOutputPreset(undefined)
         setSelectedOutputPresetId(undefined)
         setOutputPresetName("")
@@ -1065,8 +1150,10 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         })
         setScope({})
         setFilters([])
+        setRequireInclude(null)
+        setPendingClusterIds([])
         setSchedule(null)
-        setTimezone("UTC")
+        setTimezone(getDefaultBrowserTimezone())
         setOutputPreset(undefined)
         setSelectedOutputPresetId(undefined)
         setOutputPresetName("")
@@ -1180,7 +1267,13 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         chatbookEnabled: deliveryChatbookEnabled,
         chatbookTitle: deliveryChatbookTitle,
         preservedOutputPrefs: outputPrefs,
-        jobFilters: filters.length > 0 ? { filters } : undefined,
+        jobFilters:
+          filters.length > 0 || requireInclude !== null
+            ? {
+                filters,
+                ...(requireInclude !== null ? { require_include: requireInclude } : {})
+              }
+            : undefined,
         watchlistId
       })
 
@@ -1255,7 +1348,18 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         await updateWatchlistJob(initialValues.id, jobData)
         message.success(t("watchlists:jobs.updated", "Monitor updated"))
       } else {
-        await createWatchlistJob(jobData)
+        const createdJob = await createWatchlistJob(jobData)
+        if (
+          createdJob?.id != null &&
+          pendingClusterIds.length > 0 &&
+          typeof subscribeJobToCluster === "function"
+        ) {
+          await Promise.allSettled(
+            pendingClusterIds.map((clusterId) =>
+              subscribeJobToCluster(createdJob.id, clusterId)
+            )
+          )
+        }
         message.success(t("watchlists:jobs.created", "Monitor created"))
       }
       if (authoringMode === "basic") {
@@ -1563,8 +1667,8 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   }, [previewCandidates, scope.sources])
 
   const filterPreviewOutcome = useMemo(
-    () => evaluatePreviewItems(scopedPreviewCandidates, filters),
-    [filters, scopedPreviewCandidates]
+    () => evaluatePreviewItems(scopedPreviewCandidates, filters, { requireInclude }),
+    [filters, requireInclude, scopedPreviewCandidates]
   )
 
   const filterPreviewUnavailableReason = useMemo(() => {
@@ -1647,12 +1751,73 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
           <FilterBuilder
             value={filters}
             onChange={setFilters}
+            requireInclude={requireInclude}
+            onRequireIncludeChange={setRequireInclude}
             preview={{
               loading: previewLoading,
               unavailableReason: filterPreviewUnavailableReason,
               outcome: filterPreviewOutcome
             }}
           />
+        )
+      },
+      {
+        key: "tracked_topics",
+        label: (
+          <span className="font-medium">
+            Tracked Topics (Claim Clusters)
+            {subscribedClusterIds.length > 0 && (
+              <span className="ml-2 text-text-muted">({subscribedClusterIds.length})</span>
+            )}
+          </span>
+        ),
+        children: (
+          <div className="space-y-3" data-testid="job-form-tracked-topics">
+            <div className="text-xs text-text-muted">
+              {t(
+                "watchlists:help.topics.clusters.description",
+                "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
+              )}
+            </div>
+            {availableClaimClusters.length === 0 ? (
+              <div className="rounded-md border border-dashed border-border p-3 text-xs text-text-muted">
+                No claim clusters available yet. Clusters appear automatically as overlapping claims are extracted.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                {availableClaimClusters.map((cluster) => {
+                  const isSubscribed = subscribedClusterIds.includes(cluster.id)
+                  const busy = clusterMutatingIds.includes(cluster.id)
+                  const label =
+                    cluster.canonical_claim_text?.trim() ||
+                    cluster.summary?.trim() ||
+                    `Cluster #${cluster.id}`
+                  return (
+                    <div
+                      key={cluster.id}
+                      className="flex items-start justify-between gap-3 rounded-md border border-border bg-surface p-2.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-medium text-text break-words">{label}</div>
+                        <div className="text-xs text-text-muted">
+                          {typeof cluster.member_count === "number"
+                            ? `${cluster.member_count} related claims`
+                            : `Cluster #${cluster.id}`}
+                        </div>
+                      </div>
+                      <Switch
+                        size="small"
+                        checked={isSubscribed}
+                        loading={busy}
+                        aria-label={`Track topic cluster: ${label}`}
+                        onChange={(checked) => void handleToggleClusterSubscription(cluster.id, checked)}
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
         )
       }]
       : []),
