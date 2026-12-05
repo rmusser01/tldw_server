@@ -34,13 +34,18 @@ const bypassChatGates = async (page: Page) => {
   })
 }
 
-test("chat exposes OpenUI dynamic UI request mode control", async ({ page }) => {
+test("chat explains the interactive answer control", async ({ page }) => {
   test.setTimeout(90_000)
 
   await bypassChatGates(page)
   await page.goto("/chat", { waitUntil: "domcontentloaded" })
 
-  await expect(page.getByRole("button", { name: /OpenUI/i })).toBeVisible({
-    timeout: 30_000,
+  const interactiveAnswer = page.getByRole("button", {
+    name: "Interactive answer",
   })
+  await expect(interactiveAnswer).toBeVisible({ timeout: 30_000 })
+  await interactiveAnswer.hover()
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "Reply with buttons and forms where useful",
+  )
 })
