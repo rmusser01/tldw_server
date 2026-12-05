@@ -6,12 +6,15 @@ import json
 import os
 import re
 from datetime import datetime, timezone
-from typing import Any, Optional
+from itertools import chain
+from tempfile import SpooledTemporaryFile
+from typing import Any, BinaryIO, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 from loguru import logger
 from pydantic import BaseModel
+from starlette.types import Receive, Scope, Send
 
 import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.core.Claims_Extraction.artifact_verification as _artifact_verification
@@ -100,6 +103,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatRateLimitError,
 )
 from tldw_Server_API.app.core.config_llm_providers import get_default_provider
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -109,7 +113,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, scoped_context
-from tldw_Server_API.app.core.Flashcards.apkg_exporter import export_apkg_from_rows
+from tldw_Server_API.app.core.Flashcards.apkg_exporter import write_apkg_from_rows
 from tldw_Server_API.app.core.Flashcards.apkg_importer import (
     APKGImportError,
     import_rows_from_apkg_bytes,
@@ -119,6 +123,7 @@ from tldw_Server_API.app.core.Flashcards.asset_refs import (
     build_flashcard_asset_reference,
     extract_flashcard_asset_uuids,
 )
+from tldw_Server_API.app.core.Flashcards.export_formats import csv_chunks, json_chunks
 from tldw_Server_API.app.core.Flashcards.generation import (
     FlashcardGenerationPlanError,
     _build_test_mode_flashcards,
@@ -2751,6 +2756,23 @@ async def generate_flashcards(
         raise HTTPException(status_code=500, detail="Failed to generate flashcards") from e
 
 
+class _FlashcardDownload(StreamingResponse):
+    """Close the completed export on exhaustion, disconnect, or a failed ASGI send."""
+
+    def __init__(self, output: BinaryIO, media_type: str, filename: str):
+        self.output = output
+        super().__init__(
+            iter(lambda: output.read(64 * 1024), b""), media_type=media_type,
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.output.close()
+
+
 @router.get(
     "/export",
     response_class=StreamingResponse,
@@ -2779,99 +2801,48 @@ def export_flashcards(
     extended_header: Optional[bool] = Query(False, description="Include Extra and Reverse columns"),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user)
 ):
+    def asset_loader(asset_uuid: str) -> dict[str, Any]:
+        asset = db.flashcard_store.get_flashcard_asset(asset_uuid)
+        if not asset:
+            raise ValueError(f"Managed flashcard asset not found: {asset_uuid}")
+        content = db.flashcard_store.get_flashcard_asset_content(asset_uuid)
+        if content is None:
+            raise ValueError(f"Managed flashcard asset content missing: {asset_uuid}")
+        return {
+            "content": content,
+            "mime_type": asset.get("mime_type"),
+            "original_filename": asset.get("original_filename"),
+        }
+
     try:
-        items = db.flashcard_store.list_flashcards(
-            deck_id=deck_id,
-            workspace_id=workspace_id,
-            include_workspace_items=include_workspace_items,
-            tag=tag,
-            q=q,
-            due_status='all',
-            include_deleted=False,
-            limit=100000,
-            offset=0,
-        )
-        if export_format == 'json':
-            def _parse_tags(raw) -> list:
-                if isinstance(raw, str):
-                    try:
-                        parsed = json.loads(raw)
-                        if isinstance(parsed, list):
-                            return [str(t).strip() for t in parsed if str(t).strip()]
-                        return []
-                    except (json.JSONDecodeError, TypeError):
-                        return []
-                if isinstance(raw, list):
-                    return [str(t).strip() for t in raw if str(t).strip()]
-                return []
-
-            def _stream_json():
-                yield "[\n"
-                first = True
-                for item in items:
-                    row = {
-                        "front": item.get("front", ""),
-                        "back": item.get("back", ""),
-                        "notes": item.get("notes", ""),
-                        "tags": _parse_tags(item.get("tags_json")),
-                        "deck": item.get("deck_name", ""),
-                        "model_type": item.get("model_type", "basic"),
-                        "extra": item.get("extra", ""),
-                        "reverse": bool(item.get("reverse")),
-                        "is_cloze": bool(item.get("is_cloze")),
-                    }
-                    chunk = json.dumps(row, ensure_ascii=False)
-                    if not first:
-                        yield ",\n"
-                    first = False
-                    yield "  " + chunk
-                yield "\n]\n"
-
-            return StreamingResponse(
-                _stream_json(),
-                media_type="application/json; charset=utf-8",
-                headers={"Content-Disposition": "attachment; filename=flashcards.json"},
-            )
-        if export_format == 'apkg':
-            apkg_max_media_bytes = _get_flashcards_apkg_max_media_bytes()
-
-            def asset_loader(asset_uuid: str) -> dict[str, Any]:
-                asset = db.flashcard_store.get_flashcard_asset(asset_uuid)
-                if not asset:
-                    raise ValueError(f"Managed flashcard asset not found: {asset_uuid}")
-                content = db.flashcard_store.get_flashcard_asset_content(asset_uuid)
-                if content is None:
-                    raise ValueError(f"Managed flashcard asset content missing: {asset_uuid}")
-                return {
-                    "content": content,
-                    "mime_type": asset.get("mime_type"),
-                    "original_filename": asset.get("original_filename"),
-                }
-
-            apkg = export_apkg_from_rows(
-                items,
-                include_reverse=include_reverse,
-                asset_loader=asset_loader,
-                max_total_media_bytes=apkg_max_media_bytes,
-            )
-            return StreamingResponse(iter([apkg]), media_type="application/apkg",
-                                     headers={"Content-Disposition": "attachment; filename=flashcards.apkg"})
-        # default csv/tsv
-        dlm = delimiter or '\t'
-        data = db.flashcard_store.export_flashcards_csv(
-            deck_id=deck_id,
-            workspace_id=workspace_id,
-            include_workspace_items=include_workspace_items,
-            tag=tag,
-            q=q,
-            delimiter=dlm,
-            include_header=bool(include_header),
-            extended_header=bool(extended_header),
-        )
-        media_type = "text/tab-separated-values; charset=utf-8" if dlm == '\t' else "text/csv; charset=utf-8"
-        filename = "flashcards.tsv" if dlm == '\t' else "flashcards.csv"
-        return StreamingResponse(iter([data]), media_type=media_type,
-                                 headers={"Content-Disposition": f"attachment; filename={filename}"})
+        # Prepare the entire snapshot on this sync worker. A slow or disconnected
+        # reader then owns only the completed spool, and a late DB error is still HTTP 500.
+        with contextlib.ExitStack() as files:
+            output = files.enter_context(SpooledTemporaryFile(max_size=1024 * 1024))
+            with chacha_operation(independent=True), contextlib.closing(db.flashcard_store.iter_flashcard_export_pages(
+                deck_id=deck_id, workspace_id=workspace_id, include_workspace_items=include_workspace_items,
+                tag=tag, q=q,
+            )) as pages:
+                if export_format == "apkg":
+                    write_apkg_from_rows(
+                        output, chain.from_iterable(pages), include_reverse=bool(include_reverse),
+                        asset_loader=asset_loader, max_total_media_bytes=_get_flashcards_apkg_max_media_bytes(),
+                    )
+                    media_type, filename = "application/apkg", "flashcards.apkg"
+                elif export_format == "json":
+                    output.writelines(json_chunks(pages))
+                    media_type, filename = "application/json; charset=utf-8", "flashcards.json"
+                else:
+                    dlm = delimiter or "\t"
+                    output.writelines(csv_chunks(pages, dlm, bool(include_header), bool(extended_header)))
+                    if dlm == "\t":
+                        media_type, filename = "text/tab-separated-values; charset=utf-8", "flashcards.tsv"
+                    else:
+                        media_type, filename = "text/csv; charset=utf-8", "flashcards.csv"
+            output.seek(0)
+            response = _FlashcardDownload(output, media_type, filename)
+            files.pop_all()  # The response now closes the file even when sending fails.
+            return response
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except CharactersRAGDBError as exc:

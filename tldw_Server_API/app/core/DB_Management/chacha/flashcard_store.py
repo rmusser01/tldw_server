@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -39,12 +39,15 @@ from tldw_Server_API.app.core.Flashcards.asset_refs import (
     extract_flashcard_asset_uuids,
     sanitize_flashcard_text_for_search,
 )
+from tldw_Server_API.app.core.Flashcards.export_formats import csv_chunks
 from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (
     MATURE_INTERVAL_DAYS,
     coerce_queue_state,
     scheduler_settings_to_json,
     to_iso_z,
 )
+
+FLASHCARD_EXPORT_PAGE_SIZE = 256
 
 _STUDY_PACK_JSON_FIELDS = ['source_bundle_json', 'generation_options_json']
 
@@ -1445,18 +1448,11 @@ class FlashcardStore:
             sqlite_column_aliases=_FLASHCARD_SQLITE_FTS_COLUMN_ALIASES,
         )
 
-    def list_flashcards(self,
-                        deck_id: int | None = None,
-                        workspace_id: str | None = None,
-                        include_workspace_items: bool = False,
-                        tag: str | None = None,
-                        due_status: str = 'all',
-                        q: str | None = None,
-                        include_deleted: bool = False,
-                        limit: int = 100,
-                        offset: int = 0,
-                        order_by: str = 'due_at') -> list[dict[str, Any]]:
-        """List flashcards with filters. due_status in {'new','learning','due','all'}."""
+    def _flashcard_select(
+        self, deck_id: int | None, workspace_id: str | None, include_workspace_items: bool,
+        tag: str | None, due_status: str, q: str | None, include_deleted: bool, order_by: str,
+    ) -> tuple[str, tuple[Any, ...]] | None:
+        """Build the same ordered, owner-scoped selection for listing and exporting."""
         where_clauses = ["1=1"]
         params: list[Any] = []
         if self._ctx.backend_type == BackendType.POSTGRESQL:
@@ -1505,7 +1501,7 @@ class FlashcardStore:
                 tsquery = FTSQueryTranslator.normalize_query(q, 'postgresql')
                 if not tsquery:
                     logger.debug("Flashcard query normalized to empty tsquery for input '{}'", q)
-                    return []
+                    return None
                 fts_filter = "AND f.flashcards_fts_tsv @@ to_tsquery('english', ?)"
                 params.append(tsquery)
             else:
@@ -1513,12 +1509,12 @@ class FlashcardStore:
                 norm_q = self._normalize_flashcard_sqlite_query(q)
                 if not norm_q:
                     logger.debug("Flashcard query normalized to empty sqlite tsquery for input '{}'", q)
-                    return []
+                    return None
                 fts_filter = "AND f.rowid IN (SELECT rowid FROM flashcards_fts WHERE flashcards_fts MATCH ?)"
                 params.append(norm_q)
 
         # order by
-        order_sql = "ORDER BY f.due_at, f.created_at DESC" if order_by == 'due_at' else "ORDER BY f.created_at DESC"
+        order_sql = "ORDER BY f.due_at, f.created_at DESC, f.id" if order_by == 'due_at' else "ORDER BY f.created_at DESC, f.id"
 
         where_sql = " AND ".join(where_clauses)
         query = """
@@ -1532,14 +1528,65 @@ class FlashcardStore:
             {join_tag}
             WHERE {where_sql} {fts_filter}
             {order_sql}
-            LIMIT ? OFFSET ?
         """.format_map(locals())  # nosec B608
-        params.extend([limit, offset])
-        try:
-            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
-            return [dict(row) for row in cursor.fetchall()]
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        return query, tuple(params)
+
+    def list_flashcards(self,
+                        deck_id: int | None = None,
+                        workspace_id: str | None = None,
+                        include_workspace_items: bool = False,
+                        tag: str | None = None,
+                        due_status: str = 'all',
+                        q: str | None = None,
+                        include_deleted: bool = False,
+                        limit: int = 100,
+                        offset: int = 0,
+                        order_by: str = 'due_at') -> list[dict[str, Any]]:
+        """List flashcards with filters. due_status in {'new','learning','due','all'}."""
+        selection = self._flashcard_select(
+            deck_id, workspace_id, include_workspace_items, tag, due_status, q, include_deleted, order_by,
+        )
+        if selection is None:
+            return []
+        query, params = selection
+        cursor = self._ctx.execute_query(query + " LIMIT ? OFFSET ?", (*params, limit, offset), read_only=True)
+        return [dict(row) for row in cursor.fetchall()]
+
+    def iter_flashcard_export_pages(
+        self, *, deck_id: int | None = None, workspace_id: str | None = None,
+        include_workspace_items: bool = False, tag: str | None = None, q: str | None = None,
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Read one ordered statement snapshot. Consume or close it on the opening thread."""
+        selection = self._flashcard_select(
+            deck_id, workspace_id, include_workspace_items, tag, "all", q, False, "due_at",
+        )
+        if selection is None:
+            return
+        query, params = selection
+        if self._ctx.backend_type == BackendType.SQLITE:
+            with contextlib.closing(self._ctx.execute_query(query, params, read_only=True)) as cursor:
+                while rows := cursor.fetchmany(FLASHCARD_EXPORT_PAGE_SIZE):
+                    yield [dict(row) for row in rows]
+            return
+
+        # The PostgreSQL adapter materializes each SQL result, so bound each native
+        # FETCH. A non-holdable cursor keeps precisely the DECLARE statement's snapshot.
+        name = "flashcard_export_" + self._ctx.new_uuid().replace("-", "")
+        with self._ctx.transaction(preserve_existing=True):
+            self._ctx.execute_query(f"DECLARE {name} NO SCROLL CURSOR FOR {query}", params)
+            fetch = f"FETCH FORWARD {FLASHCARD_EXPORT_PAGE_SIZE} FROM {name}"
+            close = f"CLOSE {name}"
+            try:
+                while rows := self._ctx.execute_query(fetch).fetchall():
+                    yield rows
+            except BaseException:
+                # An aborted PostgreSQL transaction can reject CLOSE too. Preserve
+                # the original read or consumer failure and let the owner roll back.
+                with contextlib.suppress(CharactersRAGDBError):
+                    self._ctx.execute_query(close)
+                raise
+            else:
+                self._ctx.execute_query(close)
 
     def count_flashcards(self,
                          deck_id: int | None = None,
@@ -2597,47 +2644,10 @@ class FlashcardStore:
             delimiter: field separator (default tab)
             include_header: include a header row
         """
-        rows = self.list_flashcards(
-            deck_id=deck_id,
-            workspace_id=workspace_id,
-            include_workspace_items=include_workspace_items,
-            tag=tag,
-            q=q,
-            due_status='all',
-            include_deleted=False,
-            limit=100000,
-            offset=0,
-        )
-        output_lines: list[str] = []
-        if include_header:
-            base_cols = ["Deck", "Front", "Back", "Tags", "Notes"]
-            if extended_header:
-                base_cols += ["Extra", "Reverse"]
-            output_lines.append(delimiter.join(base_cols))
-        for r in rows:
-            deck_name = r.get('deck_name') or ''
-            front = r.get('front') or ''
-            back = r.get('back') or ''
-            tags = ''
-            if r.get('tags_json'):
-                try:
-                    tags_list = json.loads(r['tags_json'])
-                    if isinstance(tags_list, list):
-                        tags = " ".join(str(t) for t in tags_list)
-                except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                    tags = ''
-            notes = r.get('notes') or ''
-            extra = r.get('extra') or ''
-            reverse = 'true' if bool(r.get('reverse')) else 'false'
-            # Escape delimiter/tabs/newlines minimally
-            def esc(s: str) -> str:
-                return s.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').replace(delimiter, ' ').strip()
-            row = [esc(deck_name), esc(front), esc(back), esc(tags), esc(notes)]
-            if extended_header:
-                row += [esc(extra), reverse]
-            output_lines.append(delimiter.join(row))
-        csv_bytes = ("\n".join(output_lines) + ("\n" if output_lines else "")).encode('utf-8')
-        return csv_bytes
+        with contextlib.closing(self.iter_flashcard_export_pages(
+            deck_id=deck_id, workspace_id=workspace_id, include_workspace_items=include_workspace_items, tag=tag, q=q,
+        )) as pages:
+            return b"".join(csv_chunks(pages, delimiter, include_header, extended_header))
 
     def get_flashcard(self, card_uuid: str) -> dict[str, Any] | None:
         """Fetch a single flashcard by uuid (active only)."""

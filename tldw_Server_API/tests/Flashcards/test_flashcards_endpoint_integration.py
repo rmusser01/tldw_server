@@ -2330,10 +2330,11 @@ def test_export_flashcards_returns_500_for_db_error(
     flashcards_db: CharactersRAGDB,
     monkeypatch,
 ):
-    def fake_export_flashcards_csv(*args, **kwargs):
+    def failed_export(*args, **kwargs):
+        yield [{"front": "first page"}]
         raise CharactersRAGDBError("flashcard export backend unavailable")
 
-    monkeypatch.setattr(flashcards_db.flashcard_store, "export_flashcards_csv", fake_export_flashcards_csv)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "iter_flashcard_export_pages", failed_export)
 
     response = client_with_flashcards_db.get("/api/v1/flashcards/export", headers=AUTH_HEADERS)
 

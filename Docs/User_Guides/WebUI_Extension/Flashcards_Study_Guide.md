@@ -295,6 +295,12 @@ Current limits:
 - The generation run is capped at 25 regions.
 - Existing occlusion cards do not reopen in the authoring surface yet; edit the resulting flashcards directly instead.
 
+### Downloading a large deck
+
+`GET /api/v1/flashcards/export` downloads every matching card as CSV, JSON, or APKG. The download uses a single snapshot, so edits made during an export appear in the next download. Deck, workspace, tag, and search filters apply to every row.
+
+The `flashcards.export` MCP tool returns CSV, TSV, or APKG as base64. Its default limit is 786,432 bytes for the complete JSON result, including base64 padding and response fields. Use the HTTP download when the tool reports that the result is too large. Operators who configure a different gateway result budget can set the flashcards module’s `max_export_result_bytes` to match.
+
 ### APKG Export
 
 APKG export is available from `Create & Import` and preserves scheduling metadata for Anki import.
