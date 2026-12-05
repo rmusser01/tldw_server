@@ -208,7 +208,9 @@ def test_unsuccessful_store_result_is_not_returned_as_a_restore(history_client, 
     client, db = history_client
     row_id, _, _ = db.add_prompt("Unchanged", None, "Still current")
     monkeypatch.setattr(db, "restore_prompt_version", lambda *_: (None, "No snapshot"))
-    assert _restore(client, row_id, 1).status_code == 409
+    response = _restore(client, row_id, 1)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == "The requested prompt version could not be restored."
 
 
 @pytest.mark.property
