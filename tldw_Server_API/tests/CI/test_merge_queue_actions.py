@@ -24,7 +24,32 @@ BACKEND, E2E, CONTAINER = "backend-required", "e2e-required", "container-build-c
 SECURITY = "security-required"
 LICENSE = "frontend-license-policy/trusted/dev"
 LICENSE_GATE = "frontend-license-gate.yml"
-CHECK_NAMES = tuple(c.name for c in mq.CONTEXTS if c.kind == "check")
+# These tests exercise the queue's per-context machinery with several gate workflows. Production has
+# one gate, the orchestrator's aggregate (TASK-15788), plus `Server CI verdict` from ci.yml whenever
+# the dev ruleset requires it, so the multi-workflow paths stay live. The seven gates the queue had
+# before TASK-15788 give every one of those paths a case; test_merge_queue_single_gate.py runs the
+# production table.
+SEVERAL_GATES = (
+    mq.Context("backend-required", "backend-required.yml"),
+    mq.Context("security-required", "security-required.yml"),
+    mq.Context("coverage-required", "coverage-required.yml"),
+    mq.Context("frontend-required", "frontend-required.yml"),
+    mq.Context("e2e-required", "e2e-required.yml"),
+    mq.Context("container-build-check", "container-build-check.yml"),
+    mq.Context("E2E Critical (Tier 1 + Journeys)", "frontend-e2e-tiers.yml"),
+    mq.Context(LICENSE, LICENSE_GATE, kind="status"),
+)
+CHECK_NAMES = tuple(c.name for c in SEVERAL_GATES if c.kind == "check")
+
+
+@pytest.fixture(autouse=True)
+def _several_gates(monkeypatch):
+    """Install the several-gate table above for every test in this module."""
+    monkeypatch.setattr(mq, "CONTEXTS", SEVERAL_GATES)
+    monkeypatch.setattr(mq, "ALL_CONTEXTS", tuple(c.name for c in SEVERAL_GATES))
+    monkeypatch.setattr(mq, "BY_NAME", {c.name: c for c in SEVERAL_GATES})
+    monkeypatch.setattr(mq, "GATE_WORKFLOWS", frozenset(c.workflow for c in SEVERAL_GATES if c.kind == "check"))
+    monkeypatch.setattr(mq, "LICENSE", SEVERAL_GATES[-1])
 
 
 @pytest.fixture(autouse=True)
@@ -47,16 +72,18 @@ def _node(number, *, head=OLD, armed="2026-10-04T10:00:00Z", state="BEHIND", rep
     }
 
 
-def _check(name=BACKEND, conclusion="success", completed="2026-10-04T11:58:00Z", url=None, suite=None):
+def _check(name=BACKEND, conclusion="success", completed="2026-10-04T11:58:00Z", url=None, suite=None, cid=None):
     check = {"name": name, "status": "completed", "conclusion": conclusion, "completed_at": completed,
              "html_url": url or f"https://check/{name}"}
     if suite is not None:
         check["check_suite"] = {"id": suite}
+    if cid is not None:
+        check["id"] = cid
     return check
 
 
 def _checks(overrides=None):
-    """The six check-run contexts, all passed; `overrides` maps a context to another conclusion,
+    """The check-run contexts, all passed; `overrides` maps a context to another conclusion,
     or to None for no run at all."""
     conclusions = {name: "success" for name in CHECK_NAMES}
     conclusions.update(overrides or {})
@@ -68,7 +95,7 @@ def _status(state="success", created="2026-10-04T11:58:00Z", url="https://licens
 
 
 def _green(overrides=None, statuses=None):
-    """FakeGh keyword arguments for a head whose seven contexts all passed, with exceptions."""
+    """FakeGh keyword arguments for a head whose contexts all passed, with exceptions."""
     return {"checks": {OLD: _checks(overrides)}, "statuses": {OLD: [_status()] if statuses is None else statuses}}
 
 
@@ -77,7 +104,7 @@ def _run_of(workflow, rid, status="in_progress", conclusion=None, event="pull_re
             "conclusion": conclusion, "html_url": f"https://run/{rid}", **extra}
 
 
-GATE_FILES = tuple(c.workflow for c in mq.CONTEXTS if c.kind == "check")
+GATE_FILES = tuple(c.workflow for c in SEVERAL_GATES if c.kind == "check")
 
 
 def _held(rid, workflow="backend-required.yml", actor="github-actions[bot]", event="pull_request", repo=None):
@@ -87,8 +114,8 @@ def _held(rid, workflow="backend-required.yml", actor="github-actions[bot]", eve
             "head_repository": {"full_name": repo or mq.REPO}, "html_url": f"https://run/{rid}"}
 
 
-def _six_held(first=31):
-    """The six gate workflows' held runs on a queue-rebased head."""
+def _held_gates(first=31):
+    """Every gate workflow's held run on a queue-rebased head."""
     return [_held(first + i, workflow) for i, workflow in enumerate(GATE_FILES)]
 
 
@@ -132,6 +159,10 @@ class FakeGh:
     `late_nodes`, if given, replaces the line from its second read on: what another queue run
     or the author did between this run's decision and its action.
 
+    `jobs[check_run_id]` is the Actions job behind a check run (`run_id`, `run_attempt`), and
+    `attempts[(run_id, attempt)]` that attempt's run, as GitHub's jobs and attempts endpoints
+    serve them.
+
     `late_runs[sha]` joins the head's runs from its second unfiltered runs read on, and
     `late_statuses[sha]` its statuses from the second statuses read on: a run another queue run
     started after this one decided. A dispatch of a `dispatch_refused` workflow fails with
@@ -142,8 +173,11 @@ class FakeGh:
                  reread=None, dispatch_refused=(), rebase_lag=1, disarm_error=False, line_page_size=None,
                  late_runs=None, late_statuses=None, dispatch_status=422,
                  late_nodes=None, rebase_error_text="gh: rebase refused (HTTP 422)", approve_error=None, rerun_error=None,
-                 run_status=None, behind_by=None):
+                 run_status=None, behind_by=None, license_runs=None, jobs=None, attempts=None):
         self.nodes = {n["number"]: n for n in nodes}
+        self.jobs = jobs or {}
+        self.attempts = attempts or {}
+        self.attempt_reads = []
         self.checks = checks or {}
         self.statuses = statuses or {}
         self.runs = runs or {}
@@ -164,6 +198,8 @@ class FakeGh:
         self.run_status = run_status or {}
         self.run_reads = {}
         self.behind_by = behind_by or {}
+        self.license_runs = license_runs or []
+        self.license_requests = []
         self.line_reads = 0
         self.runs_reads = {}
         self.statuses_reads = {}
@@ -252,6 +288,11 @@ class FakeGh:
         return items[(page - 1) * mq.PER_PAGE:page * mq.PER_PAGE]
 
     def rest(self, method, path, fields=None):
+        if method == "GET" and f"/actions/workflows/{LICENSE_GATE}/runs?" in path:
+            self.license_requests.append(path)
+            status = re.search(r"[?&]status=([^&]+)", path).group(1)
+            runs = [r for r in self.license_runs if r["status"] == status]
+            return {"total_count": len(runs), "workflow_runs": self._page(runs, path)}
         if method == "GET" and "/check-runs" in path:
             self.reads += 1
             assert "filter=all" in path, "a re-run's earlier failure must stay visible"
@@ -321,6 +362,12 @@ class FakeGh:
                 return {"id": rid, **entry} if isinstance(entry, dict) else {"id": rid, "status": entry}
             run = next((r for runs in self.runs.values() for r in runs if r.get("id") == rid), {"status": "completed"})
             return dict(run)
+        if method == "GET" and re.search(r"/actions/jobs/\d+$", path):
+            return dict(self.jobs.get(int(path.rsplit("/", 1)[1]), {}))
+        if method == "GET" and re.search(r"/actions/runs/\d+/attempts/\d+$", path):
+            rid, attempt = (int(part) for part in re.findall(r"\d+", path.split("/actions/runs/")[1]))
+            self.attempt_reads.append((rid, attempt))
+            return dict(self.attempts.get((rid, attempt), {}))
         if method == "GET" and "/compare/" in path:
             self.reads += 1
             behind = self.behind_by.get(path.split("...")[1].split("?")[0], 0)
@@ -365,11 +412,11 @@ def test_dry_mode_decides_for_the_next_front_after_an_eviction():
     assert gh.calls == []
 
 
-# --- reading the seven contexts --------------------------------------------------------------
+# --- reading the eight contexts --------------------------------------------------------------
 
 
-def test_check_runs_are_read_by_name_for_exactly_the_six_check_contexts():
-    """A head here carries 250+ check runs. Only the six required names are asked for, so the
+def test_check_runs_are_read_by_name_for_exactly_the_check_contexts():
+    """A head here carries 250+ check runs. Only the required check names are asked for, so the
     other checks on the head can never crowd a required one off the pages the queue reads."""
     noise = [_check(f"ci / shard {i}", "failure") for i in range(300)]
     gh = FakeGh([_node(1, state="CLEAN")], checks={OLD: noise + _checks()}, statuses={OLD: [_status()]})
@@ -388,7 +435,7 @@ def test_workflow_runs_are_read_before_check_runs():
             return super().rest(method, path, fields)
 
     mq.read_contexts(Recording([]), OLD)
-    assert order == ["runs"] + ["checks"] * 6 + ["statuses"]
+    assert order == ["runs"] + ["checks"] * len(CHECK_NAMES) + ["statuses"]
 
 
 @pytest.mark.parametrize(("statuses", "kind", "contexts"), [
@@ -454,7 +501,7 @@ def test_a_failed_license_status_retries_only_the_license_gate_on_dev():
     gh = FakeGh([_node(5, state="BLOCKED")], **_green(statuses=[_status("failure", url=None)]))
     decision = _run(gh)[0][1]
     assert (decision.kind, decision.links) == ("retry", ())
-    assert gh.dispatched() == [("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "5"})]
+    assert gh.dispatched() == [("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "5", "inputs[head]": OLD})]
     comment = next(c for c in gh.calls if c[0] == "comment")
     assert comment[2] == (f"<!-- merge-queue:retry-{LICENSE}:{OLD} -->\nMerge queue: {LICENSE} failed once on "
                           f"`{OLD[:10]}`; dispatched the license gate on `dev` again.")
@@ -537,7 +584,7 @@ def test_blocked_green_waits_for_auto_merge_and_never_asks_about_review_threads(
 
 def test_a_pr_disarmed_since_the_decision_gets_no_checks():
     """Another queue run evicted it, or its author disarmed it, while this run was reading the
-    seven contexts. Starting checks now would spend runners on a PR that has left the line."""
+    required contexts. Starting checks now would spend runners on a PR that has left the line."""
     gh = FakeGh([_node(1, state="BLOCKED")], late_nodes=[_node(1, state="BLOCKED", armed=None)])
     decisions = _run(gh)
     assert [d[1].kind for d in decisions] == ["start"]
@@ -612,7 +659,7 @@ def test_two_failed_hand_diagnostics_do_not_evict_a_green_pr():
     assert gh.calls == []
 
 
-def test_stuck_green_is_timed_from_the_last_of_the_seven_contexts():
+def test_stuck_green_is_timed_from_the_last_of_the_contexts():
     late_license = [_status(created="2026-10-04T11:50:00Z")]
     checks = {OLD: [_check(name, completed="2026-10-04T11:00:00Z") for name in CHECK_NAMES]}
     waiting = FakeGh([_node(1, state="CLEAN")], checks=checks, statuses={OLD: late_license})
@@ -775,6 +822,108 @@ def test_a_license_status_that_turned_pending_since_the_decision_is_not_dispatch
     assert gh.calls == []
 
 
+def _license_dispatch():
+    """A dispatch runs dev's commit; its title identifies the intended PR head."""
+    return _run_of(
+        LICENSE_GATE, 91, status="queued", event="workflow_dispatch",
+        head_branch="dev", head_sha="c" * 40, head_repository={"full_name": mq.REPO},
+        display_title=f"Frontend license gate: PR #1 at {OLD}",
+    )
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress", "waiting", "requested", "pending"])
+@pytest.mark.parametrize("prior_status", [None, "failure"], ids=["missing", "retry"])
+def test_a_live_license_dispatch_without_a_posted_status_is_not_replaced(status, prior_status):
+    run = _license_dispatch()
+    run["status"] = status
+    statuses = [] if prior_status is None else [_status(prior_status)]
+    gh = FakeGh([_node(1, state="BLOCKED")], license_runs=[run], **_green(statuses=statuses))
+
+    assert _run(gh)[0][1].contexts == (LICENSE,)
+    assert gh.calls == [], "a queued dispatch must survive until its runner can post the policy status"
+    assert gh.license_requests
+    assert all("event=workflow_dispatch" in path and "branch=dev" in path
+               and "head_sha=" not in path for path in gh.license_requests)
+
+
+@pytest.mark.parametrize("changes", [
+    {"display_title": f"Frontend license gate: PR #2 at {OLD}"},
+    {"display_title": f"Frontend license gate: PR #1 at {NEW}"},
+    {"display_title": "Frontend License Gate Audit"},
+    {"display_title": "Frontend license gate: PR #1 at unbound"},
+    {"head_branch": "feature"},
+    {"head_repository": {"full_name": "someone/fork"}},
+    {"path": ".github/workflows/other.yml"},
+    {"event": "pull_request_target"},
+    {"status": "completed", "conclusion": "success"},
+    {"status": "completed", "conclusion": "cancelled"},
+], ids=["other-pr", "old-head", "old-title", "manual-unbound", "other-ref", "fork", "other-workflow",
+        "other-event", "completed", "cancelled"])
+def test_an_unrelated_or_finished_license_dispatch_does_not_block_a_needed_request(changes):
+    run = {**_license_dispatch(), **changes}
+    gh = FakeGh([_node(1, state="BLOCKED")], license_runs=[run], **_green(statuses=[]))
+
+    _run(gh)
+
+    assert [c[1] for c in gh.dispatched()] == [LICENSE_GATE]
+
+
+def test_a_matching_license_dispatch_on_a_later_page_is_not_replaced():
+    unrelated = [{**_license_dispatch(), "id": i, "display_title": f"other PR {i}"}
+                 for i in range(mq.PER_PAGE)]
+    gh = FakeGh([_node(1, state="BLOCKED")], license_runs=[*unrelated, _license_dispatch()],
+                **_green(statuses=[]))
+
+    _run(gh)
+
+    assert gh.calls == []
+
+
+def test_reusing_a_license_dispatch_still_starts_an_unrelated_held_gate():
+    gh = FakeGh([_node(1, state="BLOCKED")], runs={OLD: [_held(35, "e2e-required.yml")]},
+                license_runs=[_license_dispatch()])
+
+    mq.apply(gh, _pr_state(), mq.Action("start", "missing contexts", contexts=(LICENSE, E2E)),
+             lambda message: None, lambda seconds: None, lambda: NOW)
+
+    assert gh.calls == [("approve", "35")]
+
+
+def test_a_queued_license_dispatch_that_starts_between_api_reads_is_not_replaced():
+    run = _license_dispatch()
+
+    class Starting(FakeGh):
+        def rest(self, method, path, fields=None):
+            result = super().rest(method, path, fields)
+            if method == "GET" and f"/actions/workflows/{LICENSE_GATE}/runs?" in path:
+                run["status"] = "in_progress"
+            return result
+
+    gh = Starting([_node(1, state="BLOCKED")], license_runs=[run], **_green(statuses=[]))
+
+    _run(gh)
+
+    assert gh.calls == []
+
+
+@pytest.mark.parametrize("incomplete", [False, True], ids=["api-error", "page-cap"])
+def test_unreadable_live_license_dispatches_fail_before_any_replacement(incomplete):
+    class Unreadable(FakeGh):
+        def rest(self, method, path, fields=None):
+            if method == "GET" and f"/actions/workflows/{LICENSE_GATE}/runs?" in path:
+                if incomplete:
+                    return {"total_count": mq.PER_PAGE * (mq.MAX_PAGES + 1),
+                            "workflow_runs": [_license_dispatch()] * mq.PER_PAGE}
+                raise mq.GhError("gh: Server Error (HTTP 502)")
+            return super().rest(method, path, fields)
+
+    gh = Unreadable([_node(1, state="BLOCKED")], **_green(statuses=[]))
+
+    with pytest.raises(mq.GhError):
+        _run(gh)
+    assert gh.calls == []
+
+
 # --- refused dispatches ----------------------------------------------------------------------
 
 
@@ -783,7 +932,7 @@ def test_a_license_status_that_turned_pending_since_the_decision_is_not_dispatch
 def test_a_refused_license_dispatch_fails_the_run_and_disarms_nobody(state, status):
     """The license gate is dispatched on dev, so no PR can be blamed for its refusal: a 422 or
     404 there means dev's workflow is broken or not landed yet. Evicting would disarm every
-    front in turn. The run fails instead, before any of the six gates is started."""
+    front in turn. The run fails instead, before any of the gates is started."""
     nodes = [_node(1, state=state)] + [_node(i, armed=f"2026-10-04T1{i}:00:00Z", state="BLOCKED") for i in (2, 3)]
     gh = FakeGh(nodes, dispatch_refused={LICENSE_GATE}, dispatch_status=status)
     with pytest.raises(mq.GhError, match=rf"\(HTTP {status}\)"):
@@ -808,9 +957,68 @@ def test_line_is_read_across_pages_and_the_oldest_armed_pr_leads():
 
 
 def test_a_line_longer_than_the_page_cap_fails_instead_of_deciding_on_part_of_it():
-    gh = FakeGh([_node(i, state="DIRTY") for i in range(1, mq.MAX_PAGES + 2)], line_page_size=1)
+    gh = FakeGh([_node(i, state="DIRTY") for i in range(1, mq.LINE_MAX_PAGES + 2)], line_page_size=1)
     with pytest.raises(mq.GhError, match="partial line"):
         _run(gh, "dry")
+
+
+def test_the_line_is_read_in_small_pages_with_room_for_a_thousand_prs():
+    # 100 a page took 7 s and died on HTTP 502 (2026-11-30, 171 open PRs); 25 took 2 s.
+    assert f"first: {mq.LINE_PAGE_SIZE}," in mq.LINE_QUERY
+    assert mq.LINE_PAGE_SIZE <= 25
+    assert mq.LINE_PAGE_SIZE * mq.LINE_MAX_PAGES >= 1000
+
+
+class _FlakyLineGh(FakeGh):
+    """A FakeGh whose line reads raise `errors` (in order) before answering normally."""
+
+    def __init__(self, *args, errors=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.line_errors = list(errors)
+        self.line_attempts = 0
+
+    def graphql(self, query, **v):
+        if "pullRequests(" in query:
+            self.line_attempts += 1
+            if self.line_errors:
+                raise mq.GhError(self.line_errors.pop(0))
+        return super().graphql(query, **v)
+
+
+_LINE_502 = "gh api graphql -f failed: gh: HTTP 502"
+
+
+def test_a_transient_error_on_a_line_page_is_retried_after_a_wait():
+    gh = _FlakyLineGh([_node(1, state="DIRTY"), _node(2, state="DIRTY")], line_page_size=1,
+                      errors=[_LINE_502, _LINE_502])
+    waits = []
+    prs = mq.read_prs(gh, sleep=waits.append)
+    assert [p.number for p in prs] == [1, 2]
+    assert waits == list(mq.LINE_RETRY_S)
+    assert gh.line_attempts == 4  # two failures, then both pages
+
+
+def test_a_line_that_stays_unreadable_still_fails_the_run():
+    gh = _FlakyLineGh([_node(1, state="DIRTY")], errors=[_LINE_502] * mq.LINE_READ_ATTEMPTS)
+    with pytest.raises(mq.GhError, match="HTTP 502"):
+        mq.read_prs(gh, sleep=lambda s: None)
+    assert gh.line_attempts == mq.LINE_READ_ATTEMPTS
+
+
+def test_a_line_error_that_is_not_transient_is_not_retried():
+    gh = _FlakyLineGh([_node(1, state="DIRTY")],
+                      errors=["gh api graphql -f failed: gh: Could not resolve to a Repository"])
+    waits = []
+    with pytest.raises(mq.GhError, match="Could not resolve"):
+        mq.read_prs(gh, sleep=waits.append)
+    assert gh.line_attempts == 1
+    assert waits == []
+
+
+def test_a_queue_pass_survives_one_transient_line_error():
+    gh = _FlakyLineGh([_node(1, state="DIRTY")], errors=[_LINE_502])
+    assert _run(gh, "dry") is not None
+    assert gh.line_attempts >= 2
 
 
 def test_a_failure_on_the_second_page_of_a_contexts_check_runs_is_seen():
@@ -922,7 +1130,7 @@ def test_gh_argument_typing():
     assert kick_args == ["api", "-X", "POST", f"repos/{mq.REPO}/actions/workflows/security-required.yml/dispatches",
                          "-f", "ref=dev", "-f", "inputs[queue_kick]=true", "-f", "inputs[wait_run]=42"]
     assert license_args == ["api", "-X", "POST", f"repos/{mq.REPO}/actions/workflows/frontend-license-gate.yml/dispatches",
-                            "-f", "ref=dev", "-f", "inputs[pr]=7"]
+                            "-f", "ref=dev", "-f", "inputs[pr]=7", "-f", f"inputs[head]={OLD}"]
     assert approve_args == ["api", "-X", "POST", f"repos/{mq.REPO}/actions/runs/31/approve"]
     assert rerun_args == ["api", "-X", "POST", f"repos/{mq.REPO}/actions/runs/31/rerun-failed-jobs"]
 
@@ -935,14 +1143,18 @@ def test_a_failed_gh_call_raises_with_the_http_status_the_refusal_rule_reads(mon
         mq.Gh().rest("POST", "repos/x/y/actions/workflows/w.yml/dispatches", {"ref": "gone"})
 
 
-def test_main_drives_the_real_gh_argv_end_to_end(monkeypatch, tmp_path):
+@pytest.mark.parametrize("server_ci_required", [False, True])
+def test_main_drives_the_real_gh_argv_end_to_end(monkeypatch, tmp_path, server_ci_required):
     """main() through the real Gh and _run_gh down to the subprocess argv, with canned JSON for
     a BEHIND front PR: line query, context reads, pinned-head rebase, poll reread, the license
-    dispatch, the six approvals, the non-gate cleanup, comment."""
+    dispatch, one approval per gate, the non-gate cleanup, comment."""
     owner, name = mq.REPO.split("/")
     node = _node(7, ref="feat/queue-me")
     seen = []
-    held = [_held(31 + i, workflow) for i, workflow in enumerate(GATE_FILES)] + [_held(40, "ci.yml")]
+    held = [_held(31 + i, workflow) for i, workflow in enumerate(GATE_FILES)]
+    held.extend([_held(40, "ci.yml"), _held(41, "actionlint.yml")])
+    for attribute in ("CONTEXTS", "ALL_CONTEXTS", "BY_NAME", "GATE_WORKFLOWS"):
+        monkeypatch.setattr(mq, attribute, getattr(mq, attribute))
 
     def fake_subprocess_run(argv, **kwargs):
         assert kwargs == {"capture_output": True, "text": True, "check": False}
@@ -958,6 +1170,9 @@ def test_main_drives_the_real_gh_argv_end_to_end(monkeypatch, tmp_path):
                                                                           mergeStateStatus="BLOCKED")}}},
                 mq.COMMENTS_QUERY: {"data": {"repository": {"pullRequest": {"comments": {"nodes": []}}}}},
             }[query]
+        elif args[2] == "GET" and "/rules/branches/dev?" in args[3]:
+            required = [{"context": "Server CI verdict"}] if server_ci_required else []
+            out = [{"type": "required_status_checks", "parameters": {"required_status_checks": required}}]
         elif args[2] == "GET" and f"head_sha={NEW}&status=action_required" in args[3]:
             out = {"total_count": len(held), "workflow_runs": list(held)}
         elif args[2] in ("POST", "DELETE") and (args[3].endswith("/approve") or args[2] == "DELETE"):
@@ -985,12 +1200,18 @@ def test_main_drives_the_real_gh_argv_end_to_end(monkeypatch, tmp_path):
     mutating = [a for a in seen if a[3:4] in (["POST"], ["DELETE"]) or a[4:5] == [f"query={mq.REBASE_MUTATION}"]]
     assert mutating[0] == ["gh", "api", "graphql", "-f", f"query={mq.REBASE_MUTATION}", "-f", "id=PR_7", "-f", f"oid={OLD}"]
     assert mutating[1] == ["gh", "api", "-X", "POST", f"{repo}/actions/workflows/frontend-license-gate.yml/dispatches",
-                           "-f", "ref=dev", "-f", "inputs[pr]=7"]
-    assert [a[4] for a in mutating[2:8]] == [f"{repo}/actions/runs/{31 + i}/approve" for i in range(6)]
-    assert mutating[8] == ["gh", "api", "-X", "DELETE", f"{repo}/actions/runs/40"]
-    assert mutating[9][:6] == ["gh", "api", "-X", "POST", f"{repo}/issues/7/comments", "-f"]
-    assert mutating[9][6].startswith(f"body=<!-- merge-queue:rebased:{NEW} -->\nMerge queue: this PR is next.")
-    assert len(mutating) == 10
+                           "-f", "ref=dev", "-f", "inputs[pr]=7", "-f", f"inputs[head]={NEW}"]
+    approvals = [31 + i for i in range(len(GATE_FILES))]
+    deletions = [40, 41]
+    if server_ci_required:
+        approvals.append(40)
+        deletions = [41]
+    assert mutating[2:-1] == [
+        *[["gh", "api", "-X", "POST", f"{repo}/actions/runs/{rid}/approve"] for rid in approvals],
+        *[["gh", "api", "-X", "DELETE", f"{repo}/actions/runs/{rid}"] for rid in deletions],
+    ]
+    assert mutating[-1][:6] == ["gh", "api", "-X", "POST", f"{repo}/issues/7/comments", "-f"]
+    assert mutating[-1][6].startswith(f"body=<!-- merge-queue:rebased:{NEW} -->\nMerge queue: this PR is next.")
     assert "| #7 | rebase | behind dev |" in summary.read_text(encoding="utf-8")
 
 
@@ -1179,14 +1400,14 @@ def test_comment_once_removes_its_own_copy_when_a_racing_run_posted_first():
     assert ("delete-comment", "50") in gh.calls
 
 
-def test_rebase_dispatches_the_license_then_approves_exactly_the_six_gates_then_cleans_up_then_cancels():
-    held, ci = _six_held(), _held(40, "ci.yml")
+def test_rebase_dispatches_the_license_then_approves_exactly_the_gates_then_cleans_up_then_cancels():
+    held, ci = _held_gates(), _held(40, "ci.yml")
     old_live, queue_run = _run_of("backend-required.yml", 11), _run_of("merge-queue.yml", 12)
     gh = FakeGh([_node(1)], runs={OLD: [old_live, queue_run], NEW: held + [ci]})
     assert _run(gh)[0][1].kind == "rebase"
     calls = gh.calls
     assert calls[0] == ("rebase", "PR_1", OLD)
-    license_at = calls.index(("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "1"}))
+    license_at = calls.index(("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "1", "inputs[head]": NEW}))
     approvals = [i for i, c in enumerate(calls) if c[0] == "approve"]
     assert sorted(calls[i][1] for i in approvals) == sorted(str(r["id"]) for r in held)
     assert license_at < min(approvals), "spec 4.4: the license is dispatched before any gate is approved"
@@ -1195,18 +1416,18 @@ def test_rebase_dispatches_the_license_then_approves_exactly_the_six_gates_then_
     assert calls.index(("cancel", "11")) > max(approvals)
     assert ("cancel", "12") not in calls, "a merge-queue.yml run on the old head is never cancelled"
     assert calls[-1][0] == "comment" and f"merge-queue:rebased:{NEW}" in calls[-1][2]
-    assert len(gh.dispatched()) == 1, "nothing else is dispatched: all six gates were approved"
+    assert len(gh.dispatched()) == 1, "nothing else is dispatched: every gate was approved"
 
 
 def test_a_rebase_whose_gates_are_not_all_held_in_time_wakes_a_kick():
-    gh = FakeGh([_node(1)], runs={NEW: _six_held()[:4]})
+    gh = FakeGh([_node(1)], runs={NEW: _held_gates()[:4]})
     _run(gh)
     assert ("dispatch", "security-required.yml", {"ref": "dev", "inputs[queue_kick]": "true"}) in gh.calls
-    assert "approved 4 of its 6 required gates" in gh.calls[-1][2]
+    assert f"approved 4 of its {len(GATE_FILES)} required gate runs" in gh.calls[-1][2]
 
 
 def test_rebase_approves_only_after_the_new_head_appears():
-    gh = FakeGh([_node(1)], runs={NEW: _six_held()}, rebase_lag=2)
+    gh = FakeGh([_node(1)], runs={NEW: _held_gates()}, rebase_lag=2)
     _run(gh)
     first_approve = next(i for i, e in enumerate(gh.events) if e[0] == "approve")
     assert ("read_pr", NEW) in gh.events[:first_approve]
@@ -1319,7 +1540,7 @@ def test_start_approves_a_held_gate_run_the_decide_step_could_not_approve():
 def test_start_dispatches_a_missing_license_on_dev_and_nothing_for_the_gates_that_have_runs():
     gh = FakeGh([_node(1, state="BLOCKED")], **_green(statuses=[]))
     assert _run(gh)[0][1].contexts == (LICENSE,)
-    assert gh.dispatched() == [("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "1"})]
+    assert gh.dispatched() == [("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "1", "inputs[head]": OLD})]
 
 
 def test_start_with_no_run_at_all_warns_then_evicts_after_the_gap():
@@ -1516,7 +1737,7 @@ def test_start_never_restarts_a_run_held_for_someone_else():
 
 
 def test_a_behind_front_gets_no_approvals_on_its_old_head():
-    gh = FakeGh([_node(1)], runs={OLD: [_held(90, "e2e-required.yml")], NEW: _six_held()})
+    gh = FakeGh([_node(1)], runs={OLD: [_held(90, "e2e-required.yml")], NEW: _held_gates()})
     _run(gh)
     assert ("approve", "90") not in gh.calls
 
@@ -1533,7 +1754,7 @@ def test_a_missing_license_is_dispatched_while_the_gates_run():
     gh = FakeGh([_node(1, state="BLOCKED")], runs={OLD: [_run_of("e2e-required.yml", 70)]},
                 **_green({E2E: None}, statuses=[]))
     assert _run(gh)[0][1].contexts == (LICENSE,)
-    assert gh.dispatched() == [("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "1"})]
+    assert gh.dispatched() == [("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "1", "inputs[head]": OLD})]
 
 
 def test_a_non_gate_held_run_listed_after_the_first_cleanup_is_deleted_too():
@@ -1543,12 +1764,12 @@ def test_a_non_gate_held_run_listed_after_the_first_cleanup_is_deleted_too():
         def rest(self, method, path, fields=None):
             out = super().rest(method, path, fields)
             if (method == "GET" and f"head_sha={NEW}" in path and "status=action_required" in path and not self.added
-                    and sum(c[0] == "approve" for c in self.calls) == 6):
+                    and sum(c[0] == "approve" for c in self.calls) == len(GATE_FILES)):
                 self.added = True
                 self.runs[NEW].append(_held(40, "ci.yml"))
             return out
 
-    gh = LateHeld([_node(1)], runs={NEW: _six_held()})
+    gh = LateHeld([_node(1)], runs={NEW: _held_gates()})
     _run(gh)
     assert ("delete", "40") in gh.calls
 
@@ -1688,17 +1909,22 @@ def test_a_young_head_is_waited_out_once_then_started():
 def test_main_passes_only_a_numeric_wait_run(monkeypatch):
     seen = {}
 
-    def fake_run(gh, mode, wait_run=None):
+    def fake_run(gh, mode, wait_run=None, batch_mode=None):
         seen["wait"] = wait_run
+        seen["batch"] = batch_mode
         return []
 
     monkeypatch.setattr(mq, "run", fake_run)
+    monkeypatch.setattr(mq, "_configure_server_ci_gate", lambda gh: None)
     monkeypatch.setenv("MERGE_QUEUE", "on")
-    for value, expected in (("123", 123), ("", None), ("12; rm -rf /", None), ("\u00b2", None)):
+    monkeypatch.delenv("MERGE_QUEUE_BATCH", raising=False)
+    # `watch-<id>` is a batch watch (TASK-15790), never a plain wait.
+    for value, expected in (("123", 123), ("", None), ("12; rm -rf /", None), ("\u00b2", None), ("watch-5", None)):
         seen.clear()
         monkeypatch.setenv("WAIT_RUN", value)
         mq.main()
         assert seen.get("wait") == expected, value
+        assert seen.get("batch") == "", "batching unset reaches run() as unset"
 
 
 def test_missing_contexts_are_started_without_any_gate_dispatch():
@@ -1707,7 +1933,7 @@ def test_missing_contexts_are_started_without_any_gate_dispatch():
                 **_green({CONTAINER: "cancelled"}, statuses=[]))
     decision = _run(gh)[0][1]
     assert (decision.kind, decision.contexts) == ("start", (CONTAINER, LICENSE))
-    assert gh.dispatched() == [("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "1"})]
+    assert gh.dispatched() == [("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "1", "inputs[head]": OLD})]
     assert ("rerun", "71", "all") in gh.calls
 
 
@@ -1728,15 +1954,15 @@ def test_on_mode_rebases_the_front_only():
         _run_of("ci.yml", 12),
         _run_of("pre-commit.yml", 13, "completed", "success"),
         _run_of("merge-queue.yml", 14, "completed", "success"),
-    ], NEW: _six_held()}
+    ], NEW: _held_gates()}
     gh = FakeGh([_node(1), _node(2, armed="2026-10-04T11:00:00Z")], runs=runs)
     _run(gh)
     assert [c for c in gh.calls if c[0] == "rebase"] == [("rebase", "PR_1", OLD)]
-    assert gh.dispatched() == [("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "1"})]
+    assert gh.dispatched() == [("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "1", "inputs[head]": NEW})]
     assert [c for c in gh.calls if c[0] == "cancel"] == [("cancel", "11"), ("cancel", "12")]
     comment = next(c for c in gh.calls if c[0] == "comment")
     assert comment[1] == 1 and f"<!-- merge-queue:rebased:{NEW} -->" in comment[2]
-    assert "approved its 6 required gates" in comment[2]
+    assert f"approved its {len(GATE_FILES)} required gate runs" in comment[2]
     assert all(c[1] != "PR_2" for c in gh.calls if c[0] in ("rebase", "disarm"))
 
 
@@ -1804,7 +2030,7 @@ def test_the_queue_never_dispatches_a_check_context():
 def _assert_only_allowed_dispatches(gh):
     for _, workflow, fields in gh.dispatched():
         assert fields["ref"] == "dev", fields
-        license_call = workflow == LICENSE_GATE and set(fields) == {"ref", "inputs[pr]"}
+        license_call = workflow == LICENSE_GATE and set(fields) == {"ref", "inputs[pr]", "inputs[head]"}
         kick = (workflow == "security-required.yml" and fields.get("inputs[queue_kick]") == "true"
                 and set(fields) <= {"ref", "inputs[queue_kick]", "inputs[wait_run]"})
         assert license_call or kick, (workflow, fields)

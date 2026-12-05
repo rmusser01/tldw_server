@@ -201,6 +201,38 @@ def client_with_agentic_overrides(monkeypatch, auth_headers):
         fastapi_app.dependency_overrides.clear()
 
 
+@pytest.mark.parametrize(("header", "display_header"), [("Name", "Name"), (r"Name \| kind", "Name | kind")])
+def test_mounted_search_preserves_escaped_table_cells(client_with_agentic_overrides, monkeypatch, header, display_header):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.endpoints import rag_unified
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    raw = f"| {header} | Quantity |\r\n| --- | --- |\r\n| Mint \\| tea | 17 |"
+    article = Document(id="table", content=raw, metadata={}, source=DataSource.MEDIA_DB, score=0.95)
+    def scripted_retriever(*args, **kwargs):
+        return SimpleNamespace(retrieve=AsyncMock(return_value=[article]))
+
+    monkeypatch.setattr(rag_unified, "MultiDatabaseRetriever", scripted_retriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", scripted_retriever)
+    response = client_with_agentic_overrides.post("/api/v1/rag/search", json={
+        "query": "mint tea", "search_mode": "fts", "enable_generation": False, "enable_cache": False,
+        "enable_reranking": False, "enable_table_processing": True, "table_method": "hybrid",
+    })
+    assert response.status_code == 200, response.text
+    (document,) = response.json()["documents"]
+    (info,) = document["metadata"]["table_metadata"]
+    assert info["table_info"]["headers"] == [display_header, "Quantity"]
+    assert info["table_info"]["num_columns"] == 2
+    source_end = info["start_pos"] + info["original_length"]
+    assert document["content"][info["start_pos"]:source_end] == raw
+    generated = document["content"][source_end:info["end_pos"]]
+    assert f"{display_header}: Mint | tea; Quantity: 17" in generated
+    assert f"{display_header} is Mint | tea, Quantity is 17" in generated
+
+
 def _recording_pipeline(monkeypatch) -> list[dict]:
     """Replace the unified pipeline with a recorder that returns an empty result."""
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
@@ -208,11 +240,12 @@ def _recording_pipeline(monkeypatch) -> list[dict]:
 
     calls: list[dict] = []
 
-    async def _fake_pipeline(**kwargs):
+    async def _fake_pipeline(rcfg):
+        kwargs = rcfg.as_kwargs()
         calls.append(kwargs)
         return up.UnifiedSearchResult(documents=[], query=kwargs.get("query", ""), errors=[])
 
-    monkeypatch.setattr(rag_ep, "unified_rag_pipeline", _fake_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", _fake_pipeline)
     return calls
 
 
@@ -249,6 +282,262 @@ def test_rag_search_profile_without_explicit_generation_is_not_refused_by_the_ll
     resp = client_with_agentic_overrides.post("/api/v1/rag/search", json={"query": "q", "rag_profile": "accuracy"})
     assert resp.status_code != 402, resp.text
     assert len(calls) == 1 and calls[0].get("enable_generation") is False
+
+
+def _over_the_limit_with_own_keys(monkeypatch, own: set[str]) -> tuple[list[str], list[bool]]:
+    """An over-limit user with their own key for ``own``; the pipeline records whether it ran marked admitted."""
+    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
+    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
+    from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
+
+    asked: list[str] = []
+    marked: list[bool] = []
+
+    async def _own_key(_uid, provider):
+        """Stands in for the lookup (the boundary is under test)."""
+        asked.append(provider)
+        return provider in own
+
+    async def _fake_pipeline(rcfg):
+        kwargs = rcfg.as_kwargs()
+        marked.append(current_llm_call_context().prechecked)
+        return up.UnifiedSearchResult(documents=[], query=kwargs.get("query", ""), errors=[])
+
+    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", _fake_pipeline)
+    refuse_llm_work(monkeypatch)
+    return asked, marked
+
+
+@pytest.mark.parametrize(
+    ("extra", "own", "looked_up"),
+    [
+        ({}, {"openai"}, ["openai"]),
+        ({"chat_history": [{"role": "user", "content": "Earlier"}], "classifier_provider": "groq"},
+         {"openai", "groq"}, ["openai", "groq"]),
+        ({"enable_structured_response": True, "enable_query_decomposition": True, "enable_intent_routing": True,
+          "enable_dynamic_granularity": True, "enable_image_search": True, "enable_video_search": True},
+         {"openai"}, ["openai"]),
+        ({"enable_abstention": True, "enable_knowledge_strips": True, "enable_web_fallback": True,
+          "enable_query_rewriting_loop": True, "adaptive_rerun_on_low_confidence": True,
+          "adaptive_advanced_rewrites": True},
+         {"openai"}, ["openai"]),
+        ({"chat_history": [{"role": "user", "content": "Earlier"}], "classifier_provider": "OAI"},
+         {"openai"}, ["openai"]),
+    ],
+    ids=["answer-only", "reformulated-history", "switches-without-an-llm-call", "stages-without-an-llm-call",
+         "reformulated-on-an-alias-of-the-answers-provider"],
+)
+def test_rag_search_admits_an_over_limit_user_whose_llm_calls_run_on_their_own_keys(
+    client_with_agentic_overrides, monkeypatch, extra, own, looked_up
+):
+    """Past a limit, a search whose answer (and reformulation) run on the user's own keys goes on, unmarked (TASK-13956)."""
+    asked, marked = _over_the_limit_with_own_keys(monkeypatch, own)
+    resp = client_with_agentic_overrides.post(
+        "/api/v1/rag/search",
+        json={"query": "q", "enable_generation": True, "generation_provider": "openai", **extra},
+    )
+    assert asked == looked_up
+    assert resp.status_code != 402, resp.text
+    assert marked == [False]
+
+
+@pytest.mark.parametrize(
+    ("extra", "looked_up"),
+    [
+        ({"enable_claims": True}, []),
+        ({"enable_document_grading": True, "grading_provider": "openai"}, []),
+        ({"enable_reranking": True, "reranking_strategy": "llm_scoring"}, []),
+        ({"search_depth_mode": "quality"}, []),
+        ({"chat_history": [{"role": "user", "content": "Earlier"}], "classifier_provider": "groq"},
+         ["openai", "groq"]),
+        ({"enable_evidence_accumulation": True}, []),
+        ({"enable_evidence_chains": True}, []),
+    ],
+    ids=["claims", "grading", "llm-rerank", "quality-depth", "history-on-a-server-key", "evidence-accumulation",
+         "evidence-chains"],
+)
+def test_rag_search_still_refuses_an_own_key_answer_with_another_llm_stage(
+    client_with_agentic_overrides, monkeypatch, extra, looked_up
+):
+    """An LLM stage the boundary cannot place on the user's own key keeps the 402 before any retrieval (TASK-13956).
+
+    A stage on an unnamed provider is refused without a lookup; a named one on a server key, after it (TASK-15427).
+    """
+    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402
+
+    asked, marked = _over_the_limit_with_own_keys(monkeypatch, {"openai"})
+    resp = client_with_agentic_overrides.post(
+        "/api/v1/rag/search",
+        json={"query": "q", "enable_generation": True, "generation_provider": "openai", **extra},
+    )
+    assert_llm_quota_402(resp)
+    assert marked == []
+    assert asked == looked_up
+
+
+# Every boolean switch of the RAG request schemas makes an LLM call besides the answer and the reformulation
+# (rag_unified._RAG_OTHER_LLM_STAGES) or is declared here (TASK-15427).
+_NO_OTHER_LLM_CALL = frozenset({
+    # Their call is one _rag_llm_providers names: the answer, the reformulation, LLM reranking (by its strategy).
+    "enable_generation", "enable_query_reformulation", "enable_reranking",
+    # Read only by the agentic strategy, which _rag_llm_providers refuses as a non-standard strategy.
+    "agentic_adaptive_budgets", "agentic_debug_trace", "agentic_enable_metrics", "agentic_enable_query_decomposition",
+    "agentic_enable_section_index", "agentic_enable_semantic_within", "agentic_enable_table_support",
+    "agentic_enable_tools", "agentic_enable_vlm_late_chunking", "agentic_extractive_only",
+    "agentic_prefer_structural_anchors", "agentic_quote_spans", "agentic_use_llm_planner",
+    "agentic_use_provider_embeddings_within", "agentic_vlm_detect_tables_only", "explain_only",
+    # Read only inside a listed stage: the research loop, document grading, claims, post-verification.
+    "enable_image_search", "enable_video_search", "enable_research_action_dedup", "enable_research_progress",
+    "search_url_scraping", "grading_fallback_to_score", "enable_query_rewriting_loop", "doc_only_verification",
+    "generate_verification_report", "adaptive_advanced_rewrites", "adaptive_rerun_on_low_confidence",
+    "adaptive_rerun_bypass_cache", "adaptive_rerun_include_generation",
+    # No LLM call: rule-based, retrieval, filtering, formatting, telemetry, or the answer's own generator again.
+    "enable_structured_response", "enable_query_decomposition", "enable_intent_routing",
+    "enable_dynamic_granularity", "enable_abstention", "enable_knowledge_strips", "enable_web_fallback",
+    "enable_pre_retrieval_clarification", "enable_numeric_fidelity", "strict_extractive", "require_hard_citations",
+    "expand_query", "spell_check", "enable_discussion_search", "enable_multi_vector_passages", "mv_flatten_to_spans",
+    "enable_text_late_chunking", "enable_enhanced_chunking", "enable_vlm_late_chunking", "vlm_detect_tables_only",
+    "enable_table_processing", "enable_numeric_table_boost", "enable_parent_expansion", "include_parent_document",
+    "include_sibling_chunks", "enable_citations", "enable_chunk_citations", "include_page_numbers",
+    "enable_security_filter", "detect_pii", "redact_pii", "content_filter", "enable_content_policy_filter",
+    "enable_injection_filter", "enable_html_sanitizer", "enable_cache", "adaptive_cache", "use_embedding_cache",
+    "use_connection_pool", "enable_resilience", "circuit_breaker", "enable_batch", "enable_checkpoint",
+    "collect_feedback", "apply_feedback_boost", "highlight_results", "highlight_query_terms",
+    "include_rerank_debug_documents", "debug_mode", "track_cost", "enable_analytics", "enable_monitoring",
+    "enable_observability", "enable_performance_analysis",
+})
+
+
+def test_every_rag_request_switch_says_whether_it_makes_another_llm_call():
+    """A new switch of the RAG request schemas must join _RAG_OTHER_LLM_STAGES or _NO_OTHER_LLM_CALL (TASK-15427)."""
+    from typing import Optional
+
+    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.api.v1.schemas.rag_schemas_unified import UnifiedBatchRequest, UnifiedRAGRequest
+
+    switches = {
+        name
+        for model in (UnifiedRAGRequest, UnifiedBatchRequest)
+        for name, field in model.model_fields.items()
+        if field.annotation in (bool, Optional[bool])
+    }
+    listed = set(rag_ep._RAG_OTHER_LLM_STAGES)
+    assert switches - listed - _NO_OTHER_LLM_CALL == set(), "add each to _RAG_OTHER_LLM_STAGES or _NO_OTHER_LLM_CALL"
+    assert listed & _NO_OTHER_LLM_CALL == set()
+    assert (listed | _NO_OTHER_LLM_CALL) - switches == set()
+
+
+# The stages /search/stream runs: the retrieval step's, and claims in the streamer. The rest of
+# rag_unified._RAG_OTHER_LLM_STAGES run only after the answer, which the stream's retrieval step does not make (TASK-15488).
+_STREAM_RUNS_LLM_STAGES = frozenset({
+    "enable_query_classification", "enable_research_loop", "enable_document_grading", "enable_claims",
+    "enable_evidence_accumulation", "enable_evidence_chains",
+})
+
+
+def test_every_other_llm_stage_says_whether_the_stream_runs_it():
+    """A new _RAG_OTHER_LLM_STAGES entry must be classified as run or not run by /search/stream (TASK-15488)."""
+    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+
+    listed = set(rag_ep._RAG_OTHER_LLM_STAGES)
+    skipped = set(rag_ep._RAG_STREAM_SKIPPED_LLM_STAGES)
+    assert listed - skipped - _STREAM_RUNS_LLM_STAGES == set(), "classify each as run or skipped by the stream"
+    assert skipped & _STREAM_RUNS_LLM_STAGES == set()
+    assert (skipped | _STREAM_RUNS_LLM_STAGES) - listed == set()
+
+
+_POST_ANSWER_STAGES = {"enable_suggestions": True, "enable_post_verification": True,
+                       "enable_faithfulness_eval": True, "enable_utility_grading": True,
+                       "enable_fast_hallucination_check": True, "enable_multi_turn_synthesis": True}
+
+
+def _stream_without_pipeline(monkeypatch):
+    """Stop the stream's generation at its executor, so a request past the quota check ends at once."""
+    import tldw_Server_API.app.core.RAG.rag_service.streaming_executor as streaming_executor
+
+    async def _no_events(*args, **kwargs):  # noqa: ARG001
+        return
+        yield
+
+    monkeypatch.setattr(streaming_executor, "_stream_generation_events", _no_events)
+
+
+def test_rag_stream_admits_an_own_key_answer_with_only_post_answer_stages(client_with_agentic_overrides, monkeypatch):
+    """The stream runs no post-answer stage, so an over-limit own-key user streams; /search refuses the same body."""
+    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402
+
+    asked, _marked = _over_the_limit_with_own_keys(monkeypatch, {"openai"})
+    _stream_without_pipeline(monkeypatch)
+    body = {"query": "q", "enable_generation": True, "generation_provider": "openai", **_POST_ANSWER_STAGES}
+    resp = client_with_agentic_overrides.post("/api/v1/rag/search/stream", json=body)
+    assert resp.status_code == 200, resp.text
+    assert asked == ["openai"]
+    assert_llm_quota_402(client_with_agentic_overrides.post("/api/v1/rag/search", json=body))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"enable_query_classification": True}, {"enable_document_grading": True}, {"enable_claims": True},
+     {"enable_evidence_chains": True}, {"enable_evidence_accumulation": True}],
+    ids=["classification", "grading", "claims", "evidence-chains", "evidence-accumulation"],
+)
+def test_rag_stream_still_refuses_an_own_key_answer_with_a_stage_the_stream_runs(
+    client_with_agentic_overrides, monkeypatch, extra
+):
+    """A stage the stream does run keeps the 402 (TASK-15488).
+
+    enable_research_loop cannot be a body case here: the schema returns 422 without enable_query_classification.
+    """
+    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402
+
+    _over_the_limit_with_own_keys(monkeypatch, {"openai"})
+    _stream_without_pipeline(monkeypatch)
+    resp = client_with_agentic_overrides.post(
+        "/api/v1/rag/search/stream",
+        json={"query": "q", "enable_generation": True, "generation_provider": "openai", **extra},
+    )
+    assert_llm_quota_402(resp)
+
+@pytest.mark.parametrize(
+    ("default_on", "admitted"),
+    [(None, True), ("SEARCH_SUGGESTIONS", False), ("SEARCH_IMAGE_SEARCH", True)],
+    ids=["no-default", "suggestions-by-default", "image-search-by-default"],
+)
+def test_rag_batch_names_the_providers_of_the_resolved_request(
+    client_with_agentic_overrides, monkeypatch, default_on, admitted
+):
+    """A server default that turns on another LLM stage keeps the 402 on a batch, as on search (TASK-13956)."""
+    from fastapi import HTTPException
+
+    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402
+
+    asked, _marked = _over_the_limit_with_own_keys(monkeypatch, {"openai"})
+    reached: list[bool] = []
+
+    def _past_the_check(*_args, **_kwargs):
+        """The batch's next step after the quota check: stop an admitted request before any work."""
+        reached.append(True)
+        raise HTTPException(status_code=418, detail="the quota check let the request through")
+
+    monkeypatch.setattr(
+        rag_ep, "_search_agent_setting", lambda env_key, _key: "true" if env_key == default_on else None
+    )
+    monkeypatch.setattr(rag_ep, "_resolve_kanban_db_path", _past_the_check)
+    resp = client_with_agentic_overrides.post(
+        "/api/v1/rag/batch",
+        json={"queries": ["q"], "enable_generation": True, "generation_provider": "openai"},
+    )
+
+    if admitted:
+        assert resp.status_code == 418, resp.text
+        assert asked == ["openai"]
+    else:
+        assert_llm_quota_402(resp)
+        assert reached == []
 
 
 def test_rag_agentic_search_smoke_api(client_with_agentic_overrides, monkeypatch):
@@ -362,7 +651,7 @@ def test_rag_agentic_search_uses_shared_request_resolution_and_retrieval_plan(
         )
 
     monkeypatch.setattr(rag_ep, "build_agentic_execution_context", fake_build_agentic_execution_context)
-    monkeypatch.setattr(rag_ep, "agentic_rag_pipeline", fake_agentic_rag_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.agentic_chunker.agentic_rag_pipeline", fake_agentic_rag_pipeline)
 
     payload = {
         "query": "shared contract parity",

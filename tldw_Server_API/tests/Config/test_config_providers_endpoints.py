@@ -252,12 +252,11 @@ def _install_config_validation_adapter_boundary(
         raising=False,
     )
     monkeypatch.setattr(
-        config_info_mod,
-        "load_server_config_snapshot",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot",
         snapshot_loader,
         raising=False,
     )
-    monkeypatch.setattr(byok_testing, "_is_test_mode", lambda: False)
+    monkeypatch.setattr(byok_testing, "is_test_context", lambda: False)
     monkeypatch.setattr(
         byok_testing,
         "get_registry",
@@ -449,21 +448,21 @@ class TestResolveProviderKey:
     def test_returns_none_when_no_key(self, monkeypatch):
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         # Patch the function at the module where it's imported from
-        _target = "tldw_Server_API.app.api.v1.schemas.chat_request_schemas.get_api_keys"
+        _target = "tldw_Server_API.app.core.config_llm_providers.get_api_keys"
         with patch(_target, return_value={"openai": ""}):
             result = _resolve_provider_key("openai")
             assert result is None
 
     def test_ignores_whitespace_only_env_var(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "   ")
-        _target = "tldw_Server_API.app.api.v1.schemas.chat_request_schemas.get_api_keys"
+        _target = "tldw_Server_API.app.core.config_llm_providers.get_api_keys"
         with patch(_target, return_value={"openai": ""}):
             result = _resolve_provider_key("openai")
             assert result is None
 
     def test_falls_back_to_get_api_keys(self, monkeypatch):
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-        _target = "tldw_Server_API.app.api.v1.schemas.chat_request_schemas.get_api_keys"
+        _target = "tldw_Server_API.app.core.config_llm_providers.get_api_keys"
         with patch(_target, return_value={"anthropic": "ant-key-from-config"}):
             result = _resolve_provider_key("anthropic")
             assert result == "ant-key-from-config"
@@ -476,7 +475,7 @@ class TestResolveProviderKey:
             raise RuntimeError("provider key loader exploded at /private/config.txt")
 
         monkeypatch.setattr(config_info_mod, "logger", logger_stub)
-        _target = "tldw_Server_API.app.api.v1.schemas.chat_request_schemas.get_api_keys"
+        _target = "tldw_Server_API.app.core.config_llm_providers.get_api_keys"
         with patch(_target, side_effect=_fail_get_api_keys):
             result = _resolve_provider_key("openai")
 
@@ -569,10 +568,10 @@ class TestListConfiguredProviders:
             monkeypatch.delenv(env_var, raising=False)
 
         with patch(
-            "tldw_Server_API.app.api.v1.schemas.chat_request_schemas.get_api_keys",
+            "tldw_Server_API.app.core.config_llm_providers.get_api_keys",
             return_value={},
         ):
-            response = await list_configured_providers()
+            response = await list_configured_providers({})
 
         assert hasattr(response, "providers")
         assert hasattr(response, "any_configured")
@@ -589,10 +588,10 @@ class TestListConfiguredProviders:
     async def test_detects_configured_provider(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test-12345678")
         with patch(
-            "tldw_Server_API.app.api.v1.schemas.chat_request_schemas.get_api_keys",
+            "tldw_Server_API.app.core.config_llm_providers.get_api_keys",
             return_value={"openai": "sk-test-12345678"},
         ):
-            response = await list_configured_providers()
+            response = await list_configured_providers({})
 
         openai_item = next(p for p in response.providers if p.name == "openai")
         assert openai_item.configured is True
@@ -605,10 +604,10 @@ class TestListConfiguredProviders:
     async def test_local_providers_always_configured(self):
         # Local providers don't require API keys
         with patch(
-            "tldw_Server_API.app.api.v1.schemas.chat_request_schemas.get_api_keys",
+            "tldw_Server_API.app.core.config_llm_providers.get_api_keys",
             return_value={},
         ):
-            response = await list_configured_providers()
+            response = await list_configured_providers({})
 
         ollama = next(p for p in response.providers if p.name == "ollama")
         assert ollama.configured is True
@@ -622,10 +621,10 @@ class TestListConfiguredProviders:
         monkeypatch.delenv("CUSTOM_OPENAI_API_KEY_99", raising=False)
 
         with patch(
-            "tldw_Server_API.app.api.v1.schemas.chat_request_schemas.get_api_keys",
+            "tldw_Server_API.app.core.config_llm_providers.get_api_keys",
             return_value={},
         ):
-            response = await list_configured_providers()
+            response = await list_configured_providers({})
 
         for provider_name in ("custom-openai-api", "custom-openai-api-2", "custom-openai-api-99"):
             provider = next(p for p in response.providers if p.name == provider_name)
@@ -647,10 +646,10 @@ class TestListConfiguredProviders:
             monkeypatch.delenv(env_var, raising=False)
 
         with patch(
-            "tldw_Server_API.app.api.v1.schemas.chat_request_schemas.get_api_keys",
+            "tldw_Server_API.app.core.config_llm_providers.get_api_keys",
             return_value={},
         ):
-            response = await list_configured_providers()
+            response = await list_configured_providers({})
 
         assert response.any_configured is False
 
@@ -660,10 +659,10 @@ class TestListConfiguredProviders:
         monkeypatch.setenv("OPENAI_API_KEY", full_key)
 
         with patch(
-            "tldw_Server_API.app.api.v1.schemas.chat_request_schemas.get_api_keys",
+            "tldw_Server_API.app.core.config_llm_providers.get_api_keys",
             return_value={"openai": full_key},
         ):
-            response = await list_configured_providers()
+            response = await list_configured_providers({})
 
         openai_item = next(p for p in response.providers if p.name == "openai")
         assert openai_item.key_hint is not None
@@ -1666,8 +1665,7 @@ class TestValidateProviderKey:
             calls=http_calls,
         )
         monkeypatch.setattr(
-            config_info_mod,
-            "load_server_config_snapshot",
+            "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot",
             lambda: {
                 "openai_api": {
                     "api_key": "sk-server-key-must-not-dispatch",

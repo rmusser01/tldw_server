@@ -34,7 +34,7 @@ import {
   extractWorkspaceIdFromChatSessionKey,
   isWorkspaceChatSessionKeyForWorkspace
 } from "@/store/workspace-chat-session-key"
-import { buildResearchWorkspaceMigrationTombstoneKey } from "@/store/workspace-migration"
+import { buildResearchWorkspaceMigrationTombstoneKey, type ResearchWorkspaceChatReferenceOwner } from "@/store/workspace-migration"
 import type {
   AddSourceModalState,
   AddSourceTab,
@@ -2862,6 +2862,17 @@ interface WorkspaceIdentityState {
   workspaceChatReferenceId: string
 }
 
+/**
+ * In-memory (never persisted) cache entry for already-ingested source text.
+ * Keyed by mediaId; `version` is the content identity the caller asked for
+ * (null when the caller has no version pin). See WP-45.
+ */
+export interface WorkspaceSourceContentCacheEntry {
+  version: number | null
+  text: string
+  title: string | null
+}
+
 interface SourcesState {
   sources: WorkspaceSource[]
   selectedSourceIds: string[]
@@ -2873,6 +2884,7 @@ interface SourcesState {
   sourceFocusTarget: { sourceId: string; token: number } | null
   sourcesLoading: boolean
   sourcesError: string | null
+  sourceContentCache: Map<number, WorkspaceSourceContentCacheEntry>
 }
 
 interface StudioState {
@@ -3026,7 +3038,7 @@ export interface WorkspaceSourceTransferExecutionResult
 
 interface WorkspaceIdentityActions {
   initializeWorkspace: (name?: string) => string
-  restoreServerWorkspace: (snapshot: WorkspaceSnapshot) => void
+  restoreServerWorkspace: (snapshot: WorkspaceSnapshot, chatSession?: WorkspaceChatSession) => void
   setWorkspaceName: (name: string) => void
   loadWorkspace: (config: WorkspaceConfig) => void
 }
@@ -3085,6 +3097,17 @@ interface SourcesActions {
   getSelectedMediaIds: () => number[]
   getEffectiveSelectedSources: () => WorkspaceSource[]
   getEffectiveSelectedMediaIds: () => number[]
+  /** In-memory source-text reuse (WP-45); returns null on any mismatch. */
+  getSourceContentText: (
+    mediaId: number,
+    version?: number | null
+  ) => string | null
+  setSourceContentText: (
+    mediaId: number,
+    version: number | null,
+    text: string,
+    title?: string | null
+  ) => void
 }
 
 interface StudioActions {
@@ -3185,7 +3208,8 @@ interface WorkspaceListActions {
   /** Save chat session state for a workspace */
   saveWorkspaceChatSession: (
     workspaceSessionKey: string,
-    session: WorkspaceChatSession
+    session: WorkspaceChatSession,
+    owner?: ResearchWorkspaceChatReferenceOwner
   ) => void
   /** Retrieve chat session state for a workspace */
   getWorkspaceChatSession: (
@@ -3260,7 +3284,8 @@ export const initialSourcesState: SourcesState = {
   sourceSearchQuery: "",
   sourceFocusTarget: null,
   sourcesLoading: false,
-  sourcesError: null
+  sourcesError: null,
+  sourceContentCache: new Map()
 }
 
 export const initialStudioState: StudioState = {
@@ -3869,7 +3894,7 @@ const normalizeWorkspaceSessionMessages = (messages: unknown): Message[] => {
     .map((message) => ({ ...message }))
 }
 
-const deriveHistoryFromMessages = (messages: Message[]): ChatHistory =>
+export const deriveHistoryFromMessages = (messages: Message[]): ChatHistory =>
   messages
     .map((message) => {
       const content = typeof message.message === "string" ? message.message : ""

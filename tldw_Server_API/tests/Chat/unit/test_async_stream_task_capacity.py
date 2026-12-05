@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
+from starlette.responses import StreamingResponse
 
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 from tldw_Server_API.app.core.Chat import request_queue as request_queue_module
@@ -23,6 +24,7 @@ from tldw_Server_API.app.core.Chat.request_queue import (
     RequestQueue,
 )
 from tldw_Server_API.app.core.LLM_Calls import bounded_daemon
+from tldw_Server_API.app.core.LLM_Calls.usage_accounting import _StreamUsage
 
 
 class _ResistantAsyncIterator:
@@ -330,6 +332,43 @@ async def test_queued_noncooperative_provider_tasks_are_bounded_and_capacity_rec
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sanitize_provider_errors", [True, False])
+async def test_cancel_after_initial_metadata_closes_primed_stream_and_runtime(
+    sanitize_provider_errors: bool,
+) -> None:
+    closed = []
+    digest = "a" * 64
+
+    async def upstream():
+        try:
+            yield 'data: {"choices":[{"delta":{"content":"provider output"}}]}\n\n'
+        finally:
+            closed.append("upstream")
+
+    class Runtime:
+        async def close(self) -> None:
+            closed.append("runtime")
+
+    provider_stream = upstream()
+    try:
+        first_chunk = await anext(provider_stream)
+        response = StreamingResponse(provider_stream)
+        chat_endpoint._attach_credential_runtime_cleanup(
+            response,
+            Runtime(),
+            (first_chunk,),
+            sanitize_provider_errors=sanitize_provider_errors,
+            initial_metadata={"tldw_media_source_sha256": digest},
+        )
+        iterator = response.body_iterator
+        assert await anext(iterator) == f'data: {{"tldw_media_source_sha256": "{digest}"}}\n\n'
+        await iterator.aclose()
+        assert closed == ["upstream", "runtime"]
+    finally:
+        await provider_stream.aclose()
+
+
+@pytest.mark.asyncio
 async def test_endpoint_prime_capacity_failure_closes_unstarted_adapter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -508,9 +547,9 @@ async def test_direct_initial_capacity_failure_closes_adapter_and_finalizes(
         assert wire.count("data: [DONE]\n\n") == 1
         assert adapter.started is False
         assert adapter.closed is True
-        assert finalized == [
-            {"success": False, "cancelled": False, "error": True}
-        ]
+        (outcome,) = finalized
+        assert isinstance(outcome.pop("stream_usage"), _StreamUsage)  # what the stream received (TASK-13953)
+        assert outcome == {"success": False, "cancelled": False, "error": True}
     finally:
         await streaming_utils.cancel_stream_tasks_bounded([lease], timeout=0.01)
         release.set()
@@ -568,9 +607,9 @@ async def test_midstream_capacity_failure_finalizes_as_provider_error_once(
         assert '"code": "provider_unavailable"' in wire
         assert "second output" not in wire
         assert wire.count("data: [DONE]\n\n") == 1
-        assert finalized == [
-            {"success": False, "cancelled": False, "error": True}
-        ]
+        (outcome,) = finalized
+        assert isinstance(outcome.pop("stream_usage"), _StreamUsage)  # what the stream received (TASK-13953)
+        assert outcome == {"success": False, "cancelled": False, "error": True}
     finally:
         release.set()
         for lease in leases:

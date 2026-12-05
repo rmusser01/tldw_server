@@ -3346,6 +3346,8 @@ def create_segments_from_parakeet_mlx_artifact(
             "Time_Start": float(sentence_start),
             "Time_End": float(sentence_end),
         }
+        if sentence.get("timing_source") == "chunk":
+            segment["timing_source"] = "chunk"
         sentence_confidence = _coerce_float(sentence.get("confidence"))
         if sentence_confidence is not None:
             segment["confidence"] = float(sentence_confidence)

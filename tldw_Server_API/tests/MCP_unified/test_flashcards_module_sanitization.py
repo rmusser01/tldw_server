@@ -23,6 +23,7 @@ class _LoggerStub:
 
 
 class _CloseFailsDB:
+    flashcard_store = property(lambda self: self)  # the fake defines the flashcard methods itself
     def __init__(self, sensitive_detail: str) -> None:
         self.sensitive_detail = sensitive_detail
 
@@ -83,6 +84,9 @@ class _CloseFailsDB:
 
     def export_flashcards_csv(self, **_kwargs: Any) -> bytes:
         return b"front,back\n"
+
+    def iter_flashcard_export_pages(self, **_kwargs: Any):
+        yield from ()
 
 
 def _module_with_failing_close(

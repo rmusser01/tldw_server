@@ -1,13 +1,18 @@
 import React from "react"
+import { HistorySelectionProvider, useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import { formatSelectedHistory } from "@/db/dexie/helpers"
+import { useStoreMessageOption } from "@/store/option"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 import { PanelRightClose, PanelRightOpen, Bug, FlaskConical } from "lucide-react"
-import { Tooltip } from "antd"
+import { Drawer, Tooltip } from "antd"
+import { useDesktop } from "@/hooks/useMediaQuery"
 import { useStorage } from "@plasmohq/storage/hook"
 import { ModelPlaygroundChat } from "./ModelPlaygroundChat"
 import { ParametersSidebar } from "./ParametersSidebar"
 import { DebugPanel } from "./DebugPanel"
 import { useMessageOption } from "@/hooks/useMessageOption"
+import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import { useSmartScroll } from "@/hooks/useSmartScroll"
 import { ScrollToLatestButton } from "@/components/Common/ScrollToLatestButton"
 import {
@@ -25,11 +30,38 @@ import {
  * - Debug panel (traces, tokens, timing)
  * - System prompt editor
  */
-export const ModelPlayground: React.FC = () => {
+export const ModelPlayground: React.FC = () => (
+  <HistorySelectionProvider
+    storageKey="tldw-h1-playground-reference"
+    onCapture={(capture) => {
+      const display = formatSelectedHistory(capture)
+      useStoreMessageOption.setState({ history: display.history, messages: display.messages })
+    }}
+  >
+    <ModelPlaygroundContent />
+  </HistorySelectionProvider>
+)
+
+const ModelPlaygroundContent: React.FC = () => {
   const { t } = useTranslation(["playground", "option", "common"])
   const navigate = useNavigate()
   const [sidebarOpen, setSidebarOpen] = useStorage(MODEL_PLAYGROUND_SIDEBAR_KEY, true)
+  const isDesktop = useDesktop()
+  const [drawerOpen, setDrawerOpen] = React.useState(false)
+  const parametersOpen = isDesktop ? Boolean(sidebarOpen) : drawerOpen
+  const configuration = t("playground:workspace.configuration", "Configuration")
+  const panelId = React.useId()
+  const parametersTrigger = React.useRef<HTMLButtonElement>(null)
+  React.useEffect(() => {
+    if (isDesktop) setDrawerOpen(false)
+  }, [isDesktop])
   const [debugOpen, setDebugOpen] = useStorage(MODEL_PLAYGROUND_DEBUG_KEY, false)
+
+  const draftAddress = useStoreMessageOption((state) => state.chatDraftAddress)
+  React.useLayoutEffect(() => {
+    const state = useStoreMessageOption.getState()
+    if (!state.chatDraftAddress) state.startNewChatDraft()
+  }, [draftAddress])
 
   const { messages, streaming } = useMessageOption({
     hydrateServerChat: true,
@@ -42,8 +74,28 @@ export const ModelPlayground: React.FC = () => {
     hasUnseenMessages
   } = useSmartScroll(messages, streaming, 120)
 
-  const handleGoToChat = () => {
-    navigate("/")
+  const historySelection = useHistorySelectionContext()!
+  const conversationId = useStoreMessageOption((state) => state.serverChatId || state.historyId)
+  const hasConversation = Boolean(conversationId || messages.length)
+  const handoffPending = hasConversation && (
+    !historySelection.settingsQualified ||
+    historySelection.status === "pending" ||
+    !historySelection.reference ||
+    Boolean(conversationId && historySelection.reference.conversation_id !== conversationId)
+  )
+  const handleGoToChat = async () => {
+    const state = useStoreMessageOption.getState()
+    const selectedId = state.serverChatId || state.historyId
+    const current = historySelection.getCurrent()
+    const reference = historySelection.getReference()
+    const retained = Boolean(selectedId || state.messages.length)
+    if (retained && (
+      !current.settingsQualified || current.status === "pending" || !reference ||
+      Boolean(selectedId && reference.conversation_id !== selectedId)
+    )) return
+    const source = captureChatDraftSource(historySelection.fence())
+    const path = await historySelection.prepareExpansionPath()
+    if (path && source.isCurrent() && (!retained || path !== "/chat")) navigate(path)
   }
 
   return (
@@ -81,18 +133,25 @@ export const ModelPlayground: React.FC = () => {
           </Tooltip>
           <Tooltip
             title={
-              sidebarOpen
+              parametersOpen
                 ? t("playground:workspace.hideSidebar", "Hide sidebar")
                 : t("playground:workspace.showSidebar", "Show sidebar")
             }
           >
             <button
               type="button"
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-              className="rounded-lg p-2 text-text-muted transition-colors hover:bg-surface2 hover:text-text"
-              aria-pressed={sidebarOpen}
+              onClick={() => {
+                if (isDesktop) void setSidebarOpen(!sidebarOpen)
+                else setDrawerOpen(!drawerOpen)
+              }}
+              className="rounded-lg p-2 text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+              ref={parametersTrigger}
+              aria-label={t("playground:workspace.modelParams", "Model Parameters")}
+              aria-expanded={parametersOpen}
+              aria-haspopup={isDesktop ? undefined : "dialog"}
+              aria-controls={parametersOpen ? panelId : undefined}
             >
-              {sidebarOpen ? (
+              {parametersOpen ? (
                 <PanelRightClose className="h-4 w-4" />
               ) : (
                 <PanelRightOpen className="h-4 w-4" />
@@ -102,7 +161,10 @@ export const ModelPlayground: React.FC = () => {
           <button
             type="button"
             onClick={handleGoToChat}
-            className="ml-2 rounded-lg border border-border bg-surface px-3 py-1.5 text-sm font-medium text-text transition hover:bg-surface2"
+            disabled={handoffPending}
+            aria-busy={handoffPending}
+            title={handoffPending ? t("common:loading", "Loading...") : undefined}
+            className="ml-2 rounded-lg border border-border bg-surface px-3 py-1.5 text-sm font-medium text-text transition hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {t("playground:workspace.goToSimpleChat", "Simple Chat")}
           </button>
@@ -137,10 +199,29 @@ export const ModelPlayground: React.FC = () => {
         </div>
 
         {/* Right sidebar - Parameters */}
-        {sidebarOpen && (
-          <div className="hidden w-80 shrink-0 border-l border-border bg-surface lg:block">
+        {isDesktop && sidebarOpen && (
+          <aside id={panelId} aria-label={configuration} className="w-80 shrink-0 border-l border-border bg-surface">
             <ParametersSidebar />
-          </div>
+          </aside>
+        )}
+        {!isDesktop && (
+          <Drawer
+            title={configuration}
+            placement="right"
+            size="min(100vw, 24rem)"
+            open={drawerOpen}
+            onClose={() => {
+              setDrawerOpen(false)
+              requestAnimationFrame(() => parametersTrigger.current?.focus({ preventScroll: true }))
+            }}
+            focusable={{ focusTriggerAfterClose: false }}
+            styles={{ body: { padding: 0 } }}
+            destroyOnHidden
+          >
+            <div id={panelId} className="h-full">
+              <ParametersSidebar showHeading={false} />
+            </div>
+          </Drawer>
         )}
       </div>
 

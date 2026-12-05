@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.Audio.Realtime.pipeline import (
     RealtimePipelineTranscriptDone,
     RealtimePipelineTurnDone,
 )
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line
 from tldw_Server_API.app.core.TTS.speech_schemas import OpenAISpeechRequest
 
@@ -35,9 +36,12 @@ DEFAULT_REALTIME_OUTPUT_SAMPLE_RATE_HZ = 24000
 class RealtimePipelineError(RuntimeError):
     """Raised when one stage of the realtime pipeline fails."""
 
-    def __init__(self, *, stage: PipelineStage, message: str, cause: BaseException | None = None) -> None:
+    def __init__(
+        self, *, stage: PipelineStage, message: str, cause: BaseException | None = None, code: str | None = None
+    ) -> None:
         super().__init__(message)
         self.stage = stage
+        self.code = code  # client-safe error code when the failure is not a generic one
         self.__cause__ = cause
 
 
@@ -136,6 +140,10 @@ class DefaultRealtimePipeline:
                 await events.put(None)
             except RealtimePipelineError as exc:
                 await events.put(exc)
+            except LLMPolicyRefusal as exc:
+                await events.put(
+                    RealtimePipelineError(stage="llm", message=str(exc.detail), cause=exc, code="llm_policy_refused")
+                )
             except Exception as exc:  # noqa: BLE001 - normalize arbitrary provider failures at the stream boundary
                 await events.put(RealtimePipelineError(stage="llm", message="Realtime LLM streaming failed", cause=exc))
             finally:
@@ -317,17 +325,19 @@ def build_default_realtime_pipeline(
     from types import SimpleNamespace
 
     from tldw_Server_API.app.core.Audio.tts_service import tts_provider_credential_scope
-    from tldw_Server_API.app.core.AuthNZ.byok_helpers import derive_trusted_credential_scope
-    from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import capture_provider_override_call_snapshot
-    from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
-        PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-        ProviderCredentialRuntime,
-    )
     from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
     from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy import (
         apply_transcript_text_policy,
         resolve_effective_stt_policy,
+    )
+    from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import derive_trusted_credential_scope
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        capture_provider_override_call_snapshot,
+    )
+    from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+        PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+        ProviderCredentialRuntime,
     )
     from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
     from tldw_Server_API.app.core.Usage.audio_quota import consume_daily_minutes
@@ -363,7 +373,7 @@ def build_default_realtime_pipeline(
             try:
                 credentials = await await_owned_worker(runtime.resolve(kwargs["api_endpoint"], model=kwargs["model"]))
                 kwargs[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = credentials
-                result = await perform_chat_api_call_async(**kwargs)
+                result = await perform_chat_api_call_async(**kwargs, llm_surface="voice.realtime")
                 await await_owned_worker(runtime.mark_used(credentials))
                 if hasattr(result, "__aiter__"):
                     async for chunk in result:

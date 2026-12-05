@@ -27,7 +27,8 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.routing import APIRoute
 from loguru import logger
 from starlette import status as _starlette_status
@@ -36,6 +37,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.staticfiles import StaticFiles
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.startup_logging import (
     normalize_startup_log_level as _normalize_startup_log_level,
     startup_api_key_log_value as _startup_api_key_log_value,
@@ -48,6 +50,7 @@ from tldw_Server_API.app.core.Security.drain_gate_middleware import (
     CORS_EXPOSE_HEADERS_VALUE,
     merge_vary_origin,
 )
+from tldw_Server_API.app.core.Slides.generation_disconnect import SlidesGenerationDisconnectMiddleware
 from tldw_Server_API.app.core.Security.standalone_html_request_guard import (
     StandaloneHtmlRequestGuardMiddleware,
     is_standalone_sensitive_route,
@@ -1274,11 +1277,14 @@ async def lifespan(app: FastAPI):
     from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
 
     ensure_llm_state_executor(asyncio.get_running_loop())
+    from tldw_Server_API.app.core.Utils.app_services import app_services
     from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
         LifespanWorkerRuntimeState,
     )
 
     worker_runtime = LifespanWorkerRuntimeState()
+    services = app_services()
+    app.state.services = services
     # Fail fast if the assembled app contains duplicate method+path route registrations.
     _fail_on_duplicate_route_method_pairs(app, context="lifespan startup")
     from tldw_Server_API.app.services.lifespan_startup_sequence import (
@@ -1295,7 +1301,7 @@ async def lifespan(app: FastAPI):
         route_enabled=route_enabled,
         get_mcp_config=get_mcp_config,
         validate_mcp_config=validate_mcp_config,
-        test_mode=bool(globals().get("_TEST_MODE")) or _runtime_test_mode_active(),
+        test_mode=_shared_is_explicit_pytest_runtime(),
         run_pg_rls_auto_ensure=_run_pg_rls_auto_ensure,
         register_owned_job_poller=_register_owned_job_poller,
         replace_owned_job_poller_inventory=_replace_owned_job_poller_inventory,
@@ -1303,8 +1309,6 @@ async def lifespan(app: FastAPI):
         startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
         import_exceptions=_IMPORT_EXCEPTIONS,
     )
-    db_pool = startup_sequence_handles.db_pool
-    session_manager = startup_sequence_handles.session_manager
     heavy_startup_handles = startup_sequence_handles.heavy_startup_handles
 
     # Note: Audit service now uses dependency injection
@@ -1314,6 +1318,11 @@ async def lifespan(app: FastAPI):
     _run_startup_config_validation()
 
     try:
+        from tldw_Server_API.app.services.startup_auth import refresh_provider_override_snapshot
+        from tldw_Server_API.app.services.startup_openapi import warm_openapi_schema
+
+        await warm_openapi_schema(app)
+        await refresh_provider_override_snapshot(services.db_pool)
         yield
     finally:
         # Forced ASGI shutdown cancels this suspended lifespan. Owned workers
@@ -1326,8 +1335,8 @@ async def lifespan(app: FastAPI):
             app=app,
             worker_runtime=worker_runtime,
             readiness_state=READINESS_STATE,
-            db_pool=db_pool,
-            session_manager=session_manager,
+            db_pool=services.db_pool,
+            session_manager=services.session_manager,
             heavy_startup_handles=heavy_startup_handles,
             build_legacy_shutdown_context=_build_legacy_shutdown_context,
             apply_shutdown_transition_gate=_apply_shutdown_transition_gate,
@@ -1768,8 +1777,7 @@ _swagger_static_dir = BASE_DIR / "static" / "swagger"
 _swagger_bundle = _swagger_static_dir / "swagger-ui-bundle.js"
 _swagger_css = _swagger_static_dir / "swagger-ui.css"
 _swagger_use_local = _swagger_bundle.exists() and _swagger_css.exists()
-_swagger_ui_js_url = "/static/swagger/swagger-ui-bundle.js" if _swagger_use_local else None
-_swagger_ui_css_url = "/static/swagger/swagger-ui.css" if _swagger_use_local else None
+_swagger_oauth2_redirect_url = f"{_docs_url}/oauth2-redirect"
 
 # Merge Swagger UI parameters and include our overrides via customCssUrl
 _swagger_ui_params = {
@@ -1789,7 +1797,7 @@ _swagger_ui_params = {
 
 app = FastAPI(
     title="tldw API",
-    version="0.1.46",
+    version="0.1.47",
     description=APP_DESCRIPTION,
     terms_of_service="https://github.com/rmusser01/tldw_server",
     contact={
@@ -1802,13 +1810,39 @@ app = FastAPI(
     },
     openapi_tags=OPENAPI_TAGS,
     swagger_ui_parameters=_swagger_ui_params,
-    swagger_ui_js_url=_swagger_ui_js_url,
-    swagger_ui_css_url=_swagger_ui_css_url,
-    docs_url=_docs_url,
+    swagger_ui_oauth2_redirect_url=_swagger_oauth2_redirect_url,
+    docs_url=None if _swagger_use_local else _docs_url,
     redoc_url=_redoc_url,
     openapi_url=_openapi_url,
     lifespan=lifespan,
 )
+
+
+async def _local_swagger_ui(request: Request) -> HTMLResponse:
+    """Serve the bundled Swagger UI under the app's deployment prefix."""
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    return get_swagger_ui_html(
+        openapi_url=f"{root_path}{_openapi_url}",
+        title=f"{app.title} - Swagger UI",
+        swagger_js_url=f"{root_path}/static/swagger/{_swagger_bundle.name}",
+        swagger_css_url=f"{root_path}/static/swagger/{_swagger_css.name}",
+        oauth2_redirect_url=f"{root_path}{_swagger_oauth2_redirect_url}",
+        swagger_ui_parameters={
+            **_swagger_ui_params,
+            "customCssUrl": f"{root_path}{_swagger_ui_params['customCssUrl']}",
+        },
+    )
+
+
+async def _swagger_oauth2_redirect(_request: Request) -> HTMLResponse:
+    """Complete Swagger UI's OAuth2 redirect flow."""
+    return get_swagger_ui_oauth2_redirect_html()
+
+
+if _swagger_use_local:
+    app.add_route(_docs_url, _local_swagger_ui, include_in_schema=False)
+    app.add_route(_swagger_oauth2_redirect_url, _swagger_oauth2_redirect, include_in_schema=False)
+
 _startup_trace("FastAPI app created")
 
 
@@ -1990,11 +2024,12 @@ def _apply_runtime_cors_headers(request: Request, response: Any) -> Any:
 # "Exception in ASGI application" in the uvicorn log.
 # ---------------------------------------------------------------------------
 from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402, I001
+    admin_refusal_exception_handler as _admin_refusal_handler,
     client_disconnect_handler as _client_disconnect_handler,
     global_unhandled_exception_handler as _global_handler,
     tts_public_http_exception_handler as _tts_public_http_handler,
 )
-from tldw_Server_API.app.core.exceptions import TTSPublicHTTPException  # noqa: E402
+from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException  # noqa: E402
 
 
 def _run_startup_config_validation() -> None:
@@ -2066,6 +2101,16 @@ async def _standalone_response_validation_exception_handler(
 @app.exception_handler(ClientDisconnect)
 async def _client_disconnect_exception_handler(request: Request, exc: ClientDisconnect):
     response = await _client_disconnect_handler(request, exc)
+    return _apply_runtime_cors_headers(request, response)
+
+
+@app.exception_handler(ChatConfigurationError)
+async def _admin_refusal_exception_handler(request: Request, exc: ChatConfigurationError):
+    # An admin provider-override refusal no endpoint mapped answers 403/503 (TASK-15581). A standalone Slides route
+    # and any other ChatConfigurationError go on to the catch-all handler, as before.
+    if is_standalone_sensitive_route(request.method, request.url.path):
+        raise exc
+    response = await _admin_refusal_handler(request, exc)
     return _apply_runtime_cors_headers(request, response)
 
 
@@ -2476,7 +2521,7 @@ from tldw_Server_API.app.core.config import (
 
 # Starlette wraps later middleware around earlier middleware. Register LLM
 # budget first so receive-time admission runs before its JSON body parsing.
-from tldw_Server_API.app.core.AuthNZ.llm_budget_middleware import LLMBudgetMiddleware
+from tldw_Server_API.app.core.Usage.llm_budget_middleware import LLMBudgetMiddleware
 
 try:
     app.add_middleware(LLMBudgetMiddleware)
@@ -2504,7 +2549,7 @@ else:
         from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_cors_settings
         _cors_auth_mode = _get_cors_settings().AUTH_MODE
     except Exception:
-        _cors_auth_mode = os.getenv("AUTH_MODE", "single_user")
+        _cors_auth_mode = load_auth_config().mode
 
     _SINGLE_USER_LOCALHOST_ORIGINS = [
         "http://localhost:8080",
@@ -2619,182 +2664,73 @@ from tldw_Server_API.app.core.Security.middleware import SecurityHeadersMiddlewa
 from tldw_Server_API.app.core.Security.request_id_middleware import RequestIDMiddleware
 from tldw_Server_API.app.core.Security.setup_access_guard import SetupAccessGuardMiddleware
 from tldw_Server_API.app.core.Security.setup_csp import SetupCSPMiddleware
-from tldw_Server_API.app.core.testing import (
-    env_flag_enabled as _test_env_flag_enabled,
+
+_enable_sec_headers_env = _env_os.getenv("ENABLE_SECURITY_HEADERS")
+_enable_sec_headers = (
+    True
+    if (_prod_flag and _enable_sec_headers_env is None)
+    else ((_enable_sec_headers_env or "true").lower() in {"true", "1", "yes", "y", "on"})
 )
-from tldw_Server_API.app.core.testing import (
-    is_explicit_pytest_runtime as _is_explicit_pytest_runtime,
-)
-from tldw_Server_API.app.core.testing import (
-    is_test_mode as _shared_is_test_mode,
-)
+# Apply Setup CSP nonce injection before security headers
+try:
+    app.add_middleware(SetupCSPMiddleware)
+except _STARTUP_GUARD_EXCEPTIONS as _e:
+    logger.debug(f"Skipping SetupCSPMiddleware: {_e}")
+# Enforce Setup remote access policy
+try:
+    app.add_middleware(SetupAccessGuardMiddleware)
+except _STARTUP_GUARD_EXCEPTIONS as _e:
+    logger.debug(f"Skipping SetupAccessGuardMiddleware: {_e}")
 
-_TEST_FLAGS_SET = _shared_is_test_mode() or _test_env_flag_enabled("TESTING")
-_EXPLICIT_PYTEST_RUNTIME = _is_explicit_pytest_runtime()
-_TEST_MODE = _EXPLICIT_PYTEST_RUNTIME and (
-    _TEST_FLAGS_SET or bool(_env_os.getenv("PYTEST_CURRENT_TEST"))
-)
+if _enable_sec_headers:
+    app.add_middleware(SecurityHeadersMiddleware, enabled=True)
 
+# HTTP request metrics middleware (records count and latency per route)
+app.add_middleware(HTTPMetricsMiddleware)
 
-def _runtime_test_mode_active() -> bool:
-    return _is_explicit_pytest_runtime() and (
-        _shared_is_test_mode()
-        or _test_env_flag_enabled("TESTING")
-        or bool(_env_os.getenv("PYTEST_CURRENT_TEST"))
-    )
+# Structured access logs (request_id, method, host, status, duration)
+try:
+    from tldw_Server_API.app.core.Logging.access_log_middleware import AccessLogMiddleware
 
+    app.add_middleware(AccessLogMiddleware)
+except _IMPORT_EXCEPTIONS as _e:
+    logger.debug(f"Skipping AccessLogMiddleware: {_e}")
 
-if _TEST_FLAGS_SET and not _EXPLICIT_PYTEST_RUNTIME:
-    logger.warning(
-        "Test flags are set without explicit pytest runtime; startup guard will reject this configuration."
-    )
+# Sandbox artifact traversal guard (pre-routing)
+try:
+    app.add_middleware(SandboxArtifactTraversalGuardMiddleware)
+except _IMPORT_EXCEPTIONS as _e:
+    logger.debug(f"Skipping SandboxArtifactTraversalGuardMiddleware: {_e}")
 
-if _TEST_MODE:
-    logger.info("TEST_MODE detected: Skipping non-essential middlewares (security headers, metrics, usage logging)")
-    # Apply Setup CSP nonce injection even in tests to keep behavior consistent
+# Per-request usage logging (guarded by settings flag)
+app.add_middleware(UsageLoggingMiddleware)
+
+# Add trace headers middleware: propagate trace context to HTTP responses
+@app.middleware("http")
+async def _trace_headers_middleware(request: Request, call_next):
+    from tldw_Server_API.app.core.Metrics.traces import get_tracing_manager
+
+    tm = get_tracing_manager()
+    # Ensure request_id is in baggage (RequestIDMiddleware already set it)
     try:
-        app.add_middleware(SetupCSPMiddleware)
-    except _STARTUP_GUARD_EXCEPTIONS as _e:
-        logger.debug(f"Skipping SetupCSPMiddleware in tests: {_e}")
-    # Guard Setup remote access in tests too (should evaluate loopback as allowed)
+        req_id = getattr(request.state, "request_id", None) or request.headers.get("X-Request-ID")
+        if req_id:
+            tm.set_baggage("request_id", str(req_id))
+    except _REQUEST_GUARD_EXCEPTIONS:
+        pass
+    response = await call_next(request)
+    # Add trace headers to response
     try:
-        app.add_middleware(SetupAccessGuardMiddleware)
-    except _STARTUP_GUARD_EXCEPTIONS as _e:
-        logger.debug(f"Skipping SetupAccessGuardMiddleware in tests: {_e}")
-
-    # Sandbox artifact traversal guard (pre-routing)
-    try:
-        app.add_middleware(SandboxArtifactTraversalGuardMiddleware)
-    except _IMPORT_EXCEPTIONS as _e:
-        logger.debug(f"Skipping SandboxArtifactTraversalGuardMiddleware in tests: {_e}")
-
-    @app.middleware("http")
-    async def _trace_headers_middleware(request: Request, call_next):
-        from tldw_Server_API.app.core.Metrics.traces import get_tracing_manager
-
-        tm = get_tracing_manager()
-        # Ensure request_id is in baggage (RequestIDMiddleware already set it)
-        try:
-            req_id = getattr(request.state, "request_id", None) or request.headers.get("X-Request-ID")
-            if req_id:
-                tm.set_baggage("request_id", str(req_id))
-        except _REQUEST_GUARD_EXCEPTIONS as _baggage_err:
-            logger.debug(f"Trace headers: failed to set baggage request_id: {_baggage_err}")
-        response = await call_next(request)
-        # Add trace headers to response
-        try:
-            span = tm.get_current_span()
-            if span:
-                ctx = span.get_span_context()
-                if ctx and getattr(ctx, "is_valid", False):
-                    trace_id = f"{ctx.trace_id:032x}"
-                    span_id = f"{ctx.span_id:016x}"
-                    response.headers.setdefault("X-Trace-Id", trace_id)
-                    response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
-                else:
-                    # No active span; synthesize a valid W3C traceparent for tests
-                    try:
-                        from secrets import token_hex as _th
-
-                        trace_id = _th(16)  # 32 hex chars
-                        span_id = _th(8)  # 16 hex chars
-                        response.headers.setdefault("X-Trace-Id", trace_id)
-                        response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
-                    except _REQUEST_GUARD_EXCEPTIONS as _synth_err:
-                        logger.debug(f"Trace headers: failed to synthesize traceparent: {_synth_err}")
+        span = tm.get_current_span()
+        if span:
+            ctx = span.get_span_context()
+            if ctx and getattr(ctx, "is_valid", False):
+                trace_id = f"{ctx.trace_id:032x}"
+                span_id = f"{ctx.span_id:016x}"
+                response.headers.setdefault("X-Trace-Id", trace_id)
+                response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
             else:
-                # No span; synthesize trace headers
-                try:
-                    from secrets import token_hex as _th
-
-                    trace_id = _th(16)
-                    span_id = _th(8)
-                    response.headers.setdefault("X-Trace-Id", trace_id)
-                    response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
-                except _REQUEST_GUARD_EXCEPTIONS as _synth_err2:
-                    logger.debug(f"Trace headers: failed to synthesize trace headers (no-span case): {_synth_err2}")
-        except _REQUEST_GUARD_EXCEPTIONS as _trace_hdr_err:
-            logger.debug(f"Trace headers: middleware error while setting headers: {_trace_hdr_err}")
-        return response
-
-else:
-    _enable_sec_headers_env = _env_os.getenv("ENABLE_SECURITY_HEADERS")
-    _enable_sec_headers = (
-        True
-        if (_prod_flag and _enable_sec_headers_env is None)
-        else ((_enable_sec_headers_env or "true").lower() in {"true", "1", "yes", "y", "on"})
-    )
-    # Apply Setup CSP nonce injection before security headers
-    try:
-        app.add_middleware(SetupCSPMiddleware)
-    except _STARTUP_GUARD_EXCEPTIONS as _e:
-        logger.debug(f"Skipping SetupCSPMiddleware: {_e}")
-    # Enforce Setup remote access policy
-    try:
-        app.add_middleware(SetupAccessGuardMiddleware)
-    except _STARTUP_GUARD_EXCEPTIONS as _e:
-        logger.debug(f"Skipping SetupAccessGuardMiddleware: {_e}")
-
-    if _enable_sec_headers:
-        app.add_middleware(SecurityHeadersMiddleware, enabled=True)
-
-    # HTTP request metrics middleware (records count and latency per route)
-    app.add_middleware(HTTPMetricsMiddleware)
-
-    # Structured access logs (request_id, method, host, status, duration)
-    try:
-        from tldw_Server_API.app.core.Logging.access_log_middleware import AccessLogMiddleware
-
-        app.add_middleware(AccessLogMiddleware)
-    except _IMPORT_EXCEPTIONS as _e:
-        logger.debug(f"Skipping AccessLogMiddleware: {_e}")
-
-    # Sandbox artifact traversal guard (pre-routing)
-    try:
-        app.add_middleware(SandboxArtifactTraversalGuardMiddleware)
-    except _IMPORT_EXCEPTIONS as _e:
-        logger.debug(f"Skipping SandboxArtifactTraversalGuardMiddleware: {_e}")
-
-    # Per-request usage logging (guarded by settings flag)
-    app.add_middleware(UsageLoggingMiddleware)
-
-    # Add trace headers middleware: propagate trace context to HTTP responses
-    @app.middleware("http")
-    async def _trace_headers_middleware(request: Request, call_next):
-        from tldw_Server_API.app.core.Metrics.traces import get_tracing_manager
-
-        tm = get_tracing_manager()
-        # Ensure request_id is in baggage (RequestIDMiddleware already set it)
-        try:
-            req_id = getattr(request.state, "request_id", None) or request.headers.get("X-Request-ID")
-            if req_id:
-                tm.set_baggage("request_id", str(req_id))
-        except _REQUEST_GUARD_EXCEPTIONS:
-            pass
-        response = await call_next(request)
-        # Add trace headers to response
-        try:
-            span = tm.get_current_span()
-            if span:
-                ctx = span.get_span_context()
-                if ctx and getattr(ctx, "is_valid", False):
-                    trace_id = f"{ctx.trace_id:032x}"
-                    span_id = f"{ctx.span_id:016x}"
-                    response.headers.setdefault("X-Trace-Id", trace_id)
-                    response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
-                else:
-                    # No active span; synthesize a valid W3C traceparent
-                    try:
-                        from secrets import token_hex as _th
-
-                        trace_id = _th(16)
-                        span_id = _th(8)
-                        response.headers.setdefault("X-Trace-Id", trace_id)
-                        response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
-                    except _REQUEST_GUARD_EXCEPTIONS:
-                        pass
-            else:
-                # No span; synthesize trace headers
+                # No active span; synthesize a valid W3C traceparent
                 try:
                     from secrets import token_hex as _th
 
@@ -2804,9 +2740,20 @@ else:
                     response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
                 except _REQUEST_GUARD_EXCEPTIONS:
                     pass
-        except _REQUEST_GUARD_EXCEPTIONS:
-            pass
-        return response
+        else:
+            # No span; synthesize trace headers
+            try:
+                from secrets import token_hex as _th
+
+                trace_id = _th(16)
+                span_id = _th(8)
+                response.headers.setdefault("X-Trace-Id", trace_id)
+                response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
+            except _REQUEST_GUARD_EXCEPTIONS:
+                pass
+    except _REQUEST_GUARD_EXCEPTIONS:
+        pass
+    return response
 
 
 # Request ID context should be available before the drain gate, and the drain gate
@@ -2814,6 +2761,8 @@ else:
 app.add_middleware(ChaChaOperationMiddleware)
 app.add_middleware(DrainGateMiddleware)
 app.add_middleware(RequestIDMiddleware)
+# Observe raw Slides disconnects before BaseHTTPMiddleware adds cancellable receive scopes.
+app.add_middleware(SlidesGenerationDisconnectMiddleware)
 
 
 # Register setup UI route conditionally

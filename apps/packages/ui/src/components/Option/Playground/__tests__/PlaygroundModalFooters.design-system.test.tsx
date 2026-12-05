@@ -10,10 +10,8 @@ import {
 } from "../PlaygroundImageGenModal"
 import { PlaygroundMcpSettingsModal } from "../PlaygroundMcpSettingsModal"
 import { PlaygroundRawRequestModal } from "../PlaygroundRawRequestModal"
-import {
-  PlaygroundStartupTemplateModal,
-  type PlaygroundStartupTemplateModalProps
-} from "../PlaygroundStartupTemplateModal"
+import { PlaygroundStartupTemplateModal } from "../PlaygroundStartupTemplateModal"
+import { createStartupTemplateBundle } from "../startup-template-bundles"
 
 type MockInputProps = React.InputHTMLAttributes<HTMLInputElement> & {
   "data-testid"?: string
@@ -351,15 +349,15 @@ describe("Playground modal footers design-system migration", () => {
 
     render(
       <PlaygroundStartupTemplateModal
-        preview={
+        preview={createStartupTemplateBundle(
           {
-            id: "template-1",
+            name: "Guided chat",
             selectedModel: "llama",
             systemPrompt: "",
-            character: { name: "Guide" },
-            ragPinnedResults: []
-          } as NonNullable<PlaygroundStartupTemplateModalProps["preview"]>
-        }
+            character: { id: "guide", name: "Guide" }
+          },
+          { id: "template-1" }
+        )}
         onClose={onClose}
         onDelete={onDelete}
         onApply={onApply}
@@ -370,6 +368,7 @@ describe("Playground modal footers design-system migration", () => {
       />
     )
 
+    expect(screen.getByText("Character: Guide")).toBeInTheDocument()
     const footer = screen.getByTestId("startup-template-preview-modal-footer")
     expect(footer).toHaveAttribute("data-ds-component", "ModalFooter")
 

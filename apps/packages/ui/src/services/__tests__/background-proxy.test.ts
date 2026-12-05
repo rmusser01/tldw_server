@@ -2009,6 +2009,28 @@ describe("background proxy fallback safety", () => {
     expect(body.get("target_voice")).toBeInstanceOf(Blob)
   })
 
+  it("appends the original browser File to direct multipart without extension serialization", async () => {
+    mocks.sendMessage.mockResolvedValue({ ok: true, status: 200, data: { ok: true } })
+    mocks.tldwRequest.mockResolvedValue({ ok: true, status: 200, data: { ok: true } })
+    const { bgUpload } = await importProxy()
+    const directFile = new File(["example"], "scan.pdf", { type: "application/pdf" })
+    const abortSignal = new AbortController().signal
+    await bgUpload({
+      path: "/api/v1/media/ingest/jobs",
+      method: "POST",
+      fileFieldName: "files",
+      directFile,
+      abortSignal,
+      timeoutMs: 20 * 60_000,
+    })
+    expect(mocks.sendMessage).not.toHaveBeenCalled()
+    const request = mocks.tldwRequest.mock.calls[0][0]
+    expect(request).toMatchObject({ abortSignal, timeoutMs: 20 * 60_000 })
+    expect((request.body as FormData).getAll("files")).toEqual([directFile])
+    expect((request.body as FormData).get("files")).toBe(directFile)
+    expect((request.body as FormData).has("file")).toBe(false)
+  })
+
   it("uploads one large file when the canonical multipart field is explicit", async () => {
     mocks.tldwRequest.mockResolvedValue({ ok: true, status: 200, data: { ok: true } })
     const { bgUpload } = await importProxy()
@@ -2799,7 +2821,7 @@ describe("background proxy fallback safety", () => {
       }
       mocks.connect.mockReturnValue(port)
       const fetchSpy = vi.fn(
-        async () =>
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
           new Response(JSON.stringify({ detail }), {
             status: 409,
             headers: { "content-type": "application/json" }
@@ -2827,10 +2849,13 @@ describe("background proxy fallback safety", () => {
           expect(port.postMessage.mock.calls[0]?.[0]).toMatchObject({
             body: { stream: true }
           })
-        } else
+        } else {
+          const body = fetchSpy.mock.calls[0]?.[1]?.body
+          if (typeof body !== "string") throw new Error("Expected a JSON request body")
           expect(
-            JSON.parse(fetchSpy.mock.calls[0]?.[1]?.body as string)
+            JSON.parse(body)
           ).toMatchObject({ stream: true })
+        }
       } finally {
         vi.unstubAllGlobals()
       }
@@ -5008,3 +5033,93 @@ it.each([
   await bgRequest({path: path as `/api/v1/${string}`, method: method as "GET" | "PUT", servicePromptConfig, headers: {"X-TLDW-Expected-User-ID": "7"}, ...(method === "PUT" ? {body: {settings: {authorNote: "explicit"}}} : {})})
   expect(mocks.sendMessage).toHaveBeenCalledWith(expect.objectContaining({payload: expect.objectContaining({path, method, servicePromptConfig})}))
 })
+
+
+describe("classification captured worker scope", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.useRealTimers();
+    mocks.runtimeId = "test-extension";
+    mocks.sendMessage.mockReset();
+    mocks.tldwRequest.mockReset();
+    mocks.getRuntimeSingleUserApiKeyOverride.mockReturnValue(null);
+    mocks.storageGet.mockResolvedValue(null);
+    mocks.sessionStorageGet.mockResolvedValue(null);
+  });
+  const body = {
+    request_id: "0a348e21-7cd9-4ab6-8f22-06665df99685",
+    provider: "llama.cpp",
+    model: "existing-model",
+    criterion: "Flag unpublished access codes.",
+    text: "Fictional sample.",
+  };
+  const config = {
+    serverUrl: "https://original.test",
+    authMode: "single-user" as const,
+    apiKey: "classification-fixture-key",
+  };
+
+  it("classification Stop sends cancellation for the exact authority-checked worker request", async () => {
+    let finish!: (value: unknown) => void;
+    mocks.sendMessage.mockImplementation((message: { type?: string }) => {
+      if (message.type === "tldw:connection-authority")
+        return Promise.resolve({ ok: true, epoch: "checked-epoch" });
+      if (message.type === "tldw:cancel-request")
+        return Promise.resolve({ ok: true, cancelled: true });
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    });
+    const { classifyModeration } = await import("@/services/moderation");
+    const controller = new AbortController();
+    const pending = classifyModeration(body, {
+      configSnapshot: config,
+      abortSignal: controller.signal,
+    });
+    const rejection = expect(pending).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    await vi.waitFor(() =>
+      expect(
+        mocks.sendMessage.mock.calls.some(
+          ([message]) => message.type === "tldw:request",
+        ),
+      ).toBe(true),
+    );
+    const request = mocks.sendMessage.mock.calls.find(
+      ([message]) => message.type === "tldw:request",
+    )![0];
+    expect(request.payload).toMatchObject({
+      expectedConnectionAuthority: expect.any(String),
+      expectedConnectionEpoch: "checked-epoch",
+      requestId: expect.any(String),
+      path: "/api/v1/moderation/classify",
+    });
+    controller.abort();
+    await rejection;
+    expect(mocks.sendMessage).toHaveBeenCalledWith({
+      type: "tldw:cancel-request",
+      payload: { requestId: request.payload.requestId },
+    });
+    finish({ ok: true, status: 200, data: {} });
+    await Promise.resolve();
+    expect(mocks.tldwRequest).not.toHaveBeenCalled();
+  });
+
+  it("classification refuses a changed account before handing any body to the worker", async () => {
+    mocks.sendMessage.mockResolvedValue({ ok: false });
+    const { classifyModeration } = await import("@/services/moderation");
+    await expect(
+      classifyModeration(body, {
+        configSnapshot: config,
+        abortSignal: new AbortController().signal,
+      }),
+    ).rejects.toThrow(/changed|scope/i);
+    expect(
+      mocks.sendMessage.mock.calls.every(
+        ([message]) => message.type === "tldw:connection-authority",
+      ),
+    ).toBe(true);
+    expect(mocks.tldwRequest).not.toHaveBeenCalled();
+  });
+});

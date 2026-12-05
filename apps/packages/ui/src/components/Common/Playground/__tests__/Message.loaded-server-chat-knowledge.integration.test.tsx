@@ -24,6 +24,7 @@ import { useComposerEvents } from "@/hooks/useComposerEvents"
 import { useStoreMessageOption } from "@/store/option"
 import type {
   HistoryNodeV1,
+  HistorySelectedContentV1,
   HistorySelectionCaptureV1
 } from "@/types/history-selection"
 import { formatSelectedHistory } from "@/db/dexie/helpers"
@@ -33,6 +34,8 @@ import { SidePanelBody } from "@/components/Sidepanel/Chat/body"
 import { FeedbackButtons } from "@/components/Sidepanel/Chat/FeedbackButtons"
 
 const saveChatKnowledgeMock = vi.hoisted(() => vi.fn(async () => undefined))
+const createNoteMock = vi.hoisted(() => vi.fn(async (_content: string, _metadata: unknown): Promise<{ id: number }> => ({ id: 41 })))
+const capabilityState = vi.hoisted(() => ({ hasNotes: true }))
 const messageApiMock = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -45,7 +48,8 @@ const chatState = vi.hoisted(() => ({
   processing: false,
   deleteMessage: vi.fn(async (_index: number) => true),
   stopStreamingRequest: vi.fn(),
-  toggleMessagePinned: vi.fn()
+  toggleMessagePinned: vi.fn(),
+  temporary: false
 }))
 const actionPresentation = vi.hoisted(() => ({ mode: "pro", realPopover: false, userBubble: false }))
 const researchState = vi.hoisted(() => ({ runs: [] as unknown[] }))
@@ -103,7 +107,7 @@ vi.mock("@/hooks/useServerCapabilities", () => ({
   useServerCapabilities: () => ({
     capabilities: {
       hasChatKnowledgeSave: true,
-      hasNotes: true,
+      hasNotes: capabilityState.hasNotes,
       hasFlashcards: true,
       hasFeedbackExplicit: true,
       hasFeedbackImplicit: false
@@ -146,7 +150,8 @@ vi.mock("@/hooks/useTldwAudioStatus", () => ({
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     initialize: vi.fn(async () => undefined),
-    saveChatKnowledge: saveChatKnowledgeMock
+    saveChatKnowledge: saveChatKnowledgeMock,
+    createNote: createNoteMock
   }
 }))
 
@@ -238,7 +243,9 @@ const node = (
 })
 
 /** A server chat opened from the sidebar, as captured by POST /api/v1/chat/conversations/{id}/history/selection. */
-const loadedServerChatCapture = (): HistorySelectionCaptureV1 => {
+const loadedServerChatCapture = (
+  assistantMetadata: HistorySelectedContentV1["extra_metadata"] = null
+): HistorySelectionCaptureV1 => {
   const nodes = [
     node(USER_ID, null, "user"),
     node(ASSISTANT_ID, USER_ID, "assistant")
@@ -258,7 +265,7 @@ const loadedServerChatCapture = (): HistorySelectionCaptureV1 => {
     rows: nodes,
     selected_content: [
       { id: USER_ID, revision: `digest-${USER_ID}`, message: "How do I undo a rebase?", images: [], tool_calls: null, extra_metadata: null },
-      { id: ASSISTANT_ID, revision: `digest-${ASSISTANT_ID}`, message: ANSWER, images: [], tool_calls: null, extra_metadata: null }
+      { id: ASSISTANT_ID, revision: `digest-${ASSISTANT_ID}`, message: ANSWER, images: [], tool_calls: null, extra_metadata: assistantMetadata }
     ],
     view: {
       view_session_id: "view-7",
@@ -290,7 +297,7 @@ const loadedChatHookState = () => ({
   stopStreamingRequest: chatState.stopStreamingRequest,
   ttsEnabled: false,
   actionInfo: null,
-  temporaryChat: false,
+  temporaryChat: chatState.temporary,
   historyId: "history-7",
   serverChatId: SERVER_CHAT_ID,
   serverChatCharacterId: null,
@@ -372,8 +379,7 @@ describe.each(surfaces)("$surface on a loaded server chat (XP-02, #3109)", { tim
   })
 
   it.each(["stopped", "interrupted"])("B02 shows %s canonical partial status on a reloaded selected reply", async (status) => {
-    const capture = loadedServerChatCapture()
-    capture.selected_content.find(row => row.id === ASSISTANT_ID)!.extra_metadata = { generation_status: status }
+    const capture = loadedServerChatCapture({ generation_status: status })
     chatState.messages = formatSelectedHistory(capture).messages
     renderChat()
 
@@ -395,8 +401,8 @@ describe.each(surfaces)("$surface on a loaded server chat (XP-02, #3109)", { tim
     const assistant = messageCard("assistant")
 
     openMoreActions(assistant)
-    expect(within(assistant).getByRole("button", { name: "Save to Flashcards" })).toBeInTheDocument()
-    fireEvent.click(within(assistant).getByRole("button", { name: "Save to Notes" }))
+    expect(within(assistant).getByRole("menuitem", { name: "Save to Flashcards" })).toBeInTheDocument()
+    fireEvent.click(within(assistant).getByRole("menuitem", { name: "Save to Notes" }))
 
     // conversation_id + message_id are what the note's back-link points at.
     await waitFor(() =>
@@ -428,13 +434,115 @@ describe.each(surfaces)("$surface on a loaded server chat (XP-02, #3109)", { tim
 
     if (pinsMessages) {
       openMoreActions(user)
-      fireEvent.click(within(user).getByRole("button", { name: "Pin" }))
+      fireEvent.click(within(user).getByRole("menuitem", { name: "Pin" }))
       expect(chatState.toggleMessagePinned).toHaveBeenCalledWith(0)
     }
     expect(user).toHaveAttribute("data-server-message-id", USER_ID)
   })
 })
 
+
+// XP-01 (#3101), decision [5]: a temporary chat's answer can be saved to
+// Notes. The server can't link it to a saved message, so it becomes a plain
+// note with a short provenance line and the "from-chat" tag.
+describe.each(surfaces)("$surface Save to Notes in a temporary chat (XP-01)", { timeout: 20_000 }, ({ renderChat }) => {
+  beforeEach(() => {
+    chatState.messages = formatSelectedHistory(loadedServerChatCapture()).messages
+    chatState.temporary = true
+    saveChatKnowledgeMock.mockClear()
+    createNoteMock.mockClear()
+    messageApiMock.success.mockClear()
+    messageApiMock.error.mockClear()
+  })
+  afterEach(() => {
+    chatState.temporary = false
+  })
+
+  it("offers Save to Notes and saves the answer as a tagged note", async () => {
+    renderChat()
+    const assistant = messageCard("assistant")
+    openMoreActions(assistant)
+    expect(within(assistant).queryByRole("menuitem", { name: "Save to Flashcards" })).toBeNull()
+    fireEvent.click(within(assistant).getByRole("menuitem", { name: "Save to Notes" }))
+
+    await waitFor(() => expect(createNoteMock).toHaveBeenCalledOnce())
+    const [content, metadata] = createNoteMock.mock.calls[0] as unknown as [string, { title: string; keywords: string[] }]
+    expect(content.startsWith(ANSWER)).toBe(true)
+    expect(content).toContain("Saved from a temporary chat")
+    expect(metadata.keywords).toEqual(["from-chat"])
+    expect(metadata.title).toBe("How do I undo a rebase?")
+    expect(saveChatKnowledgeMock).not.toHaveBeenCalled()
+    // The toast offers the new note (review fix): its id is what createNote returned.
+    await waitFor(() => expect(messageApiMock.success).toHaveBeenCalledOnce())
+    const toast = (messageApiMock.success.mock.calls[0] as unknown as [{ content: React.ReactNode }])[0]
+    const rendered = render(<>{toast.content}</>)
+    expect(within(rendered.container).getByText(/Saved to Notes/)).toBeInTheDocument()
+    expect(within(rendered.container).getByRole("link", { name: "Open note" })).toHaveAttribute("href", "/notes?note=41")
+  })
+
+  it("says why a save failed and keeps the answer", async () => {
+    createNoteMock.mockRejectedValueOnce(new Error("Notes storage is full"))
+    renderChat()
+    const assistant = messageCard("assistant")
+    openMoreActions(assistant)
+    fireEvent.click(within(assistant).getByRole("menuitem", { name: "Save to Notes" }))
+    await waitFor(() => expect(messageApiMock.error).toHaveBeenCalledWith("Notes storage is full"))
+    expect(messageApiMock.success).not.toHaveBeenCalled()
+    expect(assistant).toHaveTextContent(ANSWER)
+  })
+
+  it("shows Save to Notes disabled, with the reason, when the server has no Notes", () => {
+    capabilityState.hasNotes = false
+    try {
+      renderChat()
+      const assistant = messageCard("assistant")
+      openMoreActions(assistant)
+      const item = within(assistant).getByRole("menuitem", { name: "Save to Notes" })
+      expect(item).toHaveAttribute("aria-disabled", "true")
+      expect(within(assistant).getByText("Notes isn't available on this server.")).toBeInTheDocument()
+      fireEvent.click(item)
+      expect(createNoteMock).not.toHaveBeenCalled()
+    } finally {
+      capabilityState.hasNotes = true
+    }
+  })
+})
+
+describe("message Copy feedback (G17)", () => {
+  const props: React.ComponentProps<typeof PlaygroundMessage> = {
+    isBot: true, name: "Persona", message: ANSWER, isProcessing: false, isStreaming: false,
+    onEditFormSubmit: vi.fn(), onRegenerate: vi.fn(), currentMessageIndex: 1, totalMessages: 2,
+    conversationInstanceId: SERVER_CHAT_ID
+  }
+
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+  const setClipboard = (writeText: unknown) =>
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+  afterEach(() => {
+    if (original) Object.defineProperty(navigator, "clipboard", original)
+    else Reflect.deleteProperty(navigator, "clipboard")
+  })
+
+  it("announces Copied next to the Copy button once the reply is on the clipboard", async () => {
+    const copy = vi.fn().mockResolvedValue(undefined)
+    setClipboard(copy)
+    render(<PlaygroundMessage {...props} />)
+    const button = screen.getByRole("button", { name: "copyToClipboard" })
+    fireEvent.click(button)
+    const copied = await screen.findByText("Copied")
+    expect(copy).toHaveBeenCalledWith(ANSWER)
+    expect(copied.closest('[role="status"]')).not.toBeNull()
+    expect(button).not.toContainElement(copied)
+  })
+
+  it("says the copy failed instead of confirming it", async () => {
+    setClipboard(vi.fn().mockRejectedValue(new Error("Denied")))
+    render(<PlaygroundMessage {...props} />)
+    fireEvent.click(screen.getByRole("button", { name: "copyToClipboard" }))
+    expect(await screen.findByText("Couldn't copy")).toBeInTheDocument()
+    expect(screen.queryByText("Copied")).toBeNull()
+  })
+})
 
 describe("rendered research actions after a parent or policy change", () => {
   beforeEach(() => {
@@ -637,7 +745,7 @@ describe.each(surfaces)(
         const view = renderChat()
         openMoreActions(messageCard("assistant"))
         fireEvent.click(
-          within(messageCard("assistant")).getByRole("button", {
+          within(messageCard("assistant")).getByRole("menuitem", {
             name: "Delete"
           })
         )
@@ -652,7 +760,7 @@ describe.each(surfaces)(
         messageApiMock.success.mockClear()
         openMoreActions(messageCard("assistant"))
         fireEvent.click(
-          within(messageCard("assistant")).getByRole("button", {
+          within(messageCard("assistant")).getByRole("menuitem", {
             name: "Delete"
           })
         )
@@ -858,7 +966,8 @@ describe("TASK-13279 Casual last-reply action reachability", { timeout: 20_000 }
     await user.keyboard("{Enter}")
     const menu = await activeMenu()
     expect(menu.closest("#tldw-portal-root")).not.toBeNull()
-    const actions = within(menu).getAllByRole("button")
+    // The reply's overflow is a menu (AX-02); the user bubble's is a toolbar.
+    const actions = within(menu).getAllByRole(role === "assistant" ? "menuitem" : "button")
       .filter(button => !(button as HTMLButtonElement).disabled)
     expect(actions.length).toBeGreaterThanOrEqual(2)
     return { user, trigger, menu, actions }
@@ -932,7 +1041,7 @@ describe("TASK-13279 Casual last-reply action reachability", { timeout: 20_000 }
       const card = messageCard("assistant")
       expect(within(card).getAllByRole("button", { name: "More actions", hidden: true })).toHaveLength(1)
       fireEvent.click(within(card).getByRole("button", { name: "More actions" }))
-      expect(within(await activeMenu()).getByRole("button", { name: "Save to Notes" })).toBeVisible()
+      expect(within(await activeMenu()).getByRole("menuitem", { name: "Save to Notes" })).toBeVisible()
     })
 
     it(`${surface} keeps older assistant overflow reachable while primary actions remain hover-revealed`, async () => {
@@ -942,7 +1051,7 @@ describe("TASK-13279 Casual last-reply action reachability", { timeout: 20_000 }
       const older = messageCard("assistant")
       expect(within(older).queryByRole("button", { name: "copyToClipboard" })).toBeNull()
       fireEvent.click(within(older).getByRole("button", { name: "More actions" }))
-      expect(within(await activeMenu()).getByRole("button", { name: "Save to Notes" })).toBeVisible()
+      expect(within(await activeMenu()).getByRole("menuitem", { name: "Save to Notes" })).toBeVisible()
     })
 
     it(`${surface} opens an older user bubble's real actions with the keyboard`, async () => {
@@ -964,12 +1073,18 @@ describe("TASK-13279 Casual last-reply action reachability", { timeout: 20_000 }
         await waitFor(() => expect(actions[0]).toHaveFocus())
       })
 
-      it(`${surface} ${role} Tab reaches the next real overflow action before later composer controls`, async () => {
-        const { user, actions } = await openKeyboardMenu(renderChat, role)
+      it(`${surface} ${role} Tab ${role === "assistant" ? "closes the menu onto its trigger" : "reaches the next real overflow action"} before later composer controls`, async () => {
+        const { user, trigger, menu, actions } = await openKeyboardMenu(renderChat, role)
         // Qualify Tab independently of the first-focus assertion above.
         actions[0].focus()
         await user.tab()
-        expect(actions[1]).toHaveFocus()
+        if (role === "assistant") {
+          // The reply's overflow is a menu: Tab leaves it (AX-02).
+          await expectClosedMenu(menu)
+          expect(trigger).toHaveFocus()
+        } else {
+          expect(actions[1]).toHaveFocus()
+        }
         expect(screen.getByRole("textbox", { name: "Later composer input" })).not.toHaveFocus()
       })
 
@@ -986,7 +1101,7 @@ describe("TASK-13279 Casual last-reply action reachability", { timeout: 20_000 }
         const { user, trigger, menu } = await openKeyboardMenu(renderChat, role)
         const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined)
         try {
-          const action = within(menu).getByRole("button", {
+          const action = within(menu).getByRole(role === "assistant" ? "menuitem" : "button", {
             name: role === "assistant" ? "Save to Notes" : "copyToClipboard"
           })
           action.focus()
@@ -1040,7 +1155,7 @@ describe("TASK-13279 Casual last-reply action reachability", { timeout: 20_000 }
     it.each(["Save to Notes", "Save to Flashcards", "Delete"])(`${surface} gives real secondary action %s a 44px menu row`, async name => {
       renderChat()
       fireEvent.click(within(messageCard("assistant")).getByRole("button", { name: "More actions" }))
-      const button = within(await activeMenu()).getByRole("button", { name })
+      const button = within(await activeMenu()).getByRole("menuitem", { name })
       expect(button).toBeVisible()
       for (const client of ["tldw-frontend", "extension"]) {
         for (const viewport of [320, 1280]) {

@@ -1,13 +1,16 @@
-from pathlib import Path
 import hmac
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
+from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.Personalization import companion_activity as companion_activity_module
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     build_note_bulk_import_activity,
@@ -35,8 +38,6 @@ from tldw_Server_API.app.core.Personalization.companion_user_ids import (
     resolve_companion_storage_user_id,
     resolve_legacy_companion_storage_user_ids,
 )
-from tldw_Server_API.app.core.config import settings
-
 
 pytestmark = pytest.mark.unit
 
@@ -357,80 +358,36 @@ def test_insert_companion_activity_events_bulk_keeps_unique_rows_when_one_confli
     assert source_ids == {"n1", "n2"}
 
 
-def test_insert_companion_activity_events_bulk_keeps_unique_rows_when_conflict_appears_at_insert_time(
-    companion_db_env,
-    monkeypatch,
-):
+def test_concurrent_companion_bulk_writers_keep_unique_events(companion_db_env):
     user_id = "77-bulk-race"
-    db = PersonalizationDB(str(DatabasePaths.get_personalization_db_path(user_id)))
+    path = DatabasePaths.get_personalization_db_path(user_id)
+    db = PersonalizationDB.for_path(path)
     db.update_profile(user_id, enabled=1)
-    real_connect = db._connect
+    start = Barrier(2)
 
-    class _RaceInjectingConnection:
-        def __init__(self, inner: sqlite3.Connection) -> None:
-            self._inner = inner
-            self._injected = False
-
-        def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
-            normalized_sql = " ".join(sql.split()).upper()
-            if (
-                normalized_sql.startswith("INSERT")
-                and "COMPANION_ACTIVITY_EVENTS" in normalized_sql
-                and len(params) >= 7
-                and str(params[6]) == "notes.create:n1"
-                and not self._injected
-            ):
-                self._injected = True
-                competing = sqlite3.connect(db.db_path, timeout=10, isolation_level=None)
-                try:
-                    competing.execute("PRAGMA journal_mode=WAL")
-                    competing.execute("PRAGMA foreign_keys=ON")
-                    competing.execute("PRAGMA busy_timeout=5000")
-                    competing.execute(sql, params)
-                    competing.commit()
-                finally:
-                    competing.close()
-            return self._inner.execute(sql, params)
-
-        def executemany(self, sql: str, seq_of_params: Any) -> Any:
-            for row in seq_of_params:
-                self.execute(sql, row)
-            return None
-
-        def __getattr__(self, name: str) -> Any:
-            return getattr(self._inner, name)
-
-    monkeypatch.setattr(db, "_connect", lambda: _RaceInjectingConnection(real_connect()))
-
-    inserted = db.insert_companion_activity_events_bulk(
-        user_id=user_id,
-        events=[
+    def capture(unique_id):
+        writer = PersonalizationDB.for_path(path)
+        events = [
             {
                 "event_type": "note_created",
                 "source_type": "note",
-                "source_id": "n1",
+                "source_id": source_id,
                 "surface": "api.notes.import",
-                "dedupe_key": "notes.create:n1",
-                "provenance": {"capture_mode": "explicit"},
-                "metadata": {"title": "Conflicted"},
-            },
-            {
-                "event_type": "note_created",
-                "source_type": "note",
-                "source_id": "n2",
-                "surface": "api.notes.import",
-                "dedupe_key": "notes.create:n2",
-                "provenance": {"capture_mode": "explicit"},
-                "metadata": {"title": "Fresh"},
-            },
-        ],
-    )
+                "dedupe_key": f"notes.create:{source_id}",
+            }
+            for source_id in ("shared", unique_id)
+        ]
+        start.wait(timeout=5)
+        return writer.insert_companion_activity_events_bulk(user_id=user_id, events=events)
 
-    assert len(inserted) == 1
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        captures = [pool.submit(capture, unique_id) for unique_id in ("first", "second")]
+        inserted = [result.result(timeout=10) for result in captures]
+    assert sorted(map(len, inserted)) == [1, 2]
     rows, total = db.list_companion_activity_events(user_id, limit=10)
-    assert total == 2
-    source_ids = {row["source_id"] for row in rows}
-    assert source_ids == {"n1", "n2"}
+    assert total == 3
+    assert {row["id"] for row in rows} == set(inserted[0] + inserted[1])
+    assert {row["source_id"] for row in rows} == {"shared", "first", "second"}
 
 
 def test_record_companion_activity_capture_skip_log_omits_exception_text(monkeypatch):

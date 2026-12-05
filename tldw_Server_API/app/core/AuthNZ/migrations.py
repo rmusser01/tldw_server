@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.AuthNZ.sqlite_profile_version_schema import (
     rebuild_sqlite_users_with_profile_version,
     validate_sqlite_profile_version_readiness,
 )
+from tldw_Server_API.app.core.config_sections.redis import redis_url_env
 from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     create_sqlite_sessions_table,
     ensure_sqlite_session_last_activity,
@@ -388,12 +389,7 @@ def rollback_003_drop_api_keys_table(conn: sqlite3.Connection) -> None:
     logger.info("Rollback 003: Dropped api_keys table")
 
 
-def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:
-    """Create tables for enhanced authentication features"""
-    logger.info("Migration 011: START enhanced auth tables + uuid")
-
-    # Password reset tokens table
-    conn.execute("""
+_PASSWORD_RESET_TOKENS_TABLE_SQL = """
         CREATE TABLE IF NOT EXISTS password_reset_tokens (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
@@ -404,7 +400,15 @@ def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )
-    """)
+    """
+
+
+def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:
+    """Create tables for enhanced authentication features"""
+    logger.info("Migration 011: START enhanced auth tables + uuid")
+
+    # Password reset tokens table
+    conn.execute(_PASSWORD_RESET_TOKENS_TABLE_SQL)
     # Harmonize legacy column name 'token' -> ensure 'token_hash' exists
     try:
         cur = conn.execute("PRAGMA table_info(password_reset_tokens)")
@@ -6126,6 +6130,22 @@ def rollback_077_drop_sharing_tables(conn: sqlite3.Connection) -> None:
 # Migration Registry
 #
 
+def _mcp_hub_initial_migrations() -> list[Migration]:
+    """Create the initial Hub schema registrations without sharing mutable migration objects."""
+    return [
+        Migration(
+            55,
+            "Create MCP Hub tables",
+            migration_055_create_mcp_hub_tables,
+        ),
+        Migration(
+            56,
+            "Create MCP Hub policy tables",
+            migration_056_create_mcp_hub_policy_tables,
+        ),
+    ]
+
+
 def get_authnz_migrations() -> list[Migration]:
     """Get all AuthNZ migrations in order"""
     return [
@@ -6314,16 +6334,7 @@ def get_authnz_migrations() -> list[Migration]:
             "Add llm_usage_log router analytics columns and indexes",
             migration_054_add_llm_usage_log_router_analytics_columns,
         ),
-        Migration(
-            55,
-            "Create MCP Hub tables",
-            migration_055_create_mcp_hub_tables,
-        ),
-        Migration(
-            56,
-            "Create MCP Hub policy tables",
-            migration_056_create_mcp_hub_policy_tables,
-        ),
+        *_mcp_hub_initial_migrations(),
         Migration(
             57,
             "Add consumable MCP approval decision columns",
@@ -6567,7 +6578,100 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(102, "Add native retained chat quota reservations", migration_102_native_chat_quota_reservations),
         Migration(103, "Seed Notes graph semantic management permission", migration_103_seed_notes_graph_semantic_manage_permission),
         Migration(104, "Add llm_usage_log.credential_source", migration_104_add_llm_usage_log_credential_source),
+        Migration(105, "Create durable provider usage reservations", migration_105_create_provider_usage_reservations),
+        Migration(
+            106,
+            "Persist external MCP discovery outcomes",
+            migration_106_add_mcp_external_discovery_state,
+        ),
+        Migration(107, "Add llm_provider_overrides.denied_models", migration_107_add_override_denied_models),
+        Migration(108, "Add users.previous_email and users.email_changed_at", migration_108_add_users_email_change_columns),
+        Migration(109, "Add account security lock columns", migration_109_add_account_lock_columns),
+        Migration(110, "Rebuild password_reset_tokens with token_hash", migration_110_rebuild_password_reset_tokens),
+        Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
     ]
+
+
+def migration_111_create_share_library_links(conn: sqlite3.Connection) -> None:
+    """Add recipient library links without changing existing workspace share IDs."""
+    from .share_library_schema import create_share_library_links
+
+    create_share_library_links(conn)
+
+
+def migration_110_rebuild_password_reset_tokens(conn: sqlite3.Connection) -> None:
+    """Rebuild a ``password_reset_tokens`` table that lacks ``token_hash`` (TASK-15678).
+
+    The packaged schema created the table with ``token`` only; rows without ``token_hash`` can never be
+    redeemed, so they are dropped with the table.
+    """
+    if not _sqlite_table_exists(conn, "password_reset_tokens"):
+        logger.info("Migration 110: password_reset_tokens table not present; skipping")
+        return
+    if "token_hash" not in {str(row[1]) for row in conn.execute("PRAGMA table_info(password_reset_tokens)")}:
+        dropped = conn.execute("SELECT COUNT(*) FROM password_reset_tokens").fetchone()[0]
+        conn.execute("DROP TABLE password_reset_tokens")
+        conn.execute(_PASSWORD_RESET_TOKENS_TABLE_SQL)
+        logger.info("Migration 110: rebuilt password_reset_tokens; dropped {} row(s) without token_hash", dropped)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_reset_tokens_hash ON password_reset_tokens(token_hash)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens(user_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_expires_at ON password_reset_tokens(expires_at)")
+
+
+def migration_109_add_account_lock_columns(conn: sqlite3.Connection) -> None:
+    """Add the account-lock columns: ``users.security_locked_at``, ``users.credentials_valid_after``, ``api_keys.suspended_at`` (TASK-15679)."""
+    for table, columns in (
+        ("users", ("security_locked_at", "credentials_valid_after")),
+        ("api_keys", ("suspended_at",)),
+    ):
+        if not _sqlite_table_exists(conn, table):
+            logger.info(f"Migration 109: {table} table not present; skipping")
+            continue
+        present = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for column in columns:
+            if column not in present:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TIMESTAMP")
+    logger.info("Migration 109: Added account lock columns")
+
+
+def migration_108_add_users_email_change_columns(conn: sqlite3.Connection) -> None:
+    """Add ``users.previous_email`` and ``users.email_changed_at`` for self-service email changes (TASK-15640)."""
+    if not _sqlite_table_exists(conn, "users"):
+        logger.info("Migration 108: users table not present; skipping")
+        return
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+    if "previous_email" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN previous_email TEXT")
+    if "email_changed_at" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN email_changed_at TIMESTAMP")
+    logger.info("Migration 108: Added users.previous_email and users.email_changed_at")
+
+
+def migration_107_add_override_denied_models(conn: sqlite3.Connection) -> None:
+    """Add ``llm_provider_overrides.denied_models``: models the admin refuses on every key (TASK-15582)."""
+    if not _sqlite_table_exists(conn, "llm_provider_overrides"):
+        logger.info("Migration 107: llm_provider_overrides table not present; skipping")
+        return
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(llm_provider_overrides)").fetchall()}
+    if "denied_models" not in columns:
+        conn.execute("ALTER TABLE llm_provider_overrides ADD COLUMN denied_models TEXT")
+    logger.info("Migration 107: Added llm_provider_overrides.denied_models")
+
+
+def migration_106_add_mcp_external_discovery_state(conn: sqlite3.Connection) -> None:
+    """Retain discovery outcomes independently of the server configuration revision."""
+    # Earlier accepted candidates recorded discovery as 104 before upstream usage attribution 104.
+    migration_104_add_llm_usage_log_credential_source(conn)
+    if not _sqlite_table_exists(conn, "mcp_external_servers"):
+        return
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(mcp_external_servers)")}
+    for column, declaration in (
+        ("last_discovery_at", "TIMESTAMP"),
+        ("last_successful_discovery_at", "TIMESTAMP"),
+        ("last_error_category", "TEXT"),
+    ):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE mcp_external_servers ADD COLUMN {column} {declaration}")
 
 
 def migration_097_backfill_user_uuid(conn: sqlite3.Connection) -> None:
@@ -6723,6 +6827,89 @@ def migration_104_add_llm_usage_log_credential_source(conn: sqlite3.Connection) 
     if "credential_source" not in columns:
         conn.execute("ALTER TABLE llm_usage_log ADD COLUMN credential_source TEXT")
     logger.info("Migration 104: Added llm_usage_log.credential_source")
+def migration_105_create_provider_usage_reservations(conn: sqlite3.Connection) -> None:
+    """Add conservative MCP accounting anchors; any DDL failure aborts migration."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS provider_usage_scope_locks (
+            billing_scope_type TEXT NOT NULL CHECK (billing_scope_type IN ('user', 'team', 'org')),
+            billing_scope_id INTEGER NOT NULL CHECK (typeof(billing_scope_id) = 'integer' AND billing_scope_id > 0),
+            PRIMARY KEY (billing_scope_type, billing_scope_id)
+        )
+        """
+    )
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS provider_usage_reservations (
+            execution_id TEXT PRIMARY KEY NOT NULL CHECK (
+                length(execution_id) = 36 AND execution_id = lower(execution_id)
+                AND execution_id NOT GLOB '*[^0-9a-f-]*'
+                AND length(replace(execution_id, '-', '')) = 32
+                AND substr(execution_id, 9, 1) = '-' AND substr(execution_id, 14, 1) = '-'
+                AND substr(execution_id, 19, 1) = '-' AND substr(execution_id, 24, 1) = '-'
+                AND substr(execution_id, 15, 1) = '4' AND substr(execution_id, 20, 1) IN ('8', '9', 'a', 'b')
+            ),
+            insertion_owner TEXT,
+            user_id INTEGER NOT NULL CHECK (typeof(user_id) = 'integer' AND user_id > 0),
+            active_team_id INTEGER CHECK (active_team_id IS NULL OR (typeof(active_team_id) = 'integer' AND active_team_id > 0)),
+            active_organization_id INTEGER CHECK (active_organization_id IS NULL OR (typeof(active_organization_id) = 'integer' AND active_organization_id > 0)),
+            billing_scope_type TEXT NOT NULL CHECK (billing_scope_type IN ('user', 'team', 'org')),
+            billing_scope_id INTEGER NOT NULL CHECK (typeof(billing_scope_id) = 'integer' AND billing_scope_id > 0),
+            provider TEXT NOT NULL CHECK (length(trim(provider)) > 0),
+            model TEXT NOT NULL CHECK (length(trim(model)) > 0),
+            reserved_input_tokens INTEGER NOT NULL CHECK (typeof(reserved_input_tokens) = 'integer' AND reserved_input_tokens >= 0),
+            reserved_output_tokens INTEGER NOT NULL CHECK (typeof(reserved_output_tokens) = 'integer' AND reserved_output_tokens >= 0),
+            reserved_cost_units INTEGER NOT NULL CHECK (typeof(reserved_cost_units) = 'integer' AND reserved_cost_units >= 0),
+            credential_source TEXT CHECK (credential_source IS NULL OR credential_source IN ('user', 'team', 'org', 'server_default', 'user_unmetered')),
+            actual_input_tokens INTEGER CHECK (actual_input_tokens IS NULL OR (typeof(actual_input_tokens) = 'integer' AND actual_input_tokens BETWEEN 0 AND reserved_input_tokens)),
+            actual_output_tokens INTEGER CHECK (actual_output_tokens IS NULL OR (typeof(actual_output_tokens) = 'integer' AND actual_output_tokens BETWEEN 0 AND reserved_output_tokens)),
+            actual_cost_units INTEGER CHECK (actual_cost_units IS NULL OR (typeof(actual_cost_units) = 'integer' AND actual_cost_units BETWEEN 0 AND reserved_cost_units)),
+            state TEXT NOT NULL CHECK (state IN ('reserved', 'dispatched', 'ambiguous', 'reconciled', 'released')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            dispatched_at TEXT,
+            resolved_at TEXT,
+            CHECK (reserved_input_tokens <= 9223372036854775807 - reserved_output_tokens),
+            CHECK (
+                (active_organization_id IS NOT NULL AND billing_scope_type = 'org' AND billing_scope_id = active_organization_id)
+                OR (active_organization_id IS NULL AND active_team_id IS NOT NULL AND billing_scope_type = 'team' AND billing_scope_id = active_team_id)
+                OR (active_organization_id IS NULL AND active_team_id IS NULL AND billing_scope_type = 'user' AND billing_scope_id = user_id)
+            ),
+            CHECK (
+                (state = 'reconciled' AND actual_input_tokens IS NOT NULL AND actual_output_tokens IS NOT NULL AND actual_cost_units IS NOT NULL)
+                OR (state != 'reconciled' AND actual_input_tokens IS NULL AND actual_output_tokens IS NULL AND actual_cost_units IS NULL)
+            ),
+            CHECK ((state IN ('released', 'reconciled') AND resolved_at IS NOT NULL) OR (state NOT IN ('released', 'reconciled') AND resolved_at IS NULL)),
+            CHECK ((state IN ('reserved', 'released') AND dispatched_at IS NULL) OR (state NOT IN ('reserved', 'released') AND dispatched_at IS NOT NULL))
+        )
+        """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_provider_usage_reservations_scope "
+        "ON provider_usage_reservations(billing_scope_type, billing_scope_id, state)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_provider_usage_reservations_user_state "
+        "ON provider_usage_reservations(user_id, state)"
+    )
+    reservation_columns = {row[1] for row in conn.execute("PRAGMA table_info(provider_usage_reservations)")}
+    if "insertion_owner" not in reservation_columns:
+        conn.execute("ALTER TABLE provider_usage_reservations ADD COLUMN insertion_owner TEXT")
+    if "credential_source" not in reservation_columns:
+        conn.execute(
+            "ALTER TABLE provider_usage_reservations ADD COLUMN credential_source TEXT "
+            "CHECK (credential_source IS NULL OR credential_source IN "
+            "('user', 'team', 'org', 'server_default', 'user_unmetered'))"
+        )
+    if not _sqlite_table_exists(conn, "llm_usage_log"):
+        logger.info("Migration 105: optional llm_usage_log is absent; accounting remains unavailable")
+        return
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(llm_usage_log)")}
+    if "billing_org_id" not in columns:
+        conn.execute("ALTER TABLE llm_usage_log ADD COLUMN billing_org_id INTEGER")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_usage_mcp_execution "
+        "ON llm_usage_log(request_id) "
+        "WHERE operation = 'mcp_model_completion' AND request_id IS NOT NULL"
+    )
 
 
 def apply_authnz_migrations(db_path: Path, target_version: int = None) -> None:
@@ -6733,9 +6920,8 @@ def apply_authnz_migrations(db_path: Path, target_version: int = None) -> None:
         db_path: Path to the database file
         target_version: Target migration version (None = latest)
     """
-    import os as _os
 
-    redis_url = _os.getenv("REDIS_URL")
+    redis_url = redis_url_env()
     lock_dir = str(Path(db_path).parent) if db_path else None
 
     with acquire_migration_lock(

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { JobsTab } from "../JobsTab"
 
@@ -38,15 +39,10 @@ const setViewport = (width: number) => {
   })
 }
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-      if (typeof defaultValue !== "string") return _key
-      if (!options) return defaultValue
-      return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options[token] ?? ""))
-    }
-  })
-}))
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return { useTranslation: () => ({ t: watchlistsT }) }
+})
 
 vi.mock("antd", () => {
   const Button = ({ children, icon, onClick, loading, disabled, danger: _danger, ...rest }: any) => (
@@ -235,7 +231,7 @@ describe("JobsTab constrained management", () => {
     expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Add Monitor" })).toBeInTheDocument()
 
-    const card = screen.getByTestId("watchlists-job-card-41")
+    const card = await screen.findByTestId("watchlists-job-card-41")
     expect(within(card).getByText("Healthcare ransomware monitor")).toBeInTheDocument()
     expect(within(card).getByText("Daily healthcare ransomware scan")).toBeInTheDocument()
     expect(within(card).getByText("0 9 * * *")).toBeInTheDocument()

@@ -75,10 +75,6 @@ _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS = (
 )
 
 
-def _in_test_mode() -> bool:
-    return _is_test_mode()
-
-
 async def _close_response(resp: Any) -> None:
     if resp is None:
         return
@@ -296,7 +292,7 @@ async def fetch_rss_items(urls: list[str], *, limit: int = 10, tenant_id: str = 
         return []
 
     # Offline mode for unit tests
-    if _in_test_mode():
+    if _is_test_mode():
         return [{"title": "Test Item", "url": "https://example.com/x", "summary": "Test", "published": None}][:limit]
 
     try:
@@ -373,7 +369,7 @@ async def fetch_site_top_links(base_url: str, *, top_n: int = 10, method: str = 
     if top_n <= 0:
         return []
 
-    if _in_test_mode():
+    if _is_test_mode():
         # Provide stable deterministic links
         return [base_url] * min(top_n, 3)
 
@@ -508,7 +504,7 @@ async def fetch_site_items_with_rules(
     if max_pages is None or max_pages < 1:
         max_pages = 1
 
-    if _in_test_mode():
+    if _is_test_mode():
         max_items = limit if limit is not None else 3
         max_items = min(max_items, 5)
         samples: list[dict[str, Any]] = []
@@ -605,6 +601,37 @@ async def fetch_site_items_with_rules(
     return collected
 
 
+_FEED_LINK_TYPES = {"application/rss+xml", "application/atom+xml"}
+_MAX_FEED_LINKS = 5
+
+
+def discover_feed_links(page_html: str, base_url: str) -> list[str]:
+    """Return the RSS/Atom feeds a web page advertises in its <link rel="alternate"> tags."""
+    if not page_html.strip():
+        return []
+    try:
+        document = html.fromstring(page_html)
+    except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug(f"discover_feed_links could not parse page: {type(exc).__name__}")
+        return []
+    links: list[str] = []
+    for node in document.iter("link"):
+        rel = str(node.get("rel") or "").lower().split()
+        link_type = str(node.get("type") or "").split(";")[0].strip().lower()
+        href = str(node.get("href") or "").strip()
+        if "alternate" not in rel or link_type not in _FEED_LINK_TYPES or not href:
+            continue
+        feed_url = urljoin(base_url, href)
+        if feed_url.startswith(("http://", "https://")) and feed_url not in links:
+            links.append(feed_url)
+    return links[:_MAX_FEED_LINKS]
+
+
+def _looks_like_web_page(text: str) -> bool:
+    start = text.lstrip()[:500].lower()
+    return start.startswith("<!doctype html") or "<html" in start
+
+
 async def fetch_rss_feed(
     url: str,
     *,
@@ -694,7 +721,13 @@ async def fetch_rss_feed(
         try:
             root = ET.fromstring(text)
         except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS:
-            return {"status": 502, "items": [], "error": "Invalid RSS/Atom XML"}
+            is_page = _looks_like_web_page(text)
+            return {
+                "status": 502,
+                "items": [],
+                "error": "This is a web page, not a feed" if is_page else "Invalid RSS/Atom XML",
+                "feed_links": discover_feed_links(text, url) if is_page else [],
+            }
 
         def _find_text(node, names):
             for n in names:

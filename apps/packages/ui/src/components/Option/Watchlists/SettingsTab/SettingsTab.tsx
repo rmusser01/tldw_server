@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react"
+import React, { useEffect, useMemo, useState } from "react"
 import {
   Button,
   Card,
@@ -15,7 +15,7 @@ import type { ColumnsType } from "antd/es/table"
 import { Clock, RefreshCw } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Alert } from "@/components/ui/primitives/Alert"
-import { useWatchlistsStore } from "@/store/watchlists"
+import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import {
   fetchClaimClusters,
   fetchJobClaimClusters,
@@ -25,111 +25,51 @@ import {
   unsubscribeJobFromCluster
 } from "@/services/watchlists"
 import type { ClaimCluster, WatchlistJob, WatchlistClusterSubscription } from "@/types/watchlists"
-import { humanizeMilliseconds } from "@/utils/humanize-milliseconds"
+import { formatRetention } from "./retention-label"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { useWatchlistsViewport, WatchlistsHelpTooltip } from "../shared"
 import { WATCHLISTS_HELP_DOCS } from "../shared/help-docs"
+
+const JOBS_PAGE = { page: 1, size: 200 }
+const EMPTY_JOBS: WatchlistJob[] = []
+const EMPTY_CLUSTERS: ClaimCluster[] = []
+const EMPTY_SUBSCRIPTIONS: WatchlistClusterSubscription[] = []
 
 export const SettingsTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
   const showInternalDiagnostics = process.env.NEXT_PUBLIC_WATCHLISTS_SHOW_INTERNAL_DIAGNOSTICS === "true"
   const { isConstrained } = useWatchlistsViewport()
 
-  // Store state
-  const settings = useWatchlistsStore((s) => s.settings)
-  const settingsLoading = useWatchlistsStore((s) => s.settingsLoading)
-
-  // Store actions
-  const setSettings = useWatchlistsStore((s) => s.setSettings)
-  const setSettingsLoading = useWatchlistsStore((s) => s.setSettingsLoading)
-
-  const [jobs, setJobs] = useState<WatchlistJob[]>([])
-  const [jobsLoading, setJobsLoading] = useState(false)
-  const [selectedJobId, setSelectedJobId] = useState<number | null>(null)
-  const [clusters, setClusters] = useState<ClaimCluster[]>([])
-  const [clustersLoading, setClustersLoading] = useState(false)
-  const [clustersError, setClustersError] = useState<string | null>(null)
+  const [preferredJobId, setSelectedJobId] = useState<number | null>(null)
   const [clusterSearch, setClusterSearch] = useState("")
-  const [jobClusters, setJobClusters] = useState<WatchlistClusterSubscription[]>([])
   const [clusterUpdates, setClusterUpdates] = useState<number[]>([])
+  const settingsQuery = useWatchlistsQuery("settings", {}, ({ signal }) => getWatchlistSettings(signal))
+  const settings = settingsQuery.data
+  const settingsLoading = settingsQuery.isFetching
+  const jobsQuery = useWatchlistsQuery("jobs", JOBS_PAGE, ({ signal }) => fetchWatchlistJobs(JOBS_PAGE, signal))
+  const jobs = Array.isArray(jobsQuery.data?.items) ? jobsQuery.data.items : EMPTY_JOBS
+  const jobsLoading = jobsQuery.isFetching
+  const selectedJobId = jobs.some((job) => job.id === preferredJobId) ? preferredJobId : jobs[0]?.id ?? null
+  const clusterParams = { limit: 200, offset: 0, keyword: clusterSearch || undefined }
+  const clustersQuery = useWatchlistsQuery("claim-clusters", clusterParams,
+    ({ signal }) => fetchClaimClusters(clusterParams, signal))
+  const clusters = Array.isArray(clustersQuery.data) ? clustersQuery.data : EMPTY_CLUSTERS
+  const clustersLoading = clustersQuery.isFetching
+  const clustersError = clustersQuery.isError
+    ? clustersQuery.error?.message || t("watchlists:settings.clusters.fetchError", "Failed to load claim clusters")
+    : null
+  const jobClustersQuery = useWatchlistsQuery("job-clusters", selectedJobId,
+    ({ signal }) => selectedJobId == null ? Promise.resolve(EMPTY_SUBSCRIPTIONS) : fetchJobClaimClusters(selectedJobId, signal),
+    { enabled: selectedJobId != null })
+  const jobClusters = Array.isArray(jobClustersQuery.data) ? jobClustersQuery.data : EMPTY_SUBSCRIPTIONS
+  const invalidate = useInvalidateWatchlists()
+  const loadClusters = () => { void clustersQuery.refetch() }
 
-  // Fetch settings
-  const loadSettings = useCallback(async () => {
-    setSettingsLoading(true)
-    try {
-      const result = await getWatchlistSettings()
-      setSettings(result)
-    } catch (err) {
-      console.error("Failed to fetch settings:", err)
+  useEffect(() => {
+    if (settingsQuery.errorUpdatedAt) {
       message.error(t("watchlists:settings.fetchError", "Failed to load settings"))
-    } finally {
-      setSettingsLoading(false)
     }
-  }, [setSettings, setSettingsLoading, t])
-
-  // Initial load
-  useEffect(() => {
-    loadSettings()
-  }, [loadSettings])
-
-  const loadJobs = useCallback(async () => {
-    setJobsLoading(true)
-    try {
-      const result = await fetchWatchlistJobs({ page: 1, size: 200 })
-      const items = Array.isArray(result.items) ? result.items : []
-      setJobs(items)
-      setSelectedJobId((prev) => (prev == null && items.length > 0 ? items[0].id : prev))
-    } catch (err) {
-      console.error("Failed to fetch jobs:", err)
-      setJobs([])
-    } finally {
-      setJobsLoading(false)
-    }
-  }, [])
-
-  const loadClusters = useCallback(async () => {
-    setClustersLoading(true)
-    setClustersError(null)
-    try {
-      const result = await fetchClaimClusters({
-        limit: 200,
-        offset: 0,
-        keyword: clusterSearch || undefined
-      })
-      setClusters(Array.isArray(result) ? result : [])
-    } catch (err: any) {
-      console.error("Failed to fetch claim clusters:", err)
-      setClusters([])
-      setClustersError(
-        err?.message || t("watchlists:settings.clusters.fetchError", "Failed to load claim clusters")
-      )
-    } finally {
-      setClustersLoading(false)
-    }
-  }, [clusterSearch, t])
-
-  const loadJobClusters = useCallback(async () => {
-    if (!selectedJobId) {
-      setJobClusters([])
-      return
-    }
-    try {
-      const result = await fetchJobClaimClusters(selectedJobId)
-      setJobClusters(Array.isArray(result) ? result : [])
-    } catch (err) {
-      console.error("Failed to fetch watchlist clusters:", err)
-      setJobClusters([])
-    }
-  }, [selectedJobId])
-
-  useEffect(() => {
-    loadJobs()
-    loadClusters()
-  }, [loadClusters, loadJobs])
-
-  useEffect(() => {
-    loadJobClusters()
-  }, [loadJobClusters])
+  }, [settingsQuery.errorUpdatedAt, t])
 
   const subscribedClusterIds = useMemo(() => {
     return new Set(jobClusters.map((entry) => entry.cluster_id))
@@ -144,11 +84,10 @@ export const SettingsTab: React.FC = () => {
     try {
       if (enabled) {
         await subscribeJobToCluster(selectedJobId, cluster.id)
-        setJobClusters((prev) => [...prev, { cluster_id: cluster.id }])
       } else {
         await unsubscribeJobFromCluster(selectedJobId, cluster.id)
-        setJobClusters((prev) => prev.filter((entry) => entry.cluster_id !== cluster.id))
       }
+      await invalidate("job-clusters")
     } catch (err) {
       console.error("Failed to update cluster subscription:", err)
       message.error(t("watchlists:settings.clusters.updateError", "Failed to update cluster subscription"))
@@ -219,11 +158,6 @@ export const SettingsTab: React.FC = () => {
       )
     }
   ]
-
-  const formatSeconds = (seconds?: number | null): string => {
-    if (seconds == null) return "-"
-    return humanizeMilliseconds(seconds * 1000)
-  }
 
   const renderClusterSubscriptions = () => {
     if (isConstrained) {
@@ -307,10 +241,7 @@ export const SettingsTab: React.FC = () => {
         <Button
           icon={<RefreshCw className="h-4 w-4" />}
           onClick={() => {
-            loadSettings()
-            loadJobs()
-            loadClusters()
-            loadJobClusters()
+            void invalidate("settings", "jobs", "claim-clusters", "job-clusters")
           }}
           loading={settingsLoading}
         >
@@ -320,7 +251,7 @@ export const SettingsTab: React.FC = () => {
 
       {/* Description */}
       <div className="text-sm text-text-muted">
-        {t("watchlists:settings.description", "Manage retention and related topic subscriptions for this watchlist workspace.")}
+        {t("watchlists:settings.description", "How long reports are kept, and which topics your briefings follow.")}
       </div>
 
       {settingsLoading && !settings ? (
@@ -328,28 +259,28 @@ export const SettingsTab: React.FC = () => {
           <Skeleton active />
         </Card>
       ) : settings ? (
-        <div className="grid gap-6 md:grid-cols-2">
+        <div className="grid gap-6">
           {/* TTL Settings */}
           <Card
             title={
               <span className="flex items-center gap-2">
                 <Clock className="h-4 w-4" />
-                {t("watchlists:settings.ttl.title", "Output Retention")}
+                {t("watchlists:settings.ttl.title", "How long reports are kept")}
               </span>
             }
           >
             <Descriptions column={1} size="small">
-              <Descriptions.Item label={t("watchlists:settings.ttl.defaultOutput", "Default Output TTL")}>
-                {formatSeconds(settings.default_output_ttl_seconds)}
+              <Descriptions.Item label={t("watchlists:settings.ttl.defaultOutput", "Reports")}>
+                {formatRetention(settings.default_output_ttl_seconds, t)}
               </Descriptions.Item>
-              <Descriptions.Item label={t("watchlists:settings.ttl.temporaryOutput", "Temporary Output TTL")}>
-                {formatSeconds(settings.temporary_output_ttl_seconds)}
+              <Descriptions.Item label={t("watchlists:settings.ttl.temporaryOutput", "Temporary reports and previews")}>
+                {formatRetention(settings.temporary_output_ttl_seconds, t)}
               </Descriptions.Item>
             </Descriptions>
             <Alert
               className="mt-4"
               variant="info"
-              title={t("watchlists:settings.ttl.note", "TTL values are configured on the server.")}
+              title={t("watchlists:settings.ttl.note", "Set on the server by an administrator.")}
             />
           </Card>
 
@@ -384,8 +315,7 @@ export const SettingsTab: React.FC = () => {
 
           {/* Claim Clusters */}
           <Card
-            title={t("watchlists:settings.clusters.title", "Related Topics (Claim Clusters)")}
-            className="md:col-span-2"
+            title={t("watchlists:settings.clusters.title", "Related topics")}
           >
             <div className="space-y-3">
               <div className="text-sm text-text-muted">
@@ -393,7 +323,7 @@ export const SettingsTab: React.FC = () => {
                   <span>
                     {t(
                       "watchlists:settings.clusters.help",
-                      "Claim clusters group similar claims detected across feeds. Subscribe a monitor to include those cluster updates in briefings."
+                      "A topic groups similar statements found across your feeds. Turn a topic on for a monitor to include it in that monitor's briefings."
                     )}
                   </span>
                   <a
@@ -409,6 +339,7 @@ export const SettingsTab: React.FC = () => {
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 <Select
+                  aria-label={t("watchlists:settings.clusters.jobPlaceholder", "Select monitor")}
                   placeholder={t("watchlists:settings.clusters.jobPlaceholder", "Select monitor")}
                   value={selectedJobId ?? undefined}
                   onChange={(value) => setSelectedJobId(value ?? null)}
@@ -418,7 +349,7 @@ export const SettingsTab: React.FC = () => {
                   options={jobs.map((job) => ({ label: job.name, value: job.id }))}
                 />
                 <Input.Search
-                  placeholder={t("watchlists:settings.clusters.searchPlaceholder", "Search clusters")}
+                  placeholder={t("watchlists:settings.clusters.searchPlaceholder", "Search topics")}
                   value={clusterSearch}
                   onChange={(e) => setClusterSearch(e.target.value)}
                   onSearch={loadClusters}
@@ -439,7 +370,7 @@ export const SettingsTab: React.FC = () => {
                   variant="info"
                   title={t(
                     "watchlists:settings.clusters.selectJob",
-                    "Select a monitor to manage cluster subscriptions."
+                    "Choose a monitor to turn topics on or off."
                   )}
                 />
               )}
@@ -448,7 +379,7 @@ export const SettingsTab: React.FC = () => {
                 <Alert variant="warning" title={clustersError} />
               ) : clusters.length === 0 && !clustersLoading ? (
                 <Empty
-                  description={t("watchlists:settings.clusters.empty", "No clusters found")}
+                  description={t("watchlists:settings.clusters.empty", "No topics yet. They appear as your monitors collect updates.")}
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
                 />
               ) : (

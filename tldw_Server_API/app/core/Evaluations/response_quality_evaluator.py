@@ -20,9 +20,6 @@ from typing import Any, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
-    ProviderCallCredentials,
-)
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     SYNC_ADAPTER_CALL_POOL,
     DaemonCapacityError,
@@ -35,6 +32,9 @@ from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
     SummaryProviderError,
     analyze,
+)
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    ProviderCallCredentials,
 )
 
 _QUALITY_RATING_FORMAT = (
@@ -65,7 +65,7 @@ def _parse_quality_rating(text: str) -> tuple[float, Optional[str]]:
 async def _run_bounded_quality_analyze(*args: Any, **kwargs: Any) -> Any:
     """Run a sync quality adapter inside the breaker's single deadline."""
     return await await_bounded_sync_call(
-        partial(analyze, *args, **kwargs),
+        partial(analyze, *args, **{**kwargs, "llm_surface": "internal.eval_judge"}),  # judge: exempt (owner 2026-11-26)
         pool=SYNC_ADAPTER_CALL_POOL,
         exhaustion_message="Response quality provider capacity is exhausted",
     )

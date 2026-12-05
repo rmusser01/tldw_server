@@ -3,7 +3,7 @@ import { HistorySelectionProvider, useHistorySelectionContext } from '@/hooks/ch
 import { formatSelectedHistory } from '@/db/dexie/helpers';
 import React, { lazy, Suspense, useState, useContext, useCallback } from 'react';
 
-import { Drawer, Tooltip } from 'antd';
+import { Drawer, Tooltip, message } from 'antd';
 import { EraserIcon, XIcon } from 'lucide-react';
 import { IconButton } from '@/components/Common/IconButton';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -31,6 +31,7 @@ import { BuddyShellHost, BuddyShellRenderContextProvider } from '@/components/Co
 import { CurrentChatModelSettings } from '@/components/Common/Settings/CurrentChatModelSettings';
 import { Sidebar } from '@/components/Option/Sidebar';
 import { Header } from '@/components/Layouts/Header';
+import { isMainChatRoute } from '@/components/Layouts/header-action-policy';
 import { QuickIngestModalHost } from '@/components/Layouts/QuickIngestButton';
 import { useMigration } from '@/hooks/useMigration';
 import { useStorageMigrations } from '@/hooks/useStorageMigrations';
@@ -60,8 +61,11 @@ import {
   NotificationLifecycleProvider,
   useNotificationLifecycle,
 } from '@web/components/notifications/NotificationLifecycleProvider';
+import { NewSignInBanner } from '@web/components/notifications/NewSignInBanner';
 import { NotificationToastBridge } from '@web/components/notifications/NotificationToastBridge';
 import { CommandPaletteHost } from '@/components/Common/CommandPaletteHost';
+import { useCommandPaletteContentProviders } from '@/components/Common/command-palette-content-providers';
+import { openModelSelector } from '@/utils/model-selector-events';
 import {
   useConnectionActions,
   useConnectionState,
@@ -78,6 +82,12 @@ const TutorialRunner = lazy(() =>
     default: m.TutorialRunner,
   }))
 );
+const TutorialPrompt = lazy(() =>
+  import('@/components/Common/TutorialPrompt').then((m) => ({
+    default: m.TutorialPrompt,
+  }))
+);
+const PAGE_OWNED_TUTORIAL_ROUTES = ['/research-workspace'];
 import { useConfirmDanger } from '@/components/Common/confirm-danger';
 import { DemoModeProvider, useDemoMode } from '@/context/demo-mode';
 
@@ -406,12 +416,16 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
     }
   };
 
+  // ⌘K finds saved chats and notes (XP-06).
+  const commandPaletteContentProviders = useCommandPaletteContentProviders();
   const commandPaletteProps = {
+    contentProviders: commandPaletteContentProviders,
     onNewChat: clearChat,
     onToggleRag: () => setChatMode(chatMode === 'rag' ? 'normal' : 'rag'),
     onToggleWebSearch: () => setWebSearch(!webSearch),
     onIngestPage: handleIngestPage,
-    onSwitchModel: hideHeader ? undefined : () => setOpenModelSettings(true),
+    // The composer's model picker when /chat is open, else chat settings (AX-01).
+    onSwitchModel: hideHeader ? undefined : () => openModelSelector() || setOpenModelSettings(true),
     onToggleSidebar: shellSidebarEnabled ? toggleSidebar : undefined,
   };
 
@@ -542,12 +556,12 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
               <div
                 key="shell-header"
                 className={classNames(
-                  'relative z-20 w-full min-w-0',
+                  'relative z-30 w-full min-w-0',
                   isViewportConstrainedRoute ? 'shrink-0' : undefined
                 )}
               >
                 <Header
-                  onToggleSidebar={shellSidebarEnabled ? toggleSidebar : undefined}
+                  onToggleSidebar={shellSidebarEnabled && !shouldRenderChatSidebar ? toggleSidebar : undefined}
                   sidebarCollapsed={headerSidebarCollapsed}
                   notificationCount={notificationCount}
                   notificationState={notificationState}
@@ -583,7 +597,12 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
           {/* Mobile Drawer for ChatSidebar when the persistent sidebar is enabled */}
           {shellSidebarEnabled && showChatSidebar && isMobileViewport && (
             <Drawer
-              title={t('common:chatSidebar.title', 'Chats')}
+              title={
+                // Named after what ChatSidebar shows on this route (XP-11).
+                isMainChatRoute(location.pathname)
+                  ? t('common:chatSidebar.title', 'Chats')
+                  : t('common:chatSidebar.menuTitle', 'Menu')
+              }
               styles={{ header: { display: 'none' }, body: { padding: 0, overflow: 'hidden' } }}
               placement="left"
               closeIcon={null}
@@ -656,7 +675,12 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
                           if (clearChat({ discardTemporaryConfirmed: true }) === false) return;
 
                           const db = new PageAssistDatabase();
-                          await db.deleteAllChatHistory();
+                          try {
+                            await db.deleteAllChatHistory();
+                          } catch {
+                            message.error(t('common:deleteHistoriesError'));
+                            return;
+                          }
                           await queryClient.invalidateQueries({
                             queryKey: ['fetchChatHistory'],
                           });
@@ -705,6 +729,10 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
           {/* Shared walkthrough runner for route-level tour controls */}
           <Suspense fallback={null}>
             <TutorialRunner />
+          </Suspense>
+
+          <Suspense fallback={null}>
+            <TutorialPrompt excludedRoutes={PAGE_OWNED_TUTORIAL_ROUTES} />
           </Suspense>
 
           {/* Quick Ingest Modal Host - listens for global open events */}
@@ -869,7 +897,7 @@ function RootLayoutShell({
       </NotificationRuntimeOwner>
     </DemoModeProvider>
   );
-  return location.pathname === "/chat" ? (
+  return ["/chat", "/model-playground"].includes(location.pathname) ? (
     <HistorySelectionProvider
       storageKey="tldw-h1-playground-reference"
       onCapture={(capture) => {
@@ -893,6 +921,7 @@ function NotificationRuntimeOwner({
   return (
     <NotificationLifecycleProvider enabled={enabled && !demoEnabled}>
       <NotificationToastBridge />
+      <NewSignInBanner />
       {children}
     </NotificationLifecycleProvider>
   );

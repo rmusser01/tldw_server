@@ -165,6 +165,24 @@ _NOTES_TASK_LOCAL_UNBOUND_DATASET_ID = "local-unbound"
 
 
 @dataclass(frozen=True, slots=True)
+class SyncRetentionDevice:
+    """Device fields used to determine whether a retention candidate is covered."""
+
+    device_id: str
+    capabilities: dict[str, Any]
+    last_seen_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SyncRetentionAcknowledgments:
+    """Active devices, watermarks and verified digests from one statement snapshot."""
+
+    devices: list[SyncRetentionDevice]
+    through_sequences: dict[tuple[str, str, int], int]
+    blob_hashes: dict[tuple[str, str, int], str]
+
+
+@dataclass(frozen=True, slots=True)
 class PersonalContextHistoryShredReceipt:
     """Content-free proof that one old Personal Context generation was scrubbed."""
 
@@ -2603,6 +2621,7 @@ class SyncDatabase:
         *,
         trusted_notes_task_bootstrap_id: str | None = None,
         trusted_notes_task_coordinator: bool = False,
+        retention: bool = False,
     ) -> Iterator[Any]:
         """Serialize product projection and Sync bookkeeping by dataset."""
 
@@ -2623,6 +2642,8 @@ class SyncDatabase:
                         raise SyncDatasetNotFoundError(
                             f"Sync dataset not found: {dataset_id}"
                         )
+                    if retention:
+                        self._lock_retention_devices(row["owner_user_id"], admission=False, connection=conn)
                     enrolled = _dataset_domains_from_row(row)
                     metadata = decode_json(row.get("metadata_json"), default={})
                     for domain in sorted(domains):
@@ -3411,8 +3432,20 @@ class SyncDatabase:
         dataset_id: str,
         *,
         connection: Any | None = None,
+        protect_blob_receipt: bool = False,
     ) -> dict[str, Any]:
-        row = self._get_dataset_row(dataset_id, connection=connection)
+        if protect_blob_receipt and self.backend_type == BackendType.POSTGRESQL:
+            # A v1 device can replace its verified digest. Order that write against
+            # the same dataset row that retention locks through its deleting fence.
+            row = _first(
+                self.execute(
+                    "SELECT * FROM sync_datasets WHERE dataset_id = ? FOR KEY SHARE",
+                    (dataset_id,),
+                    connection=connection,
+                )
+            )
+        else:
+            row = self._get_dataset_row(dataset_id, connection=connection)
         if row is None:
             raise SyncDatasetNotFoundError(f"Sync dataset not found: {dataset_id}")
         return row
@@ -3586,8 +3619,11 @@ class SyncDatabase:
         device_id: str,
         *,
         connection: Any,
+        protect_blob_receipt: bool = False,
     ) -> dict[str, Any]:
-        dataset_row = self._require_dataset(dataset_id, connection=connection)
+        dataset_row = self._require_dataset(
+            dataset_id, connection=connection, protect_blob_receipt=protect_blob_receipt
+        )
         if str(dataset_row["scope_type"]) == "workspace":
             row = _first(
                 self.execute(
@@ -3744,6 +3780,22 @@ class SyncDatabase:
                     "attachment.ref v2 envelopes require schema version 2 and a positive revision"
                 )
 
+    def _lock_retention_devices(self, user_id: str, *, admission: bool, connection: Any) -> None:
+        """Order owner-wide device admission against confirmed retention through commit.
+
+        Retention takes its dataset row first, then the shared owner lock. Admission
+        takes the exclusive owner lock before device rows and needs no dataset row.
+        SQLite already serializes these writers with BEGIN IMMEDIATE.
+        """
+
+        if self.backend_type == BackendType.POSTGRESQL:
+            query = (
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))"
+                if admission
+                else "SELECT pg_advisory_xact_lock_shared(hashtextextended(?, 0))"
+            )
+            self.execute(query, (f"sync-retention-devices:{user_id}",), connection=connection)
+
     def upsert_device(
         self,
         device: SyncDeviceUpsert,
@@ -3755,6 +3807,7 @@ class SyncDatabase:
     ) -> SyncDevice:
         now = utcnow_iso()
         with self.backend.transaction() as conn:
+            self._lock_retention_devices(device.user_id, admission=True, connection=conn)
             lock_suffix = (
                 " FOR UPDATE"
                 if self.backend_type == BackendType.POSTGRESQL
@@ -4888,6 +4941,7 @@ class SyncDatabase:
 
         now = utcnow_iso()
         with self.backend.transaction() as conn:
+            self._lock_retention_devices(user_id, admission=True, connection=conn)
             row = _first(
                 self.execute(
                     """
@@ -5265,6 +5319,7 @@ class SyncDatabase:
                 acknowledgment.dataset_id,
                 acknowledgment.device_id,
                 connection=conn,
+                protect_blob_receipt=True,
             )
             self.execute(
                 """
@@ -5398,6 +5453,96 @@ class SyncDatabase:
             )
         return _device_blob_id_ack_from_row(row)
 
+    def retention_acknowledgments(
+        self,
+        dataset_id: str,
+        owner_user_id: str,
+        *,
+        domain_versions: set[tuple[SyncDomain, int]],
+        attachment_ids: set[str],
+        blob_ids: set[str],
+        connection: Any | None = None,
+    ) -> SyncRetentionAcknowledgments:
+        """Read only the selected evidence at one native statement snapshot."""
+
+        snapshot = SyncRetentionAcknowledgments([], {}, {})
+        keys = [
+            *(("domain", domain, version) for domain, version in domain_versions),
+            *(("blob", attachment_id, 1) for attachment_id in attachment_ids),
+            *(("blob", blob_id, 2) for blob_id in blob_ids),
+        ]
+        if not keys:
+            return snapshot
+
+        # One bound JSON array avoids driver parameter limits on large scan pages.
+        if self.backend_type == BackendType.POSTGRESQL:
+            key_rows = """
+                SELECT value->>0, value->>1, CAST(value->>2 AS INTEGER)
+                FROM jsonb_array_elements(CAST(? AS jsonb))
+            """
+        else:
+            key_rows = """
+                SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+                       json_extract(value, '$[2]') FROM json_each(?)
+            """
+        query = """
+            WITH devices AS (
+                SELECT s.dataset_id, d.device_id, d.capabilities_json, d.last_seen_at
+                FROM sync_datasets s JOIN sync_devices d ON d.user_id = s.owner_user_id
+                WHERE s.dataset_id = ? AND s.owner_user_id = ?
+                  AND COALESCE(NULLIF(d.status, ''), 'active') = 'active' AND d.revoked_at IS NULL
+            ), wanted(kind, item, version) AS (KEY_ROWS), evidence AS (
+                SELECT 'domain' AS kind, device_id, domain AS item, adapter_version AS version,
+                       through_server_sequence, NULL AS payload_hash
+                FROM sync_device_adapter_domain_acks
+                WHERE (dataset_id, device_id) IN (SELECT dataset_id, device_id FROM devices)
+                  AND (domain, adapter_version) IN (SELECT item, version FROM wanted WHERE kind = 'domain')
+                UNION ALL
+                SELECT 'domain', device_id, domain, 1, through_server_sequence, NULL
+                FROM sync_device_domain_acks
+                WHERE (dataset_id, device_id) IN (SELECT dataset_id, device_id FROM devices)
+                  AND domain IN (SELECT item FROM wanted WHERE kind = 'domain' AND version = 1)
+                UNION ALL
+                SELECT 'blob', device_id, attachment_id, 1, NULL, payload_hash
+                FROM sync_device_blob_acks
+                WHERE (dataset_id, device_id) IN (SELECT dataset_id, device_id FROM devices)
+                  AND attachment_id IN (SELECT item FROM wanted WHERE kind = 'blob' AND version = 1)
+                UNION ALL
+                SELECT 'blob', device_id, blob_id, 2, NULL, payload_hash
+                FROM sync_device_blob_id_acks
+                WHERE (dataset_id, device_id) IN (SELECT dataset_id, device_id FROM devices)
+                  AND blob_id IN (SELECT item FROM wanted WHERE kind = 'blob' AND version = 2)
+            )
+            SELECT evidence.*, NULL AS capabilities_json, NULL AS last_seen_at FROM evidence
+            UNION ALL
+            SELECT 'device', device_id, NULL, NULL, NULL, NULL, capabilities_json, last_seen_at FROM devices
+            """
+        rows = self.execute(
+            query.replace("KEY_ROWS", key_rows),
+            (dataset_id, owner_user_id, json.dumps(keys)),
+            connection=connection,
+        ).rows
+        for row in rows:
+            if row["kind"] == "device":
+                snapshot.devices.append(
+                    SyncRetentionDevice(
+                        row["device_id"],
+                        decode_json(row["capabilities_json"], default={}),
+                        _timestamp_to_string(row["last_seen_at"]),
+                    )
+                )
+                continue
+            key = (row["device_id"], row["item"], row["version"])
+            if row["kind"] == "domain":
+                # Either the historical v1 or versioned watermark may be ahead.
+                snapshot.through_sequences[key] = max(
+                    row["through_server_sequence"], snapshot.through_sequences.get(key, -1)
+                )
+            else:
+                snapshot.blob_hashes[key] = row["payload_hash"]
+        snapshot.devices.sort(key=lambda device: device.device_id)
+        return snapshot
+
     def list_device_acknowledgments(
         self,
         dataset_id: str,
@@ -5490,6 +5635,7 @@ class SyncDatabase:
                 dataset_id,
                 device_id,
                 connection=conn,
+                protect_blob_receipt=bool(blob_acks),
             )
             if (
                 device_row.get("revoked_at") is not None

@@ -15,6 +15,8 @@ export interface User {
   created_at: string;
   updated_at: string;
   last_login?: string;
+  /** Set while the account is security-locked (ADR 104); the users list sends it. */
+  security_locked_at?: string | null;
 }
 
 export interface UserWithKeyCount extends User {
@@ -329,6 +331,7 @@ export interface LLMProviderOverride {
   provider: string;
   is_enabled?: boolean;
   allowed_models?: string[];
+  denied_models?: string[];
   config?: Record<string, unknown>;
   credential_fields?: Record<string, unknown>;
   has_api_key?: boolean;

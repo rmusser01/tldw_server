@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import time
 from typing import Any
 
@@ -12,8 +13,6 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
-from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import DEFAULT_LLM_PROVIDER
 from tldw_Server_API.app.api.v1.schemas.document_insights import (
     DocumentInsightsResponse,
     GenerateInsightsRequest,
@@ -22,22 +21,30 @@ from tldw_Server_API.app.api.v1.schemas.document_insights import (
 )
 from tldw_Server_API.app.api.v1.utils.cache import (
     cache_response,
-    get_cached_response,
 )
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
-from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
-from tldw_Server_API.app.core.Chat.chat_service import resolve_provider_api_key
-from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_latest_transcription,
 )
-from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
-from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
+from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call
+from tldw_Server_API.app.core.LLM_Calls.provider_results import (
+    ADMIN_REFUSAL_STATUS,
+    PROVIDER_STREAM_ERROR_MESSAGES,
+    raise_if_content_filtered,
+)
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputOptions,
     parse_structured_output,
 )
 from tldw_Server_API.app.core.Prompt_Management.document_insights import prepare_document_insights_prompt
+from tldw_Server_API.app.core.Usage.llm_call_context import capture_llm_call_state, run_with_llm_call_state
+import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
+import tldw_Server_API.app.api.v1.utils.cache as _cache
+import tldw_Server_API.app.core.Chat.chat_helpers as _chat_helpers
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
 
 router = APIRouter(tags=["Document Workspace"])
 
@@ -67,15 +74,6 @@ def _build_insights_cache_key(
         f"cache:/api/v1/media/{media_id}/insights:{scope_str}:"
         f"{categories_str}:{model_str}:maxlen:{max_content_length}:prompt:{prompt_fingerprint}"
     )
-
-
-def _get_adapter(provider: str):
-    """Get the LLM adapter for the specified provider."""
-    registry = get_registry()
-    adapter = registry.get_adapter(provider)
-    if adapter is None:
-        raise ChatConfigurationError(provider=provider, message="LLM adapter unavailable.")
-    return adapter
 
 
 def _resolve_model(provider: str, model: str | None, app_config: dict[str, Any]) -> str | None:
@@ -190,7 +188,7 @@ async def generate_document_insights(
 
     # Resolve before cache lookup so edits cannot reuse old-guidance results.
     try:
-        prompts_db = await get_prompts_db_for_user(http_request, current_user)
+        prompts_db = await _Prompts_DB_Deps.get_prompts_db_for_user(http_request, current_user)
 
         system_prompt, prompt_fingerprint = await asyncio.to_thread(prepare_document_insights_prompt, prompts_db)
     except HTTPException:
@@ -213,7 +211,7 @@ async def generate_document_insights(
         prompt_fingerprint=prompt_fingerprint,
     )
     if not request.force:
-        cached = get_cached_response(cache_key)
+        cached = _cache.get_cached_response(cache_key)
         if cached is not None:
             _etag, payload = cached
             logger.debug("Returning cached insights for media_id={}", media_id)
@@ -275,9 +273,9 @@ async def generate_document_insights(
 {category_instruction}"""
 
     # 4. Resolve provider and credentials
-    provider = (DEFAULT_LLM_PROVIDER or "openai").strip().lower()
-    api_key, _debug = resolve_provider_api_key(provider, prefer_module_keys_in_tests=True)
-    if provider_requires_api_key(provider) and not api_key:
+    provider = (_config_llm_providers.get_default_provider() or "openai").strip().lower()
+    api_key, _debug = _chat_service.resolve_provider_api_key(provider, prefer_module_keys_in_tests=True)
+    if _provider_metadata.provider_requires_api_key(provider) and not api_key:
         logger.error("No API key available for configured provider")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -292,30 +290,32 @@ async def generate_document_insights(
     response_format = {"type": "json_object"}
 
     def _call_llm():
-        adapter = _get_adapter(provider)
-        app_config = load_and_log_configs() or {}
+        app_config = _config.load_and_log_configs() or {}
         model_to_use = _resolve_model(provider, request.model, app_config)
         if model_to_use is None:
             raise ChatConfigurationError(provider=provider, message="Model is required for provider.")
-        return (
-            adapter.chat(
-                {
-                    "messages": messages_payload,
-                    "api_key": api_key,
-                    "model": model_to_use,
-                    "temperature": 0.3,
-                    "max_tokens": 2000,
-                    "response_format": response_format,
-                    "app_config": app_config,
-                }
-            ),
-            model_to_use,
+        # The gateway runs the moderation hooks, quota and model validation (surface media.document_insights).
+        response = perform_chat_api_call(
+            api_provider=provider,
+            messages=messages_payload,
+            api_key=api_key,
+            model=model_to_use,
+            temperature=0.3,
+            max_tokens=2000,
+            response_format=response_format,
+            app_config=app_config,
+            llm_surface="media.document_insights",
         )
+        raise_if_content_filtered(response)  # a refused answer is a 400, never parsed or cached as insights
+        return response, model_to_use
 
     try:
         start = time.time()
         loop = asyncio.get_running_loop()
-        raw_response, model_used = await loop.run_in_executor(None, _call_llm)
+        # The worker thread does not inherit the request's context: carry its LLM user so policy and quota see them.
+        raw_response, model_used = await loop.run_in_executor(
+            None, functools.partial(run_with_llm_call_state, capture_llm_call_state(), _call_llm)
+        )
         elapsed_ms = (time.time() - start) * 1000.0
         logger.info(
             "Document insights LLM call completed in {:.1f}ms (media_id={})",
@@ -323,6 +323,13 @@ async def generate_document_insights(
             media_id,
         )
     except ChatConfigurationError as e:
+        code = getattr(e, "error_code", None)
+        if code in ADMIN_REFUSAL_STATUS:
+            # The provider base class refused an admin-disabled provider or model, or an unreadable store (TASK-15581).
+            raise HTTPException(
+                status_code=ADMIN_REFUSAL_STATUS[code],
+                detail={"error_code": code, "message": PROVIDER_STREAM_ERROR_MESSAGES[code]},
+            ) from e
         logger.error("LLM configuration error for insights")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -339,7 +346,7 @@ async def generate_document_insights(
 
     # 6. Parse response
     try:
-        content_text = extract_response_content(raw_response)
+        content_text = _chat_helpers.extract_response_content(raw_response)
         payload = parse_structured_output(
             content_text if content_text is not None else raw_response,
             options=StructuredOutputOptions(parse_mode="lenient", strip_think_tags=True),

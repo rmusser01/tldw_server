@@ -11,7 +11,8 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.character_store import CharacterStore
 from tldw_Server_API.app.core.DB_Management.chacha.keyword_store import KeywordStore
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_store import FlashcardStore
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, OwnerScope
 
 
 class _CursorStub:
@@ -28,6 +29,8 @@ class _CursorStub:
 def _make_postgres_db() -> CharactersRAGDB:
 
     db = CharactersRAGDB.__new__(CharactersRAGDB)
+
+    db.flashcard_store = FlashcardStore(db.ctx)
     db.client_id = "pg-test"
     db._local = SimpleNamespace(backend_ref=None)
     db._uses_shared_content_backend = False
@@ -35,7 +38,7 @@ def _make_postgres_db() -> CharactersRAGDB:
     db._backend.backend_type = BackendType.POSTGRESQL
     db._CHARACTER_CARD_JSON_FIELDS = []
     db.character_store = CharacterStore(db)
-    db.keyword_store = KeywordStore(db)
+    db.keyword_store = KeywordStore(db.ctx)
 
     class _TxConn:
         _connection = None
@@ -85,6 +88,8 @@ def test_rebuild_full_text_indexes_postgres_calls_backend():
 def test_rebuild_full_text_indexes_sqlite_executes_rebuild():
 
     db = CharactersRAGDB.__new__(CharactersRAGDB)
+
+    db.flashcard_store = FlashcardStore(db.ctx)
     db._local = SimpleNamespace(backend_ref=None)
     db._uses_shared_content_backend = False
     db._backend = MagicMock()
@@ -133,10 +138,10 @@ def test_search_character_cards_postgres_uses_tsquery(monkeypatch: pytest.Monkey
 
 def test_list_flashcards_postgres_translates_fts(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _make_postgres_db()
-    db._get_current_utc_timestamp_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
+    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
     db.execute_query = MagicMock(return_value=_CursorStub([]))
 
-    result = db.list_flashcards(q="alchemy", limit=10, offset=0)
+    result = db.flashcard_store.list_flashcards(q="alchemy", limit=10, offset=0)
 
     assert result == []
     sql, params = db.execute_query.call_args[0]
@@ -152,7 +157,7 @@ def test_get_flashcards_by_uuids_postgres_uses_boolean_deleted(
     db = postgres_db
     db.execute_query = MagicMock(return_value=_CursorStub([]))
 
-    result = db.get_flashcards_by_uuids(["uuid-1", "uuid-2"])
+    result = db.flashcard_store.get_flashcards_by_uuids(["uuid-1", "uuid-2"])
 
     assert result == []
     sql, params = db.execute_query.call_args[0]
@@ -165,7 +170,7 @@ def test_manage_link_postgres_uses_on_conflict():
 
     db = _make_postgres_db()
     db.client_id = "pg-test"
-    db._get_current_utc_timestamp_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
+    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
 
     class _Cursor:
         def __init__(self, rowcount: int = 0):
@@ -187,7 +192,10 @@ def test_manage_link_postgres_uses_on_conflict():
 
     db.transaction = fake_transaction  # type: ignore[assignment]
 
-    assert db._manage_link("flashcard_keywords", "card_id", 1, "keyword_id", 2, "link") is True
+    # The test checks the INSERT shape only; a stub connection cannot prove ownership.
+    assert db.manage_link(
+        "flashcard_keywords", "card_id", 1, "keyword_id", 2, "link", owner_client_id=OwnerScope.NOT_APPLICABLE
+    ) is True
 
     insert_calls = [sql.lower() for sql in conn.calls if sql.lower().startswith("insert into flashcard_keywords")]
     assert insert_calls, "expected insert into flashcard_keywords to be executed"
@@ -199,7 +207,7 @@ def test_set_flashcard_tags_postgres_uses_on_conflict():
 
     db = _make_postgres_db()
     db.client_id = "pg-test"
-    db._get_current_utc_timestamp_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
+    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
 
     class _Cursor:
         def __init__(self, *, rows: Optional[List[Any]] = None, rowcount: int = 0):
@@ -242,7 +250,7 @@ def test_set_flashcard_tags_postgres_uses_on_conflict():
 
     db.transaction = fake_transaction  # type: ignore[assignment]
 
-    assert db.set_flashcard_tags("uuid-123", ["Alpha"]) is True
+    assert db.flashcard_store.set_flashcard_tags("uuid-123", ["Alpha"]) is True
 
     insert_calls = [sql.lower() for sql in conn.calls if sql.lower().startswith("insert into flashcard_keywords")]
     assert insert_calls, "expected flashcard_keywords insert when adding tags"
@@ -272,21 +280,23 @@ def test_postgres_notes_search_uses_selected_owner_predicates(monkeypatch, mode)
     from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
 
     db = _make_postgres_db()
-    store = NoteStore(db)
+    store = NoteStore(db.ctx)
     statements = []
 
-    def selected_owner(owner_client_id, alias=""):
+    def selected_owner(owner_client_id, alias="", *, table="?"):
         # Distinct bindings prove the returned predicate and parameters travel
         # together; production policy still selects the unchanged single owner.
         return f" AND {alias}.client_id = ?", (f"selected-{alias}",)
 
     def execute(query, params):
         statements.append((query, params))
+        if query.startswith("SELECT id, keyword FROM keywords"):
+            return SimpleNamespace(fetchall=lambda: [{"id": 7, "keyword": "Tag"}])
         return SimpleNamespace(fetchall=lambda: [{"id": "owned-note"}], fetchone=lambda: {"cnt": 1})
 
-    monkeypatch.setattr(db, "_selected_owner_filter", selected_owner)
+    monkeypatch.setattr(db.ctx, "owner_filter", selected_owner)
     monkeypatch.setattr(db, "execute_query", execute)
-    monkeypatch.setattr(db, "_map_table_for_backend", lambda name: name)
+    monkeypatch.setattr(db.ctx, "map_table", lambda name: name)
     if mode == "fallback":
         monkeypatch.setattr(
             "tldw_Server_API.app.core.DB_Management.chacha.note_store.FTSQueryTranslator.normalize_query",
@@ -307,40 +317,106 @@ def test_postgres_notes_search_uses_selected_owner_predicates(monkeypatch, mode)
     if mode.startswith("keyword"):
         assert "k.client_id = ?" in query
         assert "selected-k" in params
+        # Tags resolve to keyword ids through the same selected owner.
+        lookup, lookup_params = statements[0]
+        assert lookup.startswith("SELECT id, keyword FROM keywords") and "client_id = ?" in lookup
+        assert "selected-" in lookup_params and db.client_id not in lookup_params
+        assert 7 in params
 
 
-@pytest.mark.parametrize("counting", [False, True])
-def test_postgres_notes_all_tags_subquery_keeps_owner_and_deleted_filters(monkeypatch, counting):
-    """NL-N1: the 'all tags' subquery filters its own keyword alias by owner and deletion."""
+@pytest.mark.parametrize("mode", ["fts", "fallback", "keyword_fts", "keyword_only"])
+def test_postgres_notes_relevance_order_breaks_ties_by_id(monkeypatch, mode):
+    """Notes that tie on rank and date page in one stable order (NL-07 review)."""
     from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
 
     db = _make_postgres_db()
-    store = NoteStore(db)
+    store = NoteStore(db.ctx)
     statements = []
 
-    def selected_owner(owner_client_id, alias=""):
+    def execute(query, params):
+        statements.append((query, params))
+        if query.startswith("SELECT id, keyword FROM keywords"):
+            return SimpleNamespace(fetchall=lambda: [{"id": 7, "keyword": "Tag"}])
+        return SimpleNamespace(fetchall=lambda: [{"id": "owned-note"}], fetchone=lambda: {"cnt": 1})
+
+    monkeypatch.setattr(db, "execute_query", execute)
+    monkeypatch.setattr(db.ctx, "map_table", lambda name: name)
+    if mode == "fallback":
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.DB_Management.chacha.note_store.FTSQueryTranslator.normalize_query",
+            lambda *args: "",
+        )
+    if mode in ("fts", "fallback"):
+        store.search_notes("needle", limit=3, offset=2)
+    else:
+        store.search_notes_with_keywords("needle" if mode.endswith("fts") else None, ["tag"], limit=3, offset=2)
+    flat = " ".join(statements[-1][0].split())
+    order_clause = flat[flat.rindex("ORDER BY") : flat.rindex("LIMIT")].strip()
+    assert order_clause.endswith("n.id ASC"), order_clause
+
+
+def test_postgres_note_snippets_strip_marker_characters_and_cap_the_source(monkeypatch):
+    """ts_headline reads at most 20k characters, with the marker characters removed first."""
+    from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
+
+    db = _make_postgres_db()
+    store = NoteStore(db.ctx)
+    statements = []
+
+    def execute(query, params, **_kwargs):
+        statements.append((query, params))
+        return SimpleNamespace(fetchall=lambda: [{"id": "n1", "marked": "the \ue000needle\ue001 here"}])
+
+    monkeypatch.setattr(db, "execute_query", execute)
+
+    snippets = store.note_search_snippets("needle", ["n1"])
+
+    assert snippets == {"n1": [{"text": "the ", "match": False}, {"text": "needle", "match": True}, {"text": " here", "match": False}]}
+    query, params = statements[-1]
+    flat = " ".join(query.split())
+    assert "ts_headline('english', translate(LEFT(n.content, ?), ?, ''), to_tsquery('english', ?), ?)" in flat
+    assert params[0] == 20_000
+    assert params[1] == "\ue000\ue001"
+
+
+@pytest.mark.parametrize("counting", [False, True])
+def test_postgres_notes_all_tags_filter_uses_owned_active_keyword_ids(monkeypatch, counting):
+    """NL-N1: with "all", a note needs every tag; tags resolve by identity to the owner's active keywords."""
+    from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
+
+    db = _make_postgres_db()
+    store = NoteStore(db.ctx)
+    statements = []
+
+    def selected_owner(owner_client_id, alias="", *, table="?"):
         return f" AND {alias}.client_id = ?", (f"selected-{alias}",)
 
     def execute(query, params):
         statements.append((query, params))
+        if query.startswith("SELECT id, keyword FROM keywords"):
+            rows = [{"id": 11, "keyword": "RAG"}, {"id": 12, "keyword": "Baking"}, {"id": 13, "keyword": "Straße"}]
+            return SimpleNamespace(fetchall=lambda: rows)
         return SimpleNamespace(fetchall=lambda: [], fetchone=lambda: {"cnt": 0})
 
-    monkeypatch.setattr(db, "_selected_owner_filter", selected_owner)
+    monkeypatch.setattr(db.ctx, "owner_filter", selected_owner)
     monkeypatch.setattr(db, "execute_query", execute)
-    monkeypatch.setattr(db, "_map_table_for_backend", lambda name: name)
+    monkeypatch.setattr(db.ctx, "map_table", lambda name: name)
     if counting:
         store.count_notes_matching_keywords(None, ["Rag", "baking", "rag"], match="all")
     else:
         store.search_notes_with_keywords(None, ["Rag", "baking", "rag"], limit=3, offset=0, match="all")
+    lookup, lookup_params = statements[0]
+    assert "deleted = FALSE" in lookup and "client_id = ?" in lookup
+    assert "selected-" in lookup_params
     query, params = statements[-1]
-    assert "LOWER(k.keyword) IN (?, ?)" in query
-    assert "LIKE" not in query
-    assert "k2.deleted = FALSE AND k2.client_id = ?" in " ".join(query.split())
-    assert "HAVING COUNT(DISTINCT LOWER(k2.keyword)) = ?" in query
-    assert "selected-k2" in params
-    # Duplicate tokens collapse, so the note needs both distinct tags.
-    assert params.count("rag") == 2 and params.count("baking") == 2
-    assert 2 in params
+    flat = " ".join(query.split())
+    assert "LOWER(k.keyword)" not in query and "LIKE" not in query
+    assert "nk.keyword_id IN (?, ?)" in flat
+    assert flat.count("EXISTS (SELECT 1 FROM note_keywords nk2 WHERE nk2.note_id = n.id AND nk2.keyword_id IN (?))") == 2
+    assert "k.client_id = ?" in query and "selected-k" in params
+    # Duplicate tokens collapse, so the note needs both distinct tags; other keywords stay out.
+    assert params.count(11) == 2 and params.count(12) == 2
+    assert 13 not in params
 
 
 @pytest.mark.parametrize(
@@ -465,7 +541,7 @@ def test_postgres_note_keyword_queries_filter_both_endpoints(postgres_db, operat
             """
         )
         postgres_db.execute_query = lambda query, params, **kwargs: connection.execute(query, params)
-        store = NoteStore(postgres_db)
+        store = NoteStore(postgres_db.ctx)
         if operation == "single":
             assert [row["id"] for row in store.get_keywords_for_note("own")] == [1]
         elif operation == "foreign-note":
@@ -484,7 +560,7 @@ def test_postgres_question_search_preserves_owner_and_matches_literal_terms(monk
 
     db = _make_postgres_db()
     db.execute_query = MagicMock(return_value=_CursorStub([{"id": "owned-note"}]))
-    store = NoteStore(db)
+    store = NoteStore(db.ctx)
 
     assert store.search_notes("Vega? next review date", limit=3, match_any=True) == [{"id": "owned-note"}]
     sql, params = db.execute_query.call_args[0]

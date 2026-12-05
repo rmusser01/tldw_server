@@ -23,7 +23,8 @@ from typing import Any, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
 )
 
@@ -92,10 +93,6 @@ from tldw_Server_API.app.core.Evaluations.webhook_identity import webhook_user_i
 from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookEvent
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.testing import is_test_mode
-
-
-def _await_webhook_inline_in_test_mode() -> bool:
-    return is_test_mode()
 
 
 class EvaluationType(str, Enum):
@@ -462,9 +459,13 @@ class UnifiedEvaluationService:
         webhook_url: Optional[str] = None,
         created_by: str = "system",
         webhook_user_id: Optional[str] = None,
+        provider_credentials: Any = None,
     ) -> dict[str, Any]:
         """
         Create and start an evaluation run.
+
+        ``provider_credentials``, a runtime-issued handle for the run's judge provider, runs every
+        judge call on its key (the user's own, TASK-15426); it is never stored.
 
         Args:
             eval_id: ID of evaluation to run
@@ -525,6 +526,7 @@ class UnifiedEvaluationService:
                 "config": config or {},
                 "webhook_url": webhook_url,
                 "created_by": created_by,
+                "provider_credentials": provider_credentials,
             }
 
             # Start async evaluation only after the mandatory audit and row persistence succeed
@@ -786,7 +788,7 @@ class UnifiedEvaluationService:
                             effective_user_id = f"user_{_app_settings.get('SINGLE_USER_FIXED_ID', '1')}"
                         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
                             effective_user_id = "user_1"
-                    if self.webhook_manager and _await_webhook_inline_in_test_mode():
+                    if self.webhook_manager and is_test_mode():
                         await self.webhook_manager.send_webhook(
                             user_id=effective_user_id,
                             event=WebhookEvent.EVALUATION_COMPLETED,
@@ -924,7 +926,7 @@ class UnifiedEvaluationService:
                             effective_user_id = f"user_{_app_settings.get('SINGLE_USER_FIXED_ID', '1')}"
                         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
                             effective_user_id = "user_1"
-                    if self.webhook_manager and _await_webhook_inline_in_test_mode():
+                    if self.webhook_manager and is_test_mode():
                         await self.webhook_manager.send_webhook(
                             user_id=effective_user_id,
                             event=WebhookEvent.EVALUATION_COMPLETED,
@@ -1036,7 +1038,7 @@ class UnifiedEvaluationService:
                             effective_user_id = f"user_{_app_settings.get('SINGLE_USER_FIXED_ID', '1')}"
                         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
                             effective_user_id = "user_1"
-                    if self.webhook_manager and _await_webhook_inline_in_test_mode():
+                    if self.webhook_manager and is_test_mode():
                         await self.webhook_manager.send_webhook(
                             user_id=effective_user_id,
                             event=WebhookEvent.EVALUATION_COMPLETED,
@@ -1185,7 +1187,7 @@ class UnifiedEvaluationService:
         def call_llm(prompt: str) -> str:
             try:
                 # use analyze(api_name, input_data, custom_prompt_arg, api_key, system_message, temp, streaming=False, recursive_summarization=False, chunked_summarization=False)
-                result = sgl.analyze(api_name, prompt, None, api_key, "You output one token only.", temperature, False, False, False, None)
+                result = sgl.analyze(api_name, prompt, None, api_key, "You output one token only.", temperature, False, False, False, None, llm_surface="evaluations")
                 if isinstance(result, tuple) and result:
                     return str(result[0])
                 return str(result)
@@ -1193,7 +1195,7 @@ class UnifiedEvaluationService:
                 logger.error(f"LLM call failed in QA3: {e}")
                 return ""
 
-        async def call_llm_async(prompt: str) -> str:
+        async def call_llm_async(prompt: str) -> str | None:
             try:
                 return await asyncio.wait_for(
                     asyncio.to_thread(call_llm, prompt),
@@ -1202,6 +1204,8 @@ class UnifiedEvaluationService:
             except asyncio.TimeoutError:
                 logger.error(f"LLM call timed out in QA3 after {qa3_timeout}s")
                 return ""
+            except LLMPolicyRefusal:
+                return None  # a refused prediction is a sample error below, never a label
 
         # Compute predictions
         results = []
@@ -1212,6 +1216,9 @@ class UnifiedEvaluationService:
             if generate_predictions or not pred:
                 prompt = build_prompt(q, ", ".join(allowed), it.get("context"))
                 raw = await call_llm_async(prompt)
+                if raw is None:
+                    results.append({"id": it.get("id"), "question": q, "gold": gold, "error": "llm_policy_refused"})
+                    continue  # unscored: in no metric
                 parsed = parse_prediction(raw) or "NEI"
                 pred = parsed
                 results.append({"id": it.get("id"), "question": q, "gold": gold, "pred": pred, "raw": raw})
@@ -1223,6 +1230,8 @@ class UnifiedEvaluationService:
         total = 0
         correct = 0
         for r in results:
+            if r.get("error"):
+                continue  # a sample error is in no matrix, accuracy or F1
             g = r.get("gold") or "NEI"
             p = r.get("pred") or "NEI"
             if g not in cm:

@@ -3,6 +3,7 @@
 **Related task:** TASK-517
 **Follow-up backfill task:** TASK-518
 **Scope:** `Docs/Evals/Evals-Plan-1.md` embedded ADRs mapped to inventory rows INV-009 through INV-015.
+**Later disposition:** [ADR-120](../120-backend-aware-evaluations-persistence.md) covers INV-009 and INV-012. The persistence dispositions below reflect the June audit. The [September reconciliation](2026-09-25-decision-inventory-reconciliation.md) records the later resolution.
 
 ## Purpose
 

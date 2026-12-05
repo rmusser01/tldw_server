@@ -4,7 +4,6 @@ on:
   pull_request:
     branches:
       - main
-      - dev
   workflow_dispatch:
 
 permissions:
@@ -58,6 +57,7 @@ jobs:
           )
         )
       )
+    # Locked Playwright 1.58 does not support the Ubuntu 26.04 latest image.
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:

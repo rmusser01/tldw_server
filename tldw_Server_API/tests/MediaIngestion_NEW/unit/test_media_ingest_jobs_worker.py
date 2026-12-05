@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -59,6 +60,98 @@ class _CollectionUpdateRecorder:
 
     def close(self):
         return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("media_type", "source_kind", "input_ref", "owner", "overwrite", "skipped"),
+    [
+        ("pdf", "file", "report.pdf", "2", False, True),
+        ("pdf", "url", "https://example.com/report.pdf", "2", False, True),
+        ("video", "url", "https://example.com/video.mp4", "2", False, True),
+        ("pdf", "file", "report.pdf", "2", True, False),
+        ("pdf", "file", "new-report.pdf", "2", False, False),
+        ("pdf", "file", "report.pdf", "3", False, False),
+    ],
+)
+async def test_worker_checks_existing_media_before_analysis(
+    monkeypatch, tmp_path, media_type, source_kind, input_ref, owner, overwrite, skipped,
+):
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.app.services import media_ingest_jobs_worker as worker
+
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setattr(worker.DatabasePaths, "get_media_db_path", lambda user: tmp_path / f"media-{user}.db")
+    db = worker._create_db("2")
+    try:
+        media_id, media_uuid, _ = db.add_media_with_keywords(
+            url="report.pdf" if source_kind == "file" else input_ref,
+            title="Report",
+            media_type=media_type,
+            content="Previously saved report.",
+            keywords=[],
+        )
+    finally:
+        db.close_connection()
+
+    upload = tmp_path / "staged-upload.pdf"
+    upload.write_bytes(b"%PDF-1.7")
+    monkeypatch.setattr(worker, "_enforce_and_record_media_bytes", AsyncMock())
+    admit_analysis = AsyncMock(return_value=None)
+    process_document = AsyncMock(return_value={"status": "Success", "db_id": 99})
+    schedule_embeddings = AsyncMock()
+    monkeypatch.setattr(worker, "_admit_or_refuse_analysis", admit_analysis)
+    monkeypatch.setattr(worker, "process_document_like_item", process_document)
+    monkeypatch.setattr(worker, "_schedule_embeddings", schedule_embeddings)
+    plan_chunks = AsyncMock(return_value=(None, None))
+    monkeypatch.setattr(worker, "async_resolve_chunking_options_and_plan", plan_chunks)
+    manager = JobManager()
+    job = manager.create_job(
+        domain="media_ingest",
+        queue="default",
+        job_type="media_ingest_item",
+        owner_user_id=owner,
+        payload={
+            "source": str(upload) if source_kind == "file" else input_ref,
+            "source_kind": source_kind,
+            "input_ref": input_ref,
+            "temp_dir": str(tmp_path),
+            "options": {
+                "media_type": media_type,
+                "perform_chunking": True,
+                "chunking_mode": "auto",
+                "auto_chunking_use_llm": True,
+                "perform_analysis": True,
+                "api_name": "deepseek",
+                "overwrite_existing": overwrite,
+                "generate_embeddings": skipped,
+            },
+        },
+    )
+
+    acquired = manager.acquire_next_job(
+        domain="media_ingest", queue="default", lease_seconds=120, worker_id="duplicate-test",
+    )
+    assert acquired and acquired["id"] == job["id"]
+    result = await worker._handle_job(acquired, manager, worker._ProgressState())
+
+    if skipped:
+        assert result["status"] == "Skipped"
+        assert result["media_id"] == media_id
+        if media_type == "pdf":
+            assert result["media_uuid"] == media_uuid
+        assert result["warnings"] == ["Analysis skipped because this item is already in your library."]
+        admit_analysis.assert_not_awaited()
+        plan_chunks.assert_not_awaited()
+        process_document.assert_not_awaited()
+        schedule_embeddings.assert_not_called()
+    else:
+        assert result["status"] == "Success"
+        assert result["media_id"] == 99
+        admit_analysis.assert_awaited_once()
+        plan_chunks.assert_awaited_once()
+        process_document.assert_awaited_once()
 
 
 def test_media_ingest_worker_defaults_to_responsive_idle_backoff(monkeypatch):
@@ -905,6 +998,7 @@ async def test_media_ingest_heavy_worker_uses_configured_queue(monkeypatch):
     import tldw_Server_API.app.services.media_ingest_jobs_worker as worker
 
     monkeypatch.setenv("MEDIA_INGEST_JOBS_HEAVY_QUEUE", "media-heavy-q")
+    monkeypatch.setenv("MEDIA_INGEST_HEAVY_JOBS_CONCURRENCY", "1")
     called = {}
 
     async def _fake_run_media_ingest_jobs_worker(
@@ -979,7 +1073,7 @@ async def test_media_ingest_schedule_embeddings_marks_media_processed(monkeypatc
 
     monkeypatch.setattr(worker, "mark_media_as_processed", _fake_mark_media_as_processed, raising=True)
 
-    import tldw_Server_API.app.api.v1.endpoints.media_embeddings as media_embeddings
+    import tldw_Server_API.app.core.Embeddings.media_embeddings as media_embeddings
 
     monkeypatch.setattr(media_embeddings, "get_media_content", _fake_get_media_content, raising=True)
     monkeypatch.setattr(
@@ -1033,7 +1127,7 @@ async def test_media_ingest_schedule_embeddings_marks_error_on_failure(monkeypat
 
     monkeypatch.setattr(worker, "mark_media_as_processed", _fail_if_processed, raising=True)
 
-    import tldw_Server_API.app.api.v1.endpoints.media_embeddings as media_embeddings
+    import tldw_Server_API.app.core.Embeddings.media_embeddings as media_embeddings
 
     monkeypatch.setattr(media_embeddings, "get_media_content", _fake_get_media_content, raising=True)
     monkeypatch.setattr(
@@ -1093,7 +1187,7 @@ async def test_media_ingest_schedule_embeddings_retries_conflict_without_marking
 
     monkeypatch.setattr(worker, "mark_media_as_processed", _flaky_mark_media_as_processed, raising=True)
 
-    import tldw_Server_API.app.api.v1.endpoints.media_embeddings as media_embeddings
+    import tldw_Server_API.app.core.Embeddings.media_embeddings as media_embeddings
 
     monkeypatch.setattr(media_embeddings, "get_media_content", _fake_get_media_content, raising=True)
     monkeypatch.setattr(
@@ -1174,3 +1268,236 @@ async def test_media_worker_applies_staged_file_daily_quota(monkeypatch, tmp_pat
         assert len(processed) == (2 if case == "admitted" else 1)  # nosec B101 - Existing legitimate processing path.
     expected = [] if case == "url" else [("3", 5, "media-ingestion-job:3:" + job["uuid"])] * (2 if case == "admitted" else 1)
     assert calls == expected  # nosec B101 - Actual staged size, owner and stable retry receipt.
+
+
+@pytest.mark.asyncio
+async def test_heavy_ingest_runs_second_analysis_while_default_serves_ordinary_uploads(monkeypatch, tmp_path):
+    import asyncio
+
+    import tldw_Server_API.app.services.media_ingest_jobs_worker as worker
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setenv("MEDIA_INGEST_JOBS_HEAVY_QUEUE", "low")
+    monkeypatch.delenv("MEDIA_INGEST_HEAVY_JOBS_CONCURRENCY", raising=False)
+    monkeypatch.setenv("MEDIA_INGEST_JOBS_BACKOFF_BASE_SECONDS", "1")
+
+    long_entered = asyncio.Event()
+    release_long = asyncio.Event()
+    stop = asyncio.Event()
+    workers = {}
+    jm = JobManager()
+
+    def enqueue(source, media_type, queue):
+        job = jm.create_job(
+            domain="media_ingest", queue=queue, job_type="media_ingest_item", owner_user_id="1",
+            payload={"source": source, "options": {"media_type": media_type, "perform_analysis": queue == "low"}},
+        )
+        return int(job["id"])
+
+    async def handle(job, _manager, _progress):
+        source = job["payload"]["source"]
+        workers[source] = job["worker_id"]
+        if source == "long.pdf":
+            long_entered.set()
+            await release_long.wait()
+        return {"source": source}
+
+    async def wait_for_completion(*jobs):
+        while any(jm.get_job(job_id)["status"] != "completed" for job_id in jobs):
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(worker, "_handle_job", handle)
+    long_id = enqueue("long.pdf", "pdf", "low")
+    heavy = asyncio.create_task(worker.run_media_ingest_heavy_jobs_worker(stop))
+    ordinary = asyncio.create_task(worker.run_media_ingest_jobs_worker(stop, queue="default"))
+    try:
+        await asyncio.wait_for(long_entered.wait(), timeout=5)
+        short_id = enqueue("short.txt", "document", "low")
+        ordinary_id = enqueue("ordinary.txt", "document", "default")
+        await asyncio.wait_for(wait_for_completion(short_id, ordinary_id), timeout=4)
+
+        assert jm.get_job(long_id)["status"] == "processing"
+        assert len(set(workers.values())) == 3
+    finally:
+        stop.set()
+        release_long.set()
+        await asyncio.wait_for(asyncio.gather(heavy, ordinary), timeout=5)
+
+    assert jm.get_job(long_id)["status"] == "completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stop_at", [None, "extract", "analysis", "claims", "save", "retry", "expired_extract", "expired_analysis"],
+)
+async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monkeypatch, tmp_path, stop_at):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import pymupdf
+
+    import tldw_Server_API.app.services.media_ingest_jobs_worker as worker
+    from tldw_Server_API.app.core import Chunking
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import persistence
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib as pdf
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setattr(worker, "_enforce_and_record_media_bytes", AsyncMock())
+    monkeypatch.setattr(worker, "_admit_or_refuse_analysis", AsyncMock(return_value=None))
+    monkeypatch.setattr(worker.DatabasePaths, "get_media_db_path", lambda _: tmp_path / "media.db")
+
+    staging_dir = tmp_path / "staged"
+    staging_dir.mkdir()
+    source = staging_dir / "paper.pdf"
+    with pymupdf.open() as doc:
+        doc.new_page()
+        doc.save(source)
+
+    collection_updates = []
+    monkeypatch.setattr(worker, "_mark_collection_item_status", lambda **update: collection_updates.append(update))
+    jm = JobManager()
+    row = jm.create_job(
+        domain="media_ingest",
+        queue="default",
+        job_type="media_ingest_item",
+        owner_user_id="1",
+        max_retries=0 if stop_at == "expired_analysis" else 1,
+        payload={
+            "source": str(source),
+            "source_kind": "file",
+            "input_ref": source.name,
+            "planned_item_id": 1234,
+            "temp_dir": str(staging_dir),
+            "cleanup_temp_dir": True,
+            "options": {
+                "media_type": "pdf",
+                "api_name": "openai",
+                "perform_chunking": True,
+                "perform_analysis": True,
+                "summarize_recursively": True,
+                "generate_embeddings": False,
+            },
+        },
+    )
+    job_id = int(row["id"])
+    acquire = {"domain": "media_ingest", "queue": "default", "lease_seconds": 120}
+    job = jm.acquire_next_job(**acquire, worker_id="pdf-worker")
+    assert job and job["id"] == job_id
+    calls = []
+    progress = []
+
+    def observe(stage):
+        calls.append(stage)
+        row = jm.get_job(job_id)
+        progress.append((row["progress_percent"], row["progress_message"]))
+
+    def cancel():
+        assert jm.cancel_job(job_id, reason="user cancelled")
+
+    def expire_lease():
+        conn = jm._connect()
+        try:
+            with conn:
+                conn.execute("UPDATE jobs SET leased_until = DATETIME('now', '-1 second') WHERE id = ?", (job_id,))
+        finally:
+            conn.close()
+
+    def parse(_path):
+        observe("extract")
+        if stop_at == "extract":
+            cancel()
+        if stop_at == "expired_extract":
+            expire_lease()
+        return "Extracted content from the PDF."
+
+    def split(_content, _options):
+        observe("chunk")
+        return [{"text": f"Chunk {i}", "metadata": {}} for i in range(1, 4)]
+
+    def analyze(**kwargs):
+        observe(kwargs["input_data"])
+        if kwargs["input_data"] == "Chunk 1":
+            if stop_at == "analysis":
+                cancel()
+            if stop_at == "expired_analysis":
+                expire_lease()
+            if stop_at == "retry":
+                assert jm.release_job(job_id, worker_id="pdf-worker", lease_id=job["lease_id"], enforce=True)
+                retry = jm.acquire_next_job(**acquire, worker_id="replacement")
+                assert retry and retry["id"] == job_id
+                assert jm.update_job_progress(job_id, progress_percent=5, progress_message="replacement")
+        return "Summary"
+
+    async def claims(*_args):
+        if stop_at == "claims":
+            cancel()
+
+    def open_db_session(*, operation, **_kwargs):
+        if stop_at == "save":
+            cancel()
+        return operation(None)
+
+    def save(**_kwargs):
+        observe("save")
+        return 123, "media-uuid-123", "Media saved"
+
+    monkeypatch.setattr(pdf, "pymupdf4llm_parse_pdf", parse)
+    monkeypatch.setattr(Chunking, "improved_chunking_process", split)
+    monkeypatch.setattr(pdf, "analyze", analyze)
+    monkeypatch.setattr(persistence, "extract_claims_if_requested", claims)
+    monkeypatch.setattr(persistence, "_with_media_db_session", open_db_session)
+    monkeypatch.setattr(persistence, "_resolve_media_writer", lambda _: SimpleNamespace(add_media_with_keywords=save))
+    monkeypatch.setattr(persistence, "_enforce_chunk_consistency_after_persist", AsyncMock())
+
+    if stop_at in {"retry", "expired_extract", "expired_analysis"}:
+        with pytest.raises(worker.WorkerLeaseLost):
+            await worker._handle_job(job, jm, worker._ProgressState())
+        result = None
+    else:
+        result = await worker._handle_job(job, jm, worker._ProgressState())
+    updated = jm.get_job(job_id)
+
+    if stop_at:
+        assert not result
+        assert "save" not in calls
+        if stop_at in {"extract", "expired_extract"}:
+            assert calls == ["extract"]
+        if stop_at in {"analysis", "retry", "expired_analysis"}:
+            assert calls == ["extract", "chunk", "Chunk 1"]
+        if stop_at == "retry":
+            assert updated["progress_message"] == "replacement"
+            assert source.is_file()
+        elif stop_at.startswith("expired_"):
+            assert updated["status"] == ("failed" if stop_at == "expired_analysis" else "queued")
+            assert updated["retry_count"] == (0 if stop_at == "expired_analysis" else 1)
+            assert source.is_file() == (stop_at == "expired_extract")
+            if stop_at == "expired_analysis":
+                assert collection_updates[-1] == {
+                    "user_id": "1", "item_id": 1234, "status": "failed",
+                    "latest_job_id": str(job_id), "error_summary": updated["error_message"],
+                }
+            else:
+                assert collection_updates[-1]["status"] == "processing"
+            assert not jm.complete_job(job_id, result={}, expected_uuid=job["uuid"],
+                                       worker_id=job["worker_id"], lease_id=job["lease_id"], enforce=True)
+        else:
+            assert updated["status"] == "cancelled"
+    else:
+        assert result["media_id"] == 123
+        assert [message for _, message in progress] == [
+            "Extracting PDF text",
+            "Chunking PDF text",
+            "Analyzing chunk 1 of 3",
+            "Analyzing chunk 2 of 3",
+            "Analyzing chunk 3 of 3",
+            "Combining PDF analysis",
+            "Saving media",
+        ]
+        percentages = [percent for percent, _ in progress]
+        assert percentages == sorted(percentages)
+        assert len(set(percentages)) == len(percentages)
+        assert updated["progress_percent"] == 100

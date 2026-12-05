@@ -89,7 +89,7 @@ class TestUserEndpointsProperty:
                 response = await client.put(
                     "/api/v1/users/me",
                     headers={"Authorization": f"Bearer {valid_access_token}"},
-                    json={"email": email},
+                    json={"email": email, "current_password": test_user["password"]},
                 )
         finally:
             users_endpoints.update_user_email = original_update_email
@@ -128,6 +128,8 @@ class TestUserEndpointsProperty:
 
         mock_conn = AsyncMock()
         mock_conn.fetchval = AsyncMock(return_value=test_user_copy["password_hash"])
+        # The account-lock read (PostgreSQL branch): the row is not locked.
+        mock_conn.fetchrow = AsyncMock(return_value={"security_locked_at": None, "credentials_valid_after": None})
         mock_conn.execute = AsyncMock()
         mock_conn.commit = AsyncMock()
 

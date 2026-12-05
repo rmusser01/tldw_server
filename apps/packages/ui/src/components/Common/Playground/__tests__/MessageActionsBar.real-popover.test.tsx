@@ -22,7 +22,6 @@ const completedAssistant = () => ({
   variantCount: 1,
   canSwipePrev: false,
   canSwipeNext: false,
-  overflowChipVisibility: "hidden",
   actionRowVisibility: "flex",
   isTtsEnabled: false,
   isSpeaking: false,
@@ -66,7 +65,7 @@ describe("real AntD message action triggers", () => {
     </Popover>)
     expect(screen.queryByRole("button", { name: "Native menu choice" })).not.toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Native More actions" }))
-    expect(await screen.findByRole("button", { name: "Native menu choice" })).toBeVisible()
+    await waitFor(() => expect(screen.getByRole("button", { name: "Native menu choice" })).toBeVisible())
   })
 
   it.each([
@@ -80,13 +79,13 @@ describe("real AntD message action triggers", () => {
       .find((button) => button.dataset.testid !== "message-actions-overflow-chip")
     if (!trigger) throw new Error("Actual IconButton More trigger is missing")
     expect(trigger.querySelector("svg.lucide-ellipsis")).not.toBeNull()
-    expect(screen.queryByRole("button", { name: "Save to Notes" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: "Save to Notes" })).not.toBeInTheDocument()
     expect(props.onSaveKnowledge).not.toHaveBeenCalled()
     await user.click(trigger)
-    const choice = await screen.findByRole("button", { name: label })
-    expect(choice).toBeVisible()
-    expect(screen.getByRole("button", { name: "Save to Notes" })).toBeVisible()
-    expect(screen.getByRole("button", { name: "Save to Flashcards" })).toBeVisible()
+    const choice = await screen.findByRole("menuitem", { name: label })
+    await waitFor(() => expect(choice).toBeVisible())
+    expect(screen.getByRole("menuitem", { name: "Save to Notes" })).toBeVisible()
+    expect(screen.getByRole("menuitem", { name: "Save to Flashcards" })).toBeVisible()
     await user.click(choice)
     expect(props.onSaveKnowledge).toHaveBeenCalledTimes(1)
     expect(props.onSaveKnowledge).toHaveBeenCalledWith(makeFlashcard)

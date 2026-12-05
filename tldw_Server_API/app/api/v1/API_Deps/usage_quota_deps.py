@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from typing import Any
 
@@ -21,6 +23,21 @@ from tldw_Server_API.app.core.Usage.quota_checks import (
     rag_queries_decision,
     seconds_until_utc_midnight,
 )
+
+
+class MediaAnalysisQuotaDeniedBeforeSave(HTTPException):
+    """Only the analysis admission check ran; provider execution and media storage have not started."""
+
+
+@contextmanager
+def media_analysis_quota_before_save() -> Iterator[None]:
+    """Preserve the existing HTTP refusal while identifying a retryable, unpublished attempt."""
+    try:
+        yield
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_402_PAYMENT_REQUIRED:
+            raise
+        raise MediaAnalysisQuotaDeniedBeforeSave(exc.status_code, exc.detail, headers=exc.headers) from exc
 
 
 async def enforce_rag_query_quota(user_id: Any, units: int) -> None:
@@ -58,14 +75,16 @@ async def users_own_key_serves(user_id: Any, provider: str) -> bool:
     (a custom OpenAI-compatible slot, a local server, a billed provider whose
     base URL is not its vendor's) answers False, as does a failed lookup.
     """
-    from tldw_Server_API.app.core.AuthNZ.byok_helpers import (
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+    from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
         is_byok_enabled,
         is_provider_allowlisted,
         load_server_config_snapshot,
     )
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-    from tldw_Server_API.app.core.AuthNZ.repos.user_provider_secrets_repo import AuthnzUserProviderSecretsRepo
-    from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+    from tldw_Server_API.app.core.Provider_Credentials.repos.user_provider_secrets_repo import (
+        AuthnzUserProviderSecretsRepo,
+    )
 
     uid = as_quota_user_id(user_id)
     try:
@@ -85,22 +104,112 @@ async def users_own_key_serves(user_id: Any, provider: str) -> bool:
         return False
 
 
-async def enforce_llm_quota(user_id: Any, estimated_tokens: int = 1, *, provider: str | None = None) -> None:
+async def users_own_key_credentials(
+    user_id: Any, provider: str | None, *, model: str | None = None, policy: bool = True
+) -> Any:
+    """A runtime-issued credential handle for the user's own stored key for ``provider``, or None (TASK-15426).
+
+    None unless ``users_own_key_serves`` holds, so a user without such a key keeps the server's key and
+    the call path it had. So does a resolution that fails or no longer finds the key. The runtime is
+    closed once the handle is issued: the handle keeps its key for the caller's calls.
+
+    ``policy=False`` is for the provider listing only (TASK-15583): it skips the admin override check, which the
+    listing applies itself to what it lists. Never pass it for a call.
+    """
+    if not provider or not await users_own_key_serves(user_id, provider):
+        return None
+    from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        capture_provider_override_call_snapshot,
+    )
+    from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import ProviderCredentialRuntime
+
+    # ponytail: resolved once and closed, so the handle is never refreshed (an OAuth key that expires mid-job
+    # fails its calls) and never marks the key used; hold the runtime open around the calls if either matters.
+    try:
+        runtime = ProviderCredentialRuntime(
+            user_id=as_quota_user_id(user_id),
+            team_ids=None,
+            org_ids=None,
+            trusted_base_url_override=False,
+            override_snapshot_resolver=capture_provider_override_call_snapshot if policy else None,
+        )
+        try:
+            handle = await runtime.resolve(provider, model=model)
+        finally:
+            await runtime.close()
+    except Exception as error:  # noqa: BLE001 - the server's key, as for a user without one
+        # A bounded code, never the message: a policy denial's code (TASK-15571), a resolution code, or the type.
+        # The request keeps the server's key, where an admin-disabled provider or model is refused too (TASK-15581).
+        reason = getattr(error, "policy_code", None) or (
+            error.code if isinstance(error, ByokResolutionError) else type(error).__name__
+        )
+        logger.bind(exception_type=type(error).__name__).warning(
+            "Own-key credential resolution for {} failed: {}", provider, reason
+        )
+        return None
+    return handle if handle.credential_source == USER_KEY_SOURCE else None
+
+
+async def enforce_llm_quota(
+    user_id: Any,
+    estimated_tokens: int = 1,
+    *,
+    provider: str | Collection[str | None] | None = None,
+    own_key: bool | None = None,
+) -> None:
     """402 limit_exceeded when the user is over an LLM quota; otherwise mark the request admitted (spec §4a).
 
     An over-limit user whose ``provider`` runs on their own key is let through
     unmarked: each call is then checked where its key is known, and a call on
-    the user's own key is not checked (TASK-13955).
+    the user's own key is not checked (TASK-13955). ``provider`` names the
+    provider of every LLM call the request makes: one name, or several (an
+    evaluation batch's items, TASK-13956). A request that names none, or names
+    one the user has no own key for, is refused. ``own_key`` is the caller's
+    ``users_own_key_serves`` answer for a single provider, when it already has
+    one; None looks it up, and so does a collection, whatever ``own_key`` says.
     """
     refusal = await llm_quota_refusal(user_id, estimated_tokens)
     if refusal is None:
         mark_llm_quota_prechecked()
         return
-    if provider and await users_own_key_serves(user_id, provider):
+    names = [provider] if isinstance(provider, str) else list(provider or ())
+    if not isinstance(provider, str):
+        own_key = None  # a caller's answer is for one provider; several are each looked up
+    if names and all(names) and (own_key if own_key is not None else await _own_key_serves_each(user_id, names)):
         return
     raise LLMQuotaExceededError(**asdict(refusal))
+
+
+async def enforce_llm_quota_on_own_key(user_id: Any, provider: str | None, *, model: str | None = None) -> Any:
+    """``enforce_llm_quota`` for a request whose LLM calls all run on ``provider``, with the handle for the
+    user's own key for it (``users_own_key_credentials``) as its answer; returns that handle, or None for the
+    server's key (TASK-15426). An over-limit user is let through, unmarked, only when the handle was issued.
+    """
+    handle = await users_own_key_credentials(user_id, provider, model=model)
+    await enforce_llm_quota(user_id, provider=provider, own_key=handle is not None)
+    return handle
+
+
+async def _own_key_serves_each(user_id: Any, providers: list[str]) -> bool:
+    """``users_own_key_serves`` for each provider once, stopping at the first that is not the user's own key."""
+    for name in dict.fromkeys(providers):
+        if not await users_own_key_serves(user_id, name):
+            return False
+    return True
 
 
 async def require_llm_quota(current_user: User = Depends(get_request_user)) -> None:
     """``enforce_llm_quota`` as a dependency, for endpoints that always do LLM work."""
     await enforce_llm_quota(getattr(current_user, "id", None))
+
+
+async def enforce_llm_quota_if_the_router_was_refused(user_id: Any, routing_debug: Any) -> None:
+    """The 402 when auto-routing found candidates but no route because its router call was refused at the call.
+
+    The quota refused the router call, so the request gets the 402, not ``503 auto_routing_failed``
+    (TASK-13956). A router call that failed for any other reason keeps the 503, for every user.
+    """
+    router = routing_debug.get("llm_router") if isinstance(routing_debug, dict) else None
+    if isinstance(router, dict) and router.get("error") == LLMQuotaExceededError.__name__:
+        await enforce_llm_quota(user_id)

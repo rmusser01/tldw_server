@@ -49,6 +49,12 @@ vi.mock("@/services/tldw/runtime-auth-override", async (importOriginal) => ({
   }
 }))
 
+// Sign-out clears the Flashcards hand-offs, which live in a store this environment does not have.
+vi.mock("@/services/tldw/flashcards-generate-handoff", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/services/tldw/flashcards-generate-handoff")>(),
+  clearFlashcardsGenerateHandoffs: async () => {}
+}))
+
 const importProxy = async () => import("@/services/background-proxy")
 
 const collectStream = async (stream: AsyncGenerator<string>) => {
@@ -62,6 +68,396 @@ const jwtForUser = (userId: string | number): string =>
   `header.${btoa(JSON.stringify({ sub: String(userId) }))}.signature`
 
 describe("background proxy web token refresh", () => {
+  // The request layer logs every failed request (console.warn("[tldw:request]", method, path, status,
+  // message)), and these tests make requests fail on purpose; the capabilities cache logs its periodic
+  // diagnostics. Those two are collected instead of printed. Any other console output fails the test that
+  // produced it, a configuration warning that starts with the same prefix included.
+  const EXPECTED_LOG = new Set<unknown>(["[tldw:request]", "[tldw:capabilities-cache]"])
+  const consoleSpies: { mockRestore: () => void }[] = []
+  let unexpectedLogs: string[] = []
+
+  describe("X02 document GET lifetime", () => {
+    let listeners: [string, EventListenerOrEventListenerObject][]
+    let restoreListenerSpy: () => void
+    beforeEach(() => {
+      mocks.store.tldwConfig = { serverUrl: "https://api.example.com", authMode: "multi-user",
+        accessToken: jwtForUser(42), refreshToken: "original-document-refresh" }
+      listeners = []
+      const add = window.addEventListener.bind(window)
+      const spy = vi.spyOn(window, "addEventListener").mockImplementation((type, listener, options) => {
+        if (type === "pagehide" || type === "pageshow") listeners.push([type, listener])
+        add(type, listener, options)
+      })
+      restoreListenerSpy = () => spy.mockRestore()
+    })
+    afterEach(() => {
+      for (const [type, listener] of listeners) window.removeEventListener(type, listener)
+      restoreListenerSpy()
+    })
+    const hide = () => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }))
+    const show = () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))
+
+    it.each([
+      ["fetch", false], ["body", false], ["fetch", true], ["body", true]
+    ] as const)("retires a direct GET during %s (caller signal=%s)", async (phase, callerSignal) => {
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      let signal: AbortSignal | null | undefined
+      let entered = false
+      vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        signal = init?.signal
+        const response = Response.json({ private: "retired document" })
+        if (phase === "fetch") {
+          entered = true
+          await held
+        } else {
+          vi.spyOn(response, "json").mockImplementation(async () => {
+            entered = true
+            await held
+            return { private: "retired document" }
+          })
+        }
+        return response
+      }))
+      const caller = new AbortController()
+      const { bgRequest } = await importProxy()
+      const pending = bgRequest({ path: "/api/v1/notes/private-note", method: "GET", preferDirect: true,
+        ...(callerSignal ? { abortSignal: caller.signal } : {}) })
+        .then(value => ({ value }), error => ({ error }))
+      try {
+        await vi.waitFor(() => expect(entered).toBe(true))
+        hide()
+        expect(signal?.aborted).toBe(true)
+        expect(caller.signal.aborted).toBe(false)
+        release()
+        expect(await pending).toMatchObject({ error: { name: "AbortError" } })
+      } finally {
+        caller.abort()
+        release()
+        await pending
+      }
+    })
+
+    it("captures retirement before config preparation and permits only a fresh restored GET", async () => {
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      let entered = false
+      mocks.storageGet.mockImplementation(async (key: string) => {
+        const value = mocks.store[key] ?? null
+        if (key === "tldwConfig") { entered = true; await held }
+        return value
+      })
+      const fetchSpy = vi.fn(async () => Response.json({ current: true }))
+      vi.stubGlobal("fetch", fetchSpy)
+      const { bgRequest } = await importProxy()
+      const pending = bgRequest({ path: "/api/v1/notes/private-note", method: "GET", preferDirect: true })
+        .then(value => ({ value }), error => ({ error }))
+      try {
+        await vi.waitFor(() => expect(entered).toBe(true))
+        hide()
+        show()
+        release()
+        expect(await pending).toMatchObject({ error: { name: "AbortError" } })
+        expect(fetchSpy).not.toHaveBeenCalled()
+        await expect(bgRequest({ path: "/api/v1/notes/private-note", method: "GET", preferDirect: true }))
+          .resolves.toEqual({ current: true })
+        expect(fetchSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        release()
+        await pending
+      }
+    })
+
+    it.each(["bgRequest", "apiSend"] as const)("keeps restored %s coalesced GETs separate from retired callers and their cleanup", async transport => {
+      let releaseOld!: () => void
+      let releaseNew!: () => void
+      const oldGate = new Promise<void>(resolve => { releaseOld = resolve })
+      const newGate = new Promise<void>(resolve => { releaseNew = resolve })
+      const signals: (AbortSignal | null | undefined)[] = []
+      vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        signals.push(init?.signal)
+        const old = signals.length === 1
+        await (old ? oldGate : newGate)
+        return Response.json({ current: !old })
+      }))
+      const { bgRequest } = await importProxy()
+      const { apiSend } = await import("@/services/api-send")
+      const request = () => (transport === "bgRequest"
+        ? bgRequest({ path: "/api/v1/notes/private-note", method: "GET", preferDirect: true })
+        : apiSend({ path: "/api/v1/notes/private-note", method: "GET" }).then(response => response.data))
+        .then(value => ({ value }), error => ({ error }))
+      const first = request()
+      const second = request()
+      let fresh: ReturnType<typeof request> | undefined
+      let joined: ReturnType<typeof request> | undefined
+      try {
+        await vi.waitFor(() => expect(signals).toHaveLength(1))
+        hide()
+        expect(signals[0]?.aborted).toBe(true)
+        show()
+        fresh = request()
+        await vi.waitFor(() => expect(signals).toHaveLength(2))
+        expect(signals[1]?.aborted).toBe(false)
+        releaseOld()
+        expect(await first).toMatchObject({ error: { name: "AbortError" } })
+        expect(await second).toMatchObject({ error: { name: "AbortError" } })
+        joined = request()
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(signals).toHaveLength(2)
+        releaseNew()
+        expect(await fresh).toEqual({ value: { current: true } })
+        expect(await joined).toEqual({ value: { current: true } })
+      } finally {
+        releaseOld()
+        releaseNew()
+        await Promise.all([first, second, fresh, joined])
+      }
+    })
+
+    it.each(["request", "requestWithCurrentConfig", "fetchWithAuth"] as const)(
+      "captures configured-client %s before its real config await", async method => {
+        let release!: () => void
+        const held = new Promise<void>(resolve => { release = resolve })
+        let entered = false
+        mocks.storageGet.mockImplementation(async (key: string) => {
+          const value = mocks.store[key] ?? null
+          if (key === "tldwConfig") { entered = true; await held }
+          return value
+        })
+        const fetchSpy = vi.fn(async () => Response.json({ private: "retired client" }))
+        vi.stubGlobal("fetch", fetchSpy)
+        const { TldwApiClient } = await import("@/services/tldw/TldwApiClient")
+        const client = new TldwApiClient()
+        const pending = (method === "fetchWithAuth"
+          ? client.fetchWithAuth("/api/v1/notes/private-note", { method: "GET" })
+          : client[method]({ path: "/api/v1/notes/private-note", method: "GET", preferDirect: true }))
+          .then(value => ({ value }), error => ({ error }))
+        try {
+          await vi.waitFor(() => expect(entered).toBe(true))
+          hide()
+          show()
+          release()
+          expect(await pending).toMatchObject({ error: { name: "AbortError" } })
+          expect(fetchSpy).not.toHaveBeenCalled()
+        } finally {
+          release()
+          await pending
+        }
+      })
+
+    it.each(["apiSend", "requestWithCurrentConfig"] as const)(
+      "retires the real %s direct response body", async transport => {
+        let release!: () => void
+        const held = new Promise<void>(resolve => { release = resolve })
+        let signal: AbortSignal | null | undefined
+        let entered = false
+        vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          signal = init?.signal
+          const response = Response.json({ private: "retired direct body" })
+          vi.spyOn(response, "json").mockImplementation(async () => {
+            entered = true
+            await held
+            return { private: "retired direct body" }
+          })
+          return response
+        }))
+        const { apiSend } = await import("@/services/api-send")
+        const { TldwApiClient } = await import("@/services/tldw/TldwApiClient")
+        const init = { path: "/api/v1/notes/private-note" as const, method: "GET" as const }
+        const pending = (transport === "apiSend" ? apiSend(init) : new TldwApiClient().requestWithCurrentConfig(init))
+          .then(value => ({ value }), error => ({ error }))
+        try {
+          await vi.waitFor(() => expect(entered).toBe(true))
+          hide()
+          expect(signal?.aborted).toBe(true)
+          release()
+          expect(await pending).toMatchObject({ error: { name: "AbortError" } })
+        } finally {
+          release()
+          await pending
+        }
+      })
+
+    it("keeps an HTTP extension content-script GET outside document retirement", async () => {
+      const { browser } = await import("wxt/browser")
+      const prior = Object.getOwnPropertyDescriptor(browser.runtime, "id")
+      Object.defineProperty(browser.runtime, "id", { value: "x02-real-extension", configurable: true })
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      let signal: AbortSignal | null | undefined
+      vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        signal = init?.signal
+        await held
+        return Response.json({ current: true })
+      }))
+      const { TldwApiClient } = await import("@/services/tldw/TldwApiClient")
+      const pending = new TldwApiClient().request({ path: "/api/v1/notes/private-note", method: "GET", preferDirect: true })
+        .then(value => ({ value }), error => ({ error }))
+      try {
+        expect(window.location.protocol).toMatch(/^https?:$/)
+        await vi.waitFor(() => expect(signal).toBeDefined())
+        hide()
+        expect(signal?.aborted).toBe(false)
+        release()
+        expect(await pending).toEqual({ value: { current: true } })
+      } finally {
+        release()
+        await pending
+        if (prior) Object.defineProperty(browser.runtime, "id", prior)
+        else Reflect.deleteProperty(browser.runtime, "id")
+      }
+    })
+
+    it("refuses new GETs while retired before pageshow without dispatch", async () => {
+      const fetchSpy = vi.fn(async () => Response.json({ current: true }))
+      vi.stubGlobal("fetch", fetchSpy)
+      const { bgRequest } = await importProxy()
+      const request = () => bgRequest({ path: "/api/v1/notes/private-note", method: "GET", preferDirect: true })
+      await request()
+      hide()
+      await expect(request()).rejects.toMatchObject({ name: "AbortError" })
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      show()
+      await expect(request()).resolves.toEqual({ current: true })
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([429, 500])("does not publish a retired %s failure or cooldown after restore", async status => {
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      let entered = false
+      const events: Event[] = []
+      const listener = (event: Event) => { events.push(event) }
+      window.addEventListener("tldw:backend-unreachable", listener)
+      const fetchSpy = vi.fn(async () => {
+        if (!entered) {
+          entered = true
+          await held
+          return Response.json({ detail: "Retired response" }, { status, headers: { "retry-after": "60" } })
+        }
+        return Response.json({ current: true })
+      })
+      vi.stubGlobal("fetch", fetchSpy)
+      const { bgRequest } = await importProxy()
+      const request = () => bgRequest({ path: "/api/v1/notes/private-note", method: "GET", preferDirect: true })
+      const pending = request().then(value => ({ value }), error => ({ error }))
+      try {
+        await vi.waitFor(() => expect(entered).toBe(true))
+        hide()
+        show()
+        release()
+        expect(await pending).toMatchObject({ error: { name: "AbortError" } })
+        expect(events).toEqual([])
+        await expect(request()).resolves.toEqual({ current: true })
+        expect(fetchSpy).toHaveBeenCalledTimes(2)
+      } finally {
+        release()
+        await pending
+        window.removeEventListener("tldw:backend-unreachable", listener)
+      }
+    })
+
+    it.each([false, true])("fences a warm cached429 settlement at pagehide (returnResponse=%s)", async returnResponse => {
+      const fetchSpy = vi.fn(async () => Response.json({ detail: "Rate limited" }, {
+        status: 429, headers: { "retry-after": "60" }
+      }))
+      vi.stubGlobal("fetch", fetchSpy)
+      const { bgRequest } = await importProxy()
+      const request = () => bgRequest({ path: "/api/v1/notes/private-note", method: "GET", preferDirect: true, returnResponse })
+        .then(value => ({ value }), error => ({ error }))
+      const warm = await request()
+      expect(warm).toMatchObject(returnResponse ? { value: { status: 429 } } : { error: { status: 429 } })
+      const now = Date.now()
+      const retirement = new PageTransitionEvent("pagehide", { persisted: true })
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now)
+      try {
+        const cached = await request()
+        const cachedClockReads = clock.mock.calls.length
+        expect(cached).toEqual(warm)
+        expect(cachedClockReads).toBeGreaterThan(0)
+        expect(fetchSpy).toHaveBeenCalledTimes(1)
+        let reads = 0
+        clock.mockImplementation(() => {
+          // Queue retirement at the last clock read of the calibrated warm hit.
+          if (++reads === cachedClockReads) queueMicrotask(() => window.dispatchEvent(retirement))
+          return now
+        })
+        const outcome = await request()
+        const settlementReads = reads
+        expect(outcome).toMatchObject({ error: { name: "AbortError" } })
+        expect(settlementReads).toBe(cachedClockReads)
+        expect(fetchSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        clock.mockRestore()
+        show()
+      }
+    })
+
+    it("preserves a spent refresh rotation while retiring its GET without replay", async () => {
+      const original = structuredClone(mocks.store.tldwConfig) as { accessToken: string; refreshToken: string }
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      let refreshSignal: AbortSignal | null | undefined
+      let refreshEntered = false
+      let reads = 0
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith("/auth/refresh")) {
+          refreshSignal = init?.signal
+          refreshEntered = true
+          await held
+          return Response.json({ access_token: jwtForUser(42) + "-rotated", refresh_token: "document-rotated-refresh" })
+        }
+        reads += 1
+        return new Response("Unauthorized", { status: 401 })
+      }))
+      const { bgRequest } = await importProxy()
+      const pending = bgRequest({ path: "/api/v1/notes/private-note", method: "GET", preferDirect: true })
+        .then(value => ({ value }), error => ({ error }))
+      try {
+        await vi.waitFor(() => expect(refreshEntered).toBe(true))
+        hide()
+        expect(refreshSignal?.aborted).toBe(false)
+        release()
+        expect(await pending).toMatchObject({ error: { name: "AbortError" } })
+        await vi.waitFor(() => expect(mocks.store.tldwRefreshRotation).toMatchObject({
+          sourceAccessToken: original.accessToken, sourceRefreshToken: original.refreshToken,
+          accessToken: jwtForUser(42) + "-rotated", refreshToken: "document-rotated-refresh"
+        }))
+        expect(reads).toBe(1)
+        expect(mocks.store.tldwConfig).toEqual(original)
+      } finally {
+        release()
+        await pending
+        if (refreshEntered) await vi.waitFor(() => expect(mocks.store.tldwRefreshRotation).toBeDefined())
+      }
+    })
+
+    it("does not retire a GET when its tab is merely hidden or receives an initial pageshow", async () => {
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      let signal: AbortSignal | null | undefined
+      vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        signal = init?.signal
+        await held
+        return Response.json({ current: true })
+      }))
+      const { bgRequest } = await importProxy()
+      const pending = bgRequest({ path: "/api/v1/notes/private-note", method: "GET", preferDirect: true })
+      const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+      try {
+        await vi.waitFor(() => expect(signal).toBeDefined())
+        document.dispatchEvent(new Event("visibilitychange"))
+        show()
+        expect(signal?.aborted).toBe(false)
+        release()
+        await expect(pending).resolves.toEqual({ current: true })
+      } finally {
+        release()
+        try { await pending } finally { visibility.mockRestore() }
+      }
+    })
+  })
+
   it.each([false, true])("invalidates a revoked rotated session without replaying its stale raw JWT (scoped=%s)", async (scoped) => {
     const config = {
       serverUrl: "https://api.example.com", authMode: "multi-user" as const,
@@ -103,6 +499,135 @@ describe("background proxy web token refresh", () => {
     const { createSafeStorage } = await import("@/utils/safe-storage")
     expect(await resolveDirectBrowserConfig(createSafeStorage({ area: "local" }))).not.toHaveProperty("accessToken")
     expect(mocks.store.tldwConfig).toEqual(config)
+  })
+
+  it("records session_replaced when the web refresh returns it", async () => {
+    localStorage.removeItem("tldw:session-replaced")
+    mocks.store.tldwConfig = {
+      serverUrl: "https://api.example.com", authMode: "multi-user" as const,
+      accessToken: jwtForUser(42), refreshToken: "replaced-refresh"
+    }
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      String(input).endsWith("/api/v1/auth/refresh")
+        ? Response.json({ detail: { code: "session_replaced", message: "x" } }, { status: 401 })
+        : new Response("unauthorized", { status: 401 })))
+    const { bgRequest } = await importProxy()
+    await expect(bgRequest({ path: "/api/v1/notes/private-note", method: "GET" }))
+      .rejects.toMatchObject({ status: 401 })
+    const { hasSessionReplacedNotice, clearSessionReplacedNotice } = await import("@/services/tldw/session-identity")
+    expect(hasSessionReplacedNotice()).toBe(true)
+    clearSessionReplacedNotice()
+  })
+
+  describe("account_locked", () => {
+    const lockedBody = { detail: { code: "account_locked", message: "m" } }
+    const lockedConfig = {
+      serverUrl: "https://api.example.com", authMode: "multi-user" as const,
+      accessToken: jwtForUser(42), refreshToken: "locked-refresh"
+    }
+    let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>
+    beforeEach(() => {
+      localStorage.removeItem("tldw:account-locked")
+      mocks.store.tldwConfig = lockedConfig
+      fetchMock = vi.fn<typeof fetch>(async () => Response.json(lockedBody, { status: 423 }))
+      vi.stubGlobal("fetch", fetchMock)
+    })
+    afterEach(() => localStorage.removeItem("tldw:account-locked"))
+    const currentConfig = async () => {
+      const { resolveDirectBrowserConfig } = await import("@/services/tldw/direct-browser-config")
+      const { createSafeStorage } = await import("@/utils/safe-storage")
+      return await resolveDirectBrowserConfig(createSafeStorage({ area: "local" }))
+    }
+
+    it("signs a locked session out without refreshing or retrying when two requests answer 423", async () => {
+      const { bgRequest } = await importProxy()
+      await Promise.all(["/api/v1/notes/a", "/api/v1/notes/b"].map((path) =>
+        expect(bgRequest({ path: path as `/${string}`, method: "GET" })).rejects.toMatchObject({ status: 423 })))
+      expect(await currentConfig()).not.toHaveProperty("accessToken")
+      const { accountLockedNotice } = await import("@/services/tldw/session-identity")
+      expect(accountLockedNotice()).toBe("locked")
+      expect(fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u.includes("/auth/refresh"))).toEqual([])
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("sends nothing for a request after the sign-out", async () => {
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/notes/a", method: "GET" }))
+        .rejects.toMatchObject({ status: 423 })
+      const events: Event[] = []
+      const listener = (event: Event) => { events.push(event) }
+      window.addEventListener("tldw:config-updated", listener)
+      try {
+        await expect(bgRequest({ path: "/api/v1/notes/c", method: "GET" }))
+          .rejects.toMatchObject({ status: 401 })
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        expect(events).toEqual([])
+      } finally {
+        window.removeEventListener("tldw:config-updated", listener)
+      }
+    })
+
+    it("records account_locked when the web refresh answers 423", async () => {
+      fetchMock.mockImplementation(async (input: RequestInfo | URL) =>
+        String(input).endsWith("/api/v1/auth/refresh")
+          ? Response.json(lockedBody, { status: 423 })
+          : new Response("unauthorized", { status: 401 }))
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/notes/a", method: "GET" })).rejects.toMatchObject({
+        status: 423, details: { detail: { code: "account_locked" } }
+      })
+      const { accountLockedNotice } = await import("@/services/tldw/session-identity")
+      expect(accountLockedNotice()).toBe("locked")
+      expect(await currentConfig()).not.toHaveProperty("accessToken")
+    })
+
+    // The first request answers 401, the refresh rotates the tokens, the retry answers 423.
+    const refreshThenLocked = (beforeTheLock?: () => void) => {
+      let requests = 0
+      fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/api/v1/auth/refresh")) {
+          return Response.json({
+            access_token: `header.${btoa(JSON.stringify({ sub: "42", jti: "rotated" }))}.signature`,
+            refresh_token: "rotated-refresh"
+          })
+        }
+        requests += 1
+        if (requests === 1) return new Response("unauthorized", { status: 401 })
+        beforeTheLock?.()
+        return Response.json(lockedBody, { status: 423 })
+      })
+    }
+
+    it("signs the session out when the retry after a token refresh answers 423", async () => {
+      refreshThenLocked()
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/notes/a", method: "GET" })).rejects.toMatchObject({ status: 423 })
+      const { accountLockedNotice } = await import("@/services/tldw/session-identity")
+      expect(accountLockedNotice()).toBe("locked")
+      expect(await currentConfig()).not.toHaveProperty("accessToken")
+    })
+
+    // The sign-out ends the session that was refused and no other: not another user's, not the same user
+    // id's on another server, and not a newer sign-in of the same account (the owner unlocked in another tab
+    // while this answer was on its way). Guards: all three pass on the handler from before this branch too;
+    // they fail when the comparison of the stored tokens with the refused ones is taken away.
+    it.each([
+      ["another user", "https://api.example.com", jwtForUser(43)],
+      ["the same user id on another server", "https://other.example.com", jwtForUser(42)],
+      ["a newer sign-in of the same account", "https://api.example.com",
+        `header.${btoa(JSON.stringify({ sub: "42", jti: "new-sign-in" }))}.signature`]
+    ])("leaves another session alone when a retry answers 423 (%s)", async (_case, serverUrl, accessToken) => {
+      const other = {
+        serverUrl, authMode: "multi-user" as const,
+        accessToken, refreshToken: "other-refresh"
+      }
+      refreshThenLocked(() => { mocks.store.tldwConfig = other }) // a second tab signed another account in
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/notes/a", method: "GET" })).rejects.toBeTruthy()
+      const { accountLockedNotice } = await import("@/services/tldw/session-identity")
+      expect(accountLockedNotice()).not.toBe("locked")
+      expect(await currentConfig()).toMatchObject({ accessToken: other.accessToken, refreshToken: "other-refresh" })
+    })
   })
 
   it("keeps cancellation during refresh out of the backend-unreachable modal", async () => {
@@ -305,6 +830,7 @@ describe("background proxy web token refresh", () => {
   it.each([
     "/api/v1/writing/manuscripts/scenes/scene-a",
     "/api/v1/writing/manuscripts/projects/project-a/characters?role=protagonist",
+    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships",
     "/api/v1/writing/manuscripts/projects/project-a/world-info?kind=location",
   ])("dispatches the scoped manuscript read %s through the real transport", async (path) => {
     mocks.store.tldwConfig = {
@@ -327,6 +853,14 @@ describe("background proxy web token refresh", () => {
   })
 
   beforeEach(() => {
+    unexpectedLogs = []
+    for (const method of ["warn", "error", "log", "info", "debug"] as const) {
+      consoleSpies.push(vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        if (!EXPECTED_LOG.has(args[0])) {
+          unexpectedLogs.push(`console.${method}: ${args.map(String).join(" ")}`)
+        }
+      }))
+    }
     vi.resetModules()
     vi.useRealTimers()
     delete process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE
@@ -467,7 +1001,55 @@ describe("background proxy web token refresh", () => {
       process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = originalDeploymentMode
     }
     vi.unstubAllGlobals()
+    for (const spy of consoleSpies.splice(0)) spy.mockRestore()
+    expect(unexpectedLogs).toEqual([])
   })
+
+  it.each(["openapi", "probe"] as const)(
+    "S03 capability discovery preserves real transport invalidation during %s", async phase => {
+      const original = {
+        serverUrl: "https://api.example.com", authMode: "single-user", authSource: "manual",
+        credentialSource: "manual", apiKeyPersistence: "device", apiKeyServerOrigin: "https://api.example.com",
+        apiKey: "original-fixture-key"
+      }
+      mocks.store.tldwConfig = original
+      let release!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      let entered = false
+      let signal: AbortSignal | null | undefined
+      const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = new URL(String(input)).pathname
+        if ((phase === "openapi" && path === "/openapi.json") || (phase === "probe" && path === "/api/v1/ingestion-sources/capabilities")) {
+          signal = init?.signal
+          entered = true
+          await held
+        }
+        return Response.json(path === "/openapi.json"
+          ? { paths: { "/api/v1/ingestion-sources": {} } }
+          : path === "/api/v1/ingestion-sources/capabilities" ? { can_create_local_directory: true } : {})
+      })
+      vi.stubGlobal("fetch", fetchSpy)
+      const { getServerCapabilities } = await import("@/services/tldw/server-capabilities")
+      const pending = getServerCapabilities().then(value => ({ value }), error => ({ error }))
+      try {
+        await vi.waitFor(() => expect(entered).toBe(true))
+        const { tldwAuth } = await import("@/services/tldw/TldwAuth")
+        await tldwAuth.logout()
+        expect(signal?.aborted).toBe(true)
+        release()
+        expect(await pending).toMatchObject({ error: { status: 412, details: { detail: { code: "request_config_scope_changed" } } } })
+        const probes = () => fetchSpy.mock.calls.filter(([input]) => new URL(String(input)).pathname === "/api/v1/ingestion-sources/capabilities").length
+        expect(probes()).toBe(phase === "probe" ? 1 : 0)
+        expect(mocks.storageSet.mock.calls.filter(([key]) => String(key).startsWith("__tldwServerCapabilitiesCache"))).toHaveLength(0)
+        const fresh = await getServerCapabilities()
+        expect(fresh.canCreateLocalDirectoryIngestionSource).toBeNull()
+        expect(probes()).toBe(phase === "probe" ? 1 : 0)
+      } finally {
+        release()
+        await pending
+      }
+    }
+  )
 
   it("refreshes the access token and retries after a 401 in the browser direct path", async () => {
     let refreshHits = 0

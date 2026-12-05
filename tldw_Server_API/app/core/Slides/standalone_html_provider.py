@@ -25,6 +25,11 @@ from tldw_Server_API.app.core.LLM_Calls import provider_model_inventory
 from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
 from tldw_Server_API.app.core.LLM_Calls.capability_registry import ProviderCallPolicy
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import ModelDiscoveryResult
+from tldw_Server_API.app.core.Moderation.gateway_hooks import (
+    moderate_anthropic_request,
+    moderate_input_messages_for_surface,
+    moderate_output_text_for_surface,
+)
 from tldw_Server_API.app.core.Security.egress import ConfiguredEndpointScope
 from tldw_Server_API.app.core.Slides.standalone_html_config import (
     CLOSED_ADAPTER_CATALOG,
@@ -35,6 +40,7 @@ from tldw_Server_API.app.core.Slides.standalone_html_config import (
     ResolvedExecutionTarget,
     SlidesStandaloneHtmlConfig,
 )
+from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id
 
 _PROVIDER_JSON_MAX_DEPTH = 64
 _PROVIDER_JSON_MAX_TOKENS = 200_000
@@ -331,6 +337,23 @@ def _verify_current_target(
     _fail("standalone_html_endpoint_not_allowed")
 
 
+def _verify_admin_override(stored_target: ResolvedExecutionTarget) -> None:
+    """Refuse a provider or model the admin provider override disables, on any key (TASK-15581).
+
+    This call is not an adapter call, so the provider base class never sees it. A refusal is terminal; an
+    override store that cannot be read is retried, as a provider outage is.
+    """
+    # Imported here: the override module imports the adapter registry, which this module's importers load.
+    from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import enforce_provider_override
+
+    try:
+        enforce_provider_override(stored_target.provider, stored_target.model)
+    except ByokResolutionError as exc:
+        policy_code = getattr(exc, "policy_code", None)
+        _fail(f"standalone_html_{policy_code}" if policy_code else "standalone_html_provider_unavailable")
+
+
 def _load_current_config(
     loader: Callable[[], SlidesStandaloneHtmlConfig],
 ) -> SlidesStandaloneHtmlConfig:
@@ -428,6 +451,36 @@ def _build_request(
         token_field: max_output_tokens,
         "stream": False,
     }
+
+
+_SURFACE = "slides.standalone_html"
+
+
+def _moderate_request(target: ResolvedExecutionTarget, payload: dict[str, Any]) -> dict[str, Any]:
+    """The payload to post: the same dict when nothing changes; a refusal is ``llm_policy_refused`` (R7).
+
+    This call has no gateway, so it moderates the user text itself: the source and options in ``user_content``.
+    The application-owned system prompt is not moderated, as for every surface.
+    """
+    user_id = current_llm_user_id()
+    try:
+        if target.provider == "anthropic":
+            return moderate_anthropic_request(payload, surface=_SURFACE, user_id=user_id)
+        messages = moderate_input_messages_for_surface(payload["messages"], surface=_SURFACE, user_id=user_id)
+    except Exception:  # noqa: BLE001 - a refusal, or a policy that could not be resolved: fail closed, terminal
+        _fail("llm_policy_refused")
+    return payload if messages is payload["messages"] else {**payload, "messages": messages}
+
+
+def _moderate_text(text: str) -> str:
+    """The generated document text: redacted, or a refusal. Unchanged and unevaluated when moderation is off."""
+    try:
+        moderated, action = moderate_output_text_for_surface(text, surface=_SURFACE, user_id=current_llm_user_id())
+    except Exception:  # noqa: BLE001 - the policy could not be resolved: fail closed, terminal, not a retried worker error
+        _fail("llm_policy_refused")
+    if action == "block":
+        _fail("llm_policy_refused")
+    return moderated
 
 
 def _extract_text(decoded: object, target: ResolvedExecutionTarget) -> str:
@@ -592,6 +645,7 @@ async def _request_once(
                     provider_api_key=provider_api_key,
                     max_output_tokens=limits.max_output_tokens,
                 )
+            payload = _moderate_request(target, payload)
             request_timeout = _provider_timeout(current)
             current = _verify_current_target(target, current)
             return await _consume_response(
@@ -671,7 +725,7 @@ async def _consume_response(
         _fail("standalone_html_provider_http_error", status_code=status)
     preflight.finish()
     decoded = _strict_json_loads(bytes(body))
-    text = _extract_text(decoded, target)
+    text = _moderate_text(_extract_text(decoded, target))
     return _document_bytes(text, max_document_bytes=document_limit)
 
 
@@ -696,6 +750,7 @@ async def generate_standalone_html(
         _fail("standalone_html_provider_request_invalid")
     current = _load_current_config(current_config_loader)
     current = _verify_current_target(stored_target, current)
+    _verify_admin_override(stored_target)
     _validated_runtime_limits(current)
 
     try:

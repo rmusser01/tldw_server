@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from itertools import batched
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
 
 _UNSET = object()
 # document_annotations.deleted is INTEGER on both backends. The Postgres query
@@ -13,12 +16,6 @@ _UNSET = object()
 # an integer column, so the flag is always bound as a parameter here.
 _ACTIVE = 0
 _DELETED = 1
-
-
-def _row_to_dict(row: Any) -> dict[str, Any]:
-    if isinstance(row, dict):
-        return dict(row)
-    return dict(row)
 
 
 def _normalize_reference_list(raw: Any) -> list[str]:
@@ -140,6 +137,35 @@ class DocumentWorkspaceRepository:
             rows: list[dict[str, Any]] = self.db._fetchall_with_connection(conn, query, (media_id, user_id, _ACTIVE))
         return rows
 
+    def list_annotations_for_export(self, *, media_id: int, user_id: str) -> list[dict[str, Any]]:
+        """Bound rows and text before materializing the canonical export payload."""
+        # SQLite SUBSTR stops at NUL; PostgreSQL TEXT cannot contain NUL.
+        if self._is_postgres():
+            query = """
+        SELECT 0 AS invalid_text, SUBSTR(location, 1, 65) AS location, SUBSTR(text, 1, 6001) AS text,
+               SUBSTR(color, 1, 16) AS color, SUBSTR(note, 1, 6001) AS note,
+               SUBSTR(annotation_type, 1, 32) AS annotation_type
+        FROM document_annotations
+        WHERE media_id = ? AND user_id = ? AND deleted = ?
+        ORDER BY created_at ASC, id ASC
+        LIMIT 501
+        """
+        else:
+            query = """
+        SELECT CASE WHEN
+            INSTR(CAST(location AS BLOB), X'00') > 0 OR INSTR(CAST(text AS BLOB), X'00') > 0 OR
+            INSTR(CAST(note AS BLOB), X'00') > 0 OR INSTR(CAST(color AS BLOB), X'00') > 0 OR
+            INSTR(CAST(annotation_type AS BLOB), X'00') > 0 THEN 1 ELSE 0 END AS invalid_text, SUBSTR(location, 1, 65) AS location, SUBSTR(text, 1, 6001) AS text,
+               SUBSTR(color, 1, 16) AS color, SUBSTR(note, 1, 6001) AS note,
+               SUBSTR(annotation_type, 1, 32) AS annotation_type
+        FROM document_annotations
+        WHERE media_id = ? AND user_id = ? AND deleted = ?
+        ORDER BY created_at ASC, id ASC
+        LIMIT 501
+        """
+        with self.db.transaction() as conn:
+            return self.db._fetchall_with_connection(conn, query, (media_id, user_id, 0))
+
     def create_annotation(
         self,
         *,
@@ -242,37 +268,56 @@ class DocumentWorkspaceRepository:
             self.db._execute_with_connection(conn, update_sql, tuple(params))
         return self.get_annotation(annotation_id=annotation_id, media_id=media_id, user_id=user_id)
 
-    def _list_annotations_by_ids(
-        self,
-        *,
-        media_id: int,
-        user_id: str,
-        annotation_ids: list[str],
+    def _sync_acknowledgements(
+        self, conn: Any, media_id: int, user_id: str, annotation_rows: list[dict[str, Any]], allow_replay: bool
     ) -> list[dict[str, Any]]:
-        """Return active annotation rows in the caller-provided id order."""
-        if not annotation_ids:
-            return []
-
-        placeholders = ", ".join("?" for _ in annotation_ids)
-        # Dynamic placeholder count is generated here; values remain bound parameters.
-        query = f"""
-        SELECT id, client_id, location, text, color, note, annotation_type, chapter_title, percentage,
-               created_at, updated_at
-        FROM document_annotations
-        WHERE media_id = ? AND user_id = ? AND deleted = ? AND id IN ({placeholders})
-        """  # nosec B608
-        with self.db.transaction() as conn:
-            rows = self.db._fetchall_with_connection(
-                conn,
-                query,
-                tuple([media_id, user_id, _ACTIVE, *annotation_ids]),
-            )
-        rows_by_id = {normalized["id"]: normalized for normalized in (_row_to_dict(row) for row in rows)}
-        return [
-            rows_by_id[annotation_id]
-            for annotation_id in annotation_ids
-            if annotation_id in rows_by_id
+        """Read active rows on the writer connection and restore the caller's order."""
+        keys = [
+            ("client_id", row["client_id"]) if row.get("client_id") else ("id", row["id"]) for row in annotation_rows
         ]
+        # Leave room for the three scope parameters, including on connections
+        # whose SQLite variable limit was lowered below the usual default.
+        chunk_size = 500
+        if isinstance(conn, sqlite3.Connection):
+            chunk_size = min(chunk_size, conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 3)
+        # Direct callers of the legacy mode receive its original public columns.
+        projection = (
+            "*"
+            if allow_replay
+            else (
+                "id, client_id, location, text, color, note, annotation_type, chapter_title, percentage, created_at, updated_at"
+            )
+        )
+        found: dict[tuple[str, str], dict[str, Any]] = {}
+        for column in ("id", "client_id"):
+            values = dict.fromkeys(value for key, value in keys if key == column)
+            for chunk in batched(values, chunk_size):
+                placeholders = ", ".join("?" for _ in chunk)
+                query = (
+                    f"SELECT {projection} FROM document_annotations "  # nosec B608 -- fixed projection/columns, bound values.
+                    f"WHERE media_id = ? AND user_id = ? AND deleted = ? AND {column} IN ({placeholders})"
+                )
+                for stored in self.db._fetchall_with_connection(conn, query, (media_id, user_id, _ACTIVE, *chunk)):
+                    found[column, stored[column]] = dict(stored)
+
+        result = []
+        seen_ids = set()
+        intent_fields = ("location", "text", "color", "note", "annotation_type", "chapter_title", "percentage")
+        for row, key in zip(annotation_rows, keys, strict=True):
+            saved = found.get(key)
+            if allow_replay:
+                if saved is None or any(saved.get(field) != row.get(field) for field in intent_fields):
+                    raise ConflictError("Annotation creation intent conflicts")
+                result.append(saved)
+            elif saved is not None:
+                if saved["id"] not in seen_ids:
+                    result.append(saved)
+                    seen_ids.add(saved["id"])
+            elif key[0] == "id":
+                # A legacy client-ID conflict can designate a soft-deleted row.
+                # A freshly inserted anonymous row must always be acknowledged.
+                raise RuntimeError("Inserted annotation could not be acknowledged")
+        return result
 
     def sync_annotations(
         self,
@@ -280,13 +325,16 @@ class DocumentWorkspaceRepository:
         media_id: int,
         user_id: str,
         annotation_rows: list[dict[str, Any]],
+        allow_replay: bool = False,
     ) -> list[dict[str, Any]]:
-        """Insert a batch of annotation rows and return the saved active rows.
+        """Atomically insert and acknowledge a batch, scoped by user and document.
 
-        Idempotent on ``client_id``: a row whose client id already exists for this
-        user and media item is not inserted again, and the stored row is returned
-        in its place. A replay never overwrites or resurrects the stored annotation.
+        With replay enabled, a client ID must match its active stored creation.
+        Legacy callers receive the matching active row for an existing client
+        ID. Rows without client IDs remain independent creations.
         """
+        if not annotation_rows:
+            return []
         insert_sql = """
         INSERT INTO document_annotations
         (id, media_id, user_id, location, text, color, note, annotation_type, chapter_title, percentage,
@@ -294,11 +342,14 @@ class DocumentWorkspaceRepository:
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (user_id, media_id, client_id) DO NOTHING
         """
-        # An empty client id is stored as NULL, which never conflicts.
-        client_ids = [row["client_id"] for row in annotation_rows if row.get("client_id")]
-        stored_id_by_client: dict[str, str] = {}
+        if allow_replay:
+            insert_sql = insert_sql.replace("ON CONFLICT (user_id, media_id, client_id)", "ON CONFLICT")
+        inserts = annotation_rows
+        if self._is_postgres() and any(row.get("client_id") for row in inserts):
+            # Overlapping offline batches must acquire their unique keys in the same order.
+            inserts = sorted(inserts, key=lambda row: row.get("client_id") or "")
         with self.db.transaction() as conn:
-            for row in annotation_rows:
+            for row in inserts:
                 self.db._execute_with_connection(
                     conn,
                     insert_sql,
@@ -318,25 +369,7 @@ class DocumentWorkspaceRepository:
                         row.get("client_id") or None,
                     ),
                 )
-            if client_ids:
-                placeholders = ", ".join("?" for _ in client_ids)
-                lookup_sql = f"""
-                SELECT id, client_id FROM document_annotations
-                WHERE media_id = ? AND user_id = ? AND client_id IN ({placeholders})
-                """  # nosec B608
-                for found in self.db._fetchall_with_connection(
-                    conn, lookup_sql, (media_id, user_id, *client_ids)
-                ):
-                    found_row = _row_to_dict(found)
-                    stored_id_by_client[found_row["client_id"]] = str(found_row["id"])
-        resolved_ids = [
-            stored_id_by_client.get(row.get("client_id") or "", str(row["id"])) for row in annotation_rows
-        ]
-        return self._list_annotations_by_ids(
-            media_id=media_id,
-            user_id=user_id,
-            annotation_ids=list(dict.fromkeys(resolved_ids)),
-        )
+            return self._sync_acknowledgements(conn, media_id, user_id, annotation_rows, allow_replay)
 
     def soft_delete_annotation(
         self,

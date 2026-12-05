@@ -19,6 +19,7 @@ import { ImageExportWrapper } from "../Common/ImageExport"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useStoreMessageOption } from "@/store/option"
 import { trackCompareMetric } from "@/utils/compare-metrics"
+import { downloadTextFile, formatTranscriptMessagesMarkdown } from "@/utils/chat-transcript"
 
 interface MoreOptionsProps {
   messages: Message[]
@@ -141,35 +142,21 @@ const formatAsText = (messages: Message[]) => {
     })
     .join("\n\n")
 }
-const formatAsMarkdown = (messages: Message[]) => {
-  return messages
-    .map((msg) => {
-      let content = `### **${msg.isBot ? removeModelSuffix(`${msg.modelName || msg.name}`?.replaceAll(/accounts\/[^\/]+\/models\//g, "")) : "You"}**:\n\n${msg.message}`
+// The shared transcript format (CS-09), with the model's name on each reply.
+const formatAsMarkdown = (messages: Message[]) =>
+  formatTranscriptMessagesMarkdown(
+    messages.map((msg) => ({
+      role: msg.isBot ? ("assistant" as const) : ("user" as const),
+      content: msg.message,
+      speaker: msg.isBot
+        ? removeModelSuffix(`${msg.modelName || msg.name}`?.replaceAll(/accounts\/[^\/]+\/models\//g, ""))
+        : null,
+      images: msg.images
+    }))
+  )
 
-      if (msg.images && msg.images.length > 0) {
-        const imageMarkdown = msg.images
-          .filter((img) => img.length > 0)
-          .map((img) => `\n\n![Image](${img})`)
-          .join("\n")
-        content += imageMarkdown
-      }
-
-      return content
-    })
-    .join("\n\n")
-}
-
-const downloadFile = (content: string, filename: string) => {
-  const blob = new Blob([content], { type: "text/plain;charset=utf-8" })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement("a")
-  link.href = url
-  link.download = filename
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  URL.revokeObjectURL(url)
-}
+const downloadFile = (content: string, filename: string) =>
+  downloadTextFile(content, filename, "text/plain;charset=utf-8")
 
 const generateChatImage = async (messages: Message[]) => {
   // Lazy-load html2canvas to reduce initial bundle size (~400KB)
@@ -213,6 +200,20 @@ export const MoreOptions = ({
   const canonicalByCluster = useStoreMessageOption(
     (state) => state.compareCanonicalByCluster
   )
+  // Confirm only a copy that happened; a refused write is shown, not left uncaught (G17).
+  const copyAndReport = async (
+    write: () => Promise<void>,
+    afterCopy?: () => void
+  ) => {
+    try {
+      await write()
+    } catch {
+      message.error(t("common:copyFailed", "Couldn't copy"))
+      return
+    }
+    afterCopy?.()
+    message.success(t("more.copy.success"))
+  }
   const baseItems: MenuProps["items"] = [
     {
       type: "group",
@@ -222,13 +223,13 @@ export const MoreOptions = ({
           key: "copy-text",
           label: t("more.copy.asText"),
           icon: <FileText className="w-4 h-4" />,
-          onClick: async () => {
-            await copyToClipboard({
-              text: formatAsText(messages),
-              formatted: false
-            })
-            message.success(t("more.copy.success"))
-          }
+          onClick: () =>
+            copyAndReport(() =>
+              copyToClipboard({
+                text: formatAsText(messages),
+                formatted: false
+              })
+            )
         },
         {
           key: "copy-as-formatted-text",
@@ -236,26 +237,25 @@ export const MoreOptions = ({
             "settings:generalSettings.settings.copyAsFormattedText.label"
           ),
           icon: <FileText className="w-4 h-4" />,
-          onClick: async () => {
-            const mkd = formatAsMarkdown(messages)
-            await copyToClipboard({
-              text: mkd,
-              formatted: true
-            })
-            message.success(t("more.copy.success"))
-          }
+          onClick: () =>
+            copyAndReport(() =>
+              copyToClipboard({
+                text: formatAsMarkdown(messages),
+                formatted: true
+              })
+            )
         },
         {
           key: "copy-markdown",
           label: t("more.copy.asMarkdown"),
           icon: <FileCode className="w-4 h-4" />,
-          onClick: async () => {
-            await copyToClipboard({
-              text: formatAsMarkdown(messages),
-              formatted: false
-            })
-            message.success(t("more.copy.success"))
-          }
+          onClick: () =>
+            copyAndReport(() =>
+              copyToClipboard({
+                text: formatAsMarkdown(messages),
+                formatted: false
+              })
+            )
         },
         {
           key: "copy-canonical-markdown",
@@ -263,17 +263,19 @@ export const MoreOptions = ({
             defaultValue: "Copy canonical transcript"
           }),
           icon: <FileCode className="w-4 h-4" />,
-          onClick: async () => {
+          onClick: () => {
             const canonicalMessages = buildCanonicalMessages(
               messages,
               canonicalByCluster || {}
             )
-            await copyToClipboard({
-              text: formatAsMarkdown(canonicalMessages),
-              formatted: false
-            })
-            void trackCompareMetric({ type: "export_canonical" })
-            message.success(t("more.copy.success"))
+            return copyAndReport(
+              () =>
+                copyToClipboard({
+                  text: formatAsMarkdown(canonicalMessages),
+                  formatted: false
+                }),
+              () => void trackCompareMetric({ type: "export_canonical" })
+            )
           }
         }
       ]

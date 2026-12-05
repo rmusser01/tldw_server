@@ -12,7 +12,7 @@ import {
   type TransferTaskKey
 } from "./tabs"
 import { KeyboardShortcutsModal } from "./components"
-import { useDecksQuery, type UseFlashcardQueriesOptions } from "./hooks"
+import { useReviewDeckCatalog, type UseFlashcardQueriesOptions } from "./hooks"
 import type { Flashcard } from "@/services/flashcards"
 import { Alert } from "@/components/ui/primitives"
 import { useFlashcardsGenerateHandoff, useStudyPackHandoff } from "./hooks/useFlashcardsGenerateHandoff"
@@ -86,11 +86,14 @@ export const FlashcardsManager: React.FC = () => {
   const deckVisibilityOptions = React.useMemo<UseFlashcardQueriesOptions>(() => ({
     includeWorkspaceItems: currentStudyIntent?.forceShowWorkspaceItems ?? false
   }), [currentStudyIntent?.forceShowWorkspaceItems])
-  const { data: initialDecks } = useDecksQuery(deckVisibilityOptions)
-  const hasNoInitialDecks = initialDecks !== undefined && initialDecks.length === 0
-  const [reviewDeckId, setReviewDeckId] = React.useState<number | null | undefined>(
+  const [selectedDeckId, setReviewDeckId] = React.useState<number | null | undefined>(
     currentStudyIntent?.deckId ?? undefined
   )
+  const { data: initialDecks, refetch: refreshDeckCatalog, selectedDeckMissing } =
+    useReviewDeckCatalog(deckVisibilityOptions, selectedDeckId)
+  const previousStudyDeck = React.useRef(currentStudyIntent?.deckId)
+  const hasNoInitialDecks = initialDecks !== undefined && initialDecks.length === 0
+  const reviewDeckId = selectedDeckMissing ? undefined : selectedDeckId
   const schedulerHandoffDeckId = reviewDeckId ?? null
   const schedulerHandoffKey =
     currentTab === "scheduler" && currentStudyIntent?.deckId != null
@@ -203,10 +206,19 @@ export const FlashcardsManager: React.FC = () => {
   // A tab-only route update must not replay the original deck handoff over a
   // user's live selection. A genuinely new incoming study intent still applies.
   React.useEffect(() => {
-    if (currentStudyIntent?.deckId !== undefined) {
-      applyReviewDeckChange(currentStudyIntent.deckId)
+    const deckId = currentStudyIntent?.deckId
+    if (deckId !== undefined) {
+      if (deckId !== previousStudyDeck.current) void refreshDeckCatalog()
+      applyReviewDeckChange(deckId)
     }
-  }, [applyReviewDeckChange, currentStudyIntent?.deckId, currentStudyIntent?.quizId, currentStudyIntent?.attemptId])
+    previousStudyDeck.current = deckId
+  }, [applyReviewDeckChange, refreshDeckCatalog, currentStudyIntent?.deckId, currentStudyIntent?.quizId, currentStudyIntent?.attemptId])
+
+  React.useEffect(() => {
+    if (selectedDeckMissing) {
+      setReviewDeckId(current => current === selectedDeckId ? undefined : current)
+    }
+  }, [selectedDeckId, selectedDeckMissing])
 
   React.useEffect(() => {
     if (hasNoInitialDecks && activeTab === "scheduler" && schedulerDirty) {
@@ -316,15 +328,12 @@ export const FlashcardsManager: React.FC = () => {
     return buildQuizAssessmentRouteFromFlashcards({
       startQuizId,
       highlightQuizId: startQuizId,
-      deckId: reviewDeckId ?? currentStudyIntent?.deckId,
+      deckId: reviewDeckId ?? undefined,
       sourceAttemptId: currentStudyIntent?.attemptId,
       forceShowWorkspaceItems: currentStudyIntent?.forceShowWorkspaceItems ?? false
     })
-  }, [currentStudyIntent?.attemptId, currentStudyIntent?.deckId, currentStudyIntent?.forceShowWorkspaceItems, currentStudyIntent?.quizId, reviewDeckId])
-  const canOpenQuizCta =
-    currentStudyIntent?.quizId !== undefined ||
-    reviewDeckId != null ||
-    currentStudyIntent?.deckId != null
+  }, [currentStudyIntent?.attemptId, currentStudyIntent?.forceShowWorkspaceItems, currentStudyIntent?.quizId, reviewDeckId])
+  const canOpenQuizCta = currentStudyIntent?.quizId !== undefined || reviewDeckId != null
   const effectiveActiveTab = activeTab
   const effectiveSchedulerDeckId = schedulerDeckHandoff?.deckId ?? schedulerHandoffDeckId
   const effectiveSchedulerHandoffKey =

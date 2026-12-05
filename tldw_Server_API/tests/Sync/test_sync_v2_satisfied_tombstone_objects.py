@@ -40,6 +40,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2.adapters import StaticSyncAdapter, SyncAdapterRegistry
@@ -133,6 +134,7 @@ def client(monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_ser
 @pytest.fixture()
 def notes_client(monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service) -> TestClient:
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
 
     async def _db_override():
@@ -145,7 +147,7 @@ def notes_client(monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sy
     app.dependency_overrides[notes_endpoint.get_request_user] = _user_override
     app.dependency_overrides[notes_endpoint.get_rate_limiter_dep] = lambda: _NoopRateLimiter()
     monkeypatch.setattr(
-        notes_endpoint, "get_active_server_origin_sync_service_for_user", lambda user_id: sync_service, raising=False
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda user_id: sync_service, raising=False
     )
     return TestClient(app, raise_server_exceptions=False)
 
@@ -748,7 +750,7 @@ def test_a_workspace_chat_is_a_push_conflict_that_blocks_nothing(
 ) -> None:
     """Workspace chats stay out of Sync on the server; a device's tombstone cannot delete one."""
     _copy_outside_sync(chacha_db, "chat.conversation", "workspace-chat")
-    chacha_db.upsert_workspace("ws-1", "Workspace")
+    chacha_db.workspace_store.upsert_workspace("ws-1", "Workspace")
     with chacha_db.transaction() as conn:
         conn.execute(
             "UPDATE conversations SET scope_type = ?, workspace_id = ? WHERE id = ?",

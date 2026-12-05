@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-import { beforeEach, expect, it, vi } from "vitest";
+import { assert, beforeEach, expect, it, vi } from "vitest";
 import { LocalChatList } from "../LocalChatList";
 import {
   HistorySelectionProvider,
@@ -393,11 +393,71 @@ it("deduplicates IDs across pages before grouping", async () => {
     screen.getAllByRole("button", { name: "Owned local chat" }),
   ).toHaveLength(1);
 });
+
+it("keeps earlier excerpts visible while loading and retrying only the new page's previews", async () => {
+  const second = { ...owned, id: "second", title: "Second chat" };
+  io.page.mockImplementation(async (page: number) => ({
+    histories: page === 1 ? [owned] : [owned, second],
+    hasMore: page === 1,
+    totalCount: 2,
+  }));
+  const previews = (id: string, text: string) =>
+    new Map([[id, { messageCount: 1, lastMessage: { content: text } }]]);
+  const pending = deferred<ReturnType<typeof previews>>();
+  io.metadata.mockResolvedValueOnce(previews("owned", "First excerpt"))
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(previews("second", "Second excerpt"));
+  mount();
+  await screen.findByText("First excerpt");
+  fireEvent.click(screen.getByRole("button", { name: /load more/i }));
+  await screen.findByRole("button", { name: "Second chat" });
+  expect(io.metadata.mock.calls.map(([ids]) => ids)).toEqual([["owned"], ["second"]]);
+  expect(screen.getByText("First excerpt")).toBeVisible();
+
+  await act(async () => { pending.reject(new Error("preview unavailable")); });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Message previews are unavailable");
+  expect(screen.getByText("First excerpt")).toBeVisible();
+  const retry = screen.getByRole("button", { name: "Retry" });
+  retry.focus();
+  await userEvent.keyboard("{Enter}");
+  await screen.findByText("Second excerpt");
+  expect(screen.getByText("First excerpt")).toBeVisible();
+  expect(io.metadata.mock.calls.map(([ids]) => ids)).toEqual([["owned"], ["second"], ["second"]]);
+
+  io.metadata.mockImplementation(async ([id]: string[]) => previews(id, "Updated " + id));
+  act(() => Dexie.on.storagemutated.fire({ "idb://PageAssistDatabase/messages/": {} as never }));
+  await screen.findByText("Updated owned");
+  await screen.findByText("Updated second");
+});
+
+it("drops a pending excerpt if a different profile owns the same row ID", async () => {
+  const pending = deferred<Map<string, { lastMessage: { content: string } }>>();
+  io.page.mockImplementation(async (_page, _query, scope) => ({
+    histories: [{ ...owned, local_owner_key: "local-history-v1:" + scope.profileId }],
+    hasMore: false,
+    totalCount: 1,
+  }));
+  io.metadata.mockImplementation(async (_ids, scope) => scope.profileId === "P"
+    ? pending.promise
+    : new Map([["owned", { lastMessage: { content: "New profile excerpt" } }]]));
+  mount();
+  await waitFor(() => expect(io.metadata).toHaveBeenCalled());
+  io.storage = { status: "ready", profileId: "Q", epoch: 1 };
+  profileStore.settings = { id: "main", history_profile_id: "Q", user_id: "Q" };
+  act(() => Dexie.on.storagemutated.fire({ "idb://PageAssistDatabase/userSettings/": {} as never }));
+  await screen.findByText("New profile excerpt");
+  await act(async () => {
+    pending.resolve(new Map([["owned", { lastMessage: { content: "Old profile excerpt" } }]]));
+    await pending.promise;
+  });
+  expect(screen.queryByText("Old profile excerpt")).toBeNull();
+  expect(screen.getByText("New profile excerpt")).toBeVisible();
+});
 it("previews stored alternatives in Temporary without changing real Core or H1 or writing bookmarks", async () => {
   useStoreMessageOption.getState().setTemporaryChat(true);
   useStoreMessageOption.setState({
     messages: [
-      { id: "current", isBot: false, message: "Current Temporary turn" },
+      { id: "current", isBot: false, name: "You", message: "Current Temporary turn", sources: [] },
     ],
     history: [{ role: "user", content: "Current Temporary turn" }],
   });
@@ -861,7 +921,8 @@ it("keeps a settled scope-owned H1 lease when only the on-device list closes", a
     await screen.findByRole("button", { name: "Owned local chat" }),
   );
   await waitFor(() => expect(selected).toHaveBeenCalledOnce());
-  const owner = io.controller!.getCurrent().owner!;
+  const owner = io.controller!.getCurrent().owner;
+  assert(owner?.kind === "local");
   expect(owner.validate_lease?.()).toBe(true);
   page.rerender(content(false));
   expect(io.controller!.getCurrent().owner).toBe(owner);
@@ -923,8 +984,9 @@ it("rejects promotion during preparation before replacing a settled H1 owner", a
   await waitFor(() => expect(mounted.selected).toHaveBeenCalledWith("owned"));
   const state = useStoreMessageOption.getState();
   const selection = io.controller!.getCurrent();
+  assert(selection.owner?.kind === "local");
   const captures = io.capture.mock.calls.length;
-  expect(selection.owner?.validate_lease?.()).toBe(true);
+  expect(selection.owner.validate_lease?.()).toBe(true);
   const pending = deferred<boolean>();
   io.model.mockReturnValueOnce(pending.promise);
   fireEvent.click(screen.getByRole("button", { name: "Second local chat" }));
@@ -940,7 +1002,7 @@ it("rejects promotion during preparation before replacing a settled H1 owner", a
   expect(io.capture.mock.calls.length).toBe(captures);
   expect(mounted.selected).toHaveBeenCalledTimes(1);
   expect(io.controller!.getCurrent().owner).toBe(selection.owner);
-  expect(selection.owner?.validate_lease?.()).toBe(true);
+  expect(selection.owner.validate_lease?.()).toBe(true);
   expect(useStoreMessageOption.getState().chatDraftAddress).toBe(
     state.chatDraftAddress,
   );
@@ -976,6 +1038,7 @@ it.each(["model", "prompt", "files"] as const)(
     await waitFor(() => expect(mounted.selected).toHaveBeenCalledWith("owned"));
     const state = useStoreMessageOption.getState();
     const selection = io.controller!.getCurrent();
+    assert(selection.owner?.kind === "local");
     const captures = io.capture.mock.calls.length;
     const sourceTitle = document.title;
     const read = { model: io.model, prompt: io.prompt, files: io.files }[
@@ -991,7 +1054,7 @@ it.each(["model", "prompt", "files"] as const)(
     expect(mounted.selected).toHaveBeenCalledTimes(1);
     expect(io.controller!.getCurrent().owner).toBe(selection.owner);
     expect(io.controller!.getCurrent().view).toBe(selection.view);
-    expect(selection.owner?.validate_lease?.()).toBe(true);
+    expect(selection.owner.validate_lease?.()).toBe(true);
     expect(useStoreMessageOption.getState()).toMatchObject({
       chatDraftAddress: state.chatDraftAddress,
       chatDraftRevision: state.chatDraftRevision,
@@ -1128,7 +1191,8 @@ it.each(["New", "account ABA"])(
       await screen.findByRole("button", { name: "Owned local chat" }),
     );
     await waitFor(() => expect(selected).toHaveBeenCalledOnce());
-    const owner = io.controller!.getCurrent().owner!;
+    const owner = io.controller!.getCurrent().owner;
+    assert(owner?.kind === "local");
     page.rerender(content(false));
     expect(owner.validate_lease?.()).toBe(true);
     if (boundary === "New")
@@ -1166,6 +1230,7 @@ it("preserves the previous owned selection when candidate qualification fails", 
   await waitFor(() => expect(mounted.selected).toHaveBeenCalledWith("owned"));
   const state = useStoreMessageOption.getState();
   const selection = io.controller!.getCurrent();
+  assert(selection.owner?.kind === "local");
   const captures = io.capture.mock.calls.length;
   const bookmarks = io.bookmark.mock.calls.length;
   const pending = deferred<unknown>();
@@ -1184,7 +1249,7 @@ it("preserves the previous owned selection when candidate qualification fails", 
   expect(mounted.selected).toHaveBeenCalledTimes(1);
   expect(io.controller!.getCurrent().owner).toBe(selection.owner);
   expect(io.controller!.getCurrent().view).toBe(selection.view);
-  expect(selection.owner?.validate_lease?.()).toBe(true);
+  expect(selection.owner.validate_lease?.()).toBe(true);
   expect(useStoreMessageOption.getState().chatDraftAddress).toBe(
     state.chatDraftAddress,
   );

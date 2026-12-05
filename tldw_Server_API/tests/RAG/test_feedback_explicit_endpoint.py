@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 from fastapi import status
@@ -9,7 +10,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit
 from tldw_Server_API.app.api.v1.endpoints import feedback as feedback_endpoint
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
-from tldw_Server_API.app.core.RAG.rag_service.analytics_system import UnifiedFeedbackSystem
+from tldw_Server_API.app.core.RAG.rag_service.analytics_system import UnifiedFeedbackSystem, UserFeedbackStore
 
 
 def _row_to_dict(row, cursor):
@@ -89,6 +90,157 @@ def test_explicit_feedback_derives_query_from_message(feedback_setup):
     assert row is not None
     record = _row_to_dict(row, cursor)
     assert record["query"] == "Derived from message content"
+
+
+def _submit_identity_feedback(client, payload):
+    response = client.post("/api/v1/feedback/explicit", json=payload)
+    assert response.status_code == status.HTTP_200_OK, response.text  # nosec B101 -- HTTP contract assertion.
+    return response.json()["feedback_id"]
+
+
+@pytest.mark.integration
+def test_feedback_allocates_distinct_ids_at_the_same_clock_time(feedback_setup, monkeypatch):
+    client, _db, conversation_id, _message_id = feedback_setup
+    frozen = time.time()
+    monkeypatch.setattr(time, "time", lambda: frozen)
+    base = {"conversation_id": conversation_id, "query": "same question", "feedback_type": "helpful"}
+    first = {**base, "idempotency_key": "first-submit", "helpful": True}
+    second = {**base, "idempotency_key": "second-submit", "helpful": False}
+    first_id = _submit_identity_feedback(client, first)
+    second_id = _submit_identity_feedback(client, second)
+    assert first_id.startswith("fb_") and second_id.startswith("fb_")  # nosec B101 -- Public ID prefix.
+    assert first_id != second_id  # nosec B101 -- Independent submissions must have independent IDs.
+    assert _submit_identity_feedback(client, first) == first_id  # nosec B101 -- Exact explicit replay.
+    assert _submit_identity_feedback(client, second) == second_id  # nosec B101 -- Exact explicit replay.
+    records = client.get("/api/v1/feedback", params={"conversation_id": conversation_id}).json()["feedback"]
+    assert {row["id"]: row["helpful"] for row in records} == {first_id: True, second_id: False}  # nosec B101
+    for feedback_id, helpful in ((first_id, True), (second_id, False)):
+        row = client.get(f"/api/v1/feedback/{feedback_id}").json()
+        assert (row["id"], row["helpful"]) == (feedback_id, helpful)  # nosec B101 -- Direct lookup of each vote.
+
+
+@pytest.mark.integration
+def test_query_feedback_matches_only_the_owned_conversation(feedback_setup):
+    client, db, first_conversation, _message_id = feedback_setup
+    second_conversation = db.add_conversation(
+        {
+            "character_id": db.get_conversation_by_id(first_conversation)["character_id"],
+            "title": "Second feedback conversation",
+            "client_id": "1",
+        }
+    )
+    rating = {"query": "same question", "feedback_type": "helpful", "helpful": True, "issues": ["other"]}
+    first_id = _submit_identity_feedback(client, {**rating, "conversation_id": first_conversation})
+    second = {**rating, "conversation_id": second_conversation}
+    second_id = _submit_identity_feedback(client, second)
+    assert first_id != second_id  # nosec B101 -- Identical votes in different conversations stay distinct.
+    replay = {**second, "issues": ["missing_details"], "user_notes": "second only"}
+    assert _submit_identity_feedback(client, replay) == second_id  # nosec B101 -- Replays merge by conversation.
+    first_row = client.get(f"/api/v1/feedback/{first_id}").json()
+    second_row = client.get(f"/api/v1/feedback/{second_id}").json()
+    assert (first_row["conversation_id"], first_row["issues"], first_row["user_notes"]) == (  # nosec B101
+        first_conversation,
+        ["other"],
+        None,
+    )
+    assert (second_row["conversation_id"], second_row["issues"], second_row["user_notes"]) == (  # nosec B101
+        second_conversation,
+        ["other", "missing_details"],
+        "second only",
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("standalone_first", [True, False])
+def test_standalone_and_conversation_feedback_do_not_claim_each_other(feedback_setup, standalone_first):
+    client, _db, conversation_id, _message_id = feedback_setup
+    standalone = {"query": "same question", "feedback_type": "helpful", "helpful": True}
+    conversational = {**standalone, "conversation_id": conversation_id}
+    if standalone_first:
+        standalone_id = _submit_identity_feedback(client, standalone)
+        conversation_feedback_id = _submit_identity_feedback(client, conversational)
+    else:
+        conversation_feedback_id = _submit_identity_feedback(client, conversational)
+        standalone_id = _submit_identity_feedback(client, standalone)
+    assert standalone_id is None  # nosec B101 -- Standalone feedback has no conversation record.
+    assert conversation_feedback_id is not None  # nosec B101 -- The conversation owns one persisted vote.
+    assert _submit_identity_feedback(client, standalone) is None  # nosec B101 -- Standalone replay.
+    assert _submit_identity_feedback(client, conversational) == conversation_feedback_id  # nosec B101
+    rows = client.get("/api/v1/feedback", params={"conversation_id": conversation_id}).json()["feedback"]
+    assert [row["id"] for row in rows] == [conversation_feedback_id]  # nosec B101 -- Only one stored vote.
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("first_docs", "first_chunks", "second_docs", "second_chunks"),
+    [
+        (["a,b"], [], ["a", "b"], []),
+        ([], ["a,b"], [], ["a", "b"]),
+        (["a:b"], ["c"], ["a"], ["b:c"]),
+    ],
+    ids=["document-boundary", "chunk-boundary", "document-versus-chunk"],
+)
+def test_query_feedback_preserves_source_id_boundaries(
+    feedback_setup, first_docs, first_chunks, second_docs, second_chunks
+):
+    client, _db, conversation_id, _message_id = feedback_setup
+    rating = {"conversation_id": conversation_id, "query": "source: 日本語", "feedback_type": "report", "corpus": "a:b"}
+    first_id = _submit_identity_feedback(client, {**rating, "document_ids": first_docs, "chunk_ids": first_chunks})
+    second = {**rating, "document_ids": second_docs, "chunk_ids": second_chunks}
+    second_id = _submit_identity_feedback(client, second)
+    assert first_id != second_id  # nosec B101 -- Punctuation within an ID must not delimit adjacent IDs.
+    reordered = {**second, "document_ids": second_docs[::-1] * 2, "chunk_ids": second_chunks[::-1] * 2}
+    assert _submit_identity_feedback(client, reordered) == second_id  # nosec B101 -- Existing source-set semantics.
+    for feedback_id, docs, chunks in ((first_id, first_docs, first_chunks), (second_id, second_docs, second_chunks)):
+        row = client.get(f"/api/v1/feedback/{feedback_id}").json()
+        assert (row["document_ids"], row["chunk_ids"]) == (docs, chunks)  # nosec B101 -- Stored source lists.
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("branch", ["implicit", "explicit", "message"])
+def test_prechange_feedback_ids_and_claims_remain_usable(feedback_setup, branch):
+    client, db, conversation_id, message_id = feedback_setup
+    old_id = "fb_1730000000000_01234567"
+    rating = {"conversation_id": conversation_id, "query": "old question", "feedback_type": "helpful", "helpful": True}
+    if branch == "message":
+        rating["message_id"] = message_id
+        old_key = f"chat:1:{conversation_id}:{message_id}:helpful:True:None"
+    elif branch == "explicit":
+        rating["idempotency_key"] = "old:client:key"
+        old_key = "idem:1:old:client:key"
+    else:
+        rating["document_ids"] = ["a", "b"]
+        old_key = "rag:1:old question:helpful:True:None:a,b::"
+    UserFeedbackStore(db)
+    with db.transaction() as connection:
+        connection.execute(
+            "INSERT INTO conversation_feedback (id, conversation_id, message_id, query, document_ids, helpful, issues) "
+            "VALUES (?, ?, ?, ?, ?, 1, ?)",
+            (old_id, conversation_id, rating.get("message_id"), "old question", '["a,b"]', '["other"]'),
+        )
+        connection.execute(
+            "INSERT INTO feedback_idempotency (dedupe_key, feedback_id, issues, pending) VALUES (?, ?, ?, 0)",
+            (old_key, old_id, '["other"]'),
+        )
+    assert client.get(f"/api/v1/feedback/{old_id}").json()["issues"] == ["other"]  # nosec B101 -- Legacy lookup.
+    replay = {**rating, "issues": ["missing_details"]}
+    result = _submit_identity_feedback(client, replay)
+    assert _submit_identity_feedback(client, replay) == result  # nosec B101 -- Repeated upgrade-time retries.
+    if branch == "implicit":
+        assert result != old_id  # nosec B101 -- An ambiguous legacy claim cannot take a distinct list's vote.
+        assert client.get(f"/api/v1/feedback/{old_id}").json()["issues"] == ["other"]  # nosec B101
+        with db.transaction() as connection:
+            connection.execute(
+                "UPDATE feedback_idempotency SET created_at=datetime('now', '-301 seconds') WHERE dedupe_key=?",
+                (old_key,),
+            )
+        assert _submit_identity_feedback(client, replay) == result  # nosec B101 -- The new claim still works.
+        cursor = db.execute_query("SELECT 1 FROM feedback_idempotency WHERE dedupe_key=?", (old_key,))
+        assert cursor.fetchone() is None  # nosec B101 -- Standard TTL prunes only the cache.
+        assert client.get(f"/api/v1/feedback/{old_id}").status_code == status.HTTP_200_OK  # nosec B101
+    else:
+        assert result == old_id  # nosec B101 -- Explicit and message claims retain their existing identities.
+        assert client.get(f"/api/v1/feedback/{old_id}").json()["issues"] == ["other", "missing_details"]  # nosec B101
 
 
 @pytest.mark.integration
@@ -292,7 +444,7 @@ def test_get_feedback_fails_closed_when_conversation_is_missing(feedback_setup, 
         def __init__(self, chacha_db):
             self.user_feedback = _OrphanedFeedbackStore()
 
-    monkeypatch.setattr(feedback_endpoint, "UnifiedFeedbackSystem", _OrphanedFeedbackSystem)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.analytics_system.UnifiedFeedbackSystem", _OrphanedFeedbackSystem)
 
     resp = client.get("/api/v1/feedback/fb_orphaned")
 
@@ -319,7 +471,7 @@ def test_list_feedback_returns_500_for_db_error(feedback_setup, monkeypatch):
         def __init__(self, chacha_db):
             self.user_feedback = _FailingFeedbackStore()
 
-    monkeypatch.setattr(feedback_endpoint, "UnifiedFeedbackSystem", _FailingFeedbackSystem)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.analytics_system.UnifiedFeedbackSystem", _FailingFeedbackSystem)
 
     resp = client.get("/api/v1/feedback", params={"conversation_id": conversation_id})
 
@@ -387,7 +539,7 @@ def test_delete_feedback_returns_500_for_db_error(feedback_setup, monkeypatch):
         def __init__(self, chacha_db):
             self.user_feedback = _FailingFeedbackStore()
 
-    monkeypatch.setattr(feedback_endpoint, "UnifiedFeedbackSystem", _FailingFeedbackSystem)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.analytics_system.UnifiedFeedbackSystem", _FailingFeedbackSystem)
 
     resp = client.delete("/api/v1/feedback/fb_problem")
 
@@ -459,7 +611,7 @@ def test_patch_feedback_returns_500_for_db_error(feedback_setup, monkeypatch):
         def __init__(self, chacha_db):
             self.user_feedback = _FailingFeedbackStore()
 
-    monkeypatch.setattr(feedback_endpoint, "UnifiedFeedbackSystem", _FailingFeedbackSystem)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.analytics_system.UnifiedFeedbackSystem", _FailingFeedbackSystem)
 
     resp = client.patch(
         "/api/v1/feedback/fb_problem",

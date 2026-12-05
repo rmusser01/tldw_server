@@ -6,9 +6,36 @@ import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 import type { ModelSortMode } from "@/hooks/playground"
 import type { ComposerModelReadiness } from "./hooks/useComposerModelReadiness"
+import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 
 // The search box, not the scope control's radio inputs, takes focus on open.
 const MODEL_SEARCH_INPUT = 'input:not([type="radio"]):not([type="checkbox"])'
+const MODEL_LIST_ITEM = "[role='menuitem']:not([aria-disabled='true'])"
+
+/**
+ * ArrowDown from the search box, or from the Sort control while its own
+ * options are closed, moves into the model list; ArrowUp on the first model
+ * returns to the search (AX-01). Runs in the capture phase, ahead of the
+ * controls' own handlers (a closed Select would open on ArrowDown). Returns
+ * true when it moved focus.
+ */
+const moveBetweenSearchAndList = (popup: HTMLElement, event: React.KeyboardEvent) => {
+  const target = event.target as HTMLElement
+  const first = popup.querySelector<HTMLElement>(MODEL_LIST_ITEM)
+  if (!first || event.altKey || event.ctrlKey || event.metaKey) return false
+  if (event.key === "ArrowDown") {
+    const entry = target.matches(MODEL_SEARCH_INPUT)
+    const listOpen = target.getAttribute("aria-expanded") === "true"
+    if (!entry || listOpen) return false
+    first.focus()
+    return true
+  }
+  if (event.key === "ArrowUp" && target === first) {
+    popup.querySelector<HTMLInputElement>(MODEL_SEARCH_INPUT)?.focus()
+    return true
+  }
+  return false
+}
 
 type ChatModelSelectorDropdownProps = {
   apiModelLabel: string
@@ -203,6 +230,11 @@ export const ChatModelSelectorDropdown = React.memo(
               }
             }}
             className="flex max-h-[calc(100dvh-16px)] min-w-0 flex-col overflow-y-auto rounded-lg border border-border bg-surface shadow-lg"
+            onKeyDownCapture={(event) => {
+              if (!moveBetweenSearchAndList(event.currentTarget, event)) return
+              event.preventDefault()
+              event.stopPropagation()
+            }}
             onKeyDown={(event) => {
               // Keep Tab available to the search, sort, menu and help controls.
               if (event.key === "Tab") event.stopPropagation()
@@ -308,8 +340,9 @@ export const ChatModelSelectorDropdown = React.memo(
             aria-label={chipAccessibleName}
             aria-haspopup="menu"
             aria-expanded={modelDropdownOpen}
+            data-tutorial-prompt-blocker
             data-testid="model-selector"
-            className={`inline-flex min-h-[44px] min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-lg border border-transparent px-2 text-xs transition-colors ${
+            className={`${COMPOSER_TOOLBAR_TOKENS.textControl} min-w-0 max-w-full cursor-pointer border border-transparent transition-colors ${
               statusWarning
                 ? "bg-warn/10 text-text hover:bg-warn/20"
                 : "bg-transparent text-text hover:bg-surface2"
@@ -339,7 +372,7 @@ export const ChatModelSelectorDropdown = React.memo(
           type="button"
           data-testid="model-readiness-switch"
           onClick={handleSwitchToTarget}
-          className="inline-flex min-h-[44px] min-w-0 max-w-full items-center rounded-lg border border-border px-2 text-xs text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className={`${COMPOSER_TOOLBAR_TOKENS.textControl} min-w-0 max-w-full border border-border text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
         >
           <span className="truncate">{switchTarget.label}</span>
         </button>

@@ -9,6 +9,16 @@ import {
 } from "@/services/tldw/ingest-job-results"
 
 describe("ingest job result helpers", () => {
+  it("reports partial web extraction warnings alongside the returned articles", () => {
+    const payload = {
+      status: "ephemeral-ok",
+      articles: [{ content: "Field notes" }],
+      warnings: ["One source could not be accessed."],
+    }
+    expect(completedIngestJobIndicatesFailure(payload)).toBe(false)
+    expect(extractCompletedIngestJobWarning(payload)).toBe(payload.warnings[0])
+  })
+
   it("surfaces saved-source processing warnings instead of reporting full success", () => {
     const payload = {
       status: "completed",
@@ -18,6 +28,23 @@ describe("ingest job result helpers", () => {
     expect(extractCompletedIngestJobError(payload)).toBeUndefined()
     expect(extractCompletedIngestJobWarning(payload)).toBe("Analysis failed: model is required")
     expect(extractCompletedIngestJobMediaId(payload)).toBe(1)
+  })
+
+  it("reads a skipped item and its warning from the persistent-add fallback", () => {
+    const warning = "Analysis skipped because this item is already in your library."
+    const payload = { results: [{ status: "Skipped", db_id: 42, warnings: [warning] }] }
+    expect(completedIngestJobIndicatesSkipped(payload)).toBe(true)
+    expect(extractCompletedIngestJobMediaId(payload)).toBe(42)
+    expect(extractCompletedIngestJobWarning(payload)).toBe(warning)
+  })
+
+  it("preserves process-only results with usable content and a noncritical warning", () => {
+    const payload = {
+      processed_count: 1,
+      errors: [],
+      results: [{ status: "Warning", content: "Extracted text", warnings: ["Image omitted"] }],
+    }
+    expect(completedIngestJobIndicatesFailure(payload)).toBe(false)
   })
 
   it.each([undefined, null, "", " ", 0, -1, Number.NaN])("does not promote an unsaved Warning with media ID %s", (mediaId) => {

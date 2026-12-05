@@ -10,6 +10,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import os
 import time
 import uuid
 from functools import partial
@@ -33,9 +34,8 @@ from starlette.websockets import WebSocketState
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
-    get_chacha_db_for_user_id,
 )
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.voice_assistant_schemas import (
     VoiceActionType,
     VoiceAnalytics,
@@ -74,6 +74,8 @@ from tldw_Server_API.app.api.v1.schemas.voice_assistant_schemas import (
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Audio.Realtime.constants import REALTIME_MAX_BUFFERED_AUDIO_SECONDS
+from tldw_Server_API.app.core.exceptions import AudioProtocolError
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSError
 from tldw_Server_API.app.core.TTS.tts_request_resolution import (
     resolve_tts_request_defaults,
@@ -92,13 +94,10 @@ from tldw_Server_API.app.core.VoiceAssistant import (
     get_user_voice_sessions,
     get_voice_analytics_summary_stats,
     get_voice_command_counts,
-    get_voice_command_registry,
-    get_voice_command_router,
     get_voice_command_usage_stats,
     get_voice_session_manager,
     get_voice_top_commands,
     get_voice_usage_by_day,
-    get_voice_workflow_handler,
     save_voice_command,
     save_voice_session,
 )
@@ -114,6 +113,8 @@ from tldw_Server_API.app.core.VoiceAssistant import (
 from tldw_Server_API.app.core.VoiceAssistant import (
     get_voice_session as get_voice_session_db,
 )
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
+import tldw_Server_API.app.core.VoiceAssistant as _VoiceAssistant
 
 # REST router
 router = APIRouter(
@@ -261,7 +262,7 @@ async def process_voice_command(
     """Process a voice command from text input."""
     start_time = time.time()
 
-    router_instance = get_voice_command_router()
+    router_instance = _VoiceAssistant.get_voice_command_router()
 
     # Process command
     result, session_id = await router_instance.process_command(
@@ -333,7 +334,7 @@ async def list_voice_commands(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> VoiceCommandListResponse:
     """List available voice commands."""
-    registry = get_voice_command_registry()
+    registry = _VoiceAssistant.get_voice_command_registry()
     registry.load_defaults()
     # Refresh user commands from DB to ensure persistence
     registry.refresh_user_commands(
@@ -388,7 +389,7 @@ async def create_voice_command(
 
     save_voice_command(db, command)
 
-    registry = get_voice_command_registry()
+    registry = _VoiceAssistant.get_voice_command_registry()
     registry.load_defaults()
     registry.register_command(command)
 
@@ -417,7 +418,7 @@ async def get_voice_command_endpoint(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> VoiceCommandInfo:
     """Get a specific voice command."""
-    registry = get_voice_command_registry()
+    registry = _VoiceAssistant.get_voice_command_registry()
     registry.load_defaults()
 
     command = get_voice_command_db(db, command_id, current_user.id, persona_id=persona_id)
@@ -493,7 +494,7 @@ async def update_voice_command(
 
     save_voice_command(db, updated)
 
-    registry = get_voice_command_registry()
+    registry = _VoiceAssistant.get_voice_command_registry()
     registry.load_defaults()
     registry.register_command(updated)
 
@@ -552,7 +553,7 @@ async def toggle_voice_command(
 
     save_voice_command(db, updated)
 
-    registry = get_voice_command_registry()
+    registry = _VoiceAssistant.get_voice_command_registry()
     registry.load_defaults()
     registry.register_command(updated)
 
@@ -583,7 +584,7 @@ async def validate_voice_command(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> VoiceCommandValidationResponse:
     """Dry-run validation: check config without executing the command."""
-    registry = get_voice_command_registry()
+    registry = _VoiceAssistant.get_voice_command_registry()
     registry.load_defaults()
 
     command = get_voice_command_db(db, command_id, current_user.id, persona_id=persona_id)
@@ -602,7 +603,7 @@ async def validate_voice_command(
             detail="Not authorized to validate this command",
         )
 
-    router_instance = get_voice_command_router()
+    router_instance = _VoiceAssistant.get_voice_command_router()
     raw_steps = await router_instance.validate_command_config(
         command,
         db=db,
@@ -671,7 +672,7 @@ async def delete_voice_command(
             detail="Command not found or not authorized",
         )
 
-    registry = get_voice_command_registry()
+    registry = _VoiceAssistant.get_voice_command_registry()
     registry.unregister_command(command_id, current_user.id, persona_id=scoped_persona_id)
 
 
@@ -761,7 +762,7 @@ async def end_voice_session(
     delete_voice_session_db(db, session_id)
 
     # Best-effort cleanup in memory
-    session_manager = get_voice_session_manager()
+    session_manager = _VoiceAssistant.get_voice_session_manager()
     await session_manager.end_session(session_id)
 
 
@@ -829,7 +830,7 @@ async def get_voice_analytics(
         days=days,
     )
 
-    registry = get_voice_command_registry()
+    registry = _VoiceAssistant.get_voice_command_registry()
     registry.load_defaults()
     system_commands = registry.get_all_commands(
         user_id=0,
@@ -896,7 +897,7 @@ async def list_workflow_templates(
     current_user: User = Depends(get_request_user),
 ) -> VoiceWorkflowTemplateListResponse:
     """List available voice workflow templates."""
-    workflow_handler = get_voice_workflow_handler()
+    workflow_handler = _VoiceAssistant.get_voice_workflow_handler()
     templates = workflow_handler.get_voice_workflow_templates()
 
     template_infos = []
@@ -926,7 +927,7 @@ async def get_workflow_status(
     current_user: User = Depends(get_request_user),
 ) -> WorkflowStatusResponse:
     """Get workflow run status."""
-    router_instance = get_voice_command_router()
+    router_instance = _VoiceAssistant.get_voice_command_router()
     status_data = await router_instance.get_workflow_status(run_id, current_user.id)
 
     if not status_data:
@@ -958,7 +959,7 @@ async def cancel_workflow(
     current_user: User = Depends(get_request_user),
 ) -> WorkflowCancelResponse:
     """Cancel a running workflow."""
-    router_instance = get_voice_command_router()
+    router_instance = _VoiceAssistant.get_voice_command_router()
     cancelled = await router_instance.cancel_workflow(run_id, current_user.id)
 
     if cancelled:
@@ -976,12 +977,6 @@ async def cancel_workflow(
 
 
 # WebSocket Endpoint
-
-def _save_session_and_load_commands(db: CharactersRAGDB, session: Any, registry: Any, user_id: int) -> list[Any]:
-    """Session start's ChaCha work; it runs off the event loop, and the loop applies the commands."""
-    save_voice_session(db, session)
-    return registry.load_user_commands(db, user_id, include_disabled=True)
-
 
 @ws_router.websocket("/assistant")
 async def websocket_voice_assistant(websocket: WebSocket):
@@ -1018,7 +1013,7 @@ async def websocket_voice_assistant(websocket: WebSocket):
             return
 
         # Create session
-        session_manager = get_voice_session_manager()
+        session_manager = _VoiceAssistant.get_voice_session_manager()
         await session_manager.start()
         session, _ = await session_manager.get_or_create_session(
             session_id=None,
@@ -1026,36 +1021,42 @@ async def websocket_voice_assistant(websocket: WebSocket):
         )
         session_id = session.session_id
 
-        # Initialize DB + load user commands for persistence
+        session_persisted = None
         try:
-            db = await get_chacha_db_for_user_id(user_id, client_id="voice_assistant")
-            registry = get_voice_command_registry()
-            registry.load_defaults()
-            # A WebSocket runs outside the HTTP operation middleware: this step owns its
-            # checkout, off the event loop, so a full pool cannot stall the server.
-            commands = await asyncio.to_thread(
-                chacha_operation(independent=True)(_save_session_and_load_commands),
-                db,
-                session.model_copy(deep=True),
-                registry,
-                user_id,
+            db = await _ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id(user_id, client_id="voice_assistant")
+            # Sockets own their ChaCha checkouts outside the HTTP middleware.
+            await asyncio.to_thread(
+                chacha_operation(independent=True)(save_voice_session), db, session.model_copy(deep=True)
             )
-            registry.apply_user_commands(user_id, commands)
-        except Exception:  # noqa: BLE001 - a full pool (PoolTimeout) or a DB error degrades the session, not the socket
+        except Exception:  # noqa: BLE001 - a full pool or a DB error degrades the session, not the socket
             logger.warning("Voice assistant DB init failed")
+            session_persisted = False
+        else:
+            try:
+                registry = _VoiceAssistant.get_voice_command_registry()
+                registry.load_defaults()
+                commands = await asyncio.to_thread(
+                    chacha_operation(independent=True)(registry.load_user_commands), db, user_id, include_disabled=True
+                )
+                registry.apply_user_commands(user_id, commands)
+            except Exception:  # noqa: BLE001 - optional command refresh may fail after a durable session save
+                logger.warning("Failed to refresh voice commands from DB")
 
         await websocket.send_json(
             WSAuthOKMessage(
                 user_id=user_id,
                 session_id=session_id,
-            ).model_dump()
+                session_persisted=session_persisted,
+            ).model_dump(exclude_none=True)
         )
 
         logger.info(f"Voice assistant WebSocket authenticated: user={user_id}, session={session_id}")
 
         # Main message loop
-        router_instance = get_voice_command_router()
-        audio_buffer: list[bytes] = []
+        router_instance = _VoiceAssistant.get_voice_command_router()
+        audio_buffer = bytearray()
+        audio_limit = _voice_audio_byte_limit()
+        discard_until_boundary = False
 
         while True:
             try:
@@ -1063,15 +1064,32 @@ async def websocket_voice_assistant(websocket: WebSocket):
                 msg_type = message.get("type")
 
                 if msg_type == WSMessageType.CONFIG.value:
+                    model = message.get("stt_model")
+                    if model is None:
+                        model = "parakeet"
+                    if not isinstance(model, str) or not model.strip():
+                        await websocket.send_json(
+                            WSErrorMessage(error="Unsupported STT model", recoverable=True).model_dump()
+                        )
+                        continue
+                    sample_rate = message.get("sample_rate", 16000)
+                    if audio_buffer and sample_rate != config.get("sample_rate", 16000):
+                        await websocket.send_json(
+                            WSErrorMessage(
+                                error="Commit or cancel this recording before changing its sample rate",
+                                recoverable=True,
+                            ).model_dump()
+                        )
+                        continue
                     # Store configuration
                     config = {
-                        "stt_model": message.get("stt_model", "parakeet"),
+                        "stt_model": model,
                         "stt_language": message.get("stt_language"),
                         "tts_provider": None,
                         "tts_model": None,
                         "tts_voice": None,
                         "tts_format": message.get("tts_format", "mp3"),
-                        "sample_rate": message.get("sample_rate", 16000),
+                        "sample_rate": sample_rate,
                     }
                     resolved_tts = resolve_tts_request_defaults(
                         provider=message.get("tts_provider"),
@@ -1099,11 +1117,20 @@ async def websocket_voice_assistant(websocket: WebSocket):
                     )
 
                 elif msg_type == WSMessageType.AUDIO.value:
-                    # Accumulate audio data
-                    audio_b64 = message.get("data", "")
-                    if audio_b64:
-                        audio_bytes = base64.b64decode(audio_b64)
-                        audio_buffer.append(audio_bytes)
+                    if discard_until_boundary:
+                        message.pop("data", None)
+                        continue
+                    error_message = None
+                    try:
+                        _append_voice_audio(audio_buffer, message.pop("data", ""), audio_limit)
+                    except AudioProtocolError as exc:
+                        error_message = str(exc)
+                    if error_message:
+                        audio_buffer.clear()
+                        discard_until_boundary = True
+                        await websocket.send_json(WSErrorMessage(error=error_message, recoverable=True).model_dump())
+                        await websocket.send_json(WSStateChangeMessage(state=VoiceAssistantState.IDLE).model_dump())
+                        continue
 
                     # Update state
                     await websocket.send_json(
@@ -1127,18 +1154,21 @@ async def websocket_voice_assistant(websocket: WebSocket):
                         )
 
                 elif msg_type == WSMessageType.COMMIT.value:
-                    # Process accumulated audio
-                    if audio_buffer:
-                        await _process_audio_command(
+                    if discard_until_boundary:
+                        discard_until_boundary = False
+                    elif audio_buffer:
+                        # Transfer the completed utterance before any transcription or TTS await.
+                        process = _process_audio_command(
                             websocket=websocket,
-                            audio_buffer=audio_buffer,
+                            audio_bytes=audio_buffer,
                             user_id=user_id,
                             session_id=session_id,
                             config=config,
                             router_instance=router_instance,
                             db=db,
                         )
-                        audio_buffer.clear()
+                        audio_buffer = bytearray()
+                        await process
                     else:
                         await websocket.send_json(
                             WSErrorMessage(
@@ -1150,6 +1180,7 @@ async def websocket_voice_assistant(websocket: WebSocket):
                 elif msg_type == WSMessageType.CANCEL.value:
                     # Cancel current operation
                     audio_buffer.clear()
+                    discard_until_boundary = False
                     await session_manager.set_pending_intent(session_id, None)
                     await websocket.send_json(
                         WSStateChangeMessage(
@@ -1230,9 +1261,35 @@ async def websocket_voice_assistant(websocket: WebSocket):
                 await transcriber.finalize()
 
 
+def _voice_audio_byte_limit() -> int:
+    """Return the per-utterance limit for mono float32 PCM."""
+    default = REALTIME_MAX_BUFFERED_AUDIO_SECONDS * 16000 * 4
+    try:
+        limit = int(os.getenv("VOICE_ASSISTANT_MAX_AUDIO_BYTES", str(default)))
+    except ValueError:
+        return default
+    return limit if limit > 0 else default
+
+
+def _append_voice_audio(buffer: bytearray, encoded: str, limit: int) -> None:
+    """Accumulate one frame without decoding a payload larger than the remaining allowance."""
+    remaining = limit - len(buffer)
+    if not isinstance(encoded, str):
+        raise AudioProtocolError("invalid_audio", "Audio data must be a base64 string")
+    if len(encoded) > 4 * ((remaining + 2) // 3):
+        raise AudioProtocolError("audio_too_large", "Audio utterance exceeds the configured byte limit")
+    try:
+        frame = base64.b64decode(encoded, validate=True)
+    except ValueError as exc:
+        raise AudioProtocolError("invalid_audio", "Invalid base64 audio data") from exc
+    if len(frame) > remaining:
+        raise AudioProtocolError("audio_too_large", "Audio utterance exceeds the configured byte limit")
+    buffer.extend(frame)
+
+
 async def _process_audio_command(
     websocket: WebSocket,
-    audio_buffer: list[bytes],
+    audio_bytes: bytearray,
     user_id: int,
     session_id: str,
     config: dict[str, Any],
@@ -1244,12 +1301,10 @@ async def _process_audio_command(
         WSStateChangeMessage(state=VoiceAssistantState.PROCESSING).model_dump()
     )
 
-    # Combine audio chunks
-    audio_bytes = b"".join(audio_buffer)
-
     # Transcribe audio
     try:
         text = await _transcribe_audio(audio_bytes, config)
+        del audio_bytes
 
         if not text:
             await websocket.send_json(
@@ -1277,11 +1332,11 @@ async def _process_audio_command(
             ).model_dump()
         )
 
-    except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as e:
+    except (AudioProtocolError, AttributeError, OSError, RuntimeError, TypeError, ValueError) as e:
         logger.error("Transcription failed")
         await websocket.send_json(
             WSErrorMessage(
-                error=f"Transcription failed: {e}",
+                error=str(e) if isinstance(e, AudioProtocolError) else "Transcription failed",
                 recoverable=True,
             ).model_dump()
         )
@@ -1302,34 +1357,58 @@ async def _process_audio_command(
     )
 
 
-async def _transcribe_audio(
-    audio_bytes: bytes,
-    config: dict[str, Any],
-) -> str:
-    """Transcribe audio bytes to text."""
+async def _transcribe_audio(audio_bytes: bytes | bytearray, config: dict[str, Any]) -> str:
+    """Transcribe a complete float32 utterance on a worker thread."""
     try:
-        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import transcribe_audio
-
-        # Convert bytes to numpy array (assuming PCM float32)
-        audio_np = np.frombuffer(audio_bytes, dtype=np.float32)
-
-        result = await asyncio.get_event_loop().run_in_executor(
-            None,
-            lambda: transcribe_audio(
-                audio_np,
-                sample_rate=config.get("sample_rate", 16000),
-                model=config.get("stt_model", "parakeet"),
-                language=config.get("stt_language"),
-            ),
-        )
-
-        if isinstance(result, dict):
-            return result.get("text", "")
-        return str(result) if result else ""
-
+        return await asyncio.to_thread(_transcribe_voice_pcm, audio_bytes, config)
     except Exception:
         logger.error("Audio transcription failed")
         raise
+
+
+def _transcribe_voice_pcm(audio_bytes: bytes | bytearray, config: dict[str, Any]) -> str:
+    """Resolve Voice Assistant STT selectors against the waveform adapter's supported providers."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import transcribe_audio
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
+        is_planned_stt_sentinel,
+    )
+
+    if len(audio_bytes) % 4:
+        raise AudioProtocolError("invalid_audio", "Audio must contain complete mono float32 PCM samples")
+    rate = config.get("sample_rate", 16000)
+    if not isinstance(rate, int) or not 8000 <= rate <= 192000:
+        raise AudioProtocolError("invalid_sample_rate", "STT sample_rate must be an integer between 8000 and 192000 Hz")
+    language = config.get("stt_language")
+    if language is not None and not isinstance(language, str):
+        raise AudioProtocolError("invalid_language", "STT language must be a language code")
+    requested = config.get("stt_model", "parakeet").strip()
+    selector = requested.lower()
+    family_name, _, external_name = requested.partition(":")
+    options = {}
+    if selector in {"parakeet", "canary", "qwen2audio", "external"}:
+        provider = selector
+    elif family_name.lower() == "external" and external_name.strip():
+        provider = "external:" + external_name.strip()
+    elif selector in {"whisper", "faster-whisper"}:
+        provider = "faster-whisper"
+    else:
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import (
+            WhisperModel,
+            parse_transcription_model,
+        )
+        family, model, _ = parse_transcription_model(requested)
+        if family != "whisper" or model not in WhisperModel.valid_model_sizes:
+            raise AudioProtocolError("unsupported_model", "Unsupported STT model")
+        provider = "faster-whisper"
+        options["whisper_model"] = model
+    result = transcribe_audio(
+        np.frombuffer(audio_bytes, dtype="<f4"),
+        transcription_provider=provider,
+        sample_rate=rate,
+        speaker_lang=language,
+        **options,
+    )
+    return "" if is_planned_stt_sentinel(result) else result.strip()
 
 
 async def _process_text_command(
@@ -1558,7 +1637,7 @@ async def voice_command_dry_run(
     try:
         from tldw_Server_API.app.core.VoiceAssistant.intent_parser import IntentParser
 
-        registry = get_voice_command_registry()
+        registry = _VoiceAssistant.get_voice_command_registry()
         registry.load_defaults()
         registry.refresh_user_commands(
             db,

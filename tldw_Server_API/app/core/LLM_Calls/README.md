@@ -31,6 +31,7 @@
   - Adapters: per-provider implementations under `providers/`
   - Compatibility and legacy embedding helpers: `tldw_Server_API/app/core/LLM_Calls/chat_calls.py`; local/gateway adapters: `tldw_Server_API/app/core/LLM_Calls/providers/local_adapters.py`
   - Streaming: `streaming.py` and `sse.py` normalize lines to SSE — tldw_Server_API/app/core/LLM_Calls/streaming.py:1, tldw_Server_API/app/core/LLM_Calls/sse.py:1
+  - Auto routing: `routing/auto_select.py` picks the model for `model="auto"` for chat, character chat and prompt improvement; a policy refusal reaches the caller unchanged.
   - Retries: `http_helpers.create_session_with_retries` — tldw_Server_API/app/core/LLM_Calls/http_helpers.py:1
 - Key Functions (entry points):
   - `perform_chat_api_call`, `perform_chat_api_call_async` — chat_service entrypoints used by production call sites.

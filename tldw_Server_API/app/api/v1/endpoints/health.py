@@ -10,11 +10,12 @@ from loguru import logger
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission
 from tldw_Server_API.app.api.v1.schemas.health_schemas import ReadinessResponse
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
-from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database, get_content_backend_instance
+from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
 from tldw_Server_API.app.core.Workflows.engine import WorkflowScheduler
 from tldw_Server_API.app.services import readiness_service
+import tldw_Server_API.app.core.DB_Management.DB_Manager as _DB_Manager
 
 _HEALTH_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
@@ -62,7 +63,7 @@ def _check_workflows_db() -> dict:
     """Basic connectivity and schema readiness for workflows DB."""
     status = {"ok": False, "backend": None, "schema_version": None, "expected_version": None}
     try:
-        backend = get_content_backend_instance()
+        backend = _DB_Manager.get_content_backend_instance()
         db: WorkflowsDatabase = create_workflows_database(backend=backend)
         status["backend"] = backend.backend_type.name if backend else "sqlite"
         status.update(db.health_probe())
@@ -147,6 +148,13 @@ async def api_health():
         logger.warning("ChaChaNotes health snapshot failed")
         checks["chacha_notes"] = {"status": "unhealthy", "error": "ChaChaNotes health check failed"}
         overall = "degraded"
+
+    # The admin provider-override store, informational only (TASK-15581): every LLM call is refused while it is
+    # unavailable. It never changes the overall status or code, so a probe on this route cannot restart a process
+    # over a store blip and prolong the outage.
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import llm_provider_overrides_status
+
+    checks["llm_provider_overrides"] = {"status": llm_provider_overrides_status()}
 
     body = {
         "status": overall,

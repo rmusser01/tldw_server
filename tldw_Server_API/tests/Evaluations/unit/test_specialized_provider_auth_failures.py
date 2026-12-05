@@ -397,13 +397,11 @@ async def test_specialized_endpoint_maps_auth_to_502_without_marking_used(
 
     monkeypatch.setattr(eval_endpoint, "_resolve_and_validate_eval_provider", resolve)
     monkeypatch.setattr(
-        eval_endpoint,
-        "get_user_rate_limiter_for_user",
+        "tldw_Server_API.app.core.Evaluations.user_rate_limiter.get_user_rate_limiter_for_user",
         lambda _user_id: _AllowingLimiter(),
     )
     monkeypatch.setattr(
-        eval_endpoint,
-        "get_unified_evaluation_service_for_user",
+        "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
         lambda _user_id: RejectingService(),
     )
     monkeypatch.setattr(
@@ -411,7 +409,6 @@ async def test_specialized_endpoint_maps_auth_to_502_without_marking_used(
         "_get_webhook_manager_for_user",
         lambda _user_id: _NoopWebhookManager(),
     )
-    monkeypatch.setattr(eval_endpoint, "_is_eval_test_mode", lambda: True)
 
     endpoint = getattr(eval_endpoint, endpoint_name)
     with pytest.raises(eval_endpoint.HTTPException) as exc_info:
@@ -706,3 +703,15 @@ def test_summary_code_maps_to_its_evaluations_response(summary_code: str, expect
     )
 
     assert (response.status_code, response.detail["error_code"]) == expected
+
+
+def test_an_admin_override_refusal_keeps_its_code_and_status() -> None:
+    """TASK-15581: the provider base class's refusal of a disallowed model is a 403 with its own code, not a 503
+    'configuration invalid' that invites a retry."""
+    from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
+
+    response = eval_endpoint._eval_provider_http_exception(
+        ChatConfigurationError("refused", provider="openai", error_code="model_not_allowed")
+    )
+
+    assert (response.status_code, response.detail["error_code"]) == (403, "model_not_allowed")

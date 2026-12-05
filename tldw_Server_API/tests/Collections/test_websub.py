@@ -13,12 +13,14 @@ Covers:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import importlib
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -297,6 +299,10 @@ class _SubscribeDB:
 
     def get_websub_subscription_for_source(self, feed_id):
         return None
+
+    def transition_websub_subscription(self, sub, state):
+        sub.state = state
+        return sub
 
     def create_websub_subscription(self, **kwargs):
         return self.sub
@@ -646,23 +652,30 @@ async def test_websub_unsubscribe_sanitizes_request_failure_log(monkeypatch):
 
     logger_stub = _LoggerStub()
 
-    class _Sub:
-        id = 12
-        callback_token = "callback-token"  # nosec B105
-        user_id = 711
-        hub_url = "https://hub.example.com/"
-        topic_url = "https://example.com/feed.atom"
-        secret = "secret"  # nosec B105
+    sub = SimpleNamespace(
+        id=12,
+        callback_token="callback-token",  # nosec B105
+        user_id=711,
+        hub_url="https://hub.example.com/",
+        topic_url="https://example.com/feed.atom",
+        secret="secret",  # nosec B105
+        state="active",
+    )
 
     class _DB:
         def __init__(self):
-            self.updated: dict[str, object] | None = None
+            self.sub = sub
 
-        def get_websub_subscription_for_source(self, feed_id):
-            return _Sub()
+        def request_websub_cancellation(self, feed_id, retry_before):
+            self.sub.state = "unsubscribing"
+            return self.sub, True
 
-        def update_websub_subscription(self, sub_id, patch):
-            self.updated = {"sub_id": sub_id, "patch": patch}
+        def transition_websub_subscription(self, sub, state):
+            sub.state = state
+            return sub
+
+        def get_websub_subscription(self, sub_id):
+            return self.sub
 
     async def _raise_unsubscribe_failure(*args, **kwargs):
         raise TimeoutError("unsubscribe request leaked /private/websub-unsubscribe.db")
@@ -678,8 +691,7 @@ async def test_websub_unsubscribe_sanitizes_request_failure_log(monkeypatch):
         db=db,
     )
 
-    assert response.state == "unsubscribed"
-    assert db.updated == {"sub_id": 12, "patch": {"state": "unsubscribed"}}
+    assert response.state == db.sub.state == "unsubscribe_failed"  # nosec B101
     _assert_sanitized_warning_log(logger_stub, "WebSub: unsubscribe request failed")
 
 
@@ -939,3 +951,121 @@ def test_process_push_items_sanitizes_upsert_failure_log(monkeypatch):
 
     assert count == 0
     _assert_sanitized_debug_log(logger_stub, "WebSub: upsert failed")
+
+
+# ---------------------------------------------------------------------------
+# A locked or deactivated owner (TASK-15852): a push waits at the hub, renewal waits for the unlock.
+# These tests use a real subscription row: no name on the endpoint module is patched.
+# ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _user_dbs_under(tmp_path, monkeypatch):
+    """Per-user databases under ``tmp_path`` for the block.
+
+    The settings value is put back here, before any fixture's finalizer: a monkeypatch of it would be undone after
+    ``websub_app``'s finalizer and would write that fixture's directory back for the tests that follow.
+    """
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    previous = settings.get("USER_DB_BASE_DIR")
+    settings.USER_DB_BASE_DIR = str(tmp_path)
+    try:
+        yield
+    finally:
+        if previous is not None:
+            settings.USER_DB_BASE_DIR = previous
+        else:
+            with contextlib.suppress(AttributeError):
+                del settings.USER_DB_BASE_DIR
+
+
+def _verified_subscription(user_id: int, *, token: str, secret: str, expires_at: str | None = None):
+    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+
+    db = WatchlistsDatabase.for_user(user_id=user_id)
+    db.ensure_schema()
+    source = db.create_source(
+        name="Blocked owner feed", url=f"https://example.com/feed-{user_id}.xml", source_type="rss", active=True
+    )
+    sub = db.create_websub_subscription(
+        source_id=source.id,
+        hub_url="https://hub.example.com/",
+        topic_url=source.url,
+        callback_token=token,
+        secret=secret,
+        lease_seconds=86400,
+    )
+    patch_ = {"state": "verified"} if expires_at is None else {"state": "verified", "expires_at": expires_at}
+    db.update_websub_subscription(sub.id, patch_)
+    return db, sub
+
+
+def test_push_of_a_blocked_owner_is_answered_503_and_not_processed(websub_app, monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.AuthNZ import blocked_owners
+
+    with _user_dbs_under(tmp_path, monkeypatch):
+        db, sub = _verified_subscription(705, token="push-blocked-token", secret="push-blocked-secret")
+        digest = hmac.new(b"push-blocked-secret", ATOM_PUSH_XML, hashlib.sha256).hexdigest()
+        monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({705}))
+
+        with TestClient(websub_app) as client:
+            r = client.post(
+                "/api/v1/websub/callback/705/push-blocked-token",
+                content=ATOM_PUSH_XML,
+                headers={"X-Hub-Signature": f"sha256={digest}"},
+            )
+            # Read before the app shuts down (it retires this handle); a processed push would have set the time
+            # already, because the test client runs background tasks before it returns.
+            last_push_at = db.get_websub_subscription(sub.id).last_push_at
+
+        assert r.status_code == 503, r.text
+        assert (r.headers.get("Retry-After"), r.json()["detail"]) == ("3600", "temporarily_unavailable")
+        assert last_push_at is None
+
+
+def test_push_with_a_bad_signature_is_refused_before_the_owner_check(websub_app, monkeypatch, tmp_path):
+    # A guard on the order: an anonymous caller must not learn from the answer that the account is blocked.
+    from tldw_Server_API.app.core.AuthNZ import blocked_owners
+
+    calls: list[int] = []
+    with _user_dbs_under(tmp_path, monkeypatch):
+        _verified_subscription(706, token="push-order-token", secret="push-order-secret")
+        monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: calls.append(1) or frozenset({706}))
+
+        with TestClient(websub_app) as client:
+            r = client.post(
+                "/api/v1/websub/callback/706/push-order-token",
+                content=ATOM_PUSH_XML,
+                headers={"X-Hub-Signature": "sha256=wrong"},
+            )
+
+    assert (r.status_code, r.json()["detail"], calls) == (403, "invalid_signature", [])
+
+
+@pytest.mark.asyncio
+async def test_renewal_skips_a_blocked_owner_until_the_unlock(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from tldw_Server_API.app.core.AuthNZ import blocked_owners
+    from tldw_Server_API.app.core.Watchlists import websub
+
+    monkeypatch.setenv("WEBSUB_CALLBACK_BASE_URL", "https://test.example.com/api/v1")
+    sent: list[str] = []
+
+    async def _subscribe(**kwargs):
+        sent.append(kwargs["topic_url"])
+        return {"ok": True}
+
+    with _user_dbs_under(tmp_path, monkeypatch):
+        an_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        db, sub = _verified_subscription(7, token="renew-blocked-token", secret="renew-secret", expires_at=an_hour_ago)
+        monkeypatch.setattr(websub, "send_subscribe_request", _subscribe)
+        monkeypatch.setattr(websub, "_iter_user_ids_with_websub", lambda: [7])
+        monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({7}))
+
+        assert await websub.renew_expiring_subscriptions() == 0
+        assert sent == [] and db.get_websub_subscription(sub.id).state == "verified"
+
+        monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())  # the unlock
+        assert await websub.renew_expiring_subscriptions() == 1
+        assert sent == [sub.topic_url] and db.get_websub_subscription(sub.id).state == "pending"

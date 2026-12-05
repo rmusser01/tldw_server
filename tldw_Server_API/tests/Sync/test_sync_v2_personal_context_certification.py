@@ -292,6 +292,8 @@ def production_factories(
     )
     monkeypatch.setenv("SYNC_V2_BLOB_STORE_PATH", str(tmp_path / "sync_blobs"))
     monkeypatch.setenv("AUTH_MODE", "multi_user")
+    # These tests exercise sync relay behaviour, not CSRF; CSRF is on by default since TASK-13950.19 PR 4.
+    monkeypatch.setenv("CSRF_ENABLED", "false")
     _clear_factory_caches()
     from tldw_Server_API.app.api.v1.router_groups.core import iter_core_router_specs
     from tldw_Server_API.app.api.v1.router_registry import register_router_specs
@@ -342,7 +344,7 @@ def production_factories(
         "sync_v2_service_for_user",
         traced_sync_factory,
     )
-    monkeypatch.setattr(sync_endpoint, "sync_v2_service_for_user", traced_sync_factory)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.sync_v2_service_for_user", traced_sync_factory)
     try:
         canonical = personal_context_service_for_user(_USER_ID)
         sync = track_sync_backend(actual_sync_factory(_USER_ID))

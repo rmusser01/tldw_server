@@ -1907,6 +1907,36 @@ class VNAssetPacksRepository:
                 item["storage_ref"] = None
             return item
 
+    def restore_item_parents(
+        self, *, pack_id: int, owner_user_id: int, parents: list[tuple[int, int]],
+    ) -> None:
+        """Attach imported depth items only to backgrounds owned by the same live pack."""
+        if not parents:
+            return
+        self._ensure_schema_initialized()
+        with self.db.transaction() as conn:
+            for child_id, parent_id in parents:
+                cursor = conn.execute(
+                    """
+                    UPDATE vn_asset_items AS child
+                    SET parent_item_id = ?,
+                        updated_at = CASE WHEN parent_item_id IS NULL THEN CURRENT_TIMESTAMP ELSE updated_at END
+                    WHERE child.id = ? AND child.pack_id = ?
+                      AND (child.parent_item_id IS NULL OR child.parent_item_id = ?)
+                      AND EXISTS (
+                          SELECT 1 FROM vn_asset_packs AS pack
+                          JOIN vn_asset_slots AS depth ON depth.pack_id = pack.id AND depth.id = child.slot_id
+                          JOIN vn_asset_items AS parent ON parent.pack_id = pack.id AND parent.id = ?
+                          JOIN vn_asset_slots AS background ON background.pack_id = pack.id AND background.id = parent.slot_id
+                          WHERE pack.id = child.pack_id AND pack.owner_user_id = ? AND pack.deleted = 0
+                            AND depth.asset_type = 'depth_companion' AND background.asset_type = 'background'
+                      )
+                    """,
+                    (parent_id, child_id, pack_id, parent_id, parent_id, owner_user_id),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("import_item_parent_conflict")
+
     def update_item_review(
         self,
         item_id: int,

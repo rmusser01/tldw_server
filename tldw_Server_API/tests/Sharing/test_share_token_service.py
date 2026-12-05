@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.Sharing.share_token_service import ShareTokenService
 
 pytestmark = pytest.mark.unit
@@ -38,6 +39,15 @@ async def test_validate_token_success(token_service):
     validated = await token_service.validate_token(raw)
     assert validated is not None
     assert validated["resource_id"] == "ws-1"
+
+
+@pytest.mark.asyncio
+async def test_validate_token_refuses_a_blocked_owners_link(token_service, monkeypatch):
+    raw = (await token_service.generate_token(resource_type="workspace", resource_id="ws-1", owner_user_id=7))["raw_token"]
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({7}))
+    assert await token_service.validate_token(raw) is None
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
+    assert (await token_service.validate_token(raw))["resource_id"] == "ws-1"
 
 
 @pytest.mark.asyncio

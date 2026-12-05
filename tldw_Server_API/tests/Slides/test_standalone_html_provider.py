@@ -76,8 +76,20 @@ EXPECTED_CLOSED_ADAPTER_MANIFEST = (
 )
 
 
+@pytest.fixture(autouse=True)
+def standalone_egress_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Own policy inputs before individual cases apply their policy overrides."""
+    for name in (
+        "EGRESS_ALLOWLIST", "EGRESS_DENYLIST",
+        "WORKFLOWS_EGRESS_ALLOWLIST", "WORKFLOWS_EGRESS_DENYLIST",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("WORKFLOWS_EGRESS_PROFILE", "permissive")
+    monkeypatch.setenv("WORKFLOWS_EGRESS_BLOCK_PRIVATE", "true")
+
+
 @pytest.fixture
-def provider_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+def provider_module(monkeypatch: pytest.MonkeyPatch, standalone_provider_egress: None) -> ModuleType:
     try:
         module = importlib.import_module("tldw_Server_API.app.core.Slides.standalone_html_provider")
     except ModuleNotFoundError:
@@ -624,6 +636,47 @@ async def test_unrelated_aggregate_unavailability_does_not_disable_stored_target
 
     assert result == DOCUMENT.encode()
     assert calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("override_kwargs", "healthy", "code"),
+    [
+        ({"is_enabled": False}, True, "standalone_html_provider_disabled"),
+        ({"allowed_models": ["another-model"]}, True, "standalone_html_model_not_allowed"),
+        ({"denied_models": ["casesensitive-model"]}, True, "standalone_html_model_denied"),
+        ({}, False, "standalone_html_provider_unavailable"),
+    ],
+    ids=["provider-disabled", "model-not-allowed", "model-denied", "store-unavailable"],
+)
+async def test_an_admin_disabled_provider_or_model_fails_before_network(
+    provider_module: ModuleType,
+    override_kwargs: dict[str, Any],
+    healthy: bool,
+    code: str,
+) -> None:
+    """TASK-15581 (I1): this call is not an adapter call, so it checks the admin provider override itself. A disable
+    is a terminal job failure; a store that cannot be read gets the retryable provider-unavailable code."""
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    target = _target("openai_official_chat_v1")
+    set_llm_provider_overrides_cache_for_tests(
+        {"openai": LLMProviderOverride(provider="openai", **override_kwargs)}, healthy=healthy
+    )
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise AssertionError("network must not be reached")
+
+    with pytest.raises(provider_module.StandaloneHtmlProviderError) as exc_info:
+        await _call(provider_module, _config(target), httpx.MockTransport(handler))
+
+    assert (exc_info.value.code, calls) == (code, 0)
 
 
 @pytest.mark.asyncio
@@ -1674,18 +1727,15 @@ async def test_document_limit_is_utf8_bytes_and_clamped_to_fixed_one_mib(
 
 
 # --- Production egress policy (TASK-13950.11 group D) -------------------------------------------
-# The fixtures above run under http_client's test-mode shortcut (no DNS check for hostnames). These
-# switch it off and answer DNS from a table, so the egress policy decides as it does in production.
+# These answer DNS from a table, so the egress policy decides on resolved addresses.
 
 
 @pytest.fixture
 def production_egress(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
-    from tldw_Server_API.app.core import http_client
     from tldw_Server_API.app.core.Security import egress
 
     answers: dict[str, list[str]] = {}
     monkeypatch.setenv("WORKFLOWS_EGRESS_BLOCK_PRIVATE", "true")
-    monkeypatch.setattr(http_client, "is_explicit_pytest_runtime", lambda: False)
     for name in ("TESTING", "TEST_MODE", "TLDW_TEST_MODE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(
@@ -1745,6 +1795,37 @@ async def test_official_host_streams_chunks_with_bearer_header_under_production_
     assert seen[0].headers["authorization"] == f"Bearer {PROVIDER_SECRET}"
     assert seen[0].headers["content-type"] == "application/json"
     assert json.loads(seen[0].content)["messages"][0] == {"role": "system", "content": SYSTEM_PROMPT}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy_input", [
+    "EGRESS_ALLOWLIST", "EGRESS_DENYLIST",
+    "WORKFLOWS_EGRESS_ALLOWLIST", "WORKFLOWS_EGRESS_DENYLIST",
+])
+async def test_case_owned_host_policy_refuses_official_host_before_any_request(
+    provider_module: ModuleType,
+    production_egress: dict[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    policy_input: str,
+) -> None:
+    if policy_input == "EGRESS_ALLOWLIST":
+        # The lists are unioned; isolate the global-list refusal case.
+        monkeypatch.delenv("WORKFLOWS_EGRESS_ALLOWLIST", raising=False)
+    monkeypatch.setenv(
+        policy_input, "example.com" if "ALLOWLIST" in policy_input else "api.openai.com"
+    )
+    target = _target("openai_official_chat_v1")
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return _chunked_ok(target)
+
+    with pytest.raises(provider_module.StandaloneHtmlProviderError) as exc_info:
+        await _call(provider_module, _config(target), httpx.MockTransport(handler))
+
+    assert exc_info.value.code == "standalone_html_endpoint_not_allowed"
+    assert seen == []
 
 
 @pytest.mark.asyncio

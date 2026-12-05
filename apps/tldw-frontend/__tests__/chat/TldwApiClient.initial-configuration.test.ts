@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { Storage } from "@plasmohq/storage"
 import { TldwApiClient } from "@/services/tldw/TldwApiClient"
+import { getQueryClient } from "@/services/query-client"
 import { clearRuntimeAuthOverride, setRuntimeSingleUserApiKeyOverride, activateCookieSessionConfig, invalidateCookieSessionConfig } from "@/services/tldw/runtime-auth-override"
 
 vi.mock("@/services/background-proxy", () => ({ bgRequest: vi.fn(), bgStream: vi.fn(), bgUpload: vi.fn() }))
@@ -18,6 +19,19 @@ beforeEach(() => {
   client = new TldwApiClient()
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); clearRuntimeAuthOverride(); activateCookieSessionConfig() })
+
+it("replaces the query client when a first canonical API key follows an existing legacy session", async () => {
+  localStorage.setItem("access_token", "synthetic-existing-session")
+  const previous = getQueryClient()
+  const queryKey = ["integrations", "personal", "overview"]
+  previous.setQueryData(queryKey, "First overview")
+  await client.saveManualSingleUserCredential({
+    serverUrl: "https://new.example.test", apiKey: "synthetic-new-key", persistence: "device"
+  })
+  expect(getQueryClient()).not.toBe(previous)
+  expect(previous.getQueryData(queryKey)).toBeUndefined()
+  expect(getQueryClient().getQueryData(queryKey)).toBeUndefined()
+})
 
 it("proves raw absence without initialization or writes", async () => {
   const initialize = vi.spyOn(client, "initialize")

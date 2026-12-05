@@ -38,6 +38,7 @@ from collections.abc import (  # noqa: E402
     Sequence,
 )
 from contextlib import (  # noqa: E402
+    AbstractContextManager,
     AsyncExitStack,
     ExitStack,
     asynccontextmanager,
@@ -134,12 +135,7 @@ from tldw_Server_API.app.core.Logging.stt_observability_context import (
 from tldw_Server_API.app.core.Logging.stt_observability_context import (
     get_opaque_stt_endpoint_id,
 )
-from tldw_Server_API.app.core.testing import (
-    env_flag_enabled,
-    is_explicit_pytest_runtime,
-    is_test_mode,
-    is_truthy,
-)
+from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.egress import ConfiguredEndpointScope  # noqa: E402
 
 
@@ -158,6 +154,7 @@ def _terminal_status_network_error(error: _TerminalHTTPStatusError) -> NetworkEr
 
 
 ResponseHeadersCallback = Callable[[int, Mapping[str, str]], Awaitable[None] | None]
+NativeReadyCallback = Callable[[], Awaitable[None]]
 
 _HTTPCLIENT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -888,7 +885,9 @@ class TransportAdapter(Protocol):
         configured_endpoint: ConfiguredEndpointScope | None = None,
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
+        on_response_chunk: Callable[[int], None] | None = None,
         deadline: float | None = None,
+        request_slot: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> SyncResponseLike: ...
 
     async def arequest(
@@ -913,6 +912,7 @@ class TransportAdapter(Protocol):
         configured_endpoint: ConfiguredEndpointScope | None = None,
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
+        on_response_chunk: Callable[[int], None] | None = None,
     ) -> AsyncResponseLike: ...
 
     def stream_bytes(
@@ -934,6 +934,7 @@ class TransportAdapter(Protocol):
         cert_pinning: dict[str, set[str]] | None = None,
         sensitive_observability: bool = False,
         on_response: ResponseHeadersCallback | None = None,
+        on_native_ready: NativeReadyCallback | None = None,
         raise_for_status: bool = True,
         verify: bool | str | ssl.SSLContext | None = None,
         configured_endpoint: ConfiguredEndpointScope | None = None,
@@ -983,7 +984,9 @@ class HttpxAdapter:
         configured_endpoint: ConfiguredEndpointScope | None = None,
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
+        on_response_chunk: Callable[[int], None] | None = None,
         deadline: float | None = None,
+        request_slot: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> httpx.Response:
         response_limit_kwargs: dict[str, Any] = (
             {"max_response_bytes": max_response_bytes}
@@ -992,6 +995,10 @@ class HttpxAdapter:
         )
         if deadline is not None:
             response_limit_kwargs["deadline"] = deadline
+        if request_slot is not None:
+            response_limit_kwargs["request_slot"] = request_slot
+        if on_response_chunk is not None:
+            response_limit_kwargs["on_response_chunk"] = on_response_chunk
         return _fetch_httpx_response(
             method=method,
             url=url,
@@ -1035,6 +1042,7 @@ class HttpxAdapter:
         configured_endpoint: ConfiguredEndpointScope | None = None,
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
+        on_response_chunk: Callable[[int], None] | None = None,
     ) -> httpx.Response:
         return await _afetch_httpx(
             method=method,
@@ -1056,6 +1064,7 @@ class HttpxAdapter:
             configured_endpoint=configured_endpoint,
             sensitive_observability=sensitive_observability,
             max_response_bytes=max_response_bytes,
+            **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
         )
 
     async def stream_bytes(
@@ -1077,10 +1086,14 @@ class HttpxAdapter:
         cert_pinning: dict[str, set[str]] | None = None,
         sensitive_observability: bool = False,
         on_response: ResponseHeadersCallback | None = None,
+        on_native_ready: NativeReadyCallback | None = None,
         raise_for_status: bool = True,
         verify: bool | str | ssl.SSLContext | None = None,
         configured_endpoint: ConfiguredEndpointScope | None = None,
     ) -> AsyncGenerator[bytes, None]:
+        native_ready_kwargs: dict[str, Any] = (
+            {"on_native_ready": on_native_ready} if on_native_ready is not None else {}
+        )
         stream = _astream_bytes_httpx(
             method=method,
             url=url,
@@ -1101,6 +1114,7 @@ class HttpxAdapter:
             raise_for_status=raise_for_status,
             verify=verify,
             configured_endpoint=configured_endpoint,
+            **native_ready_kwargs,
         )
         scoped_stream = _iterate_sensitive_http_items(
             stream,
@@ -1186,6 +1200,7 @@ class AiohttpAdapter:
         configured_endpoint: ConfiguredEndpointScope | None = None,
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
+        on_response_chunk: Callable[[int], None] | None = None,
     ) -> AsyncResponseLike:
         return await _afetch_aiohttp(
             method=method,
@@ -1207,6 +1222,7 @@ class AiohttpAdapter:
             configured_endpoint=configured_endpoint,
             sensitive_observability=sensitive_observability,
             max_response_bytes=max_response_bytes,
+            **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
         )
 
     async def stream_bytes(
@@ -1228,10 +1244,13 @@ class AiohttpAdapter:
         cert_pinning: dict[str, set[str]] | None = None,
         sensitive_observability: bool = False,
         on_response: ResponseHeadersCallback | None = None,
+        on_native_ready: NativeReadyCallback | None = None,
         raise_for_status: bool = True,
         verify: bool | str | ssl.SSLContext | None = None,
         configured_endpoint: ConfiguredEndpointScope | None = None,
     ) -> AsyncGenerator[bytes, None]:
+        if on_native_ready is not None:
+            raise ValueError("Native-ready callbacks require HTTPX")
         stream = _astream_bytes_aiohttp(
             method=method,
             url=url,
@@ -1432,10 +1451,29 @@ def _uses_compressed_content_encoding(headers: Any) -> bool:
     )
 
 
-def _read_bounded_chunks(chunks: Iterable[bytes], max_response_bytes: int) -> bytes:
+class ResponseObserverAborted(Exception):
+    """Opaque observer failure; the cause is private to the composing adapter."""
+
+    def __init__(self, cause: BaseException) -> None:
+        super().__init__("Response observer aborted")
+        self._cause = cause
+
+
+def _observe_response_chunk(observer: Callable[[int], None] | None, amount: int) -> None:
+    if observer is not None and amount:
+        try:
+            observer(amount)
+        except BaseException as exc:  # noqa: BLE001 - isolate private callback errors, including cancellation
+            raise ResponseObserverAborted(exc) from None
+
+
+def _read_bounded_chunks(
+    chunks: Iterable[bytes], max_response_bytes: int, *, on_response_chunk: Callable[[int], None] | None = None
+) -> bytes:
     """Read an iterator without retaining more than the configured byte limit."""
     body = bytearray()
     for chunk in chunks:
+        _observe_response_chunk(on_response_chunk, len(chunk))
         if len(body) + len(chunk) > max_response_bytes:
             raise ValueError("Response exceeds max_response_bytes limit")
         body.extend(chunk)
@@ -1445,8 +1483,10 @@ def _read_bounded_chunks(chunks: Iterable[bytes], max_response_bytes: int) -> by
 class _BoundedBodyCollector:
     """Collect callback-delivered bytes without retaining data past the limit."""
 
-    def __init__(self, max_response_bytes: int) -> None:
+    def __init__(self, max_response_bytes: int, *, on_response_chunk: Callable[[int], None] | None = None) -> None:
         self._max_response_bytes = max_response_bytes
+        self._observer = on_response_chunk
+        self._aborted: ResponseObserverAborted | None = None
         self._body = bytearray()
         self.overflow = False
 
@@ -1455,6 +1495,13 @@ class _BoundedBodyCollector:
         return bytes(self._body)
 
     def __call__(self, chunk: bytes) -> int:
+        if self._aborted is not None:
+            return 0
+        try:
+            _observe_response_chunk(self._observer, len(chunk))
+        except ResponseObserverAborted as exc:
+            self._aborted = exc
+            return 0
         remaining = self._max_response_bytes - len(self._body)
         if len(chunk) > remaining:
             if remaining > 0:
@@ -1463,6 +1510,11 @@ class _BoundedBodyCollector:
         else:
             self._body.extend(chunk)
         return len(chunk)
+
+    def raise_if_aborted(self) -> None:
+        """Rethrow after a native callback has returned its abort signal."""
+        if self._aborted is not None:
+            raise self._aborted from None
 
 
 def _decode_bounded_response_body(response: Any, body: bytes) -> str:
@@ -1958,37 +2010,16 @@ def _validate_egress_or_raise(
         sensitive_observability
     )
 
-    # In test environments, avoid DNS-based private IP checks for hostnames
-    # (they can hang or be environment-dependent). For literal IPs we still
-    # enforce the default private IP policy so security-focused tests remain
-    # accurate.
-    block_override: bool | None = None
     host = ""
     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
         host = ((_urlparse(url).hostname or "").strip())
-    if is_explicit_pytest_runtime() or env_flag_enabled("TESTING") or is_test_mode():
-        try:
-            parsed = _urlparse(url)
-            host = (parsed.hostname or "").strip()
-        except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-            host = ""
-        is_ip = False
-        if host:
-            try:
-                import ipaddress as _ipaddr
-                _ipaddr.ip_address(host)
-                is_ip = True
-            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                is_ip = False
-        if not is_ip:
-            block_override = False
 
     cache_host = _normalize_dns_pin_host(host)
     pinned_ips: tuple[str, ...] | None = None
     if dns_pin_cache is not None and cache_host:
         pinned_ips = dns_pin_cache.get(cache_host)
 
-    policy_kwargs: dict[str, Any] = {"block_private_override": block_override}
+    policy_kwargs: dict[str, Any] = {}
     if deadline is not None:
         if time.monotonic() >= deadline:
             raise NetworkError("TimeoutError")
@@ -2166,12 +2197,16 @@ def _refuse_cross_origin_hop(original_url: str, hop_url: str, allowed: bool) -> 
 
 
 @overload
+
+
 def _strip_sensitive_headers_for_cross_origin(
     headers: dict[str, str], *, original_url: str, target_url: str
 ) -> dict[str, str]: ...
 
 
 @overload
+
+
 def _strip_sensitive_headers_for_cross_origin(headers: None, *, original_url: str, target_url: str) -> None: ...
 
 
@@ -3065,6 +3100,7 @@ def _httpx_request_io(
     follow_redirects: bool = False,
     accepted_resolved_ips: tuple[str, ...] = (),
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
 ) -> httpx.Response:
     method_upper = str(method).upper()
     request_timeout = _timeout_or_client_default(timeout)
@@ -3102,7 +3138,8 @@ def _httpx_request_io(
                             "Compressed responses are not allowed with max_response_bytes"
                         )
                     try:
-                        body = _read_bounded_chunks(streamed.iter_raw(), bound)
+                        chunks = streamed.iter_raw(chunk_size=65_536) if on_response_chunk else streamed.iter_raw()
+                        body = _read_bounded_chunks(chunks, bound, on_response_chunk=on_response_chunk)
                     except ValueError as exc:
                         raise NetworkError("Response exceeds max_response_bytes limit") from exc
                 copied_headers = httpx.Headers(streamed.headers)
@@ -3197,6 +3234,7 @@ async def _httpx_arequest_io(
     verify: bool | str | ssl.SSLContext | None = None,
     accepted_resolved_ips: tuple[str, ...] = (),
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
 ) -> httpx.Response:
     method_upper = str(method).upper()
     # Only sent when set, so client stubs that predate ``content`` keep working.
@@ -3243,7 +3281,9 @@ async def _httpx_arequest_io(
                             "Compressed responses are not allowed with "
                             "max_response_bytes"
                         )
-                    async for chunk in streamed.aiter_raw():
+                    chunks = streamed.aiter_raw(chunk_size=65_536) if on_response_chunk else streamed.aiter_raw()
+                    async for chunk in chunks:
+                        _observe_response_chunk(on_response_chunk, len(chunk))
                         if len(body) + len(chunk) > bound:
                             raise NetworkError(
                                 "Response exceeds max_response_bytes limit"
@@ -3350,6 +3390,7 @@ async def _aiohttp_request_io(
     ssl_override: Any | None = None,
     accepted_resolved_ips: tuple[str, ...] = (),
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
 ) -> _AiohttpResponse:
     original_url = url
     targets = _pinned_transport_targets(url, headers, accepted_resolved_ips)
@@ -3406,9 +3447,10 @@ async def _aiohttp_request_io(
                         )
                     while True:
                         remaining = max_response_bytes - len(bounded_body)
-                        chunk = await resp.content.read(remaining + 1)
+                        chunk = await resp.content.read(min(65_536, remaining + 1))
                         if not chunk:
                             break
+                        _observe_response_chunk(on_response_chunk, len(chunk))
                         if len(bounded_body) + len(chunk) > max_response_bytes:
                             raise NetworkError(
                                 "Response exceeds max_response_bytes limit"
@@ -3678,6 +3720,7 @@ def _sse_network_error(exc: BaseException, *, sensitive_observability: bool) -> 
 # Core request helpers (sync/async) with retries + redirects + egress checks
 # --------------------------------------------------------------------------------------
 
+
 async def _afetch_httpx(
     *,
     method: str,
@@ -3699,6 +3742,7 @@ async def _afetch_httpx(
     configured_endpoint: ConfiguredEndpointScope | None = None,
     sensitive_observability: bool = False,
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
 ) -> httpx.Response:
     """Async httpx request with retries and egress enforcement.
 
@@ -3799,6 +3843,7 @@ async def _afetch_httpx(
                     target_url,
                 ),
                 max_response_bytes=max_response_bytes,
+                **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
             )
             return r, "ok", None  # noqa: TRY300
         except EgressPolicyError:
@@ -3926,6 +3971,11 @@ async def _afetch_httpx(
                                             cur_url,
                                         ),
                                         max_response_bytes=max_response_bytes,
+                                        **(
+                                            {"on_response_chunk": on_response_chunk}
+                                            if on_response_chunk is not None
+                                            else {}
+                                        ),
                                     )
                                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                         tm.set_attributes({"http.status_code": int(r2.status_code)})
@@ -4122,6 +4172,7 @@ async def _afetch_aiohttp(
     configured_endpoint: ConfiguredEndpointScope | None = None,
     sensitive_observability: bool = False,
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
 ) -> _AiohttpResponse:
     """Async aiohttp request with retries and egress enforcement.
 
@@ -4222,6 +4273,7 @@ async def _afetch_aiohttp(
                     target_url,
                 ),
                 max_response_bytes=max_response_bytes,
+                **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
             )
             return resp, "ok", None  # noqa: TRY300
         except EgressPolicyError:
@@ -4303,6 +4355,7 @@ async def _afetch_aiohttp(
                                     cur_url,
                                 ),
                                 max_response_bytes=max_response_bytes,
+                                **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
                             )
                             with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                 tm.set_attributes({"http.status_code": int(r2_wrap.status_code)})
@@ -4501,6 +4554,7 @@ async def afetch(
     sensitive_observability: bool = False,
     transport: str | None = None,
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
 ) -> Any:
     """Issue one async request, optionally bounding the decoded success body.
 
@@ -4541,6 +4595,7 @@ async def afetch(
         configured_endpoint=configured_endpoint,
         sensitive_observability=sensitive_observability,
         max_response_bytes=max_response_bytes,
+        **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
     )
 
 
@@ -4622,9 +4677,13 @@ def _fetch_httpx_response(
     configured_endpoint: ConfiguredEndpointScope | None = None,
     sensitive_observability: bool = False,
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
     deadline: float | None = None,
+    request_slot: Callable[[], AbstractContextManager[None]] | None = None,
 ) -> httpx.Response:
     """Sync httpx request with retries and egress enforcement.
+
+    A provider may supply a request slot to pace each transport attempt, including retries.
 
     ``max_response_bytes`` bounds successful raw bodies, requests identity
     encoding, and skips non-success bodies, matching the async response API.
@@ -4671,6 +4730,8 @@ def _fetch_httpx_response(
         else {}
     )
     request_io: Callable[..., httpx.Response] = _httpx_request_io
+    if on_response_chunk is not None:
+        response_limit_kwargs["on_response_chunk"] = on_response_chunk
     if deadline is not None:
         request_io = _httpx_request_with_deadline
         response_limit_kwargs.update(deadline=deadline, proxies=proxies)
@@ -4720,24 +4781,25 @@ def _fetch_httpx_response(
                 raise
             except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as e:
                 return None, e.__class__.__name__
-            r = request_io(
-                client=sc,
-                method=method_upper,
-                url=target_url,
-                headers=req_headers,
-                cookies=req_cookies,
-                params=params,
-                json=json,
-                data=data,
-                files=files,
-                timeout=timeout,
-                follow_redirects=False,
-                accepted_resolved_ips=_accepted_ips_for_url(
-                    dns_pin_cache,
-                    target_url,
-                ),
-                **response_limit_kwargs,
-            )
+            with request_slot() if request_slot is not None else nullcontext():
+                r = request_io(
+                    client=sc,
+                    method=method_upper,
+                    url=target_url,
+                    headers=req_headers,
+                    cookies=req_cookies,
+                    params=params,
+                    json=json,
+                    data=data,
+                    files=files,
+                    timeout=timeout,
+                    follow_redirects=False,
+                    accepted_resolved_ips=_accepted_ips_for_url(
+                        dns_pin_cache,
+                        target_url,
+                    ),
+                    **response_limit_kwargs,
+                )
             return r, "ok"  # noqa: TRY300
         except (EgressPolicyError, NetworkError):
             raise
@@ -5136,6 +5198,7 @@ def fetch(*args, **kwargs):
     proxies = kwargs.get("proxies")
     timeout = kwargs.get("timeout")
     max_response_bytes = kwargs.get("max_response_bytes")
+    on_response_chunk = kwargs.get("on_response_chunk")
 
     if max_response_bytes is not None:
         if type(max_response_bytes) is not int or max_response_bytes <= 0:
@@ -5326,7 +5389,7 @@ def fetch(*args, **kwargs):
                     request_stream = getattr(curl_session, "get", None)
                     if not callable(request_stream):
                         raise RuntimeError("Selected backend does not support bounded response streaming")
-                    body_collector = _BoundedBodyCollector(max_response_bytes)
+                    body_collector = _BoundedBodyCollector(max_response_bytes, on_response_chunk=on_response_chunk)
 
                     req_kwargs: dict[str, Any] = {
                         "headers": hop_headers,
@@ -5339,8 +5402,13 @@ def fetch(*args, **kwargs):
                         req_kwargs["timeout"] = timeout
                     if proxies:
                         req_kwargs["proxies"] = proxies
-                    streamed = request_stream(cur_url, **req_kwargs)
                     try:
+                        streamed = request_stream(cur_url, **req_kwargs)
+                    except BaseException:
+                        body_collector.raise_if_aborted()
+                        raise
+                    try:
+                        body_collector.raise_if_aborted()
                         response_headers = dict(getattr(streamed, "headers", {}) or {})
                         status_code = int(getattr(streamed, "status_code", 0))
                         response_url = str(getattr(streamed, "url", cur_url))
@@ -5433,7 +5501,8 @@ def fetch(*args, **kwargs):
                         iter_raw = getattr(streamed, "iter_raw", None)
                         if not callable(iter_raw):
                             raise RuntimeError("Selected backend does not support bounded response streaming")
-                        body = _read_bounded_chunks(iter_raw(), max_response_bytes)
+                        chunks = iter_raw(chunk_size=65_536) if on_response_chunk else iter_raw()
+                        body = _read_bounded_chunks(chunks, max_response_bytes, on_response_chunk=on_response_chunk)
                         return HttpResponse(
                             status=status,
                             headers=response_headers,
@@ -5580,6 +5649,7 @@ async def _afetch_json_bounded(
     **kwargs: Any,
 ) -> Any:
     allow_redirects = bool(kwargs.pop("allow_redirects", True))
+    kwargs["max_response_bytes"] = max_bytes
     hop_headers = dict(kwargs.pop("headers", None) or {})
     hop_cookies = kwargs.pop("cookies", None)
     current_url = url
@@ -5655,8 +5725,13 @@ async def afetch_json(
     require_json_ct: bool = True,
     max_bytes: int | None = None,
     on_response: ResponseHeadersCallback | None = None,
+    on_native_ready: NativeReadyCallback | None = None,
     **kwargs: Any,
 ) -> Any:
+    if on_native_ready is not None:
+        if max_bytes is None or kwargs.get("allow_redirects") is not False:
+            raise ValueError("Native-ready callbacks require bounded JSON without redirects")
+        kwargs["on_native_ready"] = on_native_ready
     if max_bytes is not None:
         return await _afetch_json_bounded(
             method=method,
@@ -5807,12 +5882,16 @@ async def _astream_bytes_httpx(
     cert_pinning: dict[str, set[str]] | None = None,
     sensitive_observability: bool = False,
     on_response: ResponseHeadersCallback | None = None,
+    on_native_ready: NativeReadyCallback | None = None,
     raise_for_status: bool = True,
     verify: bool | str | ssl.SSLContext | None = None,
     configured_endpoint: ConfiguredEndpointScope | None = None,
 ) -> AsyncGenerator[bytes, None]:
     if httpx is None:  # pragma: no cover
         raise RuntimeError("httpx is not available")  # noqa: TRY003
+    if on_native_ready is not None:
+        if not isinstance(client, httpx.AsyncClient) or retry is None or retry.attempts != 1:
+            raise ValueError("Native-ready callbacks require explicit single-attempt HTTPX")
     sensitive_observability = _effective_sensitive_observability(
         sensitive_observability
     )
@@ -5837,7 +5916,7 @@ async def _astream_bytes_httpx(
         ac = _get_httpx_async_client(proxies=proxies, verify=verify)
         need_close = False
 
-    attempts = max(1, retry.attempts)
+    attempts = 1 if on_native_ready is not None else max(1, retry.attempts)
     t0 = time.time()
     try:
         sleep_s = 0.0
@@ -5875,6 +5954,13 @@ async def _astream_bytes_httpx(
                                 )
                 except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as e:
                     raise NetworkError(e.__class__.__name__) from e
+
+                if on_native_ready is not None:
+                    try:
+                        await on_native_ready()
+                    except Exception as exc:
+                        callback_error = exc
+                        raise
 
                 async with _preserve_terminal_status_during_stream_cleanup(
                     _httpx_stream_io(
@@ -6368,12 +6454,20 @@ async def astream_bytes(
     retry: RetryPolicy | None = None,
     chunk_size: int = 65536,
     cert_pinning: dict[str, set[str]] | None = None,
+    max_response_bytes: int | None = None,
     sensitive_observability: bool = False,
     on_response: ResponseHeadersCallback | None = None,
+    on_native_ready: NativeReadyCallback | None = None,
     raise_for_status: bool = True,
     verify: bool | str | ssl.SSLContext | None = None,
     configured_endpoint: ConfiguredEndpointScope | None = None,
 ) -> AsyncGenerator[bytes, None]:
+    """Stream decoded bytes, optionally stopping after the first overflow byte."""
+    if max_response_bytes is not None and (type(max_response_bytes) is not int or max_response_bytes < 0):
+        raise ValueError("max_response_bytes must be a non-negative integer")
+    native_ready_kwargs: dict[str, Any] = (
+        {"on_native_ready": on_native_ready} if on_native_ready is not None else {}
+    )
     sensitive_observability = _effective_sensitive_observability(
         sensitive_observability
     )
@@ -6402,10 +6496,20 @@ async def astream_bytes(
         raise_for_status=raise_for_status,
         verify=verify,
         configured_endpoint=configured_endpoint,
+        **native_ready_kwargs,
     )
+    consumed = 0
     try:
         async for chunk in stream:
-            yield chunk
+            if max_response_bytes is None:
+                yield chunk
+                continue
+            remaining = max_response_bytes + 1 - consumed
+            bounded_chunk = chunk[:remaining]
+            consumed += len(bounded_chunk)
+            yield bounded_chunk
+            if consumed > max_response_bytes:
+                raise NetworkError("Response exceeds max_response_bytes limit")
     finally:
         close = getattr(stream, "aclose", None)
         if close is not None:

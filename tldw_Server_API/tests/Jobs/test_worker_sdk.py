@@ -91,6 +91,21 @@ async def test_completion_token_binding_is_opt_in_for_success_and_failure(
     assert bool(stored["completion_token"]) is bind_completion_token
 
 
+
+@pytest.mark.asyncio
+async def test_handler_losing_its_lease_skips_terminal_writes(tmp_path):
+    """The SDK leaves finalization to lease recovery and the current worker."""
+    manager = JobManager(tmp_path / "lost-lease.db")
+    job = manager.create_job(domain="media_ingest", queue="default", job_type="media_ingest_item", payload={}, owner_user_id="1")
+    sdk = WorkerSDK(manager, WorkerConfig(domain="media_ingest", queue="default", worker_id="worker"))
+
+    async def handler(_job):
+        sdk.stop()
+        raise worker_sdk_module.WorkerLeaseLost()
+
+    await asyncio.wait_for(sdk.run(handler=handler), timeout=5)
+    assert manager.get_job(job["id"])["status"] == "processing"
+
 def _slides_jobs_key(character: str) -> str:
     return "slides:v1:" + character * 64
 

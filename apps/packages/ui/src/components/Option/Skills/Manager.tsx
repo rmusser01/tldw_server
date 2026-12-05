@@ -48,8 +48,9 @@ import { useAntdNotification } from "@/hooks/useAntdNotification"
 import { SkillDrawer } from "./SkillDrawer"
 import { SkillPreview } from "./SkillPreview"
 import { SkillDetailsDrawer } from "./SkillDetailsDrawer"
-import { Alert as DesignSystemAlert } from "@/components/ui/primitives"
+import { Alert as DesignSystemAlert, Badge } from "@/components/ui/primitives"
 import { RecoveryCallout, buildCapabilityState } from "@/components/ui/state"
+import { READY_STATE_LABEL } from "@/design-system/states"
 import type {
   SkillContext,
   SkillImportPreviewResponse,
@@ -2352,11 +2353,11 @@ export const SkillsManager: React.FC = () => {
                   </Tag>
                 )}
                 {!runtime.auto_invocation_enabled && (
-                  <Tag color="warning">
+                  <Badge variant="warning">
                     {t("option:skills.runtimeAutoOff", {
                       defaultValue: "Auto invocation off"
                     })}
-                  </Tag>
+                  </Badge>
                 )}
               </div>
             )
@@ -2437,17 +2438,17 @@ export const SkillsManager: React.FC = () => {
       key: "restore_status",
       width: 240,
       render: (_: unknown, record: SkillTrashItem) => record.restorable ? (
-        <Tag color="success">
+        <Badge variant="success">
           {t("option:skills.readyToRestore", { defaultValue: "Ready to restore" })}
-        </Tag>
+        </Badge>
       ) : (
         <div
           id={getTrashRestoreStatusId(record.name)}
           className="flex flex-col items-start gap-1"
         >
-          <Tag color="warning">
+          <Badge variant="warning">
             {t("option:skills.restoreUnavailable", { defaultValue: "Restore unavailable" })}
-          </Tag>
+          </Badge>
           <span className="text-xs text-text-muted">
             {record.restore_unavailable_reason ?? t("option:skills.restoreUnavailableReason", {
               defaultValue: "Archived skill files are unavailable."
@@ -2610,8 +2611,8 @@ export const SkillsManager: React.FC = () => {
       ? t("option:skills.importReviewNeedsFixes", { defaultValue: "Needs fixes" })
       : preview.conflict
         ? t("option:skills.importReviewConflict", { defaultValue: "Conflict" })
-        : t("option:skills.importReviewReady", { defaultValue: "Ready" })
-    const statusColor = !preview.valid ? "error" : preview.conflict ? "warning" : "success"
+        : t("option:skills.importReviewReady", { defaultValue: READY_STATE_LABEL })
+    const statusVariant = !preview.valid ? "danger" : preview.conflict ? "warning" : "success"
 
     return (
       <div
@@ -2622,7 +2623,7 @@ export const SkillsManager: React.FC = () => {
           <h3 className="m-0 text-sm font-semibold text-text">
             {t("option:skills.importReviewTitle", { defaultValue: "Import review" })}
           </h3>
-          <Tag color={statusColor}>{statusLabel}</Tag>
+          <Badge variant={statusVariant}>{statusLabel}</Badge>
         </div>
 
         {!preview.valid ? (

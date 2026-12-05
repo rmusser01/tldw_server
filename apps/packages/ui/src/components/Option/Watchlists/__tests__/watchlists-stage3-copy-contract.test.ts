@@ -16,12 +16,7 @@ describe("Watchlists Stage 3 content alert copy contract", () => {
     expect(locale.tabs?.alerts).toBe("Alerts")
     expect(locale.alerts?.rulesTitle).toBe("Content alert rules")
     expect(locale.alerts?.inboxTitle).toBe("Alert inbox")
-    expect(locale.alerts?.healthBoundary).toBe(
-      "Run failures and source problems are health issues, not content alerts."
-    )
-    expect(locale.overview?.alertHealth?.healthDescription).toBe(
-      "Run failures and source problems are health issues, not content alerts."
-    )
+    expect(locale.alerts?.rulesDescription).toContain("Failed runs and feed problems are shown in Activity.")
   })
 
   it("keeps alert setup copy useful for CTI and news workflows", () => {

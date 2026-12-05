@@ -1,7 +1,10 @@
 import { browser } from "wxt/browser"
+import { isAccountLockedError, noteAccountLocked, noteSessionReplaced } from "@/services/tldw/session-identity"
+import { captureDocumentGetSignal } from "./document-get-scope"
 import { createSafeStorage } from "@/utils/safe-storage"
 import { formatErrorMessage } from "@/utils/format-error-message"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
+import { sanitizeResponseData } from "./sanitize-response-data"
 import {
   isUnsafeMethod,
   parseRetryAfter,
@@ -23,6 +26,7 @@ import {
 } from "@/services/tldw/direct-browser-config"
 import {
   hasNewerCurrentAccessToken,
+  hasInvalidatedRefreshSession,
   invalidateRefreshSessionIfCurrent,
   storeRefreshRotationIfCurrent,
   waitForNewerCurrentAccessToken
@@ -206,63 +210,6 @@ const shouldRecordRequestError = (entry: {
   return true
 }
 
-const REDACTED_VALUE = "[REDACTED]"
-const SENSITIVE_KEY_FRAGMENTS = [
-  "stack",
-  "trace",
-  "sql",
-  "query",
-  "password",
-  "passwd",
-  "token",
-  "secret",
-  "path",
-  "headers",
-  "internalid",
-  "authorization",
-  "cookie",
-  "api_key",
-  "apikey",
-  "access_key",
-  "accesskey",
-  "private",
-  "credential",
-  "session",
-  "bearer"
-]
-
-const isSensitiveKey = (key: string): boolean => {
-  const normalized = key.toLowerCase().replace(/[\s-]/g, "_")
-  return SENSITIVE_KEY_FRAGMENTS.some((fragment) => normalized.includes(fragment))
-}
-
-// Redact known sensitive fields (stack/trace/sql/query/secret/headers/etc.) recursively.
-export const sanitizeResponseData = (
-  value: unknown,
-  seen: WeakSet<object> = new WeakSet(),
-  sanitizeErrorStrings = false
-): unknown => {
-  if (sanitizeErrorStrings && typeof value === "string") {
-    return sanitizeServerErrorMessage(value, "")
-  }
-  if (value == null || typeof value !== "object") return value
-  if (seen.has(value as object)) return REDACTED_VALUE
-  seen.add(value as object)
-
-  if (Array.isArray(value)) {
-    return value.map((entry) => sanitizeResponseData(entry, seen, sanitizeErrorStrings))
-  }
-
-  const result: Record<string, unknown> = {}
-  Object.entries(value as Record<string, unknown>).forEach(([key, entry]) => {
-    if (isSensitiveKey(key)) {
-      result[key] = REDACTED_VALUE
-      return
-    }
-    result[key] = sanitizeResponseData(entry, seen, sanitizeErrorStrings)
-  })
-  return result
-}
 
 type NoFallbackError = Error & {
   __tldwNoDirectFallback?: true
@@ -536,7 +483,7 @@ const resolveCurrentServicePromptConfig = async (
 // page load and each fetches the same resource), share a single network request
 // instead of firing N identical ones. Successful requests are not cached; 429s
 // get a brief per-key cooldown so remount/retry loops do not hammer the server.
-const inFlightGetRequests = new Map<string, Promise<unknown>>()
+const inFlightGetRequests = new Map<string, { promise: Promise<unknown>; documentSignal?: AbortSignal }>()
 const rateLimitedGetResults = new Map<
   string,
   { expiresAt: number; rejected: boolean; value: unknown }
@@ -751,9 +698,16 @@ const refreshAuthDirect = async (
             return
           }
           assertCurrent()
-          if ((error as { status?: number } | null)?.status === 401 &&
-              !await invalidateRefreshSessionIfCurrent(storage, cfg, assertCurrent)) {
-            throw createServicePromptScopeChangedError()
+          if ((error as { status?: number } | null)?.status === 401) {
+            if (!await invalidateRefreshSessionIfCurrent(storage, cfg, assertCurrent)) {
+              throw createServicePromptScopeChangedError()
+            }
+            noteSessionReplaced(error)
+          } else if (isAccountLockedError(error)) {
+            if (!await invalidateRefreshSessionIfCurrent(storage, cfg, assertCurrent)) {
+              throw createServicePromptScopeChangedError()
+            }
+            noteAccountLocked()
           }
           throw error
         } finally {
@@ -777,18 +731,21 @@ export const createDirectRuntime = (
   storage: DirectRuntimeStorage,
   servicePromptConfig?: ServicePromptTargetConfig,
   initialConfig?: DirectConfigSnapshot,
-  onDispatch?: () => void
+  onDispatch?: () => void,
+  documentSignal?: AbortSignal
 ) => {
   let originalConfig: TldwConfig | undefined = initialConfig ? { ...initialConfig } : undefined
   let hasInitialConfig = typeof initialConfig !== "undefined"
+  // The config the request was last handed: the one it began with, then the rotated one after a refresh.
+  let lastConfig: TldwConfig | undefined = originalConfig
   const account = new AbortController()
   const releaseAccount = watchChatAccountChanges(invalidated => {
     if (invalidated) account.abort(createServicePromptScopeChangedError())
   })
   const assertCurrent = () => account.signal.throwIfAborted()
   return {
-    requestScopeSignal: account.signal,
-    assertRequestCurrent: assertCurrent,
+    requestScopeSignal: documentSignal ? AbortSignal.any([account.signal, documentSignal]) : account.signal,
+    assertRequestCurrent: () => { assertCurrent(); documentSignal?.throwIfAborted() },
     releaseRequest: releaseAccount,
     ...(onDispatch ? { fetchFn: (input: RequestInfo | URL, init?: RequestInit) => {
       init?.signal?.throwIfAborted()
@@ -804,6 +761,7 @@ export const createDirectRuntime = (
           : await resolveDirectConfig(storage)
       hasInitialConfig = false
       originalConfig ??= current ?? undefined
+      lastConfig = current ?? lastConfig
       return current
     },
     refreshAuth: async (signal?: AbortSignal) => {
@@ -820,6 +778,17 @@ export const createDirectRuntime = (
         signal,
         assertCurrent
       )
+    },
+    // Signs this browser out: the marker drops the tokens at config resolution
+    // and its config-updated event sends the shell to /login.
+    // It ends the session whose tokens the refused attempt was sent with: after a refresh
+    // those are the rotated ones, not the ones this request began with. The marker is
+    // written only while exactly those tokens are still the stored ones, so another
+    // user's sign-in, another server's, or a newer sign-in of this account is left alone.
+    onAccountLocked: async () => {
+      const used = lastConfig
+      if (!used || await hasInvalidatedRefreshSession(storage, used)) return
+      if (await invalidateRefreshSessionIfCurrent(storage, used, assertCurrent)) noteAccountLocked()
     }
   }
 }
@@ -833,6 +802,8 @@ export async function bgRequest<
   const hasRuntimeMessage =
     !init.preferDirect &&
     Boolean(browser?.runtime?.sendMessage && browser?.runtime?.id)
+  const documentSignal = !hasRuntimeMessage ? captureDocumentGetSignal(method) : undefined
+  documentSignal?.throwIfAborted()
   const coalescable =
     method === "GET" &&
     !init.body &&
@@ -846,10 +817,12 @@ export async function bgRequest<
     !init.onDispatch &&
     !hasRuntimeMessage
   if (!coalescable) {
-    return bgRequestImpl<T, P, M>(init)
+    const value = await bgRequestImpl<T, P, M>(init, undefined, undefined, documentSignal)
+    documentSignal?.throwIfAborted()
+    return value
   }
   const storage = createSafeStorage({ area: "local" })
-  const runtime = createDirectRuntime(storage)
+  const runtime = createDirectRuntime(storage, undefined, undefined, undefined, documentSignal)
   // The outer caller retains observation through its coalesced result publication.
   const requestRuntime = { ...runtime, releaseRequest: undefined }
   try {
@@ -860,7 +833,7 @@ export async function bgRequest<
     )
     runtime.assertRequestCurrent()
     if (!directContext) {
-      const value = await bgRequestImpl<T, P, M>(init, undefined, requestRuntime)
+      const value = await bgRequestImpl<T, P, M>(init, undefined, requestRuntime, documentSignal)
       runtime.assertRequestCurrent()
       return value
     }
@@ -886,17 +859,21 @@ export async function bgRequest<
       timeoutMs: typeof init.timeoutMs === "number" ? init.timeoutMs : null
     })
     const existing = inFlightGetRequests.get(key)
-    if (existing) {
-      const value = await existing as T
+    if (existing && !existing.documentSignal?.aborted) {
+      const value = await existing.promise as T
       runtime.assertRequestCurrent()
       return value
     }
     const rateLimited = rateLimitedGetResults.get(key)
     if (rateLimited) {
       if (rateLimited.expiresAt > Date.now()) {
-        return rateLimited.rejected
-          ? Promise.reject(rateLimited.value)
-          : Promise.resolve(rateLimited.value as T)
+        try {
+          return await (rateLimited.rejected
+            ? Promise.reject(rateLimited.value)
+            : Promise.resolve(rateLimited.value as T))
+        } finally {
+          runtime.assertRequestCurrent()
+        }
       }
       rateLimitedGetResults.delete(key)
     }
@@ -917,13 +894,15 @@ export async function bgRequest<
         value
       })
     }
-    const promise = bgRequestImpl<T, P, M>(init, directContext, requestRuntime)
+    const promise = bgRequestImpl<T, P, M>(init, directContext, requestRuntime, documentSignal)
       .then(
         (value) => {
+          runtime.assertRequestCurrent()
           rememberRateLimit(value, false)
           return value
         },
         (error) => {
+          runtime.assertRequestCurrent()
           rememberRateLimit(error, true)
           throw error
         }
@@ -931,11 +910,11 @@ export async function bgRequest<
       .finally(() => {
         // Only clear the entry if it is still the promise we created — defensive in
         // case the map handling changes to allow overwrites in the future.
-        if (inFlightGetRequests.get(key) === promise) {
+        if (inFlightGetRequests.get(key)?.promise === promise) {
           inFlightGetRequests.delete(key)
         }
       })
-    inFlightGetRequests.set(key, promise)
+    inFlightGetRequests.set(key, { promise, documentSignal })
     const value = await promise as T
     runtime.assertRequestCurrent()
     return value
@@ -951,7 +930,8 @@ async function bgRequestImpl<
 >(
   init: BgRequestInit<P, M>,
   directContext?: DirectRequestContext,
-  directRuntime?: Parameters<typeof tldwRequest>[1]
+  directRuntime?: Parameters<typeof tldwRequest>[1],
+  documentSignal?: AbortSignal
 ): Promise<T> {
   const {
     path: rawPath,
@@ -1217,7 +1197,7 @@ async function bgRequestImpl<
         responseType,
         maxResponseBytes
       },
-      createDirectRuntime(storage, servicePromptConfig, configSnapshot, notifyDispatch)
+      createDirectRuntime(storage, servicePromptConfig, configSnapshot, notifyDispatch, documentSignal)
     )
   }
   const resolveArrayBufferResponse = async (
@@ -1272,7 +1252,7 @@ async function bgRequestImpl<
         responseType,
         maxResponseBytes
       },
-      createDirectRuntime(storage, servicePromptConfig, configSnapshot, notifyDispatch)
+      createDirectRuntime(storage, servicePromptConfig, configSnapshot, notifyDispatch, documentSignal)
     )
     if (!resp?.ok) {
       const failure = await handleFailedResponse(resp, "direct")
@@ -1482,7 +1462,8 @@ async function bgRequestImpl<
       storage,
       servicePromptConfig,
       directContext ? directContext.config : configSnapshot,
-      notifyDispatch
+      notifyDispatch,
+      documentSignal
     )
   )
   if (!resp?.ok) {
@@ -2351,6 +2332,8 @@ export interface BgUploadInit<P extends AllowedPath = AllowedPath, M extends All
   // File payload as raw bytes with metadata (structured-cloneable)
   file?: Omit<BgUploadFile, "fieldName">
   files?: BgUploadFile[]
+  // Native browser uploads stay in the direct runtime.
+  directFile?: File
   // Optional override for the multipart file field name
   fileFieldName?: string
   // Optional timeout override for upload requests
@@ -2369,6 +2352,7 @@ export async function bgUpload<T = any, P extends AllowedPath = AllowedPath, M e
     fields = {},
     file,
     files,
+    directFile,
     fileFieldName,
     timeoutMs,
     abortSignal,
@@ -2383,6 +2367,7 @@ export async function bgUpload<T = any, P extends AllowedPath = AllowedPath, M e
     )
   }
   const hasRuntimeMessage =
+    !directFile &&
     !preferDirect &&
     Boolean(browser?.runtime?.sendMessage && browser?.runtime?.id)
   const methodIsSafeFallback = isSafeFallbackMethod(method)
@@ -2529,7 +2514,10 @@ export async function bgUpload<T = any, P extends AllowedPath = AllowedPath, M e
       formData.append("file", blob, name)
     }
   }
-  if (Array.isArray(files) && files.length > 0) {
+  if (directFile) {
+    formData.append(fileFieldName || "files", directFile)
+    if (!fileFieldName) formData.append("file", directFile)
+  } else if (Array.isArray(files) && files.length > 0) {
     files.forEach((item) => {
       appendFile(item, item.fieldName || "files")
     })
@@ -2602,3 +2590,5 @@ export async function* bgStreamClient<
     yield chunk
   }
 }
+
+export { sanitizeResponseData }

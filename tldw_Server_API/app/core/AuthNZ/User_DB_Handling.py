@@ -4,7 +4,6 @@
 # Imports
 import asyncio
 import contextlib
-import os
 from typing import Any, Optional, Union
 from uuid import UUID
 
@@ -18,6 +17,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 # API Dependencies
 from tldw_Server_API.app.api.v1.API_Deps.v1_endpoint_deps import oauth2_scheme
+from tldw_Server_API.app.core.AuthNZ.account_lock import StaleCredentialError, assert_account_not_locked
 from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, InvalidTokenError, TokenExpiredError
@@ -48,12 +48,8 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, set_scope
 from tldw_Server_API.app.core.exceptions import InactiveUserError
 from tldw_Server_API.app.core.testing import (
-    env_flag_enabled,
-    is_explicit_pytest_runtime,
-    is_test_mode,
-    is_truthy,
+    is_test_context,
 )
-from tldw_Server_API.app.core.testing import is_production_like_env as _is_production_like_env
 from tldw_Server_API.app.core.Utils.fastapi_routes import served_route_for_scope
 
 _USER_DB_NONCRITICAL_EXCEPTIONS = (
@@ -321,38 +317,6 @@ except _USER_DB_NONCRITICAL_EXCEPTIONS:
     _single_user_instance = None
 
 
-def _is_test_context() -> bool:
-    """Return True when running in pytest or explicit test-mode contexts."""
-    try:
-        if getattr(get_settings(), "TEST_MODE", False):
-            return True
-    except _USER_DB_NONCRITICAL_EXCEPTIONS:
-        pass
-    if is_explicit_pytest_runtime():
-        return True
-    return is_test_mode() or env_flag_enabled("TESTING")
-
-
-def _is_strict_test_bypass_context() -> bool:
-    """
-    Return True only when an explicit test runtime is detected.
-
-    This is intentionally stricter than `_is_test_context()` so that accidental
-    `TESTING=1` environment leakage does not enable auth bypasses in non-test
-    deployments.
-    """
-    if is_explicit_pytest_runtime():
-        return True
-    if is_test_mode():
-        return True
-    try:
-        if getattr(get_settings(), "TEST_MODE", False):
-            return True
-    except _USER_DB_NONCRITICAL_EXCEPTIONS:
-        pass
-    return False
-
-
 def _looks_like_jwt(token: Optional[str]) -> bool:
     """Whether ``token`` has a JWT's three dot-separated segments; a bearer that does not is an API key.
 
@@ -382,7 +346,7 @@ def resolve_user_id_value(
 ) -> Optional[Union[int, str]]:
     """Normalize user_id values with single-user fallback and test-friendly rules."""
     if allow_test_user_ids is None:
-        allow_test_user_ids = _is_test_context()
+        allow_test_user_ids = is_test_context()
 
     missing = user_id is None or (isinstance(user_id, str) and not user_id.strip())
     if missing:
@@ -502,6 +466,23 @@ async def verify_single_user_api_key(
 
     logger.debug("Single-user API Key verified successfully via AuthNZ store.")
     return True
+
+
+def _enforce_account_state(
+    user: User, user_data: dict, payload: dict, credentials_exception: HTTPException
+) -> None:
+    """Refuse an inactive user, a locked account (423) and a token issued before the last unlock (401)."""
+    if not user.is_active:
+        if get_settings().PII_REDACT_LOGS:
+            logger.warning("Authentication attempt by inactive user (details redacted)")
+        else:
+            logger.warning(f"Authentication attempt by inactive user: {user.username} (ID: {user.id})")
+        raise InactiveUserError("Inactive user")
+    try:
+        assert_account_not_locked(user_data, token_iat=payload.get("iat"))
+    except StaleCredentialError as exc:
+        logger.warning("Token issued before the last account unlock for user {}", user.id)
+        raise credentials_exception from exc
 
 
 async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth2_scheme)) -> User:
@@ -624,7 +605,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         session_manager = await get_session_manager()
         if await session_manager.is_token_blacklisted(token, payload.get("jti")):
             logger.warning("Token has been revoked according to blacklist/session state")
-            raise credentials_exception
+            raise await session_manager.revoked_token_exception(token, credentials_exception)
     except HTTPException:
         raise
     except _USER_DB_NONCRITICAL_EXCEPTIONS as exc:
@@ -722,12 +703,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         ) from e
 
     # --- Final User Status Check ---
-    if not user.is_active:
-        if pii_redact_logs:
-            logger.warning("Authentication attempt by inactive user (details redacted)")
-        else:
-            logger.warning(f"Authentication attempt by inactive user: {user.username} (ID: {user.id})")
-        raise InactiveUserError("Inactive user")
+    _enforce_account_state(user, user_data, payload, credentials_exception)
 
     # Attach user id for downstream context (usage logging, RBAC rate limits)
     with contextlib.suppress(_USER_DB_NONCRITICAL_EXCEPTIONS):
@@ -1003,9 +979,8 @@ async def authenticate_api_key_user(request: Request, api_key: str) -> User:
     This helper centralizes API-key authentication so that both legacy
     dependencies (get_request_user) and the AuthPrincipal resolver can
     share the same behavior and context population. In single-user mode,
-    it also supports the bootstrapped SINGLE_USER_API_KEY /
-    SINGLE_USER_TEST_API_KEY without requiring a backing AuthNZ database
-    row.
+    it also supports the bootstrapped SINGLE_USER_API_KEY without requiring a
+    backing AuthNZ database row.
     """
     settings = get_settings()
 
@@ -1017,10 +992,6 @@ async def authenticate_api_key_user(request: Request, api_key: str) -> User:
             primary_key = getattr(settings, "SINGLE_USER_API_KEY", None)
             if primary_key:
                 allowed_keys.add(primary_key)
-            if _is_test_context():
-                test_key = os.getenv("SINGLE_USER_TEST_API_KEY")
-                if test_key:
-                    allowed_keys.add(test_key)
             if api_key in allowed_keys:
                 client_ip = resolve_client_ip(request, settings)
                 if not is_single_user_ip_allowed(client_ip, settings):
@@ -1154,10 +1125,10 @@ async def authenticate_api_key_user(request: Request, api_key: str) -> User:
             users_repo = await AuthnzUsersRepo.from_pool()
             user_data = await users_repo.get_user_by_id(user_id)
         except _USER_DB_NONCRITICAL_EXCEPTIONS:
-            if not _is_test_context():
+            if not is_test_context():
                 raise
 
-        if not user_data and _is_test_context():
+        if not user_data and is_test_context():
             try:
                 from tldw_Server_API.app.core.DB_Management.Users_DB import (
                     get_user_by_id as legacy_get_user_by_id,
@@ -1552,45 +1523,6 @@ async def get_request_user(
     - Treats non-JWT Bearer tokens as API keys for compatibility.
     - Delegates headerless requests to the canonical cookie-aware resolver.
     """
-    # Test-mode bypasses are disabled in production for safety
-    try:
-        import os as _os
-        _prod = _is_production_like_env()
-        # Test-mode bypass for evaluations when admin gating is explicitly disabled
-        if (
-            not _prod
-            and env_flag_enabled("TESTING")
-            and not is_truthy(_os.getenv("EVALS_HEAVY_ADMIN_ONLY", "true"))
-            and _is_strict_test_bypass_context()
-        ):
-            logger.info(
-                "TESTING with EVALS_HEAVY_ADMIN_ONLY disabled: "
-                "bypassing auth, returning single-user test instance"
-            )
-            return get_single_user_instance()
-    except _USER_DB_NONCRITICAL_EXCEPTIONS as env_exc:
-        logger.debug(
-            f"get_request_user: test-mode bypass env detection failed; continuing with normal auth: {env_exc}"
-        )
-
-    # Warn if test flags are present in production deployments
-    try:
-        import os as _os
-        _prod = _is_production_like_env()
-        if _prod and (
-            is_test_mode()
-            or env_flag_enabled("TESTING")
-        ) and not getattr(get_request_user, "_warned_testflags_prod", False):
-            logger.warning(
-                "TEST flags detected in a production-like runtime; "
-                "test-only auth bypasses are disabled."
-            )
-            get_request_user._warned_testflags_prod = True
-    except _USER_DB_NONCRITICAL_EXCEPTIONS as warn_exc:
-        logger.debug(
-            f"get_request_user: production test-flag warning emission failed; continuing without warning: {warn_exc}"
-        )
-
     # Fast-path: if an AuthPrincipal has already been resolved, reuse the cached
     # _auth_user instead of re-running authentication logic.
     try:

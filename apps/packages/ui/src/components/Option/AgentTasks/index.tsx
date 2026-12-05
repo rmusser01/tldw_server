@@ -330,7 +330,8 @@ const ensureOrchestrationResponse = async (response: Response): Promise<void> =>
 }
 
 export const AgentTasksPage: React.FC = () => {
-  const { config: connectionConfig } = useCanonicalConnectionConfig()
+  const { config: connectionConfig, loading: configLoading, authorityLoading } = useCanonicalConnectionConfig()
+  const taskConnectionPending = configLoading && authorityLoading
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -359,6 +360,8 @@ export const AgentTasksPage: React.FC = () => {
   const [projectForm] = Form.useForm()
   const [taskForm] = Form.useForm()
   const orchestrationSupportRef = React.useRef<boolean | null>(null)
+  const taskListRequestRef = React.useRef<AbortController | null>(null)
+  const taskScopeRef = React.useRef(0)
   const taskDetailRequestRef = React.useRef<AbortController | null>(null)
   const fetchProjectsRequestIdRef = React.useRef(0)
 
@@ -416,12 +419,6 @@ export const AgentTasksPage: React.FC = () => {
     taskDetailRequestRef.current = null
     setTaskDetailLoading(false)
     setTaskDetail(null)
-  }, [])
-
-  useEffect(() => {
-    return () => {
-      taskDetailRequestRef.current?.abort()
-    }
   }, [])
 
   const hasOrchestrationSupport = useCallback(async (): Promise<boolean> => {
@@ -553,26 +550,37 @@ export const AgentTasksPage: React.FC = () => {
 
   const fetchTasks = useCallback(
     async (projectId: number) => {
-      if (!apiBase) return
+      if (!apiBase || taskConnectionPending) return
+      taskListRequestRef.current?.abort()
+      const controller = new AbortController()
+      taskListRequestRef.current = controller
       setTasksLoading(true)
+      setError(null)
       try {
         const headers = getHeaders(apiTransport)
-        const res = await fetch(`${apiBase}/projects/${projectId}/tasks`, { headers })
+        const res = await fetch(`${apiBase}/projects/${projectId}/tasks`, {
+          headers, signal: controller.signal
+        })
         await ensureOrchestrationResponse(res)
         const data = await res.json()
+        if (controller.signal.aborted) return
         setIsUnsupported(false)
         setTasks(normalizeListPayload<TaskItem>(data, "tasks"))
       } catch (err) {
+        if (controller.signal.aborted) return
         if (isUnsupportedError(err)) {
           markUnsupported()
         } else {
           setError(err instanceof Error ? err.message : "Failed to load tasks")
         }
       } finally {
-        setTasksLoading(false)
+        if (taskListRequestRef.current === controller) {
+          taskListRequestRef.current = null
+          setTasksLoading(false)
+        }
       }
     },
-    [apiBase, apiTransport, getHeaders, markUnsupported]
+    [apiBase, apiTransport, getHeaders, markUnsupported, taskConnectionPending]
   )
 
   useEffect(() => {
@@ -585,13 +593,20 @@ export const AgentTasksPage: React.FC = () => {
     void fetchACPReadiness()
   }, [connectionConfig, fetchACPReadiness])
 
-  useEffect(() => {
-    if (connectionConfig && selectedProjectId !== null) {
+  React.useLayoutEffect(() => {
+    setTasks([])
+    setTasksLoading(taskConnectionPending && selectedProjectId !== null)
+    handleCloseTaskDetail()
+    if (!taskConnectionPending && selectedProjectId !== null) {
       void fetchTasks(selectedProjectId)
-    } else {
-      setTasks([])
     }
-  }, [connectionConfig, selectedProjectId, fetchTasks])
+    return () => {
+      taskScopeRef.current += 1
+      taskListRequestRef.current?.abort()
+      taskListRequestRef.current = null
+      taskDetailRequestRef.current?.abort()
+    }
+  }, [selectedProjectId, workspaceFilterId, taskConnectionPending, fetchTasks, handleCloseTaskDetail])
 
   const handleCreateProject = async (values: { name: string; description?: string }) => {
     try {
@@ -614,86 +629,60 @@ export const AgentTasksPage: React.FC = () => {
     }
   }
 
-  const handleCreateTask = async (values: {
-    title: string
-    description?: string
-    agent_type?: string
-    dependency_id?: number
-    max_review_attempts?: number
-  }) => {
-    if (selectedProjectId === null) return
+  const postTaskAction = async (
+    path: string,
+    body: object,
+    failureMessage: string,
+    onSuccess?: () => void
+  ) => {
+    if (!apiBase || selectedProjectId === null || taskConnectionPending) return
+    const scope = taskScopeRef.current
     try {
       const headers = getHeaders(apiTransport)
-      const body = {
-        ...values,
-        dependency_id: values.dependency_id || undefined,
-        max_review_attempts: values.max_review_attempts || 3,
-      }
-      const res = await fetch(`${apiBase}/projects/${selectedProjectId}/tasks`, {
+      const res = await fetch(`${apiBase}${path}`, {
         method: "POST",
         headers,
         body: JSON.stringify(body),
       })
       await ensureOrchestrationResponse(res)
-      setShowTaskModal(false)
-      taskForm.resetFields()
+      if (scope !== taskScopeRef.current) return
+      onSuccess?.()
       void fetchTasks(selectedProjectId)
     } catch (err) {
+      if (scope !== taskScopeRef.current) return
       if (isUnsupportedError(err)) {
         markUnsupported()
       } else {
-        setError(err instanceof Error ? err.message : "Failed to create task")
+        setError(err instanceof Error ? err.message : failureMessage)
       }
     }
   }
 
-  const handleDispatchRun = async (taskId: number) => {
-    try {
-      const headers = getHeaders(apiTransport)
-      const res = await fetch(`${apiBase}/tasks/${taskId}/run`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({}),
-      })
-      if (res.status === 404) {
-        throw createUnsupportedError()
-      }
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}))
-        throw new Error(errData.detail || `HTTP ${res.status}`)
-      }
-      if (selectedProjectId !== null) {
-        void fetchTasks(selectedProjectId)
-      }
-    } catch (err) {
-      if (isUnsupportedError(err)) {
-        markUnsupported()
-      } else {
-        setError(err instanceof Error ? err.message : "Failed to dispatch run")
-      }
+  const handleCreateTask = (values: {
+    title: string
+    description?: string
+    agent_type?: string
+    dependency_id?: number
+    max_review_attempts?: number
+  }) => postTaskAction(
+    `/projects/${selectedProjectId}/tasks`,
+    {
+      ...values,
+      dependency_id: values.dependency_id || undefined,
+      max_review_attempts: values.max_review_attempts || 3,
+    },
+    "Failed to create task",
+    () => {
+      setShowTaskModal(false)
+      taskForm.resetFields()
     }
-  }
+  )
 
-  const handleSubmitReview = async (taskId: number, approved: boolean) => {
-    try {
-      const headers = getHeaders(apiTransport)
-      const res = await fetch(`${apiBase}/tasks/${taskId}/review`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ approved }),
-      })
-      await ensureOrchestrationResponse(res)
-      if (selectedProjectId !== null) {
-        void fetchTasks(selectedProjectId)
-      }
-    } catch (err) {
-      if (isUnsupportedError(err)) {
-        markUnsupported()
-      } else {
-        setError(err instanceof Error ? err.message : "Failed to submit review")
-      }
-    }
-  }
+  const handleDispatchRun = (taskId: number) =>
+    postTaskAction(`/tasks/${taskId}/run`, {}, "Failed to dispatch run")
+
+  const handleSubmitReview = (taskId: number, approved: boolean) =>
+    postTaskAction(`/tasks/${taskId}/review`, { approved }, "Failed to submit review")
 
   const handleInspectTask = async (taskId: number) => {
     if (!apiBase) return
@@ -1119,7 +1108,7 @@ export const AgentTasksPage: React.FC = () => {
             </span>
           }
           extra={
-            selectedProjectId !== null && (
+            selectedProjectId !== null && !taskConnectionPending && (
               <div className="flex gap-1">
                 <Button
                   size="small"

@@ -383,7 +383,53 @@ def _plan_items(
             }
         )
 
+    diffs.extend(_item_parent_conflicts(target_pack_id, items, matched_items, local_items))
     return {"matched_items": matched_items, "added_items": added_items, "diffs": diffs}
+
+
+def _item_parent_conflicts(
+    target_pack_id: int,
+    items: list[Mapping[str, Any]],
+    matched_items: list[dict[str, Any]],
+    local_items: list[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Keep strong identity matches from redirecting a local depth image to a different background."""
+    linked_items = [item for item in items if item.get("parent_item_id") not in (None, "")]
+    if not linked_items:
+        return []
+    diffs = []
+    matches = {item["source_item_id"]: item for item in matched_items}
+    local_by_id = {int(row["id"]): row for row in local_items}
+    desired_parents = {}
+    for item in linked_items:
+        source_child, source_parent = int(item["source_item_id"]), int(item["parent_item_id"])
+        child, parent = matches.get(source_child), matches.get(source_parent)
+        wrong_slot = any(
+            local_by_id[match["local_item_id"]]["slot_id"] != match["local_slot_id"]
+            for match in (child, parent)
+            if match is not None
+        )
+        conflict = False
+        if child is not None:
+            local_child = child["local_item_id"]
+            existing = local_by_id[local_child].get("parent_item_id")
+            local_parent = parent["local_item_id"] if parent is not None else None
+            desired = ("local", local_parent) if parent is not None else ("source", source_parent)
+            conflict = (existing is not None and existing != local_parent) or (
+                desired_parents.setdefault(local_child, desired) != desired
+            )
+        if wrong_slot or conflict:
+            diffs.append(
+                {
+                    "diff_id": _stable_id("item_parent_conflict", target_pack_id, source_child, source_parent),
+                    "kind": "item_parent_conflict",
+                    "severity": "blocking",
+                    "requires_confirmation": False,
+                    "source_item_id": source_child,
+                    "message": "The imported depth link conflicts with the matched local assets.",
+                }
+            )
+    return diffs
 
 
 def _match_item(

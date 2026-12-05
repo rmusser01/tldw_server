@@ -114,11 +114,11 @@ Optional add-ons (apply AFTER your base profile is healthy):
 ## Current Status
 
 Current release line:
-- `0.1.46` Beta status. Expect rough edges and please report issues.
+- `0.1.47` Beta status. Expect rough edges and please report issues.
 - Primary client surfaces are the Next.js WebUI, Admin UI, and browser extension.
 - Package metadata is prepared under the canonical PyPI name `tldw-server`; use a repository checkout until publishing is complete.
-- The `dev` branch remains the home for ongoing work beyond `0.1.46`.
-- This release candidate includes merged development changes since `v0.1.45` through frozen PR #3073 and requires Python 3.12 or newer. See [CHANGELOG.md](CHANGELOG.md) for the PR rollup and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for the published release entry point.
+- The `dev` branch remains the home for ongoing work beyond `0.1.47`.
+- This release includes merged development changes since `v0.1.46` through PR #3443, retains the main-branch dependency updates, and requires Python 3.12 or newer. See [CHANGELOG.md](CHANGELOG.md) for the PR rollup and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for the published release entry point.
 
 <details>
 <summary>Current focus and migration notes from the old Gradio version</summary>
@@ -194,7 +194,7 @@ Still active on `dev`:
 
 License-first CI follow-ups are merged and included in the 0.1.44 candidate.
 
-Currently landing on `dev` (post-`0.1.46` branch work):
+Currently landing on `dev` (post-`0.1.47` branch work):
 - Follow the backlog for separately tracked UAT, native-fork recovery/synchronization and certification work.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full running history and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for published release notes.
@@ -507,6 +507,7 @@ Local single-user:
   - macOS Finder: double-click `quick-launch.command` for the default `all` mode.
   - Windows PowerShell: `.\quick-launch.ps1 [api|webui|all]`
 - These scripts create or update `.venv`, run the `local-single` setup wizard when the API is started, and default to `all`: API at `http://127.0.0.1:8000` plus WebUI at `http://127.0.0.1:8080`.
+- The WebUI is served from a production build, as in the Docker quickstart: the first launch builds it (a few minutes), and later launches reuse it until `apps/` changes in git or the API address changes (delete `apps/tldw-frontend/.next` to force a rebuild, e.g. after changing other `NEXT_PUBLIC_*` values or updating a zip download). In this default mode the browser signs in with the local single-user key without a manual step; programs on the same computer can sign in too while it runs, so on a shared computer set `TLDW_WEBUI_EXPOSE_RUNTIME_AUTH=0` and paste the key instead. `NEXT_PUBLIC_API_URL` (shell or `apps/tldw-frontend/.env*`) and `TLDW_WEBUI_DEV=1` (hot-reloading dev server, several GB of RAM) still need the key. In `all` mode on a loopback API host the API's cookies drop the `Secure` flag so sign-in works over plain http; set `SESSION_COOKIE_SECURE=1` to keep it (e.g. behind a TLS proxy).
 - Use `api` for backend-only startup or `webui` when the API is already running.
 - For manual control, follow [Manual Setup](#manual-setup) below, then start with `python -m uvicorn tldw_Server_API.app.main:app --reload`.
 
@@ -1151,6 +1152,8 @@ Notes
 </details>
 
 ## Architecture Diagram
+
+Start with the [C4 architecture reference](Docs/Architecture/c4.md) for system, container and component views of the server, WebUI and Admin Panel. The [subsystem index](Docs/Architecture/README.md) links to detailed module guides.
 
 Two views are provided: a **high-level overview** of how clients, the FastAPI app, the core
 module layers, and external providers fit together; and a detailed **module → database map** that

@@ -3375,6 +3375,11 @@
           "type": "dependency"
         },
         {
+          "id": "auth_deps.require_expected_user_if_present",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
           "id": "personalization_deps.get_usage_event_logger",
           "module": "tldw_Server_API.app.api.v1.API_Deps.personalization_deps",
           "type": "dependency"
@@ -4062,7 +4067,7 @@
         },
         {
           "id": "llm_budget_guard.enforce_llm_budget",
-          "module": "tldw_Server_API.app.core.AuthNZ.llm_budget_guard",
+          "module": "tldw_Server_API.app.core.Usage.llm_budget_guard",
           "type": "dependency"
         },
         {
@@ -5548,6 +5553,11 @@
           "type": "dependency"
         },
         {
+          "id": "auth_deps.require_expected_user_if_present",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
           "id": "personalization_deps.get_usage_event_logger",
           "module": "tldw_Server_API.app.api.v1.API_Deps.personalization_deps",
           "type": "dependency"
@@ -6553,7 +6563,7 @@
         },
         {
           "id": "llm_budget_guard.enforce_llm_budget",
-          "module": "tldw_Server_API.app.core.AuthNZ.llm_budget_guard",
+          "module": "tldw_Server_API.app.core.Usage.llm_budget_guard",
           "type": "dependency"
         },
         {

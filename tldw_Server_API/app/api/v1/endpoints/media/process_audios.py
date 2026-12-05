@@ -25,6 +25,7 @@ from tldw_Server_API.app.api.v1.API_Deps.billing_deps import (
 )
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.media_processing_deps import (
+    admit_media_analysis,
     get_process_audios_form,
     media_analysis_requested,
 )
@@ -35,16 +36,14 @@ from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
     UsageEventLogger,
     get_usage_event_logger,
 )
-from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
-from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota
 from tldw_Server_API.app.api.v1.API_Deps.validations_deps import file_validator_instance
 from tldw_Server_API.app.api.v1.endpoints import media as media_mod
-from tldw_Server_API.app.api.v1.endpoints.media.deprecation_signals import (
+from tldw_Server_API.app.api.v1.utils.media_deprecation_signals import (
     apply_media_legacy_headers,
     build_media_legacy_signal,
 )
-from tldw_Server_API.app.api.v1.endpoints.media.input_contracts import (
+from tldw_Server_API.app.api.v1.utils.media_input_contracts import (
     normalize_urls_field,
     validate_media_inputs,
 )
@@ -59,10 +58,12 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import (
     TempDirManager,
+    first_saved_filename,
     save_uploaded_files,
 )
 from tldw_Server_API.app.core.Prompt_Management.service_prompts import resolve_service_prompt
 from tldw_Server_API.app.core.testing import is_test_mode
+import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
 
 router = APIRouter()
 
@@ -158,7 +159,7 @@ async def process_audios_endpoint(
 
     if media_analysis_requested(form_data):
         # Usage quotas (LLM usage accounting spec §4a), before any download or processing.
-        await enforce_llm_quota(current_user.id)
+        await admit_media_analysis(current_user.id, form_data)
 
     if (
         form_data.perform_analysis
@@ -166,7 +167,7 @@ async def process_audios_endpoint(
         and form_data.api_name.lower() != "none"
         and (form_data.system_prompt is None or form_data.custom_prompt is None)
     ):
-        prompts_db = await get_prompts_db_for_user(request, current_user)
+        prompts_db = await _Prompts_DB_Deps.get_prompts_db_for_user(request, current_user)
 
         def resolve_audio_prompts() -> dict[str, str]:
             """Read and close the owner's connection on the same lookup worker."""
@@ -342,10 +343,8 @@ async def process_audios_endpoint(
     try:
         if form_data.perform_chunking:
             first_url = (form_data.urls or [None])[0]
-            first_filename = None
             try:
-                if saved_files:
-                    first_filename = saved_files[0].get("original_filename")
+                first_filename = first_saved_filename(saved_files)
             except Exception:
                 first_filename = None
             first_input_source = str(all_inputs[0]) if all_inputs else first_url or first_filename
@@ -365,6 +364,7 @@ async def process_audios_endpoint(
                     form_data=form_data,
                     db=db,
                     chunking_options_dict=chunk_options_dict,
+                    owner_user_id=getattr(current_user, "id", None),
                     TemplateClassifier=TemplateClassifier,
                     first_url=first_url,
                     first_filename=first_filename,

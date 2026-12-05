@@ -20,9 +20,6 @@ import numpy as np
 from loguru import logger
 
 import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
-from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
-    ProviderCallCredentials,
-)
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     SYNC_ADAPTER_CALL_POOL,
     DaemonCapacityError,
@@ -30,8 +27,11 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
     await_bounded_sync_call,
     await_owned_worker,
 )
-from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_likert
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    ProviderCallCredentials,
+)
+from tldw_Server_API.app.core.testing import is_test_mode
 
 _RAG_EVAL_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -97,6 +97,7 @@ def analyze(api_name: str, input_data: Any, custom_prompt_arg: Optional[str] = N
     """
     kwargs.pop("response_format", None)
     kwargs.setdefault("raise_on_error", True)
+    kwargs["llm_surface"] = "internal.eval_judge"  # judge calls are exempt (owner 2026-11-26); never caller-chosen
     return sgl.analyze(api_name, input_data, custom_prompt_arg, api_key, system_message, temp, **kwargs)
 
 

@@ -27,6 +27,14 @@ import pytest
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _hostnames_resolve_to_a_public_address(monkeypatch):
+    """Egress runs for real; made-up hostnames resolve to a public address, no DNS."""
+    from tldw_Server_API.app.core.Security import egress
+
+    monkeypatch.setattr(egress, "_resolve_host_ips", lambda _host, **_kwargs: ["93.184.216.34"])
+
+
 # ==============================================================================
 # Webhook Adapter Tests
 # ==============================================================================
@@ -1114,6 +1122,12 @@ _GITHUB_ISSUES_URL = "https://api.github.com/repos/owner/repo/issues"
 _GITHUB_TEST_TOKEN = "ghp" + "_test_token"
 
 
+def _requested_url(request) -> str:
+    """The URL the caller asked for: egress pins the connection to an IP and keeps the name in Host."""
+    host = request.headers.get("host", "").split(":")[0]
+    return str(request.url.copy_with(host=host)) if host else str(request.url)
+
+
 def _route_github_through_mock_transport(monkeypatch, handler):
     """Send the adapter's POST through the real ``apost`` over a MockTransport.
 
@@ -1133,6 +1147,7 @@ def _route_github_through_mock_transport(monkeypatch, handler):
     monkeypatch.setattr(socket, "create_connection", _no_real_network)
     monkeypatch.setattr(socket.socket, "connect", _no_real_network)
     monkeypatch.setattr(socket, "getaddrinfo", _no_real_network)
+    monkeypatch.setenv("WORKFLOWS_EGRESS_ALLOWLIST", "api.github.com")
     monkeypatch.setenv("WORKFLOWS_EGRESS_BLOCK_PRIVATE", "true")
     client = http_client.create_async_client(transport=httpx.MockTransport(handler))
 
@@ -1144,13 +1159,8 @@ def _route_github_through_mock_transport(monkeypatch, handler):
 
 
 def _resolve_api_github_com_to(monkeypatch, ip):
-    """Make the egress check resolve hostnames to ``ip``, as it does outside pytest."""
-    from tldw_Server_API.app.core import http_client
+    """Make the egress check resolve hostnames to ``ip``."""
     from tldw_Server_API.app.core.Security import egress
-
-    monkeypatch.setattr(http_client, "is_explicit_pytest_runtime", lambda: False)
-    monkeypatch.setattr(http_client, "env_flag_enabled", lambda _name: False)
-    monkeypatch.setattr(http_client, "is_test_mode", lambda: False)
     monkeypatch.setattr(egress, "_resolve_host_ips", lambda _host, **_kwargs: [ip])
 
 
@@ -1283,7 +1293,7 @@ async def test_github_create_issue_does_not_follow_redirects(monkeypatch):
     requests: list[str] = []
 
     def handler(request):
-        requests.append(str(request.url))
+        requests.append(_requested_url(request))
         return httpx.Response(307, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
 
     result = await _create_issue(monkeypatch, handler)
@@ -1811,6 +1821,50 @@ async def test_character_chat_adapter_message_uses_current_core_writer(monkeypat
     fake_db.count_messages_for_conversation.assert_called_once_with("conv-123")
     assert fake_load_chat_and_character in offloaded
     assert offloaded.count(fake_post_message_to_conversation) == 2
+
+
+@pytest.mark.asyncio
+async def test_character_chat_adapter_refused_answer_fails_the_step_and_is_not_saved(monkeypatch):
+    """A content_filter answer raises the refusal: nothing is posted, and the refusal is not the character's reply."""
+    from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+
+    monkeypatch.delenv("TEST_MODE", raising=False)
+    monkeypatch.delenv("TLDW_TEST_MODE", raising=False)
+    messaging = "tldw_Server_API.app.core.Workflows.adapters.integration.messaging"
+    monkeypatch.setattr(f"{messaging}.is_test_mode", lambda: False)
+    monkeypatch.setattr(f"{messaging}.DatabasePaths.get_chacha_db_path", lambda _user_id: Path(":memory:"))
+
+    async def fake_to_thread(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+        return func(*args, **kwargs)
+
+    monkeypatch.setattr(f"{messaging}.asyncio.to_thread", fake_to_thread)
+    fake_db = MagicMock()
+    fake_db.count_messages_for_conversation.return_value = 2
+    posts: list[str] = []
+
+    async def refused(**_kwargs: Any):
+        return {"choices": [{"message": {"content": "Output violates moderation policy"}, "finish_reason": "content_filter"}]}
+
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB.CharactersRAGDB", lambda *_a, **_k: fake_db)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Character_Chat.modules.character_chat.load_chat_and_character",
+        lambda db, conversation_id_str, user_name: ({"name": "Luna"}, [], None),
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Character_Chat.modules.character_chat.post_message_to_conversation",
+        lambda **kwargs: posts.append(kwargs["message_content"]) or "msg",
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", refused)
+
+    from tldw_Server_API.app.core.Workflows.adapters.integration import run_character_chat_adapter
+
+    with pytest.raises(LLMPolicyRefusal) as raised:
+        await run_character_chat_adapter(
+            {"action": "message", "conversation_id": "conv-123", "message": "Hello!", "api_name": "openai"},
+            {"user_id": "1"},
+        )
+    assert raised.value.detail == "Output violates moderation policy"
+    assert posts == []
 
 
 @pytest.mark.asyncio

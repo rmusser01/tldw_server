@@ -19,7 +19,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
-from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import unified_rag_pipeline
+from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 
 _DEFAULT_WEIGHTS = {
     "grounding": 0.4,
@@ -387,6 +387,7 @@ def _generate_answer_for_candidate(
         system_message=system_message,
         temp=(run_config.get("execution_policy") or {}).get("temperature"),
         model_override=model,
+        llm_surface="evaluations",  # the evaluated candidate's output, not a judge
     )
     if not isinstance(summary, str) or not summary.strip() or summary.startswith("Error:"):
         raise ValueError(
@@ -407,7 +408,7 @@ def _resolve_live_contexts(
     request_payload = dict(retrieval_request)
     request_payload["query"] = query
     response = asyncio.run(
-        _run_live_retrieval_request(
+        run_live_retrieval_request(
             request_payload=request_payload,
             user_id=user_id,
         )
@@ -418,16 +419,22 @@ def _resolve_live_contexts(
     return contexts, str(retrieval_preset_hash or "")
 
 
-async def _run_live_retrieval_request(
+async def run_live_retrieval_request(
     *,
     request_payload: dict[str, Any],
     user_id: str | None,
 ) -> dict[str, Any]:
-    response = await unified_rag_pipeline(
-        media_db_path=get_user_media_db_path(user_id) if user_id else None,
-        notes_db_path=get_user_chacha_db_path(user_id) if user_id else None,
-        **request_payload,
+    """Run a frozen recipe against the same owner for SQL, vectors and cache."""
+    owner = str(user_id or "").strip()
+    if not owner:
+        raise ValueError("Live recipe retrieval requires an owner")
+    options = dict(request_payload)
+    options.update(
+        user_id=owner,
+        media_db_path=get_user_media_db_path(owner),
+        notes_db_path=get_user_chacha_db_path(owner),
     )
+    response = await run_rag_pipeline(RagRunConfig.from_kwargs(**options))
     if hasattr(response, "model_dump"):
         return dict(response.model_dump(mode="json"))
     return dict(response)

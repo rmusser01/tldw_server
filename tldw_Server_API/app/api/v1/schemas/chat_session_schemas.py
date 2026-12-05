@@ -3,11 +3,14 @@
 Pydantic schemas for character chat sessions and messages.
 """
 
+import json
 from datetime import datetime
 from typing import Any, Literal, Optional, Union
+from urllib.parse import quote
 
-from pydantic import BaseModel, Field, StrictBool, field_validator, model_serializer, model_validator
+from pydantic import AnyHttpUrl, BaseModel, Field, StrictBool, field_validator, model_serializer, model_validator
 
+from tldw_Server_API.app.api.v1.schemas.document_chat_schemas import DocumentChatCitations
 from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import (
     HISTORY_BRANCH_FIELD_DESCRIPTION,
     HISTORY_EDIT_FIELD_DESCRIPTION,
@@ -41,6 +44,7 @@ from tldw_Server_API.app.core.Character_Chat.roleplay_resume_schemas import (
 )
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, reject_assistant_startup_input
 from tldw_Server_API.app.core.LLM_Calls.routing.models import RoutingOverride
+from tldw_Server_API.app.core.Sync_Contracts.notes_provenance_contract import validate_notes_provenance_payload
 
 # Core-owned since TASK-13950.15; re-exported for the API layer.
 from tldw_Server_API.app.core.Workspaces.chat_session_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
@@ -240,6 +244,7 @@ class ChatSessionListItem(BaseModel):
 class ChatSessionResponse(ChatSessionListItem):
     """Detailed chat session response with authoritative resume metadata."""
 
+    document_chat_record: str | None = Field(default=None, exclude_if=lambda value: value is None)
     behavior_snapshot: "BehaviorSnapshotStatus" = Field(
         default_factory=lambda: BehaviorSnapshotStatus(status="missing")
     )
@@ -345,6 +350,7 @@ class MessageCreate(BaseModel):
     tldw_history_edit_v1: HistoryEditTargetV1 | None = Field(None, description=HISTORY_EDIT_FIELD_DESCRIPTION)
     tldw_history_admission_v1: HistoryAdmissionReferenceV1 | None = None
     tldw_history_existing_input_v1: HistorySelectionV1 | None = None
+    document_chat_sources_v1: DocumentChatCitations | None = None
 
     @model_validator(mode="after")
     def _validate_history_fields(self) -> "MessageCreate":
@@ -381,6 +387,44 @@ class MessageCreate(BaseModel):
         description="Message content (required unless image_base64 is provided)",
         min_length=1,
     )
+    metadata_extra: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "Recorded workspace RAG references for an assistant message. Only "
+            "workspace_rag_sources_v1 is retained; unsupported legacy fields are ignored. "
+            "References confer no Media access."
+        ),
+    )
+
+    @field_validator("metadata_extra", mode="before")
+    @classmethod
+    def _validate_workspace_references(cls, value):
+        if not isinstance(value, dict) or "workspace_rag_sources_v1" not in value:
+            return None
+        raw = value["workspace_rag_sources_v1"]
+        if not isinstance(raw, dict) or set(raw) != {"origin", "sources"}:
+            raise ValueError("Workspace references require only origin and sources")
+        provenance = validate_notes_provenance_payload(raw)
+        sources = provenance.get("sources")
+        if provenance["origin"] != "knowledge_qa" or not sources or len(sources) > 64:
+            raise ValueError("Workspace references require 1..64 Knowledge sources")
+        for source in sources:
+            if source["mediaId"] is None or not source["title"].strip() or not source["excerpt"].strip():
+                raise ValueError("Workspace references require a Media ID, title and excerpt")
+            url = source.get("url")
+            if url:
+                AnyHttpUrl(url)
+        encoded = quote(json.dumps(provenance, ensure_ascii=False, separators=(",", ":")), safe="~()*!.'-")
+        if len(encoded) > 262_144:
+            raise ValueError("Workspace references exceed the encoded size limit")
+        return {"workspace_rag_sources_v1": provenance}
+
+    @model_validator(mode="after")
+    def _validate_reference_role(self) -> "MessageCreate":
+        if self.metadata_extra is not None and self.role != "assistant":
+            raise ValueError("Workspace references require assistant role")
+        return self
+
     parent_message_id: Optional[str] = Field(None, description="Parent message ID for branching")
     image_base64: Optional[str] = Field(None, description="Optional base64 encoded image")
 

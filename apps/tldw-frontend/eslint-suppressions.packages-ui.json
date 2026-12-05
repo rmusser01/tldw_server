@@ -124,7 +124,7 @@
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 6
+      "count": 3
     }
   },
   "packages/ui/src/components/Media/ContentEditModal.tsx": {
@@ -164,7 +164,7 @@
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 21
+      "count": 19
     }
   },
   "packages/ui/src/components/Notes/hooks/useNotesEditorState.tsx": {
@@ -301,7 +301,7 @@
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 14
+      "count": 9
     }
   },
   "packages/ui/src/components/Option/ChunkingPlayground/MediaSelector.tsx": {
@@ -483,11 +483,6 @@
       "count": 1
     }
   },
-  "packages/ui/src/components/Option/ResearchWorkspace/WorkspaceACPHistoryModal.tsx": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
   "packages/ui/src/components/Option/ResearchWorkspace/WorkspaceAgentTaskHandoffModal.tsx": {
     "no-restricted-syntax": {
       "count": 1
@@ -499,14 +494,6 @@
     },
     "no-restricted-syntax": {
       "count": 2
-    }
-  },
-  "packages/ui/src/components/Option/ResearchWorkspace/workspace-server-restore.ts": {
-    "no-restricted-imports": {
-      "count": 1
-    },
-    "no-restricted-syntax": {
-      "count": 4
     }
   },
   "packages/ui/src/components/Option/ScheduledTasks/ScheduledTasksPage.tsx": {
@@ -586,9 +573,6 @@
   "packages/ui/src/components/Option/Watchlists/ItemsTab/ItemsTab.tsx": {
     "no-extra-boolean-cast": {
       "count": 1
-    },
-    "no-unsafe-finally": {
-      "count": 2
     }
   },
   "packages/ui/src/components/Option/Watchlists/OutputsTab/OutputPreviewDrawer.tsx": {
@@ -752,7 +736,7 @@
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 15
+      "count": 5
     }
   },
   "packages/ui/src/components/Review/hooks/useMediaSelection.ts": {
@@ -858,11 +842,6 @@
       "count": 1
     }
   },
-  "packages/ui/src/hooks/playground/useSlashCommands.ts": {
-    "no-restricted-imports": {
-      "count": 1
-    }
-  },
   "packages/ui/src/hooks/useAudioStudioGeneration.tsx": {
     "no-restricted-imports": {
       "count": 2
@@ -933,11 +912,6 @@
       "count": 1
     }
   },
-  "packages/ui/src/models/__tests__/ChatTldw.stream-metadata.test.ts": {
-    "no-empty": {
-      "count": 2
-    }
-  },
   "packages/ui/src/routes/hooks/usePersonaAnalytics.tsx": {
     "no-restricted-syntax": {
       "count": 2
@@ -960,7 +934,7 @@
   },
   "packages/ui/src/routes/hooks/usePersonaStateDocs.ts": {
     "no-restricted-syntax": {
-      "count": 5
+      "count": 4
     },
     "react-hooks/rules-of-hooks": {
       "count": 1

@@ -115,6 +115,7 @@ const backendUnavailableGateState = vi.hoisted(() => ({
 vi.mock('antd', async (original) => {
   const actual = await original<typeof import('antd')>();
   return {
+    ...actual,
     Drawer: (props: React.ComponentProps<typeof actual.Drawer>) =>
       capabilityProbe.actualDrawer ? (
         <actual.Drawer {...props} />
@@ -410,6 +411,9 @@ vi.mock('@web/components/layout/BackendUnavailableModalGate', () => ({
   },
 }));
 
+// The banner has its own tests and needs a mounted Next router.
+vi.mock('@web/components/notifications/NewSignInBanner', () => ({ NewSignInBanner: () => null }));
+
 vi.mock('@web/lib/api/notifications', () => ({
   getUnreadCount: (...args: unknown[]) => getUnreadCountMock(...args),
   listNotifications: vi.fn(async () => ({ items: [], total: 0 })),
@@ -618,6 +622,19 @@ describe('WebLayout /chat scroll contract', () => {
     expect(within(dialog).queryByRole('button', { name: 'Close', exact: true })).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Collapse sidebar' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Chats' })).toBeNull());
+  });
+
+  // XP-11 (#3101): off /chat the drawer holds the app menu, not the chat
+  // list, so it is not announced as "Chats".
+  it('names the mobile sidebar frame Menu off the chat route', async () => {
+    capabilityProbe.actualDrawer = true;
+    featureFlagState.showChatSidebar = true;
+    mediaQueryState.isMobile = true;
+    routerState.location.pathname = '/notes';
+    render(<OptionLayout><div>Notes content</div></OptionLayout>);
+    act(() => window.dispatchEvent(new CustomEvent('tldw:open-chat-sidebar')));
+    expect(await screen.findByRole('dialog', { name: 'Menu' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Chats' })).toBeNull();
   });
 
   it('demand-mounts the helper in a cold real mobile Drawer without opening the sidebar', async () => {
@@ -1388,6 +1405,11 @@ it('shares one H1 controller across the WebUI shell and page only for the chat l
   expect(view.getByTestId('chat-sidebar')).toHaveAttribute('data-history-controller', 'present');
   expect(seen.at(-1)).toBe(outer);
   const first = outer;
+  routerState.location.pathname = '/model-playground';
+  view.rerender(<OptionLayout><Page /></OptionLayout>);
+  expect(view.getByTestId('header')).toHaveAttribute('data-history-controller', 'present');
+  expect(seen.at(-1)).toBe(first);
+  expect(outer).toBe(first);
   routerState.location.pathname = '/workspace';
   view.rerender(<OptionLayout><Page /></OptionLayout>);
   expect(view.getByTestId('header')).toHaveAttribute('data-history-controller', 'absent');
@@ -1656,6 +1678,42 @@ describe('WebLayout chat tour rendered outcome', () => {
     expect(await screen.findByRole('dialog', { name: 'Page Help' })).toBeVisible();
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
   });
+  it('offers the first-visit Chat tutorial and records that it was seen', async () => {
+    render(<OptionLayout><PlaygroundEmpty /></OptionLayout>);
+    expect(await screen.findByText('New to this page?', {}, { timeout: 4_000 })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Start tour' }));
+    expect(useTutorialStore.getState().activeTutorialId).toBe('playground-basics');
+    expect(useTutorialStore.getState().hasSeenPromptForPage('/chat')).toBe(true);
+  });
+
+  it('offers Notes help and preserves the choice to dismiss it', async () => {
+    routerState.location.pathname = '/notes';
+    render(
+      <OptionLayout>
+        <button data-testid="notes-new-note-button">New note</button>
+      </OptionLayout>
+    );
+
+    expect(await screen.findByText('New to this page?', {}, { timeout: 4_000 })).toBeInTheDocument();
+    expect(useTutorialStore.getState().activeTutorialId).toBeFalsy();
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(useTutorialStore.getState().hasSeenPromptForPage('/notes')).toBe(true);
+    expect(useTutorialStore.getState().activeTutorialId).toBeFalsy();
+  });
+
+  it('offers Settings help even when the page uses its own header', async () => {
+    routerState.location.pathname = '/settings/preferences';
+    render(
+      <OptionLayout hideHeader>
+        <select data-testid="settings-nav-select" aria-label="Settings section" />
+        <h1 id="settings-route-heading">Preferences</h1>
+      </OptionLayout>
+    );
+    expect(await screen.findByText('New to this page?', {}, { timeout: 4_000 })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(useTutorialStore.getState().hasSeenPromptForPage('/settings')).toBe(true);
+  });
+
   it('starts the registered chat tutorial from its actual help control', async () => {
     render(
       <OptionLayout>

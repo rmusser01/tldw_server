@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.Character_Chat.chat_dictionary import (
 )
 from tldw_Server_API.app.core.Character_Chat.world_book_manager import WorldBookService
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError, InputError
 
 
@@ -67,6 +68,8 @@ class RecordingConnection:
         if self._fail_on and self._fail_on in sql.lower():
             raise CharactersRAGDBError("injected statement failure")
         row = self._selected_row if sql.strip().lower().startswith("select") else None
+        if "AS can_migrate" in sql:
+            row = {"can_migrate": True}
         if "returning id" in sql.lower():
             row = {"id": self._next_id}
             self._next_id += 1
@@ -109,6 +112,8 @@ class StubDB:
         self._connections = list(connections)
         self._state = SimpleNamespace(tx_depth=0)
         self.query_calls = []
+        self.verified_dictionary_connections: list[RecordingConnection] = []
+        self.ctx = SimpleNamespace(db=self)
 
     def get_connection(self):
 
@@ -143,20 +148,30 @@ class StubDB:
             conn.info.transaction_status.name = "IDLE"
 
 
+@pytest.fixture(autouse=True)
+def _stub_dictionary_schema_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand in for the catalog validation the schema module owns, recording each connection it is given."""
+
+    def verify(ctx: Any, conn: RecordingConnection) -> None:
+        ctx.db.verified_dictionary_connections.append(conn)
+
+    monkeypatch.setattr(postgres_schema, "_verify_dictionary_schema_postgres", verify)
+
+
 def _gather_sql(connection: RecordingConnection) -> str:
     return " ".join(sql.lower() for sql in connection.executed_sql)
 
 
 @pytest.mark.unit
-def test_chat_dictionary_init_uses_postgres_friendly_schema():
+def test_chat_dictionary_init_verifies_registered_schema_without_request_ddl():
     init_conn = RecordingConnection()
     db = StubDB([init_conn])
 
     ChatDictionaryService(db)
 
     executed = _gather_sql(init_conn)
-    assert "autoincrement" not in executed
-    assert "serial" in executed
+    assert db.verified_dictionary_connections == [init_conn]
+    assert executed == ""
 
 
 @pytest.mark.unit
