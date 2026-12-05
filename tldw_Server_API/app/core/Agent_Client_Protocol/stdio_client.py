@@ -65,6 +65,7 @@ class ACPStdioClient:
         self._write_lock = asyncio.Lock()
         self._request_handler: RequestHandler | None = None
         self._notification_handler: NotificationHandler | None = None
+        self._stderr_handler: Callable[[str], None] | None = None
         self._permission_sessions: set[str] = set()
         self._permission_tasks: dict[str, asyncio.Task] = {}
 
@@ -99,8 +100,11 @@ class ACPStdioClient:
     def set_request_handler(self, handler: RequestHandler) -> None:
         self._request_handler = handler
 
-    def set_notification_handler(self, handler: NotificationHandler) -> None:
+    def set_notification_handler(self, handler: NotificationHandler | None) -> None:
         self._notification_handler = handler
+
+    def set_stderr_handler(self, handler: Callable[[str], None] | None) -> None:
+        self._stderr_handler = handler
 
     @property
     def is_running(self) -> bool:
@@ -251,7 +255,9 @@ class ACPStdioClient:
                         else:
                             task = asyncio.create_task(self._handle_request(msg))
                             self._permission_tasks[session_id] = task
-                            task.add_done_callback(lambda done, owned=session_id: self._permission_task_done(owned, done))
+                            task.add_done_callback(
+                                lambda done, owned=session_id: self._permission_task_done(owned, done)
+                            )
                     else:
                         await self._handle_request(msg)
                     continue
@@ -311,6 +317,12 @@ class ACPStdioClient:
             if not line:
                 break
             logger.debug("ACP runner stderr: {}", redact_agent_output(line).rstrip())
+            handler = self._stderr_handler
+            if handler is not None:
+                try:
+                    handler(line.decode("utf-8", errors="replace").rstrip("\r\n"))
+                except Exception:  # noqa: BLE001 - stderr observer failures must not disrupt stderr draining
+                    logger.warning("ACP stderr handler failed")
 
     def _drain_pending(self, reason: str) -> None:
         for future in self._pending.values():
