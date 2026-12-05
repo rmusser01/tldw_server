@@ -48,27 +48,31 @@ import re
 import sqlite3
 import threading
 from collections.abc import Generator, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, NoReturn
 
-from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
+from loguru import logger
+
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
     load_content_db_settings,
 )
+from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords
 from tldw_Server_API.app.core.Watchlists.briefing_delivery_state import (
     aggregate_delivery_stage,
     aggregate_delivery_status,
 )
 
-from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError as _DatabaseError, UniqueConstraintError
+from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, UniqueConstraintError
+from .backends.base import DatabaseError as _DatabaseError
 from .backends.factory import DatabaseBackendFactory
 from .backends.query_utils import prepare_backend_statement
+from .backends.sqlite_backend import SQLiteBackend
 from .db_path_utils import DatabasePaths
 from .tag_identity import WATCHLIST_TAGS, ensure_tag_identity, match_tag_ids, tags_containing
 from .tag_identity import ensure_tag_ids as ensure_owner_tag_ids
@@ -93,6 +97,16 @@ _ITEM_PUBLISHED_SQL = (
 )
 
 _DEFAULT_WATCHLIST_NAME = "Imported Watchlist"
+_WEBSUB_OPEN_STATES = ("pending", "verified", "subscribe_failed", "unsubscribing", "unsubscribe_failed")
+# Older callbacks can still finish their own cancellation. Only the newest token
+# for an owner/feed may receive deliveries or negotiate a positive lease.
+_WEBSUB_GENERATION = (
+    "FROM feed_websub_subscriptions s WHERE (s.state IN ('unsubscribing','unsubscribe_failed','unsubscribed') "
+    "OR NOT EXISTS (SELECT 1 FROM feed_websub_subscriptions newer "
+    "WHERE newer.user_id = s.user_id AND newer.source_id = s.source_id AND newer.id > s.id))"
+)
+_WEBSUB_CALLBACK_ROWS = "SELECT s.* " + _WEBSUB_GENERATION
+_WEBSUB_OWNERS = "SELECT DISTINCT s.user_id " + _WEBSUB_GENERATION + " AND s.state IN (?,?,?,?,?)"
 _UNSCOPED_SOURCE_SQL = (
     "user_id = ? AND NOT EXISTS (SELECT 1 FROM watchlist_sources ws WHERE ws.source_id = sources.id)"
 )
@@ -603,6 +617,10 @@ class WatchlistsDatabase:
                 probe.replace("{columns}", identifiers).replace("{table}", backend.escape_identifier(table))
             )
 
+        return cls._borrow_backend(user_id, backend)
+
+    @classmethod
+    def _borrow_backend(cls, user_id: str, backend: DatabaseBackend) -> WatchlistsDatabase:
         instance = cls.__new__(cls)
         instance.user_id = user_id
         instance._local = threading.local()
@@ -6431,6 +6449,60 @@ class WatchlistsDatabase:
     # ------------------------
     # WebSub subscriptions
     # ------------------------
+    @classmethod
+    def websub_owners(cls) -> list[int]:
+        """Find active subscription owners without initializing any user's content store."""
+        shared = get_content_backend(load_comprehensive_config())
+        if shared is not None:
+            if not shared.table_exists("feed_websub_subscriptions"):
+                return []
+            rows = shared.execute(_WEBSUB_OWNERS, _WEBSUB_OPEN_STATES).rows
+            return sorted(int(row["user_id"]) for row in rows if str(row["user_id"]).isdecimal())
+
+        base = DatabasePaths.resolve_user_db_base_dir()
+        owners = []
+        for child in base.iterdir():
+            if not child.name.isdecimal() or str(int(child.name)) != child.name:
+                continue
+            try:
+                directory = DatabasePaths.resolve_user_base_directory(child.name, base_dir_override=base)
+                path = directory / DatabasePaths.MEDIA_DB_NAME
+                if not path.is_file():
+                    continue
+                with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+                    present = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='feed_websub_subscriptions'"
+                    ).fetchone()
+                    if present and conn.execute(
+                        _WEBSUB_OWNERS + " AND s.user_id = ? LIMIT 1",
+                        (*_WEBSUB_OPEN_STATES, child.name),
+                    ).fetchone():
+                        owners.append(int(child.name))
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Unable to read an existing WebSub store")
+        return sorted(owners)
+
+    @classmethod
+    @contextlib.contextmanager
+    def existing_websub_owner(cls, user_id: int | str) -> Generator[WatchlistsDatabase | None, None, None]:
+        """Open only an existing WebSub table. A shared PostgreSQL pool belongs to its provider."""
+        backend = get_content_backend(load_comprehensive_config())
+        local = None
+        if backend is None:
+            path = DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.MEDIA_DB_NAME
+            if not path.is_file():
+                yield None
+                return
+            local = SQLiteBackend(DatabaseConfig(
+                backend_type=BackendType.SQLITE, sqlite_path=path.as_uri() + "?mode=rw", sqlite_wal_mode=False,
+            ))
+            backend = local
+        try:
+            yield cls._borrow_backend(str(user_id), backend) if backend.table_exists("feed_websub_subscriptions") else None
+        finally:
+            if local is not None:
+                local.get_pool().close_all()
+
     def _row_to_websub(self, row: dict[str, Any]) -> WebSubRow:
         return WebSubRow(
             id=int(row["id"]),
@@ -6459,17 +6531,35 @@ class WatchlistsDatabase:
         secret: str,
         lease_seconds: int | None = None,
     ) -> WebSubRow:
-        now = _utcnow_iso()
-        res = self._execute_insert(
-            "INSERT INTO feed_websub_subscriptions "
-            "(user_id, source_id, hub_url, topic_url, callback_token, secret, state, lease_seconds, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (self.user_id, source_id, hub_url, topic_url, callback_token, secret, "pending", lease_seconds, now, now),
-        )
-        sid = self._extract_lastrowid(res)
-        if sid is None:
-            raise RuntimeError("failed_to_create_websub_subscription")
-        return self.get_websub_subscription(sid)
+        # Lock the feed itself: on the first subscription there is no child row to lock.
+        with self.transaction() as conn:
+            source_query = "SELECT id FROM sources WHERE id = ? AND user_id = ?"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                source_query += " FOR UPDATE"
+            if not self.backend.execute(source_query, (source_id, self.user_id), connection=conn).first:
+                raise KeyError("source_not_found")
+            previous = self.backend.execute(
+                "SELECT * FROM feed_websub_subscriptions WHERE source_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1",
+                (source_id, self.user_id), connection=conn,
+            ).first
+            if previous and previous["state"] in ("pending", "verified", "subscribe_failed"):
+                return self._row_to_websub(previous)
+            now = _utcnow_iso()
+            res = self._execute_insert(
+                "INSERT INTO feed_websub_subscriptions "
+                "(user_id,source_id,hub_url,topic_url,callback_token,secret,state,lease_seconds,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,'pending',?,?,?)",
+                (self.user_id, source_id, hub_url, topic_url, callback_token, secret, lease_seconds, now, now),
+                connection=conn,
+            )
+            sid = self._extract_lastrowid(res)
+            row = self.backend.execute(
+                "SELECT * FROM feed_websub_subscriptions WHERE id = ? AND user_id = ?", (sid, self.user_id),
+                connection=conn,
+            ).first
+            if row is None:
+                raise RuntimeError("failed_to_create_websub_subscription")
+            return self._row_to_websub(row)
 
     def get_websub_subscription(self, sub_id: int) -> WebSubRow:
         row = self.backend.execute(
@@ -6482,8 +6572,8 @@ class WatchlistsDatabase:
 
     def get_websub_subscription_by_token(self, callback_token: str) -> WebSubRow | None:
         row = self.backend.execute(
-            "SELECT * FROM feed_websub_subscriptions WHERE callback_token = ?",
-            (callback_token,),
+            _WEBSUB_CALLBACK_ROWS + " AND s.callback_token = ? AND s.user_id = ?",
+            (callback_token, self.user_id),
         ).first
         if not row:
             return None
@@ -6492,7 +6582,7 @@ class WatchlistsDatabase:
     def get_websub_subscription_for_source(self, source_id: int) -> WebSubRow | None:
         row = self.backend.execute(
             "SELECT * FROM feed_websub_subscriptions WHERE source_id = ? AND user_id = ? "
-            "ORDER BY created_at DESC LIMIT 1",
+            "ORDER BY id DESC LIMIT 1",
             (source_id, self.user_id),
         ).first
         if not row:
@@ -6509,8 +6599,10 @@ class WatchlistsDatabase:
                 params.append(patch[key])
         if not fields:
             return self.get_websub_subscription(sub_id)
-        fields.append("updated_at = ?")
-        params.append(_utcnow_iso())
+        # Delivery has its own timestamp. It must not postpone a pending verification retry.
+        if patch.keys() & (allowed - {"last_push_at"}):
+            fields.append("updated_at = ?")
+            params.append(_utcnow_iso())
         params.extend([sub_id, self.user_id])
         self.backend.execute(
             f"UPDATE feed_websub_subscriptions SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
@@ -6524,10 +6616,89 @@ class WatchlistsDatabase:
             (sub_id, self.user_id),
         )
 
-    def list_expiring_websub_subscriptions(self, before_iso: str) -> list[WebSubRow]:
+    def list_expiring_websub_subscriptions(self, before_iso: str, retry_before: str | None = None) -> list[WebSubRow]:
         rows = self.backend.execute(
-            "SELECT * FROM feed_websub_subscriptions "
-            "WHERE user_id = ? AND state = 'verified' AND expires_at IS NOT NULL AND expires_at <= ?",
-            (self.user_id, before_iso),
+            _WEBSUB_CALLBACK_ROWS + " AND s.user_id = ? "
+            "AND ((s.state = 'verified' AND (s.expires_at IS NULL OR s.expires_at <= ?)) OR "
+            "(s.state IN ('pending','subscribe_failed','unsubscribing','unsubscribe_failed') AND s.updated_at <= ?)) "
+            "ORDER BY s.id",
+            (self.user_id, before_iso, retry_before),
         ).rows
         return [self._row_to_websub(r) for r in (rows or [])]
+
+    def transition_websub_subscription(
+        self, sub: WebSubRow, state: str,
+    ) -> WebSubRow | None:
+        """Atomically move the observed attempt, returning its new reservation or a lost race."""
+        changed = _utcnow_iso()
+        with self.transaction() as conn:
+            result = self.backend.execute(
+                "UPDATE feed_websub_subscriptions SET state = ?, updated_at = ? "
+                "WHERE id = ? AND user_id = ? AND callback_token = ? AND state = ? AND updated_at = ?",
+                (state, changed, sub.id, self.user_id, sub.callback_token,
+                 sub.state, sub.updated_at), connection=conn,
+            )
+            return replace(sub, state=state, updated_at=changed) if result.rowcount else None
+
+    def request_websub_cancellation(self, source_id: int, retry_before: str) -> tuple[WebSubRow | None, bool]:
+        """Persist local refusal before sending an unsubscribe request to the hub."""
+        with self.transaction() as conn:
+            query = "SELECT id FROM sources WHERE id = ? AND user_id = ?"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                query += " FOR UPDATE"
+            self.backend.execute(query, (source_id, self.user_id), connection=conn)
+            latest = "SELECT * FROM feed_websub_subscriptions WHERE source_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                latest += " FOR UPDATE"
+            row = self.backend.execute(latest, (source_id, self.user_id), connection=conn).first
+            if not row:
+                return None, False
+            sub = self._row_to_websub(row)
+            if sub.state == "unsubscribed" or (
+                sub.state in ("unsubscribing", "unsubscribe_failed") and sub.updated_at > retry_before
+            ):
+                return sub, False
+            now = _utcnow_iso()
+            self.backend.execute(
+                "UPDATE feed_websub_subscriptions SET state = 'unsubscribing', updated_at = ? WHERE id = ? AND user_id = ?",
+                (now, sub.id, self.user_id), connection=conn,
+            )
+            return replace(sub, state="unsubscribing", updated_at=now), True
+
+    def confirm_websub_subscription(self, sub: WebSubRow, mode: str, lease_seconds: int) -> bool:
+        """Acknowledge the current intent exactly once, including an already confirmed retry."""
+        with self.transaction() as conn:
+            query = _WEBSUB_CALLBACK_ROWS + " AND s.id = ? AND s.user_id = ? AND s.callback_token = ?"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                query += " FOR UPDATE"
+            params = (sub.id, self.user_id, sub.callback_token)
+            row = self.backend.execute(query, params, connection=conn).first
+            if not row:
+                return False
+            now = datetime.now(timezone.utc)
+            if mode == "subscribe":
+                if row["state"] == "verified":
+                    return True
+                if row["state"] not in ("pending", "subscribe_failed"):
+                    return False
+                try:
+                    expiry = (now + timedelta(seconds=lease_seconds)).isoformat()
+                except OverflowError:
+                    return False
+                self.backend.execute(
+                    "UPDATE feed_websub_subscriptions SET state = 'verified', updated_at = ?, verified_at = ?, "
+                    "lease_seconds = ?, expires_at = ? WHERE id = ? AND user_id = ? AND callback_token = ?",
+                    (now.isoformat(), now.isoformat(), lease_seconds, expiry, *params), connection=conn,
+                )
+                return True
+            if mode == "unsubscribe":
+                if row["state"] == "unsubscribed":
+                    return True
+                if row["state"] in ("unsubscribing", "unsubscribe_failed"):
+                    self.backend.execute(
+                        "UPDATE feed_websub_subscriptions SET state = 'unsubscribed', updated_at = ? "
+                        "WHERE id = ? AND user_id = ? AND callback_token = ?",
+                        (now.isoformat(), *params), connection=conn,
+                    )
+                    return True
+            return False
