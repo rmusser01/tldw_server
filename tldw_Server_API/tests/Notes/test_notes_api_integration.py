@@ -30,6 +30,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError as Actual_CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError as Actual_ConflictError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import InputError as Actual_InputError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 pytestmark = pytest.mark.unit
 
@@ -455,7 +456,7 @@ def test_note_attachment_upload_list_download_delete(client: TestClient, tmp_pat
         expected_db_client_id,
     )
 
-    with patch.object(notes_router_module.DatabasePaths, "get_user_base_directory", return_value=tmp_path):
+    with patch.object(DatabasePaths, "get_user_base_directory", return_value=tmp_path):
         upload_response = client.post(
             f"/api/v1/notes/{note_id_val}/attachments",
             files={"file": ("diagram.png", b"image-bytes", "image/png")},
@@ -524,7 +525,7 @@ def _upload_from_worker(root, note_id, schema_lock, barrier, output, original, b
 
     try:
         with (
-            patch.object(notes_router_module.DatabasePaths, "get_user_base_directory", return_value=root),
+            patch.object(DatabasePaths, "get_user_base_directory", return_value=root),
             patch.object(Path, "exists", simultaneous_stat),
             TestClient(app) as worker,
         ):
@@ -542,7 +543,7 @@ def attachment_root(tmp_path):
     previous = lookup.return_value
     lookup.return_value = {"id": "sample"}
     try:
-        with patch.object(notes_router_module.DatabasePaths, "get_user_base_directory", return_value=tmp_path):
+        with patch.object(DatabasePaths, "get_user_base_directory", return_value=tmp_path):
             yield tmp_path
     finally:
         lookup.return_value = previous
@@ -857,7 +858,7 @@ def test_note_attachment_upload_rejects_unsupported_extension(client: TestClient
         expected_db_client_id,
     )
 
-    with patch.object(notes_router_module.DatabasePaths, "get_user_base_directory", return_value=tmp_path):
+    with patch.object(DatabasePaths, "get_user_base_directory", return_value=tmp_path):
         response = client.post(
             f"/api/v1/notes/{note_id_val}/attachments",
             files={"file": ("malware.exe", b"nope", "application/octet-stream")},
@@ -890,7 +891,7 @@ def test_note_attachment_upload_rejects_oversized_files(client: TestClient, tmp_
     )
 
     with (
-        patch.object(notes_router_module.DatabasePaths, "get_user_base_directory", return_value=tmp_path),
+        patch.object(DatabasePaths, "get_user_base_directory", return_value=tmp_path),
         patch.object(notes_router_module, "_NOTES_ATTACHMENT_MAX_BYTES", 8),
     ):
         response = client.post(
@@ -909,7 +910,7 @@ def test_note_attachment_download_rejects_invalid_filename(client: TestClient, t
         expected_db_client_id,
     )
 
-    with patch.object(notes_router_module.DatabasePaths, "get_user_base_directory", return_value=tmp_path):
+    with patch.object(DatabasePaths, "get_user_base_directory", return_value=tmp_path):
         client.post(
             f"/api/v1/notes/{note_id_val}/attachments",
             files={"file": ("diagram.png", b"image-bytes", "image/png")},

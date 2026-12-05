@@ -20,6 +20,7 @@ from tldw_Server_API.app.api.v1.endpoints import web_clipper as web_clipper_endp
 from tldw_Server_API.app.api.v1.schemas.web_clipper_schemas import WebClipperSaveRequest, WebClipperSaveResponse
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.Notes.legacy_attachment_source import LegacyAttachmentSource
 from tldw_Server_API.app.core.Notes.organization_capture import stable_note_id
@@ -232,7 +233,7 @@ def test_web_clipper_save_retry_reuses_note_and_attachment(client_with_web_clipp
 
 def test_new_clipper_slot_preserves_simultaneous_manual_upload(client_with_web_clipper_db, monkeypatch, tmp_path):
     client = client_with_web_clipper_db
-    monkeypatch.setattr(notes_endpoint.DatabasePaths, "get_user_base_directory", lambda _owner: tmp_path)
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _owner: tmp_path)
     client.app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
     request = _save_payload(clip_id="slot", destination_mode="note")
     first = client.post("/api/v1/web-clipper/save", json=request)
@@ -283,7 +284,7 @@ def test_new_clipper_slot_preserves_simultaneous_manual_upload(client_with_web_c
 @pytest.fixture
 def mounted_attachment_namespace(client_with_web_clipper_db, monkeypatch, tmp_path):
     client = client_with_web_clipper_db
-    monkeypatch.setattr(notes_endpoint.DatabasePaths, "get_user_base_directory", lambda _owner: tmp_path)
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _owner: tmp_path)
     client.app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
     request = _save_payload(clip_id="namespace", destination_mode="note", include_attachment=True)
     response = client.post("/api/v1/web-clipper/save", json=request)
