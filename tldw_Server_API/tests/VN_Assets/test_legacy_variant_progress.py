@@ -430,3 +430,152 @@ async def test_concurrent_render_metadata_follows_the_registered_file(
         (128, 192, "registered-model") if tagged else (None, None, None)
     )
     assert service.repo.get_batch(batch.batch_id)["completed_count"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["inflight", "redelivery"])
+async def test_inflated_pre_upgrade_completion_cleans_up_pending_sibling_without_leaking_quota(
+    mode,
+    service,
+    pack_with_slots,
+    tmp_path,
+    monkeypatch,
+):
+    storage = ChargedStorage(tmp_path)
+    monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", staticmethod(lambda _user_id: tmp_path))
+    sibling_result: dict | None = None
+    first_item_id: int | None = None
+    worker_ref: dict[str, VNAssetGenerationWorker] = {}
+    sibling_job: dict = {}
+
+    async def save_with_competing_completion(**kwargs):
+        nonlocal first_item_id, sibling_result
+        record = await storage(**kwargs)
+        if first_item_id is None:
+            first_item_id = kwargs["item_id"]
+            if mode == "inflight":
+                sibling_result = await worker_ref["worker"].handle_job_async(sibling_job["job"])
+            else:
+                raise asyncio.CancelledError
+        return record
+
+    batch, worker, first, sibling, _ = await leased_variants(
+        service, pack_with_slots, tmp_path, FakeImageAdapter(), save_with_competing_completion
+    )
+    worker_ref["worker"] = worker
+    sibling_job["job"] = sibling
+    worker.generated_files_repo = storage
+    worker.unregister_generated_file = storage.unregister
+    # Simulate an inflated pre-upgrade completed_count so the sibling finishes the batch at 2/2.
+    service.repo.update_batch(batch.batch_id, {"completed_count": 1})
+
+    if mode == "inflight":
+        with pytest.raises(VNAssetGenerationError, match="vn_asset_batch_terminal"):
+            await worker.handle_job_async(first)
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await worker.handle_job_async(first)
+        sibling_result = await worker.handle_job_async(sibling)
+        assert service.repo.count_items_for_generation(pack_with_slots.id) == 1
+        with pytest.raises(VNAssetGenerationError, match="vn_asset_batch_terminal"):
+            await worker.handle_job_async(first)
+
+    assert sibling_result is not None
+    kept_bytes = (tmp_path / f"generated-{sibling_result['item_id']}.png").read_bytes()
+    assert await worker.handle_job_async(sibling) == sibling_result
+    stored = service.repo.get_batch(batch.batch_id)
+    assert (stored["status"], stored["completed_count"], stored["failed_count"]) == ("completed", 2, 0)
+    assert storage.usage == len(kept_bytes) and len(storage.removed) == 1
+    assert len(service.repo.list_items(pack_with_slots.id)) == 1
+    assert service.repo.count_items_for_generation(pack_with_slots.id) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [True, False])
+async def test_legacy_non_vn_publication_error_cleans_up_only_when_cancelled(
+    cancelled,
+    service,
+    pack_with_slots,
+    tmp_path,
+    monkeypatch,
+):
+    adapter, storage = FakeImageAdapter(), ChargedStorage(tmp_path)
+    monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", staticmethod(lambda _user_id: tmp_path))
+    batch, worker, first, _, _ = await leased_variants(service, pack_with_slots, tmp_path, adapter, storage)
+    worker.generated_files_repo = storage
+    worker.unregister_generated_file = storage.unregister
+    assert int(first.get("retry_count") or 0) < int(first.get("max_retries") or 0)
+    original_publish = service.repo.record_batch_variant_success
+
+    def fail_publish(*args, **kwargs):
+        if cancelled:
+            service.cancel_generation(pack_with_slots.id)
+        raise RuntimeError("transient_publication_error")
+
+    monkeypatch.setattr(service.repo, "record_batch_variant_success", fail_publish)
+    with pytest.raises(RuntimeError, match="transient_publication_error"):
+        await worker.handle_job_async(first)
+
+    if cancelled:
+        assert storage.usage == 0 and len(storage.removed) == 1
+        assert service.repo.list_items(pack_with_slots.id) == []
+        assert service.repo.get_batch(batch.batch_id)["status"] == "cancelled"
+    else:
+        assert storage.usage > 0 and storage.removed == []
+        monkeypatch.setattr(service.repo, "record_batch_variant_success", original_publish)
+        result = await worker.handle_job_async(first)
+        assert len(adapter.requests) == 1
+        assert len(service.repo.list_items(pack_with_slots.id)) == 1
+        assert service.repo.get_item(result["item_id"])["generated_file_id"] == result["generated_file_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire_at", ["entry", "before_generate"])
+async def test_superseded_legacy_leased_delivery_fails_fast_without_slot_mutation_or_generation(
+    expire_at,
+    service,
+    pack_with_slots,
+    tmp_path,
+    monkeypatch,
+):
+    adapter, saver = FakeImageAdapter(), RecordingVNSaver()
+    batch, worker, first, _, queue = await leased_variants(service, pack_with_slots, tmp_path, adapter, saver)
+    jobs = worker.jobs_manager
+    slot_id = first["payload"]["slot_id"]
+    slot_before = service.repo.get_slot(slot_id)
+    replacement_holder: dict[str, dict] = {}
+
+    def hand_off_lease():
+        assert jobs.release_job(first["id"], worker_id="worker-a", lease_id=first["lease_id"], enforce=True)
+        replacement = jobs.acquire_next_job(**queue, worker_id="replacement")
+        assert replacement["id"] == first["id"] and replacement["lease_id"] != first["lease_id"]
+        replacement_holder["job"] = replacement
+
+    if expire_at == "entry":
+        hand_off_lease()
+    else:
+        original_get_adapter = worker.image_registry.get_adapter
+        handed_off = False
+
+        def expire_before_generate(backend: str | None):
+            nonlocal handed_off
+            if not handed_off:
+                handed_off = True
+                hand_off_lease()
+            return original_get_adapter(backend)
+
+        monkeypatch.setattr(worker.image_registry, "get_adapter", expire_before_generate)
+
+    with pytest.raises(VNAssetGenerationError, match="vn_asset_job_lease_lost") as caught:
+        await worker.handle_job_async(first)
+    assert caught.value.retryable is True
+    assert adapter.requests == [] and saver.calls == []
+    if expire_at == "entry":
+        assert service.repo.get_slot(slot_id) == slot_before
+    assert service.repo.get_batch(batch.batch_id)["failed_count"] == 0
+    assert service.repo.list_items(pack_with_slots.id) == []
+
+    result = await worker.handle_job_async(replacement_holder["job"])
+    assert len(adapter.requests) == 1 and len(saver.calls) == 1
+    assert service.repo.get_batch(batch.batch_id)["completed_count"] == 1
+    assert service.repo.get_item(result["item_id"])["generated_file_id"] == result["generated_file_id"]
