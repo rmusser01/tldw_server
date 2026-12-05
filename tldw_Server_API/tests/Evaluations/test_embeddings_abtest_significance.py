@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.DB_Management.Evaluations_DB import (
     _normalize_sqlalchemy_postgres_url,
 )
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_service as service
+from tldw_Server_API.app.core.Evaluations import unified_evaluation_service
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_repository import (
     EmbeddingABTestRepository,
     EmbeddingsABTestStore,
@@ -109,13 +110,10 @@ def test_all_paired_metrics_skip_absent_values_and_calculate_each_pair_once(eval
         service.compute_significance(evaluation_db, test_id, "misspelled")
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize("evaluation_db", ["sqlite-repo", "sqlite-legacy"], indirect=True)
-def test_sqlite_significance_reads_only_the_metric_projection(evaluation_db, monkeypatch):
-    test_id, _ = _seed(evaluation_db)
-    seen = []
-    batch_sizes = []
-    monkeypatch.setattr(service, "_SIGNIFICANCE_BATCH_SIZE", 2, raising=False)
+@contextmanager
+def _trace_sqlite_reads(evaluation_db, monkeypatch):
+    seen: list[str] = []
+    batch_sizes: list[int | None] = []
     connect = evaluation_db.get_connection
 
     @contextmanager
@@ -136,9 +134,18 @@ def test_sqlite_significance_reads_only_the_metric_projection(evaluation_db, mon
     monkeypatch.setattr(evaluation_db, "get_connection", traced)
     event.listen(Engine, "before_cursor_execute", trace)
     try:
-        service.compute_significance(evaluation_db, test_id)
+        yield seen, batch_sizes
     finally:
         event.remove(Engine, "before_cursor_execute", trace)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("evaluation_db", ["sqlite-repo", "sqlite-legacy"], indirect=True)
+def test_sqlite_significance_reads_only_the_metric_projection(evaluation_db, monkeypatch):
+    test_id, _ = _seed(evaluation_db)
+    monkeypatch.setattr(service, "_SIGNIFICANCE_BATCH_SIZE", 2, raising=False)
+    with _trace_sqlite_reads(evaluation_db, monkeypatch) as (seen, batch_sizes):
+        service.compute_significance(evaluation_db, test_id)
     metric_reads = [s.lower() for s in seen if "embedding_abtest_results" in s.lower()]
     assert metric_reads  # nosec B101
     assert batch_sizes and set(batch_sizes) == {2}  # nosec B101
@@ -147,7 +154,7 @@ def test_sqlite_significance_reads_only_the_metric_projection(evaluation_db, mon
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_run_stats_and_mounted_significance_honor_owner_and_metric(evaluation_db, monkeypatch):
+async def test_run_abtest_full_persists_paired_significance(evaluation_db, monkeypatch):
     db = evaluation_db
     test_id, (a, b, _) = _seed(db)
     cfg = EmbeddingsABTestConfig.model_validate(
@@ -172,12 +179,20 @@ async def test_run_stats_and_mounted_significance_honor_owner_and_metric(evaluat
         stats = json.loads(stats)
     assert saved["status"] == "completed"  # nosec B101
     assert stats["significance"][a][b] == 0.125  # nosec B101
+    assert stats["significance"] == service.compute_significance(db, test_id)  # nosec B101
+
+
+@pytest.mark.integration
+def test_mounted_significance_endpoint_honors_owner_and_metric(evaluation_db, monkeypatch):
+    db = evaluation_db
+    test_id, (a, b, _) = _seed(db)
+    expected = service.compute_significance(db, test_id)
 
     def user(request: Request):
         return SimpleNamespace(id_str=request.headers["X-Test-Owner"])
 
     monkeypatch.setattr(
-        endpoint._unified_evaluation_service,
+        unified_evaluation_service,
         "get_unified_evaluation_service_for_user",
         lambda _scope: SimpleNamespace(db=db),
     )
@@ -192,7 +207,7 @@ async def test_run_stats_and_mounted_significance_honor_owner_and_metric(evaluat
     )
     url = f"/api/v1/evaluations/embeddings/abtest/{test_id}/significance"
     with TestClient(app, headers={"X-Test-Owner": "alice"}) as client:
-        assert client.get(url).json() == stats["significance"]  # nosec B101
+        assert client.get(url).json() == expected  # nosec B101
         assert client.get(url, params={"metric": "mrr"}).json()[a][b] == 1.0  # nosec B101
         assert client.get(url, params={"metric": "latency_ms"}).status_code == 422  # nosec B101
         assert client.get(url, headers={"X-Test-Owner": "bob"}).status_code == 404  # nosec B101
