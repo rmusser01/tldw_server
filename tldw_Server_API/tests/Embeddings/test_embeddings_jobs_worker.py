@@ -771,8 +771,9 @@ async def test_main_loads_the_override_store_before_taking_jobs(authnz_users_db,
         def __init__(self, *_a, **_kw) -> None:
             pass
 
-        async def run(self, *, handler) -> None:
+        async def run(self, *, handler, on_failed=None, **_kwargs) -> None:
             assert handler is jobs_worker._handle_job
+            assert callable(on_failed)
             order.append("run")
 
     monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", lambda: _RecordingStore(order))
