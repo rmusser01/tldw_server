@@ -3780,6 +3780,16 @@ class MessageStore:
             logger.error("Database error counting messages for conversations: {}", e)
             raise
 
+    def get_recent_tagging_messages(self, conversation_id: str, limit: int) -> list[dict[str, str]]:
+        """Read the newest live message IDs and text in deterministic newest-first order."""
+        rows = self._ctx.execute_query(
+            "SELECT m.id, m.content FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+            "WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE "
+            "ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?",
+            (conversation_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def get_latest_message_for_conversation(self, conversation_id: str) -> dict[str, Any] | None:
         """Fetch the most recent non-deleted message for a conversation."""
         query = (
