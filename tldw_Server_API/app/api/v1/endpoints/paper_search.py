@@ -76,18 +76,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
 from tldw_Server_API.app.core.exceptions import DownloadError, EgressPolicyError, NetworkError, RetryExhaustedError
-from tldw_Server_API.app.core.http_client import (
-    RetryPolicy as _RetryPolicy,
-)
-from tldw_Server_API.app.core.http_client import (
-    adownload as _http_adownload,
-)
-from tldw_Server_API.app.core.http_client import (
-    afetch as _http_afetch,
-)
-from tldw_Server_API.app.core.http_client import (
-    create_client as _create_http_client,
-)
+from tldw_Server_API.app.core import http_client as _http_client
 from tldw_Server_API.app.core.Third_Party import PMC_OA as PMC_OA
 from tldw_Server_API.app.core.Third_Party import PMC_OAI as PMC_OAI
 from tldw_Server_API.app.core.Third_Party import Arxiv as Arxiv
@@ -262,7 +251,7 @@ async def _download_pdf_bytes(
     try:
         _hdrs = dict(headers or {})
         _hdrs.setdefault("Range", "bytes=0-0")
-        r = await _http_afetch(method="GET", url=url, headers=_hdrs, timeout=timeout)
+        r = await _http_client.afetch(method="GET", url=url, headers=_hdrs, timeout=timeout)
         try:
             ctype = (r.headers.get("content-type") or "").lower()
         finally:
@@ -282,7 +271,13 @@ async def _download_pdf_bytes(
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
         dest_path = Path(tmp.name)
     try:
-        await _http_adownload(url=url, dest=dest_path, headers=headers or {}, timeout=timeout, retry=_RetryPolicy())
+        await _http_client.adownload(
+            url=url,
+            dest=dest_path,
+            headers=headers or {},
+            timeout=timeout,
+            retry=_http_client.RetryPolicy(),
+        )
         data = dest_path.read_bytes()
         if not data:
             raise HTTPException(status_code=502, detail="PDF download returned empty content")
@@ -1051,7 +1046,7 @@ def _http_session():
 
     Uses the shared http_client factory (trust_env=False) and sets basic headers.
     """
-    client = _create_http_client(timeout=30)
+    client = _http_client.create_client(timeout=30)
     with contextlib.suppress(_PAPER_SEARCH_NONCRITICAL_EXCEPTIONS):
         client.headers.update({"Accept-Encoding": "gzip, deflate"})
     return client
@@ -3082,6 +3077,342 @@ async def ingest_by_doi(
         raise HTTPException(status_code=500, detail="OA ingest by DOI failed") from e
 
 
+async def _check_batch_request_connected(request: Request) -> None:
+    if await request.is_disconnected():
+        raise HTTPException(status_code=499, detail="Paper ingestion cancelled")
+
+
+async def _parse_batch_pdf(
+    request: Request,
+    payload: IngestBatchRequest,
+    *,
+    file_bytes: bytes,
+    filename: str,
+    title: Optional[str],
+    author: Optional[str],
+    keywords: list[str],
+) -> dict:
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDFProcessingCancelled
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
+
+    await _check_batch_request_connected(request)
+    result = await process_pdf_task(
+        file_bytes=file_bytes,
+        filename=filename,
+        parser=payload.parser or "pymupdf4llm",
+        title_override=title,
+        author_override=author,
+        keywords=keywords,
+        perform_chunking=payload.perform_chunking,
+        enable_ocr=payload.enable_ocr or None,
+        ocr_backend=payload.ocr_backend or None,
+        ocr_lang=payload.ocr_lang or None,
+        chunk_method=payload.chunk_method,
+        max_chunk_size=payload.chunk_size,
+        chunk_overlap=payload.chunk_overlap,
+        perform_analysis=payload.perform_analysis,
+        api_name=payload.api_name,
+        custom_prompt=payload.custom_prompt,
+        system_prompt=payload.system_prompt,
+        summarize_recursively=False,
+        ocr_dpi=payload.ocr_dpi,
+        ocr_mode=payload.ocr_mode,
+        ocr_min_page_text_chars=payload.ocr_min_page_text_chars,
+        ocr_output_format=payload.ocr_output_format,
+        ocr_prompt_preset=payload.ocr_prompt_preset,
+    )
+    await _check_batch_request_connected(request)
+    if result.get("status") == "Cancelled":
+        raise PDFProcessingCancelled
+    if result.get("status") == "Error":
+        raise HTTPException(status_code=422, detail="PDF processing failed")
+    return result
+
+
+def _batch_chunk_options(payload: IngestBatchRequest) -> Optional[dict[str, Any]]:
+    if not payload.perform_chunking:
+        return None
+    return {
+        "method": payload.chunk_method or "sentences",
+        "max_size": payload.chunk_size,
+        "overlap": payload.chunk_overlap,
+    }
+
+
+def _build_batch_chunks_for_sql(
+    content_for_db: Optional[str],
+    payload: IngestBatchRequest,
+) -> Optional[list[dict[str, Any]]]:
+    if not (payload.perform_chunking and content_for_db):
+        return None
+    try:
+        from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
+
+        _ck = _Chunker()
+        _flat = _ck.chunk_text_hierarchical_flat(
+            content_for_db,
+            method=payload.chunk_method or "sentences",
+            max_size=payload.chunk_size,
+            overlap=payload.chunk_overlap,
+        )
+        _kind_map = {
+            "paragraph": "text",
+            "list_unordered": "list",
+            "list_ordered": "list",
+            "code_fence": "code",
+            "table_md": "table",
+            "header_line": "heading",
+            "header_atx": "heading",
+        }
+        chunks_for_sql = []
+        for _it in _flat:
+            _md = _it.get("metadata") or {}
+            _ctype = _kind_map.get(str(_md.get("paragraph_kind") or "").lower(), "text")
+            _small = {}
+            if _md.get("ancestry_titles"):
+                _small["ancestry_titles"] = _md.get("ancestry_titles")
+            if _md.get("section_path"):
+                _small["section_path"] = _md.get("section_path")
+            chunks_for_sql.append(
+                {
+                    "text": _it.get("text", ""),
+                    "start_char": _md.get("start_offset"),
+                    "end_char": _md.get("end_offset"),
+                    "chunk_type": _ctype,
+                    "metadata": _small,
+                }
+            )
+        return chunks_for_sql
+    except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
+        return None
+
+
+async def _process_batch_ingest_item(
+    it: dict,
+    payload: IngestBatchRequest,
+    request: Request,
+    db: MediaDbSession,
+    loop: asyncio.AbstractEventLoop,
+) -> IngestBatchResultItem:
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDFProcessingCancelled
+
+    doi = it.get("doi")
+    pdf_url = it.get("pdf_url")
+    pmcid = it.get("pmcid") or it.get("PMCID")
+    arxiv_id = it.get("arxiv_id") or it.get("arXiv") or it.get("ArXiv")
+    title = it.get("title")
+    author = it.get("author")
+    kw_list = it.get("keywords") or []
+    chunk_options = _batch_chunk_options(payload)
+    try:
+        # 1) Direct pdf_url path
+        if pdf_url:
+            content = await _download_pdf_bytes(pdf_url)
+            result = await _parse_batch_pdf(
+                request,
+                payload,
+                file_bytes=content,
+                filename=(title or doi or arxiv_id or pmcid or "document").replace("/", "_") + ".pdf",
+                title=title,
+                author=author,
+                keywords=kw_list,
+            )
+            content_for_db = result.get("transcript") or result.get("content") or result.get("text")
+            analysis_for_db = result.get("summary") or result.get("analysis")
+            meta = result.get("metadata") or {}
+            title_for_db = title or meta.get("title") or (doi or arxiv_id or pmcid or "Document")
+            author_for_db = author or meta.get("author")
+            chunks_for_sql = _build_batch_chunks_for_sql(content_for_db, payload)
+            smj = json.dumps(
+                {"provider": "batch", "doi": doi, "pdf_url": pdf_url, "pmcid": pmcid, "arxiv_id": arxiv_id},
+                ensure_ascii=False,
+            )
+            media_id, media_uuid, _msg = await loop.run_in_executor(
+                None,
+                lambda: _ingest_paper_search_media(
+                    media_db=db,
+                    url=f"{('doi:' + doi) if doi else ('arxiv:' + arxiv_id) if arxiv_id else ('pmcid:' + pmcid) if pmcid else (pdf_url or 'unknown')}",
+                    title=title_for_db,
+                    media_type="pdf",
+                    content=content_for_db,
+                    keywords=kw_list or [],
+                    prompt=payload.custom_prompt,
+                    analysis_content=analysis_for_db,
+                    safe_metadata=smj,
+                    transcription_model="Imported",
+                    author=author_for_db,
+                    overwrite=False,
+                    chunk_options=chunk_options,
+                    chunks=chunks_for_sql,
+                ),
+            )
+            return IngestBatchResultItem(
+                doi=doi, pdf_url=pdf_url, pmcid=pmcid, arxiv_id=arxiv_id,
+                success=True, media_id=media_id, media_uuid=media_uuid,
+            )
+
+        # 2) PMCID path (PMC OA)
+        if pmcid and not pdf_url:
+            pmcid_norm = str(pmcid).strip()
+            if not pmcid_norm.upper().startswith("PMC"):
+                pmcid_norm = f"PMC{pmcid_norm}"
+            content, filename, d_err = await loop.run_in_executor(None, PMC_OA.download_pmc_pdf, pmcid_norm)
+            if d_err:
+                return IngestBatchResultItem(pmcid=pmcid_norm, success=False, error="PMC download failed")
+            if not content:
+                return IngestBatchResultItem(pmcid=pmcid_norm, success=False, error="PMC download returned empty content")
+            result = await _parse_batch_pdf(
+                request,
+                payload,
+                file_bytes=content,
+                filename=filename or f"{pmcid_norm}.pdf",
+                title=title,
+                author=author,
+                keywords=kw_list,
+            )
+            content_for_db = result.get("transcript") or result.get("content") or result.get("text")
+            analysis_for_db = result.get("summary") or result.get("analysis")
+            meta = result.get("metadata") or {}
+            title_for_db = title or meta.get("title") or pmcid_norm
+            author_for_db = author or meta.get("author")
+            chunks_for_sql = _build_batch_chunks_for_sql(content_for_db, payload)
+            smj = json.dumps({"provider": "batch", "pmcid": pmcid_norm}, ensure_ascii=False)
+            media_id, media_uuid, _msg = await loop.run_in_executor(
+                None,
+                lambda: _ingest_paper_search_media(
+                    media_db=db,
+                    url=f"pmcid:{pmcid_norm}",
+                    title=title_for_db,
+                    media_type="pdf",
+                    content=content_for_db,
+                    keywords=kw_list or [],
+                    prompt=payload.custom_prompt,
+                    analysis_content=analysis_for_db,
+                    safe_metadata=smj,
+                    transcription_model="Imported",
+                    author=author_for_db,
+                    overwrite=False,
+                    chunk_options=chunk_options,
+                    chunks=chunks_for_sql,
+                ),
+            )
+            return IngestBatchResultItem(pmcid=pmcid_norm, success=True, media_id=media_id, media_uuid=media_uuid)
+
+        # 3) arXiv path
+        if arxiv_id and not pdf_url:
+            meta, pdf_guess = await _arxiv_ingest_metadata(arxiv_id)
+            content = await _download_pdf_bytes(pdf_guess)
+            result = await _parse_batch_pdf(
+                request,
+                payload,
+                file_bytes=content,
+                filename=f"{arxiv_id}.pdf",
+                title=title,
+                author=author,
+                keywords=kw_list,
+            )
+            content_for_db = result.get("transcript") or result.get("content") or result.get("text")
+            analysis_for_db = result.get("summary") or result.get("analysis")
+            meta_res = result.get("metadata") or {}
+            title_for_db = title or meta.get("title") or meta_res.get("title") or arxiv_id
+            author_for_db = author or meta_res.get("author") or meta.get("authors")
+            chunks_for_sql = _build_batch_chunks_for_sql(content_for_db, payload)
+            smj = json.dumps({"provider": "batch", "arxiv_id": arxiv_id, "pdf_url": pdf_guess}, ensure_ascii=False)
+            media_id, media_uuid, _msg = await loop.run_in_executor(
+                None,
+                lambda: _ingest_paper_search_media(
+                    media_db=db,
+                    url=f"arxiv:{arxiv_id}",
+                    title=title_for_db,
+                    media_type="pdf",
+                    content=content_for_db,
+                    keywords=kw_list or [],
+                    prompt=payload.custom_prompt,
+                    analysis_content=analysis_for_db,
+                    safe_metadata=smj,
+                    transcription_model="Imported",
+                    author=author_for_db,
+                    overwrite=False,
+                    chunk_options=chunk_options,
+                    chunks=chunks_for_sql,
+                ),
+            )
+            return IngestBatchResultItem(arxiv_id=arxiv_id, success=True, media_id=media_id, media_uuid=media_uuid)
+
+        # 4) DOI path via Unpaywall
+        if not pdf_url and doi:
+            pdf_url, err = await loop.run_in_executor(None, Unpaywall.resolve_oa_pdf, doi)
+            if err:
+                return IngestBatchResultItem(
+                    doi=doi, pdf_url=None, pmcid=pmcid, arxiv_id=arxiv_id,
+                    success=False, error="DOI resolution failed",
+                )
+        if not pdf_url:
+            return IngestBatchResultItem(
+                doi=doi, pdf_url=None, pmcid=pmcid, arxiv_id=arxiv_id,
+                success=False, error="DOI resolution returned no PDF URL",
+            )
+        content = await _download_pdf_bytes(pdf_url)
+        result = await _parse_batch_pdf(
+            request,
+            payload,
+            file_bytes=content,
+            filename=(title or doi or "document").replace("/", "_") + ".pdf",
+            title=title,
+            author=author,
+            keywords=kw_list,
+        )
+        content_for_db = None
+        analysis_for_db = None
+        smj = {"provider": "batch", "doi": doi, "pdf_url": pdf_url}
+        try:
+            if result.get("chunks"):
+                content_for_db = "\n\n".join([ch.get("text", "") for ch in result.get("chunks", [])])
+            else:
+                content_for_db = result.get("text") or None
+            analysis_for_db = result.get("analysis") or None
+        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
+            pass
+        title_for_db = title or doi or (pdf_url.split("/")[-1] if pdf_url else "Document")
+        author_for_db = author or None
+        media_id, media_uuid, _msg = await loop.run_in_executor(
+            None,
+            lambda: _ingest_paper_search_media(
+                media_db=db,
+                url=f"doi:{doi}" if doi else pdf_url,
+                title=title_for_db,
+                media_type="pdf",
+                content=content_for_db,
+                keywords=kw_list,
+                prompt=payload.custom_prompt,
+                analysis_content=analysis_for_db,
+                safe_metadata=smj,
+                transcription_model="Imported",
+                author=author_for_db,
+                overwrite=False,
+                chunk_options=chunk_options,
+                chunks=None,
+            ),
+        )
+        return IngestBatchResultItem(
+            doi=doi, pdf_url=pdf_url, pmcid=pmcid, arxiv_id=arxiv_id,
+            success=True, media_id=media_id, media_uuid=media_uuid,
+        )
+    except PDFProcessingCancelled:
+        raise HTTPException(status_code=499, detail="Paper ingestion cancelled") from None
+    except _BATCH_ITEM_ERRORS as exc:
+        if isinstance(exc, StarletteHTTPException) and exc.status_code == 499:
+            raise HTTPException(status_code=499, detail="Paper ingestion cancelled") from None
+        logger.warning("Paper batch item failed ({})", type(exc).__name__)
+        return IngestBatchResultItem(
+            doi=doi,
+            pmcid=pmcid,
+            arxiv_id=arxiv_id,
+            success=False,
+            error="Paper ingestion failed",
+        )
+
+
 @router.post(
     "/ingest/batch",
     response_model=IngestBatchResponse,
@@ -3095,417 +3426,9 @@ async def ingest_batch(
 ):
     loop = asyncio.get_running_loop()
     results: list[IngestBatchResultItem] = []
-    # Local import for processing
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDFProcessingCancelled
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
-
-    async def _check_connected() -> None:
-        if await request.is_disconnected():
-            raise HTTPException(status_code=499, detail="Paper ingestion cancelled")
-
-    async def _parse_pdf(**kwargs: Any) -> dict:
-        await _check_connected()
-        result = await process_pdf_task(**kwargs)
-        await _check_connected()
-        if result.get("status") == "Cancelled":
-            raise PDFProcessingCancelled
-        if result.get("status") == "Error":
-            raise HTTPException(status_code=422, detail="PDF processing failed")
-        return result
-
-    async def _process_one(it: dict) -> IngestBatchResultItem:
-        doi = it.get("doi")
-        pdf_url = it.get("pdf_url")
-        pmcid = it.get("pmcid") or it.get("PMCID")
-        arxiv_id = it.get("arxiv_id") or it.get("arXiv") or it.get("ArXiv")
-        title = it.get("title")
-        author = it.get("author")
-        kw_list = it.get("keywords") or []
-        try:
-            # 1) Direct pdf_url path
-            if pdf_url:
-                content = await _download_pdf_bytes(pdf_url)
-                result = await _parse_pdf(
-                    file_bytes=content,
-                    filename=(title or doi or arxiv_id or pmcid or "document").replace('/', '_') + ".pdf",
-                    parser=payload.parser or "pymupdf4llm",
-                    title_override=title,
-                    author_override=author,
-                    keywords=kw_list,
-                    perform_chunking=payload.perform_chunking,
-                    enable_ocr=payload.enable_ocr or None,
-                    ocr_backend=payload.ocr_backend or None,
-                    ocr_lang=payload.ocr_lang or None,
-                    chunk_method=payload.chunk_method,
-                    max_chunk_size=payload.chunk_size,
-                    chunk_overlap=payload.chunk_overlap,
-                    perform_analysis=payload.perform_analysis,
-                    api_name=payload.api_name,
-                    custom_prompt=payload.custom_prompt,
-                    system_prompt=payload.system_prompt,
-                    summarize_recursively=False,
-                    ocr_dpi=payload.ocr_dpi,
-                    ocr_mode=payload.ocr_mode,
-                    ocr_min_page_text_chars=payload.ocr_min_page_text_chars,
-                    ocr_output_format=payload.ocr_output_format,
-                    ocr_prompt_preset=payload.ocr_prompt_preset,
-                )
-                content_for_db = result.get("transcript") or result.get("content") or result.get("text")
-                analysis_for_db = result.get("summary") or result.get("analysis")
-                meta = result.get("metadata") or {}
-                title_for_db = title or meta.get("title") or (doi or arxiv_id or pmcid or "Document")
-                author_for_db = author or meta.get("author")
-                # Prepare chunks (optional)
-                chunks_for_sql = None
-                try:
-                    if payload.perform_chunking and content_for_db:
-                        from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                        _ck = _Chunker()
-                        _flat = _ck.chunk_text_hierarchical_flat(
-                            content_for_db,
-                            method=payload.chunk_method or "sentences",
-                            max_size=payload.chunk_size,
-                            overlap=payload.chunk_overlap,
-                        )
-                        _kind_map = {
-                            'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                            'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                        }
-                        chunks_for_sql = []
-                        for _it in _flat:
-                            _md = _it.get('metadata') or {}
-                            _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                            _small = {}
-                            if _md.get('ancestry_titles'):
-                                _small['ancestry_titles'] = _md.get('ancestry_titles')
-                            if _md.get('section_path'):
-                                _small['section_path'] = _md.get('section_path')
-                            chunks_for_sql.append({
-                                'text': _it.get('text',''),
-                                'start_char': _md.get('start_offset'),
-                                'end_char': _md.get('end_offset'),
-                                'chunk_type': _ctype,
-                                'metadata': _small,
-                            })
-                except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                    chunks_for_sql = None
-                import json as _json
-                smj = _json.dumps({"provider": "batch", "doi": doi, "pdf_url": pdf_url, "pmcid": pmcid, "arxiv_id": arxiv_id}, ensure_ascii=False)
-                media_id, media_uuid, msg = await loop.run_in_executor(
-                    None,
-                    lambda: _ingest_paper_search_media(
-                        media_db=db,
-                        url=f"{('doi:'+doi) if doi else ('arxiv:'+arxiv_id) if arxiv_id else ('pmcid:'+pmcid) if pmcid else (pdf_url or 'unknown')}",
-                        title=title_for_db,
-                        media_type="pdf",
-                        content=content_for_db,
-                        keywords=kw_list or [],
-                        prompt=payload.custom_prompt,
-                        analysis_content=analysis_for_db,
-                        safe_metadata=smj,
-                        transcription_model='Imported',
-                        author=author_for_db,
-                        overwrite=False,
-                        chunk_options={"method": payload.chunk_method or "sentences", "max_size": payload.chunk_size, "overlap": payload.chunk_overlap} if payload.perform_chunking else None,
-                        chunks=chunks_for_sql,
-                    )
-                )
-                return IngestBatchResultItem(doi=doi, pdf_url=pdf_url, pmcid=pmcid, arxiv_id=arxiv_id, success=True, media_id=media_id, media_uuid=media_uuid)
-
-            # 2) PMCID path (PMC OA)
-            if pmcid and not pdf_url:
-                pmcid_norm = str(pmcid).strip()
-                if not pmcid_norm.upper().startswith('PMC'):
-                    pmcid_norm = f"PMC{pmcid_norm}"
-                content, filename, d_err = await loop.run_in_executor(None, PMC_OA.download_pmc_pdf, pmcid_norm)
-                if d_err:
-                    return IngestBatchResultItem(
-                        pmcid=pmcid_norm,
-                        success=False,
-                        error="PMC download failed",
-                    )
-                if not content:
-                    return IngestBatchResultItem(
-                        pmcid=pmcid_norm,
-                        success=False,
-                        error="PMC download returned empty content",
-                    )
-                result = await _parse_pdf(
-                    file_bytes=content,
-                    filename=filename or f"{pmcid_norm}.pdf",
-                    parser=payload.parser or "pymupdf4llm",
-                    title_override=title,
-                    author_override=author,
-                    keywords=kw_list,
-                    perform_chunking=payload.perform_chunking,
-                    enable_ocr=payload.enable_ocr or None,
-                    ocr_backend=payload.ocr_backend or None,
-                    ocr_lang=payload.ocr_lang or None,
-                    chunk_method=payload.chunk_method,
-                    max_chunk_size=payload.chunk_size,
-                    chunk_overlap=payload.chunk_overlap,
-                    perform_analysis=payload.perform_analysis,
-                    api_name=payload.api_name,
-                    custom_prompt=payload.custom_prompt,
-                    system_prompt=payload.system_prompt,
-                    summarize_recursively=False,
-                    ocr_dpi=payload.ocr_dpi,
-                    ocr_mode=payload.ocr_mode,
-                    ocr_min_page_text_chars=payload.ocr_min_page_text_chars,
-                    ocr_output_format=payload.ocr_output_format,
-                    ocr_prompt_preset=payload.ocr_prompt_preset,
-                )
-                content_for_db = result.get('transcript') or result.get('content') or result.get('text')
-                analysis_for_db = result.get('summary') or result.get('analysis')
-                meta = result.get('metadata') or {}
-                title_for_db = title or meta.get('title') or pmcid_norm
-                author_for_db = author or meta.get('author')
-                # Chunks
-                chunks_for_sql = None
-                try:
-                    if payload.perform_chunking and content_for_db:
-                        from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                        _ck = _Chunker()
-                        _flat = _ck.chunk_text_hierarchical_flat(
-                            content_for_db,
-                            method=payload.chunk_method or "sentences",
-                            max_size=payload.chunk_size,
-                            overlap=payload.chunk_overlap,
-                        )
-                        _kind_map = {
-                            'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                            'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                        }
-                        chunks_for_sql = []
-                        for _it in _flat:
-                            _md = _it.get('metadata') or {}
-                            _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                            _small = {}
-                            if _md.get('ancestry_titles'):
-                                _small['ancestry_titles'] = _md.get('ancestry_titles')
-                            if _md.get('section_path'):
-                                _small['section_path'] = _md.get('section_path')
-                            chunks_for_sql.append({
-                                'text': _it.get('text',''),
-                                'start_char': _md.get('start_offset'),
-                                'end_char': _md.get('end_offset'),
-                                'chunk_type': _ctype,
-                                'metadata': _small,
-                            })
-                except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                    chunks_for_sql = None
-                import json as _json
-                smj = _json.dumps({"provider": "batch", "pmcid": pmcid_norm}, ensure_ascii=False)
-                media_id, media_uuid, msg = await loop.run_in_executor(
-                    None,
-                    lambda: _ingest_paper_search_media(
-                        media_db=db,
-                        url=f"pmcid:{pmcid_norm}",
-                        title=title_for_db,
-                        media_type="pdf",
-                        content=content_for_db,
-                        keywords=kw_list or [],
-                        prompt=payload.custom_prompt,
-                        analysis_content=analysis_for_db,
-                        safe_metadata=smj,
-                        transcription_model='Imported',
-                        author=author_for_db,
-                        overwrite=False,
-                        chunk_options={"method": payload.chunk_method or "sentences", "max_size": payload.chunk_size, "overlap": payload.chunk_overlap} if payload.perform_chunking else None,
-                        chunks=chunks_for_sql,
-                    )
-                )
-                return IngestBatchResultItem(pmcid=pmcid_norm, success=True, media_id=media_id, media_uuid=media_uuid)
-
-            # 3) arXiv path
-            if arxiv_id and not pdf_url:
-                meta, pdf_guess = await _arxiv_ingest_metadata(arxiv_id)
-                content = await _download_pdf_bytes(pdf_guess)
-                result = await _parse_pdf(
-                    file_bytes=content,
-                    filename=f"{arxiv_id}.pdf",
-                    parser=payload.parser or "pymupdf4llm",
-                    title_override=title,
-                    author_override=author,
-                    keywords=kw_list,
-                    perform_chunking=payload.perform_chunking,
-                    enable_ocr=payload.enable_ocr or None,
-                    ocr_backend=payload.ocr_backend or None,
-                    ocr_lang=payload.ocr_lang or None,
-                    chunk_method=payload.chunk_method,
-                    max_chunk_size=payload.chunk_size,
-                    chunk_overlap=payload.chunk_overlap,
-                    perform_analysis=payload.perform_analysis,
-                    api_name=payload.api_name,
-                    custom_prompt=payload.custom_prompt,
-                    system_prompt=payload.system_prompt,
-                    summarize_recursively=False,
-                    ocr_dpi=payload.ocr_dpi,
-                    ocr_mode=payload.ocr_mode,
-                    ocr_min_page_text_chars=payload.ocr_min_page_text_chars,
-                    ocr_output_format=payload.ocr_output_format,
-                    ocr_prompt_preset=payload.ocr_prompt_preset,
-                )
-                content_for_db = result.get('transcript') or result.get('content') or result.get('text')
-                analysis_for_db = result.get('summary') or result.get('analysis')
-                meta_res = result.get('metadata') or {}
-                title_for_db = title or meta.get('title') or meta_res.get('title') or arxiv_id
-                author_for_db = author or meta_res.get('author') or meta.get('authors')
-                chunks_for_sql = None
-                try:
-                    if payload.perform_chunking and content_for_db:
-                        from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                        _ck = _Chunker()
-                        _flat = _ck.chunk_text_hierarchical_flat(
-                            content_for_db,
-                            method=payload.chunk_method or "sentences",
-                            max_size=payload.chunk_size,
-                            overlap=payload.chunk_overlap,
-                        )
-                        _kind_map = {
-                            'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                            'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                        }
-                        chunks_for_sql = []
-                        for _it in _flat:
-                            _md = _it.get('metadata') or {}
-                            _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                            _small = {}
-                            if _md.get('ancestry_titles'):
-                                _small['ancestry_titles'] = _md.get('ancestry_titles')
-                            if _md.get('section_path'):
-                                _small['section_path'] = _md.get('section_path')
-                            chunks_for_sql.append({
-                                'text': _it.get('text',''),
-                                'start_char': _md.get('start_offset'),
-                                'end_char': _md.get('end_offset'),
-                                'chunk_type': _ctype,
-                                'metadata': _small,
-                            })
-                except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                    chunks_for_sql = None
-                import json as _json
-                smj = _json.dumps({"provider": "batch", "arxiv_id": arxiv_id, "pdf_url": pdf_guess}, ensure_ascii=False)
-                media_id, media_uuid, msg = await loop.run_in_executor(
-                    None,
-                    lambda: _ingest_paper_search_media(
-                        media_db=db,
-                        url=f"arxiv:{arxiv_id}",
-                        title=title_for_db,
-                        media_type="pdf",
-                        content=content_for_db,
-                        keywords=kw_list or [],
-                        prompt=payload.custom_prompt,
-                        analysis_content=analysis_for_db,
-                        safe_metadata=smj,
-                        transcription_model='Imported',
-                        author=author_for_db,
-                        overwrite=False,
-                        chunk_options={"method": payload.chunk_method or "sentences", "max_size": payload.chunk_size, "overlap": payload.chunk_overlap} if payload.perform_chunking else None,
-                        chunks=chunks_for_sql,
-                    )
-                )
-                return IngestBatchResultItem(arxiv_id=arxiv_id, success=True, media_id=media_id, media_uuid=media_uuid)
-
-            # 4) DOI path via Unpaywall
-            if not pdf_url and doi:
-                _, err = (None, None)
-                pdf_url, err = await loop.run_in_executor(None, Unpaywall.resolve_oa_pdf, doi)
-                if err:
-                    return IngestBatchResultItem(
-                        doi=doi,
-                        pdf_url=None,
-                        pmcid=pmcid,
-                        arxiv_id=arxiv_id,
-                        success=False,
-                        error="DOI resolution failed",
-                    )
-            if not pdf_url:
-                return IngestBatchResultItem(
-                    doi=doi,
-                    pdf_url=None,
-                    pmcid=pmcid,
-                    arxiv_id=arxiv_id,
-                    success=False,
-                    error="DOI resolution returned no PDF URL",
-                )
-            # Download PDF
-            content = await _download_pdf_bytes(pdf_url)
-            # Process & persist
-            result = await _parse_pdf(
-                file_bytes=content,
-                filename=(title or doi or "document").replace('/', '_') + ".pdf",
-                parser=payload.parser or "pymupdf4llm",
-                title_override=title,
-                author_override=author,
-                keywords=kw_list,
-                perform_chunking=payload.perform_chunking,
-                enable_ocr=payload.enable_ocr or None,
-                ocr_backend=payload.ocr_backend or None,
-                ocr_lang=payload.ocr_lang or None,
-                chunk_method=payload.chunk_method,
-                max_chunk_size=payload.chunk_size,
-                chunk_overlap=payload.chunk_overlap,
-                perform_analysis=payload.perform_analysis,
-                api_name=payload.api_name,
-                custom_prompt=payload.custom_prompt,
-                system_prompt=payload.system_prompt,
-                summarize_recursively=False,
-                ocr_dpi=payload.ocr_dpi,
-                ocr_mode=payload.ocr_mode,
-                ocr_min_page_text_chars=payload.ocr_min_page_text_chars,
-                ocr_output_format=payload.ocr_output_format,
-                ocr_prompt_preset=payload.ocr_prompt_preset,
-            )
-            content_for_db = None
-            analysis_for_db = None
-            smj = {"provider": "batch", "doi": doi, "pdf_url": pdf_url}
-            try:
-                if result.get("chunks"):
-                    content_for_db = "\n\n".join([ch.get("text", "") for ch in result.get("chunks", [])])
-                else:
-                    content_for_db = result.get("text") or None
-                analysis_for_db = result.get("analysis") or None
-            except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                pass
-            title_for_db = title or doi or (pdf_url.split('/')[-1] if pdf_url else "Document")
-            author_for_db = author or None
-            media_id, media_uuid, msg = await loop.run_in_executor(
-                None,
-                lambda: _ingest_paper_search_media(
-                    media_db=db,
-                    url=f"doi:{doi}" if doi else pdf_url,
-                    title=title_for_db,
-                    media_type="pdf",
-                    content=content_for_db,
-                    keywords=kw_list,
-                    prompt=payload.custom_prompt,
-                    analysis_content=analysis_for_db,
-                    safe_metadata=smj,
-                    transcription_model='Imported',
-                    author=author_for_db,
-                    overwrite=False,
-                    chunk_options={"method": payload.chunk_method or "sentences", "max_size": payload.chunk_size, "overlap": payload.chunk_overlap} if payload.perform_chunking else None,
-                    chunks=None,
-                )
-            )
-            return IngestBatchResultItem(doi=doi, pdf_url=pdf_url, pmcid=pmcid, arxiv_id=arxiv_id, success=True, media_id=media_id, media_uuid=media_uuid)
-        except PDFProcessingCancelled:
-            raise HTTPException(status_code=499, detail="Paper ingestion cancelled") from None
-        except _BATCH_ITEM_ERRORS as exc:
-            if isinstance(exc, StarletteHTTPException) and exc.status_code == 499:
-                raise HTTPException(status_code=499, detail="Paper ingestion cancelled") from None
-            logger.warning("Paper batch item failed ({})", type(exc).__name__)
-            return IngestBatchResultItem(
-                doi=doi,
-                pmcid=pmcid,
-                arxiv_id=arxiv_id,
-                success=False,
-                error="Paper ingestion failed",
-            )
 
     for it in payload.items:
-        await _check_connected()
+        await _check_batch_request_connected(request)
         try:
             item_dict = model_dump_compat(it)
         except TypeError:
@@ -3513,7 +3436,7 @@ async def ingest_batch(
             if not isinstance(encoded_item, dict):
                 raise HTTPException(status_code=400, detail="Invalid batch ingest payload")  # noqa: B904
             item_dict = encoded_item
-        outcome = await _process_one(item_dict)
+        outcome = await _process_batch_ingest_item(item_dict, payload, request, db, loop)
         if not outcome.success or outcome.media_id is None or outcome.media_uuid is None:
             # Resolved PDF URLs can include private provider query parameters.
             outcome = IngestBatchResultItem(
