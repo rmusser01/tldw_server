@@ -622,6 +622,53 @@ def test_save_clip_truncates_visible_body_to_content_budget(clipper_db):
     assert len(clip_doc["content_budget_json"]["visible_body"]) <= 12029
 
 
+@pytest.mark.parametrize("length", [12_000, 12_001, 15_000, 20_000, 20_001])
+def test_note_only_clip_preserves_the_body_at_each_budget_boundary(clipper_db, length, tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    service = WebClipperService(db=clipper_db, user_id=1)
+    body = "α" * (length - 4) + "TAIL"
+    request = _save_request(destination_mode="note", full_extract=None)
+    request.content = WebClipperSaveRequest.ContentPayload(visible_body=body)
+
+    service.save_clip(request)
+    note = _canonical_note(clipper_db, request.clip_id)
+    status = service.get_clip_status(request.clip_id)
+    budget = status.content_budget
+    assert budget["visible_body_length"] == length
+    assert status.attachments == []
+    if length == 12_000:
+        assert note["content"].endswith(body)
+        assert budget["visible_body_truncated"] is False
+        assert budget["full_extract_spillover"] is None
+    else:
+        assert budget["visible_body_truncated"] is True
+        assert "TAIL" not in note["content"]
+        assert note["content"].endswith("Truncated. Full extract preserved in clip metadata.")
+        assert budget["full_extract_spillover"] == body
+        assert budget.get("visible_body_spillover") is None
+
+
+@pytest.mark.parametrize("alternate_length", [20, 20_000, 20_001])
+def test_truncated_clip_retains_the_cut_source_across_replay(clipper_db, alternate_length, tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    service = WebClipperService(db=clipper_db, user_id=1)
+    first_paragraph = "A" * 10_000
+    body = "  " + first_paragraph + "\n\n" + "B" * 5_000 + "\r\n  "
+    alternate = "C" * alternate_length
+    request = _save_request(destination_mode="note", include_attachment=True)
+    request.content = WebClipperSaveRequest.ContentPayload(selected_text=body, full_extract=alternate)
+
+    first = service.save_clip(request)
+    second = service.save_clip(request)
+    assert first.note.id == second.note.id
+    note = _canonical_note(clipper_db, request.clip_id)
+    status = service.get_clip_status(request.clip_id)
+    assert note["content"].endswith(first_paragraph + "\nTruncated. Full visible body preserved in clip metadata.")
+    assert status.content_budget["visible_body_spillover"] == body
+    assert status.content_budget["full_extract_spillover"] == (alternate if alternate_length > 20_000 else None)
+    assert [attachment.slot for attachment in status.attachments] == ["page-screenshot"]
+
+
 def test_save_clip_records_pending_enhancement_requests_and_status(clipper_db):
     service = WebClipperService(db=clipper_db, user_id=1)
     request = _save_request(destination_mode="note")
