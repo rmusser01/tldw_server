@@ -1396,7 +1396,7 @@ def _install_probe_database_modules(monkeypatch, exports):
             setattr(packages[parent], child, module)
 
 
-def _probe_scope_controls(tmp_path, monkeypatch, *, pg, defect=None, failure=None):
+def _probe_scope_controls(tmp_path, monkeypatch, *, pg, defect=None, failure=None, note_defect=None, note_failure=None):
     """Run the actual probe with real scope semantics and connection-free stores."""
     path = fixture_source_root() / "tldw_Server_API/app/core/DB_Management/scope_context.py"
     spec = importlib.util.spec_from_file_location("uat390_probe_content_scope", path)
@@ -1404,6 +1404,14 @@ def _probe_scope_controls(tmp_path, monkeypatch, *, pg, defect=None, failure=Non
     monkeypatch.setitem(sys.modules, spec.name, scope)
     spec.loader.exec_module(scope)
     calls = []
+    note_row = (
+        None
+        if note_defect == "missing"
+        else {
+            "id": "different-note" if note_defect == "wrong-id" else "note-owned",
+            "client_id": "2" if note_defect == "wrong-owner" else "1",
+        }
+    )
 
     def record(operation, *args):
         calls.append((operation, args, scope.get_scope()))
@@ -1421,6 +1429,14 @@ def _probe_scope_controls(tmp_path, monkeypatch, *, pg, defect=None, failure=Non
         visible = not pg or (current is not None and (current.is_admin or current.user_id == owner))
         if not visible or (operation == "media.read" and defect == "missing"):
             return None
+        if pg and operation != "media.read" and chacha.client_id != "1":
+            return None
+        if operation == "note.read":
+            if note_failure is not None:
+                raise note_failure
+            if note_row is None or args[0] != note_row["id"] or (pg and chacha.client_id != note_row["client_id"]):
+                return None
+            return dict(note_row)
         return {"id": args[-1]}
 
     def reviews(*, deck_id, status):
@@ -1444,6 +1460,7 @@ def _probe_scope_controls(tmp_path, monkeypatch, *, pg, defect=None, failure=Non
     media = SimpleNamespace(backend_type=expected, close_connection=lambda: record("media.close"))
     chacha = SimpleNamespace(
         backend_type=expected,
+        client_id=None,
         get_note_by_id=lambda identity: read("note.read", identity),
         get_conversation_by_id=lambda identity: read("conversation.read", identity),
         flashcard_store=SimpleNamespace(
@@ -1452,10 +1469,21 @@ def _probe_scope_controls(tmp_path, monkeypatch, *, pg, defect=None, failure=Non
         close_all_connections=lambda: record("chacha.close"),
     )
     shared = SimpleNamespace(backend_type=backend_types.POSTGRESQL)
+
+    def tenant(user_id, client_id):
+        # Mirrors the separately source-bound pure canonicalizer calibration.
+        record("chacha.tenant", user_id, client_id)
+        return str(user_id)
+
+    def chacha_db(user_id, client_id):
+        chacha.client_id = client_id
+        return opened("chacha.open", chacha, user_id, client_id)
+
     exports = {
         "tldw_Server_API.app.core.AuthNZ.database": {"get_db_pool": get_pool},
         "tldw_Server_API.app.core.Character_Chat.chacha_db_provider": {
-            "create_and_prepare_chacha_db": lambda *args: opened("chacha.open", chacha, *args)
+            "create_and_prepare_chacha_db": chacha_db,
+            "tenant_client_id": tenant,
         },
         "tldw_Server_API.app.core.DB_Management.DB_Manager": {
             "validate_postgres_content_backend": lambda: record("content.validate"),
@@ -1577,3 +1605,47 @@ def test_probe_restores_prior_scope_after_success(tmp_path, monkeypatch, pg):
         ("1", 1, False)
     ]
     assert runtime.scope.get_scope() is None
+
+
+@pytest.mark.parametrize("pg", [False, True])
+def test_probe_uses_canonical_note_tenant_not_the_diagnostic_label(tmp_path, monkeypatch, pg):
+    runtime = _probe_scope_controls(tmp_path, monkeypatch, pg=pg)
+    runtime.driver.probe_main(runtime.evidence, runtime.result)
+    assert [args for name, args, _ in runtime.calls if name == "chacha.tenant"] == [(1, None)]
+    assert [args for name, args, _ in runtime.calls if name == "chacha.open"] == [(1, "1")]
+    assert [(name, args) for name, args, _ in runtime.calls if name == "note.read"] == [("note.read", ("note-owned",))]
+    assert json.loads(runtime.result.read_text())["positiveIdReadback"] is True
+
+
+@pytest.mark.parametrize(
+    "pg,defect", [(True, "wrong-owner"), (True, "wrong-id"), (True, "missing"), (False, "wrong-id"), (False, "missing")]
+)
+def test_probe_still_rejects_foreign_wrong_id_or_missing_note(tmp_path, monkeypatch, pg, defect):
+    runtime = _probe_scope_controls(tmp_path, monkeypatch, pg=pg, note_defect=defect)
+    with runtime.scope.scoped_context(user_id=7, org_ids=(8,), team_ids=(9,)) as prior:
+        with pytest.raises(ValueError, match="^Source Note was not present in the declared engine$"):
+            runtime.driver.probe_main(runtime.evidence, runtime.result)
+        assert runtime.scope.get_scope() is prior
+    assert not runtime.result.exists()
+    assert [(name, item.user_id, item.is_admin) for name, _, item in runtime.calls if name.endswith(".close")] == [
+        ("media.close", 1, False),
+        ("chacha.close", 1, False),
+        ("content.close", 1, False),
+    ]
+
+
+@pytest.mark.parametrize("pg", [False, True])
+def test_note_read_failure_preserves_exception_and_owner_cleanup(tmp_path, monkeypatch, pg):
+    failure = RuntimeError("synthetic note-read failure")
+    runtime = _probe_scope_controls(tmp_path, monkeypatch, pg=pg, note_failure=failure)
+    with runtime.scope.scoped_context(user_id=7, org_ids=(8,), team_ids=(9,)) as prior:
+        with pytest.raises(RuntimeError) as caught:
+            runtime.driver.probe_main(runtime.evidence, runtime.result)
+        assert caught.value is failure
+        assert runtime.scope.get_scope() is prior
+    assert not runtime.result.exists()
+    assert [(name, item.user_id, item.is_admin) for name, _, item in runtime.calls if name.endswith(".close")] == [
+        ("media.close", 1, False),
+        ("chacha.close", 1, False),
+        ("content.close", 1, False),
+    ]

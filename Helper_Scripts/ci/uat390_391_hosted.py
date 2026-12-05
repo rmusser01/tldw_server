@@ -577,7 +577,10 @@ def probe_main(evidence_path: Path, result_path: Path) -> None:
     import asyncio
 
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-    from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import create_and_prepare_chacha_db
+    from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import (
+        create_and_prepare_chacha_db,
+        tenant_client_id,
+    )
     from tldw_Server_API.app.core.DB_Management import DB_Manager
     from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
     from tldw_Server_API.app.core.DB_Management.media_db.api import get_full_media_details
@@ -596,7 +599,7 @@ def probe_main(evidence_path: Path, result_path: Path) -> None:
                 raise ValueError("Shared PostgreSQL content backend missing")
             assert_postgres_role_cannot_bypass_rls(shared)
         media = DB_Manager.create_media_database("1")
-        chacha = create_and_prepare_chacha_db(1, "uat390-391-engine-readback")
+        chacha = create_and_prepare_chacha_db(1, tenant_client_id(1, None))
         try:
             if media.backend_type != expected or chacha.backend_type != expected:
                 raise ValueError("A journey store silently used another engine")

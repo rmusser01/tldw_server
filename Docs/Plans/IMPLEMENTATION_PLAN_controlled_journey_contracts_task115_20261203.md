@@ -287,3 +287,109 @@ and177task 0ad827faa0ff8e83b86b27c75e190dfb0637ccba4d2701ad73f8f4b380607aad.
 Existing controlled workflow/constraint are still unchanged. Root will publish
 MCP+127 separately with its original ea7/da16 observer before considering this
 four-file115candidate; no Task115 source is selected in that protected window.
+
+### Reviewed semantic probe publication
+
+2026-12-04: normal exact419lease publication38d9b17940a50c07b0f93b93ac12fc091c1fd428 verified on the existing TEMP branch after ACTUAL/FINAL INDEX reviews and configured cached checksPASS. Reviewed/committed four-file patch48104bytes SHAc05f5b9100c0eebab99a088c5cf323c48049066a0de142414ec03d64ebf550dd exact. Fresh run47440332055/push/attempt1/exact38d9 starts with full225 helper controls before the original SQLite/PG journeys; first queued/unassigned control145416095073 is not qualification. Actual PG, whole225 and both journeys remain OPEN. No repeated MCP/sidepanel workflow, admin/RLS/readback/timeout weakening or CI retry. Nativefcab WIP restored byte/mode exact after the protected window closed normally.
+
+
+### Canonical ChaCha tenant readback correction —2026-12-04
+
+The new38d9 run47440332055/push/attempt1 has a separately retained PostgreSQL
+engine-probe failure, not a whole-pass result. Job145419186462/runner1000990116
+failed the original journey call22:59:55–23:02:46UTC. Complete2annotations preceded
+root's single log consumption SHA256
+`6c7ec8ea24e74928f51bc9ec2d115c63f5034354f7e2b24898ee5c063b3c51c6`.
+New artifact15896894619 ZIP1749B SHA256
+`30ae651673f4e00a345cd3dec634a9f27d2d43c416f8b9e0c5a8446c67ac36cc`,
+JSON4336B SHA256 `948fa0781da17271d3063da810d3e2a4f827ca92721c33d50c6cac4933f72c9b`.
+Closed projection: engine-probe, note-readback-missing/ValueError, PostgreSQL,
+sourceCleanBefore/After true, setupPASS/callFAIL/teardownPASS, officialPG
+adminFailures0/dropCalls1/dropReturned1, API=SDK1.45.3 with initial constraints
+applied/compatible, all4ownedgroups gone without escalation/unexpected exit,
+exact published qualifierfalse. Reaching the note guard does not qualify the
+whole scope repair or PostgreSQL journey.
+
+The same38d9 SQLite counterpart is independently qualified through the published
+pure gate: artifact15899002123 ZIP1883B SHA256
+`e38954408a036017f1d85bc7accdd65f92359717c0e7de4b7d3beea6cd81d842`,
+JSON4729B SHA256 `6cc024fab7a672172ecace49a4802aa749aaae7afa53ccd1aaf138a79eb905f0`.
+All phases/browser/source guards pass, all4ownedcleanup records are graceful/gone,
+and API=SDK1.45.3 initial constraints remain proved. These are root-consumed
+closed records, not evidence GETs by this agent. Native Jobs/PG/coverage outcomes
+are different scopes. Original provider/model/full native/release limits remain.
+
+This second diagnostic identity boundary is source-proved at frozen application
+5ed9317ce0a8b82dd20a65cf2ecff777718ca963:
+
+- API_Deps/ChaCha_Notes_DB_Deps.py:193 sends the authenticated user's ID to the
+  core accessor. Character_Chat/chacha_db_provider.py:359–385 defines the public
+  tenant_client_id canonicalizer;402–405 supplies its result to the owned factory.
+- The factory passes client_id unchanged into CharactersRAGDB at187–189;
+  ChaChaNotes_DB.py:1567 stores it independently from owner_user_id. At1904–1915
+  it sets app.current_user_id from this key after acquiring a PG connection.
+- NoteStore.get_note_by_id at chacha/note_store.py:833–841 applies the instance's
+  owner filter alongside the exact note ID and deleted predicate. The real
+  chacha/context.py:203–212 filter constrains client_id on PG; SQLite treats that
+  field as a device label. The PG note policy also compares this key against
+  app.current_user_id (chacha/postgres_schema.py:2774).
+
+The probe had passed uat390-391-engine-readback directly as that tenant key,
+bypassing the normal canonicalizer. Public ScopeContext user1 alone does not
+correct this instance key or its SQL owner predicate. The approved source change
+adds only the existing tenant_client_id import and passes tenant_client_id(1,None)
+to the existing create_and_prepare_chacha_db call. Owner1 comes from the already
+bound authenticated fixture; no invented role, admin permission, identity
+fallback or readback shortcut is added. All query/ID/row/RLS/limited-role/engine/
+Scope/cleanup/deadline/verdict code and workflow/application bytes stay exact.
+ADR assessment is unchanged: this observer obeys the existing tenant contract.
+
+Before relying on a DB seam, a private source-bound pure calibration extracts only
+that exact frozen canonicalizer AST. Its module SHA256 is
+`d066eff9d3fbe6256637b3d2d0915b1219e532c49f952740a9db5245c467cd59`;
+function AST SHA256 `eaf9615f2a06bec51699c0e0c994ad1db935d7ab4558b43bcd9b5cb03f9001d8`.
+The fixed actual calls return literal results [1,1,2,7] as strings, including user1
+with None and with the old logging label. No application module/SDK is imported,
+no factory/resource code runs, and no environment/user code enters the fragment.
+Private trusted-AST execution is disclosed: its separate raw Bandit has one
+B102 MEDIUM plus8LOW, no errors/suppressions; this harness is not a repository
+candidate file or a new committed finding.
+
+The existing pure fixture now honors the factory's supplied tenant for ChaCha
+lookups and gives the Note an independent literal owner/ID. Its canonicalizer
+boundary is calibrated above, and real test bodies assert literal factory args
+(1,"1") and canonicalizer args(1,None). No assertion lives inside a fake class.
+The actual probe and complete genuine pure ScopeContext bodies still execute;
+no actual database/operator SQL/SDK is used or replaced with a fake SDK.
+
+Genuine RED against unchanged helper: PG fails at the exact original note guard
+while SQLite remains positive,1FAIL1PASS/1warning/0.13s/natural1. After only the
+import/argument correction, the same2PASS/1warning/0.10s/natural0. Full permitted
+profile:231PASS/3explicitDESELECTED/3warnings/4.58s/natural0, total234 configured
+cases (225original plus9new parameters). The targets overlap the231. The exact
+three unchanged AuthNZ no-connect children stay locally held under the strict
+BaseException SDK/app-main/model import guard: pg-single-True,
+incidental-dsn-False,sqlite-single-False. No source skip/xfail, guard relaxation,
+SDK shim or child retargeting; whole234/actualPG remains hosted-only. Existing
+APPENV/approved overlay, noconftest/autoload0/cacheoff/private basetemp and original
+300/thread cap are retained. New negative cases keep foreign-owner/wrong-ID/
+missing-Note rejection, original exception identity, all3owner-scoped closes and
+prior-scope restoration; original media/scope success/error controls also pass.
+
+Final Ruff/Black120 pass after formatting; whole-module pre/post-format ASTs are
+identical, so the tested behavior is unchanged. Compile-without-execution passes.
+Whole-helper AST inverse removes only that imported alias and canonicalizer call.
+Whole-test AST inverse restores only the approved owner-aware fixture and removes
+three new test definitions; all62original test definitions/decorators/parameter
+inventories and124original assertion ASTs are exact. Current135asserts add11.
+Raw touched Bandit131LOW to142LOW adds only11B101; same2B404/5B603, no MEDIUM/HIGH,
+errors,nosec or skipped checks. Private calibration's B102 is separate and
+uncommitted. Existing quality-triage analyzer reports baseline/current zero flags;
+no detector or baseline changed. Workflow/constraint and frozen127/155 sources
+remain byte/mode exact. Evidence/snapshots are under
+`/private/tmp/task115-chacha-tenant.y4hwelqa`.
+
+Root actual/index review, normal new semantic publication and a genuinely new
+hosted234-control/full original two-journey attempt remain pending. This is not
+proof of a sole hosted cause, actual PostgreSQL RLS behavior or any unexecuted
+later guard; every later readback/verdict remains capable of failing honestly.
