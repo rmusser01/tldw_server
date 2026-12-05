@@ -12,9 +12,7 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
-vi.mock("antd", async () => {
-  const ReactModule = await vi.importActual<typeof import("react")>("react")
-
+vi.mock("antd", () => {
   return {
     Popover: ({
       children,
@@ -177,13 +175,13 @@ describe("ConversationContextPopover", () => {
 
     expect(
       screen.getByTestId("conversation-context-trigger")
-    ).toBeInTheDocument()
+    ).toHaveClass("text-body")
     expect(screen.getByTestId("mock-character-select")).toHaveTextContent(
       "Character slot 42"
     )
   })
 
-  it("shows worldbook and dictionary diagnostics from the client composition", () => {
+  it("shows worldbook and dictionary diagnostics with shared type roles", () => {
     render(
       <ConversationContextPopover
         chatId="chat-1"
@@ -194,18 +192,28 @@ describe("ConversationContextPopover", () => {
       />
     )
 
-    const content = screen.getByTestId("conversation-context-popover-content")
-    expect(within(content).getAllByText("Worldbooks").length).toBeGreaterThan(0)
-    expect(
-      within(content).getByText("1 matched / 2 configured")
-    ).toBeInTheDocument()
-    expect(within(content).getAllByText("Dictionaries").length).toBeGreaterThan(
-      0
+    const content = within(
+      screen.getByTestId("conversation-context-popover-content")
     )
+    expect(content.getByText("Conversation context")).toHaveClass("text-body")
+    expect(content.getByText("Character")).toHaveClass("text-body")
+    expect(content.getAllByText("Worldbooks").length).toBeGreaterThan(0)
     expect(
-      within(content).getByText("1 processed in preview / 1 configured")
+      content.getByText("1 matched / 2 configured").closest(".text-caption")
     ).toBeInTheDocument()
-    expect(within(content).getByText("Echo Vault lore.")).toBeInTheDocument()
+    expect(content.getAllByText("Dictionaries").length).toBeGreaterThan(0)
+    expect(
+      content
+        .getByText("1 processed in preview / 1 configured")
+        .closest(".text-caption")
+    ).toBeInTheDocument()
+    expect(content.getByText("Preview")).toHaveClass("text-label")
+    expect(
+      content.getByText("Echo Vault lore.").closest(".text-caption")
+    ).toBeInTheDocument()
+    expect(
+      content.getByText("Character inherited").closest(".text-caption")
+    ).toBeInTheDocument()
   })
 
   it("does not infer absent inherited lore from an empty client preview", () => {
@@ -235,7 +243,9 @@ describe("ConversationContextPopover", () => {
 
     const trigger = screen.getByTestId("conversation-context-trigger")
     expect(trigger).toHaveAttribute("aria-disabled", "false")
-    expect(screen.getByText("No optional context")).toBeInTheDocument()
+    expect(
+      screen.getByText("No optional context").closest(".text-caption")
+    ).toBeInTheDocument()
   })
 
   it("keeps the trigger size stable between loading and ready states", () => {
