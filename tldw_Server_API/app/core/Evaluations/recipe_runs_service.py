@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import json
 import os
+from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
@@ -21,6 +22,7 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecommendationSlot,
 )
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
+    approved_dataset_samples,
     build_dataset_content_hash,
     build_dataset_snapshot_ref,
 )
@@ -139,7 +141,21 @@ class RecipeRunsService:
         dataset: list[dict[str, Any]] | None = None,
         run_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Lightweight dataset validation that is real enough to gate launch."""
+        """Validate the owner-scoped dataset and return its public summary."""
+        validation, _ = self._validate_dataset_snapshot(
+            recipe_id, dataset_id=dataset_id, dataset=dataset, run_config=run_config
+        )
+        return validation
+
+    def _validate_dataset_snapshot(
+        self,
+        recipe_id: str,
+        *,
+        dataset_id: str | None = None,
+        dataset: list[dict[str, Any]] | None = None,
+        run_config: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Return the validation summary and the same ordered rows that produced it."""
         manifest = self.get_manifest(recipe_id)
         self._ensure_launchable(manifest)
         recipe = self.recipe_registry.get_recipe(recipe_id)
@@ -200,7 +216,7 @@ class RecipeRunsService:
             "dataset_content_hash": resolved["dataset_content_hash"],
         }
         result.update(review_payload)
-        return result
+        return result, resolved["samples"]
 
     def build_reuse_hash(
         self,
@@ -248,7 +264,7 @@ class RecipeRunsService:
         manifest = self.get_manifest(recipe_id)
         self._ensure_launchable(manifest)
         normalized_run_config = self._normalize_run_config(recipe_id, run_config)
-        validation = self.validate_dataset(
+        validation, samples = self._validate_dataset_snapshot(
             recipe_id,
             dataset_id=dataset_id,
             dataset=dataset,
@@ -301,11 +317,7 @@ class RecipeRunsService:
             "reuse_hash": reuse_hash,
             "dataset_mode": validation["dataset_mode"],
             "dataset_id": dataset_id,
-            "inline_dataset": (
-                self._normalize_dataset_samples(dataset)
-                if dataset_id is None and dataset is not None
-                else None
-            ),
+            "inline_dataset": samples,
             "owner_user_id": self.user_id,
             "recipe_validation": validation_metadata,
             "review_sample": validation_metadata.get("review_sample"),
@@ -434,6 +446,7 @@ class RecipeRunsService:
         dataset_id: str | None,
         dataset: list[dict[str, Any]] | None,
         errors: list[str],
+        check_work: Callable[[list[dict[str, Any]] | None], None] | None = None,
     ) -> dict[str, Any]:
         if dataset_id and dataset is not None:
             errors.append("Provide either dataset_id or dataset, not both.")
@@ -443,7 +456,7 @@ class RecipeRunsService:
                 "dataset_content_hash": None,
             }
         if dataset_id:
-            dataset_row = self.db.get_dataset(dataset_id, created_by=self.user_id or None)
+            dataset_row = self.db.get_dataset(dataset_id, created_by=self.user_id) if self.user_id else None
             if not dataset_row:
                 errors.append(f"Dataset '{dataset_id}' was not found.")
                 return {
@@ -451,7 +464,10 @@ class RecipeRunsService:
                     "dataset_snapshot_ref": None,
                     "dataset_content_hash": None,
                 }
-            samples = self._normalize_dataset_samples(dataset_row.get("samples"))
+            raw_samples = dataset_row.get("samples")
+            if check_work is not None:
+                check_work(raw_samples)
+            samples = approved_dataset_samples(raw_samples)
             created_value = dataset_row.get("created") or dataset_row.get("created_at") or "unknown"
             return {
                 "samples": samples,
@@ -465,36 +481,14 @@ class RecipeRunsService:
                 "dataset_snapshot_ref": None,
                 "dataset_content_hash": None,
             }
-        samples = self._normalize_dataset_samples(dataset)
+        if check_work is not None:
+            check_work(dataset)
+        samples = approved_dataset_samples(dataset)
         return {
             "samples": samples,
             "dataset_snapshot_ref": None,
             "dataset_content_hash": build_dataset_content_hash(samples),
         }
-
-    def _normalize_dataset_samples(self, samples: Any) -> list[dict[str, Any]]:
-        if samples is None:
-            return []
-        normalized_samples = [dict(sample) for sample in list(samples)]
-        return [
-            sample for sample in normalized_samples
-            if self._synthetic_sample_is_active(sample)
-        ]
-
-    def _synthetic_sample_is_active(self, sample: dict[str, Any]) -> bool:
-        metadata = sample.get("metadata")
-        synthetic_eval = sample.get("synthetic_eval")
-        if synthetic_eval is None and isinstance(metadata, dict):
-            synthetic_eval = metadata.get("synthetic_eval")
-        if not isinstance(synthetic_eval, dict):
-            return True
-        review_state = str(synthetic_eval.get("review_state") or "").strip().lower()
-        promotion_state = str(synthetic_eval.get("promotion_state") or "").strip().lower()
-        if review_state != "approved":
-            return False
-        if promotion_state != "promoted":
-            return False
-        return True
 
     def _detect_dataset_mode(self, samples: list[dict[str, Any]], errors: list[str]) -> str | None:
         if not samples:
@@ -625,6 +619,8 @@ class RecipeRunsService:
 
     def _public_record(self, record: RecipeRunRecord) -> RecipeRunRecord:
         metadata = dict(record.metadata or {})
+        if record.dataset_snapshot_ref and "inline_dataset" in metadata:
+            metadata["inline_dataset"] = None
         metadata.pop("run_config_internal", None)
         metadata.pop(RUN_CONFIG_ENCRYPTED_METADATA_KEY, None)
         return record.model_copy(update={"metadata": metadata})

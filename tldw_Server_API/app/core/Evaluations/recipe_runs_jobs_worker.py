@@ -30,6 +30,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import run_abtest_full
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import resolve_run_dataset
 from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution import (
     serialize_index_plan,
 )
@@ -137,40 +138,6 @@ def _contains_redacted_value(value: Any) -> bool:
     if isinstance(value, list):
         return any(_contains_redacted_value(item) for item in value)
     return False
-
-
-def _resolve_embeddings_dataset(record: Any, db: EvaluationsDatabase, user_id: str | None) -> list[dict[str, Any]]:
-    inline_dataset = record.metadata.get("inline_dataset")
-    if isinstance(inline_dataset, list):
-        return [dict(sample) for sample in inline_dataset]
-
-    dataset_id = record.metadata.get("dataset_id")
-    if not dataset_id:
-        raise ValueError("Embeddings recipe run requires inline_dataset or dataset_id metadata.")
-    dataset_row = db.get_dataset(str(dataset_id), created_by=user_id or None)
-    if not dataset_row:
-        raise ValueError(f"Dataset '{dataset_id}' was not found for embeddings recipe execution.")
-    samples = dataset_row.get("samples") or []
-    return [dict(sample) for sample in samples]
-
-
-def _resolve_inline_or_persisted_dataset(
-    record: Any,
-    db: EvaluationsDatabase,
-    user_id: str | None,
-) -> list[dict[str, Any]]:
-    inline_dataset = record.metadata.get("inline_dataset")
-    if isinstance(inline_dataset, list):
-        return [dict(sample) for sample in inline_dataset]
-
-    dataset_id = record.metadata.get("dataset_id")
-    if not dataset_id:
-        raise ValueError("Recipe run requires inline_dataset or dataset_id metadata.")
-    dataset_row = db.get_dataset(str(dataset_id), created_by=user_id or None)
-    if not dataset_row:
-        raise ValueError(f"Dataset '{dataset_id}' was not found for recipe execution.")
-    samples = dataset_row.get("samples") or []
-    return [dict(sample) for sample in samples]
 
 
 def _resolve_candidate_provider_model(candidate: dict[str, Any]) -> tuple[str, str]:
@@ -728,7 +695,7 @@ def _execute_embeddings_recipe_run(
 ) -> dict[str, Any]:
     del service
     resolved_user_id = str(user_id or "")
-    dataset = _resolve_embeddings_dataset(record, db, user_id)
+    dataset = resolve_run_dataset(record, db, user_id)
     config = _build_embeddings_abtest_config(record, dataset)
     test_id = db.create_abtest(
         name=f"recipe-{record.run_id}",
@@ -792,7 +759,7 @@ def _execute_summarization_recipe_run(
     service: RecipeRunsService | Any,
 ) -> dict[str, Any]:
     del service
-    dataset = _resolve_inline_or_persisted_dataset(record, db, user_id)
+    dataset = resolve_run_dataset(record, db, user_id)
     run_config = _run_config_for_execution(record)
     candidate_model_ids = list(run_config.get("candidate_model_ids") or [])
     if not candidate_model_ids:
@@ -875,7 +842,7 @@ def _execute_rag_retrieval_tuning_recipe_run(
     user_id: str | None,
     service: RecipeRunsService | Any,
 ) -> dict[str, Any]:
-    dataset = _resolve_inline_or_persisted_dataset(record, db, user_id)
+    dataset = resolve_run_dataset(record, db, user_id)
     run_config = _run_config_for_execution(record)
     recipe = service.recipe_registry.get_recipe(record.recipe_id)
     corpus_scope = dict(run_config.get("corpus_scope") or {})
@@ -989,7 +956,7 @@ def _execute_persona_dialogue_tree_robustness_recipe_run(
     service: RecipeRunsService | Any,
 ) -> dict[str, Any]:
     del service
-    dataset = _resolve_inline_or_persisted_dataset(record, db, user_id)
+    dataset = resolve_run_dataset(record, db, user_id)
     run_config = _run_config_for_execution(record)
     targets = [dict(target) for target in (run_config.get("targets") or []) if isinstance(target, dict)]
     if not targets:
