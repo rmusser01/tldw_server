@@ -24,8 +24,8 @@ from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 #
 # Local imports
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
-from tldw_Server_API.app.core.DB_Management.privilege_snapshot_retention import prune_privilege_snapshots
 from tldw_Server_API.app.core.Metrics import set_gauge
+from tldw_Server_API.app.core.PrivilegeMaps.snapshot_retention import prune_privilege_snapshots
 from tldw_Server_API.app.core.Provider_Credentials.repos.byok_oauth_state_repo import AuthnzByokOAuthStateRepo
 
 _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS = (

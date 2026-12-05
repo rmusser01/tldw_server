@@ -50,7 +50,9 @@ async def daily_case(pool, settings):
 
     app = FastAPI()
     app.include_router(admin_data_ops.router, prefix="/admin")
-    app.dependency_overrides[get_auth_principal] = lambda: SimpleNamespace(principal_id="retention-admin")
+    app.dependency_overrides[get_auth_principal] = lambda: SimpleNamespace(
+        principal_id="retention-admin", user_id=None
+    )
     user = settings.SINGLE_USER_FIXED_ID
     for days in (61, 60, 31, 30, 29):
         timestamp = FrozenClock.now(timezone.utc) - timedelta(days=days)
@@ -74,24 +76,23 @@ async def daily_case(pool, settings):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
     ) as client:
-        with patch.object(admin_data_ops, "_emit_admin_audit_event", new_callable=AsyncMock):
-            for key in ("usage_daily", "llm_usage_daily", "usage_logs"):
-                path = f"/admin/retention-policies/{key}"
-                results[key] = []
-                for days in (60, 61, 30):
-                    preview = await client.post(path + "/preview", json={"current_days": 60, "days": days})
-                    if preview.status_code != 200:
-                        results[key].append(preview.status_code)
-                        continue
-                    payload = preview.json()
-                    results[key].append(payload["counts"]["job_records"])
-                    if days == 30:
-                        changed = await client.put(
-                            path, json={"days": days, "preview_signature": payload["preview_signature"]}
-                        )
-                        results[key].append(changed.status_code)
-                        if changed.is_success:
-                            assert (changed.json()["key"], changed.json()["days"]) == (key, days)
+        for key in ("usage_daily", "llm_usage_daily", "usage_logs"):
+            path = f"/admin/retention-policies/{key}"
+            results[key] = []
+            for days in (60, 61, 30):
+                preview = await client.post(path + "/preview", json={"current_days": 60, "days": days})
+                if preview.status_code != 200:
+                    results[key].append(preview.status_code)
+                    continue
+                payload = preview.json()
+                results[key].append(payload["counts"]["job_records"])
+                if days == 30:
+                    changed = await client.put(
+                        path, json={"days": days, "preview_signature": payload["preview_signature"]}
+                    )
+                    results[key].append(changed.status_code)
+                    if changed.is_success:
+                        assert (changed.json()["key"], changed.json()["days"]) == (key, days)
     scheduler = AuthNZScheduler()
     await scheduler._prune_usage_daily()
     await scheduler._prune_llm_usage_daily()
@@ -254,5 +255,5 @@ def test_retention_preview_matches_cleanup(case, backend, request, tmp_path):
             [75, 1, ["previous-representative"], ["replacement"]],
             [30, 2, ["newly-expired", "within-week-copy"], []],
             [70, 1, ["displaced"], ["rescued"]],
-            [30, 1, ["tied-a"], []],
+            [30, 1, ["tied-z"], []],
         ]
