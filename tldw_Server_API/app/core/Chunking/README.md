@@ -246,6 +246,10 @@ Behavior (JSON):
   - When `output_format = 'text'`, these objects are rendered via `_json_to_text`.
 - `JSONChunkingStrategy.chunk_with_metadata(...)` always returns chunk text sliced from the original JSON string to preserve offsets; `output_format` is recorded in metadata but does not change the returned chunk text.
 
+XML text chunks contain decoded element text and tails in document order. The character offsets cover the lexical range from the first selected content through the last. For example, the text `A&B` in `<p>A&amp;B</p>` occupies the range `[3, 10)`. A range covering several elements can include intervening markup. `improved_chunking_process` returns decoded XML text without path labels by default. Pass `include_paths=True` for labels, `output_format="xml"` for a rooted XML fragment, or `align_text_to_source=True` for the exact source slice. Fragments retain original namespace bindings and the attributes of each selected element and its ancestors.
+
+JSON and XML offsets index the Unicode string passed to the strategy. The `Chunker` facade and ingestion wrapper both apply the existing input sanitizer first. It uses NFC when normalization preserves total string length. Explicitly aligned text and its offsets use that same buffer, whose indices can differ from the uploaded text even when their total lengths agree.
+
 ### Strategies (Built-in)
 - `words`, `sentences`, `paragraphs`, `fixed_size`, `tokens`, `semantic`, `json`, `xml`, `ebook_chapters`, `propositions`, `rolling_summarize`, `structure_aware`, `code` (Python AST / heuristic based on `code_mode`), `code_ast` (force AST).
   - See `strategies/` submodules for implementation and method-specific options.
