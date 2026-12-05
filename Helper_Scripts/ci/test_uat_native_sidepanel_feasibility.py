@@ -529,6 +529,7 @@ class NativeManifestComparisonTests(unittest.TestCase):
 def capability_observation():
     """Synthetic public-API facts; never an actionable Page substitute."""
     return {
+        "inputs": {"extensionIdValid": True, "nativeWindowIdValid": True},
         "cdp": {
             "status": "observed",
             "targetCounts": {
@@ -546,8 +547,20 @@ def capability_observation():
                 )
             },
             "sessionDetached": True,
+            "queryEntered": True,
+            "rejection": "none",
         },
-        "views": {"status": "observed", "windowCount": 1, "visibility": "visible", "focused": False},
+        "views": {
+            "status": "observed",
+            "windowCount": 1,
+            "visibility": "visible",
+            "focused": False,
+            "foregroundWindow": "valid",
+            "windowQueryEntered": True,
+            "queryEntered": True,
+            "windowIdsEqual": True,
+            "rejection": "none",
+        },
     }
 
 
@@ -575,7 +588,7 @@ const originalError = Object.freeze(Object.defineProperty({}, 'message', {
   get() { throw new Error('Original error text was inspected') },
 }))
 const events = [], timers = []
-let now = 0, resolveSession, resolveQuery
+let now = 0, resolveSession, resolveQuery, resolveWindow
 const target = { type: 'other', url: owned, targetId: privateValue, title: privateValue }
 const foreign = { type: privateValue, url: 'chrome-extension://' + 'b'.repeat(32) + '/sidepanel.html', title: privateValue }
 let targets = [foreign, target]
@@ -604,9 +617,17 @@ const browser = { newBrowserCDPSession() {
   if (mode === 'late-session') return new Promise(resolve => { resolveSession = resolve })
   return Promise.resolve(session)
 } }
-const chrome = { extension: { getViews(scope) {
+const foregroundId = mode === 'foreground-window-8' ? 8 : 7
+const chrome = { windows: { async getCurrent() {
+  events.push('window')
+  if (mode === 'window-throw') throw new Error(privateValue)
+  if (mode === 'late-window') return new Promise(resolve => { resolveWindow = resolve })
+  const result = { id: mode === 'invalid-foreground-window' ? -1 : foregroundId }
+  Object.defineProperty(result, 'title', { get() { throw new Error('Window title read') } })
+  return result
+} }, extension: { getViews(scope) {
   events.push('views')
-  assert.equal(scope.windowId, 7)
+  assert.equal(scope.windowId, foregroundId)
   assert.deepEqual(Object.keys(scope), ['windowId'])
   if (mode === 'view-throw') throw new Error(privateValue)
   if (mode === 'view-shape') return false
@@ -617,7 +638,9 @@ const chrome = { extension: { getViews(scope) {
   return [view]
 } } }
 if (mode === 'getViews-missing') delete chrome.extension.getViews
+if (mode === 'window-api-missing') delete chrome.windows.getCurrent
 const originalViews = chrome.extension.getViews
+const originalWindow = chrome.windows.getCurrent
 const originalSessionFactory = browser.newBrowserCDPSession
 const context = {
   pages: () => mode === 'page-pass' ? [{ url: () => owned }] : [],
@@ -625,9 +648,17 @@ const context = {
 }
 const options = { evaluate: (fn, scope) => {
   if (timers.length === 0) events.push('unbounded-start')
+  if (fn.name === 'readForegroundOptionsWindow' && mode === 'window-rpc-throw') throw new Error(privateValue)
+  if (fn.name === 'readForegroundOptionsWindow' && mode === 'window-reply-private') return Promise.resolve({ status: 'valid', queryEntered: true, windowId: privateValue })
+  if (fn.name === 'readOwnedExtensionViews' && mode === 'views-rpc-throw') throw new Error(privateValue)
   return Promise.resolve(fn(scope))
 } }
+if (mode === 'options-api-missing') delete options.evaluate
 const receipt = { nativePageCount: 0, phase: 'native-page', nativeContexts: [{ windowId: 7 }] }
+if (mode === 'invalid-native-window') receipt.nativeContexts[0].windowId = -1
+if (mode === 'object-native-window') receipt.nativeContexts[0].windowId = { toString() { throw new Error(privateValue) } }
+if (mode === 'string-native-window') receipt.nativeContexts[0].windowId = '7'
+if (mode === 'large-native-window') receipt.nativeContexts[0].windowId = 2147483648
 if (mode === 'missing-native-context') delete receipt.nativeContexts
 if (mode === 'receipt-fault') Object.defineProperty(receipt, 'nativeCapabilityObservation', { set() { throw new Error(privateValue) } })
 const sandbox = {
@@ -649,7 +680,7 @@ let caught = false, sameOriginalError = false
 const work = vm.runInNewContext(input.helpers + replacement + '\n(async () => {\n' + input.boundary + '\n})()', sandbox, { timeout: 1000 })
 const finish = Promise.resolve(work).then(() => {}, error => { caught = true; sameOriginalError = error === originalError })
 ;(async () => {
-  if (mode === 'late-session' || mode === 'query-timeout') {
+  if (mode === 'late-session' || mode === 'query-timeout' || mode === 'late-window') {
     for (let i = 0; i < 20; i += 1) await Promise.resolve()
     assert.equal(timers.length, 1)
     now = 1000
@@ -657,12 +688,13 @@ const finish = Promise.resolve(work).then(() => {}, error => { caught = true; sa
     await finish
     if (resolveSession) resolveSession(session)
     if (resolveQuery) resolveQuery({ targetInfos: targets })
+    if (resolveWindow) resolveWindow({ id: foregroundId })
     for (let i = 0; i < 20; i += 1) await Promise.resolve()
   } else await finish
   process.stdout.write(JSON.stringify({ caught, sameOriginalError, observation: receipt.nativeCapabilityObservation ?? null,
     phase: receipt.phase, nativePageCount: receipt.nativePageCount, events,
     timers: timers.map(row => ({ delay: row.delay, cleared: row.cleared })),
-    seamsUnchanged: browser.newBrowserCDPSession === originalSessionFactory && chrome.extension.getViews === originalViews }))
+    seamsUnchanged: browser.newBrowserCDPSession === originalSessionFactory && chrome.extension.getViews === originalViews && chrome.windows.getCurrent === originalWindow }))
 })().catch(() => { process.exitCode = 1 })
 """
     result = subprocess.run(
@@ -675,6 +707,169 @@ const finish = Promise.resolve(work).then(() => {}, error => { caught = true; sa
         env={key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "WINDIR") if key in os.environ},
     )
     return json.loads(result.stdout)
+
+
+class NativeInputScopeTests(unittest.TestCase):
+    def test_invalid_native_window_cannot_suppress_extension_scoped_cdp(self):
+        result = run_actual_native_page_failure("invalid-native-window")
+        self.assertEqual(result["observation"]["cdp"]["status"], "observed")
+        self.assertIs(result["observation"]["inputs"]["nativeWindowIdValid"], False)
+        self.assertIsNone(result["observation"]["views"]["windowIdsEqual"])
+        self.assertIs(result["sameOriginalError"], True)
+        self.assertEqual(result["nativePageCount"], 0)
+
+    def test_foreground_window_is_derived_before_view_filtering(self):
+        result = run_actual_native_page_failure("foreground-window-8")
+        self.assertEqual(result["observation"]["views"]["status"], "observed")
+        self.assertIs(result["observation"]["views"]["windowIdsEqual"], False)
+        self.assertLess(result["events"].index("window"), result["events"].index("views"))
+        self.assertIs(result["sameOriginalError"], True)
+        self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_projector_accepts_only_the_new_closed_input_scope_receipt(self):
+        value = capability_observation()
+        self.assertEqual(
+            gate.public_native_capability_observation({"nativeCapabilityObservation": value}),
+            {"availability": "present", **value},
+        )
+
+    def test_native_metadata_is_not_coerced_or_used_as_the_foreground_filter(self):
+        for scenario in (
+            "invalid-native-window",
+            "object-native-window",
+            "string-native-window",
+            "large-native-window",
+            "missing-native-context",
+        ):
+            with self.subTest(scenario=scenario):
+                result = run_actual_native_page_failure(scenario)
+                observed = result["observation"]
+                self.assertEqual(observed["inputs"], {"extensionIdValid": True, "nativeWindowIdValid": False})
+                self.assertEqual(observed["cdp"]["status"], "observed")
+                self.assertEqual(observed["views"]["status"], "observed")
+                self.assertIsNone(observed["views"]["windowIdsEqual"])
+                self.assertIs(result["sameOriginalError"], True)
+                self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_foreground_input_failures_leave_cdp_independent_and_views_unqueried(self):
+        for scenario, status, validity, entered, rejection in (
+            ("window-api-missing", "unsupported", "unsupported", False, "foreground-window-unavailable"),
+            ("options-api-missing", "unsupported", "unsupported", False, "foreground-window-unavailable"),
+            ("invalid-foreground-window", "invalid", "invalid", True, "invalid-foreground-window"),
+            ("window-throw", "failed", "failed", True, "none"),
+            ("window-rpc-throw", "failed", "unobserved", None, "unobserved"),
+            ("window-reply-private", "invalid", "invalid", None, "invalid-foreground-window"),
+        ):
+            with self.subTest(scenario=scenario):
+                result = run_actual_native_page_failure(scenario)
+                observed = result["observation"]
+                self.assertEqual(observed["cdp"]["status"], "observed")
+                self.assertEqual(observed["views"]["status"], status)
+                self.assertEqual(observed["views"]["foregroundWindow"], validity)
+                self.assertIs(observed["views"]["windowQueryEntered"], entered)
+                self.assertEqual(observed["views"]["rejection"], rejection)
+                self.assertNotIn("views", result["events"])
+                self.assertIs(result["sameOriginalError"], True)
+                self.assertEqual(
+                    gate.public_native_capability_observation({"nativeCapabilityObservation": observed})[
+                        "availability"
+                    ],
+                    "present",
+                )
+                self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_late_foreground_reply_cannot_start_views_or_mutate_timed_out_facts(self):
+        result = run_actual_native_page_failure("late-window")
+        views = result["observation"]["views"]
+        self.assertEqual(views["status"], "timed-out")
+        self.assertIsNone(views["windowQueryEntered"])
+        self.assertIsNone(views["queryEntered"])
+        self.assertIsNone(views["windowIdsEqual"])
+        self.assertNotIn("views", result["events"])
+        self.assertEqual(result["timers"], [{"delay": 1000, "cleared": True}])
+        self.assertIs(result["sameOriginalError"], True)
+
+    def test_entered_query_and_unknown_rpc_progress_are_distinct_closed_facts(self):
+        for scenario, branch, field, expected in (
+            ("query-throw", "cdp", "queryEntered", True),
+            ("view-throw", "views", "queryEntered", True),
+            ("getViews-missing", "views", "queryEntered", False),
+            ("views-rpc-throw", "views", "queryEntered", None),
+            ("window-rpc-throw", "views", "windowQueryEntered", None),
+        ):
+            with self.subTest(scenario=scenario):
+                result = run_actual_native_page_failure(scenario)
+                self.assertIs(result["observation"][branch][field], expected)
+                self.assertIs(result["sameOriginalError"], True)
+                self.assertEqual(
+                    gate.public_native_capability_observation({"nativeCapabilityObservation": result["observation"]})[
+                        "availability"
+                    ],
+                    "present",
+                )
+
+    def test_new_input_labels_are_strict_closed_and_do_not_copy_private_fields(self):
+        for branch, field, value in (
+            ("inputs", "extensionIdValid", 1),
+            ("inputs", "nativeWindowIdValid", "PRIVATE"),
+            ("cdp", "queryEntered", 1),
+            ("cdp", "rejection", []),
+            ("views", "foregroundWindow", {}),
+            ("views", "rejection", []),
+            ("views", "windowQueryEntered", 1),
+            ("views", "queryEntered", "PRIVATE"),
+            ("views", "windowIdsEqual", 1),
+            ("views", "windowId", "PRIVATE"),
+        ):
+            with self.subTest(branch=branch, field=field):
+                observed = capability_observation()
+                observed[branch][field] = value
+                self.assertEqual(
+                    gate.public_native_capability_observation({"nativeCapabilityObservation": observed}),
+                    {"availability": "invalid"},
+                )
+
+    def test_contradictory_input_query_and_equality_claims_cannot_qualify(self):
+        for branch, field, value in (
+            ("inputs", "extensionIdValid", False),
+            ("inputs", "nativeWindowIdValid", False),
+            ("cdp", "queryEntered", False),
+            ("views", "queryEntered", False),
+            ("views", "windowQueryEntered", False),
+            ("views", "windowIdsEqual", None),
+            ("views", "foregroundWindow", "invalid"),
+        ):
+            with self.subTest(branch=branch, field=field):
+                observed = capability_observation()
+                observed[branch][field] = value
+                self.assertEqual(
+                    gate.public_native_capability_observation({"nativeCapabilityObservation": observed}),
+                    {"availability": "invalid"},
+                )
+
+    def test_foreground_view_success_still_cannot_replace_original_page_identity(self):
+        observed = run_actual_native_page_failure("foreground-window-8")["observation"]
+        data = native_receipt()
+        data["nativeCapabilityObservation"] = observed
+        data["nativePageCount"] = 0
+        with self.assertRaises(ValueError):
+            gate.validate_native(data)
+
+    def test_foreground_validity_cannot_claim_an_unentered_window_query(self):
+        observed = capability_observation()
+        observed["views"].update(
+            status="failed",
+            windowCount=None,
+            visibility="unobserved",
+            focused=None,
+            queryEntered=None,
+            windowQueryEntered=False,
+            rejection="unobserved",
+        )
+        self.assertEqual(
+            gate.public_native_capability_observation({"nativeCapabilityObservation": observed}),
+            {"availability": "invalid"},
+        )
 
 
 class NativeCapabilityObservationTests(unittest.TestCase):
@@ -763,8 +958,9 @@ class NativeCapabilityObservationTests(unittest.TestCase):
     def test_missing_context_cannot_replace_the_original_page_failure(self):
         result = run_actual_native_page_failure("missing-native-context")
         self.assertIs(result["sameOriginalError"], True)
-        self.assertEqual(result["observation"]["cdp"]["status"], "invalid")
-        self.assertEqual(result["events"], [])
+        self.assertEqual(result["observation"]["cdp"]["status"], "observed")
+        self.assertIs(result["observation"]["inputs"]["nativeWindowIdValid"], False)
+        self.assertIsNone(result["observation"]["views"]["windowIdsEqual"])
 
     def test_invalid_scope_is_refused_without_coercion_or_public_api_calls(self):
         result = run_actual_native_page_failure("invalid-scope")

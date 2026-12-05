@@ -90,7 +90,7 @@ def mock_metrics():
 
 
 @pytest.fixture
-def setup():
+def setup(auth_headers):
     """Setup test environment fixture with proper TestClient lifecycle"""
     class SetupData:
         pass
@@ -103,7 +103,7 @@ def setup():
         csrf_token = f"test-csrf-{uuid.uuid4().hex}"
         client.cookies.set("csrf_token", csrf_token)
         data.auth_headers = {
-            "Authorization": "Bearer test-api-key",
+            "Authorization": auth_headers["Authorization"],
             "X-CSRF-Token": csrf_token
         }
 
