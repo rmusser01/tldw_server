@@ -12,13 +12,20 @@ from tldw_Server_API.tests.MediaDB2.test_claim_cluster_rebuild_snapshot_postgres
 pytestmark = [pytest.mark.postgres, pytest.mark.integration]
 
 
-@pytest.mark.parametrize("initial_owner", [42, None])
-def test_delegated_edit_and_owner_recovery_use_restricted_postgres(pg_source_db, tmp_path, monkeypatch, initial_owner):
-    db = pg_source_db
+@pytest.fixture
+def claims_vector_env(tmp_path, monkeypatch):
     monkeypatch.setitem(config.settings, "CLAIMS_EMBED", True)
     monkeypatch.setitem(config.settings, "USER_DB_BASE_DIR", str(tmp_path))
-    monkeypatch.setattr(chroma, "create_embeddings_batch", lambda **kwargs: [[0.1, 0.9]])
     monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    return tmp_path
+
+
+@pytest.mark.parametrize("initial_owner", [42, None])
+def test_delegated_edit_and_owner_recovery_use_restricted_postgres(
+    pg_source_db, claims_vector_env, monkeypatch, initial_owner
+):
+    db = pg_source_db
+    monkeypatch.setattr(chroma, "create_embeddings_batch", lambda **kwargs: [[0.1, 0.9]])
     media, claim = seed(db, owner=42, text="original")
     with scoped_context(user_id=42, is_admin=False, team_ids=[9]):
         db.execute_query(

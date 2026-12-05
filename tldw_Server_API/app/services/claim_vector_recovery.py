@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import claim_vector_work as work
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.claims_owner_identity import (
     existing_sqlite_claim_owner_ids,
     is_routable_claims_owner_id_text,
@@ -50,17 +51,25 @@ def _claim_page(owner: str, path: str | None, after: str) -> list[str]:
         return work.pending_claims(db, owner, after)
 
 
-async def _owners():
+async def _owners(stop_event: asyncio.Event):
+    if stop_event.is_set():
+        return
     paths: list[str | None] = [None]
     if content_db_settings.backend_type == BackendType.SQLITE:
         base = await asyncio.to_thread(DatabasePaths.resolve_user_db_base_dir)
+        if stop_event.is_set():
+            return
         directories = await asyncio.to_thread(existing_sqlite_claim_owner_ids, base, DatabasePaths.MEDIA_DB_NAME)
         paths = [str(base / str(directory) / DatabasePaths.MEDIA_DB_NAME) for directory in sorted(directories)]
     for path in paths:
+        if stop_event.is_set():
+            return
         after = ""
         try:
-            while owners := await asyncio.to_thread(_pending_owners, path, after):
+            while not stop_event.is_set() and (owners := await asyncio.to_thread(_pending_owners, path, after)):
                 for owner in owners:
+                    if stop_event.is_set():
+                        return
                     if is_routable_claims_owner_id_text(owner):
                         yield owner, path
                 after = owners[-1]
@@ -70,9 +79,9 @@ async def _owners():
 
 async def recover_once(stop_event: asyncio.Event) -> None:
     """Keyset pagination lets later owners and claims run even if an early delivery fails."""
-    if not config.settings.get("CLAIMS_EMBED", False):
+    if stop_event.is_set() or not config.settings.get("CLAIMS_EMBED", False):
         return
-    async for owner, path in _owners():
+    async for owner, path in _owners(stop_event):
         after = ""
         try:
             while not stop_event.is_set() and (claims := await asyncio.to_thread(_claim_page, owner, path, after)):
@@ -100,6 +109,13 @@ async def run_recovery(stop_event: asyncio.Event) -> None:
             continue
 
 
+def _recovery_worker_enabled(context: WorkerLifecycleContext) -> bool:
+    raw = context.settings.get("CLAIM_VECTOR_RECOVERY_ENABLED")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return not context.test_mode
+    return raw if isinstance(raw, bool) else is_truthy(str(raw))
+
+
 def provide_claim_vector_recovery_specs(_context: WorkerLifecycleContext | None = None) -> tuple[WorkerSpec, ...]:
     """Register durability recovery independently of optional rebuild and Jobs workers."""
     return (
@@ -108,5 +124,6 @@ def provide_claim_vector_recovery_specs(_context: WorkerLifecycleContext | None 
             worker_service=run_recovery,
             category="claims",
             phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+            enabled=_recovery_worker_enabled,
         ),
     )

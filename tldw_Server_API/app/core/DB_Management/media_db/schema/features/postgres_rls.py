@@ -136,10 +136,12 @@ def postgres_policy_sets(backend: Any) -> dict[str, list[PostgresPolicy]]:
             ),
         ],
         "claim_vector_work": [
-            ("claim_vector_media_access",
-             f"({is_admin} OR EXISTS (SELECT 1 FROM media vm WHERE vm.id = claim_vector_work.media_id "  # nosec B608 - static scope predicate
-             "AND (claim_vector_work.owner_user_id = '' OR COALESCE(vm.owner_user_id::TEXT, vm.client_id) "
-             "= claim_vector_work.owner_user_id)))"),
+            PostgresPolicy(
+                "claim_vector_media_access",
+                f"({is_admin} OR EXISTS (SELECT 1 FROM media vm WHERE vm.id = claim_vector_work.media_id "  # nosec B608 - static scope predicate
+                "AND (claim_vector_work.owner_user_id = '' OR COALESCE(vm.owner_user_id::TEXT, vm.client_id) "
+                "= claim_vector_work.owner_user_id)))",
+            ),
         ],
         "operationownedclonekeywords": [
             PostgresPolicy("owned_clone_pending_keyword_access", pending_keyword_predicate),

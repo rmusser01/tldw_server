@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from tldw_Server_API.app.core.Claims_Extraction.claims_embeddings import claim_embedding_ids
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.Utils.claims_embeddings import claim_embedding_ids
 from tldw_Server_API.app.core.Utils.claims_owner_identity import is_routable_claims_owner_id_text
 
 if TYPE_CHECKING:
