@@ -1392,6 +1392,10 @@ class EmbeddingWorkflowTraceError(ValueError):
     """Workflow trace data violated its safety or boundedness contract."""
 
 
+class RecipeScoringConfigError(ValueError):
+    """A fixed, client-safe diagnostic about RAG scoring weights or the grounding threshold."""
+
+
 class RecipeEnqueueError(RuntimeError):
     """Raised when a recipe run cannot be enqueued into Jobs."""
 
