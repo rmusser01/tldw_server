@@ -193,6 +193,7 @@ export type SharedWorkerInboundMessage =
   | { type: "replay_session"; sessionId: string; afterSequence: number }
 
 export type SharedWorkerOutboundMessage =
-  | { type: "lease_granted"; hostGeneration: number }
+  | { type: "lease_granted"; hostGeneration: number; isOwner?: boolean }
+  | { type: "lease_revoked"; hostGeneration: number }
   | { type: "session_event"; envelope: ExecutionHostEventEnvelope }
   | { type: "pty_event"; event: ExecutionHostPTYEvent }

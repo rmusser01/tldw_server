@@ -581,7 +581,8 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
           isSourceCurrent: isCurrentSave,
           onComplete: () => {
             notificationApi.destroy?.(`chat-promotion-${capturedHistoryId}`)
-            if (promotingTemporary) {
+            if (promotingTemporary && isCurrentSave()) {
+              useStoreMessageOption.getState().setTemporaryChat(false)
               notificationApi.success?.({
                 message: t("playground:temporary.savedTitle", "Chat saved"),
                 description: t(

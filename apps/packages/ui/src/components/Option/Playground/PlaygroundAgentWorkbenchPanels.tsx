@@ -128,6 +128,35 @@ export const ConnectedTerminalPanel: React.FC = () => {
   )
   const effectiveWorkspaceId = activeWorkspaceId || activeScratchId
 
+  useEffect(() => {
+    if (!api || !effectiveWorkspaceId) return
+    let cancelled = false
+    void api
+      .listWorkspaceTerminals(effectiveWorkspaceId)
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.terminals)) return
+        for (const item of res.terminals) {
+          const existing = useAgentWorkbenchStore.getState().terminalsById[item.terminal_id]
+          upsertTerminal({
+            terminalId: item.terminal_id,
+            workspaceId: item.workspace_id,
+            cwd: item.cwd,
+            authorityLane: item.authority_lane,
+            cols: item.cols,
+            rows: item.rows,
+            running: item.running,
+            exitCode: item.exit_code,
+            lastSeq: existing ? Math.max(existing.lastSeq, item.last_seq) : item.last_seq,
+            scrollback: existing?.scrollback ?? [],
+          })
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [api, effectiveWorkspaceId, upsertTerminal])
+
   return (
     <WorkbenchTerminalPanel
       workspaceId={effectiveWorkspaceId}

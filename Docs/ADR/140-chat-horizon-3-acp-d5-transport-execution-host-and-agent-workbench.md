@@ -1,10 +1,10 @@
-# ADR-121: WebUI `/chat` Horizon 3 — `D5` 4-Layer ACP Transport, `D3` Browser Execution Host, Workspace PTY/Diffs/Worktrees, Agent Lessons, and Route Consolidation
+# ADR-140: WebUI `/chat` Horizon 3 — `D5` 4-Layer ACP Transport, `D3` Browser Execution Host, Workspace PTY/Diffs/Worktrees, Agent Lessons, and Route Consolidation
 
-**Status:** Accepted  
-**Date:** 2026-12-05  
-**Backfilled from:** not backfilled  
-**Decision owner:** User approval of Horizon 3 Implementation Plan (`TASK-16009`–`TASK-16017`)  
-**Related task:** [TASK-16009](../../backlog/tasks/task-16009%20-%20Horizon-3.0-Draft-ADR-121-H3-Spec-and-fix-workspace-instructions-RLS-ADR-050-close-fence.md)  
+**Status:** Accepted
+**Date:** 2026-12-05
+**Backfilled from:** not backfilled
+**Decision owner:** User approval of Horizon 3 Implementation Plan (`TASK-16009`–`TASK-16017`)
+**Related task:** [TASK-16009](../../backlog/tasks/task-16009%20-%20Horizon-3.0-Draft-ADR-140-H3-Spec-and-fix-workspace-instructions-RLS-ADR-050-close-fence.md)
 **Related spec/plan:** `Docs/Design/2026-12-05-chat-horizon-3-agentic-workbench-workspaces-fleets-spec.md`, `Docs/Design/2026-09-16-chatbook-chat-parity-review-closure.md` (`D3`, `D5`, `D6`), `Docs/ADR/016-acp-session-and-orchestration-persistence.md`, `Docs/ADR/050-native-chat-fork-storage-lifecycle.md`, `Docs/ADR/097-webui-chat-workbench-consolidation-and-offline-shell.md`
 
 ## Decision
@@ -25,7 +25,7 @@ Auditing the live backend and frontend code prior to Horizon 3 revealed blocking
 - Go `Conn.Run()` still executes `session/new`, `session/close`, downstream `handlePermissionRequest`, and `terminal/wait_for_exit` synchronously; Python `ACPStreamClient` still freezes sandbox stdout reading on permissions; FastAPI WS disconnect still calls `client.cancel(session_id)`; zero-observer permissions auto-cancel; and live ACP runners never publish to `SessionEventBus`.
 - `PlaygroundWorkbenchSlot` unmounts inactive tabs and mobile `<Drawer destroyOnHidden>`, so mounting ACP or PTY sockets inside Zone 4 components would kill live runs and shells whenever a user switches tabs or routes.
 - Existing `workspace_project_roots`, `workspace_operations`, `workspace_runtime_bindings`, `workspace_file_inventory_scans`, and `workspace_file_inventory_items` lacked PostgreSQL forced RLS entries in `pg_rls_policies.py`, and `GET /api/v1/workspaces/{id}/instructions` read synthetic `kind`/`host_path` keys instead of real DB `backend`/`absolute_root` columns.
-- `origin/dev` already allocates ADRs through `ADR-120`; allocating `ADR-121` avoids rebase number collisions.
+- `origin/dev` already allocates ADRs through `ADR-120`; allocating `ADR-140` avoids rebase number collisions.
 
 ## Alternatives considered
 
@@ -43,11 +43,11 @@ Auditing the live backend and frontend code prior to Horizon 3 revealed blocking
 - **Verified concurrency & durability:** Real compiled Go-binary 4-layer wire tests + `go test -race` certify `D5` concurrency, observer-detach persistence, `SessionEventBus` replay, and attempt-fenced cancellation.
 - **Zero new dependencies:** Reuses installed `xterm`, `@xterm/addon-fit`, `diff`, `@monaco-editor/react`, `zustand`, `zod`, and existing `filesystem_diff.py` / `filesystem_receipts.py` / `SkillsService` / `Notes` APIs.
 - **Honest platform limits:** Bundled Go runner without `session/load` reports `interrupted/unknown` + effect reconciliation rather than claiming process resume (`A03`); browsers without `SharedWorker` transparently report `tab_fallback` scope.
-- **Rebase note:** Local Horizon 2 `ADR-098` will be renumbered above `ADR-121` upon rebase onto `origin/dev` (which owns `098-advisory-ui-design-drift-reporting.md`); `ADR-121` itself will not collide.
+- **Rebase note:** Local Horizon 2 `ADR-139` will be renumbered above `ADR-140` upon rebase onto `origin/dev` (which owns `098-advisory-ui-design-drift-reporting.md`); `ADR-140` itself will not collide.
 
 ## Follow-up
 
-- `TASK-16009` (`H3.0`): `ADR-121`, Horizon 3 spec, `workspaces.py` real-DB instructions fix, PG forced RLS on 5 `workspace_*` tables, `ADR-050` close fence on ACP session creation.
+- `TASK-16009` (`H3.0`): `ADR-140`, Horizon 3 spec, `workspaces.py` real-DB instructions fix, PG forced RLS on 5 `workspace_*` tables, `ADR-050` close fence on ACP session creation.
 - `TASK-16010` (`H3.1`): Hard Gate `D5` 4-layer non-blocking ACP transport, durable attempts, cancel fencing, and `SessionEventBus` live publication.
 - `TASK-16011` (`H3.2`): Backend interactive controls (`A05–A06`, `A09–A11`, `A15–A16`, `B01–B03` child routing, `D01` child/cache spend).
 - `TASK-16012` (`H3.3`): Backend Private Scratch, file read/search, per-turn Diffs/guarded Undo, persistent PTY + User-CLI lane, async Subagent Fleets/auto-wake, survivor Git worktrees.

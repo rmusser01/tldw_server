@@ -78,7 +78,7 @@ def test_scratch_workspace_isolation_promotion_and_cleanup(tmp_path: Path) -> No
         workspace_name="Alpha Promoted",
     )
     assert promoted["status"] == "promoted"
-    root = chacha_db.get_workspace_primary_root(promoted["workspace_id"])
+    root = chacha_db.workspace_store.get_workspace_primary_root(promoted["workspace_id"])
     assert root is not None
     assert root["absolute_root"] == s1["root_path"]
     assert (Path(root["absolute_root"]) / "draft.txt").read_text(encoding="utf-8") == "alpha only"
@@ -283,8 +283,8 @@ def test_workspace_file_endpoints_and_adr050_close_fence(tmp_path: Path) -> None
     root_dir.mkdir()
     (root_dir / "notes.md").write_text("hello horizon3 needle\n", encoding="utf-8")
 
-    ws = chacha_db.upsert_workspace("ws-close-test", "Close Fence Workspace")
-    chacha_db.upsert_workspace_primary_root(
+    ws = chacha_db.workspace_store.upsert_workspace("ws-close-test", "Close Fence Workspace")
+    chacha_db.workspace_store.upsert_workspace_primary_root(
         ws["id"],
         {
             "root_id": "root-1",
@@ -316,7 +316,7 @@ def test_workspace_file_endpoints_and_adr050_close_fence(tmp_path: Path) -> None
     assert r_search.json()["matches"][0]["path"] == "notes.md"
 
     # Close workspace (ADR-050 admission fence) -> mutating terminal spawn rejected with 409 workspace_closing
-    chacha_db._begin_native_workspace_delete(ws["id"], expected_version=None, hard=False)
+    chacha_db.workspace_store._begin_native_workspace_delete(ws["id"], expected_version=None, hard=False)
     r_term = client.post(
         f"/api/v1/workspaces/{ws['id']}/terminals",
         json={"authority_lane": "user_cli"},

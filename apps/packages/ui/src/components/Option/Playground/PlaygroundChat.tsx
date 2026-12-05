@@ -94,13 +94,6 @@ type TimelineMessageShape = {
   clusterId?: string
 }
 
-const resolveTimelineMessageType = (
-  message: TimelineMessageShape
-): string | undefined => message.messageType ?? message.message_type
-
-const shouldHideTimelineMessage = (message: TimelineMessageShape): boolean =>
-  resolveTimelineMessageType(message) === IMAGE_GENERATION_USER_MESSAGE_TYPE
-
 const LazyPlaygroundCompareCluster = React.lazy(() =>
   import("./PlaygroundCompareCluster").then((module) => ({
     default: module.PlaygroundCompareCluster

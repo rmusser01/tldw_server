@@ -2076,7 +2076,8 @@ async def get_workspace_instructions(
     _ = current_user
     try:
         _require_workspace(db, workspace_id)
-        roots = db.list_workspace_project_roots(workspace_id)
+        ws_store = getattr(db, "workspace_store", db)
+        roots = ws_store.list_workspace_project_roots(workspace_id)
     except HTTPException:
         raise
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -2918,7 +2919,8 @@ def _require_workspace_open(db: CharactersRAGDB, workspace_id: str) -> dict[str,
 
 
 def _resolve_workspace_root_path(db: CharactersRAGDB, workspace_id: str) -> Path:
-    root = db.get_workspace_primary_root(workspace_id)
+    ws_store = getattr(db, "workspace_store", db)
+    root = ws_store.get_workspace_primary_root(workspace_id)
     if not isinstance(root, dict):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -3343,6 +3345,19 @@ async def stream_workspace_terminal(
     await websocket.accept(subprotocol=_acp_ws_subprotocol(websocket))
     await websocket.send_json({"type": "state", "terminal": meta})
 
+    # Derive caller authority lane server-side from connection headers/context;
+    # never trust client-supplied JSON message fields to elevate into user_cli.
+    ws_headers = {k.lower(): v for k, v in websocket.headers.items()}
+    server_caller_lane = (
+        "agent_shell"
+        if (
+            ws_headers.get("x-acp-agent-session")
+            or ws_headers.get("x-tldw-agent-session")
+            or str(ws_headers.get("x-tldw-principal-type") or "").strip().lower() == "agent"
+        )
+        else "user_cli"
+    )
+
     async def _pump_out() -> None:
         while True:
             frame = await queue.get()
@@ -3355,13 +3370,12 @@ async def stream_workspace_terminal(
             msg_type = str(msg.get("type") or "").strip().lower()
             if msg_type == "stdin":
                 data = str(msg.get("data") or "")
-                caller_lane = str(msg.get("caller_lane") or "user_cli")
                 try:
                     _PTY_MANAGER.write_input(
                         terminal_id=terminal_id,
                         user_id=int(user_id),
                         data=data,
-                        caller_lane=caller_lane,
+                        caller_lane=server_caller_lane,
                     )
                 except PermissionError as exc:
                     await websocket.send_json({"type": "error", "code": str(exc)})
@@ -3465,7 +3479,9 @@ async def diff_workspace_worktree(
     _require_workspace(db, workspace_id)
     svc = SubagentWorktreeService(user_id=_workspace_user_id_int(current_user))
     try:
-        return await run_in_threadpool(lambda: svc.diff_worktree(worktree_id))
+        return await run_in_threadpool(
+            lambda: svc.diff_worktree(worktree_id, workspace_id=workspace_id)
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -3489,6 +3505,7 @@ async def apply_workspace_worktree(
         return await run_in_threadpool(
             lambda: svc.apply_worktree(
                 worktree_id=worktree_id,
+                workspace_id=workspace_id,
                 repo_root=root_dir,
                 expected_base_commit=body.expected_base_commit,
             )
@@ -3518,8 +3535,11 @@ async def discard_workspace_worktree(
     svc = SubagentWorktreeService(user_id=_workspace_user_id_int(current_user))
     try:
         return await run_in_threadpool(
-            lambda: svc.discard_worktree(worktree_id=worktree_id, repo_root=root_dir)
+            lambda: svc.discard_worktree(
+                worktree_id=worktree_id,
+                workspace_id=workspace_id,
+                repo_root=root_dir,
+            )
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-

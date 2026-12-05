@@ -1,8 +1,8 @@
 # WebUI `/chat` Horizon 3 Design Spec — Agentic Workbench, Workspaces, Diffs, PTY Terminals & Parallel Fleets
 
-**Date:** 2026-12-05  
-**Status:** Active Specification (`TASK-16009`–`TASK-16017`)  
-**Governing ADRs:** [ADR-121](../ADR/121-chat-horizon-3-acp-d5-transport-execution-host-and-agent-workbench.md), [ADR-097](../ADR/097-webui-chat-workbench-consolidation-and-offline-shell.md), [ADR-098](../ADR/098-chat-horizon-2-local-canvas-traces-and-voice-turn-contract.md), [ADR-016](../ADR/016-acp-session-and-orchestration-persistence.md), [ADR-041](../ADR/041-scheduled-agent-execution-feasibility.md), [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md), [ADR-092](../ADR/092-postgresql-skills-registry-owner-boundary.md), [ADR-096](../ADR/096-webui-home-control-center-and-multi-persona-hub.md)
+**Date:** 2026-12-05
+**Status:** Active Specification (`TASK-16009`–`TASK-16017`)
+**Governing ADRs:** [ADR-140](../ADR/140-chat-horizon-3-acp-d5-transport-execution-host-and-agent-workbench.md), [ADR-097](../ADR/097-webui-chat-workbench-consolidation-and-offline-shell.md), [ADR-139](../ADR/139-chat-horizon-2-local-canvas-traces-and-voice-turn-contract.md), [ADR-016](../ADR/016-acp-session-and-orchestration-persistence.md), [ADR-041](../ADR/041-scheduled-agent-execution-feasibility.md), [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md), [ADR-092](../ADR/092-postgresql-skills-registry-owner-boundary.md), [ADR-096](../ADR/096-webui-home-control-center-and-multi-persona-hub.md)
 
 ---
 

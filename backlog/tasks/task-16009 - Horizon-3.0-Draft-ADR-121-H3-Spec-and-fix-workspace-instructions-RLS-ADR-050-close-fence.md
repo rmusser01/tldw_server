@@ -31,6 +31,7 @@ Draft and index ADR-121 (above origin/dev ADR-120), write consolidated Horizon 3
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Rebase onto origin/dev: renumbered Horizon 3 ADR from colliding ADR-121 to ADR-140 (Docs/ADR/140-chat-horizon-3-acp-d5-transport-execution-host-and-agent-workbench.md) and verified all PR #4395 review fixes.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

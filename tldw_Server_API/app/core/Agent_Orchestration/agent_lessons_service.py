@@ -249,15 +249,88 @@ class AgentLessonsService:
             raise AgentLessonError("proposal_not_found", f"Lesson proposal '{proposal_id}' not found", status_code=404)
 
         dest = str(destination or "").strip().lower()
+        if dest not in {"workspace_instructions", "managed_skill"}:
+            raise AgentLessonError(
+                "invalid_destination",
+                "destination must be 'workspace_instructions' or 'managed_skill'",
+                status_code=400,
+            )
+
+        # Atomically claim pending_review -> promoting so concurrent or repeated
+        # promotions cannot append to AGENTS.md or rewrite a managed skill twice.
+        conn = self._db._get_conn()
+        claim = conn.execute(
+            """
+            UPDATE agent_lesson_proposals
+            SET status = 'promoting', updated_at = ?
+            WHERE proposal_id = ? AND user_id = ? AND status = 'pending_review'
+            """,
+            (_now_iso(), str(proposal_id), self._user_id),
+        )
+        conn.commit()
+        if claim.rowcount != 1:
+            raise AgentLessonError(
+                "proposal_not_pending",
+                f"Lesson proposal '{proposal_id}' is not pending review (status={proposal.get('status')}).",
+                status_code=409,
+            )
+
+        try:
+            return await self._promote_claimed_proposal(
+                proposal_id=proposal_id,
+                proposal=proposal,
+                dest=dest,
+                chacha_db=chacha_db,
+                workspace_id=workspace_id,
+                instruction_file=instruction_file,
+                expected_root_id=expected_root_id,
+                expected_file_sha256=expected_file_sha256,
+                skills_service=skills_service,
+                skill_name=skill_name,
+                expected_skill_version=expected_skill_version,
+                approve_trust=approve_trust,
+                actor_id=actor_id,
+            )
+        except Exception:
+            # Release claim back to pending_review if destination mutation failed.
+            conn.execute(
+                """
+                UPDATE agent_lesson_proposals
+                SET status = 'pending_review', updated_at = ?
+                WHERE proposal_id = ? AND user_id = ? AND status = 'promoting'
+                """,
+                (_now_iso(), str(proposal_id), self._user_id),
+            )
+            conn.commit()
+            raise
+
+    async def _promote_claimed_proposal(
+        self,
+        *,
+        proposal_id: str,
+        proposal: dict[str, Any],
+        dest: str,
+        chacha_db: Any,
+        workspace_id: str | None,
+        instruction_file: str,
+        expected_root_id: str | None,
+        expected_file_sha256: str | None,
+        skills_service: Any,
+        skill_name: str | None,
+        expected_skill_version: int | None,
+        approve_trust: bool,
+        actor_id: str | None,
+    ) -> dict[str, Any]:
         if dest == "workspace_instructions":
             if not workspace_id:
                 raise AgentLessonError("workspace_id_required", "workspace_id is required for workspace_instructions promotion", status_code=400)
-            ws = chacha_db.get_workspace(workspace_id)
+            ws_store = getattr(chacha_db, "workspace_store", chacha_db)
+            ws = ws_store.get_workspace(workspace_id)
             if not ws:
                 raise AgentLessonError("workspace_not_found", f"Workspace '{workspace_id}' not found", status_code=404)
             if bool(ws.get("native_chat_admission_closed")) or bool(ws.get("deleted")):
                 raise AgentLessonError("workspace_closing", "Workspace is closing; promotion fenced.", status_code=409)
-            root = chacha_db.get_workspace_primary_root(workspace_id)
+            root = ws_store.get_workspace_primary_root(workspace_id)
             if not isinstance(root, dict):
                 raise AgentLessonError("workspace_no_root", "Workspace has no primary project root.", status_code=409)
             if expected_root_id is not None and str(root.get("root_id") or "") != str(expected_root_id):
@@ -387,7 +460,7 @@ class AgentLessonsService:
     def _mark_promoted(self, proposal_id: str) -> None:
         conn = self._db._get_conn()
         conn.execute(
-            "UPDATE agent_lesson_proposals SET status = 'promoted', updated_at = ? WHERE proposal_id = ? AND user_id = ?",
+            "UPDATE agent_lesson_proposals SET status = 'promoted', updated_at = ? WHERE proposal_id = ? AND user_id = ? AND status = 'promoting'",
             (_now_iso(), str(proposal_id), self._user_id),
         )
         conn.commit()

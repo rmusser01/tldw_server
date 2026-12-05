@@ -94,6 +94,7 @@ type ArtifactState = {
     status: "ok" | "failed",
     error?: string | null
   ) => void
+  hydrateConversationFromDexie: (conversationKey: string) => Promise<void>
 }
 
 const makeRevisionId = (documentId: string, versionNumber: number): string =>
@@ -512,7 +513,98 @@ export const useArtifactsStore = createWithEqualityFn<ArtifactState>((set, get) 
       return {
         documents: { ...state.documents, [documentId]: nextDoc }
       }
-    })
+    }),
+  hydrateConversationFromDexie: async (conversationKey: string) => {
+    const key = String(conversationKey || "").trim()
+    if (!key) return
+    try {
+      if (!db?.chatCanvasDocuments || !db?.chatCanvasRevisions) return
+      const persistedDocs = await db.chatCanvasDocuments
+        .where("conversationKey")
+        .equals(key)
+        .toArray()
+      if (!persistedDocs.length) return
+      const loadedDocs: Record<string, ArtifactDocument> = {}
+      for (const row of persistedDocs) {
+        const revisions = (
+          await db.chatCanvasRevisions
+            .where("documentId")
+            .equals(row.id)
+            .toArray()
+        ).sort((a, b) => a.versionNumber - b.versionNumber)
+        if (!revisions.length) continue
+        loadedDocs[row.id] = {
+          id: row.id,
+          conversationKey: row.conversationKey,
+          title: row.title,
+          kind: row.kind,
+          language: row.language,
+          pinMode: row.pinMode,
+          pinnedRevisionId: row.pinnedRevisionId,
+          activeRevisionId: row.activeRevisionId,
+          latestRevisionId: row.latestRevisionId,
+          revisions: revisions.map((rev) => ({
+            id: rev.id,
+            documentId: rev.documentId,
+            versionNumber: rev.versionNumber,
+            parentRevisionId: rev.parentRevisionId,
+            content: rev.content,
+            language: rev.language,
+            table: rev.table,
+            sourceStatus: rev.sourceStatus,
+            previewStatus: rev.previewStatus,
+            previewError: rev.previewError ?? null,
+            origin: rev.origin,
+            createdAt: rev.createdAt
+          })),
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt
+        }
+      }
+      if (!Object.keys(loadedDocs).length) return
+      set((state) => {
+        const mergedDocs: Record<string, ArtifactDocument> = { ...state.documents }
+        let addedAny = false
+        for (const [docId, doc] of Object.entries(loadedDocs)) {
+          const existing = mergedDocs[docId]
+          if (!existing || existing.updatedAt < doc.updatedAt) {
+            mergedDocs[docId] = doc
+            addedAny = true
+          }
+        }
+        if (!addedAny) return state
+        const nextActiveId =
+          state.activeDocumentId || Object.keys(loadedDocs)[0] || null
+        const nextActiveDoc = nextActiveId ? mergedDocs[nextActiveId] : null
+        const nextActiveRev = nextActiveDoc
+          ? nextActiveDoc.revisions.find(
+              (r) => r.id === nextActiveDoc.activeRevisionId
+            ) || nextActiveDoc.revisions[nextActiveDoc.revisions.length - 1]
+          : null
+        const nextHistory = Object.values(mergedDocs)
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .map((d) => {
+            const r =
+              d.revisions.find((rev) => rev.id === d.activeRevisionId) ||
+              d.revisions[d.revisions.length - 1]
+            return r ? toArtifactItem(d, r) : null
+          })
+          .filter((item): item is ArtifactItem => item !== null)
+        return {
+          documents: mergedDocs,
+          activeDocumentId: nextActiveId,
+          active:
+            state.active ||
+            (nextActiveDoc && nextActiveRev
+              ? toArtifactItem(nextActiveDoc, nextActiveRev)
+              : null),
+          history: state.history.length > 0 ? state.history : nextHistory
+        }
+      })
+    } catch {
+      // IndexedDB may be unavailable in restricted or headless test environments.
+    }
+  }
 }))
 
 if (typeof window !== "undefined") {

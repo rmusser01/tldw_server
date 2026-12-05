@@ -1001,7 +1001,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                 aria-pressed={!temporaryChat}
                 aria-label={persistenceControlLabel}
                 data-testid="composer-persistence"
-                className={`${COMPOSER_TOOLBAR_TOKENS.textControl} min-h-11 sm:min-h-9 transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed ${temporaryChat ? "bg-warn/10 text-text" : "text-text-muted"}`}
+                className={`${COMPOSER_TOOLBAR_TOKENS.textControl} min-h-11 sm:min-h-9 whitespace-nowrap transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed ${temporaryChat ? "bg-warn/10 text-text" : "text-text-muted"}`}
               >
                 {persistenceLabel}
               </button>

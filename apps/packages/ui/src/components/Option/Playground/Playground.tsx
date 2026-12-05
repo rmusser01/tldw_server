@@ -2284,6 +2284,13 @@ const PlaygroundContent = () => {
   const setArtifactsOpen = useArtifactsStore((state) => state.setOpen);
   const closeArtifacts = useArtifactsStore((state) => state.closeArtifact);
   const markArtifactsRead = useArtifactsStore((state) => state.markRead);
+  const hydrateCanvasFromDexie = useArtifactsStore(
+    (state) => state.hydrateConversationFromDexie
+  );
+  React.useEffect(() => {
+    const convKey = serverChatId || historyId || "default";
+    void hydrateCanvasFromDexie(convKey);
+  }, [historyId, hydrateCanvasFromDexie, serverChatId]);
 
   const chatSidebarCollapsed = useLayoutUiStore(
     (state) => state.chatSidebarCollapsed,

@@ -585,7 +585,9 @@ export function useSlashCommands({
       if (!parsed) {
         return { handled: false, message: text }
       }
-      const command = slashCommandLookup.get(parsed.command)
+      const command = slashCommandLookup.get(parsed.command) as
+        | LocalSlashCommandItem
+        | undefined
       if (!command || (!command.action && !command.actionWithArgs)) {
         return {
           handled: false,
@@ -664,21 +666,39 @@ export function useSlashCommands({
    * 2nd unchanged Enter allows sending literally as plain user text.
    */
   const confirmOrRejectUnknownSlash = React.useCallback(
-    (rawMessage: string): { allowLiteralSend: boolean; unknownCommand?: string } => {
+    (
+      rawMessage: string
+    ): {
+      allowLiteralSend: boolean
+      unknownCommand?: string
+      warningMessage: string | null
+    } => {
       const intent = resolveSubmissionIntent(rawMessage)
       if (!intent.unknownSlashCommand) {
         setPendingUnknownSlashDraft(null)
-        return { allowLiteralSend: true }
+        return { allowLiteralSend: true, warningMessage: null }
       }
       const normalized = rawMessage.trim()
       if (pendingUnknownSlashDraft === normalized) {
         setPendingUnknownSlashDraft(null)
-        return { allowLiteralSend: true, unknownCommand: intent.unknownSlashCommand }
+        return {
+          allowLiteralSend: true,
+          unknownCommand: intent.unknownSlashCommand,
+          warningMessage: null,
+        }
       }
       setPendingUnknownSlashDraft(normalized)
-      return { allowLiteralSend: false, unknownCommand: intent.unknownSlashCommand }
+      return {
+        allowLiteralSend: false,
+        unknownCommand: intent.unknownSlashCommand,
+        warningMessage: t(
+          "playground:slash.unknownConfirm",
+          'Unknown command "/{{command}}". Press Enter again to send as plain text.',
+          { command: intent.unknownSlashCommand }
+        ) as string,
+      }
     },
-    [pendingUnknownSlashDraft, resolveSubmissionIntent]
+    [pendingUnknownSlashDraft, resolveSubmissionIntent, t]
   )
 
   const activeImageCommand = React.useMemo(

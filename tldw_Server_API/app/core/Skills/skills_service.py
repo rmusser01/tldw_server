@@ -1958,49 +1958,76 @@ class SkillsService:
         *,
         expected_version: int,
         expected_content_sha256: str,
+        expected_canonical_digest: Optional[str] = None,
         actor_id: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Explicitly re-trust a managed skill binding exact version and SKILL.md content sha256 (X12)."""
+        """Explicitly re-trust a managed skill while holding the skill operation lock (X12)."""
         norm_name = self._normalize_and_validate_skill_name(name)
-        skill_data = await self.get_skill(norm_name, enforce_integrity=False)
-        live_version = int(skill_data.get("version") or 1)
-        if live_version != int(expected_version):
-            raise SkillConflictError(
-                f"Skill '{norm_name}' version mismatch (expected {expected_version}, got {live_version})",
-                skill_name=norm_name,
+        async with self._trash_operation_lock():
+            await self._sync_registry_async(force=True, trash_lock_held=True)
+            skill_data = await asyncio.to_thread(
+                self._get_skill_sync,
+                norm_name,
+                enforce_integrity=False,
             )
-        raw_content = str(skill_data.get("raw_content") or skill_data.get("content") or "")
-        live_sha = hashlib.sha256(raw_content.encode("utf-8")).hexdigest()
-        if live_sha != str(expected_content_sha256 or "").strip():
-            raise SkillConflictError(
-                f"Skill '{norm_name}' content_sha256 mismatch; review the latest content before approving trust",
-                skill_name=norm_name,
-            )
+            live_version = int(skill_data.get("version") or 1)
+            if live_version != int(expected_version):
+                raise SkillConflictError(
+                    f"Skill '{norm_name}' version mismatch (expected {expected_version}, got {live_version})",
+                    skill_name=norm_name,
+                )
 
-        skill_dir = self._get_skill_dir(norm_name)
-        files = self._read_skill_file_map(skill_dir)
-        canonical_digest = self._skill_digest(norm_name, files)
-        approval_record: Optional[dict[str, Any]] = None
-        if self.integrity_resolver is not None:
-            approval_record = self.integrity_resolver.approve_asset_digest(
-                self._skill_asset_id(norm_name),
-                digest=canonical_digest,
-                actor_id=actor_id,
-                version=live_version,
-            )
-        for key in list(self._integrity_decision_cache.keys()):
-            if key[0] == norm_name or key[0] == self._skill_asset_id(norm_name):
-                self._integrity_decision_cache.pop(key, None)
+            skill_dir = self._get_skill_dir(norm_name)
+            files = self._read_skill_file_map(skill_dir)
+            raw_bytes = files.get("SKILL.md")
+            if raw_bytes is not None:
+                live_sha = hashlib.sha256(
+                    raw_bytes if isinstance(raw_bytes, bytes) else str(raw_bytes).encode("utf-8")
+                ).hexdigest()
+            else:
+                raw_content = str(skill_data.get("raw_content") or skill_data.get("content") or "")
+                live_sha = hashlib.sha256(raw_content.encode("utf-8")).hexdigest()
+            if live_sha != str(expected_content_sha256 or "").strip():
+                raise SkillConflictError(
+                    f"Skill '{norm_name}' content_sha256 mismatch; review the latest content before approving trust",
+                    skill_name=norm_name,
+                )
 
-        return {
-            "skill_name": norm_name,
-            "version": live_version,
-            "content_sha256": live_sha,
-            "canonical_digest": canonical_digest,
-            "trusted": True,
-            "approved_by": actor_id,
-            "approved_at": (approval_record or {}).get("approved_at"),
-        }
+            canonical_digest = self._skill_digest(norm_name, files)
+            has_supporting_files = any(str(rel) != "SKILL.md" for rel in files.keys())
+            if expected_canonical_digest is not None:
+                if canonical_digest != str(expected_canonical_digest).strip():
+                    raise SkillConflictError(
+                        f"Skill '{norm_name}' canonical_digest mismatch; review all skill files before approving trust",
+                        skill_name=norm_name,
+                    )
+            elif has_supporting_files:
+                raise SkillConflictError(
+                    f"Skill '{norm_name}' includes supporting files; supply expected_canonical_digest to approve trust",
+                    skill_name=norm_name,
+                )
+
+            approval_record: Optional[dict[str, Any]] = None
+            if self.integrity_resolver is not None:
+                approval_record = self.integrity_resolver.approve_asset_digest(
+                    self._skill_asset_id(norm_name),
+                    digest=canonical_digest,
+                    actor_id=actor_id,
+                    version=live_version,
+                )
+            for key in list(self._integrity_decision_cache.keys()):
+                if key[0] == norm_name or key[0] == self._skill_asset_id(norm_name):
+                    self._integrity_decision_cache.pop(key, None)
+
+            return {
+                "skill_name": norm_name,
+                "version": live_version,
+                "content_sha256": live_sha,
+                "canonical_digest": canonical_digest,
+                "trusted": True,
+                "approved_by": actor_id,
+                "approved_at": (approval_record or {}).get("approved_at"),
+            }
 
     async def create_skill(
         self,

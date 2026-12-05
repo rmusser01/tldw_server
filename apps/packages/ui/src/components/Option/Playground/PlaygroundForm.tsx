@@ -242,6 +242,7 @@ import { useWebUI } from "~/store/webui";
 
 import { AttachedResearchContextChip } from "./AttachedResearchContextChip";
 import { AttachmentsSummary } from "./AttachmentsSummary";
+import { usePlaygroundStagedImages } from "./hooks/usePlaygroundStagedImages";
 import { ChatModelSelectorDropdown } from "./ChatModelSelectorDropdown";
 // ContextFootprintPanel moved to PlaygroundContextWindowModal
 import { CompareToggle } from "./CompareToggle";
@@ -3756,10 +3757,18 @@ export const PlaygroundForm = ({
     });
   }, [notificationApi, t]);
 
+  const {
+    stagedImages,
+    handleAddStagedImage,
+    handleRemoveStagedImageById,
+    clearStagedImages,
+  } = usePlaygroundStagedImages(form.values.image, form.setFieldValue);
+
   const attachments = usePlaygroundAttachments({
     chatMode,
     captureImageOwnership: () => captureDraftOwnership().isImageCurrent,
     setFieldValue: form.setFieldValue,
+    onAddImage: handleAddStagedImage,
     handleFileUpload,
     notifyImageAttachmentDisabled,
     notifyImageReadError: () => notificationApi.error({
@@ -4267,6 +4276,7 @@ export const PlaygroundForm = ({
     setSlashActiveIndex,
     filteredSlashCommands,
     resolveSubmissionIntent,
+    confirmOrRejectUnknownSlash,
     activeImageCommand,
     handleSlashCommandSelect: slashHandleSelect,
     runStandaloneCommand,
@@ -4357,6 +4367,8 @@ export const PlaygroundForm = ({
     ragPinnedResults,
     selectedDocuments,
     uploadedFiles,
+    stagedImageUrls: stagedImages.map((img) => img.dataUrl),
+    clearStagedImages,
     currentContextSnapshot,
     conversationTokenCount,
     characterContextTokenEstimate,
@@ -4381,6 +4393,7 @@ export const PlaygroundForm = ({
     setLastSubmittedContext,
     estimateTokensForText: estimateTokensForText as any,
     resolveSubmissionIntent,
+    confirmOrRejectUnknownSlash,
     runStandaloneCommand,
     queueSubmission,
     getSubmitDisabledReason,
@@ -6519,9 +6532,12 @@ export const PlaygroundForm = ({
                 <AttachmentsSummary
                   image={form.values.image}
                   imageFilename={form.values.imageFilename}
+                  images={stagedImages}
                   documents={selectedDocuments}
                   files={uploadedFiles}
-                  onRemoveImage={() => form.setFieldValue("image", "")}
+                  onRemoveImage={clearStagedImages}
+                  onRemoveImageById={handleRemoveStagedImageById}
+                  onClearImages={clearStagedImages}
                   onRemoveDocument={removeDocument}
                   onClearDocuments={clearSelectedDocuments}
                   onRemoveFile={removeUploadedFile}

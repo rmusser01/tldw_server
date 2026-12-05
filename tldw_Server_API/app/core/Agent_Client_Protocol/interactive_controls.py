@@ -279,9 +279,9 @@ class ACPInteractiveControlHub:
             if pending.future is not None and not pending.future.done():
                 pending.future.set_result({"outcome": "expired", "selected_option_ids": [], "free_text": None})
             return False, "ask_user_expired"
-        if attempt_id is not None and pending.attempt_id and pending.attempt_id != attempt_id:
+        if pending.attempt_id and attempt_id != pending.attempt_id:
             return False, "attempt_stale"
-        if generation is not None and int(generation) > 0 and pending.generation != int(generation):
+        if pending.generation > 0 and (generation is None or int(generation) != pending.generation):
             return False, "attempt_stale"
 
         if cancelled:
@@ -476,7 +476,13 @@ class ACPInteractiveControlHub:
                 from tldw_Server_API.app.core.http_client import afetch
 
                 async def _default_sender(target: str, body: dict[str, Any]) -> int:
-                    resp = await afetch("POST", target, json=body, timeout=timeout_sec)
+                    resp = await afetch(
+                        method="POST",
+                        url=target,
+                        json=body,
+                        timeout=timeout_sec,
+                        allow_redirects=False,
+                    )
                     return int(getattr(resp, "status_code", 200))
 
                 sender = _default_sender

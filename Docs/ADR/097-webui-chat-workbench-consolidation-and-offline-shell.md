@@ -1,10 +1,10 @@
 # ADR-097: WebUI `/chat` 3-Zone Workbench Consolidation, `Casual / Pro` Retirement, Route Boundaries, and Offline Self-Hosted Shell
 
-**Status:** Accepted  
-**Date:** 2026-12-04  
-**Backfilled from:** not backfilled  
-**Decision owner:** User / WebUI `/chat` HCI/UX architecture review  
-**Related task:** [TASK-15990](../../backlog/tasks/task-15990%20-%20Draft-ADR-097-and-consolidated-Horizon-0-1-WebUI-chat-workbench-design-spec.md)  
+**Status:** Accepted
+**Date:** 2026-12-04
+**Backfilled from:** not backfilled
+**Decision owner:** User / WebUI `/chat` HCI/UX architecture review
+**Related task:** [TASK-15990](../../backlog/tasks/task-15990%20-%20Draft-ADR-097-and-consolidated-Horizon-0-1-WebUI-chat-workbench-design-spec.md)
 **Related spec/plan:** `Docs/Design/2026-12-04-chat-workbench-horizon-0-1-design.md` (`TASK-15990..TASK-15995`)
 
 ## Decision

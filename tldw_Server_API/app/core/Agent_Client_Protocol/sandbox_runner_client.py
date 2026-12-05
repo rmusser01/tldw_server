@@ -1148,6 +1148,50 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         await self._broadcast_to_session(session_id, update_message)
 
     async def _handle_request(self, msg: ACPMessage, *, source_client: ACPStreamClient | None = None) -> ACPMessage:
+        if msg.method == "session/ask_user":
+            params = msg.params or {}
+            session_id = str(params.get("sessionId") or "")
+            sess = self._sessions.get(session_id)
+            operation = self._active_prompts.get(session_id)
+            if (
+                sess is None
+                or sess.client is not source_client
+                or operation is None
+                or operation.source_client is not source_client
+                or operation.cancelled
+            ):
+                return ACPMessage(jsonrpc="2.0", id=msg.id, result={"outcome": "cancelled"})
+            from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+                get_acp_interactive_control_hub,
+            )
+
+            hub = get_acp_interactive_control_hub()
+            try:
+                pending_ask = hub.create_ask_user(
+                    session_id=session_id,
+                    question=str(params.get("question") or ""),
+                    options=params.get("options") if isinstance(params.get("options"), list) else [],
+                    allow_free_text=bool(params.get("allowFreeText", params.get("allow_free_text", True))),
+                    multi_select=bool(params.get("multiSelect", params.get("multi_select", False))),
+                    timeout_seconds=int(params.get("timeoutSeconds", params.get("timeout_seconds", 300))),
+                    attempt_id=operation.attempt_id,
+                    generation=operation.generation,
+                )
+            except ValueError as exc:
+                return ACPMessage(jsonrpc="2.0", id=msg.id, error={"code": -32602, "message": str(exc)})
+            card = pending_ask.to_wire_card()
+            seq = await _publish_acp_bus_event(
+                session_id,
+                "ask_user_request",
+                card,
+                metadata={"attempt_id": operation.attempt_id, "generation": operation.generation},
+            )
+            if seq > 0:
+                card["sequence"] = seq
+            await self._broadcast_to_session(session_id, card)
+            outcome = await hub.wait_for_ask_user(pending_ask)
+            return ACPMessage(jsonrpc="2.0", id=msg.id, result=outcome)
+
         if msg.method != "session/request_permission":
             return ACPMessage(jsonrpc="2.0", id=msg.id, error={"code": -32601, "message": "method not found"})
 

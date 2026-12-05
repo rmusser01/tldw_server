@@ -1,10 +1,10 @@
 # WebUI `/chat` 3-Zone Workbench Consolidation & Horizon 0–1 Design Specification
 
-**Date:** 2026-12-04  
-**Mode:** Operate (with Read typography for assistant prose)  
-**Governing ADR:** [ADR-097](../ADR/097-webui-chat-workbench-consolidation-and-offline-shell.md) (`Accepted`)  
-**Co-Governing ADRs:** [ADR-049](../ADR/049-chat-history-selection-ownership.md), [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md), `ADR-096` (Home Control Center & WebUI/Sidepanel divergence)  
-**Related Backlog Tasks:** `TASK-15990` (ADR & Spec), `TASK-15991` (Horizon 0A), `TASK-15992` (Horizon 0B), `TASK-15993` (Horizon 0C), `TASK-15994` (Horizon 0D), `TASK-15995` (Horizon 0E)  
+**Date:** 2026-12-04
+**Mode:** Operate (with Read typography for assistant prose)
+**Governing ADR:** [ADR-097](../ADR/097-webui-chat-workbench-consolidation-and-offline-shell.md) (`Accepted`)
+**Co-Governing ADRs:** [ADR-049](../ADR/049-chat-history-selection-ownership.md), [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md), `ADR-096` (Home Control Center & WebUI/Sidepanel divergence)
+**Related Backlog Tasks:** `TASK-15990` (ADR & Spec), `TASK-15991` (Horizon 0A), `TASK-15992` (Horizon 0B), `TASK-15993` (Horizon 0C), `TASK-15994` (Horizon 0D), `TASK-15995` (Horizon 0E)
 **Parity Baseline:** [2026-09-16 Chatbook Console Parity Matrix](2026-09-16-chatbook-console-parity-matrix.md) (`F`, `C`, `B`, `X`, `A`, `W`, `M`, `R`, `D`) + `09-16` Closure (`D1–D6`) + `09-17` / `09-23` Refreshes
 
 ---

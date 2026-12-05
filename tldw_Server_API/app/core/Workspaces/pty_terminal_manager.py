@@ -94,8 +94,24 @@ class PTYSessionManager:
 
         master_fd, slave_fd = pty.openpty()
         self._apply_winsize(master_fd, cols=cols, rows=rows)
-        env = dict(os.environ)
+        # Allowlist minimal non-secret terminal environment variables so server
+        # credentials (API keys, DB URLs, JWT secrets) never leak into user shells.
+        safe_env_keys = (
+            "PATH",
+            "HOME",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "TERM",
+            "USER",
+            "LOGNAME",
+            "TMPDIR",
+            "COLORTERM",
+        )
+        env = {k: os.environ[k] for k in safe_env_keys if k in os.environ}
+        env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
         env.setdefault("TERM", "xterm-256color")
+        env["SHELL"] = shell_bin
 
         try:
             proc = subprocess.Popen(  # nosec B603 - explicit shell binary list, no shell=True

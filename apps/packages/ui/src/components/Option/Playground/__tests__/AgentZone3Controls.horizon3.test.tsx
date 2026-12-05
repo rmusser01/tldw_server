@@ -1,4 +1,5 @@
 import React from "react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { describe, expect, it, vi, beforeEach } from "vitest"
 import { render, screen, fireEvent } from "@testing-library/react"
 import { renderHook, act } from "@testing-library/react"
@@ -237,6 +238,13 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
     const onToggleDispatchHold = vi.fn()
     const onOpenCli = vi.fn()
 
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+
     const { result, rerender } = renderHook(
       ({ currentMessage }) =>
         useSlashCommands({
@@ -253,7 +261,7 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
           onToggleDispatchHold,
           onOpenCli,
         }),
-      { initialProps: { currentMessage: "/dispatch-hold" } }
+      { initialProps: { currentMessage: "/dispatch-hold" }, wrapper }
     )
 
     // Hyphenated local control command works cleanly and returns empty prompt message

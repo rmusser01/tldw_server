@@ -121,6 +121,7 @@ export class BrowserExecutionHostClient {
   private restClient: ACPRestClient | null = null
   private capabilityMode: ExecutionHostCapabilityMode = "tab_fallback"
   private hostGeneration = 1
+  private isLeaseOwner = true
   private sessions = new Map<string, ManagedACPRecord>()
   private terminals = new Map<string, ManagedPTYRecord>()
   private globalSessionListeners = new Set<SessionEventListener>()
@@ -219,9 +220,15 @@ export class BrowserExecutionHostClient {
       const msg = ev.data
       if (!msg || typeof msg !== "object") return
       if (msg.type === "lease_granted" && typeof msg.hostGeneration === "number") {
+        if (msg.hostGeneration >= this.hostGeneration) {
+          this.hostGeneration = msg.hostGeneration
+        }
+        this.isLeaseOwner = msg.isOwner !== false
+      } else if (msg.type === "lease_revoked" && typeof msg.hostGeneration === "number") {
         if (msg.hostGeneration > this.hostGeneration) {
           this.hostGeneration = msg.hostGeneration
         }
+        this.isLeaseOwner = false
       } else if (msg.type === "session_event" && msg.envelope) {
         this.ingestSessionEvent(msg.envelope, { relay: false })
       } else if (msg.type === "pty_event" && msg.event) {
@@ -318,7 +325,20 @@ export class BrowserExecutionHostClient {
       }
     }
 
-    const shouldConnect = options?.connectSocket !== false
+    // Request any buffered session events retained by the SharedWorker coordinator
+    if (this.workerPort) {
+      try {
+        this.workerPort.postMessage({
+          type: "replay_session",
+          sessionId,
+          afterSequence: Math.max(afterSeq, rec.lastSequence),
+        })
+      } catch {
+        // Ignore worker port relay failure
+      }
+    }
+
+    const shouldConnect = options?.connectSocket !== false && this.isLeaseOwner
     if (shouldConnect && this.config && (!rec.ws || !rec.ws.isConnected)) {
       const boundGeneration = this.hostGeneration
       const ws = new ACPWebSocketClient(this.config, {
@@ -727,6 +747,33 @@ export class BrowserExecutionHostClient {
       } catch {
         // Ignore malformed frames
       }
+    }
+
+    let reconnectAttempt = 0
+    const scheduleTerminalReconnect = () => {
+      if (rec.closedExplicitly || !rec.running || boundGeneration !== this.hostGeneration) {
+        return
+      }
+      if (reconnectAttempt >= 5) return
+      reconnectAttempt += 1
+      const delayMs = Math.min(500 * Math.pow(2, reconnectAttempt - 1), 8000)
+      setTimeout(() => {
+        if (rec.closedExplicitly || !rec.running || boundGeneration !== this.hostGeneration) {
+          return
+        }
+        if (rec.socket && rec.socket.readyState === 1) return
+        void this.connectTerminalSocket(rec)
+      }, delayMs)
+    }
+
+    socket.onclose = () => {
+      if (rec.socket === socket) {
+        rec.socket = null
+      }
+      scheduleTerminalReconnect()
+    }
+    socket.onerror = () => {
+      // onclose will trigger bounded reconnect with retained lastSeq
     }
   }
 

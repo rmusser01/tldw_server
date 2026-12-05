@@ -21,6 +21,7 @@ interface WorkerPortLike {
 
 const ports = new Set<WorkerPortLike>()
 let currentHostGeneration = 1
+let leaseOwnerPort: WorkerPortLike | null = null
 const sessionBuffers = new Map<string, ExecutionHostEventEnvelope[]>()
 const seenSequences = new Map<string, Set<number>>()
 
@@ -72,10 +73,20 @@ function handlePort(port: WorkerPortLike): void {
     if (!msg || typeof msg !== "object") return
 
     if (msg.type === "lease_acquire") {
-      if (typeof msg.requestedGeneration === "number" && msg.requestedGeneration > currentHostGeneration) {
-        currentHostGeneration = msg.requestedGeneration
+      const requested = typeof msg.requestedGeneration === "number" ? msg.requestedGeneration : 0
+      if (leaseOwnerPort === null || leaseOwnerPort === port || requested > currentHostGeneration) {
+        if (requested > currentHostGeneration) {
+          currentHostGeneration = requested
+        } else if (leaseOwnerPort !== null && leaseOwnerPort !== port) {
+          currentHostGeneration += 1
+        }
+        leaseOwnerPort = port
+        port.postMessage({ type: "lease_granted", hostGeneration: currentHostGeneration, isOwner: true })
+        broadcast({ type: "lease_revoked", hostGeneration: currentHostGeneration }, port)
+      } else {
+        // Stale generation or another tab already holds the active lease -> demote caller to observer
+        port.postMessage({ type: "lease_revoked", hostGeneration: currentHostGeneration })
       }
-      port.postMessage({ type: "lease_granted", hostGeneration: currentHostGeneration })
       return
     }
 

@@ -27,6 +27,34 @@ class ScratchWorkspaceService:
             self._scratch_base = (DatabasePaths.get_user_base_directory(self._user_id) / "scratch_workspaces").resolve()
         self._scratch_base.mkdir(parents=True, exist_ok=True)
 
+    def _is_expired(self, item: dict[str, Any]) -> bool:
+        raw = str(item.get("expires_at") or "").strip()
+        if not raw:
+            return False
+        try:
+            expires_dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if expires_dt.tzinfo is None:
+                expires_dt = expires_dt.replace(tzinfo=timezone.utc)
+            return expires_dt <= datetime.now(timezone.utc)
+        except ValueError:
+            return False
+
+    def _expire_scratch_row(self, conn: Any, item: dict[str, Any]) -> None:
+        scratch_id = str(item.get("scratch_id") or "")
+        conn.execute(
+            "UPDATE scratch_workspaces SET status = 'expired', updated_at = ? WHERE scratch_id = ? AND user_id = ?",
+            (_now_iso(), scratch_id, self._user_id),
+        )
+        conn.commit()
+        root_raw = str(item.get("root_path") or "").strip()
+        if root_raw:
+            try:
+                root_dir = Path(root_raw).resolve()
+                if root_dir.is_relative_to(self._scratch_base) and root_dir.exists():
+                    shutil.rmtree(root_dir, ignore_errors=True)
+            except OSError:
+                pass
+
     def get_or_create(self, *, session_key: str, ttl_hours: int = 72) -> dict[str, Any]:
         clean_key = str(session_key or "").strip()
         if not clean_key:
@@ -39,8 +67,11 @@ class ScratchWorkspaceService:
         ).fetchone()
         if existing is not None:
             item = dict(existing)
-            Path(item["root_path"]).mkdir(parents=True, exist_ok=True)
-            return item
+            if self._is_expired(item):
+                self._expire_scratch_row(conn, item)
+            else:
+                Path(item["root_path"]).mkdir(parents=True, exist_ok=True)
+                return item
 
         scratch_id = f"scratch_{uuid.uuid4().hex[:16]}"
         root_dir = (self._scratch_base / scratch_id).resolve()
@@ -78,7 +109,13 @@ class ScratchWorkspaceService:
             "SELECT * FROM scratch_workspaces WHERE scratch_id = ? AND user_id = ?",
             (str(scratch_id), self._user_id),
         ).fetchone()
-        return dict(row) if row is not None else None
+        if row is None:
+            return None
+        item = dict(row)
+        if item.get("status") == "active" and self._is_expired(item):
+            self._expire_scratch_row(conn, item)
+            item["status"] = "expired"
+        return item
 
     def promote_to_workspace(
         self,
@@ -93,9 +130,10 @@ class ScratchWorkspaceService:
         if scratch is None or scratch.get("status") != "active":
             raise ValueError(f"Active scratch workspace '{scratch_id}' not found")
         ws_id = workspace_id or f"ws_{uuid.uuid4().hex[:12]}"
-        ws = chacha_db.upsert_workspace(ws_id, str(workspace_name or "Promoted Scratch").strip() or "Promoted Scratch")
+        ws_store = getattr(chacha_db, "workspace_store", chacha_db)
+        ws = ws_store.upsert_workspace(ws_id, str(workspace_name or "Promoted Scratch").strip() or "Promoted Scratch")
         root_id = f"root_{uuid.uuid4().hex[:12]}"
-        chacha_db.upsert_workspace_primary_root(
+        ws_store.upsert_workspace_primary_root(
             ws["id"],
             {
                 "root_id": root_id,

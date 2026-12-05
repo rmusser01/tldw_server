@@ -26,6 +26,7 @@ Draft and index ADR-098 covering local-first Dexie Canvas revision graphs & revi
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Rebase onto origin/dev: renumbered Horizon 2 ADR from colliding ADR-098 to ADR-139 (Docs/ADR/139-chat-horizon-2-local-canvas-traces-and-voice-turn-contract.md).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

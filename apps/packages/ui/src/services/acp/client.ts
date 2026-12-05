@@ -408,6 +408,8 @@ export class ACPWebSocketClient {
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null
   private isClosedManually = false
 
+  private lastSequence = 0
+
   constructor(
     private config: ACPClientConfig,
     private callbacks: ACPWebSocketCallbacks = {}
@@ -422,6 +424,11 @@ export class ACPWebSocketClient {
       return
     }
 
+    if (typeof options?.lastSequence === "number" && options.lastSequence > this.lastSequence) {
+      this.lastSequence = options.lastSequence
+    }
+    const effectiveLastSequence = options?.lastSequence ?? this.lastSequence
+
     this.isClosedManually = false
     const cookieBase = resolveCookieSessionWebSocketBase(this.config)
     const cookieSession = Boolean(cookieBase)
@@ -430,8 +437,8 @@ export class ACPWebSocketClient {
     const params = new URLSearchParams()
     if (authParams.token) params.set("token", authParams.token)
     if (authParams.api_key) params.set("api_key", authParams.api_key)
-    if (options?.lastSequence && options.lastSequence > 0) {
-      params.set("last_sequence", String(options.lastSequence))
+    if (effectiveLastSequence > 0) {
+      params.set("last_sequence", String(effectiveLastSequence))
     }
 
     const query = params.toString()
@@ -460,6 +467,10 @@ export class ACPWebSocketClient {
     this.ws.onmessage = (event) => {
       try {
         const message = JSON.parse(event.data) as ACPWSServerMessage
+        const seq = (message as { sequence?: unknown }).sequence
+        if (typeof seq === "number" && seq > this.lastSequence) {
+          this.lastSequence = seq
+        }
         this.callbacks.onMessage?.(message)
       } catch (e) {
         console.error("Failed to parse WebSocket message:", e)
@@ -641,7 +652,7 @@ export class ACPWebSocketClient {
     this.reconnectTimeout = setTimeout(() => {
       this.reconnectAttempts++
       console.log(`Attempting reconnection ${this.reconnectAttempts}/10...`)
-      this.connect(sessionId).catch(console.error)
+      this.connect(sessionId, { lastSequence: this.lastSequence }).catch(console.error)
     }, delay)
   }
 }

@@ -24,9 +24,9 @@ async def test_workspace_instructions_reads_real_chacha_project_root_columns(tmp
     db_path = tmp_path / "chacha.db"
     db = CharactersRAGDB(str(db_path), client_id="user-1")
     try:
-        ws = db.upsert_workspace("ws-h3-repo", "Horizon 3 Repo")
+        ws = db.workspace_store.upsert_workspace("ws-h3-repo", "Horizon 3 Repo")
         ws_id = ws["id"]
-        db.upsert_workspace_primary_root(
+        db.workspace_store.upsert_workspace_primary_root(
             ws_id,
             {
                 "root_id": "root-h3-1",
@@ -81,7 +81,7 @@ async def test_acp_session_new_rejects_closing_workspace_per_adr_050(
     """ACP session creation bound to a closing workspace (native_chat_admission_closed=1) must fail closed with 409."""
     db = CharactersRAGDB(str(tmp_path / "chacha_close.db"), client_id="1")
     try:
-        ws = db.upsert_workspace("ws-h3-closing", "Closing WS")
+        ws = db.workspace_store.upsert_workspace("ws-h3-closing", "Closing WS")
         ws_id = ws["id"]
         with db.transaction() as conn:
             conn.execute(

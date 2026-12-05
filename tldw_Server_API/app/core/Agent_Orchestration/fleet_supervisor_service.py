@@ -7,6 +7,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
     get_acp_interactive_control_hub,
 )
@@ -16,6 +18,7 @@ VALID_TERMINAL_CHILD_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 
 def _now_iso() -> str:
+    """Return the current UTC timestamp formatted as an ISO-8601 string."""
     return datetime.now(timezone.utc).isoformat()
 
 
@@ -294,6 +297,7 @@ class FleetSupervisorService:
         status: str = "completed",
         result_summary: str = "",
         used_tokens: int | None = None,
+        shared_fleet_budget: int | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any], bool]:
         """Transition a child to a terminal state and record exactly one parent mailbox wake event."""
         norm_status = str(status or "completed").strip().lower()
@@ -305,8 +309,32 @@ class FleetSupervisorService:
 
         conn = self._db._get_conn()
         now = _now_iso()
-        final_tokens = int(used_tokens) if used_tokens is not None else int(child.get("used_tokens") or 0)
+        final_tokens = max(0, int(used_tokens)) if used_tokens is not None else int(child.get("used_tokens") or 0)
         if child.get("status") not in VALID_TERMINAL_CHILD_STATUSES:
+            if used_tokens is not None:
+                if child.get("budget_tokens") is not None and final_tokens > int(child["budget_tokens"]):
+                    raise FleetPolicyError(
+                        "child_budget_exceeded",
+                        f"Subagent child '{child_id}' exceeded token budget ({child['budget_tokens']}).",
+                        status_code=429,
+                    )
+                if shared_fleet_budget is not None:
+                    total_other = int(
+                        conn.execute(
+                            """
+                            SELECT COALESCE(SUM(used_tokens), 0)
+                            FROM fleet_children
+                            WHERE user_id = ? AND parent_session_id = ? AND child_id != ?
+                            """,
+                            (self._user_id, str(parent_session_id), str(child_id)),
+                        ).fetchone()[0]
+                    )
+                    if total_other + final_tokens > int(shared_fleet_budget):
+                        raise FleetPolicyError(
+                            "fleet_budget_exceeded",
+                            f"Shared fleet token budget ({shared_fleet_budget}) exceeded.",
+                            status_code=429,
+                        )
             conn.execute(
                 """
                 UPDATE fleet_children
@@ -375,6 +403,12 @@ class FleetSupervisorService:
                 conn.commit()
             return seq
         except Exception:
+            logger.exception(
+                "Failed to publish supervisor wake for parent={} child={} mailbox_id={}",
+                parent_session_id,
+                mailbox_entry.get("child_id"),
+                mailbox_entry.get("id"),
+            )
             return 0
 
     def steer_child(
@@ -429,6 +463,28 @@ class FleetSupervisorService:
             ).fetchall()
         return [self._row_to_mailbox_dict(r) for r in rows]
 
+    def claim_mailbox(self, *, parent_session_id: str, message_id: str) -> dict[str, Any] | None:
+        """Atomically claim an unacked supervisor mailbox entry so only one consumer processes it."""
+        self._db._ensure_schema()
+        conn = self._db._get_conn()
+        now = _now_iso()
+        cur = conn.execute(
+            """
+            UPDATE supervisor_mailbox
+            SET acked = 1, acked_at = ?
+            WHERE user_id = ? AND parent_session_id = ? AND id = ? AND acked = 0
+            """,
+            (now, self._user_id, str(parent_session_id), str(message_id)),
+        )
+        conn.commit()
+        if cur.rowcount != 1:
+            return None
+        updated = conn.execute(
+            "SELECT * FROM supervisor_mailbox WHERE user_id = ? AND id = ?",
+            (self._user_id, str(message_id)),
+        ).fetchone()
+        return self._row_to_mailbox_dict(updated) if updated is not None else None
+
     def ack_mailbox(self, *, parent_session_id: str, message_id: str) -> dict[str, Any]:
         self._db._ensure_schema()
         conn = self._db._get_conn()
@@ -442,8 +498,8 @@ class FleetSupervisorService:
         if row is None:
             raise FleetPolicyError("mailbox_message_not_found", f"Mailbox message '{message_id}' not found", status_code=404)
         now = _now_iso()
-        conn.execute(
-            "UPDATE supervisor_mailbox SET acked = 1, acked_at = ? WHERE user_id = ? AND id = ?",
+        cur = conn.execute(
+            "UPDATE supervisor_mailbox SET acked = 1, acked_at = ? WHERE user_id = ? AND id = ? AND acked = 0",
             (now, self._user_id, str(message_id)),
         )
         conn.commit()
@@ -451,4 +507,6 @@ class FleetSupervisorService:
             "SELECT * FROM supervisor_mailbox WHERE user_id = ? AND id = ?",
             (self._user_id, str(message_id)),
         ).fetchone()
-        return self._row_to_mailbox_dict(updated)
+        result = self._row_to_mailbox_dict(updated)
+        result["claimed"] = cur.rowcount == 1
+        return result

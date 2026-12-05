@@ -37,6 +37,7 @@ type Conn struct {
 	handler      RequestHandler
 	notification NotificationHandler
 	reqSem       chan struct{}
+	cancelSem    chan struct{}
 }
 
 // NewConn creates a new ACP connection.
@@ -48,6 +49,7 @@ func NewConn(r io.Reader, w io.Writer) *Conn {
 		responseObservers: make(map[string]func()),
 		closed:            make(chan struct{}),
 		reqSem:            make(chan struct{}, defaultMaxConcurrentRequests),
+		cancelSem:         make(chan struct{}, 8),
 	}
 }
 
@@ -106,14 +108,27 @@ func (c *Conn) Run() error {
 				continue
 			}
 
-			// Keep cancellation requests on the reserved fast path so overload never blocks Stop.
+			// Dispatch cancellation onto its own bounded reserved lane so overload
+			// never blocks Stop AND a slow downstream writer never stalls the reader loop.
 			if msg.Method == "session/cancel" {
-				resp, err := c.handleRequest(&msg)
-				if err != nil {
-					resp = NewErrorResponse(msg.ID, ErrInternal, err.Error())
-				}
-				if resp != nil {
-					if err := c.SendResponse(resp); err != nil {
+				msgCopy := msg
+				select {
+				case c.cancelSem <- struct{}{}:
+					go func(req RPCMessage) {
+						defer func() { <-c.cancelSem }()
+						resp, err := c.handleRequest(&req)
+						if err != nil {
+							resp = NewErrorResponse(req.ID, ErrInternal, err.Error())
+						}
+						if resp != nil {
+							if err := c.SendResponse(resp); err != nil {
+								c.markClosed(err)
+							}
+						}
+					}(msgCopy)
+				default:
+					overloadResp := NewErrorResponse(msg.ID, ErrOverloaded, "cancel queue overloaded")
+					if err := c.SendResponse(overloadResp); err != nil {
 						c.markClosed(err)
 						return err
 					}

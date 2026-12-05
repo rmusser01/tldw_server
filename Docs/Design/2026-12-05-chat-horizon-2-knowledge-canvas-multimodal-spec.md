@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-05
 **Status:** Active Specification
-**Governing ADRs:** [ADR-097](../ADR/097-webui-chat-workbench-consolidation-and-offline-shell.md), [ADR-098](../ADR/098-chat-horizon-2-local-canvas-traces-and-voice-turn-contract.md), [ADR-049](../ADR/049-chat-history-selection-ownership.md), [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md), [ADR-065](../ADR/065-independent-notes-knowledge-provenance.md)
+**Governing ADRs:** [ADR-097](../ADR/097-webui-chat-workbench-consolidation-and-offline-shell.md), [ADR-139](../ADR/139-chat-horizon-2-local-canvas-traces-and-voice-turn-contract.md), [ADR-049](../ADR/049-chat-history-selection-ownership.md), [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md), [ADR-065](../ADR/065-independent-notes-knowledge-provenance.md)
 **Backlog Tasks:** `TASK-16002` (H2.0), `TASK-16003` (H2.1), `TASK-16004` (H2.2), `TASK-16005` (H2.3), `TASK-16006` (H2.4), `TASK-16007` (H2.5), `TASK-16008` (H2.6)
 
 ---
@@ -11,7 +11,7 @@
 
 Horizon 2 deepens `/chat`'s research, memory, artifact-authoring, multimodal, and diagnostic workflows inside the 3-Zone Adaptive Workbench shipped in Horizon 0 (`7031f0aa3b`) and Horizon 1 (`c30661cc5c`):
 - **Zero new outer rails:** All Horizon 2 panels mount inside Zone 4 (`PlaygroundWorkbenchSlot`: `Inspect`, `Canvas`, `Side-Chat`) or Zone 3 inline rules (`CompactionBoundaryRule`, composer multi-attachment tray).
-- **Zero `ChaChaNotes_DB` schema bumps:** All backend endpoints reuse existing tables (`personal_context_*`, `conversations`/`messages`, `message_images`, `chat_workflow_runs`). Local-first Canvas revisions, review annotations, and Semantic Traces live in owner-scoped client Dexie tables per [ADR-098](../ADR/098-chat-horizon-2-local-canvas-traces-and-voice-turn-contract.md).
+- **Zero `ChaChaNotes_DB` schema bumps:** All backend endpoints reuse existing tables (`personal_context_*`, `conversations`/`messages`, `message_images`, `chat_workflow_runs`). Local-first Canvas revisions, review annotations, and Semantic Traces live in owner-scoped client Dexie tables per [ADR-139](../ADR/139-chat-horizon-2-local-canvas-traces-and-voice-turn-contract.md).
 - **Extension Sidepanel compatibility:** Multi-attachment staging (`H2.4`) and voice turn correlation (`H2.5`) preserve full parity across both WebUI `/chat` and Extension Sidepanel (`Sidepanel/Chat/form.tsx`).
 
 ---

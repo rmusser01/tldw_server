@@ -2628,4 +2628,3 @@ async def ack_fleet_mailbox_message(
         )
     except FleetPolicyError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
-

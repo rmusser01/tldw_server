@@ -1136,7 +1136,12 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
                 session_id, attempt_id=operation.attempt_id
             )
         except Exception:
-            pass
+            logger.warning(
+                "Failed to retire pending ask_user cards during prompt cancel (session={} attempt={})",
+                session_id,
+                operation.attempt_id,
+                exc_info=True,
+            )
         async with self._ws_registry_lock:
             registry = self._ws_registry.get(session_id)
             for request_id in operation.permission_ids:

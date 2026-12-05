@@ -132,8 +132,8 @@ async def test_workspace_instruction_promotion_and_managed_skill_explicit_owner_
     agents_md.write_text("# Workspace Rules\n", encoding="utf-8")
     initial_sha = hashlib.sha256(agents_md.read_bytes()).hexdigest()
 
-    ws = chacha_db.upsert_workspace("ws-lessons", "Lessons Workspace")
-    chacha_db.upsert_workspace_primary_root(
+    ws = chacha_db.workspace_store.upsert_workspace("ws-lessons", "Lessons Workspace")
+    chacha_db.workspace_store.upsert_workspace_primary_root(
         ws["id"],
         {
             "root_id": "root-v1",

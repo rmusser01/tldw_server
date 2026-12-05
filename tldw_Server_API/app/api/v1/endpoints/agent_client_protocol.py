@@ -1133,6 +1133,7 @@ async def _execute_acp_prompt(
 
     resolved_attempt_id = attempt_id or f"att_{uuid.uuid4().hex[:16]}"
     attempt_db: Any | None = None
+    attempt_inserted = False
     try:
         store = await get_acp_session_store()
         db = getattr(store, "_db", None)
@@ -1140,13 +1141,29 @@ async def _execute_acp_prompt(
             attempt_db = db
             existing_latest = db.get_latest_attempt(session_id) if hasattr(db, "get_latest_attempt") else None
             next_gen = int((existing_latest or {}).get("generation", 0)) + 1
-            db.record_session_attempt(
+            recorded = db.record_session_attempt(
                 attempt_id=resolved_attempt_id,
                 session_id=session_id,
                 generation=next_gen,
                 command_id=command_id,
                 status="running",
             )
+            if isinstance(recorded, dict) and recorded.get("attempt_id") != resolved_attempt_id:
+                # Duplicate command_id: do NOT dispatch again or mutate the original attempt row.
+                existing_id = str(recorded.get("attempt_id") or "")
+                existing_status = str(recorded.get("status") or "running")
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "duplicate_command_id",
+                        "attempt_id": existing_id,
+                        "status": existing_status,
+                        "detail": f"Command '{command_id}' was already accepted as attempt '{existing_id}' ({existing_status}).",
+                    },
+                )
+            attempt_inserted = True
+    except HTTPException:
+        raise
     except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         attempt_db = None
 
@@ -1190,7 +1207,7 @@ async def _execute_acp_prompt(
         )
         raise
     finally:
-        if attempt_db is not None and hasattr(attempt_db, "settle_session_attempt"):
+        if attempt_inserted and attempt_db is not None and hasattr(attempt_db, "settle_session_attempt"):
             with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
                 attempt_db.settle_session_attempt(
                     resolved_attempt_id,
@@ -2882,12 +2899,30 @@ def _assert_workspace_admission_open(user: User, workspace_id: str | None) -> No
     if not workspace_id:
         return
     db = _get_chacha_db_for_acp_user(user)
-    if db is None or not hasattr(db, "get_workspace"):
-        return
+    ws_store = getattr(db, "workspace_store", db) if db is not None else None
+    if ws_store is None or not hasattr(ws_store, "get_workspace"):
+        logger.warning(
+            "Workspace close-fence check unavailable (DB missing) for workspace {}",
+            workspace_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "workspace_admission_check_unavailable",
+                "detail": f"Cannot verify admission state for workspace '{workspace_id}'.",
+            },
+        )
     try:
-        workspace = db.get_workspace(workspace_id, include_deleted=True)
-    except Exception:
-        return
+        workspace = ws_store.get_workspace(workspace_id, include_deleted=True)
+    except Exception as exc:
+        logger.exception("Workspace close-fence lookup failed for workspace {}", workspace_id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "workspace_admission_check_unavailable",
+                "detail": f"Failed to verify admission state for workspace '{workspace_id}'.",
+            },
+        ) from exc
     if workspace is None:
         return
     if bool(workspace.get("native_chat_admission_closed")) or bool(workspace.get("deleted")):

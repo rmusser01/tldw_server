@@ -59,12 +59,15 @@ export const WorkbenchTerminalPanel: React.FC<WorkbenchTerminalPanelProps> = ({
   )
 
   // Subscribe to D3 host (observer-only detach on unmount -> PTY survives tab switches!)
+  const ingestTerminalEvent = useAgentWorkbenchStore((s) => s.ingestTerminalEvent)
   useEffect(() => {
     if (!activeTerminal) return
     const detach = browserExecutionHost.attachTerminal(
       activeTerminal.workspaceId,
       activeTerminal.terminalId,
-      undefined,
+      (event) => {
+        ingestTerminalEvent(event)
+      },
       {
         fromSeq: activeTerminal.lastSeq,
         connectSocket: true,
@@ -74,7 +77,7 @@ export const WorkbenchTerminalPanel: React.FC<WorkbenchTerminalPanelProps> = ({
     return () => {
       detach()
     }
-  }, [activeTerminal?.terminalId, activeTerminal?.workspaceId])
+  }, [activeTerminal?.terminalId, activeTerminal?.workspaceId, ingestTerminalEvent])
 
   // ResizeObserver keeps PTY dimensions in sync with Zone 4 standard/wide panel width
   useEffect(() => {

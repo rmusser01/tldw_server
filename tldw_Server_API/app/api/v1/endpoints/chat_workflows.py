@@ -853,6 +853,18 @@ def _materialize_workflow_conversation(
     return created_id
 
 
+_CONTINUE_CHAT_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _get_continue_chat_lock(run_id: str) -> asyncio.Lock:
+    """Return a per-run asyncio.Lock serializing continue-chat materialization."""
+    lock = _CONTINUE_CHAT_LOCKS.get(run_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _CONTINUE_CHAT_LOCKS[run_id] = lock
+    return lock
+
+
 @router.post(
     "/runs/{run_id}/continue-chat",
     response_model=ContinueChatResponse,
@@ -866,45 +878,46 @@ async def continue_chat(
     chacha_db: CharactersRAGDB = Depends(_get_chacha_db),
 ) -> dict[str, Any]:
     """Create or return the free-chat handoff conversation for a completed run."""
-    run = _require_run_access(
-        await _db_call_async(db, "get_run", run_id),
-        user_context=user_context,
-    )
-    if run.get("status") != "completed":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Workflow must be completed before continuing to free chat",
+    async with _get_continue_chat_lock(run_id):
+        run = _require_run_access(
+            await _db_call_async(db, "get_run", run_id),
+            user_context=user_context,
+        )
+        if run.get("status") != "completed":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Workflow must be completed before continuing to free chat",
+            )
+
+        existing_id = run.get("free_chat_conversation_id")
+        if isinstance(existing_id, str) and existing_id.strip():
+            existing_conv = await asyncio.to_thread(
+                chacha_db.get_conversation_by_id, existing_id.strip()
+            )
+            if existing_conv is not None:
+                return {"conversation_id": existing_id.strip()}
+
+        transcript_messages = await _project_transcript_messages(
+            db=db,
+            service=service,
+            run=run,
+        )
+        conversation_id = await asyncio.to_thread(
+            _materialize_workflow_conversation,
+            chacha_db,
+            run=run,
+            transcript_messages=transcript_messages,
+            user_context=user_context,
+        )
+        await _db_call_async(
+            db, "update_run", run_id, free_chat_conversation_id=conversation_id
+        )
+        await _db_call_async(
+            db,
+            "append_event",
+            run_id,
+            "continued_to_free_chat",
+            {"conversation_id": conversation_id},
         )
 
-    existing_id = run.get("free_chat_conversation_id")
-    if isinstance(existing_id, str) and existing_id.strip():
-        existing_conv = await asyncio.to_thread(
-            chacha_db.get_conversation_by_id, existing_id.strip()
-        )
-        if existing_conv is not None:
-            return {"conversation_id": existing_id.strip()}
-
-    transcript_messages = await _project_transcript_messages(
-        db=db,
-        service=service,
-        run=run,
-    )
-    conversation_id = await asyncio.to_thread(
-        _materialize_workflow_conversation,
-        chacha_db,
-        run=run,
-        transcript_messages=transcript_messages,
-        user_context=user_context,
-    )
-    await _db_call_async(
-        db, "update_run", run_id, free_chat_conversation_id=conversation_id
-    )
-    await _db_call_async(
-        db,
-        "append_event",
-        run_id,
-        "continued_to_free_chat",
-        {"conversation_id": conversation_id},
-    )
-
-    return {"conversation_id": conversation_id}
+        return {"conversation_id": conversation_id}

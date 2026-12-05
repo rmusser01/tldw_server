@@ -92,13 +92,19 @@ class SubagentWorktreeService:
         conn.commit()
         return self.get_worktree(wt_id) or {}
 
-    def get_worktree(self, worktree_id: str) -> dict[str, Any] | None:
+    def get_worktree(self, worktree_id: str, *, workspace_id: str | None = None) -> dict[str, Any] | None:
         self._db._ensure_schema()
         conn = self._db._get_conn()
-        row = conn.execute(
-            "SELECT * FROM subagent_worktrees WHERE worktree_id = ? AND user_id = ?",
-            (str(worktree_id), self._user_id),
-        ).fetchone()
+        if workspace_id is not None:
+            row = conn.execute(
+                "SELECT * FROM subagent_worktrees WHERE worktree_id = ? AND user_id = ? AND workspace_id = ?",
+                (str(worktree_id), self._user_id, str(workspace_id)),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM subagent_worktrees WHERE worktree_id = ? AND user_id = ?",
+                (str(worktree_id), self._user_id),
+            ).fetchone()
         return dict(row) if row is not None else None
 
     def list_worktrees(self, *, workspace_id: str | None = None, parent_session_id: str | None = None) -> list[dict[str, Any]]:
@@ -121,8 +127,8 @@ class SubagentWorktreeService:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def diff_worktree(self, worktree_id: str) -> dict[str, Any]:
-        wt = self.get_worktree(worktree_id)
+    def diff_worktree(self, worktree_id: str, *, workspace_id: str | None = None) -> dict[str, Any]:
+        wt = self.get_worktree(worktree_id, workspace_id=workspace_id)
         if wt is None:
             raise KeyError(f"Worktree '{worktree_id}' not found")
         wt_path = Path(wt["worktree_path"])
@@ -145,10 +151,11 @@ class SubagentWorktreeService:
         *,
         worktree_id: str,
         repo_root: str | Path,
+        workspace_id: str | None = None,
         expected_base_commit: str | None = None,
     ) -> dict[str, Any]:
         """Apply surviving worktree changes onto primary repo ONLY when clean and on expected base commit."""
-        wt = self.get_worktree(worktree_id)
+        wt = self.get_worktree(worktree_id, workspace_id=workspace_id)
         if wt is None:
             raise KeyError(f"Worktree '{worktree_id}' not found")
         repo = Path(repo_root).resolve(strict=True)
@@ -164,13 +171,19 @@ class SubagentWorktreeService:
                 "Primary workspace has uncommitted changes; commit or stash before applying worktree",
             )
 
-        # Guard 2: primary HEAD must match expected base commit
+        # Guard 2: primary HEAD must ALWAYS match the persisted worktree base_commit;
+        # an optional caller-supplied expected_base_commit can tighten (never override) the check.
         head_now = _run_git(repo, ["rev-parse", "HEAD"], check=True).stdout.strip()
-        target_base = expected_base_commit or wt["base_commit"]
-        if target_base and head_now != target_base:
+        recorded_base = str(wt.get("base_commit") or "").strip()
+        if recorded_base and head_now != recorded_base:
             raise WorktreeConflictError(
                 "base_commit_changed",
-                f"Primary HEAD ({head_now[:8]}) moved since worktree base ({target_base[:8]})",
+                f"Primary HEAD ({head_now[:8]}) moved since worktree base ({recorded_base[:8]})",
+            )
+        if expected_base_commit and str(expected_base_commit).strip() != (recorded_base or head_now):
+            raise WorktreeConflictError(
+                "base_commit_changed",
+                f"Caller expected base ({str(expected_base_commit).strip()[:8]}) does not match worktree base ({(recorded_base or head_now)[:8]})",
             )
 
         # Stage all changes in worktree (including untracked) to produce a complete diff against base_commit
@@ -200,9 +213,15 @@ class SubagentWorktreeService:
         conn.commit()
         return {"worktree_id": worktree_id, "status": "applied", "patch_bytes": len(patch.encode("utf-8"))}
 
-    def discard_worktree(self, *, worktree_id: str, repo_root: str | Path) -> dict[str, Any]:
+    def discard_worktree(
+        self,
+        *,
+        worktree_id: str,
+        repo_root: str | Path,
+        workspace_id: str | None = None,
+    ) -> dict[str, Any]:
         """Remove ONLY this worktree and its dedicated tldw-subagent branch, never touching unrelated branches."""
-        wt = self.get_worktree(worktree_id)
+        wt = self.get_worktree(worktree_id, workspace_id=workspace_id)
         if wt is None:
             raise KeyError(f"Worktree '{worktree_id}' not found")
         repo = Path(repo_root).resolve(strict=True)
