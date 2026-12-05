@@ -217,17 +217,7 @@ class PrototypeWorkspaceService:
                     or existing_snapshot.get("created_from_session_id") != prototype_session_id
                 ):
                     raise ValueError("snapshot_id already belongs to a different prototype save")
-                if session.get("last_saved_snapshot_id") != existing_snapshot.get("snapshot_id"):
-                    updated_session = await repo.update_session_state(
-                        prototype_session_id,
-                        last_saved_snapshot_id=existing_snapshot["snapshot_id"],
-                        last_activity_at=_utc_now(),
-                    )
-                    if (
-                        not updated_session
-                        or updated_session.get("last_saved_snapshot_id") != existing_snapshot.get("snapshot_id")
-                    ):
-                        raise RuntimeError("failed to persist session snapshot state")
+                # A completed save can be redelivered after the branch has advanced or closed.
                 return existing_snapshot
 
             if workspace.get("is_archived"):
