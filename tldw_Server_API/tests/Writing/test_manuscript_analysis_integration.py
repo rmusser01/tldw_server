@@ -724,7 +724,10 @@ def test_concurrent_manuscript_mutation_discards_obsolete_analysis(client, mutat
         edit = partial(client.patch, f"{PREFIX}/scenes/{scene}", json={"content_plain": "Changed text"},
                                     headers={"expected-version": "1"})
     elif mutation == "chapter-order":
-        other = client.post(f"{PREFIX}/chapters/{chapter}/scenes", json={"title": "Later", "content_plain": "Ending."})
+        other = client.post(
+            f"{PREFIX}/chapters/{chapter}/scenes",
+            json={"title": "Later", "content_plain": "Ending.", "sort_order": 1},
+        )
         assert other.status_code == 201
         url = f"{PREFIX}/chapters/{chapter}/analyze"
         edit = partial(client.post, f"{PREFIX}/projects/{project_id}/reorder", json={

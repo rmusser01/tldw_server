@@ -516,6 +516,59 @@ class ManuscriptDBHelper:
         "manuscript_plot_lines",
     })
 
+    def _lock_project_in_txn(self, conn: Any, project_id: str) -> None:
+        """Serialize PostgreSQL manuscript mutations and analysis publication per project."""
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                (f"manuscript_project:{project_id}",),
+            ).fetchone()
+
+    def _set_pg_repeatable_read_if_fresh(self, conn: Any) -> None:
+        """Use a consistent snapshot for standalone PostgreSQL context reads."""
+        if self.db.backend_type != BackendType.POSTGRESQL:
+            return
+        raw_conn = getattr(conn, "_connection", None)
+        backend = getattr(conn, "_backend", None)
+        status = getattr(getattr(raw_conn, "info", None), "transaction_status", None)
+        state = self.db._connection_state()
+        backend_tx_depth = (
+            getattr(backend, "_tx_depth")(raw_conn)  # noqa: B009 - lazy duck typing
+            if backend is not None and raw_conn is not None and hasattr(backend, "_tx_depth")
+            else 0
+        )
+        if (
+            getattr(state, "tx_depth", 0) == 1
+            and backend_tx_depth == 0
+            and not getattr(raw_conn, "autocommit", False)
+            and getattr(status, "name", None) == "IDLE"
+        ):
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+
+    def _lock_reorder_projects_in_txn(
+        self,
+        conn: Any,
+        table: str,
+        items: Sequence[Mapping[str, Any]],
+        project_id: str | None,
+    ) -> None:
+        """Acquire per-project advisory locks in deterministic order before reordering."""
+        if self.db.backend_type != BackendType.POSTGRESQL:
+            return
+        if project_id is not None:
+            self._lock_project_in_txn(conn, project_id)
+            return
+        project_ids: set[str] = set()
+        for item in items:
+            row = conn.execute(
+                f"SELECT project_id FROM {table} WHERE id = ? AND deleted = 0",  # nosec B608
+                (item["id"],),
+            ).fetchone()
+            if row is not None and row["project_id"]:
+                project_ids.add(row["project_id"])
+        for pid in sorted(project_ids):
+            self._lock_project_in_txn(conn, pid)
+
     def _project_is_active(self, conn: Any, project_id: str) -> bool:
         """Return ``True`` when the project exists and is not soft-deleted."""
         row = conn.execute(
@@ -526,6 +579,7 @@ class ManuscriptDBHelper:
 
     def _assert_active_project(self, conn: Any, project_id: str, label: str = "project") -> None:
         """Raise when a project is missing or soft-deleted."""
+        self._lock_project_in_txn(conn, project_id)
         if not self._project_is_active(conn, project_id):
             raise ConflictError(f"{label.title()} {project_id!r} not found or soft-deleted")
 
@@ -559,6 +613,13 @@ class ManuscriptDBHelper:
         project_column: str = "project_id",
     ) -> dict[str, Any]:
         """Fetch an active descendant row or raise a conflict for writes."""
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            project_row = conn.execute(
+                f"SELECT {project_column} FROM {table} WHERE id = ? AND deleted = 0",  # nosec B608
+                (entity_id,),
+            ).fetchone()
+            if project_row is not None and project_row[project_column]:
+                self._lock_project_in_txn(conn, project_row[project_column])
         row = self._fetch_active_project_owned_row(
             conn,
             table,
@@ -649,6 +710,7 @@ class ManuscriptDBHelper:
             raise ValueError(f"Invalid project status: {status!r}")  # noqa: TRY003
 
         with self.db.transaction() as conn:
+            self._lock_project_in_txn(conn, pid)
             conn.execute(
                 """
                 INSERT INTO manuscript_projects
@@ -747,6 +809,7 @@ class ManuscriptDBHelper:
         params.extend([project_id, expected_version])
 
         with self.db.transaction() as conn:
+            self._lock_project_in_txn(conn, project_id)
             cur = conn.execute(
                 f"UPDATE manuscript_projects SET {', '.join(set_parts)} "  # nosec B608
                 "WHERE id = ? AND version = ? AND deleted = 0",
@@ -765,6 +828,7 @@ class ManuscriptDBHelper:
         next_version = expected_version + 1
 
         with self.db.transaction() as conn:
+            self._lock_project_in_txn(conn, project_id)
             cur = conn.execute(
                 "UPDATE manuscript_projects "
                 "SET deleted = 1, last_modified = ?, version = ?, client_id = ? "
@@ -1958,6 +2022,10 @@ class ManuscriptDBHelper:
         now = self._now()
         with self.db.transaction() as conn:
             row = self._fetch_entity_row(conn, normalized_type, entity_id, deleted=True)
+            if self.db.backend_type == BackendType.POSTGRESQL:
+                project_id = entity_id if normalized_type == "project" else row["project_id"]
+                self._lock_project_in_txn(conn, project_id)
+                row = self._fetch_entity_row(conn, normalized_type, entity_id, deleted=True)
             if expected_version is not None and int(row["version"]) != int(expected_version):
                 raise ConflictError(
                     f"{label.title()} {entity_id!r} restore failed (version conflict).",
@@ -2022,7 +2090,7 @@ class ManuscriptDBHelper:
             "JOIN manuscript_chapters c ON c.id = s.chapter_id AND c.deleted = 0 "
             "LEFT JOIN manuscript_parts p ON p.id = c.part_id AND p.deleted = 0 "
             "WHERE s.project_id = ? AND s.deleted = 0 "
-            "ORDER BY COALESCE(p.sort_order, -1), c.sort_order, s.sort_order",
+            "ORDER BY COALESCE(p.sort_order, -1), COALESCE(p.id, ''), c.sort_order, c.id, s.sort_order, s.id",
             (project_id,),
         ).fetchall()
 
@@ -2253,6 +2321,7 @@ class ManuscriptDBHelper:
         now = self._now()
 
         with self.db.transaction() as conn:
+            self._lock_reorder_projects_in_txn(conn, table, items, project_id)
             if project_id is not None:
                 self._assert_active_project(conn, project_id)
             current_rows: list[dict[str, Any]] = []
@@ -2419,7 +2488,7 @@ class ManuscriptDBHelper:
                    AND deleted = 0
                    AND (CAST(? AS TEXT) IS NULL OR role = ?)
                    AND (CAST(? AS TEXT) IS NULL OR cast_group = ?)
-                 ORDER BY sort_order
+                 ORDER BY sort_order, id
                 """,
                 (
                     project_id,
@@ -2786,7 +2855,7 @@ class ManuscriptDBHelper:
             if not self._project_is_active(conn, project_id):
                 return []
             rows = conn.execute(
-                f"SELECT * FROM manuscript_world_info WHERE {where} ORDER BY sort_order",  # nosec B608
+                f"SELECT * FROM manuscript_world_info WHERE {where} ORDER BY sort_order, id",  # nosec B608
                 params,
             ).fetchall()
 
@@ -3553,18 +3622,7 @@ class ManuscriptDBHelper:
     def get_analysis_context(self, scope_type: str, scope_id: str) -> ManuscriptAnalysisContext | None:
         """Capture the complete input under a short transaction, released before generation."""
         with self.db.transaction() as conn:
-            if self.db.backend_type == BackendType.POSTGRESQL:
-                # PG READ COMMITTED can otherwise see different edits across the reads.
-                # SHARE also fences inserts/reorders that row locks on existing scenes cannot cover.
-                conn.execute(
-                    "LOCK TABLE manuscript_projects, manuscript_chapters, "
-                    "manuscript_scenes IN SHARE MODE"
-                )
-                if scope_type == "project":
-                    conn.execute(
-                        "LOCK TABLE manuscript_parts, manuscript_characters, "
-                        "manuscript_world_info IN SHARE MODE"
-                    )
+            self._set_pg_repeatable_read_if_fresh(conn)
             characters = world = ""
             if scope_type == "scene":
                 scene = self._fetch_active_project_owned_row(conn, "manuscript_scenes", scope_id)
@@ -3581,7 +3639,7 @@ class ManuscriptDBHelper:
                 project_id = chapter["project_id"]
                 scenes = conn.execute(
                     "SELECT id, chapter_id, content_json, content_plain FROM manuscript_scenes "
-                    "WHERE chapter_id = ? AND deleted = 0 ORDER BY sort_order", (scope_id,),
+                    "WHERE chapter_id = ? AND deleted = 0 ORDER BY sort_order, id", (scope_id,),
                 ).fetchall()
             elif scope_type == "project":
                 if not self._project_is_active(conn, scope_id):
@@ -3605,7 +3663,8 @@ class ManuscriptDBHelper:
         *, provider: str | None, model: str | None,
     ) -> list[dict[str, Any]]:
         """Verify the input and publish the whole batch under the same writer transaction."""
-        with self.db.transaction():
+        with self.db.transaction() as conn:
+            self._lock_project_in_txn(conn, context.project_id)
             if self.get_analysis_context(context.scope_type, context.scope_id) != context:
                 raise ConflictError("Manuscript analysis input changed during generation. Retry with current content.")
             analyses = []
