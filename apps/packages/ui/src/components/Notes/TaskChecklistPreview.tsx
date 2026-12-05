@@ -1,4 +1,6 @@
 import React from "react"
+import { Tooltip } from "antd"
+import { useTranslation } from "react-i18next"
 import type { NoteTask, NoteTaskStatus } from "@/services/notes-tasks"
 import {
   getNextTaskStatus,
@@ -55,14 +57,19 @@ const TaskChecklistPreview: React.FC<TaskChecklistPreviewProps> = ({
   onToggleLocal,
   onToggleTaskStatus
 }) => {
+  const { t } = useTranslation(["option"])
   const items = React.useMemo(() => parseChecklistItems(content), [content])
   const taskByLine = React.useMemo(() => buildTaskLineMap(tasks), [tasks])
 
   if (items.length === 0) return null
 
   return (
-    <div className={`notes-task-checklist-preview${compact ? " is-compact" : ""}`}>
-      <ul className="notes-task-checklist-preview__list">
+    <div
+      className={`notes-task-checklist-preview rounded-lg border border-border bg-surface p-2.5${
+        compact ? " is-compact p-2" : ""
+      }`}
+    >
+      <ul className="notes-task-checklist-preview__list m-0 list-none space-y-1.5 p-0">
         {items.map((item) => {
           const task = taskByLine.get(item.lineNumber)
           const checked = task ? task.status === "done" : item.checked
@@ -71,7 +78,9 @@ const TaskChecklistPreview: React.FC<TaskChecklistPreviewProps> = ({
           const projectionLabel = task?.projection_status
             ? PROJECTION_LABELS[task.projection_status]
             : null
-          const toggleDisabled = disabled || (!isDirty && !task)
+          const unprojectedClean = !isDirty && !task
+          const toggleDisabled = disabled || unprojectedClean
+          const meta = task?.metadata
           const payload: TaskChecklistTogglePayload = {
             item,
             task,
@@ -80,30 +89,83 @@ const TaskChecklistPreview: React.FC<TaskChecklistPreviewProps> = ({
             nextStatus
           }
 
+          const row = (
+            <label
+              className={`notes-task-checklist-preview__row flex min-w-0 flex-1 items-start gap-2 text-sm text-text ${
+                toggleDisabled ? "cursor-not-allowed opacity-70" : "cursor-pointer"
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={toggleDisabled}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-border accent-primary"
+                aria-label={label ? `Task: ${label}` : `Task on line ${item.lineNumber}`}
+                onChange={() => {
+                  if (isDirty || !task) {
+                    onToggleLocal?.(payload)
+                    return
+                  }
+                  onToggleTaskStatus?.(payload)
+                }}
+              />
+              <span
+                className={`notes-task-checklist-preview__text break-words leading-snug ${
+                  checked ? "line-through text-text-muted" : "text-text"
+                }`}
+              >
+                {label || item.text}
+              </span>
+            </label>
+          )
+
           return (
-            <li key={`${item.lineNumber}:${item.rawLine}`} className="notes-task-checklist-preview__item">
-              <label className="notes-task-checklist-preview__row">
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={toggleDisabled}
-                  aria-label={label ? `Task: ${label}` : `Task on line ${item.lineNumber}`}
-                  onChange={() => {
-                    if (isDirty || !task) {
-                      onToggleLocal?.(payload)
-                      return
-                    }
-                    onToggleTaskStatus?.(payload)
-                  }}
-                />
-                <span className="notes-task-checklist-preview__text">{label || item.text}</span>
-              </label>
-              <span className="notes-task-checklist-preview__badges" aria-live="polite">
+            <li
+              key={`${item.lineNumber}:${item.rawLine}`}
+              className="notes-task-checklist-preview__item flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-surface2 px-2.5 py-1.5"
+            >
+              {unprojectedClean ? (
+                <Tooltip
+                  title={t("option:notesSearch.taskUnprojectedDisabledHint", {
+                    defaultValue: "Save or reconcile this note to sync this checklist item as a task."
+                  })}
+                >
+                  {row}
+                </Tooltip>
+              ) : (
+                row
+              )}
+              <span
+                className="notes-task-checklist-preview__badges flex flex-wrap items-center gap-1"
+                aria-live="polite"
+              >
+                {meta?.due_date ? (
+                  <span className="notes-task-checklist-preview__badge rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                    {t("option:notesSearch.taskDueBadge", {
+                      defaultValue: "Due {{date}}",
+                      date: meta.due_date
+                    })}
+                  </span>
+                ) : null}
+                {meta?.priority ? (
+                  <span className="notes-task-checklist-preview__badge rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                    {meta.priority}
+                  </span>
+                ) : null}
+                {meta?.estimate ? (
+                  <span className="notes-task-checklist-preview__badge rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                    {meta.estimate}
+                  </span>
+                ) : null}
                 {projectionLabel ? (
-                  <span className="notes-task-checklist-preview__badge">{projectionLabel}</span>
+                  <span className="notes-task-checklist-preview__badge rounded-full border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-[10px] font-medium text-warn">
+                    {projectionLabel}
+                  </span>
                 ) : null}
                 {item.hasChildContent ? (
-                  <span className="notes-task-checklist-preview__badge">Has details</span>
+                  <span className="notes-task-checklist-preview__badge rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                    {t("option:notesSearch.taskHasDetailsBadge", { defaultValue: "Has details" })}
+                  </span>
                 ) : null}
               </span>
             </li>

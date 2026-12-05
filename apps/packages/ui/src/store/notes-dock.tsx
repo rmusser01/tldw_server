@@ -23,6 +23,8 @@ export type NotesDockNote = {
   isDirty: boolean
   /** In-memory owner of the accepted server response; never persisted. */
   requestScope?: ServicePromptRequestScope
+  /** In-memory server note record for preserving ADR-065 provenance on PUT; never persisted. */
+  originalNote?: unknown
 }
 
 type NotesDockState = {
@@ -245,14 +247,19 @@ export const useNotesDockStore = createWithEqualityFn<NotesDockState>()(
       name: "tldw-notes-dock",
       // Baseline version so future shape changes can migrate instead of discarding
       // persisted state (see apps/FRONTEND_AUDIT.md §6 / TASK-12102).
-      version: 1,
+      version: 2,
       migrate: (persisted) => persisted as any,
       storage: createJSONStorage(() =>
         typeof window !== "undefined" ? localStorage : createMemoryStorage()
       ),
       partialize: (state) => ({
         position: state.position,
-        size: state.size
+        size: state.size,
+        activeNoteId: state.activeNoteId,
+        // Persist unsaved local drafts across refreshes while excluding in-memory auth scopes.
+        notes: state.notes
+          .filter((note) => note.isDirty || (!note.id && (note.title.trim() || note.content.trim())))
+          .map(({ requestScope: _scope, originalNote: _orig, ...serializable }) => serializable)
       })
     }
   )

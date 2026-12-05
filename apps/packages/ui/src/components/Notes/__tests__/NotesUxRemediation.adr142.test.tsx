@@ -1,0 +1,299 @@
+import React from "react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import NotesStudioView from "../NotesStudioView"
+import NotesConflictDiffModal from "../NotesConflictDiffModal"
+import NotesInspectorRail from "../NotesInspectorRail"
+import NotesAttachmentsPanel from "../NotesAttachmentsPanel"
+import NotesTasksWorkspace from "../NotesTasksWorkspace"
+import {
+  readNoteRouteViewMode,
+  withNoteRouteViewMode,
+} from "@/routes/hooks/useNotesRouteAddress"
+import { getFlashcardSourceMeta } from "@/components/Flashcards/utils/source-reference"
+
+const { mockBgRequest } = vi.hoisted(() => ({
+  mockBgRequest: vi.fn(),
+}))
+
+vi.mock("@/services/background-proxy", () => ({
+  bgRequest: mockBgRequest,
+}))
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (
+      key: string,
+      defaultValueOrOptions?: string | { defaultValue?: string; [k: string]: unknown }
+    ) => {
+      if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
+      if (defaultValueOrOptions?.defaultValue) {
+        let out = defaultValueOrOptions.defaultValue
+        for (const [k, v] of Object.entries(defaultValueOrOptions)) {
+          if (k !== "defaultValue") out = out.replace(`{{${k}}}`, String(v))
+        }
+        return out
+      }
+      return key
+    },
+  }),
+}))
+
+const renderWithQuery = (ui: React.ReactElement) => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
+}
+
+describe("ADR-142 Notes UX Remediation", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it("defaults NotesStudioView to theme-adaptive paper and toggles Print preview (Light paper)", () => {
+    const onPrint = vi.fn()
+    render(
+      <NotesStudioView
+        note={{ id: "s1", title: "Biology Notes", content: "Cell division" }}
+        studioDocument={{
+          note_id: "s1",
+          template_type: "lined",
+          handwriting_mode: "off",
+          source_note_id: "src-1",
+          excerpt_snapshot: "Cell division",
+          excerpt_hash: "h1",
+          companion_content_hash: "h2",
+          render_version: 1,
+          payload_json: {
+            sections: [
+              { id: "sec-1", kind: "body", title: "Mitosis", body: "Phases", items: ["Prophase", "Metaphase"] },
+            ],
+          },
+          created_at: "2026-12-05T00:00:00Z",
+          last_modified: "2026-12-05T00:00:00Z",
+        }}
+        isStale
+        staleReason="companion_content_hash_mismatch"
+        paperSize="A4"
+        onPaperSizeChange={vi.fn()}
+        onRegenerate={vi.fn()}
+        onPrint={onPrint}
+        onContinueEditingPlainNote={vi.fn()}
+      />
+    )
+
+    const shell = screen.getByTestId("notes-studio-view")
+    expect(shell).toHaveAttribute("data-paper-theme", "theme-adaptive")
+    expect(screen.getByTestId("notes-studio-stale-banner")).toHaveTextContent(
+      /note's Markdown changed after this Studio sheet was generated/i
+    )
+
+    fireEvent.click(screen.getByTestId("notes-studio-print-preview-toggle"))
+    expect(shell).toHaveAttribute("data-paper-theme", "light-print-preview")
+
+    fireEvent.click(screen.getByTestId("notes-studio-print-button"))
+    expect(onPrint).toHaveBeenCalledTimes(1)
+  })
+
+  it("loads server version in NotesConflictDiffModal and invokes keep/take actions", async () => {
+    mockBgRequest.mockResolvedValue({
+      id: "n-409",
+      title: "Server Title",
+      content: "Line 1\nServer Line 2",
+      version: 5,
+    })
+    const onKeepMine = vi.fn()
+    const onTakeTheirs = vi.fn()
+    const onClose = vi.fn()
+
+    render(
+      <NotesConflictDiffModal
+        open
+        noteId="n-409"
+        localTitle="Local Title"
+        localContent={"Line 1\nLocal Line 2"}
+        onClose={onClose}
+        onKeepMine={onKeepMine}
+        onTakeTheirs={onTakeTheirs}
+      />
+    )
+
+    expect(await screen.findByText("Server Title")).toBeInTheDocument()
+    expect(screen.getByText("Server Line 2")).toBeInTheDocument()
+    expect(screen.getByText("Local Line 2")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("notes-conflict-diff-keep-mine"))
+    expect(onKeepMine).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it("switches sections and collapses in NotesInspectorRail", () => {
+    const onTabChange = vi.fn()
+    const onClose = vi.fn()
+    render(
+      <NotesInspectorRail
+        open
+        activeTab="outline"
+        onTabChange={onTabChange}
+        onClose={onClose}
+        hasOutline
+        hasLinks
+        hasTasks
+        hasSources
+        hasFiles
+        outlineContent={<div data-testid="outline-slot">Outline body</div>}
+        linksContent={<div data-testid="links-slot">Links body</div>}
+      />
+    )
+
+    expect(screen.getByTestId("outline-slot")).toBeInTheDocument()
+    expect(screen.queryByTestId("links-slot")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("notes-inspector-tab-links"))
+    expect(onTabChange).toHaveBeenCalledWith("links")
+
+    fireEvent.click(screen.getByTestId("notes-inspector-close"))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("renders NotesAttachmentsPanel metadata-only blob badge and handles Sync-unavailable state", async () => {
+    mockBgRequest.mockResolvedValueOnce({
+      items: [
+        {
+          attachment_id: "att-1",
+          file_name: "diagram.png",
+          content_type: "image/png",
+          size_bytes: 2048,
+          blob_available: false,
+          etag: '"etag-1"',
+        },
+      ],
+    })
+
+    renderWithQuery(<NotesAttachmentsPanel noteId="n-1" isOnline />)
+
+    expect(await screen.findByText("diagram.png")).toBeInTheDocument()
+    expect(screen.getByTestId("notes-attachment-blob-pending")).toBeInTheDocument()
+  })
+
+  it("lists tasks, creates a structured task, and resolves projection drift in NotesTasksWorkspace", async () => {
+    mockBgRequest.mockImplementation(async (req: { path?: string; method?: string }) => {
+      const path = String(req.path || "")
+      const method = String(req.method || "GET").toUpperCase()
+      if (path.startsWith("/api/v1/notes/tasks/drifts")) {
+        return {
+          drifts: [
+            {
+              id: "drift-1",
+              note_id: "note-1",
+              task_id: "task-1",
+              marker_base_revision: 1,
+              marker_base_hash: "abc",
+              reason_code: "text_mismatch",
+              status: "open",
+              lifecycle_revision: 1,
+              created_at: "2026-12-05T00:00:00Z",
+              updated_at: "2026-12-05T00:00:00Z",
+            },
+          ],
+        }
+      }
+      if (path.includes("/drifts/drift-1/resolve") && method === "POST") {
+        return { id: "drift-1", status: "resolved" }
+      }
+      if (path.startsWith("/api/v1/notes/tasks") && method === "GET") {
+        return {
+          tasks: [
+            {
+              id: "task-1",
+              note_id: "note-1",
+              text: "Verify ADR-142 acceptance criteria",
+              status: "open",
+              metadata: { due_date: "2026-12-10", priority: "high", estimate: "30m" },
+              projection_status: "ambiguous",
+              version: 2,
+              note: { id: "note-1", title: "Roadmap", version: 3 },
+            },
+          ],
+          reconciliation: { status: "clean" },
+        }
+      }
+      if (path === "/api/v1/notes/note-1/tasks" && method === "POST") {
+        return {
+          id: "task-2",
+          note_id: "note-1",
+          text: "Ship docs",
+          status: "open",
+          metadata: {},
+          projection_status: "live",
+          version: 1,
+        }
+      }
+      return {}
+    })
+
+    renderWithQuery(
+      <NotesTasksWorkspace
+        isOnline
+        notes={[{ id: "note-1", title: "Roadmap", version: 3 }]}
+        selectedNoteId="note-1"
+        onSelectNote={vi.fn()}
+        onBackToNotes={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByText("Verify ADR-142 acceptance criteria")).toBeInTheDocument()
+    expect(screen.getByText("Due 2026-12-10")).toBeInTheDocument()
+
+    // Open drift review panel and resolve
+    fireEvent.click(screen.getByTestId("notes-task-review-drifts-task-1"))
+    expect(await screen.findByTestId("notes-task-drift-drift-1")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Keep task" }))
+
+    await waitFor(() => {
+      expect(
+        mockBgRequest.mock.calls.some(([req]) =>
+          String((req as { path?: string }).path).includes("/drifts/drift-1/resolve")
+        )
+      ).toBe(true)
+    })
+
+    // Create a new task
+    fireEvent.change(screen.getByTestId("notes-tasks-create-input"), {
+      target: { value: "Ship docs" },
+    })
+    fireEvent.click(screen.getByTestId("notes-tasks-create-submit"))
+
+    await waitFor(() => {
+      expect(
+        mockBgRequest.mock.calls.some(
+          ([req]) =>
+            (req as { path?: string; method?: string }).path === "/api/v1/notes/note-1/tasks" &&
+            (req as { method?: string }).method === "POST"
+        )
+      ).toBe(true)
+    })
+  })
+
+  it("reads and writes /notes?view=tasks route query parameters and canonical Flashcard note links", () => {
+    expect(readNoteRouteViewMode("?view=tasks")).toBe("tasks")
+    expect(readNoteRouteViewMode("?note=42")).toBeNull()
+    expect(withNoteRouteViewMode("?note=42", "tasks")).toBe("?note=42&view=tasks")
+    expect(withNoteRouteViewMode("?note=42&view=tasks", "list")).toBe("?note=42")
+
+    expect(
+      getFlashcardSourceMeta({
+        source_ref_type: "note",
+        source_ref_id: "note-99",
+        conversation_id: null,
+        message_id: null,
+      })
+    ).toMatchObject({
+      type: "note",
+      href: "/notes?note=note-99",
+      unavailable: false,
+    })
+  })
+})

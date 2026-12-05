@@ -132,6 +132,56 @@ export type NoteTaskActivityState = {
   dismissed_at?: string | null
 }
 
+export type NoteTaskProjectionDriftStatus = "open" | "resolved" | "dismissed"
+export type NoteTaskProjectionDriftResolveAction =
+  | "keep_task"
+  | "accept_markdown"
+  | "unlink"
+  | "dismiss"
+
+export type NoteTaskProjectionDrift = {
+  id: string
+  note_id: string
+  task_id: string
+  marker_base_revision: number
+  marker_base_hash: string
+  note_head_cursor?: number | null
+  note_head_hash?: string | null
+  task_head_cursor?: number | null
+  task_head_hash?: string | null
+  reason_code: string
+  status: NoteTaskProjectionDriftStatus
+  lifecycle_revision: number
+  created_at: string
+  updated_at: string
+  resolved_at?: string | null
+}
+
+export type NoteTaskProjectionDriftListResponse = {
+  drifts: NoteTaskProjectionDrift[]
+}
+
+export type NoteTaskProjectionDriftResolveRequest = {
+  note_id: string
+  action: NoteTaskProjectionDriftResolveAction
+  expected_lifecycle_revision: number
+  expected_note_head_cursor?: number | null
+  expected_note_head_hash?: string | null
+  expected_task_head_cursor?: number | null
+  expected_task_head_hash?: string | null
+}
+
+export type NoteTaskRestoreRequest = {
+  expected_task_version: number
+  expected_note_version?: number | null
+}
+
+export type NoteTaskRelinkRequest = {
+  note_id: string
+  expected_task_version: number
+  expected_note_version?: number | null
+}
+
 type QueryValue = string | number | boolean | null | undefined
 
 const buildQuery = (params: Record<string, QueryValue>): string => {
@@ -244,5 +294,50 @@ export const markTaskActivityRead = async (
     ...options,
     path: toAllowedPath(`/api/v1/notes/tasks/activity/${encodePathId(eventId)}`),
     method: "PATCH",
+    body
+  })
+
+export const restoreNoteTask = async (
+  taskId: string | number,
+  body: NoteTaskRestoreRequest
+): Promise<NoteTask> =>
+  bgRequest<NoteTask, AllowedPath, "POST">({
+    path: toAllowedPath(`/api/v1/notes/tasks/${encodePathId(taskId)}/restore`),
+    method: "POST",
+    body
+  })
+
+export const relinkNoteTask = async (
+  taskId: string | number,
+  body: NoteTaskRelinkRequest
+): Promise<NoteTask> =>
+  bgRequest<NoteTask, AllowedPath, "POST">({
+    path: toAllowedPath(`/api/v1/notes/tasks/${encodePathId(taskId)}/relink`),
+    method: "POST",
+    body
+  })
+
+export const listTaskProjectionDrifts = async (params: {
+  note_id: string | number
+  task_id?: string | number | null
+  status?: NoteTaskProjectionDriftStatus
+  limit?: number
+  offset?: number
+}): Promise<NoteTaskProjectionDriftListResponse> =>
+  bgRequest<NoteTaskProjectionDriftListResponse, AllowedPath, "GET">({
+    path: pathWithQuery("/api/v1/notes/tasks/drifts", params),
+    method: "GET"
+  })
+
+export const resolveTaskProjectionDrift = async (
+  taskId: string | number,
+  driftId: string | number,
+  body: NoteTaskProjectionDriftResolveRequest
+): Promise<NoteTaskProjectionDrift> =>
+  bgRequest<NoteTaskProjectionDrift, AllowedPath, "POST">({
+    path: toAllowedPath(
+      `/api/v1/notes/tasks/${encodePathId(taskId)}/drifts/${encodePathId(driftId)}/resolve`
+    ),
+    method: "POST",
     body
   })
