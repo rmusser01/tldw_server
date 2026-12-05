@@ -226,3 +226,45 @@ async def test_custom_document_retries_storage_and_completes_without_media_chang
     )  # nosec B101
     with chroma.ChromaDBManager(user_id="43", user_embedding_config=stores.config) as manager:
         assert manager.get_collection("fixture_docs").count() == 1  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("case_kind", "owner_user_id", "multi_user"),
+    [
+        ("missing_media_id", "43", False),
+        ("invalid_media_id", "43", False),
+        ("missing_owner_user_id", None, True),
+    ],
+)
+def test_publish_terminal_failure_fails_root_when_payload_identity_is_invalid(
+    stores, monkeypatch, case_kind, owner_user_id, multi_user
+):
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+
+    payload = {"root_job_uuid": stores.root["uuid"]}
+    if case_kind == "invalid_media_id":
+        payload["media_id"] = "not-an-int"
+    elif case_kind == "missing_owner_user_id":
+        payload["media_id"] = stores.media_id
+
+    job = {
+        "id": 999,
+        "job_type": "embeddings_storage",
+        "payload": payload,
+        "owner_user_id": owner_user_id,
+    }
+    if multi_user:
+        try:
+            with monkeypatch.context() as mp:
+                mp.setenv("AUTH_MODE", "multi_user")
+                reset_settings()
+                worker._publish_terminal_failure(job, RuntimeError("terminal failure"))
+        finally:
+            reset_settings()
+    else:
+        worker._publish_terminal_failure(job, RuntimeError("terminal failure"))
+
+    root_row = stores.jobs.get_job_by_uuid(stores.root["uuid"])
+    assert root_row["status"] == "failed"  # nosec B101
+    assert root_row["error_message"] == "terminal failure"  # nosec B101
+    assert stores.media() == (0, "pending")  # nosec B101
