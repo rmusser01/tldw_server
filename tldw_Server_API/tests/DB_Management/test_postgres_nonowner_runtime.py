@@ -907,6 +907,7 @@ def test_media_identity_owner_refusal_rolls_back_entire_schema_change(migrated_r
 def test_migrated_document_store_supports_cold_dml_only_runtime(migrated_runtime):
     """An owner installs the schema once. A new unprivileged pool can generate, read and delete."""
     from tldw_Server_API.app.core.Chat.document_generator import DocumentGeneratorService
+    from tldw_Server_API.app.core.DB_Management.backends.base import AuthorizationDeniedError
     from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 
     runtime = migrated_runtime.backend
@@ -933,7 +934,67 @@ def test_migrated_document_store_supports_cold_dml_only_runtime(migrated_runtime
             assert other.delete_generated_document(doc_id) is False  # nosec B101
             # A plain table read exercises the database policy independently of the store's owner predicates.
             assert b.execute_query("SELECT COUNT(*) AS n FROM generated_documents", read_only=True).fetchone()["n"] == 0  # nosec B101
+            # Empty app.current_user_id must fail closed under NULLIF RLS for both reads and forged empty-owner writes.
+            with runtime.transaction() as conn:
+                runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
+                assert runtime.execute("SELECT COUNT(*) AS n FROM generated_documents", connection=conn).first["n"] == 0  # nosec B101
+            with pytest.raises(AuthorizationDeniedError):
+                with runtime.transaction() as conn:
+                    runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
+                    runtime.execute(
+                        "INSERT INTO generated_documents(client_id,document_type,title,content,provider,model) "
+                        "VALUES ('','summary','forged','body','ollama','m')",
+                        connection=conn,
+                    )
             assert first.delete_generated_document(doc_id)  # nosec B101
         finally:
             a.close_all_connections()
             b.close_all_connections()
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        ("ALTER TABLE generated_documents NO FORCE ROW LEVEL SECURITY",),
+        ("ALTER TABLE generation_jobs DISABLE ROW LEVEL SECURITY",),
+        ("ALTER TABLE user_prompts ALTER COLUMN client_id DROP DEFAULT",),
+        ("ALTER TABLE user_prompt_configs ALTER COLUMN client_id DROP NOT NULL",),
+        ("ALTER POLICY document_owner ON generated_documents USING (client_id = current_setting('app.current_user_id', true))",),
+        ("ALTER POLICY document_owner ON generated_documents WITH CHECK (true)",),
+        ("CREATE POLICY document_open ON generated_documents USING (true) WITH CHECK (true)",),
+        ("DROP INDEX idx_user_prompts_active_document_type",),
+        (
+            "DROP INDEX idx_user_prompts_active_document_type",
+            "CREATE UNIQUE INDEX idx_user_prompts_active_document_type ON user_prompts(document_type) WHERE is_active = TRUE",
+        ),
+        (
+            "DROP INDEX idx_user_prompts_active_document_type",
+            "CREATE UNIQUE INDEX idx_user_prompts_active_document_type ON user_prompts(client_id, document_type)",
+        ),
+        ("DROP TABLE user_prompt_configs",),
+    ],
+    ids=[
+        "no-force-rls",
+        "disabled-rls",
+        "dropped-owner-default",
+        "nullable-owner-column",
+        "policy-omits-nullif",
+        "weakened-with-check",
+        "extra-permissive-policy",
+        "missing-active-prompt-index",
+        "global-active-prompt-index",
+        "unfiltered-active-prompt-index",
+        "missing-table",
+    ],
+)
+def test_nonowner_document_schema_reopen_rejects_catalog_drift(migrated_runtime, drift):
+    """Warm/non-owner ChaCha reopen must fail closed on document storage catalog drift without DDL."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
+
+    f = migrated_runtime
+    with f.admin.transaction() as conn:
+        for statement in drift:
+            conn.execute(statement)
+    with pytest.raises(CharactersRAGDBError, match="Document generator PostgreSQL") as exc:
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    assert isinstance(exc.value.__cause__, SchemaError)  # nosec B101
