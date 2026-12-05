@@ -15,6 +15,12 @@ from tldw_Server_API.app.core.config import API_V1_PREFIX
 from tldw_Server_API.app.core.DB_Management.DB_Backups import restore_sqlite_database_file
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.schema.backends import (
+    sqlite_helpers as sqlite_schema_helpers,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.email_schema_structures import (
+    sqlite_email_fts_current,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -315,6 +321,64 @@ def test_legacy_email_postings_rebuild_once_after_interrupted_upgrade(native_mai
             assert _postings(reopened.get_connection(), "revised") == [message_id]  # nosec B101
         finally:
             reopened.close_connection()
+    assert sum("insert into email_fts(email_fts) values ('rebuild')" in s.lower() for s in statements) == 1  # nosec B101
+    assert _search_page(client, "aldersubject") == (0, [])  # nosec B101
+    assert _search_page(client, "revised") == (1, [message_id])  # nosec B101
+
+
+def test_legacy_email_postings_retry_after_transient_index_ddl_lock(native_mailbox, monkeypatch):
+    db, client = native_mailbox
+    _, message_id = _mail_graph(db, "one", "alder", [])
+    _legacy_subject_edit(db, message_id)
+    db.close_connection()
+    sqlite_schema_helpers.reset_schema_verification_cache()
+
+    ensure = MediaDatabase._ensure_sqlite_email_schema
+    statements: list[str] = []
+    ensure_calls = 0
+    fail_index_ddl = True
+
+    class _LockedIndexConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def executescript(self, sql: str):
+            return self._inner.executescript(sql)
+
+        def execute(self, sql: str, *args, **kwargs):
+            if fail_index_ddl and "idx_email_message_count_cover" in sql:
+                raise sqlite3.OperationalError("database is locked")
+            return self._inner.execute(sql, *args, **kwargs)
+
+    def intercept_email_schema(instance, connection):
+        nonlocal ensure_calls
+        ensure_calls += 1
+        if fail_index_ddl:
+            ensure(instance, _LockedIndexConn(connection))
+            return
+        connection.set_trace_callback(statements.append)
+        try:
+            ensure(instance, connection)
+        finally:
+            connection.set_trace_callback(None)
+
+    monkeypatch.setattr(MediaDatabase, "_ensure_sqlite_email_schema", intercept_email_schema)
+    with pytest.raises(DatabaseError, match="email search index"):
+        MediaDatabase(db.db_path_str, client_id="42")
+    assert db.db_path_str not in sqlite_schema_helpers._VERIFIED_SCHEMAS  # nosec B101
+    assert not sqlite_email_fts_current(db.get_connection())  # nosec B101
+    db.close_connection()
+
+    fail_index_ddl = False
+    for _ in range(2):
+        reopened = MediaDatabase(db.db_path_str, client_id="42")
+        try:
+            assert _postings(reopened.get_connection(), "aldersubject") == []  # nosec B101
+            assert _postings(reopened.get_connection(), "revised") == [message_id]  # nosec B101
+        finally:
+            reopened.close_connection()
+    assert db.db_path_str in sqlite_schema_helpers._VERIFIED_SCHEMAS  # nosec B101
+    assert ensure_calls == 2  # nosec B101
     assert sum("insert into email_fts(email_fts) values ('rebuild')" in s.lower() for s in statements) == 1  # nosec B101
     assert _search_page(client, "aldersubject") == (0, [])  # nosec B101
     assert _search_page(client, "revised") == (1, [message_id])  # nosec B101

@@ -1953,6 +1953,36 @@ def test_two_sqlite_email_schema_openers_rebuild_a_missing_index_once(tmp_path) 
 
 
 @pytest.mark.unit
+def test_sqlite_schema_verification_cache_skips_unsynchronized_email_fts(tmp_path, monkeypatch) -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.schema.backends import (
+        sqlite_helpers as sqlite_helpers_module,
+    )
+
+    path = tmp_path / "mail-unsynced.db"
+    db = MediaDatabase(str(path), client_id="42")
+    try:
+        db.get_connection().execute("DROP TRIGGER email_fts_au")
+        db.get_connection().commit()
+    finally:
+        db.close_connection()
+
+    sqlite_helpers_module.reset_schema_verification_cache()
+    monkeypatch.setattr(MediaDatabase, "_ensure_sqlite_email_schema", lambda self, conn: None)
+    reopened = MediaDatabase(str(path), client_id="42")
+    reopened.close_connection()
+    assert str(path) not in sqlite_helpers_module._VERIFIED_SCHEMAS
+
+    monkeypatch.undo()
+    repaired = MediaDatabase(str(path), client_id="42")
+    try:
+        final_cookie = repaired.get_connection().execute("PRAGMA schema_version").fetchone()[0]
+    finally:
+        repaired.close_connection()
+    cached = sqlite_helpers_module._VERIFIED_SCHEMAS.get(str(path))
+    assert cached is not None and cached[-1] == final_cookie
+
+
+@pytest.mark.unit
 def test_email_schema_structures_ensure_postgres_email_schema_executes_converted_statements_in_order_and_tolerates_failures(monkeypatch) -> None:
     module_name = "tldw_Server_API.app.core.DB_Management.media_db.schema.email_schema_structures"
     try:

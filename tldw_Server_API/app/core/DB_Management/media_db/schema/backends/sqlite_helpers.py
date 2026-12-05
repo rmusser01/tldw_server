@@ -246,14 +246,14 @@ def bootstrap_sqlite_schema(db: SupportsSqlitePostCoreStructures) -> None:
             conn.executescript(db._TTS_HISTORY_TABLE_SQL)
             ensure_sqlite_post_core_structures(db, conn)
             if file_key is not None and verification_key is not None:
-                # Bootstrap itself can advance the cookie. Confirm the index
-                # still exists before remembering the newer schema.
+                # Bootstrap itself can advance the cookie. Confirm the email
+                # FTS table and triggers are present before memoizing it.
                 final_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
-                if final_cookie != schema_cookie and sqlite_email_fts_current(conn):
+                if sqlite_email_fts_current(conn):
                     verification_key = (*file_key, final_cookie)
-                with _VERIFIED_SCHEMAS_LOCK:
-                    # Retain only the latest verified state for each path.
-                    _VERIFIED_SCHEMAS[verification_key[0]] = verification_key
+                    with _VERIFIED_SCHEMAS_LOCK:
+                        # Retain only the latest verified state for each path.
+                        _VERIFIED_SCHEMAS[verification_key[0]] = verification_key
             return
 
         if current_db_version > target_version:
