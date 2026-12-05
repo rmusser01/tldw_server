@@ -782,6 +782,43 @@ class NativeForkStore:
             settings["pinnedMessageIds"] = [message_map[mid] for mid in settings["pinnedMessageIds"]]
         if not self._db.upsert_conversation_settings(child_id, settings, conn=conn, expected_settings_version=0):
             raise NativeForkStoreError("settings_write_failed")
+        ref_id_map: dict[str, str] = {}
+        if allow_rich_fork:
+            # Propagate any retained source native_chat_asset_references onto child_id first so
+            # the frozen bundle's retained_assets use the exact child reference_ids.
+            source_refs = conn.execute(
+                "SELECT reference_id, claim_id, position, context_enabled FROM native_chat_asset_references "
+                "WHERE client_id = ? AND owner_key = ? AND conversation_id = ? ORDER BY position ASC",
+                (owner.client_id, owner.owner_key, request.source_conversation_id),
+            ).fetchall()
+            ts_now = self._db._get_current_utc_timestamp_iso()
+            for sref in source_refs:
+                new_ref_id = self._db._generate_uuid()
+                ref_id_map[str(sref["reference_id"])] = new_ref_id
+                conn.execute(
+                    "INSERT INTO native_chat_asset_references "
+                    "(client_id, reference_id, owner_key, conversation_id, claim_id, position, "
+                    "revision, context_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+                    (
+                        owner.client_id,
+                        new_ref_id,
+                        owner.owner_key,
+                        child_id,
+                        sref["claim_id"],
+                        sref["position"],
+                        bool(sref["context_enabled"]),
+                        ts_now,
+                        ts_now,
+                    ),
+                )
+        remapped_assets = []
+        for entry in effective_assets:
+            if hasattr(entry, "reference_id") and entry.reference_id in ref_id_map:
+                remapped_assets.append(entry.model_copy(update={"reference_id": ref_id_map[entry.reference_id]}))
+            elif isinstance(entry, dict) and entry.get("reference_id") in ref_id_map:
+                remapped_assets.append({**entry, "reference_id": ref_id_map[entry["reference_id"]]})
+            else:
+                remapped_assets.append(entry)
         bundle = (
             build_frozen_behavior_bundle(
                 child_id=child_id,
@@ -789,7 +826,7 @@ class NativeForkStore:
                 parent_conversation_id=request.source_conversation_id,
                 forked_from_message_id=forked_from_message_id,
                 projected=projected,
-                asset_manifest=effective_assets,
+                asset_manifest=remapped_assets,
                 settings_revision=1,
                 temporary=temporary,
             )
@@ -816,32 +853,6 @@ class NativeForkStore:
             != 1
         ):
             raise NativeForkStoreError("child_protection_write_failed")
-        if allow_rich_fork:
-            # Propagate any retained source native_chat_asset_references onto child_id cleanly.
-            source_refs = conn.execute(
-                "SELECT claim_id, position, context_enabled FROM native_chat_asset_references "
-                "WHERE client_id = ? AND conversation_id = ? ORDER BY position ASC",
-                (owner.client_id, request.source_conversation_id),
-            ).fetchall()
-            ts_now = self._db._get_current_utc_timestamp_iso()
-            for sref in source_refs:
-                new_ref_id = self._db._generate_uuid()
-                conn.execute(
-                    "INSERT INTO native_chat_asset_references "
-                    "(client_id, reference_id, owner_key, conversation_id, claim_id, position, "
-                    "revision, context_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
-                    (
-                        owner.client_id,
-                        new_ref_id,
-                        owner.owner_key,
-                        child_id,
-                        sref["claim_id"],
-                        sref["position"],
-                        bool(sref["context_enabled"]),
-                        ts_now,
-                        ts_now,
-                    ),
-                )
         receipt = NativeForkCommittedV1(
             state="committed",
             operation_id=request.operation_id,
@@ -884,7 +895,7 @@ class NativeForkStore:
             raise NativeForkStoreError("operation_owner_mismatch")
         row = conn.execute(
             "SELECT id, title, root_id, parent_conversation_id, forked_from_message_id, "
-            "scope_type, workspace_id, native_bundle_json, deleted "
+            "scope_type, workspace_id, native_creation_operation_kind, native_bundle_json, deleted "
             "FROM conversations WHERE id = ? AND client_id = ?",
             (conversation_id, owner.client_id),
         ).fetchone()
@@ -898,6 +909,8 @@ class NativeForkStore:
                 bundle = json.loads(row["native_bundle_json"])
             except (TypeError, ValueError):
                 bundle = {}
+        if row["native_creation_operation_kind"] != "native_fork_v1" or bundle.get("temporary") is not True:
+            raise NativeForkStoreError("not_temporary_fork")
         bundle["temporary"] = False
         bundle["promoted_to_independent_root"] = True
         bundle["lineage"] = {
@@ -910,7 +923,8 @@ class NativeForkStore:
         now_iso = self._db._get_current_utc_timestamp_iso()
         conn.execute(
             "UPDATE conversations SET root_id = ?, parent_conversation_id = NULL, "
-            "forked_from_message_id = NULL, title = ?, native_bundle_json = ?, last_modified = ? "
+            "forked_from_message_id = NULL, title = ?, native_bundle_json = ?, "
+            "version = COALESCE(version, 1) + 1, last_modified = ? "
             "WHERE id = ? AND client_id = ?",
             (
                 conversation_id,
@@ -952,10 +966,17 @@ class NativeForkStore:
         if conv["scope_type"] != owner.scope.kind or conv["workspace_id"] != owner.scope.workspace_id:
             raise NativeForkStoreError("operation_owner_mismatch")
         now_iso = self._db._get_current_utc_timestamp_iso()
+        existing_ref = conn.execute(
+            "SELECT owner_key FROM native_chat_asset_references "
+            "WHERE client_id = ? AND conversation_id = ? AND reference_id = ?",
+            (owner.client_id, conversation_id, reference_id),
+        ).fetchone()
+        if existing_ref is not None and existing_ref["owner_key"] != owner.owner_key:
+            raise NativeForkStoreError("asset_reference_not_found")
         updated = conn.execute(
             "UPDATE native_chat_asset_references SET context_enabled = ?, revision = revision + 1, updated_at = ? "
-            "WHERE client_id = ? AND conversation_id = ? AND reference_id = ?",
-            (bool(context_enabled), now_iso, owner.client_id, conversation_id, reference_id),
+            "WHERE client_id = ? AND owner_key = ? AND conversation_id = ? AND reference_id = ?",
+            (bool(context_enabled), now_iso, owner.client_id, owner.owner_key, conversation_id, reference_id),
         )
         bundle_updated = False
         if conv["native_bundle_json"]:

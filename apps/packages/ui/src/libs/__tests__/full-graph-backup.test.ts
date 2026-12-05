@@ -208,5 +208,50 @@ describe("C13 Full Graph Backup & Declared-Fidelity Import", () => {
     expect(report.warnings.some((w) => w.includes("Unsupported backup domains"))).toBe(true)
     expect(report.warnings.some((w) => w.includes("lossy fields"))).toBe(true)
     expect(mockState.canvasDocuments).toHaveLength(1)
+    expect(mockState.canvasDocuments[0]?.conversationKey).toBe(report.renamedIds.h1)
+  })
+
+  it("handles exportChatHistory { history, messages } shape, remaps duplicate message graphs, and excludes cross-owner sidecars", async () => {
+    mockState.histories.set("h1", { id: "h1", title: "Local Thread" })
+    mockState.messages.push(
+      { id: "m1", history_id: "h1", parent_message_id: null, role: "user", content: "Original" },
+      { id: "m2", history_id: "h1", parent_message_id: "m1", role: "assistant", content: "Reply" }
+    )
+    // Add both alice's sidecar and bob's leftover sidecar from another account
+    mockState.canvasDocuments.push(
+      { id: "doc-alice", ownerId: "alice", conversationKey: "h1", title: "Alice Doc" },
+      { id: "doc-bob", ownerId: "bob", conversationKey: "h1", title: "Bob Secret Doc" },
+      { id: "doc-other-conv", ownerId: "alice", conversationKey: "other", title: "Other" }
+    )
+
+    const bundle = await buildFullGraphBackupBundle("alice")
+    expect(bundle.canvasDocuments).toHaveLength(1)
+    expect((bundle.canvasDocuments[0] as Record<string, unknown>).id).toBe("doc-alice")
+
+    // Re-import wrapped { history, messages } shape with divergent edit -> remaps BOTH msg ids and parent_message_id!
+    const report = await importFullGraphBackupBundle(
+      {
+        export_kind: "full_graph_backup_v1",
+        chat: [
+          {
+            history: { id: "h1", title: "Local Thread" },
+            messages: [
+              { id: "m1", history_id: "h1", parent_message_id: null, role: "user", content: "Divergent" },
+              { id: "m2", history_id: "h1", parent_message_id: "m1", role: "assistant", content: "Divergent Reply" }
+            ]
+          }
+        ]
+      },
+      { conflictPolicy: "duplicate_rename" }
+    )
+    expect(report.divergentIds).toEqual(["h1"])
+    const importedEntry = mockState.importedChatCalls[0]?.[0] as {
+      history: { id: string }
+      messages: Array<{ id: string; parent_message_id: string | null; history_id: string }>
+    }
+    expect(importedEntry.history.id).toBe(report.renamedIds.h1)
+    expect(importedEntry.messages[0].id).not.toBe("m1")
+    expect(importedEntry.messages[1].parent_message_id).toBe(importedEntry.messages[0].id)
+    expect(importedEntry.messages[1].history_id).toBe(report.renamedIds.h1)
   })
 })

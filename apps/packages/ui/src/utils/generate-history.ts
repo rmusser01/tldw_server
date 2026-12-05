@@ -6,6 +6,7 @@ import {
   RETAINED_THINKING_KEY,
   buildRetainedThinkingReplayKwargs
 } from "@/utils/retained-thinking"
+import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import {
   HumanMessage,
   AIMessage,
@@ -107,13 +108,18 @@ export const generateHistory = (
       )
     } else if (message.role === "assistant") {
       if (decodeChatErrorPayload(message.content)) continue
+      const parsedSelection = parseProviderQualifiedModelSelection(model)
+      const effectiveTargetProvider =
+        options?.targetProvider ?? parsedSelection.provider
+      const effectiveTargetModel =
+        options?.targetModel ?? (parsedSelection.modelId || model)
       const replayThinkingKwargs =
-        options?.targetProvider && message.metadataExtra?.[RETAINED_THINKING_KEY]
+        effectiveTargetProvider && message.metadataExtra?.[RETAINED_THINKING_KEY]
           ? buildRetainedThinkingReplayKwargs(
               message.metadataExtra[RETAINED_THINKING_KEY],
               {
-                targetProvider: options.targetProvider,
-                targetModel: options.targetModel ?? model
+                targetProvider: effectiveTargetProvider,
+                targetModel: effectiveTargetModel
               }
             )
           : {}

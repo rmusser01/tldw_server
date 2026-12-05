@@ -66,6 +66,36 @@ def test_retained_thinking_sanitization_and_replay_eligibility() -> None:
         broken, target_provider="anthropic", target_model="claude-3-7-sonnet"
     )
 
+    # Missing signature_intact defaults False, unsigned blocks & missing model_id refused
+    omitted = sanitize_retained_thinking(
+        {
+            "blocks": [{"type": "thinking", "text": "Edited text", "signature": "sig_abc"}],
+            "provider": "anthropic",
+            "model_id": "claude-3-7-sonnet",
+        }
+    )
+    assert omitted is not None and omitted["signature_intact"] is False
+    assert not is_retained_thinking_replay_eligible(
+        omitted, target_provider="anthropic", target_model="claude-3-7-sonnet"
+    )
+    unsigned = {
+        "blocks": [{"type": "thinking", "text": "No sig"}],
+        "provider": "anthropic",
+        "model_id": "claude-3-7-sonnet",
+        "signature_intact": True,
+    }
+    assert not is_retained_thinking_replay_eligible(
+        unsigned, target_provider="anthropic", target_model="claude-3-7-sonnet"
+    )
+    no_model = {
+        "blocks": [{"type": "thinking", "text": "No model", "signature": "sig_1"}],
+        "provider": "anthropic",
+        "signature_intact": True,
+    }
+    assert not is_retained_thinking_replay_eligible(
+        no_model, target_provider="anthropic", target_model="claude-3-7-sonnet"
+    )
+
 
 def test_provider_continuation_validation_and_stripping() -> None:
     cont = validate_provider_continuation(

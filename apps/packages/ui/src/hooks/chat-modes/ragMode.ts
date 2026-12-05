@@ -8,6 +8,7 @@ import {
   type Knowledge
 } from "~/store/option"
 import { generateHistory } from "@/utils/generate-history"
+import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import { pageAssistModel } from "@/models"
 import { humanMessageFormatter } from "@/utils/human-message"
 import { removeReasoning } from "@/libs/reasoning"
@@ -670,9 +671,14 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
     })
     ctx.assertPreparationCurrent?.()
 
+    const parsedTarget = parseProviderQualifiedModelSelection(ctx.selectedModel)
     let applicationChatHistory = generateHistory(
       ctx.historyForModel ?? ctx.history,
-      ctx.selectedModel
+      ctx.selectedModel,
+      {
+        targetProvider: parsedTarget.provider,
+        targetModel: parsedTarget.modelId || ctx.selectedModel
+      }
     )
 
     const templatesActive = false

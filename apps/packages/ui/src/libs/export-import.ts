@@ -55,12 +55,46 @@ const KNOWN_BACKUP_TOP_KEYS = new Set([
   "canvasAnnotations"
 ])
 
+const extractChatEntryMeta = (
+  entry: Record<string, unknown>
+): { id: string | null; title: string; isWrapped: boolean } => {
+  const history =
+    entry.history && typeof entry.history === "object"
+      ? (entry.history as Record<string, unknown>)
+      : null
+  const rawId = history?.id ?? entry.id
+  const rawTitle = history?.title ?? entry.title
+  return {
+    id: typeof rawId === "string" && rawId.trim() ? rawId : null,
+    title: typeof rawTitle === "string" ? rawTitle : "",
+    isWrapped: Boolean(history)
+  }
+}
+
 const hashChatEntry = (entry: Record<string, unknown>): string => {
-  const title = String(entry.title ?? "")
+  const { title } = extractChatEntryMeta(entry)
   const msgs = Array.isArray(entry.messages) ? entry.messages : []
   const compact = msgs.map((m) => {
-    const row = m as Record<string, unknown>
-    return `${String(row.id ?? "")}|${String(row.parent_message_id ?? "")}|${String(row.role ?? "")}|${String(row.content ?? "")}`
+    const row = (m && typeof m === "object" ? m : {}) as Record<string, unknown>
+    const images = Array.isArray(row.images)
+      ? row.images
+      : typeof row.image === "string" && row.image
+        ? [row.image]
+        : []
+    const extra =
+      row.metadataExtra && typeof row.metadataExtra === "object"
+        ? stripProviderContinuationForFork(
+            row.metadataExtra as Record<string, unknown>
+          )
+        : undefined
+    return JSON.stringify([
+      String(row.id ?? ""),
+      String(row.parent_message_id ?? ""),
+      String(row.role ?? ""),
+      String(row.content ?? ""),
+      images,
+      extra ?? null
+    ])
   })
   return `${title}::${compact.join("\n")}`
 }
@@ -103,21 +137,97 @@ const sanitizeChatForBackup = (chat: unknown[]): {
   return { sanitized, strippedContinuation }
 }
 
+const matchesOwnerOrUnscoped = (
+  record: Record<string, unknown>,
+  ownerId: string
+): boolean => {
+  const rowOwner = record.ownerId ?? record.owner_id
+  if (typeof rowOwner === "string" && rowOwner.trim().length > 0) {
+    return rowOwner === ownerId
+  }
+  return true
+}
+
 export const buildFullGraphBackupBundle = async (ownerId: string) => {
   const rawChat = await exportChatHistory()
   const prompts = await exportPrompts(ownerId)
   const oaiConfigs = await exportOAIConfigs()
   const nicknames = await exportNicknames()
   const models = await exportModels()
-  const sessionFiles = await safeToArray(db.sessionFiles)
-  const compareStates = await safeToArray(db.compareStates)
-  const canvasDocuments = await safeToArray(db.chatCanvasDocuments)
-  const canvasRevisions = await safeToArray(db.chatCanvasRevisions)
-  const canvasAnnotations = await safeToArray(db.chatReviewAnnotations)
 
   const { sanitized: chat, strippedContinuation } = sanitizeChatForBackup(
     Array.isArray(rawChat) ? rawChat : []
   )
+
+  const exportedChatIds = new Set<string>()
+  for (const item of chat) {
+    if (!item || typeof item !== "object") continue
+    const { id } = extractChatEntryMeta(item as Record<string, unknown>)
+    if (id) exportedChatIds.add(id)
+  }
+
+  // Scope sidecars strictly to the active owner and exported conversation graph
+  // so records from prior accounts in a shared browser profile never leak into backups.
+  const allSessionFiles = await safeToArray(db.sessionFiles)
+  const sessionFiles = allSessionFiles.filter((row) => {
+    if (!row || typeof row !== "object") return false
+    const rec = row as Record<string, unknown>
+    return (
+      matchesOwnerOrUnscoped(rec, ownerId) &&
+      typeof rec.sessionId === "string" &&
+      exportedChatIds.has(rec.sessionId)
+    )
+  })
+
+  const allCompareStates = await safeToArray(db.compareStates)
+  const compareStates = allCompareStates.filter((row) => {
+    if (!row || typeof row !== "object") return false
+    const rec = row as Record<string, unknown>
+    const cid = rec.history_id ?? rec.id
+    return (
+      matchesOwnerOrUnscoped(rec, ownerId) &&
+      typeof cid === "string" &&
+      exportedChatIds.has(cid)
+    )
+  })
+
+  const allCanvasDocuments = await safeToArray(db.chatCanvasDocuments)
+  const canvasDocuments = allCanvasDocuments.filter((row) => {
+    if (!row || typeof row !== "object") return false
+    const rec = row as Record<string, unknown>
+    return (
+      matchesOwnerOrUnscoped(rec, ownerId) &&
+      typeof rec.conversationKey === "string" &&
+      exportedChatIds.has(rec.conversationKey)
+    )
+  })
+  const exportedDocIds = new Set(
+    canvasDocuments
+      .map((doc) => (doc as Record<string, unknown>).id)
+      .filter((id): id is string => typeof id === "string")
+  )
+
+  const allCanvasRevisions = await safeToArray(db.chatCanvasRevisions)
+  const canvasRevisions = allCanvasRevisions.filter((row) => {
+    if (!row || typeof row !== "object") return false
+    const rec = row as Record<string, unknown>
+    return (
+      matchesOwnerOrUnscoped(rec, ownerId) &&
+      typeof rec.documentId === "string" &&
+      exportedDocIds.has(rec.documentId)
+    )
+  })
+
+  const allCanvasAnnotations = await safeToArray(db.chatReviewAnnotations)
+  const canvasAnnotations = allCanvasAnnotations.filter((row) => {
+    if (!row || typeof row !== "object") return false
+    const rec = row as Record<string, unknown>
+    return (
+      matchesOwnerOrUnscoped(rec, ownerId) &&
+      typeof rec.conversationKey === "string" &&
+      exportedChatIds.has(rec.conversationKey)
+    )
+  })
 
   const fidelity_manifest: FullGraphBackupFidelityManifest = {
     export_kind: "full_graph_backup_v1",
@@ -189,6 +299,7 @@ export const importFullGraphBackupBundle = async (
   const divergentIds: string[] = []
   const skippedIds: string[] = []
   const renamedIds: Record<string, string> = {}
+  const renamedMsgIdsByConv = new Map<string, Map<string, string>>()
 
   const unknownTopKeys = Object.keys(data).filter(
     (k) => !KNOWN_BACKUP_TOP_KEYS.has(k)
@@ -211,6 +322,7 @@ export const importFullGraphBackupBundle = async (
     db.chatHistories,
     db.messages,
     db.compareStates,
+    db.searchTokens,
     db.prompts,
     db.sessionFiles,
     db.modelNickname,
@@ -223,8 +335,12 @@ export const importFullGraphBackupBundle = async (
   await db.transaction("rw", tables, async () => {
     options?.ownerScope?.assertCurrent()
 
+    const skippedSet = new Set<string>()
+
     if (data?.chat && Array.isArray(data.chat)) {
-      const incomingChat: unknown[] = []
+      const normalChat: unknown[] = []
+      const overwriteChat: unknown[] = []
+      const embeddedSessionFiles: SessionFiles[] = []
       const canInspectExisting =
         typeof db.chatHistories?.get === "function" &&
         typeof db.messages?.where === "function"
@@ -232,7 +348,9 @@ export const importFullGraphBackupBundle = async (
       for (const rawEntry of data.chat) {
         if (!rawEntry || typeof rawEntry !== "object") continue
         const entry = { ...(rawEntry as Record<string, unknown>) }
-        const id = typeof entry.id === "string" ? entry.id : null
+        const { id, title, isWrapped } = extractChatEntryMeta(entry)
+        let isOverwriteEntry = false
+
         if (id && canInspectExisting) {
           const existingHist = await db.chatHistories.get(id)
           if (existingHist) {
@@ -254,35 +372,113 @@ export const importFullGraphBackupBundle = async (
               }
               if (conflictPolicy === "skip") {
                 skippedIds.push(id)
+                skippedSet.add(id)
                 warnings.push(
                   `Skipped divergent canonical conversation ID ${id}.`
                 )
                 continue
               }
-              if (conflictPolicy === "duplicate_rename") {
-                const newId = `${id}__imported_${Date.now()}`
+              if (conflictPolicy === "overwrite") {
+                isOverwriteEntry = true
+              } else if (conflictPolicy === "duplicate_rename") {
+                const suffix = `imported_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+                const newId = `${id}__${suffix}`
                 renamedIds[id] = newId
-                entry.id = newId
-                entry.title = `${String(entry.title || "Untitled")} (Imported Copy)`
+                const newTitle = `${title || "Untitled"} (Imported Copy)`
+                if (isWrapped && entry.history && typeof entry.history === "object") {
+                  entry.history = {
+                    ...(entry.history as Record<string, unknown>),
+                    id: newId,
+                    title: newTitle
+                  }
+                } else {
+                  entry.id = newId
+                  entry.title = newTitle
+                }
                 if (Array.isArray(entry.messages)) {
-                  entry.messages = entry.messages.map((m) =>
-                    m && typeof m === "object"
-                      ? { ...(m as Record<string, unknown>), history_id: newId }
-                      : m
-                  )
+                  // Deterministically remap every message ID and parent_message_id so
+                  // duplicated branches never collide with existing Dexie message keys.
+                  const msgMap = new Map<string, string>()
+                  for (const rawMsg of entry.messages) {
+                    if (!rawMsg || typeof rawMsg !== "object") continue
+                    const oldMsgId = (rawMsg as Record<string, unknown>).id
+                    if (typeof oldMsgId === "string" && oldMsgId) {
+                      msgMap.set(oldMsgId, `${oldMsgId}__${suffix}`)
+                    }
+                  }
+                  renamedMsgIdsByConv.set(id, msgMap)
+                  entry.messages = entry.messages.map((rawMsg) => {
+                    if (!rawMsg || typeof rawMsg !== "object") return rawMsg
+                    const m = { ...(rawMsg as Record<string, unknown>) }
+                    if (typeof m.id === "string" && msgMap.has(m.id)) {
+                      m.id = msgMap.get(m.id)
+                    }
+                    if (
+                      typeof m.parent_message_id === "string" &&
+                      msgMap.has(m.parent_message_id)
+                    ) {
+                      m.parent_message_id = msgMap.get(m.parent_message_id)
+                    }
+                    m.history_id = newId
+                    return m
+                  })
+                }
+                if (
+                  entry.sessionFiles &&
+                  typeof entry.sessionFiles === "object"
+                ) {
+                  entry.sessionFiles = {
+                    ...(entry.sessionFiles as Record<string, unknown>),
+                    sessionId: newId
+                  }
                 }
                 warnings.push(
                   `Divergent canonical conversation ID ${id} preserved as duplicate ${newId}.`
                 )
               }
+            } else if (conflictPolicy === "skip") {
+              skippedIds.push(id)
+              skippedSet.add(id)
+              continue
             }
           }
         }
-        incomingChat.push(entry)
+
+        // Preserve origin/dev embedded item.sessionFiles validation & import
+        const embeddedSf = entry.sessionFiles as SessionFiles | null | undefined
+        if (embeddedSf != null) {
+          const effectiveId = extractChatEntryMeta(entry).id
+          if (
+            typeof effectiveId !== "string" ||
+            embeddedSf.sessionId !== effectiveId ||
+            !Array.isArray(embeddedSf.files) ||
+            typeof embeddedSf.retrievalEnabled !== "boolean"
+          ) {
+            throw new Error("Invalid attachment record for this conversation")
+          }
+          embeddedSessionFiles.push(embeddedSf)
+        }
+
+        if (isOverwriteEntry) {
+          overwriteChat.push(entry)
+        } else {
+          normalChat.push(entry)
+        }
       }
 
-      if (incomingChat.length > 0 || data.chat.length === 0) {
-        await importChatHistoryV2(incomingChat as never, {})
+      if (normalChat.length > 0 || (overwriteChat.length === 0 && data.chat.length === 0)) {
+        await importChatHistoryV2(normalChat as never, {})
+      }
+      if (overwriteChat.length > 0) {
+        await importChatHistoryV2(overwriteChat as never, {
+          replaceExisting: true
+        })
+      }
+      if (
+        embeddedSessionFiles.length > 0 &&
+        typeof pageAssistDatabase?.importSessionFilesV2 === "function"
+      ) {
+        await pageAssistDatabase.importSessionFilesV2(embeddedSessionFiles)
       }
     }
 
@@ -302,35 +498,154 @@ export const importFullGraphBackupBundle = async (
       await importModelsV2(data.models as never, {})
     }
 
+    // Apply conflict policy & ID remapping to all sidecar tables so skipped/rejected
+    // conversations never overwrite local sidecars and duplicated conversations keep
+    // their own remapped sidecar graphs.
     if (
       Array.isArray(data.sessionFiles) &&
       typeof db.sessionFiles?.bulkPut === "function"
     ) {
-      await db.sessionFiles.bulkPut(data.sessionFiles as never)
+      const toPut: Record<string, unknown>[] = []
+      for (const raw of data.sessionFiles) {
+        if (!raw || typeof raw !== "object") continue
+        const rec = { ...(raw as Record<string, unknown>) }
+        const sid = typeof rec.sessionId === "string" ? rec.sessionId : null
+        if (sid && skippedSet.has(sid)) continue
+        if (sid && renamedIds[sid]) {
+          rec.sessionId = renamedIds[sid]
+        }
+        toPut.push(rec)
+      }
+      if (toPut.length > 0) {
+        await db.sessionFiles.bulkPut(toPut as never)
+      }
     }
+
     if (
       Array.isArray(data.compareStates) &&
       typeof db.compareStates?.bulkPut === "function"
     ) {
-      await db.compareStates.bulkPut(data.compareStates as never)
+      const toPut: Record<string, unknown>[] = []
+      for (const raw of data.compareStates) {
+        if (!raw || typeof raw !== "object") continue
+        const rec = { ...(raw as Record<string, unknown>) }
+        const hid = typeof rec.history_id === "string" ? rec.history_id : null
+        if (hid && skippedSet.has(hid)) continue
+        if (hid && renamedIds[hid]) {
+          rec.history_id = renamedIds[hid]
+        }
+        toPut.push(rec)
+      }
+      if (toPut.length > 0) {
+        await db.compareStates.bulkPut(toPut as never)
+      }
     }
+
+    const renamedDocIds = new Map<string, string>()
+    const skippedDocIds = new Set<string>()
     if (
       Array.isArray(data.canvasDocuments) &&
       typeof db.chatCanvasDocuments?.bulkPut === "function"
     ) {
-      await db.chatCanvasDocuments.bulkPut(data.canvasDocuments as never)
+      const toPut: Record<string, unknown>[] = []
+      for (const raw of data.canvasDocuments) {
+        if (!raw || typeof raw !== "object") continue
+        const rec = { ...(raw as Record<string, unknown>) }
+        const ckey =
+          typeof rec.conversationKey === "string" ? rec.conversationKey : null
+        const docId = typeof rec.id === "string" ? rec.id : null
+        if (ckey && skippedSet.has(ckey)) {
+          if (docId) skippedDocIds.add(docId)
+          continue
+        }
+        if (ckey && renamedIds[ckey]) {
+          const newConvKey = renamedIds[ckey]
+          const suffix = newConvKey.slice(ckey.length + 2)
+          rec.conversationKey = newConvKey
+          if (docId) {
+            const newDocId = `${docId}__${suffix}`
+            renamedDocIds.set(docId, newDocId)
+            rec.id = newDocId
+          }
+          if (typeof rec.activeRevisionId === "string") {
+            rec.activeRevisionId = `${rec.activeRevisionId}__${suffix}`
+          }
+          if (typeof rec.pinnedRevisionId === "string") {
+            rec.pinnedRevisionId = `${rec.pinnedRevisionId}__${suffix}`
+          }
+        }
+        toPut.push(rec)
+      }
+      if (toPut.length > 0) {
+        await db.chatCanvasDocuments.bulkPut(toPut as never)
+      }
     }
+
     if (
       Array.isArray(data.canvasRevisions) &&
       typeof db.chatCanvasRevisions?.bulkPut === "function"
     ) {
-      await db.chatCanvasRevisions.bulkPut(data.canvasRevisions as never)
+      const toPut: Record<string, unknown>[] = []
+      for (const raw of data.canvasRevisions) {
+        if (!raw || typeof raw !== "object") continue
+        const rec = { ...(raw as Record<string, unknown>) }
+        const docId = typeof rec.documentId === "string" ? rec.documentId : null
+        if (docId && skippedDocIds.has(docId)) continue
+        if (docId && renamedDocIds.has(docId)) {
+          const newDocId = renamedDocIds.get(docId)!
+          const suffix = newDocId.slice(docId.length + 2)
+          rec.documentId = newDocId
+          if (typeof rec.id === "string") {
+            rec.id = `${rec.id}__${suffix}`
+          }
+          if (typeof rec.parentRevisionId === "string") {
+            rec.parentRevisionId = `${rec.parentRevisionId}__${suffix}`
+          }
+        }
+        toPut.push(rec)
+      }
+      if (toPut.length > 0) {
+        await db.chatCanvasRevisions.bulkPut(toPut as never)
+      }
     }
+
     if (
       Array.isArray(data.canvasAnnotations) &&
       typeof db.chatReviewAnnotations?.bulkPut === "function"
     ) {
-      await db.chatReviewAnnotations.bulkPut(data.canvasAnnotations as never)
+      const toPut: Record<string, unknown>[] = []
+      for (const raw of data.canvasAnnotations) {
+        if (!raw || typeof raw !== "object") continue
+        const rec = { ...(raw as Record<string, unknown>) }
+        const ckey =
+          typeof rec.conversationKey === "string" ? rec.conversationKey : null
+        if (ckey && skippedSet.has(ckey)) continue
+        if (ckey && renamedIds[ckey]) {
+          const newConvKey = renamedIds[ckey]
+          const suffix = newConvKey.slice(ckey.length + 2)
+          rec.conversationKey = newConvKey
+          if (typeof rec.id === "string") {
+            rec.id = `${rec.id}__${suffix}`
+          }
+          if (
+            typeof rec.documentId === "string" &&
+            renamedDocIds.has(rec.documentId)
+          ) {
+            rec.documentId = renamedDocIds.get(rec.documentId)
+          }
+          if (typeof rec.revisionId === "string") {
+            rec.revisionId = `${rec.revisionId}__${suffix}`
+          }
+          const msgMap = renamedMsgIdsByConv.get(ckey)
+          if (typeof rec.messageId === "string" && msgMap?.has(rec.messageId)) {
+            rec.messageId = msgMap.get(rec.messageId)
+          }
+        }
+        toPut.push(rec)
+      }
+      if (toPut.length > 0) {
+        await db.chatReviewAnnotations.bulkPut(toPut as never)
+      }
     }
 
     options?.ownerScope?.assertCurrent()

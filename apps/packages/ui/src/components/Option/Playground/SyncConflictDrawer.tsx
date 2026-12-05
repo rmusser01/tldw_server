@@ -1,6 +1,13 @@
 import React from "react"
+import { db } from "@/db/dexie/schema"
 import type { SyncConflictRow } from "@/db/dexie/types"
-import type { SyncH4ConflictAction } from "@/services/sync-v2/client"
+import {
+  ChatSyncV2Client,
+  SYNC_CONFLICTS_UPDATED_EVENT,
+  type SyncH4ConflictAction
+} from "@/services/sync-v2/client"
+
+export const OPEN_SYNC_CONFLICTS_EVENT = "tldw:open-sync-conflicts"
 
 export interface SyncConflictDrawerProps {
   open: boolean
@@ -124,5 +131,86 @@ export const SyncConflictDrawer: React.FC<SyncConflictDrawerProps> = ({
         )}
       </div>
     </aside>
+  )
+}
+
+/**
+ * Self-contained chat-surface host for SyncConflictDrawer.
+ * Renders zero DOM when no unresolved conflicts exist (calm default mode)
+ * and surfaces a compact pill + drawer whenever Sync v2 records a CAS conflict.
+ */
+export const ConnectedSyncConflictDrawer: React.FC = () => {
+  const [open, setOpen] = React.useState(false)
+  const [conflicts, setConflicts] = React.useState<SyncConflictRow[]>([])
+  const [resolvingId, setResolvingId] = React.useState<string | null>(null)
+  const clientRef = React.useRef<ChatSyncV2Client | null>(null)
+
+  const loadConflicts = React.useCallback(async () => {
+    try {
+      if (typeof db.syncConflicts?.toArray !== "function") return
+      const rows = await db.syncConflicts.toArray()
+      setConflicts(rows.filter((r) => r.status === "unresolved"))
+    } catch {
+      // IndexedDB unavailable in non-browser/test environments
+    }
+  }, [])
+
+  React.useEffect(() => {
+    void loadConflicts()
+    const handleUpdated = () => {
+      void loadConflicts()
+    }
+    const handleOpen = () => {
+      void loadConflicts()
+      setOpen(true)
+    }
+    window.addEventListener(SYNC_CONFLICTS_UPDATED_EVENT, handleUpdated)
+    window.addEventListener(OPEN_SYNC_CONFLICTS_EVENT, handleOpen)
+    return () => {
+      window.removeEventListener(SYNC_CONFLICTS_UPDATED_EVENT, handleUpdated)
+      window.removeEventListener(OPEN_SYNC_CONFLICTS_EVENT, handleOpen)
+    }
+  }, [loadConflicts])
+
+  const handleResolve = React.useCallback(
+    async (conflictId: string, action: SyncH4ConflictAction) => {
+      setResolvingId(conflictId)
+      try {
+        if (!clientRef.current) {
+          clientRef.current = new ChatSyncV2Client()
+        }
+        await clientRef.current.resolveConflict(conflictId, action)
+        await loadConflicts()
+      } finally {
+        setResolvingId(null)
+      }
+    },
+    [loadConflicts]
+  )
+
+  if (!open && conflicts.length === 0) return null
+
+  return (
+    <>
+      {!open && conflicts.length > 0 && (
+        <button
+          type="button"
+          data-testid="sync-conflicts-trigger"
+          onClick={() => setOpen(true)}
+          className="fixed bottom-4 right-4 z-40 rounded-full border border-warn/40 bg-surface px-3 py-1.5 text-xs font-medium text-text shadow-md hover:bg-surface2"
+        >
+          Sync conflicts ({conflicts.length})
+        </button>
+      )}
+      <SyncConflictDrawer
+        open={open}
+        conflicts={conflicts}
+        resolvingId={resolvingId}
+        onResolve={(id, action) => {
+          void handleResolve(id, action)
+        }}
+        onClose={() => setOpen(false)}
+      />
+    </>
   )
 }

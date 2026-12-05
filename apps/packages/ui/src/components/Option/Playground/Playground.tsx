@@ -45,6 +45,7 @@ import {
 import { PlaygroundInspectorContextAddons } from "./PlaygroundInspectorContextAddons";
 import { CompactionPreviewModal } from "./CompactionPreviewModal";
 import { PlaygroundReviewAnnotationsContainer } from "./PlaygroundReviewAnnotationsContainer";
+import { ConnectedSyncConflictDrawer } from "./SyncConflictDrawer";
 import type { ChatCompactionBoundary } from "@/types/chat-session-settings";
 import {
   TranscriptSelectionPill,
@@ -4923,6 +4924,7 @@ const PlaygroundContent = () => {
         messages={messages}
         onClose={() => setAnnotationsDrawerOpen(false)}
       />
+      <ConnectedSyncConflictDrawer />
       <CompactionPreviewModal
         open={compactionModalOpen}
         messages={messages as any}

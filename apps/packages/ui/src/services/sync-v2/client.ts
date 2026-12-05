@@ -3,8 +3,9 @@
  *
  * Enforces monotonic durable ``consent_revision`` detach fencing so held in-flight
  * responses after disable/detach can never re-enable sync or flush detached backlog,
- * idempotent ``client_envelope_id`` replay, CAS conflict recording/resolution, and
- * atomic receiver-gated chat attachment & structured-state manifest staging.
+ * idempotent ``client_envelope_id`` replay, CAS conflict recording/resolution,
+ * local Dexie materialization on pull before cursor persistence, and atomic
+ * receiver-gated chat attachment & structured-state manifest staging.
  */
 
 import { db } from "@/db/dexie/schema"
@@ -19,7 +20,21 @@ import { stripProviderContinuationForFork } from "@/utils/retained-thinking"
 
 export type SyncH4ConflictAction = "overwrite" | "duplicate_rename" | "skip"
 
+export interface SyncH4PulledEnvelope {
+  server_cursor: number
+  client_envelope_id: string
+  domain: "chat.conversation" | "chat.message"
+  object_id: string
+  operation: "upsert" | "append" | "edit" | "tombstone" | "restore"
+  object_revision: number
+  content_hash: string
+  payload: Record<string, unknown>
+  manifest_id?: string | null
+  created_at?: string
+}
+
 const DEFAULT_SCOPE_KEY = "default"
+export const SYNC_CONFLICTS_UPDATED_EVENT = "tldw:sync-conflicts-updated"
 
 const sanitizePayload = (
   payload: Record<string, unknown>
@@ -33,6 +48,12 @@ const sanitizePayload = (
   return copy
 }
 
+const emitSyncConflictsUpdated = (): void => {
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    window.dispatchEvent(new CustomEvent(SYNC_CONFLICTS_UPDATED_EVENT))
+  }
+}
+
 export class ChatSyncV2Client {
   private readonly scopeKey: string
   private readonly deviceId: string
@@ -43,6 +64,20 @@ export class ChatSyncV2Client {
     this.deviceId =
       options?.deviceId ??
       `web-${typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : Date.now()}`
+  }
+
+  async registerDevice(datasetIds?: string[]): Promise<{
+    device_id: string
+    status: string
+  }> {
+    return tldwClient.request<{ device_id: string; status: string }>({
+      path: "/api/v1/sync/v2/chat/devices/register",
+      method: "POST",
+      body: {
+        device_id: this.deviceId,
+        ...(datasetIds ? { dataset_ids: datasetIds } : {})
+      }
+    })
   }
 
   async getLocalConsent(): Promise<SyncConsentStateRow> {
@@ -96,6 +131,7 @@ export class ChatSyncV2Client {
   async updateConsent(options: {
     syncEnabled: boolean
     detachDatasetId?: string
+    reattachDatasetId?: string
   }): Promise<SyncConsentStateRow> {
     this.activeAbortController?.abort()
     this.activeAbortController = null
@@ -105,6 +141,12 @@ export class ChatSyncV2Client {
     const nextDetached = { ...current.detachedEpochs }
     if (options.detachDatasetId) {
       nextDetached[options.detachDatasetId] = optimisticRev
+    }
+    if (
+      options.reattachDatasetId &&
+      options.reattachDatasetId !== options.detachDatasetId
+    ) {
+      delete nextDetached[options.reattachDatasetId]
     }
     const fencedLocal: SyncConsentStateRow = {
       ...current,
@@ -137,6 +179,9 @@ export class ChatSyncV2Client {
         sync_enabled: options.syncEnabled,
         ...(options.detachDatasetId
           ? { detach_dataset_id: options.detachDatasetId }
+          : {}),
+        ...(options.reattachDatasetId
+          ? { reattach_dataset_id: options.reattachDatasetId }
           : {})
       }
     })
@@ -146,7 +191,10 @@ export class ChatSyncV2Client {
     const synced: SyncConsentStateRow = {
       ...latest,
       consentRevision: finalRev,
-      syncEnabled: latest.consentRevision > res.consent_revision ? latest.syncEnabled : res.sync_enabled,
+      syncEnabled:
+        latest.consentRevision > res.consent_revision
+          ? latest.syncEnabled
+          : res.sync_enabled,
       detachedEpochs: {
         ...res.detached_epochs,
         ...latest.detachedEpochs
@@ -170,8 +218,7 @@ export class ChatSyncV2Client {
   }): Promise<SyncOutboxRow | null> {
     const consent = await this.getLocalConsent()
     if (!consent.syncEnabled) return null
-    const detachedEpoch = consent.detachedEpochs[input.datasetId]
-    if (detachedEpoch !== undefined && detachedEpoch >= consent.consentRevision) {
+    if (input.datasetId in consent.detachedEpochs) {
       return null
     }
     const row: SyncOutboxRow = {
@@ -203,8 +250,7 @@ export class ChatSyncV2Client {
     if (!consentAtStart.syncEnabled) {
       return { acceptedCount: 0, conflictCount: 0, fencedOut: true }
     }
-    const detachedAt = consentAtStart.detachedEpochs[datasetId]
-    if (detachedAt !== undefined && detachedAt >= consentAtStart.consentRevision) {
+    if (datasetId in consentAtStart.detachedEpochs) {
       return { acceptedCount: 0, conflictCount: 0, fencedOut: true }
     }
 
@@ -264,7 +310,8 @@ export class ChatSyncV2Client {
     const consentAfter = await this.getLocalConsent()
     if (
       !consentAfter.syncEnabled ||
-      consentAfter.consentRevision !== consentAtStart.consentRevision
+      consentAfter.consentRevision !== consentAtStart.consentRevision ||
+      datasetId in consentAfter.detachedEpochs
     ) {
       return { acceptedCount: 0, conflictCount: 0, fencedOut: true }
     }
@@ -294,6 +341,9 @@ export class ChatSyncV2Client {
       }
       await db.syncConflicts.put(row)
     }
+    if (res.conflicts.length > 0) {
+      emitSyncConflictsUpdated()
+    }
 
     return {
       acceptedCount: res.accepted.length,
@@ -302,14 +352,115 @@ export class ChatSyncV2Client {
     }
   }
 
-  async pullDataset(datasetId: string): Promise<{
-    envelopes: Array<Record<string, unknown>>
+  /**
+   * Idempotently materialize one pulled envelope into local Dexie tables before
+   * advancing the durable dataset cursor.
+   */
+  private async applyPulledEnvelopeToDexie(
+    env: SyncH4PulledEnvelope
+  ): Promise<void> {
+    const payload = sanitizePayload(env.payload ?? {})
+    const now = Date.now()
+    if (env.domain === "chat.conversation") {
+      if (env.operation === "tombstone") {
+        if (typeof db.chatHistories?.delete === "function") {
+          await db.chatHistories.delete(env.object_id)
+        }
+        return
+      }
+      if (typeof db.chatHistories?.put === "function") {
+        const existing =
+          typeof db.chatHistories?.get === "function"
+            ? await db.chatHistories.get(env.object_id)
+            : undefined
+        await db.chatHistories.put({
+          ...(existing ?? {}),
+          id: env.object_id,
+          title:
+            typeof payload.title === "string" && payload.title
+              ? payload.title
+              : existing?.title ?? "Synced Conversation",
+          is_rag: existing?.is_rag ?? false,
+          is_wip: false,
+          createdAt: existing?.createdAt ?? now,
+          ...(typeof payload.root_id === "string"
+            ? { root_id: payload.root_id }
+            : {}),
+          ...(typeof payload.parent_conversation_id === "string"
+            ? { parent_conversation_id: payload.parent_conversation_id }
+            : {}),
+          ...(typeof payload.forked_from_message_id === "string"
+            ? { forked_from_message_id: payload.forked_from_message_id }
+            : {})
+        } as never)
+      }
+      return
+    }
+
+    if (env.domain === "chat.message") {
+      if (env.operation === "tombstone") {
+        if (typeof db.messages?.delete === "function") {
+          await db.messages.delete(env.object_id)
+        }
+        return
+      }
+      if (typeof db.messages?.put === "function") {
+        const existing =
+          typeof db.messages?.get === "function"
+            ? await db.messages.get(env.object_id)
+            : undefined
+        const historyId =
+          typeof payload.conversation_id === "string" && payload.conversation_id
+            ? payload.conversation_id
+            : existing?.history_id ?? ""
+        await db.messages.put({
+          ...(existing ?? {}),
+          id: env.object_id,
+          history_id: historyId,
+          name:
+            typeof payload.name === "string"
+              ? payload.name
+              : existing?.name ?? String(payload.sender ?? payload.role ?? "user"),
+          role: String(payload.role ?? payload.sender ?? existing?.role ?? "user"),
+          content:
+            typeof payload.content === "string"
+              ? payload.content
+              : existing?.content ?? "",
+          parent_message_id:
+            payload.parent_message_id !== undefined
+              ? (payload.parent_message_id as string | null)
+              : existing?.parent_message_id ?? null,
+          ...(payload.extra_metadata &&
+          typeof payload.extra_metadata === "object"
+            ? {
+                metadataExtra: payload.extra_metadata as Record<string, unknown>
+              }
+            : {}),
+          createdAt: existing?.createdAt ?? now
+        } as never)
+      }
+    }
+  }
+
+  async pullDataset(
+    datasetId: string,
+    options?: {
+      onApplyEnvelope?: (envelope: SyncH4PulledEnvelope) => Promise<void> | void
+    }
+  ): Promise<{
+    envelopes: SyncH4PulledEnvelope[]
     heldManifestIds: string[]
+    appliedCount: number
     fencedOut: boolean
   }> {
     const consentAtStart = await this.getLocalConsent()
-    if (!consentAtStart.syncEnabled) {
-      return { envelopes: [], heldManifestIds: [], fencedOut: true }
+    if (!consentAtStart.syncEnabled || datasetId in consentAtStart.detachedEpochs) {
+      return {
+        envelopes: [],
+        heldManifestIds: [],
+        appliedCount: 0,
+        fencedOut: true
+      }
     }
     const afterCursor = consentAtStart.lastCursorByDataset[datasetId] ?? 0
     const params = new URLSearchParams({
@@ -318,7 +469,7 @@ export class ChatSyncV2Client {
       after_cursor: String(afterCursor)
     })
     const res = await tldwClient.request<{
-      envelopes: Array<Record<string, unknown>>
+      envelopes: SyncH4PulledEnvelope[]
       held_manifest_ids: string[]
       next_cursor: number
     }>({
@@ -326,19 +477,72 @@ export class ChatSyncV2Client {
       method: "GET"
     })
 
-    const consentAfter = await this.getLocalConsent()
+    const consentAfterFetch = await this.getLocalConsent()
     if (
-      !consentAfter.syncEnabled ||
-      consentAfter.consentRevision !== consentAtStart.consentRevision
+      !consentAfterFetch.syncEnabled ||
+      consentAfterFetch.consentRevision !== consentAtStart.consentRevision ||
+      datasetId in consentAfterFetch.detachedEpochs
     ) {
-      return { envelopes: [], heldManifestIds: [], fencedOut: true }
+      return {
+        envelopes: [],
+        heldManifestIds: [],
+        appliedCount: 0,
+        fencedOut: true
+      }
     }
 
+    // Materialize every envelope locally BEFORE advancing the durable cursor.
+    let appliedCount = 0
+    let appliedCursor = afterCursor
+    for (const env of res.envelopes) {
+      const consentCheck = await this.getLocalConsent()
+      if (
+        !consentCheck.syncEnabled ||
+        consentCheck.consentRevision !== consentAtStart.consentRevision ||
+        datasetId in consentCheck.detachedEpochs
+      ) {
+        return {
+          envelopes: res.envelopes.slice(0, appliedCount),
+          heldManifestIds: res.held_manifest_ids,
+          appliedCount,
+          fencedOut: true
+        }
+      }
+      if (options?.onApplyEnvelope) {
+        await options.onApplyEnvelope(env)
+      } else {
+        await this.applyPulledEnvelopeToDexie(env)
+      }
+      appliedCount += 1
+      if (typeof env.server_cursor === "number") {
+        appliedCursor = Math.max(appliedCursor, env.server_cursor)
+      }
+    }
+
+    const finalConsent = await this.getLocalConsent()
+    if (
+      !finalConsent.syncEnabled ||
+      finalConsent.consentRevision !== consentAtStart.consentRevision ||
+      datasetId in finalConsent.detachedEpochs
+    ) {
+      return {
+        envelopes: res.envelopes,
+        heldManifestIds: res.held_manifest_ids,
+        appliedCount,
+        fencedOut: true
+      }
+    }
+
+    const nextCursor =
+      res.envelopes.length > 0
+        ? Math.min(res.next_cursor, appliedCursor)
+        : Math.max(afterCursor, res.next_cursor)
+
     await db.syncConsentState.put({
-      ...consentAfter,
+      ...finalConsent,
       lastCursorByDataset: {
-        ...consentAfter.lastCursorByDataset,
-        [datasetId]: res.next_cursor
+        ...finalConsent.lastCursorByDataset,
+        [datasetId]: nextCursor
       },
       updatedAt: Date.now()
     })
@@ -346,6 +550,7 @@ export class ChatSyncV2Client {
     return {
       envelopes: res.envelopes,
       heldManifestIds: res.held_manifest_ids,
+      appliedCount,
       fencedOut: false
     }
   }
@@ -394,7 +599,8 @@ export class ChatSyncV2Client {
   async markManifestBlobStaged(
     datasetId: string,
     manifestId: string,
-    blobHash: string
+    blobHash: string,
+    contentBase64?: string
   ): Promise<SyncAttachmentManifestRow | null> {
     const consent = await this.getLocalConsent()
     const res = await tldwClient.request<{
@@ -407,7 +613,8 @@ export class ChatSyncV2Client {
       body: {
         dataset_id: datasetId,
         expected_consent_revision: consent.consentRevision,
-        blob_hash: blobHash
+        blob_hash: blobHash,
+        ...(contentBase64 !== undefined ? { content_base64: contentBase64 } : {})
       }
     })
     const existing = await db.syncAttachmentManifests.get(manifestId)
@@ -449,10 +656,11 @@ export class ChatSyncV2Client {
       status: "resolved",
       resolutionAction: action
     })
+    emitSyncConflictsUpdated()
     return {
       conflictId: res.conflict_id,
-      status: res.status,
-      createdDuplicateId: res.created_duplicate_id
+      status: "resolved",
+      createdDuplicateId: res.created_duplicate_id ?? null
     }
   }
 }

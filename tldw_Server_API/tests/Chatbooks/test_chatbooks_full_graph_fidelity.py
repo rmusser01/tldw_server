@@ -169,3 +169,65 @@ def test_divergent_canonical_id_conflict_is_detected_and_not_silently_overwritte
     )
     assert rename_job.successful_items == 1
     assert id_map[conv_id] != conv_id
+
+
+def test_child_first_fork_tree_import_preserves_root_and_parent_links(tmp_path: Path) -> None:
+    svc, db = _make_service(tmp_path, "child_first.db")
+    extract_dir = tmp_path / "extract_cf"
+    conv_dir = extract_dir / "content" / "conversations"
+    conv_dir.mkdir(parents=True)
+
+    root_payload = {
+        "id": "orig-root",
+        "root_id": "orig-root",
+        "name": "Tree Root",
+        "character_id": None,
+        "neutral_chat": True,
+        "messages": [{"id": "m-root-1", "role": "user", "content": "Root prompt"}],
+    }
+    child_payload = {
+        "id": "orig-child",
+        "root_id": "orig-root",
+        "parent_conversation_id": "orig-root",
+        "forked_from_message_id": "m-root-1",
+        "name": "Child Fork",
+        "character_id": None,
+        "neutral_chat": True,
+        "messages": [{"id": "m-child-1", "role": "assistant", "content": "Child reply"}],
+    }
+    (conv_dir / "conversation_orig-root.json").write_text(json.dumps(root_payload), encoding="utf-8")
+    (conv_dir / "conversation_orig-child.json").write_text(json.dumps(child_payload), encoding="utf-8")
+
+    manifest = ChatbookManifest(version=ChatbookVersion.V1_1, name="ChildFirst", description="Test")
+    from tldw_Server_API.app.core.Chatbooks.chatbook_models import ContentItem
+    for cid, title in (("orig-child", "Child Fork"), ("orig-root", "Tree Root")):
+        manifest.content_items.append(
+            ContentItem(
+                id=cid,
+                type=ContentType.CONVERSATION,
+                title=title,
+                file_path=f"content/conversations/conversation_{cid}.json",
+            )
+        )
+
+    job = ImportJob(job_id="imp-cf", user_id="1", status=ImportStatus.IN_PROGRESS, chatbook_path=str(extract_dir))
+    conv_map: dict[str, str] = {}
+    msg_map: dict[tuple[str, str], str] = {}
+    # Pass child BEFORE root to prove two-pass lineage resolution restores root_id + parent + fork_msg!
+    svc._import_conversations(
+        extract_dir,
+        manifest,
+        ["orig-child", "orig-root"],
+        ConflictResolution.RENAME,
+        False,
+        job,
+        conversation_id_map=conv_map,
+        message_id_map=msg_map,
+    )
+    assert job.successful_items == 2
+    imported_root = db.get_conversation_by_id(conv_map["orig-root"])
+    imported_child = db.get_conversation_by_id(conv_map["orig-child"])
+    assert imported_root is not None and imported_child is not None
+    assert imported_child["root_id"] == conv_map["orig-root"]
+    assert imported_child["parent_conversation_id"] == conv_map["orig-root"]
+    assert imported_child["forked_from_message_id"] == msg_map[("orig-root", "m-root-1")]

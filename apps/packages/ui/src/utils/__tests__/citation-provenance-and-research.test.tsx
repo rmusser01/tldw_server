@@ -64,8 +64,8 @@ describe("X06 Grounded Citations & X09 Research Handoff Continuity", () => {
     expect(verified[1]?.can_open).toBe(false)
   })
 
-  it("MessageSource renders deleted/locked disclosure badge and withholds external open link", () => {
-    render(
+  it("MessageSource renders deleted/locked disclosure badge and withholds external open link in both expanded and compact modes", () => {
+    const { rerender } = render(
       <MessageSource
         source={{
           name: "Deleted Spec",
@@ -77,6 +77,20 @@ describe("X06 Grounded Citations & X09 Research Handoff Continuity", () => {
       />
     )
     expect(screen.getByTestId("source-verification-badge-deleted")).toBeTruthy()
+    expect(screen.queryByRole("link")).toBeNull()
+
+    // Compact (no-content) branch must ALSO withhold external links when blocked!
+    rerender(
+      <MessageSource
+        source={{
+          name: "Locked Compact Note",
+          url: "https://example.com/locked",
+          verification_status: "locked"
+        }}
+      />
+    )
+    expect(screen.getByTestId("source-blocked-compact")).toBeTruthy()
+    expect(screen.getByTestId("source-verification-badge-locked")).toBeTruthy()
     expect(screen.queryByRole("link")).toBeNull()
   })
 

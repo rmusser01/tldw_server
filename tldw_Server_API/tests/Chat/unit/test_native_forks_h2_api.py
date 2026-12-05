@@ -183,6 +183,18 @@ def test_capabilities_capture_commit_idempotent_resolve_and_burned_receipt(tmp_p
     assert promote_resp.json()["root_id"] == child_id
     assert promote_resp.json()["temporary"] is False
 
+    # Re-promoting an already durable fork or an ordinary root conversation is rejected (409)
+    promote_again = client.post(
+        f"/api/v1/chat/native-forks/{child_id}/promote-root",
+        json={"title": "Should Fail", "scope_type": "global"},
+    )
+    assert promote_again.status_code == 409
+    promote_ordinary = client.post(
+        f"/api/v1/chat/native-forks/{conv_id}/promote-root",
+        json={"title": "Should Also Fail", "scope_type": "global"},
+    )
+    assert promote_ordinary.status_code == 409
+
     # Fork-of-a-fork succeeds against the child conversation
     grand_capture = client.post(
         "/api/v1/chat/native-forks/capture",

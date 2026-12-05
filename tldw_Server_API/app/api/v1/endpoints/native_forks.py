@@ -98,6 +98,7 @@ def _status_for_store_error(code: str) -> int:
         "workspace_native_unavailable",
         "reconciliation_required",
         "operation_commit_conflict",
+        "not_temporary_fork",
     }:
         return 409
     return 400

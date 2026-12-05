@@ -1322,11 +1322,16 @@ class StreamingResponseHandler:
         if self.usage:
             snapshot["usage"] = dict(self.usage)
         if self.retained_thinking_blocks:
+            all_signed = all(
+                (blk.get("type") == "redacted_thinking" and bool(blk.get("data")))
+                or bool(blk.get("signature"))
+                for blk in self.retained_thinking_blocks
+            )
             cleaned_thinking = sanitize_retained_thinking(
                 {
                     "blocks": self.retained_thinking_blocks,
                     "model_id": self.model_name,
-                    "signature_intact": True,
+                    "signature_intact": all_signed,
                 }
             )
             if cleaned_thinking is not None:

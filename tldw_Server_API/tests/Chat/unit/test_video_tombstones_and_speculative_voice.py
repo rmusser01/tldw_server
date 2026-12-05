@@ -35,17 +35,28 @@ def test_video_generation_explicit_save_copy_live_ephemeral_controls_and_fork_to
     client = _make_client()
 
     # 1. Video generation starts ephemeral with source-defined tombstone
+    import base64
+    from tldw_Server_API.app.api.v1.endpoints.chat_videos import _EPHEMERAL_GENERATIONS
+
+    sample_mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
     gen = client.post(
         "/api/v1/videos/generations",
-        json={"prompt": "Ocean waves at dusk", "duration_seconds": 5, "aspect_ratio": "16:9"},
+        json={
+            "prompt": "Ocean waves at dusk",
+            "duration_seconds": 5,
+            "aspect_ratio": "16:9",
+            "media_base64": base64.b64encode(sample_mp4).decode("ascii"),
+        },
     )
     assert gen.status_code == 200, gen.text
     gen_body = gen.json()
     assert gen_body["persistence_mode"] == "ephemeral"
     assert gen_body["saved_copy_id"] is None
+    assert gen_body["status"] == "ready"
+    assert gen_body["playback_url"] == f"/api/v1/videos/generations/{gen_body['generation_id']}/media"
     assert gen_body[VIDEO_TOMBSTONE_KEY]["reason"] == "ephemeral_not_saved"
 
-    # 2. Explicit save-copy promotes to durable copy
+    # 2. Explicit save-copy promotes to durable copy that survives process restart!
     saved = client.post(
         f"/api/v1/videos/generations/{gen_body['generation_id']}/save-copy",
         json={"title": "Dusk Waves"},
@@ -53,6 +64,15 @@ def test_video_generation_explicit_save_copy_live_ephemeral_controls_and_fork_to
     assert saved.status_code == 200
     assert saved.json()["persistence_mode"] == "durable_copy"
     assert saved.json()["saved_copy_id"] is not None
+
+    # Simulate worker restart clearing process-local memory -> durable copy & media still resolve!
+    _EPHEMERAL_GENERATIONS.clear()
+    fetched = client.get(f"/api/v1/videos/generations/{gen_body['generation_id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["persistence_mode"] == "durable_copy"
+    media_resp = client.get(f"/api/v1/videos/generations/{gen_body['generation_id']}/media")
+    assert media_resp.status_code == 200
+    assert media_resp.content == sample_mp4
 
     # 3. Live video session enforces zero byte persistence & clean pause/mute/stop
     live = client.post("/api/v1/videos/live/sessions", json={"source": "camera"})

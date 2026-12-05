@@ -37,6 +37,7 @@ ADR check: ADR required: no (verification task enforcing ADR-050, ADR-097, ADR-0
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Live multi-viewport browser audit caught and resolved a duplicate-React resolution bug (@tanstack/react-virtual pulling packages/ui/node_modules/.pnpm/react@18.3.1) by pinning react, react-dom, and @tanstack/react-virtual in apps/tldw-frontend/next.config.mjs.
+Restacked PR #4396 onto rebased PR #4395 (origin/dev), updated ADR-139/140 cross-refs and stripped trailing whitespace for pre-commit, and applied+verified all valid PR #4396 review fixes (Sync v2 device fence/verified blobs/transactional consent/cursor/ChaCha versioning/Dexie pull materialization/SyncConflictDrawer mount, Native Fork owner_key/temp-fork guard/child ref remap, Full Graph Backup two-pass lineage/root_id/owner-scoped sidecars/duplicate message graph remap, Citations unverified error handling/own-note fix/pipeline verification/compact link block, Retained Thinking signature integrity + resolved target provider, FNV-1a voice bucketing parity, opaque Buddy token fingerprint, durable Chat Videos SQLite persistence).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

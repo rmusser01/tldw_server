@@ -83,7 +83,7 @@ export const sanitizeRetainedThinking = (
     signature_intact:
       typeof value.signature_intact === "boolean"
         ? value.signature_intact
-        : true
+        : false
   }
   if (typeof value.provider === "string" && value.provider.trim().length > 0) {
     out.provider = value.provider.trim()
@@ -128,6 +128,13 @@ export const isRetainedThinkingReplayEligible = (
   const cleaned = sanitizeRetainedThinking(retainedThinking)
   if (!cleaned || !cleaned.signature_intact) return false
 
+  const allBlocksSignedOrRedacted = cleaned.blocks.every((block) =>
+    block.type === "redacted_thinking"
+      ? Boolean(block.data && block.data.trim().length > 0)
+      : Boolean(block.signature && block.signature.trim().length > 0)
+  )
+  if (!allBlocksSignedOrRedacted) return false
+
   const sourceProvider = (cleaned.provider ?? "").trim().toLowerCase()
   const targetProvider = (options?.targetProvider ?? "").trim().toLowerCase()
   if (!sourceProvider || !targetProvider || sourceProvider !== targetProvider) {
@@ -135,8 +142,9 @@ export const isRetainedThinkingReplayEligible = (
   }
 
   const sourceFamily = normalizeModelFamily(cleaned.model_id)
+  if (!sourceFamily) return false
   const targetFamily = normalizeModelFamily(options?.targetModel)
-  if (sourceFamily && targetFamily && sourceFamily !== targetFamily) {
+  if (targetFamily && sourceFamily !== targetFamily) {
     return false
   }
   return true

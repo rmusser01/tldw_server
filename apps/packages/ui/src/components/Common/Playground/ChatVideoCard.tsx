@@ -77,7 +77,9 @@ export const ChatVideoPlaybackCard: React.FC<ChatVideoPlaybackCardProps> = ({
         />
       ) : (
         <div className="rounded-lg border border-border bg-surface p-3 text-text-muted">
-          Video preview ready ({generation.duration_seconds}s · {generation.aspect_ratio})
+          {generation.status === "pending_media"
+            ? `Video media pending (${generation.duration_seconds}s · ${generation.aspect_ratio})`
+            : `Video preview ready (${generation.duration_seconds}s · ${generation.aspect_ratio})`}
         </div>
       )}
       <div className="flex items-center justify-between gap-2">

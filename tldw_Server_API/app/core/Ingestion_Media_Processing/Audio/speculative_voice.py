@@ -13,20 +13,38 @@ Enforces three non-negotiable invariants:
 
 from __future__ import annotations
 
-import hashlib
 import re
+import struct
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 SPECULATIVE_VOICE_FLAG_KEY = "voice_speculative_turn_v1"
 DEFAULT_SPECULATIVE_VOICE_ROLLOUT_PERCENT = 0
+DEFAULT_ROLLOUT_BUCKET_COUNT = 100
 
 AttemptState = Literal["provisional", "promoted", "retracted"]
 
 
+def _fnv1a_32_utf16(value: str) -> int:
+    """Compute exact 32-bit FNV-1a over UTF-16 code units matching frontend JS charCodeAt."""
+    encoded = value.encode("utf-16-le")
+    code_units = struct.unpack(f"<{len(encoded) // 2}H", encoded)
+    h = 2166136261
+    for unit in code_units:
+        h ^= unit
+        h = (h * 16777619) & 0xFFFFFFFF
+    return h
+
+
 def _normalize_utterance(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip().lower())
+
+
+def compute_speculative_voice_bucket(subject_id: str, bucket_count: int = DEFAULT_ROLLOUT_BUCKET_COUNT) -> int:
+    """Return the deterministic rollout bucket matching frontend ``computeRolloutBucket``."""
+    safe_buckets = max(1, int(bucket_count))
+    return _fnv1a_32_utf16(f"{SPECULATIVE_VOICE_FLAG_KEY}:{subject_id}") % safe_buckets
 
 
 def is_speculative_voice_rollout_enabled(
@@ -35,7 +53,7 @@ def is_speculative_voice_rollout_enabled(
     rollout_percentage: int = DEFAULT_SPECULATIVE_VOICE_ROLLOUT_PERCENT,
     server_enabled: bool = False,
 ) -> bool:
-    """Deterministic cohort check matching frontend FNV-1a/hash bucketing, defaulting to 0%."""
+    """Deterministic cohort check matching frontend FNV-1a 32-bit UTF-16 bucketing, defaulting to 0%."""
     if not server_enabled:
         return False
     pct = max(0, min(100, int(rollout_percentage)))
@@ -43,9 +61,7 @@ def is_speculative_voice_rollout_enabled(
         return False
     if pct >= 100:
         return True
-    digest = hashlib.sha256(f"{SPECULATIVE_VOICE_FLAG_KEY}:{subject_id}".encode("utf-8")).digest()
-    bucket = int.from_bytes(digest[:4], "big") % 100
-    return bucket < pct
+    return compute_speculative_voice_bucket(subject_id) < pct
 
 
 def check_speculative_turn_eligibility(

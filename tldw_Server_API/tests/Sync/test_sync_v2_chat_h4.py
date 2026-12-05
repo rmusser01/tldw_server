@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -28,9 +31,25 @@ def _make_client(tmp_path):
 
 def test_consent_revision_detach_fence_blocks_stale_push_and_pull(tmp_path) -> None:
     client, _ = _make_client(tmp_path)
+    assert client.post("/api/v1/sync/v2/chat/devices/register", json={"device_id": "dev-a"}).status_code == 200
     c1 = client.get("/api/v1/sync/v2/chat/consent").json()
     assert c1["consent_revision"] == 1
     assert c1["sync_enabled"] is True
+
+    # Unregistered and reserved devices are rejected (403)
+    unreg = client.post(
+        "/api/v1/sync/v2/chat/push",
+        json={"dataset_id": "ds-1", "device_id": "unknown-dev", "expected_consent_revision": 1, "envelopes": []},
+    )
+    assert unreg.status_code == 403
+    assert unreg.json()["detail"]["code"] == "device_not_registered"
+
+    reserved = client.post(
+        "/api/v1/sync/v2/chat/push",
+        json={"dataset_id": "ds-1", "device_id": "server-origin", "expected_consent_revision": 1, "envelopes": []},
+    )
+    assert reserved.status_code == 403
+    assert reserved.json()["detail"]["code"] == "reserved_device_id"
 
     # Disable sync -> bumps revision to 2
     c2 = client.post("/api/v1/sync/v2/chat/consent", json={"sync_enabled": False}).json()
@@ -79,9 +98,43 @@ def test_consent_revision_detach_fence_blocks_stale_push_and_pull(tmp_path) -> N
     assert detached_push.status_code == 409
     assert detached_push.json()["detail"]["code"] == "sync_dataset_detached"
 
+    # Detaching ds-2 (bumping revision to 4) MUST NOT silently re-attach ds-1!
+    c4 = client.post(
+        "/api/v1/sync/v2/chat/consent",
+        json={"sync_enabled": True, "detach_dataset_id": "ds-2"},
+    ).json()
+    assert c4["consent_revision"] == 4
+    still_detached = client.post(
+        "/api/v1/sync/v2/chat/push",
+        json={
+            "dataset_id": "ds-1",
+            "device_id": "dev-a",
+            "expected_consent_revision": 4,
+            "envelopes": [],
+        },
+    )
+    assert still_detached.status_code == 409
+    assert still_detached.json()["detail"]["code"] == "sync_dataset_detached"
+
+    # Revoking dev-a blocks subsequent pushes even on non-detached datasets
+    assert client.post("/api/v1/sync/v2/chat/devices/dev-a/revoke").status_code == 200
+    revoked_push = client.post(
+        "/api/v1/sync/v2/chat/push",
+        json={
+            "dataset_id": "ds-active",
+            "device_id": "dev-a",
+            "expected_consent_revision": 4,
+            "envelopes": [],
+        },
+    )
+    assert revoked_push.status_code == 403
+    assert revoked_push.json()["detail"]["code"] == "device_revoked"
+
 
 def test_cas_message_edits_conflicts_restore_idempotent_replay_and_manifest_gate(tmp_path) -> None:
     client, db = _make_client(tmp_path)
+    assert client.post("/api/v1/sync/v2/chat/devices/register", json={"device_id": "dev-a"}).status_code == 200
+    assert client.post("/api/v1/sync/v2/chat/devices/register", json={"device_id": "dev-b"}).status_code == 200
     rev = client.get("/api/v1/sync/v2/chat/consent").json()["consent_revision"]
 
     # Create conversation + message via push (also verify provider_continuation_v1 stripped)
@@ -207,7 +260,30 @@ def test_cas_message_edits_conflicts_restore_idempotent_replay_and_manifest_gate
     assert dup_id and db.get_message_by_id(dup_id)["content"] == "Device B edit"
     assert db.get_message_by_id("msg-sync-1")["content"] == "Device A edit"
 
-    # Tombstone + restore conversation
+    # Re-resolving with identical action is idempotent; conflicting action returns 409 (never 500)
+    re_resolve_same = client.post(
+        f"/api/v1/sync/v2/chat/conflicts/{conflicts[0]['conflict_id']}/resolve",
+        json={
+            "dataset_id": "ds-main",
+            "expected_consent_revision": rev,
+            "action": "duplicate_rename",
+        },
+    )
+    assert re_resolve_same.status_code == 200
+    assert re_resolve_same.json()["created_duplicate_id"] == dup_id
+    re_resolve_diff = client.post(
+        f"/api/v1/sync/v2/chat/conflicts/{conflicts[0]['conflict_id']}/resolve",
+        json={
+            "dataset_id": "ds-main",
+            "expected_consent_revision": rev,
+            "action": "overwrite",
+        },
+    )
+    assert re_resolve_diff.status_code == 409
+    assert re_resolve_diff.json()["detail"]["code"] == "conflict_already_resolved"
+
+    # Tombstone + restore conversation (bumps ChaCha version cleanly!)
+    v_before = db.get_conversation_by_id("conv-sync-1")["version"]
     tomb = client.post(
         "/api/v1/sync/v2/chat/push",
         json={
@@ -236,9 +312,13 @@ def test_cas_message_edits_conflicts_restore_idempotent_replay_and_manifest_gate
     )
     assert tomb.status_code == 200
     assert len(tomb.json()["accepted"]) == 2
-    assert db.get_conversation_by_id("conv-sync-1")["deleted"] in (0, False)
+    restored_conv = db.get_conversation_by_id("conv-sync-1")
+    assert restored_conv["deleted"] in (0, False)
+    assert restored_conv["version"] >= v_before + 2
 
-    # F07 Atomic manifest receiver readiness gate: envelope withheld until required blob is staged!
+    # F07 Atomic manifest receiver readiness gate: envelope withheld until verified bytes are staged!
+    blob_bytes = b"\x89PNG\r\n\x1a\nsync-verified-image-bytes"
+    blob_hash = "sha256:" + hashlib.sha256(blob_bytes).hexdigest()
     manifest_resp = client.post(
         "/api/v1/sync/v2/chat/manifests",
         json={
@@ -248,7 +328,7 @@ def test_cas_message_edits_conflicts_restore_idempotent_replay_and_manifest_gate
             "conversation_id": "conv-fork-2",
             "fork_lineage": {"parent_conversation_id": "conv-sync-1", "root_id": "conv-sync-1"},
             "required_blobs": [
-                {"blob_hash": "sha256:" + "f" * 64, "size_bytes": 1024, "mime_type": "image/png", "role": "message_image"}
+                {"blob_hash": blob_hash, "size_bytes": len(blob_bytes), "mime_type": "image/png", "role": "message_image"}
             ],
         },
     )
@@ -269,27 +349,58 @@ def test_cas_message_edits_conflicts_restore_idempotent_replay_and_manifest_gate
                     "operation": "upsert",
                     "manifest_id": "man-fork-1",
                     "payload": {"title": "Forked With Asset"},
-                }
+                },
+                {
+                    "client_envelope_id": "env-after-held",
+                    "domain": "chat.conversation",
+                    "object_id": "conv-after-held",
+                    "operation": "upsert",
+                    "payload": {"title": "Later Unblocked Conv"},
+                },
             ],
         },
     )
     assert fork_push.status_code == 200
 
-    # Pull before blob staged -> conv-fork-2 is withheld in held_manifest_ids!
+    # Pull before blob staged -> conv-fork-2 is withheld AND cursor does NOT skip past it!
     pull_before = client.get(
         "/api/v1/sync/v2/chat/pull",
         params={"dataset_id": "ds-main", "expected_consent_revision": rev, "after_cursor": 0},
     ).json()
     assert "man-fork-1" in pull_before["held_manifest_ids"]
     assert all(e["object_id"] != "conv-fork-2" for e in pull_before["envelopes"])
+    assert all(e["object_id"] != "conv-after-held" for e in pull_before["envelopes"])
+    held_cursor = pull_before["next_cursor"]
 
-    # Stage blob -> manifest flips atomically to ready, pull now exposes conv-fork-2!
+    # Staging hash without bytes or with mismatched bytes is rejected (422)
+    fake_stage = client.post(
+        "/api/v1/sync/v2/chat/manifests/man-fork-1/stage-blob",
+        json={
+            "dataset_id": "ds-main",
+            "expected_consent_revision": rev,
+            "blob_hash": blob_hash,
+        },
+    )
+    assert fake_stage.status_code == 422
+    wrong_stage = client.post(
+        "/api/v1/sync/v2/chat/manifests/man-fork-1/stage-blob",
+        json={
+            "dataset_id": "ds-main",
+            "expected_consent_revision": rev,
+            "blob_hash": blob_hash,
+            "content_base64": base64.b64encode(b"tampered").decode("ascii"),
+        },
+    )
+    assert wrong_stage.status_code == 422
+
+    # Stage verified bytes -> manifest flips atomically to ready; pulling from held_cursor now delivers BOTH!
     stage_resp = client.post(
         "/api/v1/sync/v2/chat/manifests/man-fork-1/stage-blob",
         json={
             "dataset_id": "ds-main",
             "expected_consent_revision": rev,
-            "blob_hash": "sha256:" + "f" * 64,
+            "blob_hash": blob_hash,
+            "content_base64": base64.b64encode(blob_bytes).decode("ascii"),
         },
     )
     assert stage_resp.status_code == 200
@@ -297,7 +408,9 @@ def test_cas_message_edits_conflicts_restore_idempotent_replay_and_manifest_gate
 
     pull_after = client.get(
         "/api/v1/sync/v2/chat/pull",
-        params={"dataset_id": "ds-main", "expected_consent_revision": rev, "after_cursor": 0},
+        params={"dataset_id": "ds-main", "expected_consent_revision": rev, "after_cursor": held_cursor},
     ).json()
     assert pull_after["held_manifest_ids"] == []
-    assert any(e["object_id"] == "conv-fork-2" for e in pull_after["envelopes"])
+    delivered_ids = [e["object_id"] for e in pull_after["envelopes"]]
+    assert "conv-fork-2" in delivered_ids
+    assert "conv-after-held" in delivered_ids

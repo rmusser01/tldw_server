@@ -4,11 +4,31 @@ const store = vi.hoisted(() => ({
   consent: new Map<string, Record<string, unknown>>(),
   outbox: new Map<string, Record<string, unknown>>(),
   conflicts: new Map<string, Record<string, unknown>>(),
-  manifests: new Map<string, Record<string, unknown>>()
+  manifests: new Map<string, Record<string, unknown>>(),
+  histories: new Map<string, Record<string, unknown>>(),
+  messages: new Map<string, Record<string, unknown>>()
 }))
 
 vi.mock("@/db/dexie/schema", () => ({
   db: {
+    chatHistories: {
+      get: async (id: string) => store.histories.get(id),
+      put: async (row: Record<string, unknown>) => {
+        store.histories.set(String(row.id), row)
+      },
+      delete: async (id: string) => {
+        store.histories.delete(id)
+      }
+    },
+    messages: {
+      get: async (id: string) => store.messages.get(id),
+      put: async (row: Record<string, unknown>) => {
+        store.messages.set(String(row.id), row)
+      },
+      delete: async (id: string) => {
+        store.messages.delete(id)
+      }
+    },
     syncConsentState: {
       get: async (key: string) => store.consent.get(key),
       put: async (row: Record<string, unknown>) => {
@@ -50,6 +70,8 @@ describe("Sync v2 H4 Browser Client Engine (F04, F06, F07)", () => {
     store.outbox.clear()
     store.conflicts.clear()
     store.manifests.clear()
+    store.histories.clear()
+    store.messages.clear()
     vi.restoreAllMocks()
   })
 
@@ -167,5 +189,48 @@ describe("Sync v2 H4 Browser Client Engine (F04, F06, F07)", () => {
       "sha256:abc"
     )
     expect(readyManifest?.state).toBe("ready")
+  })
+
+  it("materializes pulled remote conversations and messages into Dexie before advancing cursor", async () => {
+    const client = new ChatSyncV2Client({ scopeKey: "u1", deviceId: "dev-web" })
+    vi.spyOn(tldwClient, "request").mockResolvedValueOnce({
+      envelopes: [
+        {
+          server_cursor: 10,
+          client_envelope_id: "e-conv-1",
+          domain: "chat.conversation",
+          object_id: "conv-remote-1",
+          operation: "upsert",
+          object_revision: 1,
+          content_hash: "h1",
+          payload: { title: "Remote Synced Chat" }
+        },
+        {
+          server_cursor: 11,
+          client_envelope_id: "e-msg-1",
+          domain: "chat.message",
+          object_id: "msg-remote-1",
+          operation: "append",
+          object_revision: 1,
+          content_hash: "h2",
+          payload: {
+            conversation_id: "conv-remote-1",
+            role: "assistant",
+            content: "Hello from other device!"
+          }
+        }
+      ],
+      held_manifest_ids: [],
+      next_cursor: 11
+    })
+
+    const pulled = await client.pullDataset("ds-1")
+    expect(pulled.fencedOut).toBe(false)
+    expect(pulled.appliedCount).toBe(2)
+    expect(store.histories.get("conv-remote-1")?.title).toBe("Remote Synced Chat")
+    expect(store.messages.get("msg-remote-1")?.content).toBe("Hello from other device!")
+    expect(
+      (store.consent.get("u1")?.lastCursorByDataset as Record<string, number>)["ds-1"]
+    ).toBe(11)
   })
 })

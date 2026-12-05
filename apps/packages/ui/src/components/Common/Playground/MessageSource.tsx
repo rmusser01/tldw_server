@@ -196,7 +196,7 @@ export const MessageSource: React.FC<Props> = ({
   }, [emitDwell])
 
   if (!isExpandable) {
-    if (safeUrl) {
+    if (safeUrl && !isBlockedSource) {
       return (
         <a
           href={safeUrl}
@@ -205,15 +205,31 @@ export const MessageSource: React.FC<Props> = ({
           onClick={() => {
             onSourceNavigate && onSourceNavigate(source)
           }}
-          className="inline-flex items-center rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80 transition-shadow duration-200 ease-in-out hover:bg-surface hover:opacity-100 hover:shadow-md">
+          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80 transition-shadow duration-200 ease-in-out hover:bg-surface hover:opacity-100 hover:shadow-md">
           <span className="text-caption">{label}</span>
+          {verificationBadgeLabel && (
+            <span
+              data-testid={`source-verification-badge-${verificationStatus}`}
+              className="rounded border border-border bg-surface px-1 py-0.5 text-[10px] text-text-muted">
+              {verificationBadgeLabel}
+            </span>
+          )}
         </a>
       )
     }
 
     return (
-      <span className="inline-flex items-center rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80">
-        {label}
+      <span
+        data-testid={isBlockedSource ? "source-blocked-compact" : undefined}
+        className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80">
+        <span>{label}</span>
+        {verificationBadgeLabel && (
+          <span
+            data-testid={`source-verification-badge-${verificationStatus}`}
+            className="rounded border border-border bg-surface px-1 py-0.5 text-[10px] text-text-muted">
+            {verificationBadgeLabel}
+          </span>
+        )}
       </span>
     )
   }

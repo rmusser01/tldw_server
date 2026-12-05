@@ -6148,20 +6148,55 @@ class ChatbookService:
         title: str,
         messages: list[dict[str, Any]],
     ) -> str:
-        """Compute deterministic SHA-256 over canonical conversation title & ordered messages."""
-        canonical = [
-            title or "",
-            [
+        """Compute deterministic SHA-256 over canonical title, messages, attachments, tool calls, and metadata."""
+        from tldw_Server_API.app.core.Chat.retained_thinking import strip_run_bound_continuation
+
+        normalized_msgs: list[Any] = []
+        for m in (messages or []):
+            attachments_sig: list[Any] = []
+            for att in (m.get("attachments") or []):
+                if isinstance(att, dict):
+                    attachments_sig.append(
+                        [
+                            str(att.get("type") or ""),
+                            str(att.get("mime_type") or ""),
+                            str(att.get("sha256") or att.get("content_hash") or att.get("size_bytes") or att.get("file_path") or ""),
+                        ]
+                    )
+            for img in (m.get("images") or []):
+                if isinstance(img, dict):
+                    raw = img.get("image_data") or img.get("data")
+                    if isinstance(raw, memoryview):
+                        raw = raw.tobytes()
+                    digest = hashlib.sha256(raw).hexdigest() if isinstance(raw, (bytes, bytearray)) else str(raw or "")
+                    attachments_sig.append(
+                        ["image", str(img.get("image_mime_type") or img.get("mime") or ""), digest]
+                    )
+                elif isinstance(img, str) and img:
+                    attachments_sig.append(["image", "", hashlib.sha256(img.encode("utf-8")).hexdigest()])
+            if m.get("image_data"):
+                raw = m["image_data"]
+                if isinstance(raw, memoryview):
+                    raw = raw.tobytes()
+                digest = hashlib.sha256(raw).hexdigest() if isinstance(raw, (bytes, bytearray)) else str(raw)
+                attachments_sig.append(["image", str(m.get("image_mime_type") or ""), digest])
+
+            raw_extra = m.get("extra_metadata") if isinstance(m.get("extra_metadata"), dict) else {}
+            cleaned_extra, _ = strip_run_bound_continuation(raw_extra)
+            tool_calls = m.get("tool_calls") if isinstance(m.get("tool_calls"), list) else []
+            normalized_msgs.append(
                 [
                     str(m.get("id") or ""),
                     str(m.get("parent_message_id") or ""),
                     str(m.get("role") or m.get("sender") or ""),
                     str(m.get("content") if m.get("content") is not None else m.get("message", "")),
+                    attachments_sig,
+                    tool_calls,
+                    cleaned_extra,
                 ]
-                for m in (messages or [])
-            ],
-        ]
-        encoded = json.dumps(canonical, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            )
+        canonical = [title or "", normalized_msgs]
+        encoded = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
 
     def _collect_conversations(
@@ -6792,6 +6827,9 @@ class ChatbookService:
         max_img_bytes = self._get_max_message_image_bytes()
         if manifest_path_index is None:
             manifest_path_index = self._build_manifest_import_path_index(manifest)
+        local_conv_map: dict[str, str] = conversation_id_map if conversation_id_map is not None else {}
+        local_msg_map: dict[tuple[str, str], str] = message_id_map if message_id_map is not None else {}
+        pending_lineage: list[dict[str, str | None]] = []
 
         for conv_id in conversation_ids:
             status.processed_items += 1
@@ -6851,8 +6889,22 @@ class ChatbookService:
 
                 if existing_by_id:
                     existing_msgs, _, _ = self._get_conversation_messages_paged(canonical_id)
+                    enriched_existing_msgs: list[dict[str, Any]] = []
+                    for em in (existing_msgs or []):
+                        item = dict(em)
+                        mid = item.get("id")
+                        if mid and hasattr(self.db, "get_message_metadata"):
+                            try:
+                                meta = self.db.get_message_metadata(mid) or {}
+                            except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
+                                meta = {}
+                            if meta.get("tool_calls"):
+                                item["tool_calls"] = meta["tool_calls"]
+                            if meta.get("extra"):
+                                item["extra_metadata"] = meta["extra"]
+                        enriched_existing_msgs.append(item)
                     existing_hash = self._compute_conversation_content_hash(
-                        existing_by_id.get("title") or "", existing_msgs or []
+                        existing_by_id.get("title") or "", enriched_existing_msgs
                     )
                     if existing_hash != incoming_hash:
                         if conflict_resolution == ConflictResolution.SKIP:
@@ -6932,19 +6984,28 @@ class ChatbookService:
                     mapped_parent_conv = None
                     raw_parent_conv = conv_data.get("parent_conversation_id")
                     if raw_parent_conv:
-                        if conversation_id_map and str(raw_parent_conv) in conversation_id_map:
-                            mapped_parent_conv = conversation_id_map[str(raw_parent_conv)]
+                        if str(raw_parent_conv) in local_conv_map:
+                            mapped_parent_conv = local_conv_map[str(raw_parent_conv)]
                         elif self.db.get_conversation_by_id(str(raw_parent_conv)):
                             mapped_parent_conv = str(raw_parent_conv)
+                    mapped_root_conv = None
+                    raw_root_conv = conv_data.get("root_id")
+                    if raw_root_conv:
+                        if str(raw_root_conv) in local_conv_map:
+                            mapped_root_conv = local_conv_map[str(raw_root_conv)]
+                        elif self.db.get_conversation_by_id(str(raw_root_conv)):
+                            mapped_root_conv = str(raw_root_conv)
                     mapped_fork_msg = None
                     raw_fork_msg = conv_data.get("forked_from_message_id")
-                    if raw_fork_msg and raw_parent_conv and message_id_map:
-                        mapped_fork_msg = message_id_map.get((str(raw_parent_conv), str(raw_fork_msg)))
+                    if raw_fork_msg and raw_parent_conv:
+                        mapped_fork_msg = local_msg_map.get((str(raw_parent_conv), str(raw_fork_msg)))
                     conv_dict = {
                         'title': conv_name,
                         'created_at': conv_data.get('created_at') or conv_data.get('created') or conv_data.get('timestamp'),
                         'character_id': resolved_char_id
                     }
+                    if mapped_root_conv:
+                        conv_dict['root_id'] = mapped_root_conv
                     if mapped_parent_conv:
                         conv_dict['parent_conversation_id'] = mapped_parent_conv
                     if mapped_fork_msg:
@@ -7097,14 +7158,63 @@ class ChatbookService:
                             status.failed_items += 1
 
                 if new_conv_id:
-                    if conversation_id_map is not None:
-                        conversation_id_map[str(conv_id)] = new_conv_id
-                    if message_id_map is not None:
-                        message_id_map.update({(str(conv_id), key): value for key, value in imported_messages.items()})
+                    local_conv_map[str(conv_id)] = new_conv_id
+                    if canonical_id and canonical_id != str(conv_id):
+                        local_conv_map[canonical_id] = new_conv_id
+                    local_msg_map.update({(str(conv_id), key): value for key, value in imported_messages.items()})
+                    if canonical_id and canonical_id != str(conv_id):
+                        local_msg_map.update({(canonical_id, key): value for key, value in imported_messages.items()})
+                    if conv_data.get("root_id") or conv_data.get("parent_conversation_id") or conv_data.get("forked_from_message_id"):
+                        pending_lineage.append(
+                            {
+                                "new_conv_id": new_conv_id,
+                                "raw_root_id": str(conv_data["root_id"]) if conv_data.get("root_id") else None,
+                                "raw_parent_id": str(conv_data["parent_conversation_id"]) if conv_data.get("parent_conversation_id") else None,
+                                "raw_fork_msg": str(conv_data["forked_from_message_id"]) if conv_data.get("forked_from_message_id") else None,
+                            }
+                        )
 
             except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
                 status.failed_items += 1
                 status.warnings.append(f"Error importing conversation {conv_id}: {str(e)}")
+
+        # Second pass: resolve fork-tree root_id, parent_conversation_id, and forked_from_message_id
+        # regardless of archive ordering (handles child-before-parent backups cleanly).
+        if pending_lineage:
+            try:
+                with self.db.transaction() as tx_conn:
+                    for item in pending_lineage:
+                        cid = item["new_conv_id"]
+                        raw_parent = item["raw_parent_id"]
+                        raw_root = item["raw_root_id"]
+                        raw_fork_msg = item["raw_fork_msg"]
+                        resolved_parent = None
+                        if raw_parent:
+                            resolved_parent = local_conv_map.get(raw_parent)
+                            if not resolved_parent and self.db.get_conversation_by_id(raw_parent):
+                                resolved_parent = raw_parent
+                        resolved_root = None
+                        if raw_root:
+                            resolved_root = local_conv_map.get(raw_root)
+                            if not resolved_root and self.db.get_conversation_by_id(raw_root):
+                                resolved_root = raw_root
+                        if not resolved_root and resolved_parent:
+                            parent_row = self.db.get_conversation_by_id(resolved_parent)
+                            resolved_root = (parent_row or {}).get("root_id") or resolved_parent
+                        if not resolved_root:
+                            resolved_root = cid
+                        resolved_fork_msg = (
+                            local_msg_map.get((raw_parent, raw_fork_msg))
+                            if (raw_parent and raw_fork_msg)
+                            else None
+                        )
+                        tx_conn.execute(
+                            "UPDATE conversations SET root_id = ?, parent_conversation_id = ?, "
+                            "forked_from_message_id = ? WHERE id = ?",
+                            (resolved_root, resolved_parent, resolved_fork_msg, cid),
+                        )
+            except _CHATBOOK_NONCRITICAL_EXCEPTIONS as lin_err:
+                status.warnings.append(f"Fork lineage reconciliation partially skipped: {lin_err}")
 
     def _import_notes(
         self,

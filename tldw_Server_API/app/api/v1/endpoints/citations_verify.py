@@ -12,6 +12,7 @@ import hashlib
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
+from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
@@ -24,7 +25,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 router = APIRouter(prefix="/rag/citations", tags=["rag-citations"])
 
 CitationSourceType = Literal["media", "note", "chat", "web", "unknown"]
-CitationVerificationStatus = Literal["verified", "drifted", "deleted", "locked", "external"]
+CitationVerificationStatus = Literal["verified", "drifted", "deleted", "locked", "external", "unverified"]
 
 
 class CitationVerifyItem(BaseModel):
@@ -98,7 +99,18 @@ def _verify_single(
         try:
             row = chat_db.get_note_by_id(item.source_id)
         except Exception:
-            row = None
+            logger.exception("Citation verification note lookup failed for source_id={}", item.source_id)
+            return CitationVerifyResult(
+                citation_id=item.citation_id,
+                source_type="note",
+                source_id=item.source_id,
+                chunk_id=item.chunk_id,
+                status="unverified",
+                cited_revision=item.revision_id,
+                current_revision=None,
+                reason="Note verification is temporarily unavailable.",
+                can_open=False,
+            )
         if not row or row.get("deleted"):
             return CitationVerifyResult(
                 citation_id=item.citation_id,
@@ -111,8 +123,12 @@ def _verify_single(
                 reason="Cited note was deleted or is no longer available.",
                 can_open=False,
             )
-        owner = row.get("client_id")
-        if owner and str(owner) != str(chat_db.client_id) and str(owner) != user_id:
+        note_owner_user = row.get("owner_user_id") or row.get("user_id")
+        if (
+            row.get("locked")
+            or row.get("access_restricted")
+            or (note_owner_user is not None and str(note_owner_user) != user_id)
+        ):
             return CitationVerifyResult(
                 citation_id=item.citation_id,
                 source_type="note",
@@ -146,7 +162,18 @@ def _verify_single(
         try:
             conv = chat_db.get_conversation_by_id(item.source_id)
         except Exception:
-            conv = None
+            logger.exception("Citation verification chat lookup failed for source_id={}", item.source_id)
+            return CitationVerifyResult(
+                citation_id=item.citation_id,
+                source_type="chat",
+                source_id=item.source_id,
+                chunk_id=item.chunk_id,
+                status="unverified",
+                cited_revision=item.revision_id,
+                current_revision=None,
+                reason="Conversation verification is temporarily unavailable.",
+                can_open=False,
+            )
         if not conv or conv.get("deleted"):
             return CitationVerifyResult(
                 citation_id=item.citation_id,
@@ -177,9 +204,33 @@ def _verify_single(
         media_row: dict[str, Any] | None = None
         try:
             media_id_int = int(item.source_id)
+        except (TypeError, ValueError):
+            return CitationVerifyResult(
+                citation_id=item.citation_id,
+                source_type="media",
+                source_id=item.source_id,
+                chunk_id=item.chunk_id,
+                status="deleted",
+                cited_revision=item.revision_id,
+                current_revision=None,
+                reason="Cited media identifier is not valid.",
+                can_open=False,
+            )
+        try:
             media_row = media_db.get_media_by_id(media_id_int, include_deleted=True)
         except Exception:
-            media_row = None
+            logger.exception("Citation verification media lookup failed for source_id={}", item.source_id)
+            return CitationVerifyResult(
+                citation_id=item.citation_id,
+                source_type="media",
+                source_id=item.source_id,
+                chunk_id=item.chunk_id,
+                status="unverified",
+                cited_revision=item.revision_id,
+                current_revision=None,
+                reason="Media verification is temporarily unavailable.",
+                can_open=False,
+            )
         if not media_row or media_row.get("deleted") or media_row.get("is_trash"):
             return CitationVerifyResult(
                 citation_id=item.citation_id,

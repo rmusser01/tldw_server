@@ -35,6 +35,14 @@ class SyncH4ConsentUpdateBody(BaseModel):
 
     sync_enabled: bool
     detach_dataset_id: str | None = None
+    reattach_dataset_id: str | None = None
+
+
+class SyncH4RegisterDeviceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str = Field(min_length=1, max_length=256)
+    dataset_ids: list[str] | None = None
 
 
 class SyncH4EnvelopeInput(BaseModel):
@@ -78,6 +86,7 @@ class SyncH4StageBlobBody(BaseModel):
     dataset_id: str = Field(min_length=1, max_length=256)
     expected_consent_revision: int = Field(ge=1)
     blob_hash: str = Field(min_length=1, max_length=256)
+    content_base64: str | None = None
 
 
 class SyncH4ResolveConflictBody(BaseModel):
@@ -114,6 +123,7 @@ async def update_sync_h4_consent(
         svc.update_consent,
         sync_enabled=body.sync_enabled,
         detach_dataset_id=body.detach_dataset_id,
+        reattach_dataset_id=body.reattach_dataset_id,
     )
     return {
         "consent_revision": state.consent_revision,
@@ -121,6 +131,45 @@ async def update_sync_h4_consent(
         "detached_epochs": state.detached_epochs,
         "updated_at": state.updated_at,
     }
+
+
+@router.post("/devices/register")
+async def register_sync_h4_device(
+    body: SyncH4RegisterDeviceBody,
+    current_user: User = Depends(get_request_user),
+    chat_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+) -> dict[str, Any]:
+    svc = _get_h4_service(chat_db, current_user)
+    try:
+        return await asyncio.to_thread(
+            svc.register_device,
+            device_id=body.device_id,
+            dataset_ids=body.dataset_ids,
+        )
+    except SyncH4Error as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+
+
+@router.post("/devices/{device_id}/revoke")
+async def revoke_sync_h4_device(
+    device_id: str,
+    current_user: User = Depends(get_request_user),
+    chat_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+) -> dict[str, Any]:
+    svc = _get_h4_service(chat_db, current_user)
+    try:
+        return await asyncio.to_thread(
+            svc.revoke_device,
+            device_id=device_id,
+        )
+    except SyncH4Error as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
 
 
 @router.post("/push")
@@ -211,6 +260,7 @@ async def stage_sync_h4_manifest_blob(
             expected_consent_revision=body.expected_consent_revision,
             manifest_id=manifest_id,
             blob_hash=body.blob_hash,
+            content_base64=body.content_base64,
         )
     except SyncH4Error as exc:
         raise HTTPException(

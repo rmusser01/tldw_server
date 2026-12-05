@@ -614,6 +614,21 @@ export const IndependentBuddySession = ({
   )
 }
 
+const hashOpaqueTokenFingerprint = (token: string): string => {
+  // Deterministic non-reversible 64-bit FNV-1a pair so distinct opaque tokens
+  // always isolate Buddy sessions without storing or exposing raw credentials.
+  let h1 = 2166136261
+  let h2 = 374761393
+  for (let i = 0; i < token.length; i += 1) {
+    const code = token.charCodeAt(i)
+    h1 ^= code
+    h1 = Math.imul(h1, 16777619)
+    h2 ^= code ^ (i & 0xff)
+    h2 = Math.imul(h2, 2246822519)
+  }
+  return `opaque:${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`
+}
+
 const extractPrincipalSubjectFromToken = (
   accessToken?: string | null
 ): string | null => {
@@ -632,10 +647,10 @@ const extractPrincipalSubjectFromToken = (
         return `jwt:${String(sub)}`
       }
     } catch {
-      // Non-JSON JWT segment; fall through to opaque authenticated marker.
+      // Non-JSON JWT segment; fall through to non-reversible opaque fingerprint.
     }
   }
-  return "authenticated"
+  return hashOpaqueTokenFingerprint(trimmed)
 }
 
 export const IndependentBuddyHost = ({

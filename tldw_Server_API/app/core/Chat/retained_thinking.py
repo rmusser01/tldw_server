@@ -16,6 +16,8 @@ Stores two strictly allow-listed structured payloads inside ``message_metadata.e
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -140,12 +142,44 @@ def _clean_thinking_block(
     return cleaned
 
 
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _compute_thinking_blocks_digest(blocks: Sequence[Mapping[str, Any]]) -> str:
+    """Compute a canonical SHA-256 hex digest over retained thinking blocks."""
+    canonical = [
+        {
+            k: blk[k]
+            for k in sorted(blk.keys())
+            if k in _BLOCK_ALLOWED_FIELDS and blk[k] is not None
+        }
+        for blk in blocks
+    ]
+    raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _all_blocks_signed_or_redacted(blocks: Sequence[Mapping[str, Any]]) -> bool:
+    """Return True iff every block carries either a provider signature or opaque redacted blob."""
+    if not blocks:
+        return False
+    for blk in blocks:
+        btype = blk.get("type")
+        if btype == "redacted_thinking":
+            if not isinstance(blk.get("data"), str) or not blk["data"].strip():
+                return False
+        else:
+            if not isinstance(blk.get("signature"), str) or not blk["signature"].strip():
+                return False
+    return True
+
+
 def _clean_retained_thinking(value: Any, *, strict: bool) -> dict[str, Any] | None:
     if not isinstance(value, Mapping):
         if strict:
             raise RetainedThinkingError("retained_thinking_v1 must be an object")
         return None
-    allowed = {"blocks", "provider", "model_id", "signature_intact"}
+    allowed = {"blocks", "provider", "model_id", "signature_intact", "integrity_digest"}
     unknown = set(value) - allowed
     if unknown and strict:
         raise RetainedThinkingError(
@@ -201,13 +235,21 @@ def _clean_retained_thinking(value: Any, *, strict: bool) -> dict[str, Any] | No
 
     sig_intact = value.get("signature_intact")
     if sig_intact is None:
-        result["signature_intact"] = True
+        # Fail closed when signature_intact is omitted (e.g. legacy or hand-edited payloads).
+        result["signature_intact"] = False
     elif isinstance(sig_intact, bool):
         result["signature_intact"] = sig_intact
     else:
         if strict:
             raise RetainedThinkingError("retained_thinking_v1.signature_intact must be a bool")
         result["signature_intact"] = False
+
+    if "integrity_digest" in value and value["integrity_digest"] is not None:
+        raw_digest = str(value["integrity_digest"]).strip().lower()
+        if _SHA256_HEX_RE.fullmatch(raw_digest):
+            result["integrity_digest"] = raw_digest
+        elif strict:
+            raise RetainedThinkingError("Invalid retained_thinking_v1.integrity_digest")
     return result
 
 
@@ -342,7 +384,8 @@ def extract_retained_thinking_from_choice_message(
             "blocks": blocks,
             "provider": provider,
             "model_id": model_id,
-            "signature_intact": True,
+            "signature_intact": _all_blocks_signed_or_redacted(blocks),
+            "integrity_digest": _compute_thinking_blocks_digest(blocks),
         }
     )
 
@@ -397,6 +440,11 @@ def is_retained_thinking_replay_eligible(
         return False
     if cleaned.get("signature_intact") is not True:
         return False
+    if not _all_blocks_signed_or_redacted(cleaned["blocks"]):
+        return False
+    expected_digest = cleaned.get("integrity_digest")
+    if expected_digest is not None and _compute_thinking_blocks_digest(cleaned["blocks"]) != expected_digest:
+        return False
 
     source_provider = (cleaned.get("provider") or "").strip().lower()
     norm_target_provider = (target_provider or "").strip().lower()
@@ -404,8 +452,10 @@ def is_retained_thinking_replay_eligible(
         return False
 
     source_family = _normalize_model_family(cleaned.get("model_id"))
+    if not source_family:
+        return False
     target_family = _normalize_model_family(target_model)
-    if source_family and target_family and source_family != target_family:
+    if target_family and source_family != target_family:
         return False
 
     return True
