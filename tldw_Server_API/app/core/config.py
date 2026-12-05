@@ -220,7 +220,8 @@ _CONFIG_SOURCE_METADATA: dict[str, Any] = {
 _LOAD_AND_LOG_SNAPSHOT: Optional[dict[str, Any]] = None
 _LOAD_AND_LOG_SIGNATURE: Optional[tuple[Any, Any, tuple[tuple[str, str], ...]]] = None
 _LOAD_AND_LOG_GENERATION: int = 0
-_LOAD_AND_LOG_LOCK = threading.Lock()
+_LOAD_AND_LOG_LOCK = threading.RLock()
+_THREAD_CONFIG_INVALIDATIONS = threading.local()
 
 # Guard logging during module import so Loguru does not enqueue records before
 # the import lock is released. Messages emitted before `_LOGGER_READY` flips to
@@ -5789,6 +5790,11 @@ def load_and_log_configs(
 
 # --- Lazy Configuration Proxies ---
 
+def _other_threads_config_generation() -> int:
+    """Count invalidations outside this thread; a loader may itself refresh config."""
+    return _LOAD_AND_LOG_GENERATION - getattr(_THREAD_CONFIG_INVALIDATIONS, "count", 0)
+
+
 class _LazyMapping(MutableMapping[str, Any]):
     """MutableMapping proxy that materializes its data on first access."""
 
@@ -5798,65 +5804,75 @@ class _LazyMapping(MutableMapping[str, Any]):
         object.__setattr__(self, "_loader", loader)
         object.__setattr__(self, "_data", None)
 
-    def _ensure(self):
-        if object.__getattribute__(self, "_data") is None:
-            loader = object.__getattribute__(self, "_loader")
-            data = loader()
+    def _ensure(self) -> MutableMapping[str, Any]:
+        """Return the published mapping, including runtime overrides made by other readers."""
+        global default_api_endpoint
+        data = self._data
+        while data is None:
+            # Capture generation under the publication lock so a cold reader
+            # cannot observe a bumped generation before cache invalidation finishes.
+            with _LOAD_AND_LOG_LOCK:
+                published = self._data
+                if published is not None:
+                    return published
+                generation = _other_threads_config_generation()
+            # Load outside the publication lock: loaders can import other modules,
+            # read another proxy, or refresh the underlying configuration.
+            data = self._loader()
             if data is None:
                 data = {}
-            object.__setattr__(self, "_data", data)
+            with _LOAD_AND_LOG_LOCK:
+                published = self._data
+                if published is not None:
+                    return published
+                if generation == _other_threads_config_generation():
+                    if self is loaded_config_data:
+                        default_api_endpoint = data.get("default_api", "openai")
+                    object.__setattr__(self, "_data", data)
+                else:
+                    # A caller may mutate the returned mapping or its contents.
+                    # Retry instead of handing out an unpublished snapshot.
+                    data = None
+        return data
 
     def __getitem__(self, key):
-        self._ensure()
-        return object.__getattribute__(self, "_data")[key]
+        return self._ensure()[key]
 
     def __setitem__(self, key, value):
-        self._ensure()
-        object.__getattribute__(self, "_data")[key] = value
+        self._ensure()[key] = value
 
     def __delitem__(self, key):
-        self._ensure()
-        del object.__getattribute__(self, "_data")[key]
+        del self._ensure()[key]
 
     def __iter__(self):
-        self._ensure()
-        return iter(object.__getattribute__(self, "_data"))
+        return iter(self._ensure())
 
     def __len__(self):
-        self._ensure()
-        return len(object.__getattribute__(self, "_data"))
+        return len(self._ensure())
 
     def get(self, key, default=None):
-        self._ensure()
-        return object.__getattribute__(self, "_data").get(key, default)
+        return self._ensure().get(key, default)
 
     def keys(self):
-        self._ensure()
-        return object.__getattribute__(self, "_data").keys()
+        return self._ensure().keys()
 
     def values(self):
-        self._ensure()
-        return object.__getattribute__(self, "_data").values()
+        return self._ensure().values()
 
     def items(self):
-        self._ensure()
-        return object.__getattribute__(self, "_data").items()
+        return self._ensure().items()
 
     def pop(self, key, default=None):
-        self._ensure()
-        return object.__getattribute__(self, "_data").pop(key, default)
+        return self._ensure().pop(key, default)
 
     def update(self, *args, **kwargs):
-        self._ensure()
-        object.__getattribute__(self, "_data").update(*args, **kwargs)
+        self._ensure().update(*args, **kwargs)
 
     def clear(self):
-        self._ensure()
-        object.__getattribute__(self, "_data").clear()
+        self._ensure().clear()
 
     def __contains__(self, item):
-        self._ensure()
-        return item in object.__getattribute__(self, "_data")
+        return item in self._ensure()
 
 
 class LazySettings(_LazyMapping):
@@ -5865,8 +5881,7 @@ class LazySettings(_LazyMapping):
     def __getattr__(self, name):
         if name in {"_loader", "_data"}:
             return object.__getattribute__(self, name)
-        self._ensure()
-        data = object.__getattribute__(self, "_data")
+        data = self._ensure()
         if hasattr(data, name):
             return getattr(data, name)
         try:
@@ -5878,22 +5893,19 @@ class LazySettings(_LazyMapping):
         if name in {"_loader", "_data"}:
             object.__setattr__(self, name, value)
             return
-        self._ensure()
-        object.__getattribute__(self, "_data")[name] = value
+        self._ensure()[name] = value
 
     def __delattr__(self, name):
         if name in {"_loader", "_data"}:
             raise AttributeError("Cannot delete internal attribute")
-        self._ensure()
-        data = object.__getattribute__(self, "_data")
+        data = self._ensure()
         try:
             del data[name]
         except KeyError as exc:
             raise AttributeError(name) from exc
 
     def __dir__(self):
-        self._ensure()
-        data = object.__getattribute__(self, "_data")
+        data = self._ensure()
         return sorted(set(super().__dir__()) | set(data.keys()))
 
 
@@ -5912,13 +5924,7 @@ def _settings_loader():
 
 def _config_loader():
     data = load_and_log_configs()
-    if data is None:
-        data = {}
-    else:
-        data = copy.deepcopy(data)
-    global default_api_endpoint
-    default_api_endpoint = data.get('default_api', 'openai')
-    return data
+    return {} if data is None else copy.deepcopy(data)
 
 
 settings = LazySettings(_settings_loader)
@@ -5991,14 +5997,20 @@ _LOGGER_READY = True
 _flush_startup_logs()
 
 
-def refresh_config_cache() -> None:
-    """Refresh cached config.txt data (for tests or dynamic reloads)."""
+def _invalidate_config_cache(*, clear_proxies: bool) -> None:
+    """Invalidate loader snapshots and, on an explicit clear, the mutable proxies."""
+    global default_api_endpoint
     global _CONFIG_PARSER_CACHE, _LOAD_AND_LOG_SNAPSHOT, _LOAD_AND_LOG_SIGNATURE, _LOAD_AND_LOG_GENERATION
     with _LOAD_AND_LOG_LOCK:
         _CONFIG_PARSER_CACHE = None
         _LOAD_AND_LOG_SNAPSHOT = None
         _LOAD_AND_LOG_SIGNATURE = None
         _LOAD_AND_LOG_GENERATION += 1
+        _THREAD_CONFIG_INVALIDATIONS.count = getattr(_THREAD_CONFIG_INVALIDATIONS, "count", 0) + 1
+        if clear_proxies:
+            default_api_endpoint = "openai"
+            object.__setattr__(settings, "_data", None)
+            object.__setattr__(loaded_config_data, "_data", None)
         _CONFIG_SOURCE_METADATA.update({"path": None, "loaded": False})
         if hasattr(load_comprehensive_config, "cache_clear"):
             load_comprehensive_config.cache_clear()
@@ -6007,13 +6019,15 @@ def refresh_config_cache() -> None:
         should_allow_cors_credentials.cache_clear()
 
 
+def refresh_config_cache() -> None:
+    """Refresh cached config.txt data (for tests or dynamic reloads)."""
+    _invalidate_config_cache(clear_proxies=False)
+
+
 def clear_config_cache() -> None:
     """Clear cached configuration loaders (for tests or dynamic reloads)."""
-    refresh_config_cache()
-    global default_api_endpoint
-    default_api_endpoint = "openai"
-    object.__setattr__(settings, "_data", None)
-    object.__setattr__(loaded_config_data, "_data", None)
+    _invalidate_config_cache(clear_proxies=True)
+
 # ---------------------------------------------------------------------------
 # Startup config validation
 # ---------------------------------------------------------------------------
