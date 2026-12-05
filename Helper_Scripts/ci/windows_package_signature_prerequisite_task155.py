@@ -58,6 +58,8 @@ REASONS = frozenset(
         "prerequisite_missing",
         "verifier_incompatible",
         "dependency_unbound",
+        "dependency_initial_record_limit",
+        "dependency_final_record_limit",
         "telemetry_service_present",
         "package_mismatch",
         "signature_rejected",

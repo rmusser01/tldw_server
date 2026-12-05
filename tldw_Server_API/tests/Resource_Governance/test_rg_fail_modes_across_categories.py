@@ -84,11 +84,16 @@ async def test_fallback_memory_requests_allows_when_redis_broken(monkeypatch):
 
 
 def _redis_down_client() -> aioredis.Redis:
-    """A real redis-py client whose server is gone: every command raises redis.exceptions.ConnectionError.
+    """Keep real command dispatch while raising ConnectionError without contacting Redis."""
+    client = aioredis.Redis(
+        host="127.0.0.1", port=1, socket_connect_timeout=0.2, retry=Retry(NoBackoff(), 0), decode_responses=True
+    )
 
-    Nothing listens on port 1, and retries are off, so each command fails at once.
-    """
-    return aioredis.Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.2, retry=Retry(NoBackoff(), 0), decode_responses=True)
+    async def _connection_error(*_args, **_kwargs):
+        raise RedisConnectionError("Connection refused")
+
+    client.execute_command = _connection_error
+    return client
 
 
 def _governor(policy: dict, ns: str, time_source=time.time) -> RedisResourceGovernor:

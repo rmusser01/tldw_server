@@ -1,16 +1,13 @@
 import asyncio
 import importlib
 import json
-import os
-import shutil
-from typing import Optional
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from typing import Optional
+from zoneinfo import ZoneInfo
 
 import pytest
-from fastapi.testclient import TestClient
 from apscheduler.triggers.cron import CronTrigger
-from zoneinfo import ZoneInfo
+from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.Collections.reading_digest_jobs import (
@@ -23,55 +20,59 @@ from tldw_Server_API.app.core.Collections.reading_digest_jobs import (
     handle_reading_digest_job,
     reading_digest_queue,
 )
-from tldw_Server_API.app.services.reading_digest_scheduler import _ReadingDigestScheduler
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.Collections_DB import ContentItemRow
+from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ContentItemRow
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.core.config import settings
-
+from tldw_Server_API.app.services import reading_digest_scheduler
+from tldw_Server_API.app.services.reading_digest_scheduler import _ReadingDigestScheduler
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.fixture()
-def client_with_user(monkeypatch):
+def client_with_user(monkeypatch, tmp_path):
     async def override_user():
         return User(id=222, username="reader", email=None, is_active=True)
 
-    monkeypatch.setenv("MINIMAL_TEST_APP", "0")
-    monkeypatch.setenv("ULTRA_MINIMAL_APP", "0")
-    monkeypatch.setenv("ROUTES_ENABLE", "reading")
+    with monkeypatch.context() as scoped:
+        scoped.setenv("MINIMAL_TEST_APP", "0")
+        scoped.setenv("ULTRA_MINIMAL_APP", "0")
+        scoped.setenv("ROUTES_ENABLE", "reading")
+        base_dir = tmp_path / "reading_digest"
+        base_dir.mkdir(parents=True, exist_ok=True)
+        scoped.setattr(settings, "USER_DB_BASE_DIR", str(base_dir), raising=False)
+        scoped.setenv("USER_DB_BASE_DIR", str(base_dir))
+        scoped.setenv("JOBS_DB_PATH", str(base_dir / "jobs.db"))
+        backend = SQLiteBackend(
+            DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(DatabasePaths.get_media_db_path(222)))
+        )
+        fastapi_app = None
+        try:
+            original_for_user = CollectionsDatabase.for_user
 
-    base_dir = Path.cwd() / "Databases" / "test_reading_digest"
-    shutil.rmtree(base_dir, ignore_errors=True)
-    base_dir.mkdir(parents=True, exist_ok=True)
-    prev_base_dir = settings.get("USER_DB_BASE_DIR")
-    settings.USER_DB_BASE_DIR = str(base_dir)
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(base_dir))
-    jobs_db_path = base_dir / "jobs.db"
-    monkeypatch.setenv("JOBS_DB_PATH", str(jobs_db_path))
-    os.environ["JOBS_DB_PATH"] = str(jobs_db_path)
+            def owned_for_user(cls, user_id):
+                if str(user_id) == "222":
+                    return cls.from_backend(user_id, backend)
+                return original_for_user(user_id=user_id)
 
-    from tldw_Server_API.app import main as app_main
+            scoped.setattr(CollectionsDatabase, "for_user", classmethod(owned_for_user))
+            scoped.setattr(reading_digest_scheduler, "_INSTANCE", None)
+            from tldw_Server_API.app import main as app_main
 
-    importlib.reload(app_main)
-    fastapi_app = app_main.app
-
-    fastapi_app.dependency_overrides[get_request_user] = override_user
-    try:
-        with TestClient(fastapi_app) as client:
-            yield client
-    finally:
-        fastapi_app.dependency_overrides.clear()
-        if prev_base_dir is not None:
-            settings.USER_DB_BASE_DIR = prev_base_dir
-        else:
+            importlib.reload(app_main)
+            fastapi_app = app_main.app
+            fastapi_app.dependency_overrides[get_request_user] = override_user
+            with TestClient(fastapi_app) as client:
+                yield client
+        finally:
             try:
-                del settings.USER_DB_BASE_DIR
-            except AttributeError:
-                pass
-        os.environ.pop("JOBS_DB_PATH", None)
+                if fastapi_app is not None:
+                    fastapi_app.dependency_overrides.clear()
+            finally:
+                backend.get_pool().close_all()
 
 
 def _run_digest_job(job_id: int) -> None:

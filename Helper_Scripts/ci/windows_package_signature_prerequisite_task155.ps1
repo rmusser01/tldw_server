@@ -7,6 +7,7 @@ $script:held = [Collections.Generic.List[IDisposable]]::new()
 $script:files = @{}
 $script:assemblyRows = @{}
 $script:assemblyPaths = @{}
+$script:dependencyLimitReason = 'dependency_initial_record_limit'
 $script:nugetHashes = @{
     'NuGet.Common.dll' = '280c339143bf998e8222e413c1f62dfab7475f33a5c480bad36122cc65faa99c'
     'NuGet.Versioning.dll' = '81c1f47edfba334d5c03d53dfcc4de610ce7eb39db19a228d71d89c671970531'
@@ -71,7 +72,10 @@ function Record-Assembly([Reflection.Assembly] $Assembly) {
         if ($script:assemblyPaths[$name] -ine $path -or $script:assemblyRows[$name].identity -cne $Assembly.FullName) { throw 'Ambiguous dependency refused' }
         return
     }
-    if ($script:assemblyRows.Count -ge 64) { throw 'Dependency count refused' }
+    if ($script:assemblyRows.Count -ge 64) {
+        $script:phase = $script:dependencyLimitReason
+        throw 'Dependency count refused'
+    }
     $script:assemblyPaths[$name] = $path
     $script:assemblyRows[$name] = @{
         name = $name; identity = $Assembly.FullName; root = $file.root; file = $name + '.dll'
@@ -197,6 +201,7 @@ try {
     }
     $commonLoaded = $true
     $script:phase = 'dependency_unbound'
+    $script:dependencyLimitReason = 'dependency_initial_record_limit'
     Check-LoadedClosure
     if ([NuGet.Common.TelemetryActivity].Assembly.Location -ine (Join-Path $script:sdk 'NuGet.Common.dll') -or [NuGet.Packaging.PackageArchiveReader].Assembly.Location -ine (Join-Path $script:sdk 'NuGet.Packaging.dll')) { throw 'Actual API assembly refused' }
     $script:phase = 'telemetry_service_present'
@@ -324,6 +329,7 @@ try {
         }
     }
     $script:phase = 'dependency_unbound'
+    $script:dependencyLimitReason = 'dependency_final_record_limit'
     Check-LoadedClosure
     $script:phase = 'telemetry_service_present'
     Require-NullTelemetry
