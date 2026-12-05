@@ -319,7 +319,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
         id={id}
         dateTime={value}
         data-testid={testId}
-        className="shrink-0 whitespace-nowrap text-[11px] text-text-muted"
+        className="shrink-0 whitespace-nowrap text-caption text-text-muted"
       >
         {formatRelativeTime(value, t, { compact: true, locale: appLanguage })}
       </time>
@@ -462,7 +462,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
           )}
         </div>
         {exportProgress && (
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-caption text-text-muted">
             <div
               className="inline-flex items-center gap-2"
               role="status"
@@ -506,7 +506,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
               <Button
                 size="small"
                 type="link"
-                className="h-auto p-0 text-[11px]"
+                className="h-auto p-0 text-caption"
                 onClick={onCancelExport}
                 data-testid="notes-export-cancel"
               >
@@ -837,7 +837,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                             {item.keywords.slice(0, 5).map((keyword, idx) => (
                               <span
                                 key={`${keyword}-${idx}`}
-                                className="inline-flex items-center rounded bg-surface2 px-1.5 text-[11px] leading-5 text-text"
+                                className="inline-flex items-center rounded bg-surface2 px-1.5 text-caption leading-5 text-text"
                               >
                                 {keyword}
                               </span>
@@ -849,7 +849,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                                   count: item.keywords.length - 5
                                 })}
                               >
-                                <span className="inline-flex items-center px-1.5 text-[11px] leading-5 text-text-muted">
+                                <span className="inline-flex items-center px-1.5 text-caption leading-5 text-text-muted">
                                   +{item.keywords.length - 5}
                                 </span>
                               </Tooltip>

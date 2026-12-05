@@ -92,6 +92,7 @@ describe("NotesListPanel NL-16 loading and error states", () => {
     const errorState = await screen.findByTestId("notes-list-error-state")
     expect(within(errorState).getByText("Could not reach the notes server.")).toBeInTheDocument()
     const path = within(errorState).getByText(/GET \/api\/v1\/notes\//)
+    expect(path).toHaveClass("text-caption")
     const details = path.closest("details")
     expect(details).not.toBeNull()
     expect(details).not.toHaveAttribute("open")
