@@ -3360,6 +3360,39 @@ class CollectionsDatabase:
         """Return this owner's tag ids for ``names``, matched by identity; new tags keep their casing."""
         return ensure_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, names)
 
+    def _insert_item_tags(
+        self,
+        item_id: int,
+        tag_ids: Iterable[int],
+        *,
+        connection: Any | None = None,
+    ) -> None:
+        resolved = list(dict.fromkeys(tag_ids or []))
+        if not resolved:
+            return
+        for chunk_start in range(0, len(resolved), 400):
+            chunk = resolved[chunk_start:chunk_start + 400]
+            values_sql = ",".join("(?, ?)" for _ in chunk)
+            self.backend.execute(
+                f"INSERT INTO content_item_tags (item_id, tag_id) VALUES {values_sql} ON CONFLICT (item_id, tag_id) DO NOTHING",  # nosec B608 - placeholders only; values bound
+                tuple(param for tag_id in chunk for param in (item_id, tag_id)),
+                connection=connection,
+            )
+
+    def _replace_item_tags(
+        self,
+        item_id: int,
+        tag_ids: Iterable[int],
+        *,
+        connection: Any | None = None,
+    ) -> None:
+        self.backend.execute(
+            "DELETE FROM content_item_tags WHERE item_id = ?",
+            (item_id,),
+            connection=connection,
+        )
+        self._insert_item_tags(item_id, tag_ids, connection=connection)
+
     def _apply_item_tags(
         self, conn: Any, item_id: int, names: Iterable[str], action: Literal["add_tags", "remove_tags", "replace_tags"]
     ) -> None:
@@ -3372,9 +3405,7 @@ class CollectionsDatabase:
                     connection=conn,
                 )
             return
-        if action == "replace_tags":
-            self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,), connection=conn)
-        elif action != "add_tags":
+        if action not in {"add_tags", "replace_tags"}:
             raise ValueError("unsupported_item_tag_action")
         display = dedupe_keywords(names)
         if self.backend.backend_type == BackendType.POSTGRESQL and len(display) > 1:
@@ -3388,12 +3419,10 @@ class CollectionsDatabase:
             ).rows
             display = [row["name"] for row in ordered]
         tag_ids = ensure_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, display, connection=conn)
-        if tag_ids:
-            self.backend.execute_many(
-                "INSERT INTO content_item_tags (item_id, tag_id) VALUES (?, ?) ON CONFLICT (item_id, tag_id) DO NOTHING",
-                [(item_id, tag_id) for tag_id in tag_ids],
-                connection=conn,
-            )
+        if action == "replace_tags":
+            self._replace_item_tags(item_id, tag_ids, connection=conn)
+        else:
+            self._insert_item_tags(item_id, tag_ids, connection=conn)
 
     def _fetch_tags_for_item_ids(
         self,
