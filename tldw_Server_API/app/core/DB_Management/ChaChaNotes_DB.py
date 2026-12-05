@@ -252,6 +252,11 @@ def _build_scheduler_next_interval_previews(
     return build_next_interval_previews(card, scheduler_settings_envelope["sm2_plus"], now=now)
 
 
+def _quiz_question_points(question: dict[str, Any]) -> int:
+    """Treat negative point values in older question data as zero."""
+    return max(0, int(question.get("points") or 0))
+
+
 # --- Order-by validation helpers (defense in depth) ---
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CHAT_GRAMMAR_VALIDATION_STATUSES = frozenset({"unchecked", "valid", "invalid"})
@@ -7089,11 +7094,6 @@ class CharactersRAGDB:
         payload.pop("explanation", None)
         return payload
 
-    @staticmethod
-    def _quiz_question_points(question: dict[str, Any]) -> int:
-        """Treat negative point values in older question data as zero."""
-        return max(0, int(question.get("points") or 0))
-
     def _recount_quiz_questions(self, conn: Any, quiz_id: int, *, version_increment: int = 1) -> int:
         deleted_clause = "deleted = FALSE" if self.backend_type == BackendType.POSTGRESQL else "deleted = 0"
         if self.backend_type == BackendType.POSTGRESQL:
@@ -8970,7 +8970,7 @@ class CharactersRAGDB:
                     raise self._quiz_not_found(quiz_id)
                 questions_payload = self.list_questions(quiz_id, include_answers=True, limit=None, offset=0)
                 questions = questions_payload.get("items", [])
-                total_possible = sum(self._quiz_question_points(q) for q in questions)
+                total_possible = sum(_quiz_question_points(q) for q in questions)
                 questions_snapshot = json.dumps(questions)
                 insert_sql = (
                     "INSERT INTO quiz_attempts(quiz_id, started_at, total_possible, questions_snapshot, answers, client_id) "
@@ -9047,7 +9047,7 @@ class CharactersRAGDB:
                 remaining_questions = {int(q["id"]): q for q in questions if q.get("id") is not None}
 
                 graded_answers = []
-                total_possible = sum(self._quiz_question_points(q) for q in questions)
+                total_possible = sum(_quiz_question_points(q) for q in questions)
                 score = 0
                 total_time_ms = 0
                 for ans in answers:
@@ -9064,7 +9064,7 @@ class CharactersRAGDB:
                     hint_used = bool(ans.get("hint_used"))
                     hint_penalty_points = 0
                     if is_correct:
-                        points_val = self._quiz_question_points(question)
+                        points_val = _quiz_question_points(question)
                         configured_hint_penalty = max(0, int(question.get("hint_penalty_points") or 0))
                         hint_penalty_points = min(points_val, configured_hint_penalty) if hint_used else 0
                         points_awarded = points_val - hint_penalty_points
