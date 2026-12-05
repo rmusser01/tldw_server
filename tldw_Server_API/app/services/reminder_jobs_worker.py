@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
+from tldw_Server_API.app.core.exceptions import StorageUnavailableError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Reminders.reminder_jobs import (
     REMINDER_JOB_TYPE,
@@ -15,15 +18,22 @@ from tldw_Server_API.app.core.Reminders.reminder_jobs import (
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
-_REMINDER_WORKER_NONCRITICAL_EXCEPTIONS = (
-    AttributeError,
+_REMINDER_STORE_UNAVAILABLE_EXCEPTIONS: tuple[type[BaseException], ...] = (
     DatabaseError,
+    StorageUnavailableError,
+    sqlite3.Error,
+    *_PG_ERRORS,
+)
+
+_REMINDER_WORKER_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    AttributeError,
     LookupError,
     OSError,
     RuntimeError,
     TimeoutError,
     TypeError,
     ValueError,
+    *_REMINDER_STORE_UNAVAILABLE_EXCEPTIONS,
 )
 
 
@@ -69,7 +79,10 @@ async def run_reminder_jobs_worker(stop_event: asyncio.Event | None = None) -> N
                 jm.fail_job(job_id, error=str(exc), retryable=False, **lease)
                 continue
             except _REMINDER_WORKER_NONCRITICAL_EXCEPTIONS as exc:
-                if isinstance(exc, DatabaseError) and job.get("retry_count", 0) < job.get("max_retries", 0):
+                if (
+                    isinstance(exc, _REMINDER_STORE_UNAVAILABLE_EXCEPTIONS)
+                    and (job.get("retry_count") or 0) < (job.get("max_retries") or 0)
+                ):
                     jm.fail_job(job_id, error="reminder store unavailable", retryable=True, quarantine=False, **lease)
                     continue
                 # If the receipt store is down, leave the lease available for recovery.

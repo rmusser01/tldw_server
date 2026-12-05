@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
@@ -11,6 +12,8 @@ import pytest
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.exceptions import StorageUnavailableError
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Reminders.reminder_jobs import handle_reminder_job
 from tldw_Server_API.app.services import reminder_jobs_worker, reminders_scheduler
 from tldw_Server_API.app.services.jobs_notifications_service import JobsNotificationsService
@@ -25,6 +28,7 @@ def scheduled(tmp_path, monkeypatch):
     """Enqueue through the real scheduler with a controllable clock and isolated Jobs/Collections."""
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0")
     monkeypatch.setattr(settings, "USER_DB_BASE_DIR", str(tmp_path), raising=False)
     clock = Mock(wraps=datetime)
     clock.now.side_effect = lambda tz: DUE.astimezone(tz)
@@ -32,8 +36,13 @@ def scheduled(tmp_path, monkeypatch):
     db = CollectionsDatabase.for_user(111)
     scheduler = reminders_scheduler._RemindersScheduler()
 
-    async def enqueue(task_id):
+    async def enqueue(task_id, *, acquire=True):
         await scheduler._run_task_schedule(task_id, 111)
+        if not acquire:
+            jobs = scheduler._jobs.list_jobs(domain="notifications", job_type="reminder_due")
+            matching = [j for j in jobs if (j.get("payload") or {}).get("task_id") == task_id]
+            assert matching
+            return matching[-1]
         job = scheduler._jobs.acquire_next_job(
             domain="notifications", queue="default", worker_id="fixture", lease_seconds=120
         )
@@ -167,16 +176,35 @@ async def test_preference_changes_apply_once_per_slot_and_other_preferences_stay
 async def test_polling_survives_store_errors_and_releases_failed_task(scheduled, monkeypatch):
     db, clock, enqueue = scheduled
     task_id = make_task(db)
-    failed = await enqueue(task_id)
-    succeeding = await enqueue(make_task(db, "one_time"))
+    failed = await enqueue(task_id, acquire=False)
+    succeeding = await enqueue(make_task(db, "one_time"), acquire=False)
     stop = asyncio.Event()
-    manager = Mock()
-    manager.acquire_next_job.side_effect = [DatabaseError("store busy"), failed, succeeding]
-    manager.complete_job.side_effect = lambda *a, **kw: stop.set()
-    monkeypatch.setattr(
-        reminder_jobs_worker, "JobManager", Mock(side_effect=[DatabaseError("store starting"), manager])
-    )
-    monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0")
+    real_jm = JobManager()
+    starts, acquires = 0, 0
+    orig_acquire = real_jm.acquire_next_job
+    orig_complete = real_jm.complete_job
+
+    def open_manager():
+        nonlocal starts
+        starts += 1
+        if starts == 1:
+            raise sqlite3.OperationalError("jobs store starting")
+        return real_jm
+
+    def flaky_acquire(*args, **kwargs):
+        nonlocal acquires
+        acquires += 1
+        if acquires == 1:
+            raise DatabaseError("store busy")
+        return orig_acquire(*args, **kwargs)
+
+    def finish_complete(*args, **kwargs):
+        res = orig_complete(*args, **kwargs)
+        stop.set()
+        return res
+
+    real_jm.acquire_next_job = flaky_acquire
+    real_jm.complete_job = finish_complete
     original = CollectionsDatabase.create_user_notification
 
     def insert(self, **kwargs):
@@ -184,10 +212,12 @@ async def test_polling_survives_store_errors_and_releases_failed_task(scheduled,
             raise ValueError("terminal delivery failure")
         return original(self, **kwargs)
 
+    monkeypatch.setattr(reminder_jobs_worker, "JobManager", open_manager)
     monkeypatch.setattr(CollectionsDatabase, "create_user_notification", insert)
     await asyncio.wait_for(reminder_jobs_worker.run_reminder_jobs_worker(stop), timeout=5)
-    assert manager.fail_job.call_args.args == (failed["id"],)
-    assert manager.complete_job.call_args.args == (succeeding["id"],)
+    assert starts == 2
+    assert real_jm.get_job(failed["id"])["status"] == "failed"
+    assert real_jm.get_job(succeeding["id"])["status"] == "completed"
     assert db.get_reminder_task(task_id).last_status == "failed"
     assert db.get_reminder_task_run_by_slot(task_id=task_id, run_slot_key=DUE.isoformat()).status == "failed"
     clock.now.side_effect = lambda tz: NEXT.astimezone(tz)
@@ -226,33 +256,83 @@ async def test_legacy_insert_replays_after_preference_change(scheduled):
 async def test_store_retry_and_lost_jobs_acknowledgement_replay_one_inbox_entry(scheduled, monkeypatch):
     db, _, enqueue = scheduled
     task_id = make_task(db, "one_time")
-    job = await enqueue(task_id)
+    queued = await enqueue(task_id, acquire=False)
     stop = asyncio.Event()
-    manager = Mock()
-    manager.acquire_next_job.side_effect = [job, job, job]
+    real_jm = JobManager()
+    orig_complete = real_jm.complete_job
     original = CollectionsDatabase.create_user_notification
-    inserts = 0
+    inserts, completes = 0, 0
 
     def insert(self, **kwargs):
         nonlocal inserts
         inserts += 1
         if inserts == 1:
-            raise DatabaseError("temporary delivery store fault")
+            raise sqlite3.OperationalError("temporary delivery store fault")
         return original(self, **kwargs)
 
-    def acknowledge(*args, **kwargs):
-        if manager.complete_job.call_count == 1:
-            raise DatabaseError("ack unavailable")
+    def acknowledge(job_id, *args, **kwargs):
+        nonlocal completes
+        completes += 1
+        if completes == 1:
+            with sqlite3.connect(real_jm.db_path) as conn:
+                conn.execute("UPDATE jobs SET leased_until = '2000-01-01 00:00:00' WHERE id = ?", (job_id,))
+                conn.commit()
+            raise sqlite3.OperationalError("ack unavailable")
+        res = orig_complete(job_id, *args, **kwargs)
         stop.set()
+        return res
 
-    manager.complete_job.side_effect = acknowledge
-    monkeypatch.setattr(reminder_jobs_worker, "JobManager", lambda: manager)
+    real_jm.complete_job = acknowledge
+    monkeypatch.setattr(reminder_jobs_worker, "JobManager", lambda: real_jm)
     monkeypatch.setattr(CollectionsDatabase, "create_user_notification", insert)
-    monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0")
     await asyncio.wait_for(reminder_jobs_worker.run_reminder_jobs_worker(stop), timeout=5)
-    assert manager.fail_job.call_count == 1
-    assert manager.fail_job.call_args.kwargs["retryable"]
+    finished = real_jm.get_job(queued["id"])
+    assert finished["status"] == "completed"
+    assert finished["retry_count"] >= 2
     assert inserts == 2
+    assert completes == 2
+    assert len(db.list_user_notifications()) == 1
+    assert db.get_reminder_task(task_id).last_status == "succeeded"
+
+
+async def test_worker_retries_storage_unavailable_and_handles_null_retry_fields(scheduled, monkeypatch):
+    db, _, enqueue = scheduled
+    task_id = make_task(db, "one_time")
+    queued = await enqueue(task_id, acquire=False)
+    stop = asyncio.Event()
+    real_jm = JobManager()
+    orig_acquire = real_jm.acquire_next_job
+    orig_complete = real_jm.complete_job
+    orig_for_user = CollectionsDatabase.for_user
+    opens = 0
+
+    def acquire_with_null_retry(*args, **kwargs):
+        job = orig_acquire(*args, **kwargs)
+        if job is not None and opens == 0:
+            job["retry_count"] = None
+        return job
+
+    def flaky_for_user(cls, user_id, *args, **kwargs):
+        nonlocal opens
+        opens += 1
+        if opens == 1:
+            raise StorageUnavailableError("storage_unavailable")
+        return orig_for_user(user_id, *args, **kwargs)
+
+    def finish_complete(*args, **kwargs):
+        res = orig_complete(*args, **kwargs)
+        stop.set()
+        return res
+
+    real_jm.acquire_next_job = acquire_with_null_retry
+    real_jm.complete_job = finish_complete
+    monkeypatch.setattr(reminder_jobs_worker, "JobManager", lambda: real_jm)
+    monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(flaky_for_user))
+    await asyncio.wait_for(reminder_jobs_worker.run_reminder_jobs_worker(stop), timeout=5)
+    finished = real_jm.get_job(queued["id"])
+    assert opens == 2
+    assert finished["status"] == "completed"
+    assert finished["retry_count"] == 1
     assert len(db.list_user_notifications()) == 1
     assert db.get_reminder_task(task_id).last_status == "succeeded"
 

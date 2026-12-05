@@ -98,7 +98,7 @@ async def handle_reminder_job(
     job_id = str(job["id"]) if job.get("id") is not None else None
     claimed_at = payload.get("claimed_at")
     storage = nullcontext(collections_db) if collections_db is not None else CollectionsDatabase.for_user(owner)
-    with storage as db, db.transaction() as conn:
+    with storage as db, db.reminder_transaction() as conn:
         # SQLite starts BEGIN IMMEDIATE. PostgreSQL locks the task before inspecting
         # the receipt, so edits and competing deliveries have one observable order.
         try:
@@ -136,6 +136,9 @@ async def handle_reminder_job(
         dedupe_key = f"task:{task_id}:{run.run_slot_key}"
         # Before delivery was atomic, the inbox insert could survive a crash on its own.
         prior = db.get_notification_by_dedupe_key(dedupe_key, connection=conn) if claimed_at is None else None
+        if prior is None and claimed_at is None and slot.microsecond:
+            seconds_dedupe_key = f"task:{task_id}:{slot.replace(microsecond=0).isoformat()}"
+            prior = db.get_notification_by_dedupe_key(seconds_dedupe_key, connection=conn)
         reason = None
         status = "skipped"
         if prior:

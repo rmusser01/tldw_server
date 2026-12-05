@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from datetime import datetime, timezone
 
 import pytest
@@ -192,3 +193,22 @@ async def test_failed_enqueue_preserves_a_later_claim(reminders_scheduler_env, m
     await scheduler._run_task_schedule(task_id, user_id)
     task = db.get_reminder_task(task_id)
     assert (task.next_run_at, task.last_run_at, task.last_status) == (newer, newer, "queued")
+
+
+@pytest.mark.asyncio
+async def test_failed_enqueue_rolls_back_claim_on_sqlite_error(reminders_scheduler_env, monkeypatch):
+    user_id = 886
+    task_id = _create_recurring_task(user_id)
+    db = CollectionsDatabase.for_user(user_id)
+    due = datetime.now(timezone.utc).replace(second=0, microsecond=0).isoformat()
+    db.update_reminder_task(task_id, {"next_run_at": due})
+    scheduler = _RemindersScheduler()
+
+    def failed_publish(**kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(scheduler._jobs, "create_job", failed_publish)
+    await scheduler._run_task_schedule(task_id, user_id)
+    task = db.get_reminder_task(task_id)
+    assert task.next_run_at == due
+    assert task.last_status == "error"
