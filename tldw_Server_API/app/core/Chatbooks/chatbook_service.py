@@ -6884,7 +6884,9 @@ class ChatbookService:
                                 )
                                 if msg.get(field)
                             }
-                            if rag_context and not self.db.set_message_rag_context(new_message_id, rag_context):
+                            if rag_context and not self.db.message_store.set_message_rag_context(
+                                new_message_id, rag_context
+                            ):
                                 raise ValidationError("Message RAG context could not be imported")
                             if msg.get("id") is not None:
                                 imported_messages[str(msg["id"])] = new_message_id
