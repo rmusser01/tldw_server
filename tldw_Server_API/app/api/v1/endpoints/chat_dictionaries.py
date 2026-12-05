@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import datetime
+import json
 import re
 import time
 import warnings
+from collections.abc import Awaitable, Callable
+from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.routing import APIRoute
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
@@ -54,7 +58,47 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 import tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas as _chat_dictionary_schemas
 import tldw_Server_API.app.core.Character_Chat.chat_dictionary as _chat_dictionary
 
-router = APIRouter()
+class _DictionaryIdRequest(Request):
+    """Recover exact ID literals only when ordinary JSON decoding produces an integral float."""
+
+    def __init__(self, request: Request, *, json_import: bool) -> None:
+        super().__init__(request.scope, request.receive)
+        self.json_import = json_import
+
+    async def json(self) -> Any:
+        body = await super().json()
+        if not isinstance(body, dict):
+            return body
+        metadata = body.get("data") if self.json_import else body
+        if not isinstance(metadata, dict):
+            return body
+        fields = ("dictionary_id", "dictionary_ids", "included_dictionary_ids")
+        for name in fields:
+            value = metadata.get(name)
+            members = value if isinstance(value, list) else (value,)
+            if any(isinstance(item, float) and item.is_integer() for item in members):
+                exact = json.loads(await self.body(), parse_float=Decimal)
+                exact_metadata = exact["data"] if self.json_import else exact
+                metadata.update({key: exact_metadata[key] for key in fields if key in metadata})
+                break
+        return body
+
+
+class _DictionaryRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+        id_models = (ChatDictionaryCreate, ChatDictionaryUpdate, ProcessTextRequest, ImportDictionaryJSONRequest)
+        if self.body_field is None or self.body_field.field_info.annotation not in id_models:
+            return handler
+        json_import = self.body_field.field_info.annotation is ImportDictionaryJSONRequest
+
+        async def handle(request: Request) -> Response:
+            return await handler(_DictionaryIdRequest(request, json_import=json_import))
+
+        return handle
+
+
+router = APIRouter(route_class=_DictionaryRoute)
 
 
 def _entry_dict_to_response(
@@ -1172,20 +1216,10 @@ async def import_dictionary(
     try:
         service = _chat_dictionary.ChatDictionaryService(db)
 
-        dict_id = service.import_from_markdown(import_request.content, import_request.name)
-
-        entries = service.get_entries(dictionary_id=dict_id, active_only=False)
-        groups = list({e.get("group") for e in entries if e.get("group")})
-
-        if import_request.activate:
-            service.update_dictionary(dict_id, is_active=True)
-
-        return ImportDictionaryResponse(
-            dictionary_id=dict_id,
-            name=import_request.name,
-            entries_imported=len(entries),
-            groups_created=groups,
+        result = service.import_from_markdown(
+            import_request.content, import_request.name, activate=import_request.activate, with_summary=True,
         )
+        return ImportDictionaryResponse.model_validate(result)
     except (InputError, ConflictError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, (ConflictError, InputError)):
             logger.error("Error importing dictionary")
@@ -1292,17 +1326,8 @@ async def import_dictionary_json(
     """Import a dictionary and entries from JSON."""
     try:
         service = _chat_dictionary.ChatDictionaryService(db)
-        dict_id = service.import_from_json(import_request.data)
-        entries = service.get_entries(dictionary_id=dict_id, active_only=False)
-        if import_request.activate:
-            service.update_dictionary(dict_id, is_active=True)
-        name = import_request.data.get("name") or service.get_dictionary(dict_id).get("name", "Imported")
-        return ImportDictionaryResponse(
-            dictionary_id=dict_id,
-            name=name,
-            entries_imported=len(entries),
-            groups_created=list({e.get("group") for e in entries if e.get("group")}),
-        )
+        result = service.import_from_json(import_request.data, activate=import_request.activate, with_summary=True)
+        return ImportDictionaryResponse.model_validate(result)
     except (InputError, ConflictError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, (ConflictError, InputError)):
             logger.error("Error importing dictionary JSON")
