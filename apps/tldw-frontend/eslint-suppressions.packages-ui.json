@@ -65,6 +65,11 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Common/__tests__/TutorialPrompt.behavior.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Common/hooks/useIngestOptions.tsx": {
     "no-restricted-syntax": {
       "count": 4
@@ -271,6 +276,9 @@
   "packages/ui/src/components/Option/Characters/__tests__/CharacterExpressionImagesSection.test.tsx": {
     "@typescript-eslint/no-this-alias": {
       "count": 1
+    },
+    "react-hooks/globals": {
+      "count": 1
     }
   },
   "packages/ui/src/components/Option/Characters/hooks/useCharacterCrud.tsx": {
@@ -377,6 +385,26 @@
       "count": 5
     }
   },
+  "packages/ui/src/components/Option/KnowledgeQA/__tests__/KnowledgeQAProvider.answer-length.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/KnowledgeQA/__tests__/KnowledgeQAProvider.branch-share.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/KnowledgeQA/__tests__/KnowledgeQAProvider.focus-lifecycle.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/KnowledgeQA/__tests__/KnowledgeQAProvider.query-debounce.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Option/KnowledgeQA/hooks/useCitationPersistence.ts": {
     "no-restricted-syntax": {
       "count": 4
@@ -414,6 +442,11 @@
   },
   "packages/ui/src/components/Option/PresentationStudio/StandaloneHtmlWorkspace.tsx": {
     "no-restricted-imports": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/PresentationStudio/__tests__/StandaloneHtmlSourceEditor.test.tsx": {
+    "react-hooks/globals": {
       "count": 1
     }
   },
