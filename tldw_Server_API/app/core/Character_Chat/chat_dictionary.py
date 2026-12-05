@@ -210,6 +210,7 @@ class ChatDictionaryEntry:
         entry_id: Optional[int] = None,
         enabled: bool = True,
         case_sensitive: bool = True,
+        is_regex: bool | None = None,
     ):
         """
         Initialize a dictionary entry.
@@ -226,6 +227,7 @@ class ChatDictionaryEntry:
             timed_effects: Dictionary with sticky, cooldown, delay settings
             max_replacements: Maximum number of replacements per processing
             entry_id: Database ID (for persistence)
+            is_regex: Explicit matching mode. Omit to recognize legacy /pattern/flags.
         """
         self.entry_id = entry_id
         self.raw_key = key
@@ -266,7 +268,7 @@ class ChatDictionaryEntry:
         self.is_regex = False
         self.key_pattern_str = ""
         self.key_flags = 0
-        self.key = self._compile_key(key)
+        self.key = self._compile_key(key, is_regex)
 
         # Runtime state (not persisted)
         self.last_triggered: Optional[datetime] = None
@@ -283,19 +285,19 @@ class ChatDictionaryEntry:
         except _regex.error as exc:
             raise re.error(str(exc)) from exc
 
-    def _compile_key(self, key_str: str) -> Union[re.Pattern, _regex.Pattern, str]:
+    def _compile_key(self, key_str: str, is_regex: bool | None = None) -> Union[re.Pattern, _regex.Pattern, str]:
         """
         Compile the key pattern, detecting regex format.
 
         Supports /pattern/flags format for regex patterns.
         Uses safe compilation to prevent ReDoS attacks.
         """
-        self.is_regex = False
+        self.is_regex = bool(is_regex)
         self.key_flags = 0
         pattern_to_compile = key_str
 
         # Check for /pattern/flags format
-        if key_str.startswith("/") and len(key_str) > 1:
+        if is_regex is not False and key_str.startswith("/") and len(key_str) > 1:
             last_slash_idx = key_str.rfind("/")
             if last_slash_idx > 0:
                 pattern_to_compile = key_str[1:last_slash_idx]
@@ -464,6 +466,7 @@ class ChatDictionaryEntry:
             entry_id=data.get("id"),
             enabled=bool(data.get("enabled", data.get("is_enabled", 1))),
             case_sensitive=bool(data.get("case_sensitive", data.get("is_case_sensitive", 1))),
+            is_regex=False if "is_regex" in data and not data["is_regex"] else None,
         )
         # Respect persisted is_regex flag if present
         if "is_regex" in data:
@@ -2016,28 +2019,17 @@ class ChatDictionaryService:
                         raise InputError("Probability must be between 0.0 and 1.0")
                     probability_f = float(probability)
 
-            # Compile pattern to check validity - raise re.error for invalid regex
-            try:
-                entry = ChatDictionaryEntry(
-                    pattern,
-                    replacement,
-                    probability_f,
-                    group,
-                    timed_effects,
-                    0 if max_replacements is None else int(max_replacements),
-                    enabled=bool(enabled),
-                    case_sensitive=bool(case_sensitive),
-                )
-                # Override regex decision if type provided
-                if entry_type is not None:
-                    entry.is_regex = entry_type == "regex"
-                    if entry.is_regex and not _is_compiled_regex(entry.key):
-                        # Use safe regex compilation to validate the pattern and protect against ReDoS.
-                        # The compiled pattern is not stored on this transient instance; persistence
-                        # relies on the `is_regex` flag and `from_dict` will recompile as needed.
-                        entry._compile_regex_pattern(entry.key_pattern_str)
-            except re.error:
-                raise
+            entry = ChatDictionaryEntry(
+                pattern,
+                replacement,
+                probability_f,
+                group,
+                timed_effects,
+                0 if max_replacements is None else int(max_replacements),
+                enabled=bool(enabled),
+                case_sensitive=bool(case_sensitive),
+                is_regex=entry_type == "regex" if entry_type is not None else None,
+            )
 
             timed_effects_json = json.dumps(timed_effects or {"sticky": 0, "cooldown": 0, "delay": 0})
 
@@ -2446,20 +2438,11 @@ class ChatDictionaryService:
             record_snapshot = bool(kwargs.get("record_snapshot", True))
 
             if pattern is not None:
-                entry = ChatDictionaryEntry(pattern, "test")
-                if entry_type is not None:
-                    is_regex_requested = entry_type == "regex"
-                    # Validate regex pattern if explicitly requested
-                    if is_regex_requested and not entry.is_regex:
-                        # Entry didn't auto-detect as regex, try to compile it explicitly
-                        try:
-                            _safe_compile_regex(pattern)
-                        except re.error as e:
-                            raise InputError(f"Invalid regex pattern: {e}") from e
-                    entry.is_regex = is_regex_requested
                 updates.append("key = ?")
+                params.append(pattern)
+            if entry_type is not None:
                 updates.append("is_regex = ?")
-                params.extend([pattern, bool(entry.is_regex)])
+                params.append(entry_type == "regex")
 
             if replacement is not None:
                 updates.append("content = ?")
@@ -2503,17 +2486,20 @@ class ChatDictionaryService:
             updates.append("updated_at = CURRENT_TIMESTAMP")
             params.append(entry_id)
 
-            with self._connection() as conn:
-                dictionary_id_row = conn.execute(
-                    "SELECT dictionary_id FROM dictionary_entries WHERE id = ?",
-                    (entry_id,),
-                ).fetchone()
-                if isinstance(dictionary_id_row, dict):
-                    dictionary_id_for_entry = dictionary_id_row.get("dictionary_id")
-                elif hasattr(dictionary_id_row, "_mapping"):
-                    dictionary_id_for_entry = dictionary_id_row._mapping.get("dictionary_id")
-                else:
-                    dictionary_id_for_entry = dictionary_id_row[0] if dictionary_id_row else None
+            with self.db.transaction() as conn:
+                # SQLite begins an immediate transaction. PostgreSQL locks this entry
+                # so a partial edit validates the same pair it will actually store.
+                query = "SELECT dictionary_id, key, is_regex FROM dictionary_entries WHERE id = ?"
+                if self.db.backend_type == BackendType.POSTGRESQL:
+                    query += " FOR UPDATE"
+                current = conn.execute(query, (entry_id,)).fetchone()
+                if current is None:
+                    return False
+                if pattern is not None or entry_type is not None:
+                    effective_regex = entry_type == "regex" if entry_type is not None else bool(current["is_regex"])
+                    if effective_regex:
+                        effective_pattern = current["key"] if pattern is None else pattern
+                        ChatDictionaryEntry(effective_pattern, "", is_regex=True)
 
                 set_clause = _build_safe_update_clause(updates, _ENTRY_UPDATE_FIELDS)
                 update_entry_sql_template = "UPDATE dictionary_entries SET {set_clause} WHERE id = ?"
@@ -2521,19 +2507,20 @@ class ChatDictionaryService:
                 cursor = conn.execute(update_entry_sql, tuple(params))
 
                 if cursor.rowcount > 0:
-                    if record_snapshot and dictionary_id_for_entry is not None:
+                    if record_snapshot:
                         self._create_dictionary_version_snapshot(
                             conn,
-                            int(dictionary_id_for_entry),
+                            int(current["dictionary_id"]),
                             change_type="entry_update",
                             summary=f"Updated entry {int(entry_id)}",
                         )
-                    conn.commit()
                     logger.info(f"Updated dictionary entry {entry_id}")
                     self._invalidate_cache()
                     return True
                 return False
 
+        except re.error as exc:
+            raise InputError(f"Invalid regex pattern: {exc}") from exc
         except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error updating dictionary entry: {e}")
             raise CharactersRAGDBError(f"Error updating dictionary entry: {e}") from e
