@@ -403,6 +403,10 @@ def _normalize_review_rule(row: dict[str, Any]) -> dict[str, Any]:
 
 def _normalize_notification_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
+    for field in ("created_at", "delivered_at"):
+        timestamp = normalized.get(field)
+        if isinstance(timestamp, datetime):
+            normalized[field] = timestamp.isoformat()
     raw = normalized.get("payload_json")
     try:
         normalized["payload"] = json.loads(raw) if raw else {}
@@ -1293,14 +1297,22 @@ def _ensure_claims_review(principal: AuthPrincipal) -> None:
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
 
 
+def _notification_recipients(principal: AuthPrincipal) -> tuple[str | None, set[str]] | None:
+    """Return allowed recipients, or None when a platform admin can read the entire workspace."""
+    if _principal_has_platform_admin_claims(principal):
+        return None
+    user_id = str(principal.user_id) if principal.user_id is not None else None
+    return user_id, {role for role in (principal.roles or []) if role}
+
+
 def _filter_notifications_for_principal(
     principal: AuthPrincipal,
     rows: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    if _principal_has_platform_admin_claims(principal):
+    recipients = _notification_recipients(principal)
+    if recipients is None:
         return rows
-    allowed_roles = {str(r) for r in (principal.roles or [])}
-    allowed_user = str(principal.user_id) if principal.user_id is not None else ""
+    allowed_user, allowed_roles = recipients
     filtered: list[dict[str, Any]] = []
     for row in rows:
         target_user_id = row.get("target_user_id")
@@ -2038,38 +2050,21 @@ def list_claim_notifications(
         owner_filter=False,
     ) as (target_db, _owner_filter):
         target_user = str(user_id) if user_id is not None else str(current_user.id)
-        if not _principal_has_platform_admin_claims(principal) and target_user_id is not None and str(target_user_id) != str(principal.user_id):
+        recipients = _notification_recipients(principal)
+        if recipients is not None and target_user_id is not None and str(target_user_id) != str(principal.user_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
-        normalized_limit = max(1, int(limit))
-        normalized_offset = max(0, int(offset))
-        filtered: list[dict[str, Any]] = []
-        skipped_visible = 0
-        db_offset = 0
-        batch_size = min(1000, max(50, normalized_limit * 2, normalized_limit + 1))
-        while len(filtered) < normalized_limit:
-            rows = target_db.list_claim_notifications(
-                user_id=target_user,
-                kind=kind,
-                target_user_id=str(target_user_id) if target_user_id is not None else None,
-                target_review_group=str(target_review_group) if target_review_group else None,
-                resource_type=str(resource_type) if resource_type else None,
-                resource_id=str(resource_id) if resource_id else None,
-                delivered=delivered,
-                limit=batch_size,
-                offset=db_offset,
-            )
-            if not rows:
-                break
-            for row in _filter_notifications_for_principal(principal, rows):
-                if skipped_visible < normalized_offset:
-                    skipped_visible += 1
-                    continue
-                filtered.append(row)
-                if len(filtered) >= normalized_limit:
-                    break
-            db_offset += len(rows)
-            if len(rows) < batch_size:
-                break
+        filtered = target_db.list_claim_notifications(
+            user_id=target_user,
+            kind=kind,
+            target_user_id=target_user_id,
+            target_review_group=target_review_group,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            delivered=delivered,
+            visible_to=recipients,
+            limit=limit,
+            offset=offset,
+        )
         return [_normalize_notification_row(row) for row in filtered]
 
 
@@ -2124,36 +2119,21 @@ def claim_notifications_digest(
         owner_filter=False,
     ) as (target_db, _owner_filter):
         target_user = str(user_id) if user_id is not None else str(current_user.id)
-        normalized_limit = max(1, int(limit))
+        normalized_limit = max(1, min(2000, int(limit)))
         normalized_offset = max(0, int(offset))
-        filtered: list[dict[str, Any]] = []
-        skipped_visible = 0
-        db_offset = 0
-        batch_size = min(1000, max(50, normalized_limit * 2, normalized_limit + 1))
-        while len(filtered) <= normalized_limit:
-            rows = target_db.list_claim_notifications(
-                user_id=target_user,
-                kind=kind,
-                target_user_id=str(target_user_id) if target_user_id is not None else None,
-                target_review_group=str(target_review_group) if target_review_group else None,
-                resource_type=str(resource_type) if resource_type else None,
-                resource_id=str(resource_id) if resource_id else None,
-                delivered=delivered,
-                limit=batch_size,
-                offset=db_offset,
-            )
-            if not rows:
-                break
-            for row in _filter_notifications_for_principal(principal, rows):
-                if skipped_visible < normalized_offset:
-                    skipped_visible += 1
-                    continue
-                filtered.append(row)
-                if len(filtered) > normalized_limit:
-                    break
-            db_offset += len(rows)
-            if len(rows) < batch_size:
-                break
+        filtered = target_db.list_claim_notifications(
+            user_id=target_user,
+            kind=kind,
+            target_user_id=target_user_id,
+            target_review_group=target_review_group,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            delivered=delivered,
+            visible_to=_notification_recipients(principal),
+            limit=normalized_limit,
+            offset=normalized_offset,
+            digest_page=True,
+        )
         has_more = len(filtered) > normalized_limit
         counts_by_kind: dict[str, int] = {}
         counts_by_target_user: dict[str, int] = {}

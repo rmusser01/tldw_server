@@ -44,6 +44,7 @@ signals and evidence while an answer is being produced.
 - RAG streaming emits claim overlay events from `rag_unified.py`.
 - Media DB owns persisted claims, FTS, clusters, and review records.
 - Watchlists and monitoring can deliver claim alert notifications.
+- Notification list and digest pages show the newest visible workspace notifications first. Higher IDs come first when timestamps tie. Reviewers see notifications addressed to them or to one of their review groups. Platform administrators can see every notification in the selected workspace. Digest counts and acknowledgments cover the returned page.
 - Embeddings/Chroma support semantic claim clustering and refresh flows.
 
 ## Extension Points
