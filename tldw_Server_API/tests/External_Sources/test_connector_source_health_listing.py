@@ -25,6 +25,14 @@ def seed_jobs():
     ]
 
 
+def _seed_postgres_jobs(dsn: str, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    monkeypatch.setenv("JOBS_DB_URL", dsn)
+    monkeypatch.delenv("JOBS_PG_SKIP_SCHEMA_INIT", raising=False)
+    job_ids = seed_jobs()
+    monkeypatch.setenv("JOBS_PG_SKIP_SCHEMA_INIT", "1")
+    return job_ids
+
+
 async def check_owner_list(db, queries, job_ids, job_queries):
     job_id, foreign_job_id, other_domain_job_id = job_ids
 
@@ -146,10 +154,7 @@ async def test_sqlite_owner_list_query_count(tmp_path, monkeypatch):
 
 @pytest.mark.postgres
 async def test_postgres_owner_list_query_count(pg_temp_db, monkeypatch):
-    monkeypatch.setenv("JOBS_DB_URL", pg_temp_db["dsn"])
-    monkeypatch.delenv("JOBS_PG_SKIP_SCHEMA_INIT", raising=False)
-    job_ids = seed_jobs()
-    monkeypatch.setenv("JOBS_PG_SKIP_SCHEMA_INIT", "1")
+    job_ids = _seed_postgres_jobs(pg_temp_db["dsn"], monkeypatch)
     job_queries = []
     execute = psycopg.Cursor.execute
 
