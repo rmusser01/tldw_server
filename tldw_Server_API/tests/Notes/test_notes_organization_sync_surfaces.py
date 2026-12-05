@@ -1501,3 +1501,210 @@ def test_older_pending_keyword_group_repairs_after_schema_upgrade(tmp_path, monk
         service=service, dataset_id=dataset.dataset_id, mutation_group_id=group
     ).fully_applied
     assert [row["keyword"] for row in db.get_keywords_for_conversation(cid)] == ["legacy"]
+
+
+@pytest.mark.parametrize("mode", ["nested_conflict", "nested_failed", "direct_db_error"])
+def test_recover_conversation_update_contains_nested_conflict_and_failure(tmp_path, monkeypatch, mode):
+    from tldw_Server_API.app.core.Notes.organization_capture import conversation_keyword_update
+    from tldw_Server_API.app.core.Sync.v2.materializers.notes_organization import NotesOrganizationMaterializer
+    from tldw_Server_API.app.core.Sync.v2.models import SyncObjectState
+    from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
+        SyncServerOriginBatchMaterializationError,
+        resume_server_origin_mutation_group,
+    )
+
+    db, store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    cid = _conversation(db, service)
+    version = db.get_conversation_by_id(cid)["version"]
+    dataset = store.list_datasets_for_user("user-1")[0]
+
+    with _failed_store_commit(monkeypatch, db, "transaction"):
+        with pytest.raises(RuntimeError, match="injected store commit failure"):
+            with conversation_keyword_update(
+                db,
+                cid,
+                {"state": "resolved"},
+                version,
+                ["new"],
+                owner_user_id="user-1",
+                source="chat-api",
+            ):
+                pass
+
+    envelopes = [
+        e for e in store.list_envelopes_after(dataset.dataset_id, 0, limit=100) if e.domain.startswith("notes.")
+    ]
+    assert len(envelopes) == 2
+    keyword_env, link_env = envelopes
+    group_id = keyword_env.mutation_group_id
+
+    if mode == "nested_conflict":
+        store.upsert_object_state(
+            SyncObjectState(
+                dataset_id=dataset.dataset_id,
+                domain=link_env.domain,
+                object_id=link_env.object_id,
+                object_revision=9,
+                object_hash="f" * 64,
+                latest_server_cursor=999,
+                deleted=False,
+            )
+        )
+    elif mode == "nested_failed":
+        with db.transaction() as conn:
+            conn.execute(
+                "CREATE TRIGGER fail_recovery_link BEFORE INSERT ON conversation_keywords "
+                "BEGIN SELECT RAISE(ABORT, 'nested link failure'); END"
+            )
+    else:
+        with db.transaction() as conn:
+            conn.execute(
+                "CREATE TRIGGER fail_recovery_conv BEFORE UPDATE ON conversations "
+                "BEGIN SELECT RAISE(ABORT, 'transient conversation failure'); END"
+            )
+
+    materializer = NotesOrganizationMaterializer(note_db=db, domain=keyword_env.domain)
+    with store.materialization_guard(envelopes) as guarded_store:
+        result = materializer.apply(keyword_env, store=guarded_store)
+
+    expected_status = "conflict" if mode == "nested_conflict" else "failed"
+    expected_code = "whole_object_conflict" if mode == "nested_conflict" else "notes_organization_projection_failed"
+    assert result.status == expected_status
+    assert result.error_code == expected_code
+    if mode == "nested_conflict":
+        assert result.conflict_type == "whole_object_conflict"
+    else:
+        assert result.message
+
+    refreshed = store.list_mutation_group(dataset.dataset_id, group_id)
+    assert refreshed[0].apply_status == expected_status
+    assert refreshed[0].apply_error_code == expected_code
+    assert refreshed[1].apply_status == "pending"
+    assert db.get_conversation_by_id(cid)["version"] == version
+    assert db.get_conversation_by_id(cid)["state"] != "resolved"
+    assert db.get_keywords_for_conversation(cid) == []
+
+    if mode == "nested_conflict":
+        with pytest.raises(SyncServerOriginBatchMaterializationError) as exc_info:
+            resume_server_origin_mutation_group(
+                service=service, dataset_id=dataset.dataset_id, mutation_group_id=group_id
+            )
+        assert exc_info.value.retryable is False
+        repair = service.repair(user_id="user-1", dataset_id=dataset.dataset_id, domains=["notes.keyword"])
+        assert repair.conflict_count >= 1
+    else:
+        repair = service.repair(user_id="user-1", dataset_id=dataset.dataset_id, domains=["notes.keyword"])
+        assert repair.failed_count >= 1
+
+
+def test_insert_envelopes_atomic_rolls_back_partial_writes_with_outer_connection_savepoint(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+    from tldw_Server_API.app.core.Sync.v2.models import DEFAULT_M1_ENCRYPTION_POLICY, SyncEnvelopeCreate
+    from tldw_Server_API.app.core.Sync.v2.mutation_group_validation import mutation_group_plan_hash
+    from tldw_Server_API.app.core.Sync.v2.server_origin import SERVER_ORIGIN_DEVICE_ID, canonical_payload_hash
+
+    _, store, _ = build_ready_notes_sync_stack(tmp_path)
+    dataset = store.list_datasets_for_user("user-1")[0]
+    group_id = f"grp-{uuid4()}"
+
+    payloads = [
+        {"sync_id": str(uuid4()), "keyword": "alpha", "collection_id": None, "deleted": False},
+        {"sync_id": str(uuid4()), "keyword": "beta", "collection_id": None, "deleted": False},
+    ]
+    hashes = [canonical_payload_hash(payload) for payload in payloads]
+    draft_plan = [
+        SyncEnvelopeCreate(
+            dataset_id=dataset.dataset_id,
+            client_envelope_id=f"{group_id}:{index}",
+            domain="notes.keyword",
+            operation="upsert",
+            object_id=payloads[index]["sync_id"],
+            device_id=SERVER_ORIGIN_DEVICE_ID,
+            object_revision=1,
+            schema_version=1,
+            adapter_version=1,
+            payload=payloads[index],
+            payload_hash=hashes[index][0],
+            payload_size_bytes=hashes[index][1],
+            deleted=False,
+            encryption_metadata={"policy": DEFAULT_M1_ENCRYPTION_POLICY},
+            routing_metadata={"origin": "server"},
+            mutation_group_id=group_id,
+            mutation_step=index,
+            mutation_step_count=2,
+            mutation_plan_hash="0" * 64,
+        )
+        for index in range(2)
+    ]
+    plan_hash = mutation_group_plan_hash(draft_plan)
+    plan = [replace(item, mutation_plan_hash=plan_hash) for item in draft_plan]
+
+    class _FakePgUniqueError(Exception):
+        sqlstate = "23505"
+        diag = SimpleNamespace(constraint_name="uq_sync_envelopes_dataset_mutation_group_step")
+
+    real_insert = store.db._insert_envelope_in_transaction
+    real_list_rows = store.db._list_mutation_group_rows
+    events: list[str] = []
+
+    def fail_on_second_step(envelope, *, connection=None):
+        if envelope.mutation_step == 1:
+            events.append("raise_unique_step_1")
+            raise BackendDatabaseError("duplicate mutation step") from _FakePgUniqueError()
+        return real_insert(envelope, connection=connection)
+
+    def trace_list_rows(dataset_id, mutation_group_id, *, connection=None):
+        rows = real_list_rows(dataset_id, mutation_group_id, connection=connection)
+        if "raise_unique_step_1" in events:
+            events.append(f"recovery_lookup_rows={len(rows)}")
+        return rows
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.db, "_insert_envelope_in_transaction", fail_on_second_step)
+        patch.setattr(store.db, "_list_mutation_group_rows", trace_list_rows)
+
+        with store.db.backend.transaction() as outer_conn:
+            outer_conn.set_trace_callback(
+                lambda sql: events.append(sql.strip()) if "SAVEPOINT" in sql.upper() else None
+            )
+            try:
+                store.db.put_conversation_keyword_intent(
+                    dataset.dataset_id, "outer-marker", {"ok": True}, connection=outer_conn
+                )
+                with pytest.raises(BackendDatabaseError, match="duplicate mutation step"):
+                    store.db.insert_envelopes_atomic(plan, connection=outer_conn)
+                # Step 0 must be rolled back via SAVEPOINT without rolling back the outer transaction.
+                assert real_list_rows(dataset.dataset_id, group_id, connection=outer_conn) == []
+                assert store.db.get_conversation_keyword_intent(
+                    dataset.dataset_id, "outer-marker", connection=outer_conn
+                ) == {"ok": True}
+            finally:
+                outer_conn.set_trace_callback(None)
+
+    assert events == [
+        "SAVEPOINT sync_insert_envelopes_atomic",
+        "raise_unique_step_1",
+        "ROLLBACK TO SAVEPOINT sync_insert_envelopes_atomic",
+        "RELEASE SAVEPOINT sync_insert_envelopes_atomic",
+        "recovery_lookup_rows=0",
+    ]
+    assert store.list_mutation_group(dataset.dataset_id, group_id) == []
+    assert store.get_conversation_keyword_intent(dataset.dataset_id, "outer-marker") == {"ok": True}
+
+    # Verify a subsequent successful outer-connection insert releases the savepoint and commits cleanly.
+    success_events: list[str] = []
+    with store.db.backend.transaction() as outer_conn:
+        outer_conn.set_trace_callback(
+            lambda sql: success_events.append(sql.strip()) if "SAVEPOINT" in sql.upper() else None
+        )
+        try:
+            inserted = store.db.insert_envelopes_atomic(plan, connection=outer_conn)
+        finally:
+            outer_conn.set_trace_callback(None)
+    assert len(inserted) == 2
+    assert success_events == [
+        "SAVEPOINT sync_insert_envelopes_atomic",
+        "RELEASE SAVEPOINT sync_insert_envelopes_atomic",
+    ]
+    assert len(store.list_mutation_group(dataset.dataset_id, group_id)) == 2
