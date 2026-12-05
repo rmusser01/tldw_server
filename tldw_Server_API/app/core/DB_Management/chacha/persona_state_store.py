@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.chacha import exemplar_normalization
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Persona.buddy import (
     normalize_persona_buddy_overlay_preferences,
     resolve_persona_buddy_profile,
@@ -31,6 +32,14 @@ from tldw_Server_API.app.core.Persona.visual_candidate_provenance import (
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
+
+_ExemplarResult = TypeVar("_ExemplarResult")
+_EXEMPLAR_INSERT = (
+    "INSERT INTO persona_exemplars("
+    "id, persona_id, user_id, kind, content, tone, scenario_tags_json, capability_tags_json, "
+    "priority, enabled, source_type, source_ref, notes, created_at, last_modified, deleted, version"
+    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
 
 _UNSET = object()
 _SEALED_VISUAL_PACK_STATUSES = frozenset({"active", "archived"})
@@ -1362,6 +1371,16 @@ class PersonaStateStore:
         if not user_id:
             raise InputError("user_id is required for persona exemplar creation.")  # noqa: TRY003
 
+        params = self._exemplar_insert_params(exemplar_data, persona_id=persona_id, user_id=user_id)
+        with self.transaction() as conn:
+            self._require_active_persona_profile_owner(conn, persona_id=persona_id, user_id=user_id)
+            conn.execute(_EXEMPLAR_INSERT, params)
+        return params[0]
+
+    def _exemplar_insert_params(
+        self, exemplar_data: dict[str, Any], *, persona_id: str, user_id: str
+    ) -> tuple[Any, ...]:
+        """Prepare a single row using the authoritative owner and persona."""
         kind = self._normalize_exemplar_enum(
             exemplar_data.get("kind"),
             allowed=self._ALLOWED_PERSONA_EXEMPLAR_KINDS,
@@ -1399,37 +1418,73 @@ class PersonaStateStore:
         bool_cast = bool if self.backend_type == BackendType.POSTGRESQL else int
         deleted = self._normalize_deleted_input(exemplar_data.get("deleted", False))
         version = self._parse_version_input(exemplar_data.get("version", 1))
+        return (
+            exemplar_id,
+            persona_id,
+            user_id,
+            kind,
+            content,
+            tone,
+            self._ensure_json_string(scenario_tags) or "[]",
+            self._ensure_json_string(capability_tags) or "[]",
+            priority,
+            bool_cast(enabled),
+            source_type,
+            source_ref,
+            notes,
+            exemplar_data.get("created_at") or now,
+            exemplar_data.get("last_modified") or now,
+            bool_cast(deleted),
+            version,
+        )
 
-        with self.transaction() as conn:
-            self._require_active_persona_profile_owner(conn, persona_id=persona_id, user_id=user_id)
-            query = (
-                "INSERT INTO persona_exemplars("
-                "id, persona_id, user_id, kind, content, tone, scenario_tags_json, capability_tags_json, "
-                "priority, enabled, source_type, source_ref, notes, created_at, last_modified, deleted, version"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            )
-            params = (
-                exemplar_id,
-                persona_id,
-                user_id,
-                kind,
-                content,
-                tone,
-                self._ensure_json_string(scenario_tags) or "[]",
-                self._ensure_json_string(capability_tags) or "[]",
-                priority,
-                bool_cast(enabled),
-                source_type,
-                source_ref,
-                notes,
-                exemplar_data.get("created_at") or now,
-                exemplar_data.get("last_modified") or now,
-                bool_cast(deleted),
-                version,
-            )
-            prepared_query, prepared_params = self._prepare_backend_statement(query, params)
-            conn.execute(prepared_query, prepared_params or ())
-        return exemplar_id
+    def import_persona_exemplars(
+        self,
+        *,
+        persona_id: str,
+        user_id: str,
+        candidates: list[dict[str, Any]],
+        project: Callable[[dict[str, Any]], _ExemplarResult] | None = None,
+    ) -> list[dict[str, Any]] | list[_ExemplarResult] | None:
+        """Return an ordered batch, or None for an unavailable profile.
+
+        Build any requested result projection before committing so an unreadable
+        draft also rolls back its siblings.
+        """
+        if len(candidates) > 10:
+            raise InputError("A transcript import accepts at most ten exemplars.")  # noqa: TRY003
+        owner_query = "SELECT id FROM persona_profiles WHERE id = ? AND user_id = ? AND deleted = FALSE"
+        if self.backend_type == BackendType.POSTGRESQL:
+            owner_query += " FOR SHARE"
+        try:
+            with self.savepoint_transaction() as conn:
+                if not conn.execute(owner_query, (persona_id, user_id)).fetchone():
+                    return None
+                if not candidates:
+                    return []
+                params = [
+                    self._exemplar_insert_params(candidate, persona_id=persona_id, user_id=user_id)
+                    for candidate in candidates
+                ]
+                conn.executemany(_EXEMPLAR_INSERT, params)
+                ids = [row[0] for row in params]
+                placeholders = ", ".join("?" for _ in ids)
+                rows = conn.execute(
+                    "SELECT * FROM persona_exemplars WHERE persona_id = ? AND user_id = ? "  # nosec B608
+                    f"AND deleted = FALSE AND id IN ({placeholders})",
+                    (persona_id, user_id, *ids),
+                ).fetchall()
+                by_id = {}
+                for row in rows:
+                    exemplar = self._persona_exemplar_row_to_dict(row)
+                    if exemplar is not None:
+                        by_id[exemplar["id"]] = exemplar
+                if len(by_id) != len(ids):
+                    raise NotFoundError("Failed to load imported persona exemplar")  # noqa: TRY003
+                ordered = [by_id[exemplar_id] for exemplar_id in ids]
+                return [project(row) for row in ordered] if project is not None else ordered
+        except (sqlite3.Error, BackendDatabaseError) as exc:
+            raise CharactersRAGDBError("Failed to import persona exemplars") from exc  # noqa: TRY003
 
     def get_persona_exemplar(
         self,
@@ -1484,7 +1539,7 @@ class PersonaStateStore:
                 ON pp.id = pe.persona_id
                AND pp.user_id = pe.user_id
              WHERE pe.user_id = ?
-               AND (? IS NULL OR pe.persona_id = ?)
+               AND (CAST(? AS TEXT) IS NULL OR pe.persona_id = ?)
                AND (? OR pe.enabled = 1)
                AND (? OR pe.deleted = 0)
                AND (? OR pp.deleted = FALSE)

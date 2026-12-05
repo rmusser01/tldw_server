@@ -152,6 +152,7 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 from tldw_Server_API.app.core.AuthNZ.websocket_session_auth import cookie_websocket_rejection_code
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.Notes_Graph.semantic_publication import run_quiescent_operation
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -5250,36 +5251,24 @@ async def import_persona_exemplars(
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
-        await _get_persona_profile_or_404(
-            db,
-            persona_id=persona_id,
-            user_id=user_id,
-            include_deleted=False,
-        )
         candidate_rows = build_transcript_exemplar_candidates(
             transcript=payload.transcript,
             source_ref=payload.source_ref,
             notes=payload.notes,
             max_candidates=payload.max_candidates,
         )
-        created: list[PersonaExemplarResponse] = []
-        for candidate in candidate_rows:
-            create_data = dict(candidate)
-            create_data["persona_id"] = persona_id
-            create_data["user_id"] = user_id
-            exemplar_id = await _run_persona_db_call(db.create_persona_exemplar, create_data)
-            exemplar = await _run_persona_db_call(
-                db.get_persona_exemplar,
-                exemplar_id=exemplar_id,
-                persona_id=persona_id,
-                user_id=user_id,
-                include_disabled=True,
-                include_deleted=False,
-            )
-            if exemplar is None:
-                raise HTTPException(status_code=500, detail="Failed to load imported persona exemplar")
-            created.append(_persona_exemplar_to_response(exemplar))
-        return created
+        exemplars = await _run_persona_db_call(
+            db.import_persona_exemplars,
+            persona_id=persona_id,
+            user_id=user_id,
+            candidates=candidate_rows,
+            project=_persona_exemplar_to_response,
+        )
+        if exemplars is None:
+            raise HTTPException(status_code=404, detail="Persona profile not found")
+        return exemplars
+    except NotFoundError as exc:
+        raise HTTPException(status_code=500, detail="Failed to load imported persona exemplar") from exc
     except HTTPException:
         raise
     except (InputError, ConflictError, CharactersRAGDBError, ValueError) as exc:

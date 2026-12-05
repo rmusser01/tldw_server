@@ -47,7 +47,7 @@ import sys  # noqa: E402
 import tempfile  # noqa: E402
 import threading  # noqa: E402
 import uuid  # noqa: E402
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from configparser import ConfigParser  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 from functools import cached_property, wraps  # noqa: E402
@@ -2577,6 +2577,20 @@ class CharactersRAGDB:
         if self.backend_type == BackendType.SQLITE:
             return TransactionContextManager(self)
         return BackendManagedTransaction(self, preserve_existing=preserve_existing)
+
+    @contextlib.contextmanager
+    def savepoint_transaction(self) -> Iterator[Any]:
+        """Keep one compound operation atomic, including within a caller-owned transaction."""
+        with self.transaction(preserve_existing=True) as conn:
+            conn.execute("SAVEPOINT chacha_compound_write")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT chacha_compound_write")
+                conn.execute("RELEASE SAVEPOINT chacha_compound_write")
+                raise
+            else:
+                conn.execute("RELEASE SAVEPOINT chacha_compound_write")
 
     # --- Schema Initialization and Migration ---
     @classmethod
@@ -12198,6 +12212,7 @@ for _persona_state_store_method in (
     "_require_active_persona_profile_owner",
     "_normalize_persona_exemplar_tone",
     "create_persona_exemplar",
+    "import_persona_exemplars",
     "get_persona_exemplar",
     "list_persona_exemplars",
     "update_persona_exemplar",
