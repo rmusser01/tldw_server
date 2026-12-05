@@ -17,6 +17,7 @@ import {
   decodeChatErrorPayload,
   type ChatErrorPayload
 } from "@/utils/chat-error-message"
+import { formatChatErrorActionText } from "@/utils/chat-error-copy"
 import { buildChatTextClass } from "@/utils/chat-style"
 import {
   resolveAvatarColumnAlignment,
@@ -317,12 +318,7 @@ export function useMessageState(props: MessageStateProps) {
 
   // ── Derived: error state ──────────────────────────────────────────────────
   const errorPayload = decodeChatErrorPayload(props.message)
-  const errorFriendlyText = React.useMemo(() => {
-    if (!errorPayload) return null
-    return [errorPayload.summary, errorPayload.hint, errorPayload.detail]
-      .filter(Boolean)
-      .join("\n")
-  }, [errorPayload])
+  const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload) : null
 
   // ── Derived: usage / cost ─────────────────────────────────────────────────
   const messageUsage = React.useMemo(

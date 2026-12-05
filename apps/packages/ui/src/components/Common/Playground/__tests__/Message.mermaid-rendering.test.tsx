@@ -568,6 +568,25 @@ describe("TASK-13274 actual streaming reasoning disclosure", () => {
     const actual = await vi.importActual<typeof import("@/libs/reasoning")>("@/libs/reasoning")
     parseReasoningMock.mockImplementation(actual.parseReasoning)
   })
+
+  it("nests both the reply and the expanded reasoning inside a transcript turn", async () => {
+    const thought = "# Reasoning outline"
+    const answer = "# Reply outline"
+    render(
+      <PlaygroundMessage
+        {...baseProps}
+        dynamicUISurface="web-chat"
+        message={`<think>${thought}</think>${answer}`}
+        openReasoning
+      />
+    )
+
+    await waitFor(() => {
+      for (const message of [thought, answer]) {
+        expect(markdownCalls).toContainEqual(expect.objectContaining({ message, nestHeadings: true }))
+      }
+    })
+  })
   afterEach(() => { reasoningPresentation.actual = false })
 
   it("shows Thinking before the first answer with actual Collapse closed by default", async () => {

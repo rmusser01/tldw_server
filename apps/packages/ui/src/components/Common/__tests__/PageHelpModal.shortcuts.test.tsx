@@ -278,6 +278,7 @@ describe("PageHelpModal shortcuts", () => {
       "Toggle Quick Chat Helper",
       "Go to Sources",
       "Search this conversation",
+      "Previous or next message (focus Chat messages)",
       "Open mode launcher",
       "Switch model"
     ])
@@ -294,6 +295,18 @@ describe("PageHelpModal shortcuts", () => {
     act(() => window.dispatchEvent(new CustomEvent("tldw:open-shortcuts-modal")))
     const dialog = await screen.findByRole("dialog", { name: "Page Help" })
     expect(within(dialog).getByText("Switch model")).toBeVisible()
+  })
+
+  it("documents Alt+Up and Alt+Down for navigating the focused chat transcript", async () => {
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <PageHelpModalHost />
+      </MemoryRouter>
+    )
+    act(() => window.dispatchEvent(new CustomEvent("tldw:open-shortcuts-modal")))
+    const dialog = await screen.findByRole("dialog", { name: "Page Help" })
+    const label = within(dialog).getByText("Previous or next message (focus Chat messages)")
+    expect(within(label.parentElement!).getByText("Alt + ↑ / ↓")).toBeVisible()
   })
 
   it("omits sidebar and Quick Chat commands when their hosts are unavailable", async () => {

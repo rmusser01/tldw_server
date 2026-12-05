@@ -1,6 +1,6 @@
 import {
-  enforceChatRichHtmlImagePolicy,
   normalizeChatRichTextMode,
+  prepareChatRichHtmlForDisplay,
   preprocessStCompatMarkdown,
   renderStCompatMarkdownToHtml,
   sanitizeChatRichHtml
@@ -42,7 +42,7 @@ describe("chat rich text utilities", () => {
     const html =
       '<p><img src="https://example.com/remote.png" alt="remote" /><img src="data:image/png;base64,AAAA" alt="inline" /></p>'
 
-    const blocked = enforceChatRichHtmlImagePolicy(html, false)
+    const blocked = prepareChatRichHtmlForDisplay(html, false)
 
     expect(blocked).toContain("external image blocked")
     expect(blocked).toContain('href="https://example.com/remote.png"')
