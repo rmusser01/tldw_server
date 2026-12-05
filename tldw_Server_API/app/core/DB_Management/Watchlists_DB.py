@@ -51,7 +51,7 @@ from collections.abc import Generator, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, NoReturn
 
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.config import load_comprehensive_config
@@ -509,6 +509,8 @@ _WATCHLISTS_REQUIRED_TABLES = (
     "feed_websub_subscriptions",
     "deleted_jobs",
 )
+_SAVED_VIEW_DEFAULT_INDEX = "ux_watchlist_item_saved_views_default"
+_OUTPUT_PRESET_DEFAULT_INDEX = "ux_watchlist_output_presets_default"
 
 # Complete read/write dependencies of published-cluster Watchlists evaluation,
 # including the notification insert's readback (not the generic startup sentinel).
@@ -658,20 +660,22 @@ class WatchlistsDatabase:
         table, so a database holding only part of the schema is rebuilt instead
         of being accepted. ``deleted_jobs`` is the last table the routine
         creates, which makes it the strongest single signal that a previous run
-        got all the way through.
+        got all the way through. The default indexes distinguish older databases
+        that already contained all the tables.
 
         Failures propagate to :func:`ensure_once`, which logs them and rebuilds.
         """
+        required_names = (*_WATCHLISTS_REQUIRED_TABLES, _SAVED_VIEW_DEFAULT_INDEX, _OUTPUT_PRESET_DEFAULT_INDEX)
         rows = self._backend.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?)",
-            _WATCHLISTS_REQUIRED_TABLES,
+            "SELECT name FROM sqlite_master WHERE (type='table' AND name IN "
+            "(?, ?, ?, ?, ?, ?)) OR (type='index' AND name IN (?, ?))",
+            required_names,
         )
         # QueryResult yields dict rows, so the column has to be named:
         # row[0] raises KeyError, which ensure_once() swallows as "absent"
         # and then replays the whole schema on every single call.
         found = {row["name"] for row in rows}
-        return found.issuperset(_WATCHLISTS_REQUIRED_TABLES)
+        return found.issuperset(required_names)
 
     def _ensure_schema_deduplicated(self) -> None:
         """Ensure the schema, going through the process-wide memo when possible.
@@ -1611,6 +1615,53 @@ class WatchlistsDatabase:
                     "ALTER TABLE scraped_items ADD COLUMN queued_for_briefing INTEGER NOT NULL DEFAULT 0",
                     (),
                 )
+        self._ensure_preference_default_indexes()
+
+    def _ensure_preference_default_indexes(self) -> None:
+        """Keep the first listed historical default per scope and enforce that choice on future writes."""
+        backend = self.backend
+        postgres = backend.backend_type == BackendType.POSTGRESQL
+        lookup = (
+            "SELECT indexname AS name FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN (?, ?)"
+            if postgres
+            else "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)"
+        )
+        found = {
+            row["name"] for row in backend.execute(lookup, (_SAVED_VIEW_DEFAULT_INDEX, _OUTPUT_PRESET_DEFAULT_INDEX))
+        }
+        if len(found) == 2:
+            return
+        with backend.transaction() as conn:
+            if postgres:
+                backend.execute(
+                    "LOCK TABLE watchlist_item_saved_views, watchlist_output_presets IN SHARE ROW EXCLUSIVE MODE",
+                    connection=conn,
+                )
+            for table, scope, index in (
+                ("watchlist_item_saved_views", "user_id, watchlist_id", _SAVED_VIEW_DEFAULT_INDEX),
+                ("watchlist_output_presets", "user_id", _OUTPUT_PRESET_DEFAULT_INDEX),
+            ):
+                if index in found:
+                    continue
+                # Only the fixed identifiers above are interpolated. Repair changes no timestamps.
+                backend.execute(
+                    f"""
+                    UPDATE {table} SET is_default = ? WHERE id IN (
+                        SELECT id FROM (
+                            SELECT id, ROW_NUMBER() OVER (
+                                PARTITION BY {scope} ORDER BY updated_at DESC, id DESC
+                            ) AS position FROM {table} WHERE is_default <> 0
+                        ) AS ranked WHERE position > 1
+                    )
+                    """,  # nosec B608
+                    (0,),
+                    connection=conn,
+                )
+                backend.execute(
+                    f"CREATE UNIQUE INDEX IF NOT EXISTS {index} ON {table} ({scope}) WHERE is_default <> 0",
+                    connection=conn,
+                )
+
     def _restore_expires_at(self, undo_window_seconds: int) -> str:
         seconds = max(1, int(undo_window_seconds))
         return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
@@ -4330,6 +4381,31 @@ class WatchlistsDatabase:
                 normalized[key] = str(value)
         return normalized
 
+    def _demote_preference_default(
+        self, conn: Any, *, updated_at: str, watchlist_id: int | None = None, except_id: int | None = None
+    ) -> None:
+        """Serialize a replacement even when its owner or watchlist has no default yet."""
+        params: list[Any] = [0, updated_at, self.user_id]
+        if watchlist_id is None:
+            lock_key = f"watchlists:output-preset:{self.user_id}"
+            query = "UPDATE watchlist_output_presets SET is_default = ?, updated_at = ? WHERE user_id = ?"
+        else:
+            lock_key = f"watchlists:saved-view:{self.user_id}:{watchlist_id}"
+            query = (
+                "UPDATE watchlist_item_saved_views SET is_default = ?, updated_at = ? "
+                "WHERE user_id = ? AND watchlist_id = ?"
+            )
+            params.append(watchlist_id)
+        # SQLite's write transaction already holds BEGIN IMMEDIATE. A PostgreSQL
+        # row lock alone cannot serialize two setters when the scope is empty.
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            self.backend.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (lock_key,), connection=conn)
+        query += " AND is_default <> 0"
+        if except_id is not None:
+            query += " AND id <> ?"
+            params.append(except_id)
+        self.backend.execute(query, tuple(params), connection=conn)
+
     def create_item_saved_view(
         self,
         *,
@@ -4348,34 +4424,35 @@ class WatchlistsDatabase:
             allow_smart_filter=True,
         )
         now = _utcnow_iso()
-        if is_default:
-            self.backend.execute(
-                "UPDATE watchlist_item_saved_views SET is_default = 0, updated_at = ? WHERE user_id = ? AND watchlist_id = ?",
-                (now, self.user_id, int(watchlist_id)),
+        with self.transaction() as conn:
+            if is_default:
+                self._demote_preference_default(conn, watchlist_id=int(watchlist_id), updated_at=now)
+            res = self._execute_insert(
+                """
+                INSERT INTO watchlist_item_saved_views
+                    (user_id, watchlist_id, name, filters_json, sort, is_default, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self.user_id,
+                    int(watchlist_id),
+                    clean_name,
+                    json.dumps(clean_filters, sort_keys=True),
+                    clean_sort,
+                    1 if is_default else 0,
+                    now,
+                    now,
+                ),
+                connection=conn,
             )
-        res = self._execute_insert(
-            """
-            INSERT INTO watchlist_item_saved_views
-                (user_id, watchlist_id, name, filters_json, sort, is_default, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                self.user_id,
-                int(watchlist_id),
-                clean_name,
-                json.dumps(clean_filters, sort_keys=True),
-                clean_sort,
-                1 if is_default else 0,
-                now,
-                now,
-            ),
-        )
-        view_id = self._extract_lastrowid(res)
-        if not view_id:
-            raise RuntimeError("failed_to_create_item_saved_view")
-        return self.get_item_saved_view(view_id=int(view_id), watchlist_id=int(watchlist_id))
+            view_id = self._extract_lastrowid(res)
+            if not view_id:
+                raise RuntimeError("failed_to_create_item_saved_view")
+            return self.get_item_saved_view(view_id=view_id, watchlist_id=int(watchlist_id), connection=conn)
 
-    def get_item_saved_view(self, *, view_id: int, watchlist_id: int) -> WatchlistItemSavedViewRow:
+    def get_item_saved_view(
+        self, *, view_id: int, watchlist_id: int, connection: Any | None = None
+    ) -> WatchlistItemSavedViewRow:
         row = self.backend.execute(
             """
             SELECT id, user_id, watchlist_id, name, filters_json, sort, is_default, created_at, updated_at
@@ -4383,6 +4460,7 @@ class WatchlistsDatabase:
             WHERE id = ? AND user_id = ? AND watchlist_id = ?
             """,
             (int(view_id), self.user_id, int(watchlist_id)),
+            connection=connection,
         ).first
         if not row:
             raise KeyError("item_saved_view_not_found")
@@ -4427,34 +4505,31 @@ class WatchlistsDatabase:
         if "sort" in fields and fields["sort"] is not None:
             sets.append("sort = ?")
             params.append(self._validate_item_sort(str(fields["sort"])))
-        if "is_default" in fields and fields["is_default"] is not None:
-            is_default = bool(fields["is_default"])
-            if is_default:
-                now = _utcnow_iso()
-                self.backend.execute(
-                    """
-                    UPDATE watchlist_item_saved_views
-                    SET is_default = 0, updated_at = ?
-                    WHERE user_id = ? AND watchlist_id = ? AND id != ?
-                    """,
-                    (now, self.user_id, int(watchlist_id), int(view_id)),
-                )
+        make_default = bool(fields.get("is_default"))
+        if fields.get("is_default") is not None:
             sets.append("is_default = ?")
-            params.append(1 if is_default else 0)
+            params.append(int(make_default))
         if not sets:
             return current
+        now = _utcnow_iso()
         sets.append("updated_at = ?")
-        params.append(_utcnow_iso())
+        params.append(now)
         params.extend([int(view_id), self.user_id, int(watchlist_id)])
-        self.backend.execute(
-            f"""
-            UPDATE watchlist_item_saved_views
-            SET {', '.join(sets)}
-            WHERE id = ? AND user_id = ? AND watchlist_id = ?
-            """,  # nosec B608
-            tuple(params),
-        )
-        return self.get_item_saved_view(view_id=int(view_id), watchlist_id=int(watchlist_id))
+        with self.transaction() as conn:
+            if make_default:
+                self._demote_preference_default(
+                    conn, watchlist_id=int(watchlist_id), except_id=int(view_id), updated_at=now
+                )
+            self.backend.execute(
+                f"""
+                UPDATE watchlist_item_saved_views
+                SET {', '.join(sets)}
+                WHERE id = ? AND user_id = ? AND watchlist_id = ?
+                """,  # nosec B608
+                tuple(params),
+                connection=conn,
+            )
+            return self.get_item_saved_view(view_id=int(view_id), watchlist_id=int(watchlist_id), connection=conn)
 
     def delete_item_saved_view(self, *, view_id: int, watchlist_id: int) -> bool:
         result = self.backend.execute(
@@ -4520,7 +4595,7 @@ class WatchlistsDatabase:
 
     def _raise_output_preset_constraint_error(
         self, exc: _DatabaseError, *, name: str | None, exclude_id: int | None = None
-    ) -> None:
+    ) -> NoReturn:
         if isinstance(exc, UniqueConstraintError) and name is not None:
             try:
                 self._check_output_preset_name_available(name=name, exclude_id=exclude_id)
@@ -4544,11 +4619,7 @@ class WatchlistsDatabase:
         try:
             with self.transaction() as conn:
                 if is_default:
-                    self.backend.execute(
-                        "UPDATE watchlist_output_presets SET is_default = ?, updated_at = ? WHERE user_id = ?",
-                        (0, now, self.user_id),
-                        connection=conn,
-                    )
+                    self._demote_preference_default(conn, updated_at=now)
                 res = self._execute_insert(
                     """
                     INSERT INTO watchlist_output_presets
@@ -4566,14 +4637,14 @@ class WatchlistsDatabase:
                     ),
                     connection=conn,
                 )
+                preset_id = self._extract_lastrowid(res)
+                if not preset_id:
+                    raise RuntimeError("failed_to_create_output_preset")
+                return self.get_output_preset(preset_id=preset_id, connection=conn)
         except _DatabaseError as exc:
             self._raise_output_preset_constraint_error(exc, name=clean_name)
-        preset_id = self._extract_lastrowid(res)
-        if not preset_id:
-            raise RuntimeError("failed_to_create_output_preset")
-        return self.get_output_preset(preset_id=int(preset_id))
 
-    def get_output_preset(self, *, preset_id: int) -> WatchlistOutputPresetRow:
+    def get_output_preset(self, *, preset_id: int, connection: Any | None = None) -> WatchlistOutputPresetRow:
         row = self.backend.execute(
             """
             SELECT id, user_id, name, description, output_prefs_json, is_default, created_at, updated_at
@@ -4581,6 +4652,7 @@ class WatchlistsDatabase:
             WHERE id = ? AND user_id = ?
             """,
             (int(preset_id), self.user_id),
+            connection=connection,
         ).first
         if not row:
             raise KeyError("output_preset_not_found")
@@ -4629,21 +4701,14 @@ class WatchlistsDatabase:
             params.append(1 if make_default else 0)
         if not sets:
             return current
+        now = _utcnow_iso()
         sets.append("updated_at = ?")
-        params.append(_utcnow_iso())
+        params.append(now)
         params.extend([int(preset_id), self.user_id])
         try:
             with self.transaction() as conn:
                 if make_default:
-                    self.backend.execute(
-                        """
-                        UPDATE watchlist_output_presets
-                        SET is_default = ?, updated_at = ?
-                        WHERE user_id = ? AND id != ?
-                        """,
-                        (0, _utcnow_iso(), self.user_id, int(preset_id)),
-                        connection=conn,
-                    )
+                    self._demote_preference_default(conn, except_id=int(preset_id), updated_at=now)
                 self.backend.execute(
                     f"""
                     UPDATE watchlist_output_presets
@@ -4653,9 +4718,9 @@ class WatchlistsDatabase:
                     tuple(params),
                     connection=conn,
                 )
+                return self.get_output_preset(preset_id=int(preset_id), connection=conn)
         except _DatabaseError as exc:
             self._raise_output_preset_constraint_error(exc, name=clean_name, exclude_id=int(preset_id))
-        return self.get_output_preset(preset_id=int(preset_id))
 
     def delete_output_preset(self, *, preset_id: int) -> bool:
         result = self.backend.execute(
