@@ -189,6 +189,19 @@ def _serialize(parser: configparser.ConfigParser) -> str:
     return output.getvalue()
 
 
+def _validate_ini_changes(changes: Sections) -> None:
+    for section_name, options in changes.items():
+        if not section_name.strip() or any(ch in section_name for ch in "\r\n]"):
+            raise ConfigProfileInputError("Invalid INI section or value")
+        for option_name in options:
+            if not option_name.strip() or any(ch in option_name for ch in "\r\n=:"):
+                raise ConfigProfileInputError("Invalid INI section or value")
+    try:
+        configparser.ConfigParser().read_dict(changes)
+    except (ValueError, configparser.Error):
+        raise ConfigProfileInputError("Invalid INI section or value") from None
+
+
 @contextmanager
 def _locked_profiles() -> Iterator[tuple[Path, dict[str, dict[str, Any]]]]:
     path = Path(_PROFILES_FILE)
@@ -319,17 +332,21 @@ class ConfigProfileStore:
             if restore is None:
                 # The edit/import API accepts normal ConfigParser.set syntax.
                 # Validate only supplied values; raw snapshots may contain older syntax.
-                try:
-                    configparser.ConfigParser().read_dict(changes)
-                except (ValueError, configparser.Error):
-                    raise ConfigProfileInputError("Invalid INI section or value") from None
+                _validate_ini_changes(changes)
             current.read_dict(changes)
             output = _serialize(current)
             response = {"updated_sections": list(changes), "imported_at": datetime.now(timezone.utc).isoformat()}
-            if section is not None:
-                effective = configparser.ConfigParser()
-                effective.read_string(output)
-                response = dict(effective.items(section))
+            if restore is None:
+                try:
+                    effective = configparser.ConfigParser()
+                    effective.read_file(io.StringIO(output, newline=None))
+                    for section_name, options in changes.items():
+                        for key in options:
+                            effective.get(section_name, key)
+                    if section is not None:
+                        response = dict(effective.items(section))
+                except (ValueError, configparser.Error):
+                    raise ConfigProfileInputError("Invalid INI section or value") from None
 
             profiles[name] = _new_profile(name, before, description, raw=True)
             _save_profiles(path, profiles)
