@@ -139,10 +139,13 @@ def test_fallback_punctuation_does_not_turn_into_like_wildcards(search_db):
     assert ([row["id"] for row in rows], total) == ([7], 1)
 
 
-def test_unterminated_fts_phrase_falls_back_to_the_literal_text(search_db):
+@pytest.mark.parametrize("query", ['draft "harbor', '"', '"""'])
+def test_unterminated_fts_phrase_falls_back_to_the_literal_text(search_db, query):
     repo, _, add, _ = search_db
     add(7, 'Draft "harbor')
-    rows, total = repo.search('draft "harbor', search_fields=["content"])
+    rows, total = repo.search(query, search_fields=["content"])
+    assert ([row["id"] for row in rows], total) == ([7], 1)
+    rows, total = repo.search(query)
     assert ([row["id"] for row in rows], total) == ([7], 1)
 
 

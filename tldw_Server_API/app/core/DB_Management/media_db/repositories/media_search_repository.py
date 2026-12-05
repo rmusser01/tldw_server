@@ -317,8 +317,8 @@ class MediaSearchRepository:
             )
             conditions.extend(keyword_clauses)
             params.extend(keyword_params)
-        quoted = bool(search_query and search_query.startswith('"') and search_query.endswith('"'))
-        literal = (search_query or "").strip('"') if quoted else (search_query or "")
+        quoted = bool(search_query and len(search_query) >= 2 and search_query[0] == '"' and search_query[-1] == '"')
+        literal = search_query[1:-1] if quoted else (search_query or "")
         like_pattern = "%" + literal.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
         fts_query = None
         if search_query and indexed_fields:
