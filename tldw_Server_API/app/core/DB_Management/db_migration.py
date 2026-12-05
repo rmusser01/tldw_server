@@ -881,9 +881,10 @@ class DatabaseMigrator:
             return
         if not self._sqlite_table_exists(conn, "Media") or not self._sqlite_table_exists(conn, "schema_version"):
             raise MigrationError("The packaged migrations require a versioned Media database.")
-        # A successful migration ledger can predate a newer runtime's native schema.
+        # A successful migration ledger can predate or diverge from the native schema version.
         native = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
-        for version in (current_version, native[0] if native else None):
+        native_version = native[0] if native else None
+        for version in (current_version, native_version):
             if not isinstance(version, int):
                 raise MigrationError(f"Invalid Media schema version: {version!r}")
             if version > MediaDatabase._CURRENT_SCHEMA_VERSION:
@@ -895,6 +896,11 @@ class DatabaseMigrator:
                     f"Unsupported legacy Media schema version {version}. "
                     "See Docs/Database_Migrations.md for recovery."
                 )
+        if native_version != current_version:
+            raise MigrationError(
+                f"Media database version mismatch: schema_migrations is at version {current_version}, "
+                f"while schema_version is at version {native_version}."
+            )
 
     def _bootstrap_media(self, target_version: int, create_backup: bool) -> dict[str, Any]:
         """Create the current schema through the same file-backed SQLite owner as startup."""
