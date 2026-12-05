@@ -3891,6 +3891,7 @@ class CollectionsDatabase:
         transport: str,
         status: str,
         media_id: int | None = None,
+        child_media_ids: tuple[int, ...] = (),
         latest_job_id: str | None = None,
         error_summary: str | None = None,
     ) -> MediaCollectionItemRow:
@@ -3899,7 +3900,12 @@ class CollectionsDatabase:
             raise ValueError("Unsupported Quick Ingest receipt")
         if error_summary is not None and (status != "failed" or len(error_summary) > 1000):
             raise ValueError("Only a failed receipt can record a bounded error summary.")
-        if status == "completed" and media_id is None:
+        if child_media_ids and (
+            transport != "jobs" or not latest_job_id or status != "completed" or media_id is not None
+            or any(type(child) is not int or not 0 < child <= 2**63 - 1 for child in child_media_ids)
+        ):
+            raise ValueError("Child media receipts require a completed Jobs archive without a parent.")
+        if status == "completed" and media_id is None and not child_media_ids:
             raise ValueError("A saved receipt requires its original positive media ID.")
         if media_id is not None and (
             status not in {"completed", "skipped_existing"}
@@ -4025,13 +4031,17 @@ class CollectionsDatabase:
         status: str,
         job_id: str | None,
         media_id: int | None = None,
+        *,
+        acknowledged_job: bool = False,
+        child_media_ids: tuple[int, ...] = (),
+        error_summary: str | None = None,
     ) -> MediaCollectionItemRow | None:
         """Ignore old/unknown workers; Jobs owns retryable failure until its terminal transition."""
         binding = self._plan_source_for_item(item_id)
         if binding is None:
             return None
         row = self.get_quick_ingest_source(**binding)
-        if not job_id or row.latest_job_id != job_id or row.dispatch_state != "jobs" or media_id is None:
+        if not job_id or row.latest_job_id != job_id or row.dispatch_state != "jobs" or (media_id is None and not acknowledged_job):
             return row
         try:
             return self.finish_quick_ingest_dispatch(
@@ -4040,7 +4050,7 @@ class CollectionsDatabase:
                 idempotency_key=row.require_plan_attempt_key(),
                 transport="jobs",
                 status=status,
-                media_id=media_id,
+                media_id=media_id, child_media_ids=child_media_ids, error_summary=error_summary,
                 latest_job_id=job_id,
             )
         except QuickIngestPlanConflict:
@@ -4506,9 +4516,14 @@ class CollectionsDatabase:
         warnings: Iterable[str] | None = None,
         latest_job_id: str | None = None,
         latest_run_id: int | None = None,
+        acknowledged_job: bool = False,
+        child_media_ids: tuple[int, ...] = (),
     ) -> MediaCollectionItemRow:
         """Update processing status without losing source metadata."""
-        if projected := self._project_known_plan_job(item_id, status, latest_job_id):
+        if projected := self._project_known_plan_job(
+            item_id, status, latest_job_id, acknowledged_job=acknowledged_job,
+            child_media_ids=child_media_ids, error_summary=error_summary if status == "failed" else None,
+        ):
             return projected
         return self.update_media_collection_item(
             item_id,
