@@ -81,6 +81,72 @@ def public_manifest_observation(data: object) -> dict:
     return {"availability": "present", **observed}
 
 
+NATIVE_CAPABILITY_TYPES = (
+    "page",
+    "other",
+    "background_page",
+    "iframe",
+    "worker",
+    "shared_worker",
+    "service_worker",
+    "webview",
+    "tab",
+)
+NATIVE_CAPABILITY_STATUSES = {"observed", "unsupported", "invalid", "failed", "timed-out"}
+
+
+def public_native_capability_observation(data: object) -> dict:
+    """Project optional closed facts without weakening native Page admission."""
+    if not isinstance(data, dict):
+        return {"availability": "invalid"}
+    if "nativeCapabilityObservation" not in data:
+        return {"availability": "missing"}
+    value = data["nativeCapabilityObservation"]
+    if not isinstance(value, dict) or set(value) != {"cdp", "views"}:
+        return {"availability": "invalid"}
+    cdp, views = value["cdp"], value["views"]
+    if (
+        not isinstance(cdp, dict)
+        or set(cdp) != {"status", "targetCounts", "sessionDetached"}
+        or not isinstance(views, dict)
+        or set(views) != {"status", "windowCount", "visibility", "focused"}
+        or any(
+            type(row["status"]) is not str or row["status"] not in NATIVE_CAPABILITY_STATUSES for row in (cdp, views)
+        )
+        or cdp["sessionDetached"] is not None
+        and type(cdp["sessionDetached"]) is not bool
+    ):
+        return {"availability": "invalid"}
+    counts = cdp["targetCounts"]
+    if cdp["status"] == "observed":
+        if (
+            not isinstance(counts, dict)
+            or set(counts) != set(NATIVE_CAPABILITY_TYPES)
+            or any(type(count) is not int or not 0 <= count <= 8 for count in counts.values())
+            or sum(counts.values()) > 8
+            or cdp["sessionDetached"] is not True
+        ):
+            return {"availability": "invalid"}
+    elif counts is not None:
+        return {"availability": "invalid"}
+    count = views["windowCount"]
+    if views["status"] == "observed":
+        if type(count) is not int or not 0 <= count <= 8:
+            return {"availability": "invalid"}
+        if count == 1:
+            if views["visibility"] not in ("visible", "hidden") or type(views["focused"]) is not bool:
+                return {"availability": "invalid"}
+        elif views["visibility"] != "unobserved" or views["focused"] is not None:
+            return {"availability": "invalid"}
+    elif count is not None or views["visibility"] != "unobserved" or views["focused"] is not None:
+        return {"availability": "invalid"}
+    return {
+        "availability": "present",
+        "cdp": {**cdp, "targetCounts": dict(counts) if counts is not None else None},
+        "views": dict(views),
+    }
+
+
 def validate_admission(event: str, ref: str, attempt: str, head: str, dirty: str) -> None:
     """Admit only the declared first-attempt push and immutable application."""
     if (event, ref, attempt, head, dirty) != ("push", DIAGNOSTIC_REF, "1", SOURCE_SHA, ""):
@@ -121,6 +187,10 @@ def validate_report(report: dict) -> None:
 
 def validate_native(data: dict) -> None:
     """Reject tab lookalikes, foreign targets and unsupported completion claims."""
+    if "nativeCapabilityObservation" in data:
+        if public_native_capability_observation(data)["availability"] != "present":
+            raise ValueError("Invalid optional native capability observation")
+        data = {key: value for key, value in data.items() if key != "nativeCapabilityObservation"}
     if set(data) != {
         "diagnosticOnly",
         "nativeUatQualified",
@@ -239,6 +309,7 @@ def main() -> None:
         "sourceSha": SOURCE_SHA,
         "launchObservation": {"availability": "missing"},
         "manifestObservation": {"availability": "missing"},
+        "nativeCapabilityObservation": {"availability": "missing"},
     }
     output = Path(os.environ["UAT_CAPSULE_DIR"]).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -319,9 +390,11 @@ def main() -> None:
             if receipt.is_file():
                 capsule["launchObservation"] = {"availability": "invalid"}
                 capsule["manifestObservation"] = {"availability": "invalid"}
+                capsule["nativeCapabilityObservation"] = {"availability": "invalid"}
                 raw = json.loads(receipt.read_text(encoding="utf-8"))
                 capsule["launchObservation"] = public_launch_observation(raw)
                 capsule["manifestObservation"] = public_manifest_observation(raw)
+                capsule["nativeCapabilityObservation"] = public_native_capability_observation(raw)
                 if not isinstance(raw, dict):
                     raise ValueError("Invalid native receipt")
                 stages = {

@@ -526,5 +526,315 @@ class NativeManifestComparisonTests(unittest.TestCase):
             self.assertNotIn("private-sentinel", json.dumps(projected))
 
 
+def capability_observation():
+    """Synthetic public-API facts; never an actionable Page substitute."""
+    return {
+        "cdp": {
+            "status": "observed",
+            "targetCounts": {
+                name: (1 if name == "other" else 0)
+                for name in (
+                    "page",
+                    "other",
+                    "background_page",
+                    "iframe",
+                    "worker",
+                    "shared_worker",
+                    "service_worker",
+                    "webview",
+                    "tab",
+                )
+            },
+            "sessionDetached": True,
+        },
+        "views": {"status": "observed", "windowCount": 1, "visibility": "visible", "focused": False},
+    }
+
+
+def run_actual_native_page_failure(scenario="owned"):
+    """Run the actual failed-poll boundary and helpers against inert public seams."""
+    source = DRIVER.with_suffix(".spec.cjs").read_text(encoding="utf-8")
+    start = source.find("const NATIVE_CAPABILITY_TYPES")
+    helpers = source[start : source.index("\ntest(title,", start)] if start >= 0 else ""
+    boundary = source[
+        source.index("    // A real panel must be exposed") : source.index("    const panel = context.pages().find")
+    ]
+    node = shutil.which("node")
+    if node is None:
+        raise RuntimeError("The existing Node executable is required for pure capability controls")
+    script = r"""
+const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const vm = require('node:vm')
+const input = JSON.parse(readFileSync(0, 'utf8'))
+const mode = input.scenario
+const extensionId = 'a'.repeat(32)
+const owned = `chrome-extension://${extensionId}/sidepanel.html#/`
+const privateValue = 'PRIVATE-url-title-id-content-exception'
+const originalError = Object.freeze(Object.defineProperty({}, 'message', {
+  get() { throw new Error('Original error text was inspected') },
+}))
+const events = [], timers = []
+let now = 0, resolveSession, resolveQuery
+const target = { type: 'other', url: owned, targetId: privateValue, title: privateValue }
+const foreign = { type: privateValue, url: 'chrome-extension://' + 'b'.repeat(32) + '/sidepanel.html', title: privateValue }
+let targets = [foreign, target]
+if (mode === 'foreign') targets = [foreign, { ...target, url: owned.replace('/sidepanel.html', '/sidepanel.htmlx') }]
+if (mode === 'unknown-type') targets = [{ ...target, type: privateValue }]
+if (mode === 'target-shape') targets = [null]
+if (mode === 'target-capacity') targets = Array(129).fill(foreign)
+const session = {
+  send(method, ...args) {
+    events.push('query')
+    assert.equal(method, 'Target.getTargets')
+    assert.deepEqual(args, [])
+    if (mode === 'query-throw') throw new Error(privateValue)
+    if (mode === 'query-timeout') return new Promise(resolve => { resolveQuery = resolve })
+    return Promise.resolve({ targetInfos: targets })
+  },
+  detach() {
+    events.push('detach')
+    if (mode === 'detach-throw') throw new Error(privateValue)
+    return Promise.resolve()
+  },
+}
+const browser = { newBrowserCDPSession() {
+  if (timers.length === 0) events.push('unbounded-start')
+  events.push('session')
+  if (mode === 'late-session') return new Promise(resolve => { resolveSession = resolve })
+  return Promise.resolve(session)
+} }
+const chrome = { extension: { getViews(scope) {
+  events.push('views')
+  assert.equal(scope.windowId, 7)
+  assert.deepEqual(Object.keys(scope), ['windowId'])
+  if (mode === 'view-throw') throw new Error(privateValue)
+  if (mode === 'view-shape') return false
+  const view = { location: { href: owned }, document: { visibilityState: 'visible', hasFocus: () => false } }
+  Object.defineProperty(view.document, 'textContent', { get() { throw new Error('Document content read') } })
+  if (mode === 'view-capacity') return Array(129).fill(view)
+  if (mode === 'foreign') return [{ ...view, location: { href: foreign.url } }]
+  return [view]
+} } }
+if (mode === 'getViews-missing') delete chrome.extension.getViews
+const originalViews = chrome.extension.getViews
+const originalSessionFactory = browser.newBrowserCDPSession
+const context = {
+  pages: () => mode === 'page-pass' ? [{ url: () => owned }] : [],
+  browser: () => mode === 'no-browser' ? null : browser,
+}
+const options = { evaluate: (fn, scope) => {
+  if (timers.length === 0) events.push('unbounded-start')
+  return Promise.resolve(fn(scope))
+} }
+const receipt = { nativePageCount: 0, phase: 'native-page', nativeContexts: [{ windowId: 7 }] }
+if (mode === 'missing-native-context') delete receipt.nativeContexts
+if (mode === 'receipt-fault') Object.defineProperty(receipt, 'nativeCapabilityObservation', { set() { throw new Error(privateValue) } })
+const sandbox = {
+  URL, chrome, context, options, receipt, extensionId, originalError,
+  nativeCapabilityDeadline: mode === 'expired' ? -1 : mode === 'short-window' ? 25 : 180000,
+  performance: { now: () => now },
+  setTimeout(fn, delay) { timers.push({ fn, delay, cleared: false }); return timers.length },
+  clearTimeout(id) { timers[id - 1].cleared = true },
+  isPanel(value) { const url = new URL(value); return url.hostname === extensionId && url.pathname === '/sidepanel.html' },
+  expect: { poll(callback, settings) {
+    assert.equal(settings.timeout, 15000)
+    callback()
+    return { async toBe(value) { assert.equal(value, 1); if (mode !== 'page-pass') throw originalError } }
+  } },
+}
+if (mode === 'invalid-scope') sandbox.extensionId = { toString() { throw new Error(privateValue) } }
+const replacement = mode === 'observer-fault' ? '\nobserveNativeCapabilities = async () => { throw originalError }\n' : ''
+let caught = false, sameOriginalError = false
+const work = vm.runInNewContext(input.helpers + replacement + '\n(async () => {\n' + input.boundary + '\n})()', sandbox, { timeout: 1000 })
+const finish = Promise.resolve(work).then(() => {}, error => { caught = true; sameOriginalError = error === originalError })
+;(async () => {
+  if (mode === 'late-session' || mode === 'query-timeout') {
+    for (let i = 0; i < 20; i += 1) await Promise.resolve()
+    assert.equal(timers.length, 1)
+    now = 1000
+    timers[0].fn()
+    await finish
+    if (resolveSession) resolveSession(session)
+    if (resolveQuery) resolveQuery({ targetInfos: targets })
+    for (let i = 0; i < 20; i += 1) await Promise.resolve()
+  } else await finish
+  process.stdout.write(JSON.stringify({ caught, sameOriginalError, observation: receipt.nativeCapabilityObservation ?? null,
+    phase: receipt.phase, nativePageCount: receipt.nativePageCount, events,
+    timers: timers.map(row => ({ delay: row.delay, cleared: row.cleared })),
+    seamsUnchanged: browser.newBrowserCDPSession === originalSessionFactory && chrome.extension.getViews === originalViews }))
+})().catch(() => { process.exitCode = 1 })
+"""
+    result = subprocess.run(
+        [node, "--input-type=commonjs", "--eval", script],
+        input=json.dumps({"helpers": helpers, "boundary": boundary, "scenario": scenario}),
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=5,
+        env={key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "WINDIR") if key in os.environ},
+    )
+    return json.loads(result.stdout)
+
+
+class NativeCapabilityObservationTests(unittest.TestCase):
+    def test_actual_failed_poll_records_closed_facts_and_rethrows_the_same_error(self):
+        result = run_actual_native_page_failure()
+        self.assertIs(result["sameOriginalError"], True)
+        self.assertEqual(result["observation"], capability_observation())
+        self.assertEqual(result["events"].count("detach"), 1)
+        self.assertEqual(result["nativePageCount"], 0)
+        self.assertEqual(result["phase"], "native-page")
+        self.assertIs(result["seamsUnchanged"], True)
+        self.assertEqual(result["timers"], [{"delay": 1000, "cleared": True}])
+        self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_valid_optional_metadata_preserves_original_native_admission(self):
+        data = native_receipt()
+        data["nativeCapabilityObservation"] = capability_observation()
+        gate.validate_native(data)
+        data["nativePageCount"] = 0
+        with self.assertRaises(ValueError):
+            gate.validate_native(data)
+
+    def test_foreign_documents_do_not_become_owned_observations(self):
+        result = run_actual_native_page_failure("foreign")
+        self.assertEqual(sum(result["observation"]["cdp"]["targetCounts"].values()), 0)
+        self.assertEqual(result["observation"]["views"]["windowCount"], 0)
+        self.assertEqual(result["observation"]["views"]["visibility"], "unobserved")
+
+    def test_unknown_shapes_types_and_capacity_fail_closed_without_private_values(self):
+        for scenario, field in (
+            ("unknown-type", "cdp"),
+            ("target-shape", "cdp"),
+            ("target-capacity", "cdp"),
+            ("view-shape", "views"),
+            ("view-capacity", "views"),
+        ):
+            with self.subTest(scenario=scenario):
+                result = run_actual_native_page_failure(scenario)
+                self.assertEqual(result["observation"][field]["status"], "invalid")
+                self.assertIs(result["sameOriginalError"], True)
+                self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_missing_apis_and_faults_preserve_original_error_and_owned_detach(self):
+        for scenario, field, status in (
+            ("no-browser", "cdp", "unsupported"),
+            ("getViews-missing", "views", "unsupported"),
+            ("query-throw", "cdp", "failed"),
+            ("view-throw", "views", "failed"),
+            ("detach-throw", "cdp", "failed"),
+        ):
+            with self.subTest(scenario=scenario):
+                result = run_actual_native_page_failure(scenario)
+                self.assertEqual(result["observation"][field]["status"], status)
+                self.assertIs(result["sameOriginalError"], True)
+                self.assertIs(result["seamsUnchanged"], True)
+                self.assertNotIn("PRIVATE", json.dumps(result))
+                if scenario not in {"no-browser"}:
+                    self.assertEqual(result["events"].count("detach"), 1)
+
+    def test_timeout_retires_late_sessions_without_late_queries_or_receipt_mutation(self):
+        for scenario in ("late-session", "query-timeout"):
+            with self.subTest(scenario=scenario):
+                result = run_actual_native_page_failure(scenario)
+                self.assertIs(result["sameOriginalError"], True)
+                self.assertEqual(result["observation"]["cdp"]["status"], "timed-out")
+                self.assertEqual(result["events"].count("detach"), 1)
+                self.assertEqual(result["events"].count("query"), int(scenario == "query-timeout"))
+                self.assertEqual(result["timers"], [{"delay": 1000, "cleared": True}])
+
+    def test_passed_page_poll_never_runs_the_observer_and_expiry_never_starts_queries(self):
+        passed = run_actual_native_page_failure("page-pass")
+        self.assertIs(passed["caught"], False)
+        self.assertIsNone(passed["observation"])
+        self.assertEqual(passed["events"], [])
+        expired = run_actual_native_page_failure("expired")
+        self.assertIs(expired["sameOriginalError"], True)
+        self.assertEqual(expired["observation"]["cdp"]["status"], "timed-out")
+        self.assertEqual(expired["events"], [])
+
+    def test_unexpected_observer_or_receipt_fault_can_never_replace_original_error(self):
+        for scenario in ("observer-fault", "receipt-fault"):
+            with self.subTest(scenario=scenario):
+                result = run_actual_native_page_failure(scenario)
+                self.assertIs(result["sameOriginalError"], True)
+
+    def test_missing_context_cannot_replace_the_original_page_failure(self):
+        result = run_actual_native_page_failure("missing-native-context")
+        self.assertIs(result["sameOriginalError"], True)
+        self.assertEqual(result["observation"]["cdp"]["status"], "invalid")
+        self.assertEqual(result["events"], [])
+
+    def test_invalid_scope_is_refused_without_coercion_or_public_api_calls(self):
+        result = run_actual_native_page_failure("invalid-scope")
+        self.assertIs(result["sameOriginalError"], True)
+        self.assertEqual(result["observation"]["cdp"]["status"], "invalid")
+        self.assertEqual(result["events"], [])
+
+    def test_queries_share_only_the_remaining_original_window(self):
+        result = run_actual_native_page_failure("short-window")
+        self.assertIs(result["sameOriginalError"], True)
+        self.assertEqual(result["observation"], capability_observation())
+        self.assertEqual(result["timers"], [{"delay": 25, "cleared": True}])
+
+    def test_timer_is_armed_before_either_public_query_starts(self):
+        result = run_actual_native_page_failure()
+        self.assertNotIn("unbounded-start", result["events"])
+
+    def test_projection_requires_exact_closed_types_and_never_copies_private_values(self):
+        self.assertEqual(gate.public_native_capability_observation({}), {"availability": "missing"})
+        self.assertEqual(
+            gate.public_native_capability_observation({"nativeCapabilityObservation": capability_observation()}),
+            {"availability": "present", **capability_observation()},
+        )
+        for field, value in (
+            ("status", "PRIVATE"),
+            ("targetCounts", {"PRIVATE": 1}),
+            ("sessionDetached", "PRIVATE"),
+            ("privateError", "PRIVATE"),
+        ):
+            data = native_receipt()
+            data["nativeCapabilityObservation"] = capability_observation()
+            data["nativeCapabilityObservation"]["cdp"][field] = value
+            self.assertEqual(gate.public_native_capability_observation(data), {"availability": "invalid"})
+        for field, value in (("windowCount", True), ("windowCount", 9), ("visibility", "PRIVATE"), ("focused", 1)):
+            data = {"nativeCapabilityObservation": capability_observation()}
+            data["nativeCapabilityObservation"]["views"][field] = value
+            self.assertEqual(gate.public_native_capability_observation(data), {"availability": "invalid"})
+
+    def test_wrapper_projects_optional_metadata_before_original_failure(self):
+        source = DRIVER.read_text(encoding="utf-8")
+        self.assertLess(
+            source.index('capsule["nativeCapabilityObservation"] = public_native_capability_observation(raw)'),
+            source.index("if exitcode != 0:"),
+        )
+        self.assertIn('"nativeCapabilityObservation": {"availability": "missing"}', source)
+
+    def test_projection_refuses_partial_numeric_and_ambiguous_state_claims(self):
+        variants = []
+        for count in (True, -1, 9):
+            value = capability_observation()
+            value["cdp"]["targetCounts"]["page"] = count
+            variants.append(value)
+        value = capability_observation()
+        value["cdp"]["sessionDetached"] = False
+        variants.append(value)
+        for count in (0, 2):
+            value = capability_observation()
+            value["views"]["windowCount"] = count
+            variants.append(value)
+        value = capability_observation()
+        value["views"]["privateText"] = "PRIVATE"
+        variants.append(value)
+        for value in variants + [None, False, [], {"privateText": "PRIVATE"}]:
+            with self.subTest(value=value):
+                data = native_receipt()
+                data["nativeCapabilityObservation"] = value
+                self.assertEqual(gate.public_native_capability_observation(data), {"availability": "invalid"})
+                with self.assertRaises(ValueError):
+                    gate.validate_native(data)
+
+
 if __name__ == "__main__":
     unittest.main()
