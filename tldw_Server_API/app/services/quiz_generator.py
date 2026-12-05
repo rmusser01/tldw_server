@@ -67,6 +67,10 @@ MAX_EMQ_GROUP_ID_LENGTH = 128
 MAX_EMQ_GROUP_PROMPT_LENGTH = 2000
 MAX_EMQ_OPTIONS = 10
 MAX_ASSERTION_REASONING_TEXT_LENGTH = 2000
+MIN_OPTION_COUNT = 2
+MAX_OPTION_COUNT = 6
+MIN_PAIR_COUNT = 2
+MAX_PAIR_COUNT = 6
 
 _QUIZ_GENERATION_PROFILES: list[dict[str, Any]] = [
     {
@@ -200,14 +204,9 @@ Return a JSON object in this exact format:
 {{
   "questions": [
     {{
-      "question_type": "multiple_choice" | "true_false" | "fill_blank",
-      "question_text": "The question text",
-      "assertion": "Optional assertion for assertion_reasoning",
-      "reason": "Optional reason for assertion_reasoning",
-      "group_id": "Optional EMQ group identifier",
-      "group_prompt": "Optional shared EMQ group prompt",
-      "options": ["A", "B", "C", "D", "E if required by the profile"],
-      "correct_answer": 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | "true" | "false" | "the answer",
+      "question_type": "{question_type_example}",
+      "question_text": "{question_text_example}",
+{profile_fields_example}{answer_fields_example}
       "explanation": "Brief explanation of why this is correct",
       "hint": "Optional short hint shown on request",
       "hint_penalty_points": 0,
@@ -228,12 +227,8 @@ Return a JSON object in this exact format:
 }}
 
 Important:
-- For multiple_choice: options must be an array of answer strings, correct_answer is the 0-based index
-- For Best of Five: multiple_choice options must be exactly 5 strings
-- For EMQ: create at least two stems per group; repeat one nonempty group_id, group_prompt, and shared bank of 2-10 options on every stem; correct_answer is a 0-based index into that bank
-- For Assertion / Reasoning: use multiple_choice, provide separate assertion and reason fields, use the canonical A-E outcomes from the profile instruction, and include a concise evidence-backed explanation. Do not provide hidden chain-of-thought, reasoning_steps, or chain_of_thought fields
-- For true_false: correct_answer must be exactly "true" or "false"
-- For fill_blank: question_text should contain ___ where answer goes, correct_answer is the word/phrase
+{type_rules}
+{profile_shape_rules}
 - hint_penalty_points must be a non-negative integer
 - source_citations must include source_type and source_id and reference only provided sources
 - Vary question difficulty according to the specified level
@@ -648,15 +643,15 @@ def _coerce_generation_plan(
                 if _plan_has_value(item, "pair_count"):
                     raise ValueError("pair_count is only valid for matching questions")
                 option_count = 5 if profile_id == "best_of_five" else _plan_int(item, "option_count", 4)
-                if not 2 <= option_count <= 6:
-                    raise ValueError("option_count must be between 2 and 6")
+                if not MIN_OPTION_COUNT <= option_count <= MAX_OPTION_COUNT:
+                    raise ValueError(f"option_count must be between {MIN_OPTION_COUNT} and {MAX_OPTION_COUNT}")
                 row["option_count"] = option_count
             elif q_type == "matching":
                 if _plan_has_value(item, "option_count"):
                     raise ValueError("option_count is not valid for matching questions")
                 pair_count = _plan_int(item, "pair_count", 4)
-                if not 2 <= pair_count <= 6:
-                    raise ValueError("pair_count must be between 2 and 6")
+                if not MIN_PAIR_COUNT <= pair_count <= MAX_PAIR_COUNT:
+                    raise ValueError(f"pair_count must be between {MIN_PAIR_COUNT} and {MAX_PAIR_COUNT}")
                 row["pair_count"] = pair_count
             elif _plan_has_value(item, "option_count") or _plan_has_value(item, "pair_count"):
                 raise ValueError("option_count and pair_count are not valid for this question_type")
@@ -744,6 +739,25 @@ def _normalize_planned_matching_answer(raw: Any, options: list[str]) -> dict[str
     return {option: normalized[option] for option in options}
 
 
+def _coerce_planned_or_ranged_options(
+    raw: Any,
+    plan_item: Any,
+    *,
+    count_key: str,
+    min_count: int = MIN_OPTION_COUNT,
+    max_count: int = MAX_OPTION_COUNT,
+) -> list[str]:
+    """Enforce exact planned counts when specified, or validate supported range for unplanned items."""
+    if _plan_has_value(plan_item, count_key):
+        expected_count = int(_plan_value(plan_item, count_key))
+        return _coerce_options(raw, expected_count=expected_count)
+    options = _coerce_options(raw, max_options=None)
+    if not min_count <= len(options) <= max_count:
+        label = "pairs" if count_key == "pair_count" else "options"
+        raise ValueError(f"Expected between {min_count} and {max_count} {label}, got {len(options)}")
+    return options
+
+
 def _normalize_planned_question(
     raw: Any,
     plan_item: Any,
@@ -751,6 +765,7 @@ def _normalize_planned_question(
     default_source_type: str = "media",
     default_source_id: str = "generated",
 ) -> dict[str, Any]:
+    """Validate a standard/mixed-profile question against its planned shape."""
     if not isinstance(raw, dict):
         raise ValueError("Generated question must be an object")
     q_type = _normalize_question_type(raw.get("question_type"))
@@ -765,16 +780,19 @@ def _normalize_planned_question(
     options: list[str] | None = None
     correct_answer: int | str | list[int] | dict[str, str]
     if q_type == "multiple_choice":
-        option_count = int(_plan_value(plan_item, "option_count", 4) or 4)
-        options = _coerce_options(raw.get("options"), expected_count=option_count)
+        options = _coerce_planned_or_ranged_options(raw.get("options"), plan_item, count_key="option_count")
         correct_answer = _normalize_planned_mc_answer(raw.get("correct_answer"), options)
     elif q_type == "multi_select":
-        option_count = int(_plan_value(plan_item, "option_count", 4) or 4)
-        options = _coerce_options(raw.get("options"), expected_count=option_count)
+        options = _coerce_planned_or_ranged_options(raw.get("options"), plan_item, count_key="option_count")
         correct_answer = _normalize_planned_multi_select_answer(raw.get("correct_answer"), options)
     elif q_type == "matching":
-        pair_count = int(_plan_value(plan_item, "pair_count", 4) or 4)
-        options = _coerce_options(raw.get("options"), expected_count=pair_count)
+        options = _coerce_planned_or_ranged_options(
+            raw.get("options"),
+            plan_item,
+            count_key="pair_count",
+            min_count=MIN_PAIR_COUNT,
+            max_count=MAX_PAIR_COUNT,
+        )
         correct_answer = _normalize_planned_matching_answer(raw.get("correct_answer"), options)
     elif q_type == "true_false":
         correct_answer = raw.get("correct_answer")
@@ -798,7 +816,7 @@ def _normalize_planned_question(
     except (TypeError, ValueError):
         hint_penalty_points = 0
 
-    return {
+    question_payload = {
         "question_type": q_type,
         "question_text": question_text,
         "options": options,
@@ -813,6 +831,49 @@ def _normalize_planned_question(
         ),
         "points": points_val if points_val >= 0 else 1,
     }
+    tags = _coerce_question_tags(raw.get("tags"), generation_profile=DEFAULT_GENERATION_PROFILE)
+    if tags:
+        question_payload["tags"] = tags
+    return question_payload
+
+
+_QUESTION_TYPE_RULES = {
+    "multiple_choice": "options must be answer strings; correct_answer is a 0-based index",
+    "multi_select": "options must be answer strings; correct_answer is a non-empty array of unique 0-based indices",
+    "matching": "options are unique left-side terms; correct_answer maps each term to one unique right-side answer",
+    "true_false": 'correct_answer must be exactly "true" or "false"',
+    "fill_blank": "question_text must contain ___; correct_answer is a non-empty word or phrase",
+}
+
+
+def _question_shape_example(
+    q_type: str,
+    plan_item: dict[str, Any],
+    profile_id: str,
+) -> dict[str, Any]:
+    """Build a prompt example using the plan's counts and the profile's required fields."""
+    example: dict[str, Any] = {"question_type": q_type}
+    if q_type in {"multiple_choice", "multi_select"}:
+        option_count = int(plan_item.get("option_count", 5 if profile_id == "best_of_five" else 4))
+        example["options"] = (
+            list(ASSERTION_REASONING_OPTIONS)
+            if profile_id == ASSERTION_REASONING_TAG
+            else [chr(ord("A") + index) for index in range(option_count)]
+        )
+        example["correct_answer"] = 0 if q_type == "multiple_choice" else [0, min(2, option_count - 1)]
+    elif q_type == "matching":
+        pair_count = int(plan_item.get("pair_count", 4))
+        options = [chr(ord("A") + index) for index in range(pair_count)]
+        example["options"] = options
+        example["correct_answer"] = {
+            option: f"Match {index + 1}" for index, option in enumerate(options)
+        }
+    elif q_type == "true_false":
+        example["correct_answer"] = "true"
+    elif q_type == "fill_blank":
+        example["question_text"] = "The ___ executes instructions."
+        example["correct_answer"] = "CPU"
+    return example
 
 
 def _format_question_plan_instructions(plan: Sequence[dict[str, Any]]) -> str:
@@ -833,40 +894,8 @@ def _format_question_plan_instructions(plan: Sequence[dict[str, Any]]) -> str:
             "Planned question requirements:",
             *rows,
             "",
-            "Planned output shapes:",
-            '- multiple_choice: {"question_type": "multiple_choice", '
-            '"options": ["A", "..."], "correct_answer": 0}',
-            '- multi_select: {"question_type": "multi_select", '
-            '"options": ["A", "..."], "correct_answer": [0, 2]}',
-            '- matching: {"question_type": "matching", "options": ["CPU", "RAM"], '
-            '"correct_answer": {"CPU": "Processor", "RAM": "Memory"}}',
-            '- true_false: {"question_type": "true_false", "correct_answer": "true" | "false"}',
-            '- fill_blank: {"question_type": "fill_blank", '
-            '"question_text": "The ___ executes instructions.", "correct_answer": "CPU"}',
         ]
     )
-
-
-def _remove_legacy_shape_hints(prompt: str) -> str:
-    """Replace legacy fixed-shape prompt hints with planned-generation hints."""
-    replacements = {
-        '"question_type": "multiple_choice" | "true_false" | "fill_blank"': (
-            '"question_type": "multiple_choice" | "multi_select" | "matching" | '
-            '"true_false" | "fill_blank"'
-        ),
-        '"options": ["A", "B", "C", "D"]': '"options": ["A", "..."]',
-        '"correct_answer": 0 | 1 | 2 | 3 | "true" | "false" | "the answer"': (
-            '"correct_answer": 0 | [0, 2] | {{"left": "right"}} | '
-            '"true" | "false" | "the answer"'
-        ),
-        "- For multiple_choice: options must be array of 4 strings, correct_answer is 0-based index (0-3)": (
-            "- For multiple_choice: options count must match the planned option_count, "
-            "correct_answer is a 0-based index"
-        ),
-    }
-    for old, new in replacements.items():
-        prompt = prompt.replace(old, new)
-    return prompt
 
 
 def _format_quiz_generation_prompt(
@@ -887,16 +916,60 @@ def _format_quiz_generation_prompt(
         question_plan=question_plan,
         generation_profile=generation_profile,
     )
-    template = QUIZ_GENERATION_PROMPT
-    if question_plan:
-        template = _remove_legacy_shape_hints(template)
-    prompt = template.format(
+    selected_types = (
+        [item["question_type"] for item in plan]
+        if question_plan
+        else _coerce_question_types(question_types, generation_profile=generation_profile)
+    )
+    profile_id = _normalize_generation_profile(generation_profile)
+    plan_by_type = {item["question_type"]: item for item in plan}
+    examples = {
+        q_type: _question_shape_example(q_type, plan_by_type.get(q_type, {}), profile_id)
+        for q_type in selected_types
+    }
+    type_rules = "\n".join(
+        f"- For {q_type}: {_QUESTION_TYPE_RULES[q_type]}. Shape: {json.dumps(examples[q_type])}"
+        for q_type in selected_types
+    )
+    profile_shape_rules = {
+        "best_of_five": "- For Best of Five: multiple_choice options must be exactly 5 strings",
+        "emq": (
+            "- For EMQ: include group_id and group_prompt on every stem; create at least two "
+            "stems per group with the same nonempty group_id, group_prompt, and shared bank of 2-10 options"
+        ),
+        "assertion_reasoning": (
+            "- For Assertion / Reasoning: include separate assertion and reason fields; "
+            "use canonical A-E outcomes from the profile instruction and an evidence-backed "
+            "explanation. Do not provide hidden chain-of-thought, reasoning_steps, or "
+            "chain_of_thought fields"
+        ),
+    }.get(profile_id, "")
+    profile_fields_example = {
+        "emq": '      "group_id": "group-1",\n      "group_prompt": "Shared question prompt",\n',
+        "assertion_reasoning": (
+            '      "assertion": "An evidence-backed assertion",\n'
+            '      "reason": "An evidence-backed reason",\n'
+        ),
+    }.get(profile_id, "")
+    first_type = selected_types[0]
+    answer_fields_example = "\n".join(
+        f'      "{key}": {json.dumps(value)},'
+        for key, value in examples[first_type].items()
+        if key not in {"question_type", "question_text"}
+    )
+    prompt = QUIZ_GENERATION_PROMPT.format(
         num_questions=num_questions,
         content=content,
         difficulty=difficulty,
-        question_types=", ".join(item["question_type"] for item in plan),
+        question_types=", ".join(selected_types),
+        question_type_example=first_type,
+        question_text_example=examples[first_type].get("question_text", "The question text"),
+        profile_fields_example=profile_fields_example,
+        answer_fields_example=answer_fields_example,
         focus_instruction=focus_instruction,
         source_contract=source_contract,
+        type_rules=type_rules,
+        profile_shape_rules=profile_shape_rules,
     )
     if not question_plan:
         return prompt
@@ -1023,6 +1096,16 @@ def _normalize_questions(
             raise ValueError("Assertion / Reasoning questions must use the multiple_choice question type")
         if is_best_of_five and q_type != "multiple_choice":
             raise QuizMalformedOutputError("Best-of-Five questions must use the multiple_choice question type")
+        if q_type in {"multi_select", "matching"} and profile_id in {"standard_recall", "mixed_assessment"}:
+            normalized.append(
+                _normalize_planned_question(
+                    raw,
+                    {"question_type": q_type},
+                    default_source_type=default_source_type,
+                    default_source_id=default_source_id,
+                )
+            )
+            continue
         if q_type not in DEFAULT_QUESTION_TYPES and not is_emq:
             continue
         if is_assertion_reasoning:
@@ -1284,13 +1367,42 @@ def _validate_strict_provenance(questions: Sequence[dict[str, Any]], evidence: S
                 raise QuizProvenanceValidationError(f"Question {index + 1} cites a chunk outside its source evidence")
 
 
+def _canonicalize_selected_source_citations(
+    questions: Sequence[dict[str, Any]], selected_sources: Sequence[dict[str, str]]
+) -> None:
+    """Canonicalize qualified IDs only when they match an explicitly selected source."""
+    allowed_sources = {(source["source_type"], source["source_id"]) for source in selected_sources}
+    for question in questions:
+        for citation in question.get("source_citations") or []:
+            if not isinstance(citation, dict):
+                continue
+            source_type = str(citation.get("source_type") or "").strip()
+            source_id = str(citation.get("source_id") or "").strip()
+            prefix = f"{source_type}:"
+            if (source_type, source_id) in allowed_sources or not source_id.startswith(prefix):
+                continue
+            canonical_id = source_id[len(prefix) :]
+            if (source_type, canonical_id) in allowed_sources:
+                citation["source_id"] = canonical_id
+                if (
+                    source_type == "media"
+                    and citation.get("media_id") is None
+                    and canonical_id.isascii()
+                    and canonical_id.isdecimal()
+                    and (media_ref := int(canonical_id)) > 0
+                    and str(media_ref) == canonical_id
+                ):
+                    citation["media_id"] = media_ref
+
+
 def _build_source_contract(selected_sources: Sequence[dict[str, str]]) -> str:
     pairs = dict.fromkeys((item["source_type"], item["source_id"]) for item in selected_sources)
     source_refs = ", ".join(f"{kind}:{identifier}" for kind, identifier in pairs)
     identities = [{"source_type": kind, "source_id": identifier} for kind, identifier in pairs]
     return (
         f"- Allowed sources for source_citations.source_type/source_id: {source_refs}"
-        "\n- Copy each citation's source_type and source_id exactly from an allowed JSON object; do not use labels or placeholders."
+        "\n- Copy each citation's source_type and source_id exactly from an allowed JSON object; "
+        "do not prepend source_type, use labels or placeholders, or alter existing colons/prefixes."
         f"\n- Allowed citation identities (JSON): {json.dumps(identities, ensure_ascii=False)}"
     )
 
@@ -1816,7 +1928,11 @@ async def generate_quiz_from_sources(
             question_plan=question_plan,
             generation_profile=normalized_profile,
         )
-        normalized_types = [item["question_type"] for item in plan]
+        normalized_types = (
+            [item["question_type"] for item in plan]
+            if question_plan
+            else _coerce_question_types(question_types, generation_profile=normalized_profile)
+        )
         focus_instructions = [_build_generation_profile_instruction(normalized_profile)]
         if focus_topics:
             focus_instructions.append(f"- Focus on these topics: {', '.join(t for t in focus_topics if t)}")
@@ -1974,11 +2090,26 @@ async def generate_quiz_from_sources(
         metrics.phase = "provider"
         raw_response = await _call_quiz_generation_llm(**llm_kwargs)
         metrics.phase = "validation"
+        if isinstance(raw_response, dict):
+            choices = raw_response.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                if choices[0].get("finish_reason") == "length":
+                    raise QuizMalformedOutputError("Quiz generation exceeded max_tokens before completing JSON")
         content_text = extract_response_content(raw_response)
         payload = _extract_json_payload(content_text if content_text is not None else raw_response)
         raw_questions = payload.get("questions") if isinstance(payload, dict) else payload
         if not isinstance(raw_questions, list):
             raise ValueError("LLM response did not include a questions list")
+        for index, raw in enumerate(raw_questions, start=1):
+            q_type = _normalize_question_type(raw.get("question_type")) if isinstance(raw, dict) else None
+            if q_type not in normalized_types:
+                if normalized_profile == "best_of_five":
+                    raise QuizMalformedOutputError(
+                        "Best-of-Five questions must use the multiple_choice question type"
+                    )
+                raise ValueError(
+                    f"Generated question {index} has an unselected question type: {q_type or 'missing'}"
+                )
 
         # Only a single requested source can supply an omitted citation identity.
         single_source = len({(source["source_type"], source["source_id"]) for source in normalized_sources}) == 1
@@ -2006,6 +2137,7 @@ async def generate_quiz_from_sources(
             raise ValueError("No valid questions generated")
         if normalized_profile == "emq":
             _validate_emq_groups(questions)
+        _canonicalize_selected_source_citations(questions, evidence)
         _validate_strict_provenance(questions, evidence)
         if normalized_profile == ASSERTION_REASONING_TAG:
             _validate_assertion_reasoning_questions(questions)
