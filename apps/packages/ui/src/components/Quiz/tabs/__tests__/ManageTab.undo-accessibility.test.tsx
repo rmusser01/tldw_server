@@ -67,6 +67,7 @@ if (!(globalThis as any).ResizeObserver) {
 
 describe("ManageTab undo accessibility", () => {
   const deleteQuizMutateAsync = vi.fn(async () => undefined)
+  const deleteQuestionMutateAsync = vi.fn(async () => undefined)
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -109,7 +110,7 @@ describe("ManageTab undo accessibility", () => {
     vi.mocked(useUpdateQuizMutation).mockReturnValue({ mutateAsync: vi.fn() } as any)
     vi.mocked(useCreateQuestionMutation).mockReturnValue({ mutateAsync: vi.fn() } as any)
     vi.mocked(useUpdateQuestionMutation).mockReturnValue({ mutateAsync: vi.fn() } as any)
-    vi.mocked(useDeleteQuestionMutation).mockReturnValue({ mutateAsync: vi.fn() } as any)
+    vi.mocked(useDeleteQuestionMutation).mockReturnValue({ mutateAsync: deleteQuestionMutateAsync } as never)
   })
 
   it("offers a focusable Undo in the design-system quiz deletion alert", async () => {
@@ -140,7 +141,7 @@ describe("ManageTab undo accessibility", () => {
     })
   })
 
-  it("restores a deleted question from the design-system undo alert", async () => {
+  it("restores a question and cancels deletion from the design-system undo alert", async () => {
     const question = {
       id: 42,
       quiz_id: 7,
@@ -166,15 +167,25 @@ describe("ManageTab undo accessibility", () => {
 
     const editTrigger = screen.getByTestId("quiz-edit-7")
     fireEvent.click(editTrigger)
-    const modal = within(screen.getByTestId("manage-edit-quiz-modal"))
-    fireEvent.click(modal.getByRole("button", { name: "Delete" }))
-    expect(modal.queryByText(question.question_text)).not.toBeInTheDocument()
-    fireEvent.click(modal.getByRole("button", { name: "Cancel" }))
+    vi.useFakeTimers()
+    try {
+      const modal = within(screen.getByTestId("manage-edit-quiz-modal"))
+      fireEvent.click(modal.getByRole("button", { name: "Delete" }))
+      expect(modal.queryByText(question.question_text)).not.toBeInTheDocument()
+      fireEvent.click(modal.getByRole("button", { name: "Cancel" }))
 
-    const alert = expectInsideDesignSystemAlert(`Question deleted: ${question.question_text}`)
-    expect(alert).toHaveAttribute("role", "alert")
-    fireEvent.click(within(alert).getByRole("button", { name: "Undo" }))
-    expect(alert).not.toBeInTheDocument()
+      const alert = expectInsideDesignSystemAlert(`Question deleted: ${question.question_text}`)
+      expect(alert).toHaveAttribute("role", "alert")
+      fireEvent.click(within(alert).getByRole("button", { name: "Undo" }))
+      expect(alert).not.toBeInTheDocument()
+
+      await act(async () => {
+        vi.advanceTimersByTime(8001)
+      })
+      expect(deleteQuestionMutateAsync).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
 
     fireEvent.click(editTrigger)
     expect(await screen.findByText(question.question_text)).toBeInTheDocument()
