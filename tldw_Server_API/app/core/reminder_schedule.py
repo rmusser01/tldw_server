@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -15,13 +14,18 @@ class InvalidReminderSchedule(ValueError):
 
 
 def build_reminder_trigger(
-    schedule_kind: str, run_at: str | None, cron: str | None, timezone_name: str | None,
+    schedule_kind: str,
+    run_at: str | None,
+    cron: str | None,
+    timezone_name: str | None,
+    *,
+    default_timezone: str = "UTC",
 ) -> DateTrigger | CronTrigger:
     """Build the APS trigger from the complete schedule, preserving an explicit date offset."""
     if schedule_kind == "recurring" and not timezone_name:
         raise InvalidReminderSchedule("timezone is required for recurring schedules")
     try:
-        zone = ZoneInfo(timezone_name if timezone_name is not None else os.getenv("REMINDERS_SCHEDULER_TZ", "UTC"))
+        zone = ZoneInfo(timezone_name if timezone_name is not None else default_timezone)
     except (ValueError, ZoneInfoNotFoundError) as exc:
         raise InvalidReminderSchedule("invalid reminder timezone") from exc
 
