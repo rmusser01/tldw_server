@@ -81,9 +81,13 @@ Share endpoints enqueue dispatch rows via `MeetingIntegrationService.queue_dispa
 
 1. Discovers per-user media DB targets.
 2. Reuses `MeetingsDatabase` instances across loop iterations (cached by `(db_path, user_id)`).
-3. Claims due dispatches with `claim_due_integration_dispatches`.
-4. Applies egress policy and backoff retry rules.
-5. Emits `integration.retrying`, `integration.delivered`, or `integration.failed` events.
+3. Claims one due dispatch immediately before each send, up to the configured batch size per user per sweep. A clean stop leaves unstarted dispatches available on restart.
+4. Checks egress policy and posts the queued Slack or webhook body with an opaque `Idempotency-Key` header. Every attempt for the same dispatch uses the same key. Receivers that store the key can deduplicate a delivery whose acknowledgment was lost.
+5. Records the result and its `integration.retrying`, `integration.delivered`, or `integration.failed` event together. Network failures and timeouts schedule exponential backoff while attempts remain. A policy denial before or during delivery ends the dispatch. Failure events record the category without the destination or transport exception text.
+
+The worker counts an attempt when it claims the dispatch. While the dispatch is `processing`, `next_attempt_at` holds the lease deadline. The lease lasts twice the configured HTTP timeout, with a minimum of 60 seconds. An interrupted dispatch becomes eligible again at the deadline. Only the current unexpired attempt can record a result. If the last permitted attempt expires, the worker marks the dispatch failed. Receivers that ignore the idempotency header can receive the same delivery twice.
+
+Stop workers running the previous release before starting the upgraded workers. The database upgrade preserves queued dispatches and adds a nullable due time to older tables. It creates the retry index and repairs an existing index whose columns omit the due time. The next sweep also picks up older `processing` rows with a missing or elapsed due time. Sends made by the previous release had no idempotency header.
 
 Control variables:
 
