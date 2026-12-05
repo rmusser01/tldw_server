@@ -1006,7 +1006,11 @@ class TestWorldBookService:
         """Test bulk enable/disable of entries."""
         mock_conn = mock_db.get_connection().__enter__()
         mock_cursor = mock_conn.execute.return_value
-        mock_cursor.fetchall.return_value = [{"id": 1}, {"id": 2}, {"id": 3}]
+        mock_cursor.fetchall.return_value = [
+            {"id": 1, "world_book_id": 1},
+            {"id": 2, "world_book_id": 1},
+            {"id": 3, "world_book_id": 1},
+        ]
         mock_conn.getlimit.return_value = 999
 
         # Bulk disable entries

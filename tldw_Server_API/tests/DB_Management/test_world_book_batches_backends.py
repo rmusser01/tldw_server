@@ -158,11 +158,12 @@ def test_mounted_import_reports_actual_create_merge_and_preserves_entry_flags(ap
     assert created.status_code == 201, created.text  # nosec B101
     first = created.json()
     assert (first["name"], first["entries_imported"], first["merged"]) == ("Campaign", 1, False)  # nosec B101
+    assert WorldBookService(service.db).get_world_book(first["world_book_id"])["version"] == 1  # nosec B101
     second = client.post(f"{ROOT}/import", json={**make, "entries": [entry("Extra")]})
     assert second.status_code == 201, second.text  # nosec B101
     assert (second.json()["world_book_id"], second.json()["merged"]) == (first["world_book_id"], True)  # nosec B101
     book = service.get_world_book(first["world_book_id"])
-    assert book["version"] == 1  # nosec B101
+    assert book["version"] == 2  # nosec B101
     hero = next(r for r in service.get_entries(book["id"]) if r["content"] == "Hero")
     assert (hero["priority"], hero["enabled"], hero["case_sensitive"], hero["whole_word_match"]) == (
         100,
@@ -266,7 +267,7 @@ def test_valid_large_batches_use_bounded_writes_and_one_commit(api, monkeypatch)
             depth -= 1
 
     monkeypatch.setattr(db, "transaction", track)
-    monkeypatch.setattr(endpoint, "WorldBookService", lambda _db: service)
+    monkeypatch.setattr(WorldBookService, "_init_tables", lambda _self: None)
     rows = [entry(f"row-{i}") for i in range(405)]
     result = client.post(f"{ROOT}/import", json={"world_book": {"name": "many"}, "entries": rows})
     assert result.status_code == 201, result.text  # nosec B101
@@ -447,3 +448,70 @@ def test_sqlite_bulk_honors_the_native_limit_on_bound_parameters(tmp_path):
         assert all(not r["enabled"] and r["priority"] == 100 for r in service.get_entries(book))  # nosec B101
     finally:
         db.close_all_connections()
+
+
+def test_clone_world_book_reads_live_database_rows_despite_stale_entry_cache(handles):
+    service = handles()
+    source = service.create_world_book("cached source")
+    stale_id = service.add_entry(source, ["stale"], "stale content", priority=10)
+    # Warm service._entry_cache with the initial row.
+    assert contents(service, source) == ["stale content"]  # nosec B101
+    assert source in service._entry_cache  # nosec B101
+
+    # Mutate the source book via an independent handle so service._entry_cache stays stale.
+    external = handles()
+    assert external.update_entry(stale_id, content="updated live content") is True  # nosec B101
+    external.add_entry(
+        source,
+        ["fresh"],
+        "fresh live content",
+        priority=20,
+        metadata={"custom": "kept", "recursive_scanning": True},
+    )
+
+    cloned_id = service.clone_world_book(source, "cloned from live rows")
+    cloned_entries = handles().get_entries(cloned_id)
+    assert [row["content"] for row in cloned_entries] == [
+        "fresh live content",
+        "updated live content",
+    ]  # nosec B101
+    assert cloned_entries[0]["metadata"] == {"custom": "kept", "recursive_scanning": True}  # nosec B101
+
+
+def test_batch_entry_mutations_invalidate_shared_world_book_cache_same_second(handles):
+    writer = handles()
+    reader = handles()
+    book_id = writer.create_world_book("shared cache book")
+    writer.add_entry(book_id, ["initial"], "Initial lore entry.", priority=10)
+
+    # Warm reader's shared book and entry caches.
+    initial_ctx = reader.process_context(text="initial", world_book_ids=[book_id])
+    assert "Initial lore entry." in initial_ctx["processed_context"]  # nosec B101
+
+    # 1. bulk_add_entries must bump book stamp so reader invalidates same-second cache.
+    assert writer.bulk_add_entries(book_id, [entry("bulk_added", priority=20)]) == {"added": 1}  # nosec B101
+    after_bulk_add = reader.process_context(text="bulk_added", world_book_ids=[book_id])
+    assert "bulk_added" in after_bulk_add["processed_context"]  # nosec B101
+
+    # 2. Non-empty merge import must bump book stamp so reader invalidates same-second cache.
+    merged = writer.import_world_book_with_outcome(
+        {"world_book": {"name": "shared cache book"}, "entries": [entry("merged_lore", priority=25)]},
+        merge_on_conflict=True,
+    )
+    assert merged["merged"] is True and merged["entries_imported"] == 1  # nosec B101
+    after_merge = reader.process_context(text="merged_lore", world_book_ids=[book_id])
+    assert "merged_lore" in after_merge["processed_context"]  # nosec B101
+
+    # 3. mutate_entries disable/enable/delete must bump book stamp so reader invalidates same-second cache.
+    merged_entry = next(r for r in writer.get_entries(book_id) if r["content"] == "merged_lore")
+    assert writer.mutate_entries([merged_entry["id"]], enabled=False) == {merged_entry["id"]}  # nosec B101
+    after_disable = reader.process_context(text="merged_lore", world_book_ids=[book_id])
+    assert after_disable["processed_context"] == ""  # nosec B101
+
+    assert writer.mutate_entries([merged_entry["id"]], enabled=True) == {merged_entry["id"]}  # nosec B101
+    after_enable = reader.process_context(text="merged_lore", world_book_ids=[book_id])
+    assert "merged_lore" in after_enable["processed_context"]  # nosec B101
+
+    assert writer.mutate_entries([merged_entry["id"]], delete=True) == {merged_entry["id"]}  # nosec B101
+    after_delete = reader.process_context(text="merged_lore", world_book_ids=[book_id])
+    assert after_delete["processed_context"] == ""  # nosec B101

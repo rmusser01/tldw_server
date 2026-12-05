@@ -1140,7 +1140,7 @@ def test_unit_import_world_book_input_error(
     client: TestClient,
 ):
     service = mock_world_book_service.return_value
-    service.import_world_book.side_effect = InputError("invalid import payload")
+    service.import_world_book_with_outcome.side_effect = InputError("invalid import payload")
 
     response = client.post(
         f"{CHARACTERS_ENDPOINT_PREFIX}/world-books/import",
@@ -1157,7 +1157,7 @@ def test_unit_import_world_book_conflict(
     client: TestClient,
 ):
     service = mock_world_book_service.return_value
-    service.import_world_book.side_effect = ConflictError("world book import conflict")
+    service.import_world_book_with_outcome.side_effect = ConflictError("world book import conflict")
 
     response = client.post(
         f"{CHARACTERS_ENDPOINT_PREFIX}/world-books/import",
@@ -1174,7 +1174,7 @@ def test_unit_import_world_book_db_error(
     client: TestClient,
 ):
     service = mock_world_book_service.return_value
-    service.import_world_book.side_effect = CharactersRAGDBError("world book import backend unavailable")
+    service.import_world_book_with_outcome.side_effect = CharactersRAGDBError("world book import backend unavailable")
 
     response = client.post(
         f"{CHARACTERS_ENDPOINT_PREFIX}/world-books/import",
