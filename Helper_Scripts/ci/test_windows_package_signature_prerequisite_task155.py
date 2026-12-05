@@ -402,6 +402,31 @@ class SignatureParentControls(unittest.TestCase):
             ("unbound", False, False, False, False),
         )
 
+    def test_dependency_record_limit_refusals_preserve_closed_checkpoint_reason(self):
+        pins = canonical_pins()
+        for reason in ("dependency_initial_record_limit", "dependency_final_record_limit"):
+            with self.subTest(reason=reason):
+                reply = complete_reply(pins)
+                reply.update(status="refused", reason=reason, primaryErrorClass=reason)
+                with self.assertRaises(parent.Refused) as raised:
+                    parent.read_reply(json.dumps(reply).encode(), pins)
+                self.assertEqual(raised.exception.reason, reason)
+                self.assertEqual(raised.exception.observations, {"assemblies": reply["assemblies"]})
+                reply["status"] = "verified"
+                with self.assertRaises(parent.Refused) as rejected:
+                    parent.read_reply(json.dumps(reply).encode(), pins)
+                self.assertEqual((rejected.exception.reason, rejected.exception.observations), ("child_failed", None))
+
+    def test_unrecognized_dependency_limit_reason_cannot_be_reported_or_accepted(self):
+        pins = canonical_pins()
+        for reason in ("dependency_initial_record_limit/private", "dependency_final_record_limit_extra"):
+            with self.subTest(reason=reason):
+                reply = complete_reply(pins)
+                reply.update(status="refused", reason=reason, primaryErrorClass=reason)
+                with self.assertRaises(parent.Refused) as raised:
+                    parent.read_reply(json.dumps(reply).encode(), pins)
+                self.assertEqual((raised.exception.reason, raised.exception.observations), ("child_failed", None))
+
     def test_zz_no_application_sdk_or_runtime_attempt(self):
         self.assertEqual(_attempts, [])
 
