@@ -29,7 +29,8 @@ class Engine:
     def infer(
         self, speaker: str, text: str, _output: None, *, stream_return: bool, **kwargs
     ) -> Iterator[np.ndarray] | tuple[int, np.ndarray]:
-        assert Path(speaker).is_file()
+        if not Path(speaker).is_file():
+            raise FileNotFoundError(speaker)
         self.calls.append(text)
         samples = np.ones(32, dtype=np.int16)
         return iter([samples]) if stream_return else (22050, samples)
@@ -134,7 +135,7 @@ async def test_eviction_during_registration_does_not_republish_missing_engine(lo
         release.set()
     with pytest.raises(TTSProviderNotConfiguredError):
         await pending
-    assert adapter.status is not ProviderStatus.AVAILABLE
+    assert adapter.status is ProviderStatus.EVICTED
     assert (await adapter.generate(request("retry"))).audio_data.startswith(b"RIFF")
     assert [engine.calls for engine in engines] == [[], ["retry"]]
 
@@ -198,7 +199,7 @@ async def test_eviction_before_registration_returns_keeps_adapter_unready(local_
     monkeypatch.setattr(manager, "register_model", register_and_replace)
     with pytest.raises(TTSProviderNotConfiguredError):
         await adapter.generate(request("interrupted"))
-    assert adapter.status is not ProviderStatus.AVAILABLE
+    assert adapter.status is ProviderStatus.EVICTED
     monkeypatch.setattr(manager, "register_model", register)
     assert (await adapter.generate(request("retry"))).audio_data.startswith(b"RIFF")
 
@@ -250,3 +251,83 @@ async def test_registry_rechecks_memory_and_honours_backoff_after_eviction(local
         clock.setattr(provider_registry.time, "time", lambda: later)
         assert await registry.get_adapter("index_tts") is not None
     assert len(engines) == 2
+
+
+async def test_registry_recovers_after_retained_adapter_fails_reload(local_models, monkeypatch):
+    from tldw_Server_API.app.core.Infrastructure import provider_registry
+    from tldw_Server_API.app.core.TTS import adapter_registry
+
+    configured, manager, engines = local_models
+    registry = adapter_registry.TTSAdapterRegistry(
+        {"index_tts_enabled": True, "adapter_failure_retry_seconds": 60}, include_defaults=False,
+    )
+    registry.register_adapter("index_tts", IndexTTS2Adapter, config_override={"model_dir": str(configured.model_dir)})
+    monkeypatch.setattr(adapter_registry, "get_resource_manager", AsyncMock(return_value=manager))
+    fail_load = False
+
+    def create_engine(_self):
+        if fail_load:
+            raise RuntimeError("transient engine load failure")
+        return configured._create_engine()
+
+    monkeypatch.setattr(IndexTTS2Adapter, "_create_engine", create_engine)
+    retained = await registry.get_adapter("index_tts")
+    assert retained is not None
+    await replace_model(manager)
+
+    # A retained adapter that fails reload directly enters ERROR while still cached.
+    fail_load = True
+    assert not await retained.ensure_initialized()
+    assert retained.status is ProviderStatus.ERROR
+
+    # Registry invalidates the stale ERROR adapter and enters retry backoff instead of staying wedged.
+    fail_load = False
+    assert await registry.get_adapter("index_tts") is None
+    assert registry.get_status_summary()["providers"]["index_tts"]["failed"]
+
+    later = provider_registry.time.time() + 61
+    with monkeypatch.context() as clock:
+        clock.setattr(provider_registry.time, "time", lambda: later)
+        recovered = await registry.get_adapter("index_tts")
+    assert recovered is not None
+    assert recovered is not retained
+    assert recovered.status is ProviderStatus.AVAILABLE
+    assert (await recovered.generate(request("recovered"))).audio_data.startswith(b"RIFF")
+    assert engines[-1].calls == ["recovered"]
+
+
+async def test_registry_post_reload_eviction_does_not_trigger_permanent_backoff(local_models, monkeypatch):
+    from tldw_Server_API.app.core.TTS import adapter_registry
+
+    configured, manager, engines = local_models
+    # adapter_failure_retry_seconds intentionally omitted (defaults to permanent backoff on failure).
+    registry = adapter_registry.TTSAdapterRegistry({"index_tts_enabled": True}, include_defaults=False)
+    registry.register_adapter("index_tts", IndexTTS2Adapter, config_override={"model_dir": str(configured.model_dir)})
+    monkeypatch.setattr(adapter_registry, "get_resource_manager", AsyncMock(return_value=manager))
+    monkeypatch.setattr(IndexTTS2Adapter, "_create_engine", lambda _self: configured._create_engine())
+
+    assert await registry.get_adapter("index_tts") is not None
+    await replace_model(manager)
+
+    real_reload = registry._get_or_reload_adapter
+    evict_once = True
+
+    async def reload_then_evict(provider_key: str, generation: int):
+        nonlocal evict_once
+        adapter = await real_reload(provider_key, generation)
+        if evict_once:
+            evict_once = False
+            await replace_model(manager)
+        return adapter
+
+    monkeypatch.setattr(registry, "_get_or_reload_adapter", reload_then_evict)
+    assert await registry.get_adapter("index_tts") is None
+    status = registry.get_status_summary()["providers"]["index_tts"]
+    assert not status["failed"]
+    assert not status["initialized"]
+
+    reloaded = await registry.get_adapter("index_tts")
+    assert reloaded is not None
+    assert reloaded.status is ProviderStatus.AVAILABLE
+    assert (await reloaded.generate(request("reloaded"))).audio_data.startswith(b"RIFF")
+    assert engines[-1].calls == ["reloaded"]

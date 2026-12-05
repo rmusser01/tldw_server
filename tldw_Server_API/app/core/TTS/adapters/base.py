@@ -421,7 +421,7 @@ class TTSAdapter(ABC):
                     self._capabilities = await self.get_capabilities()
                     self._status = ProviderStatus.AVAILABLE
                     self._initialized = True
-                else:
+                elif self._status is not ProviderStatus.EVICTED:
                     self._status = ProviderStatus.ERROR
                 return success
             except Exception as e:
