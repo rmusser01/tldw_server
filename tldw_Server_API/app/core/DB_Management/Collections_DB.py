@@ -42,6 +42,10 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     get_content_backend,
     load_content_db_settings,
 )
+from tldw_Server_API.app.core.DB_Management.presentation_render_removals import (
+    ensure_render_removals,
+    render_removals_ready,
+)
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.DB_Management.tag_identity import (
     COLLECTION_TAGS,
@@ -701,6 +705,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
         "media_item_id chatbook_path idempotency_key deleted deleted_at retention_until",
         "id",
     ),
+    "removed_presentation_renders": ("user_id render_key file_token", "user_id render_key"),
     "reading_digest_schedules": (
         "id tenant_id user_id name cron timezone enabled require_online filters_json "
         "template_id template_name format retention_days last_run_at next_run_at "
@@ -1259,7 +1264,7 @@ class CollectionsDatabase:
         self._fts_available = backend.backend_type == BackendType.SQLITE
         self._fts_supports_direct_delete = True
         if self._backend.backend_type == BackendType.POSTGRESQL:
-            self._ensure_bootstrap_for_backend(self._backend)
+            self._bootstrap_current_postgres_catalog(self._backend)
         else:
             # SQLite replayed the schema on every construction -- roughly 85 DDL
             # statements, and this class is built per request. It is
@@ -1270,7 +1275,7 @@ class CollectionsDatabase:
                 "collections",
                 getattr(getattr(self._backend, "config", None), "sqlite_path", None),
                 self._ensure_schema_and_tag_identity,
-                verify=self._collections_schema_present,
+                verify=lambda: self._collections_schema_present() and render_removals_ready(self._backend),
             )
             # Deliberately outside the memo. This reconciles output templates
             # against files that change on disk, so it has to keep running:
@@ -1327,11 +1332,17 @@ class CollectionsDatabase:
             and refreshed_backend.backend_type == BackendType.POSTGRESQL
             and refreshed_key != current_key
         ):
-            self._ensure_bootstrap_for_backend(refreshed_backend)
+            self._bootstrap_current_postgres_catalog(refreshed_backend)
 
         self._uses_shared_content_backend = uses_shared_backend
         self._backend = refreshed_backend
         return self._backend
+
+    def _bootstrap_current_postgres_catalog(self, backend: DatabaseBackend) -> None:
+        """An in-place restore can predate deletion receipts while retaining its cached target identity."""
+        if not render_removals_ready(backend):
+            type(self)._bootstrapped_backend_targets.discard(self._backend_target_key(backend))
+        self._ensure_bootstrap_for_backend(backend)
 
     @staticmethod
     def _backend_target_key(backend: DatabaseBackend | None) -> str | None:
@@ -1358,6 +1369,8 @@ class CollectionsDatabase:
     def _validate_postgres_runtime_schema(backend: DatabaseBackend) -> None:
         """Admit only tenant-isolated ledgers, readable canonical columns and valid unique arbiters."""
         _validate_postgres_plan_policies(backend)
+        if not render_removals_ready(backend):
+            raise DatabaseError("Collections presentation render removal tracking requires owner migration")
         columns = backend.execute(
             "SELECT table_name,column_name, "
             "has_column_privilege(current_user,format('%I.%I',table_schema,table_name),column_name,'SELECT') "
@@ -2688,6 +2701,7 @@ class CollectionsDatabase:
                 else:
                     raise
         self._ensure_output_idempotency_index()
+        ensure_render_removals(self.backend)
         try:
             self.backend.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_outputs_user_title_format ON outputs(user_id, title, format) WHERE deleted = 0", ())
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -5806,6 +5820,15 @@ class CollectionsDatabase:
         if not row:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)
+
+    def get_removed_presentation_render_token(self, key: str, legacy_key: str | None = None) -> str | None:
+        """Return the removed publication's file token (empty for old filenames), or None for a fresh job."""
+        row = self.backend.execute(
+            "SELECT file_token FROM removed_presentation_renders WHERE user_id = ? AND render_key IN (?, ?) "
+            "ORDER BY CASE WHEN render_key = ? THEN 0 ELSE 1 END LIMIT 1",
+            (self.user_id, key, legacy_key, key),
+        ).first
+        return row["file_token"] if row else None
 
     def update_output_media_item_id(self, output_id: int, media_item_id: int | None) -> CollectionsDatabase.OutputArtifactRow:
         q = "UPDATE outputs SET media_item_id = ? WHERE id = ? AND user_id = ?"
