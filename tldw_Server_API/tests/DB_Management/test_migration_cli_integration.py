@@ -138,12 +138,16 @@ def _base_postgres_config() -> DatabaseConfig:
     )
 
 
+def _run_migrate_cli(monkeypatch: pytest.MonkeyPatch, *args: str) -> None:
+    monkeypatch.setattr(migrate_db_cli.sys, "argv", ["migrate_db", *args])
+    migrate_db_cli.main()
+
+
 def test_default_cli_bootstraps_only_media(tmp_path, monkeypatch, capsys):
     db_path = tmp_path / "fresh.db"
     monkeypatch.setenv("TLDW_DB_PATH", str(db_path))
     monkeypatch.setenv("CONTENT_DB_MODE", "postgresql")
-    monkeypatch.setattr(migrate_db_cli.sys, "argv", ["migrate_db", "migrate"])
-    migrate_db_cli.main()
+    _run_migrate_cli(monkeypatch, "migrate")
 
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT version FROM schema_version").fetchone() == (
@@ -155,8 +159,7 @@ def test_default_cli_bootstraps_only_media(tmp_path, monkeypatch, capsys):
             "SELECT name FROM sqlite_master WHERE name LIKE 'prompt_studio_%'"
         ).fetchall()
     for command in ("status", "verify", "migrate"):
-        monkeypatch.setattr(migrate_db_cli.sys, "argv", ["migrate_db", command])
-        migrate_db_cli.main()
+        _run_migrate_cli(monkeypatch, command)
     output = capsys.readouterr().out
     assert "All migrations verified" in output
     assert "No pending migrations" in output
@@ -296,6 +299,39 @@ def test_cli_refuses_future_media_without_attempting_an_implicit_downgrade(tmp_p
         migrate_db_cli.main()
     assert error.value.code == 1
     assert "newer" in capsys.readouterr().out
+    assert db_path.read_bytes() == before
+    assert not list(tmp_path.rglob("*.db.json"))
+
+
+@pytest.mark.parametrize(
+    ("ledger_version", "native_version", "cli_args"),
+    [
+        pytest.param(25, 27, ("migrate",), id="lagging-ledger-migrate-latest"),
+        pytest.param(25, 27, ("migrate", "--version", "26"), id="lagging-ledger-migrate-v26"),
+        pytest.param(27, 25, ("migrate",), id="ahead-ledger-migrate-latest"),
+    ],
+)
+def test_cli_refuses_schema_migrations_and_schema_version_mismatch(
+    tmp_path, monkeypatch, capsys, ledger_version, native_version, cli_args
+):
+    db_path = tmp_path / "skewed.db"
+    migrate_db_cli.DatabaseMigrator(str(db_path)).initialize_migration_table()
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript("CREATE TABLE Media (id INTEGER); CREATE TABLE schema_version (version INTEGER);")
+        conn.execute("INSERT INTO schema_version VALUES (?)", (native_version,))
+        conn.execute(
+            "INSERT INTO schema_migrations (version, name, checksum, applied_at, execution_time, success) "
+            "VALUES (?, 'skewed', 'checksum', CURRENT_TIMESTAMP, 0, 1)",
+            (ledger_version,),
+        )
+    before = db_path.read_bytes()
+    with pytest.raises(SystemExit) as error:
+        _run_migrate_cli(monkeypatch, "--db-path", str(db_path), *cli_args)
+    assert error.value.code == 1
+    output = capsys.readouterr().out
+    assert "version mismatch" in output
+    assert str(ledger_version) in output
+    assert str(native_version) in output
     assert db_path.read_bytes() == before
     assert not list(tmp_path.rglob("*.db.json"))
 
