@@ -11,7 +11,7 @@
 | Item | Evidence reviewed | Disposition and next action |
 | --- | --- | --- |
 | INV-009 / INV-012, Evaluations persistence | `EvaluationsDatabase` uses SQLite TEXT or PostgreSQL JSONB for structured fields and converts primary CRUD values. Unified reads can return raw backend values. | [ADR-120](../120-backend-aware-evaluations-persistence.md) records the current persistence boundary under TASK-15914. The older SQLite-only claims remain historical. |
-| INV-014, Evaluations run ownership | `tldw_Server_API/app/core/Evaluations/eval_runner.py` tracks local async run tasks, while `recipe_runs_jobs_worker.py` owns Jobs-backed recipe execution. | Keep the broad historical async statement inventory-only. Review the core-run and recipe-run boundaries separately before any replacement ADR. |
+| INV-014, Evaluations run ownership | The core run service starts a local task tracked by the runner. The recipe API enqueues a Jobs entry, and the recipe worker updates the Evaluations run and report. | [ADR-135](../135-evaluations-execution-ownership.md) records the split under TASK-16027. The embedded async decision describes the historical core path. |
 | INV-022, TTS/STT preset storage | `Docs/Design/Audio_Presets_Ownership_2026_05.md` records the accepted per-user Audio API/Media DB decision; TASK-12356 and TASK-12363 are Done. `audio/audio_presets.py`, the audio router, and Media DB `audio_presets` storage exist. | The June "needs owner review" disposition is stale. TASK-13357 backfilled the implemented ownership boundary as ADR-047. ADR-011's older follow-up remains historical text. |
 | INV-029, `SecretManager` adoption | Application references to `Security.secret_manager` still appear only in that helper; the ACP `TriggerSecretManager` is a separate implementation. | Keep repository-wide `SecretManager` adoption inventory-only. Define an implementation slice with explicit migrations or exemptions before claiming centralized lookup. ADR-027 and ADR-028 already cover the separate crypto and restricted-pickle rules. |
 | ADR-029, static PyPI WebUI bundle | ADR status is Proposed; TASK-12158 completed planning only. `tldw_Server_API/app/main.py` has no `/ui` static mount. | Leave Proposed. Recheck release implementation and package artifact gates before an acceptance decision. |
@@ -20,4 +20,4 @@
 
 ## Next Review
 
-INV-022 is covered by ADR-047. INV-014’s execution-ownership decision and `SecretManager` adoption need their own decision or implementation work before promotion. ADR-029 remains Proposed pending release implementation evidence.
+INV-022 is covered by ADR-047, and INV-014 by ADR-135. `SecretManager` adoption needs its own implementation work before promotion. ADR-029 remains Proposed pending release implementation evidence.
