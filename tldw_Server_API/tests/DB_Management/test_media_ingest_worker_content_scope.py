@@ -376,6 +376,7 @@ async def test_direct_authorized_persistence_preserves_scope_for_primary_and_chi
     if path == "pdf":
         from tldw_Server_API.app.core.Ingestion_Media_Processing import visual_ingestion
 
+        result["analysis_details"] = {"vlm": {"by_page": [{"page": 1, "detections": [{"label": "table"}]}]}}
         original_visual = visual_ingestion.persist_visual_documents_from_analysis
 
         def observe_visual(**kwargs):
@@ -393,14 +394,14 @@ async def test_direct_authorized_persistence_preserves_scope_for_primary_and_chi
             "loop": asyncio.get_running_loop(),
             "claims_context": None,
         }
-        if path in {"audio", "pdf"}:
+        if path == "audio":
             await persistence.persist_primary_av_item(
                 process_result=result, media_type=path, original_input_ref="direct.wav", **common
             )
         else:
             await persistence.persist_doc_item_and_children(
                 final_result=result,
-                media_type="document" if path == "document" else "email",
+                media_type=path if path in {"pdf", "document"} else "email",
                 item_input_ref="direct.eml",
                 processing_filename="direct.eml",
                 **common,
