@@ -43,6 +43,7 @@ from tldw_Server_API.app.core.Flashcards.export_formats import csv_chunks
 from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (
     MATURE_INTERVAL_DAYS,
     coerce_queue_state,
+    parse_iso_datetime,
     scheduler_settings_to_json,
     to_iso_z,
 )
@@ -141,6 +142,16 @@ class FlashcardStore:
             return "", ()
         columns = {"": "client_id", "f": "f.client_id", "d": "d.client_id", "fa": "fa.client_id", "fr": "fr.client_id", "kw": "kw.client_id"}
         return f" AND {columns[alias]} = ?", (self._ctx.client_id,)
+
+    def _lock_flashcard(self, conn: Any, card_uuid: str, *, include_deleted: bool = False) -> Any:
+        """Read the current owner row after obtaining the write lock; SQLite already holds it."""
+        owner_filter, owner_params = self._flashcard_owner_filter()
+        active = "" if include_deleted else " AND deleted = 0"
+        lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+        return conn.execute(
+            f"SELECT id, version, deleted FROM flashcards WHERE uuid = ?{active}{owner_filter}{lock}",  # nosec B608 - fixed clauses
+            (card_uuid, *owner_params),
+        ).fetchone()
 
     def _validate_flashcard_deck_locked(self, conn: Any, deck_id: Any) -> None:
         """Require a live owned deck when a PostgreSQL card references one."""
@@ -1847,15 +1858,16 @@ class FlashcardStore:
             raw_name = row[0]
         return self._ctx.normalize_nullable_text(raw_name)
 
-    def _get_flashcard_review_session_row_for_conn(self, conn: Any, session_id: int) -> dict[str, Any] | None:
+    def _get_flashcard_review_session_row_for_conn(self, conn: Any, session_id: int, *, for_update: bool = False) -> dict[str, Any] | None:
         owner_filter, owner_params = self._flashcard_owner_filter()
+        lock = " FOR UPDATE" if for_update and self._ctx.backend_type == BackendType.POSTGRESQL else ""
         row = conn.execute(
             f"""
             SELECT id, deck_id, deck_name_snapshot, review_mode, tag_filter, scope_key, status,
                    started_at, last_activity_at, completed_at, client_id,
                    cards_reviewed, correct_count, source_bundle_json, study_pack_id
               FROM flashcard_review_sessions
-             WHERE id = ?{owner_filter}
+             WHERE id = ?{owner_filter}{lock}
             """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
             (int(session_id), *owner_params),
         ).fetchone()
@@ -1984,13 +1996,14 @@ class FlashcardStore:
             raise InputError("scope_key is required")  # noqa: TRY003
         normalized_mode = self._normalize_flashcard_review_mode(review_mode)
         normalized_tag_filter = self._ctx.normalize_nullable_text(tag_filter)
-        self.abandon_stale_flashcard_review_sessions(scope_key=normalized_scope_key)
         owner_filter, owner_params = self._flashcard_owner_filter()
-        now = self._ctx.utc_now_iso()
+        lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
 
         try:
-            with self._ctx.transaction() as conn:
+            with self._ctx.savepoint_transaction() as conn:
                 self._validate_flashcard_deck_locked(conn, deck_id)
+                # Expire historical rows in one statement before fetching live candidates.
+                self.abandon_stale_flashcard_review_sessions(scope_key=normalized_scope_key)
                 rows = conn.execute(
                     f"""
                     SELECT id, deck_id, deck_name_snapshot, review_mode, tag_filter, scope_key, status,
@@ -1998,19 +2011,30 @@ class FlashcardStore:
                            cards_reviewed, correct_count, source_bundle_json, study_pack_id
                       FROM flashcard_review_sessions
                      WHERE scope_key = ? AND status = 'active'{owner_filter}
-                     ORDER BY last_activity_at DESC, started_at DESC, id DESC
+                     ORDER BY last_activity_at DESC, started_at DESC, id DESC{lock}
                     """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
                     (normalized_scope_key, *owner_params),
                 ).fetchall()
-                if rows:
-                    authoritative = self._deserialize_flashcard_review_session_row(rows[0]) or {}
-                    if len(rows) > 1:
-                        duplicate_ids = [int(row["id"]) for row in rows[1:]]
-                        placeholders = ", ".join("?" for _ in duplicate_ids)
-                        conn.execute(
-                            f"UPDATE flashcard_review_sessions SET status = 'abandoned' WHERE id IN ({placeholders}){owner_filter}",  # nosec B608
-                            (*duplicate_ids, *owner_params),
-                        )
+                # Completion and expiry must be checked against the row as locked.
+                # Existing duplicate rows retain their previous most-recent-first preference.
+                now_dt = datetime.now(timezone.utc)
+                now = to_iso_z(now_dt)
+                cutoff = now_dt - _FLASHCARD_REVIEW_SESSION_TIMEOUT
+                active = None
+                abandoned_ids = []
+                for row in rows:
+                    last_activity = parse_iso_datetime(row["last_activity_at"])
+                    if active is None and last_activity is not None and last_activity >= cutoff:
+                        active = row
+                    else:
+                        abandoned_ids.append(int(row["id"]))
+                if abandoned_ids:
+                    conn.executemany(
+                        "UPDATE flashcard_review_sessions SET status = 'abandoned' WHERE id = ?" + owner_filter,  # nosec B608 - fixed owner clause
+                        [(session_id, *owner_params) for session_id in abandoned_ids],
+                    )
+                if active is not None:
+                    authoritative = self._deserialize_flashcard_review_session_row(active) or {}
                     conn.execute(
                         f"""
                         UPDATE flashcard_review_sessions
@@ -2108,35 +2132,25 @@ class FlashcardStore:
         return self._deserialize_flashcard_review_session_row(row) if row else None
 
     def mark_flashcard_review_session_completed(self, session_id: int) -> dict[str, Any]:
-        """Mark a persisted review session as completed."""
+        """Finish after any in-flight review and return its final counts on the same checkout."""
         owner_filter, owner_params = self._flashcard_owner_filter()
-        now = self._ctx.utc_now_iso()
         try:
-            cursor = self._ctx.execute_query(
-                f"""
-                UPDATE flashcard_review_sessions
-                   SET status = 'completed',
-                       last_activity_at = ?,
-                       completed_at = ?
-                 WHERE id = ?{owner_filter}
-                """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                (now, now, int(session_id), *owner_params),
-                commit=True,
-            )
-            if getattr(cursor, "rowcount", 0) == 0:
-                raise ConflictError("Flashcard review session not found", entity="flashcard_review_sessions", entity_id=session_id)  # noqa: TRY003
-            row = self._ctx.execute_query(
-                f"""
-                SELECT id, deck_id, deck_name_snapshot, review_mode, tag_filter, scope_key, status,
-                       started_at, last_activity_at, completed_at, client_id,
-                       cards_reviewed, correct_count, source_bundle_json, study_pack_id
-                  FROM flashcard_review_sessions
-                 WHERE id = ?{owner_filter}
-                """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                (int(session_id), *owner_params),
-                read_only=True,
-            ).fetchone()
-            return self._deserialize_flashcard_review_session_row(row) or {}
+            with self._ctx.savepoint_transaction() as conn:
+                session = self._get_flashcard_review_session_row_for_conn(conn, session_id, for_update=True)
+                if session is None:
+                    raise ConflictError("Flashcard review session not found", entity="flashcard_review_sessions", entity_id=session_id)
+                if session["status"] == "completed":
+                    return session
+                now = self._ctx.utc_now_iso()
+                conn.execute(
+                    f"""
+                    UPDATE flashcard_review_sessions
+                       SET status = 'completed', last_activity_at = ?, completed_at = ?
+                     WHERE id = ?{owner_filter}
+                    """,  # nosec B608 -- Fixed owner clause; data values are bound.
+                    (now, now, int(session_id), *owner_params),
+                )
+                return self._get_flashcard_review_session_row_for_conn(conn, session_id) or {}
         except CharactersRAGDBError:
             raise
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
@@ -2288,10 +2302,13 @@ class FlashcardStore:
         owner_filter, owner_params = self._flashcard_owner_filter()
         card_owner_filter, _ = self._flashcard_owner_filter("f")
         deck_owner_join = " AND d.client_id = f.client_id" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
-        now_dt = datetime.now(timezone.utc)
-        now = to_iso_z(now_dt) or self._ctx.utc_now_iso()
+        # Reviews take the card before the session. Completion locks only the
+        # session. The deck is the nullable side of the LEFT JOIN and is read-only.
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        card_lock = " FOR UPDATE OF f" if postgres else ""
+        session_lock = " FOR UPDATE" if postgres else ""
         try:
-            with self._ctx.transaction() as conn:
+            with self._ctx.savepoint_transaction() as conn:
                 card = conn.execute(
                     f"""
                     SELECT f.id, f.uuid, f.deck_id, f.ef, f.interval_days, f.repetitions, f.lapses,
@@ -2301,7 +2318,7 @@ class FlashcardStore:
                            COALESCE(d.scheduler_settings_json, ?) AS scheduler_settings_json
                       FROM flashcards f
                       LEFT JOIN decks d ON d.id = f.deck_id{deck_owner_join}
-                     WHERE f.uuid = ? AND f.deleted = 0{card_owner_filter}
+                     WHERE f.uuid = ? AND f.deleted = 0{card_owner_filter}{card_lock}
                     """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
                     (scheduler_settings_to_json(None), card_uuid, *owner_params),
                 ).fetchone()
@@ -2345,38 +2362,43 @@ class FlashcardStore:
                         scope_key=scope_key,
                     )
                     resolved_review_session_id = int(auto_session["id"])
-                if resolved_review_session_id is not None:
-                    session_row = conn.execute(
-                        f"""
-                        SELECT id, deck_id, status, review_mode, tag_filter, scope_key,
-                               CASE WHEN last_activity_at < ? THEN 1 ELSE 0 END AS is_stale
-                          FROM flashcard_review_sessions
-                         WHERE id = ?{owner_filter}
-                        """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                        (to_iso_z(now_dt - _FLASHCARD_REVIEW_SESSION_TIMEOUT), resolved_review_session_id, *owner_params),
-                    ).fetchone()
-                    if not session_row:
-                        raise ConflictError(
-                            "Flashcard review session not found",
-                            entity="flashcard_review_sessions",
-                            identifier=resolved_review_session_id,
-                        )
-                    session_deck_id = int(session_row["deck_id"]) if session_row["deck_id"] is not None else None
-                    if explicit_scope and (
-                        session_deck_id != scope_deck_id
-                        or session_row["review_mode"] != scope_mode
-                        or self._ctx.normalize_nullable_text(session_row["tag_filter"]) != scope_tag
-                        or session_row["scope_key"] != scope_key
-                    ):
-                        raise InputError("review_session_id must match the requested review context")  # noqa: TRY003
-                    if not explicit_scope and session_deck_id != card_deck_id:
-                        raise InputError("review_session_id must match the flashcard deck scope")  # noqa: TRY003
-                    if str(session_row["status"] or "").strip().lower() != "active" or session_row["is_stale"]:
-                        raise ConflictError(
-                            "Flashcard review session is not active",
-                            entity="flashcard_review_sessions",
-                            identifier=resolved_review_session_id,
-                        )
+                session_row = conn.execute(
+                    f"""
+                    SELECT deck_id, status, review_mode, tag_filter, scope_key, last_activity_at
+                      FROM flashcard_review_sessions
+                     WHERE id = ?{owner_filter}{session_lock}
+                    """,  # nosec B608 -- Fixed owner clause and lock; all values are bound.
+                    (resolved_review_session_id, *owner_params),
+                ).fetchone()
+                now_dt = datetime.now(timezone.utc)
+                now = to_iso_z(now_dt)
+                if not session_row:
+                    raise ConflictError(
+                        "Flashcard review session not found",
+                        entity="flashcard_review_sessions",
+                        identifier=resolved_review_session_id,
+                    )
+                session_deck_id = int(session_row["deck_id"]) if session_row["deck_id"] is not None else None
+                if explicit_scope and (
+                    session_deck_id != scope_deck_id
+                    or session_row["review_mode"] != scope_mode
+                    or self._ctx.normalize_nullable_text(session_row["tag_filter"]) != scope_tag
+                    or session_row["scope_key"] != scope_key
+                ):
+                    raise InputError("review_session_id must match the requested review context")  # noqa: TRY003
+                if not explicit_scope and session_deck_id != card_deck_id:
+                    raise InputError("review_session_id must match the flashcard deck scope")  # noqa: TRY003
+                last_activity = parse_iso_datetime(session_row["last_activity_at"])
+                if (
+                    str(session_row["status"] or "").strip().lower() != "active"
+                    or last_activity is None
+                    or last_activity < now_dt - _FLASHCARD_REVIEW_SESSION_TIMEOUT
+                ):
+                    raise ConflictError(
+                        "Flashcard review session is not active",
+                        entity="flashcard_review_sessions",
+                        identifier=resolved_review_session_id,
+                    )
                 previous_queue_state = coerce_queue_state(dict(card))
                 previous_due_at = self._ctx.normalize_nullable_text(card["due_at"])
                 scheduler_type = _coerce_scheduler_type(card["scheduler_type"])
@@ -2441,19 +2463,18 @@ class FlashcardStore:
                         resolved_review_session_id,
                     )
                 )
-                if resolved_review_session_id is not None:
-                    # Again during learning is incorrect even before a mature lapse.
-                    correct_increment = int(not upd["was_lapse"] and int(rating) != 0)
-                    conn.execute(
-                        f"""
-                        UPDATE flashcard_review_sessions
-                           SET last_activity_at = ?,
-                               cards_reviewed = COALESCE(cards_reviewed, 0) + 1,
-                               correct_count = COALESCE(correct_count, 0) + ?
-                         WHERE id = ?{owner_filter}
-                        """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                        (now, correct_increment, resolved_review_session_id, *owner_params),
-                    )
+                # Again during learning is incorrect even before a mature lapse.
+                correct_increment = int(not upd["was_lapse"] and int(rating) != 0)
+                conn.execute(
+                    f"""
+                    UPDATE flashcard_review_sessions
+                       SET last_activity_at = ?,
+                           cards_reviewed = COALESCE(cards_reviewed, 0) + 1,
+                           correct_count = COALESCE(correct_count, 0) + ?
+                     WHERE id = ?{owner_filter}
+                    """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
+                    (now, correct_increment, resolved_review_session_id, *owner_params),
+                )
                 updated = conn.execute(
                     f"""
                     SELECT uuid, ef, interval_days, repetitions, lapses, due_at, last_reviewed_at,
@@ -2887,58 +2908,40 @@ class FlashcardStore:
             norm_tags = [t.strip() for t in tags if t and t.strip()]
             set_parts.append("tags_json = ?")
             params.append(json.dumps(norm_tags))
-        if not set_parts:
-            if expected_version is None and self._ctx.backend_type != BackendType.POSTGRESQL:
-                return True
-            try:
-                with self._ctx.transaction() as conn:
-                    row = conn.execute(
-                        "SELECT version FROM flashcards WHERE uuid = ? AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                        (card_uuid, *owner_params),
-                    ).fetchone()
-                    if not row:
-                        raise CharactersRAGDBError("Flashcard not found or deleted")  # noqa: TRY003
-                    current_version = int(row["version"])
-                    if expected_version is not None and current_version != expected_version:
-                        raise ConflictError(  # noqa: TRY003
-                            "Version mismatch updating flashcard",
-                            entity="flashcards",
-                            identifier=card_uuid,
-                        )
-            except sqlite3.Error as e:
-                raise CharactersRAGDBError(f"Failed to update flashcard: {e}") from e  # noqa: TRY003
+        if not set_parts and expected_version is None and self._ctx.backend_type != BackendType.POSTGRESQL:
             return True
-        now = self._ctx.utc_now_iso()
-        set_parts.extend(["last_modified = ?", "version = version + 1", "client_id = ?"])
-        params.extend([now, self._ctx.client_id])
 
         try:
-            with self._ctx.transaction() as conn:
-                # get id and (optionally) version
-                row = conn.execute("SELECT id, version FROM flashcards WHERE uuid = ? AND deleted = 0" + owner_filter, (card_uuid, *owner_params)).fetchone()  # nosec B608 -- Fixed owner clauses; all data values are bound.
+            with self._ctx.savepoint_transaction() as conn:
+                row = self._lock_flashcard(conn, card_uuid)
                 if not row:
                     raise CharactersRAGDBError("Flashcard not found or deleted")  # noqa: TRY003
                 card_id, current_version = int(row["id"]), int(row["version"])
                 if expected_version is not None and current_version != expected_version:
                     raise ConflictError("Version mismatch updating flashcard", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
+                if not set_parts:
+                    return True
+                set_parts.extend(["last_modified = ?", "version = version + 1", "client_id = ?"])
+                params.extend([self._ctx.utc_now_iso(), self._ctx.client_id])
                 if "deck_id" in updates:
                     self._validate_flashcard_deck_locked(conn, updates["deck_id"])
-                if norm_tags is not None:
-                    self._sync_flashcard_keyword_links(conn, card_id, norm_tags)
                 params_final = params + [card_id, *owner_params]
                 query = f"UPDATE flashcards SET {', '.join(set_parts)} WHERE id = ? AND deleted = 0{owner_filter}"  # nosec B608
                 rc = conn.execute(query, tuple(params_final)).rowcount
-                return rc > 0
+                if rc <= 0:
+                    return False
+                if norm_tags is not None:
+                    self._sync_flashcard_keyword_links(conn, card_id, norm_tags)
+                return True
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to update flashcard: {e}") from e  # noqa: TRY003
 
     def soft_delete_flashcard(self, card_uuid: str, expected_version: int) -> bool:
         """Soft delete a flashcard with optimistic locking."""
         owner_filter, owner_params = self._flashcard_owner_filter()
-        now = self._ctx.utc_now_iso()
         try:
-            with self._ctx.transaction() as conn:
-                row = conn.execute("SELECT id, version, deleted FROM flashcards WHERE uuid = ?" + owner_filter, (card_uuid, *owner_params)).fetchone()  # nosec B608 -- Fixed owner clauses; all data values are bound.
+            with self._ctx.savepoint_transaction() as conn:
+                row = self._lock_flashcard(conn, card_uuid, include_deleted=True)
                 if not row:
                     raise ConflictError("Flashcard not found", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
                 card_id, cur_ver, deleted = int(row["id"]), int(row["version"]), int(row["deleted"])
@@ -2946,6 +2949,7 @@ class FlashcardStore:
                     return True
                 if cur_ver != expected_version:
                     raise ConflictError("Version mismatch deleting flashcard", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
+                now = self._ctx.utc_now_iso()
                 rc = conn.execute(
                     "UPDATE flashcards SET deleted = 1, last_modified = ?, version = ?, client_id = ? WHERE id = ? AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
                     (now, expected_version + 1, self._ctx.client_id, card_id, *owner_params)
@@ -2957,13 +2961,9 @@ class FlashcardStore:
     def reset_flashcard_scheduling(self, card_uuid: str, expected_version: int | None = None) -> bool:
         """Reset scheduling fields to new-card defaults with optimistic locking."""
         owner_filter, owner_params = self._flashcard_owner_filter()
-        now = self._ctx.utc_now_iso()
         try:
-            with self._ctx.transaction() as conn:
-                row = conn.execute(
-                    "SELECT id, version FROM flashcards WHERE uuid = ? AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                    (card_uuid, *owner_params),
-                ).fetchone()
+            with self._ctx.savepoint_transaction() as conn:
+                row = self._lock_flashcard(conn, card_uuid)
                 if not row:
                     raise ConflictError("Flashcard not found", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
                 card_id, current_version = int(row["id"]), int(row["version"])
@@ -2973,6 +2973,7 @@ class FlashcardStore:
                         entity="flashcards",
                         identifier=card_uuid,
                     )  # noqa: TRY003
+                now = self._ctx.utc_now_iso()
                 rc = conn.execute(
                     f"""
                     UPDATE flashcards
@@ -3019,28 +3020,9 @@ class FlashcardStore:
             raise
 
     def set_flashcard_tags(self, card_uuid: str, tags: list[str]) -> bool:
-        """
-        Replace flashcard tags (keywords) with provided list.
-        Ensures keywords exist, links missing, removes extra.
-        Also updates flashcards.tags_json accordingly.
-        """
-        owner_filter, owner_params = self._flashcard_owner_filter()
-        norm_tags = [t.strip() for t in tags if t and t.strip()]
+        """Replace keyword links and their JSON mirror in the same card update."""
         try:
-            with self._ctx.transaction() as conn:
-                row = conn.execute("SELECT id FROM flashcards WHERE uuid = ? AND deleted = 0" + owner_filter, (card_uuid, *owner_params)).fetchone()  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                if not row:
-                    raise CharactersRAGDBError("Flashcard not found or deleted")  # noqa: TRY003
-                card_id = int(row["id"])
-                self._sync_flashcard_keyword_links(conn, card_id, norm_tags)
-                # update tags_json mirror
-                conn.execute(
-                    "UPDATE flashcards SET tags_json = ?, last_modified = ?, version = version + 1, client_id = ? WHERE id = ?" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                    (json.dumps(norm_tags), self._ctx.utc_now_iso(), self._ctx.client_id, card_id, *owner_params),
-                )
-                return True
-        except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to set flashcard tags: {e}") from e  # noqa: TRY003
+            return self.update_flashcard(card_uuid, {}, tags=tags)
         except BackendDatabaseError as exc:
             raise CharactersRAGDBError(f"Failed to set flashcard tags: {exc}") from exc  # noqa: TRY003
 

@@ -30,6 +30,10 @@ Why the 8 KB field limit did not increase:
 5. Use `Manage` when you want to inspect queue state on expanded cards or document rows while cleaning up a deck.
 6. Repeat daily. The scheduler adjusts next due dates from your ratings.
 
+If two clients rate the same card, both accepted reviews appear in history and the scheduler applies them in order. Finishing a study session includes reviews already committed and freezes its counts and last activity time. A later submission for that completed session is rejected.
+
+Card edits, scheduling resets and deletes that supply an outdated version report a conflict. Reload the card before retrying so that its current text, tags and schedule are available.
+
 ## Create a Study Pack from Media
 
 1. In Flashcards, open **Import / Export** and select **Create cards**. Then choose **Create study pack** in the **Study packs** card.
