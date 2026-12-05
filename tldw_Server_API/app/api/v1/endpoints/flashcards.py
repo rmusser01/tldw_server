@@ -1579,7 +1579,11 @@ def import_flashcards(
         MAX_FIELD_LENGTH = min(ENV_MAX_FIELD_LENGTH, max_field_length) if max_field_length else ENV_MAX_FIELD_LENGTH
         if payload.has_header:
             header = next(lines, "")
-            if len(header.encode("utf-8")) > MAX_LINE_LENGTH:
+            try:
+                header_bytes = len(header.encode("utf-8"))
+            except UnicodeEncodeError as exc:
+                raise HTTPException(status_code=400, detail="Import header contains invalid UTF-8 text") from exc
+            if header_bytes > MAX_LINE_LENGTH:
                 raise HTTPException(status_code=400, detail="Import header exceeds maximum line length")
             cols = [c.strip() for c in header.split(delimiter)]
             # Build header map (lower-cased keys)
@@ -1611,7 +1615,12 @@ def import_flashcards(
                 break
             attempted += 1
             # Enforce line length in bytes
-            if len(raw.encode('utf-8')) > MAX_LINE_LENGTH:
+            try:
+                raw_bytes = len(raw.encode("utf-8"))
+            except UnicodeEncodeError:
+                errors.append({"line": (i + 1 if payload.has_header else i), "error": "Invalid UTF-8 text: line"})
+                continue
+            if raw_bytes > MAX_LINE_LENGTH:
                 errors.append({'line': (i + 1 if payload.has_header else i), 'error': f'Line too long (>{MAX_LINE_LENGTH} bytes)'})
                 continue
             parts = raw.split(delimiter)
