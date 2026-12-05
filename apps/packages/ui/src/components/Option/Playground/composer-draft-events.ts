@@ -10,6 +10,7 @@ export interface ComposerDraftEventTargets {
   getCurrentMessage: () => string
   setMessage: (value: string) => void
   setImage: (value: string) => void
+  setImages?: (images: string[]) => void
   clearSelectedDocuments: () => void
   addDocument: (doc: any) => void
   focusComposer: () => void
@@ -42,10 +43,13 @@ export const applySetComposerMessageEvent = (
     }
   }
   if (Array.isArray(detail.images)) {
-    const firstImage = detail.images.find(
-      (img) => typeof img === "string" && img.trim().length > 0
+    const validImages = detail.images.filter(
+      (img): img is string => typeof img === "string" && img.trim().length > 0
     )
-    targets.setImage(firstImage ?? "")
+    if (targets.setImages) {
+      targets.setImages(validImages)
+    }
+    targets.setImage(validImages[0] ?? "")
   }
   if (Array.isArray(detail.documents) && detail.documents.length > 0) {
     targets.clearSelectedDocuments()

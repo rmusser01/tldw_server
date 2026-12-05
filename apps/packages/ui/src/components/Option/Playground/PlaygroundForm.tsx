@@ -105,7 +105,7 @@ import { useServerCapabilities } from "@/hooks/useServerCapabilities";
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus";
 import { useVoiceChatMessages } from "@/hooks/useVoiceChatMessages";
 import { useVoiceChatSettings } from "@/hooks/useVoiceChatSettings";
-import { useVoiceChatStream } from "@/hooks/useVoiceChatStream";
+import { useBoundVoiceChatStream } from "@/hooks/useBoundVoiceChatStream";
 // useQueuedRequests moved to usePlaygroundQueueManagement
 import type { ChatDocuments } from "@/models/ChatTypes";
 import { clearSetting, getSetting } from "@/services/settings/registry";
@@ -1074,32 +1074,13 @@ export const PlaygroundForm = ({
       ? t(voiceConversationAvailability.message, fallback)
       : fallback;
   }, [t, voiceConversationAvailability.message]);
-  const voiceChat = useVoiceChatStream({
+  const voiceChat = useBoundVoiceChatStream({
     active: voiceChatEnabled && voiceChatAvailable,
-    onTranscript: (text) => {
-      voiceChatMessages.beginTurn(text);
-    },
-    onAssistantDelta: (delta) => {
-      voiceChatMessages.appendAssistantDelta(delta);
-    },
-    onAssistantMessage: (text) => {
-      void voiceChatMessages.finalizeAssistant(text);
-    },
-    onError: (msg) => {
-      const runtimeError = normalizeVoiceConversationRuntimeError(msg);
-      notificationApi.error({
-        message: t("playground:voiceChat.errorTitle", "Voice chat error"),
-        description: runtimeError.message,
-      });
-      void voiceChatMessages.failTurn(runtimeError.reason);
-      setVoiceChatEnabled(false);
-    },
-    onWarning: (msg) => {
-      notificationApi.warning({
-        message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
-        description: msg,
-      });
-    },
+    voiceChatMessages,
+    systemPrompt: systemPrompt ?? null,
+    onErrorToast: (description) => notificationApi.error({ message: t("playground:voiceChat.errorTitle", "Voice chat error"), description }),
+    onWarningToast: (description) => notificationApi.warning({ message: t("playground:voiceChat.warningTitle", "Voice chat warning"), description }),
+    onDisableVoiceChat: () => setVoiceChatEnabled(false),
   });
   const [documentGeneratorOpen, setDocumentGeneratorOpen] =
     React.useState(false);
@@ -3722,10 +3703,15 @@ export const PlaygroundForm = ({
       setRagMediaIds(null);
       const hint = buildWatchlistChatHint(payload);
       if (!hint) return;
-      setMessageValue(hint, { collapseLarge: true, forceCollapse: true });
+      const existingDraft = String(form.values.message || "");
+      const mergedDraft =
+        existingDraft.trim().length > 0
+          ? `${existingDraft.replace(/\s+$/, "")}\n\n${hint}`
+          : hint;
+      setMessageValue(mergedDraft, { collapseLarge: true, forceCollapse: true });
       textAreaFocus();
     },
-    [setChatMode, setMessageValue, setRagMediaIds, textAreaFocus],
+    [form.values.message, setChatMode, setMessageValue, setRagMediaIds, textAreaFocus],
   );
 
   // Seed composer when a watchlist item requests discussion
@@ -3800,7 +3786,9 @@ export const PlaygroundForm = ({
     async (e: React.ClipboardEvent) => {
       if (e.clipboardData.files.length > 0) {
         try {
-          await onInputChange(e.clipboardData.files[0]);
+          for (const pastedFile of Array.from(e.clipboardData.files)) {
+            await onInputChange(pastedFile);
+          }
         } catch (error) {
           console.error("Failed to handle pasted file:", error);
         }
@@ -6568,7 +6556,7 @@ export const PlaygroundForm = ({
                       className="sr-only"
                       ref={inputRef}
                       accept="image/*"
-                      multiple={false}
+                      multiple
                       tabIndex={-1}
                       aria-hidden="true"
                       aria-label={
@@ -6586,7 +6574,7 @@ export const PlaygroundForm = ({
                       className="sr-only"
                       ref={fileInputRef}
                       accept=".pdf,.docx,.txt,.csv,.md,.markdown,text/markdown"
-                      multiple={false}
+                      multiple
                       tabIndex={-1}
                       aria-hidden="true"
                       aria-label={

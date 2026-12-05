@@ -25,7 +25,11 @@ import {
   TtsClip,
   SttRecordingRow,
   MediaReadAlongAudioCacheEntry,
-  SearchTokenRow
+  SearchTokenRow,
+  ChatCanvasDocumentRow,
+  ChatCanvasRevisionRow,
+  ChatReviewAnnotationRow,
+  ChatSemanticTraceRow
 } from "./types"
 // Static by design: the v17 upgrade handler (below) runs inside the
 // version-change transaction and uses buildSearchTokenRows synchronously
@@ -71,6 +75,12 @@ export class PageAssistDexieDB extends Dexie {
 
   // Message-content search token side table (WP-23 / TASK-13523)
   searchTokens!: Table<SearchTokenRow>
+
+  // Horizon 2 local-only workbench tables (ADR-098)
+  chatCanvasDocuments!: Table<ChatCanvasDocumentRow>
+  chatCanvasRevisions!: Table<ChatCanvasRevisionRow>
+  chatReviewAnnotations!: Table<ChatReviewAnnotationRow>
+  chatSemanticTraces!: Table<ChatSemanticTraceRow>
 
   constructor() {
     super('PageAssistDatabase');
@@ -452,6 +462,16 @@ export class PageAssistDexieDB extends Dexie {
     this.version(18).stores({
       messages: 'id, history_id, name, role, content, createdAt, messageType, modelName, clusterId, modelId, parent_message_id, [history_id+createdAt]',
       chatHistories: 'id, title, is_rag, message_source, is_pinned, createdAt, doc_id, last_used_prompt, model_id, root_id, parent_conversation_id, server_chat_id, [createdAt+id]'
+    });
+
+    // Version 19: Horizon 2 local-only Canvas revision history, review
+    // annotations, and semantic trace capture (ADR-098). Purely additive:
+    // zero existing table specs change.
+    this.version(19).stores({
+      chatCanvasDocuments: 'id, conversationKey, updatedAt, createdAt',
+      chatCanvasRevisions: 'id, documentId, versionNumber, parentRevisionId, createdAt, [documentId+versionNumber]',
+      chatReviewAnnotations: 'id, targetKey, messageId, documentId, revisionId, status, createdAt',
+      chatSemanticTraces: 'id, conversationKey, mode, transitionKind, createdAt'
     });
   }
 }

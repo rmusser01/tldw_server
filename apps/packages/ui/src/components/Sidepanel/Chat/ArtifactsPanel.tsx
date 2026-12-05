@@ -5,6 +5,8 @@ import {
   CornerUpLeft,
   CopyIcon,
   DownloadIcon,
+  Edit3,
+  GitBranch,
   Pin,
   PinOff,
   X,
@@ -124,13 +126,33 @@ const buildDataTableFromArtifact = (
 export const ArtifactsPanel = () => {
   const { t } = useTranslation(["common", "dataTables"])
   const [codeTheme] = useStorage("codeTheme", "auto")
-  const { active, history, isOpen, isPinned, openArtifact, closeArtifact, setPinned } =
-    useArtifactsStore()
+  const {
+    active,
+    history,
+    isOpen,
+    isPinned,
+    documents,
+    activeDocumentId,
+    openArtifact,
+    closeArtifact,
+    setPinned,
+    createRevision,
+    selectRevision,
+    setPinMode,
+    renameDocument,
+    setRevisionPreviewStatus
+  } = useArtifactsStore()
   const { serverChatId, serverChatTitle } = useStoreMessageOption((state) => ({
     serverChatId: state.serverChatId,
     serverChatTitle: state.serverChatTitle
   }))
   const [copied, setCopied] = useState(false)
+  const [isEditingSource, setIsEditingSource] = useState(false)
+  const [draftContent, setDraftContent] = useState("")
+  const [editBaseRevisionId, setEditBaseRevisionId] = useState<string | null>(null)
+  const [staleParentConflict, setStaleParentConflict] = useState(false)
+  const [isRenaming, setIsRenaming] = useState(false)
+  const [draftTitle, setDraftTitle] = useState("")
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
     return () => {
@@ -139,7 +161,10 @@ export const ArtifactsPanel = () => {
   }, [])
   useEffect(() => {
     setCopied(false)
-  }, [active?.id])
+    setIsEditingSource(false)
+    setStaleParentConflict(false)
+    setIsRenaming(false)
+  }, [active?.id, active?.revisionId])
 
   const normalizedLanguage = useMemo(
     () => normalizeLanguage(active?.language),
@@ -184,12 +209,53 @@ export const ArtifactsPanel = () => {
     return null
   }
 
+  const activeDoc =
+    (activeDocumentId ? documents[activeDocumentId] : undefined) ??
+    (active?.id ? documents[active.id] : undefined)
+  const activeRevision =
+    activeDoc?.revisions.find((r) => r.id === activeDoc.activeRevisionId) ??
+    activeDoc?.revisions[activeDoc.revisions.length - 1] ??
+    null
+  const revisions = activeDoc?.revisions ?? []
+
   const isMermaidDiagramArtifact =
     active.kind === "diagram" && normalizedLanguage === "mermaid"
   const isCodeArtifact =
     active.kind === "code" ||
+    active.kind === "openui" ||
+    active.kind === "html" ||
     (active.kind === "diagram" && !isMermaidDiagramArtifact)
   const highlightLanguage = normalizedLanguage
+
+  const handleStartEdit = () => {
+    setDraftContent(active.content)
+    setEditBaseRevisionId(activeRevision?.id ?? null)
+    setStaleParentConflict(false)
+    setIsEditingSource(true)
+  }
+
+  const handleSaveRevision = (asBranch = false) => {
+    if (!activeDoc) return
+    const result = createRevision(activeDoc.id, {
+      content: draftContent,
+      expectedParentRevisionId: editBaseRevisionId,
+      origin: asBranch ? "branch" : "user_edit",
+      allowBranchFromNonLatest: asBranch
+    })
+    if (result.ok === false && result.reason === "stale_parent") {
+      setStaleParentConflict(true)
+      return
+    }
+    setIsEditingSource(false)
+    setStaleParentConflict(false)
+  }
+
+  const handleCommitRename = () => {
+    if (activeDoc && draftTitle.trim()) {
+      renameDocument(activeDoc.id, draftTitle.trim())
+    }
+    setIsRenaming(false)
+  }
 
   const handleCopy = () => {
     void Promise.resolve(navigator.clipboard?.writeText(active.content))
@@ -285,10 +351,40 @@ export const ArtifactsPanel = () => {
       className="flex h-full min-w-[280px] flex-col border-l border-border bg-surface">
       <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
         <div className="min-w-0 flex-1">
-          <div className="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">
-            {t("artifactsTitle", "Artifact")}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-text-subtle">
+              {t("artifactsTitle", "Artifact")}
+            </span>
+            <span
+              data-testid="canvas-local-provenance-chip"
+              className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-text-muted"
+            >
+              {t("canvasLocalProvenance", "On this device · Not synced")}
+            </span>
           </div>
-          {history.length > 1 ? (
+          {isRenaming && activeDoc ? (
+            <div className="mt-1 flex items-center gap-1">
+              <input
+                type="text"
+                data-testid="canvas-rename-input"
+                value={draftTitle}
+                onChange={(event) => setDraftTitle(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") handleCommitRename()
+                  if (event.key === "Escape") setIsRenaming(false)
+                }}
+                aria-label={t("canvasRenameInput", "Canvas document title") as string}
+                className="min-w-0 flex-1 rounded border border-border bg-surface2 px-2 py-0.5 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              />
+              <button
+                type="button"
+                onClick={handleCommitRename}
+                className="rounded bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground"
+              >
+                {t("save", "Save")}
+              </button>
+            </div>
+          ) : history.length > 1 ? (
             <select
               aria-label={t("artifactsSwitch", "Switch artifact") as string}
               value={active.id}
@@ -307,10 +403,73 @@ export const ArtifactsPanel = () => {
               ))}
             </select>
           ) : (
-            <div className="truncate text-sm font-medium text-text">
-              {active.title}
+            <div className="flex items-center gap-1.5">
+              <div className="truncate text-sm font-medium text-text">
+                {active.title}
+              </div>
+              {activeDoc ? (
+                <button
+                  type="button"
+                  data-testid="canvas-rename-trigger"
+                  aria-label={t("canvasRename", "Rename artifact") as string}
+                  onClick={() => {
+                    setDraftTitle(activeDoc.title)
+                    setIsRenaming(true)
+                  }}
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  <Edit3 className="h-3 w-3" aria-hidden="true" />
+                </button>
+              ) : null}
             </div>
           )}
+          {activeDoc && revisions.length > 0 ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+              <select
+                data-testid="canvas-revision-select"
+                aria-label={t("canvasRevisionSelect", "Select revision") as string}
+                value={activeRevision?.id ?? ""}
+                onChange={(event) =>
+                  selectRevision(activeDoc.id, event.target.value)
+                }
+                className="rounded border border-border bg-surface2 px-1.5 py-0.5 text-[11px] font-medium text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                {revisions.map((rev) => (
+                  <option key={rev.id} value={rev.id}>
+                    v{rev.versionNumber} ({rev.origin === "assistant" ? "assistant" : rev.origin === "branch" ? "branch" : "edit"})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                data-testid="canvas-pin-mode-toggle"
+                onClick={() =>
+                  setPinMode(
+                    activeDoc.id,
+                    activeDoc.pinMode === "pinned_revision"
+                      ? "follow_latest"
+                      : "pinned_revision"
+                  )
+                }
+                className="rounded border border-border bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                {activeDoc.pinMode === "pinned_revision"
+                  ? t("canvasPinnedRevision", "Pinned revision")
+                  : t("canvasFollowLatest", "Follow latest")}
+              </button>
+              {!isEditingSource ? (
+                <button
+                  type="button"
+                  data-testid="canvas-edit-source-trigger"
+                  onClick={handleStartEdit}
+                  className="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  <Edit3 className="h-3 w-3" aria-hidden="true" />
+                  {t("canvasNewRevision", "Edit")}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <Tooltip title={pinLabel}>
@@ -349,10 +508,105 @@ export const ArtifactsPanel = () => {
         </div>
       </div>
       <div className="flex-1 overflow-auto px-4 py-3">
-        {isMermaidDiagramArtifact ? (
+        {activeRevision?.previewStatus === "failed" ? (
+          <div
+            data-testid="canvas-preview-status-banner"
+            role="status"
+            className="mb-3 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-text"
+          >
+            <div className="flex flex-wrap items-center gap-2 font-medium">
+              <span className="rounded-full border border-success/40 bg-success/10 px-2 py-0.5 text-[10px] text-success">
+                {t("canvasSourceSaved", "Source saved")}
+              </span>
+              <span className="rounded-full border border-warn/40 bg-warn/15 px-2 py-0.5 text-[10px] text-warn">
+                {t("canvasPreviewFailed", "Preview failed")}
+              </span>
+            </div>
+            {activeRevision.previewError ? (
+              <p className="mt-1 text-[11px] text-text-muted">
+                {activeRevision.previewError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {isEditingSource ? (
+          <div className="space-y-2">
+            {staleParentConflict ? (
+              <div
+                data-testid="canvas-stale-parent-warning"
+                role="alert"
+                className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-text"
+              >
+                <p className="font-medium">
+                  {t(
+                    "canvasStaleParentTitle",
+                    "A newer revision was saved while you were editing."
+                  )}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveRevision(true)}
+                    className="inline-flex items-center gap-1 rounded bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground"
+                  >
+                    <GitBranch className="h-3 w-3" aria-hidden="true" />
+                    {t("canvasSaveAsBranch", "Save as branch revision")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingSource(false)
+                      setStaleParentConflict(false)
+                    }}
+                    className="rounded border border-border bg-surface px-2.5 py-1 text-[11px] text-text"
+                  >
+                    {t("cancel", "Cancel")}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            <textarea
+              data-testid="canvas-edit-textarea"
+              rows={14}
+              value={draftContent}
+              onChange={(event) => setDraftContent(event.target.value)}
+              className="w-full rounded-md border border-border bg-surface2 p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsEditingSource(false)
+                  setStaleParentConflict(false)
+                }}
+                className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+              >
+                {t("cancel", "Cancel")}
+              </button>
+              <button
+                type="button"
+                data-testid="canvas-save-revision-button"
+                onClick={() => handleSaveRevision(false)}
+                className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primaryStrong"
+              >
+                {t("canvasSaveRevision", "Save new revision")}
+              </button>
+            </div>
+          </div>
+        ) : isMermaidDiagramArtifact ? (
           <MermaidDiagramBlock
             enableArtifactAction={false}
             source={active.content}
+            onRenderErrorChange={(err) => {
+              if (!activeDoc || !activeRevision) return
+              setRevisionPreviewStatus(
+                activeDoc.id,
+                activeRevision.id,
+                err ? "failed" : "ok",
+                err
+              )
+            }}
           />
         ) : isCodeArtifact ? (
           <Highlight

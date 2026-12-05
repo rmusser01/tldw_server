@@ -5647,6 +5647,19 @@ import {
   readScopedProfilePreferences,
   type ProfilePreferences
 } from "./profile-preferences-read"
+import { personalContextMethods } from "./domains/personal-context"
+
+export type {
+  PersonalContextProposalItem,
+  PersonalContextProposalListResponse,
+  PersonalContextReviewPayload,
+  PersonalContextRuntimeResponse,
+  PersonalContextSnapshotExcludedCounts,
+  PersonalContextSnapshotItem,
+  PersonalContextSnapshotResponse,
+  WorkspaceInstructionItem,
+  WorkspaceInstructionsResponse
+} from "./domains/personal-context"
 
 export type {
   TldwSpeechDetailedResult,
@@ -5688,7 +5701,8 @@ export interface TldwApiClient
     TldwDomainMethods<typeof workspaceApiMethods>,
     TldwDomainMethods<typeof webClipperMethods>,
     TldwDomainMethods<typeof visualIdentityMethods>,
-    TldwDomainMethods<typeof servicePromptMethods> {}
+    TldwDomainMethods<typeof servicePromptMethods>,
+    TldwDomainMethods<typeof personalContextMethods> {}
 
 // Apply domain methods to the prototype
 Object.assign(
@@ -5705,7 +5719,8 @@ Object.assign(
   workspaceApiMethods,
   webClipperMethods,
   visualIdentityMethods,
-  servicePromptMethods
+  servicePromptMethods,
+  personalContextMethods
 )
 
 // createChatCompletion remains canonical on TldwApiClientBase. TTS synthesis is
