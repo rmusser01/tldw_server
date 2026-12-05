@@ -1910,6 +1910,39 @@ async def websocket_transcribe(
                 logger.debug(f"metrics increment failed (audio ws_close_failed): error={m_err}")
 
 
+def _hydrate_voice_chat_history(
+    cfg_data: dict[str, Any],
+    *,
+    llm_system_prompt: Optional[str],
+    session_id: Optional[str],
+    max_messages: int = 40,
+    max_chars_per_message: int = 8192,
+) -> list[dict[str, Any]]:
+    """Build bounded initial chat_history for audio chat WebSocket sessions (v1 compatible)."""
+    hydrated: list[dict[str, Any]] = []
+    if session_id:
+        hydrated.append({"role": "system", "content": f"session:{session_id}"})
+    raw_sys = llm_system_prompt or cfg_data.get("system_prompt")
+    if isinstance(raw_sys, str) and raw_sys.strip():
+        hydrated.append({"role": "system", "content": raw_sys.strip()[:max_chars_per_message]})
+
+    raw_history = cfg_data.get("history")
+    if isinstance(raw_history, list):
+        allowed_roles = {"user", "assistant", "system"}
+        for item in raw_history[-max_messages:]:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "").strip().lower()
+            content = item.get("content")
+            if role not in allowed_roles or not isinstance(content, str):
+                continue
+            cleaned = content.strip()
+            if not cleaned:
+                continue
+            hydrated.append({"role": role, "content": cleaned[:max_chars_per_message]})
+    return hydrated
+
+
 @ws_router.websocket("/chat/stream")
 async def websocket_audio_chat_stream(
     websocket: WebSocket,
@@ -2321,12 +2354,18 @@ async def websocket_audio_chat_stream(
                 logger.debug(f"VAD init failed: {vad_exc}")
                 turn_detector = None
 
-        chat_history: list[dict[str, Any]] = []
-        if session_id:
-            try:
-                chat_history.append({"role": "system", "content": f"session:{session_id}"})
-            except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS:
-                chat_history = []
+        if not session_id:
+            raw_conv_id = cfg_data.get("conversation_id")
+            if isinstance(raw_conv_id, str) and raw_conv_id.strip():
+                session_id = raw_conv_id.strip()
+                persistence_session_id = session_id
+
+        chat_history: list[dict[str, Any]] = _hydrate_voice_chat_history(
+            cfg_data,
+            llm_system_prompt=llm_system_prompt,
+            session_id=session_id,
+        )
+        active_turn_partial_text = ""
 
         def _action_hint() -> Optional[str]:
             try:
@@ -2571,6 +2610,7 @@ async def websocket_audio_chat_stream(
             nonlocal chat_history
             nonlocal active_turn_cancelled
             nonlocal active_turn_id
+            nonlocal active_turn_partial_text
             try:
                 provider_credentials = await await_owned_worker(
                     credential_runtime.resolve(
@@ -2828,10 +2868,15 @@ async def websocket_audio_chat_stream(
                             )
                             content_text = str(content)
                             deltas.append(content_text)
+                            active_turn_partial_text = "".join(deltas)
                             if _outer_stream:
-                                await _outer_stream.send_json(
-                                    {"type": "llm_delta", "delta": content_text}
-                                )
+                                delta_frame: dict[str, Any] = {
+                                    "type": "llm_delta",
+                                    "delta": content_text,
+                                }
+                                if turn_id is not None:
+                                    delta_frame["turn_id"] = turn_id
+                                await _outer_stream.send_json(delta_frame)
                             if on_delta is not None:
                                 try:
                                     maybe_result = on_delta(content_text)
@@ -2956,14 +3001,15 @@ async def websocket_audio_chat_stream(
 
             if _outer_stream:
                 try:
-                    await _outer_stream.send_json(
-                        {
-                            "type": "tts_start",
-                            "format": response_format,
-                            "provider": tts_provider or "auto",
-                            "voice": tts_voice,
-                        }
-                    )
+                    tts_start_frame: dict[str, Any] = {
+                        "type": "tts_start",
+                        "format": response_format,
+                        "provider": tts_provider or "auto",
+                        "voice": tts_voice,
+                    }
+                    if active_turn_id is not None:
+                        tts_start_frame["turn_id"] = active_turn_id
+                    await _outer_stream.send_json(tts_start_frame)
                 except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as send_exc:
                     logger.debug(f"audio.chat.stream tts_start send failed: error={send_exc}")
 
@@ -3022,7 +3068,10 @@ async def websocket_audio_chat_stream(
             finally:
                 if _outer_stream:
                     try:
-                        await _outer_stream.send_json({"type": "tts_done"})
+                        tts_done_frame: dict[str, Any] = {"type": "tts_done"}
+                        if active_turn_id is not None:
+                            tts_done_frame["turn_id"] = active_turn_id
+                        await _outer_stream.send_json(tts_done_frame)
                     except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as send_exc:
                         logger.debug(
                             f"audio.chat.stream tts_done frame send failed: error={send_exc}"
@@ -3066,6 +3115,8 @@ async def websocket_audio_chat_stream(
                     # EOS/turn-end anchor used for downstream voice-to-voice metric timing.
                     "voice_to_voice_start": eos_detected_at,
                 }
+                if turn_id is not None:
+                    payload["turn_id"] = turn_id
                 payload["commit_source"] = commit_source
                 payload.update(
                     _build_transcript_diagnostics_payload(
@@ -3145,14 +3196,15 @@ async def websocket_audio_chat_stream(
                         overlap_warning = getattr(rt_handle, "warning", None)
                         overlap_chunker = PhraseChunker()
                         if _outer_stream:
-                            await _outer_stream.send_json(
-                                {
-                                    "type": "tts_start",
-                                    "format": response_format,
-                                    "provider": overlap_provider,
-                                    "voice": tts_voice,
-                                }
-                            )
+                            overlap_tts_start: dict[str, Any] = {
+                                "type": "tts_start",
+                                "format": response_format,
+                                "provider": overlap_provider,
+                                "voice": tts_voice,
+                            }
+                            if turn_id is not None:
+                                overlap_tts_start["turn_id"] = turn_id
+                            await _outer_stream.send_json(overlap_tts_start)
                             if overlap_warning:
                                 await _outer_stream.send_json(
                                     {"type": "warning", "message": "Realtime TTS session warning"}
@@ -3237,7 +3289,10 @@ async def websocket_audio_chat_stream(
                                 logger.debug(f"audio.chat.stream overlap sender wait failed: {overlap_wait_exc}")
                         if _outer_stream:
                             try:
-                                await _outer_stream.send_json({"type": "tts_done"})
+                                overlap_tts_done: dict[str, Any] = {"type": "tts_done"}
+                                if turn_id is not None:
+                                    overlap_tts_done["turn_id"] = turn_id
+                                await _outer_stream.send_json(overlap_tts_done)
                             except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as send_exc:
                                 logger.debug(f"audio.chat.stream tts_done send failed: {send_exc}")
                         if active_tts_sender_task is overlap_sender_task:
@@ -3250,14 +3305,15 @@ async def websocket_audio_chat_stream(
                     return
 
                 if _outer_stream and not (turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id)):
-                    await _outer_stream.send_json(
-                        {
-                            "type": "llm_message",
-                            "text": assistant_text,
-                            "finish_reason": finish_reason,
-                            "usage": usage_payload,
-                        }
-                    )
+                    llm_message_frame: dict[str, Any] = {
+                        "type": "llm_message",
+                        "text": assistant_text,
+                        "finish_reason": finish_reason,
+                        "usage": usage_payload,
+                    }
+                    if turn_id is not None:
+                        llm_message_frame["turn_id"] = turn_id
+                    await _outer_stream.send_json(llm_message_frame)
 
                 if turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id):
                     return
@@ -3332,6 +3388,7 @@ async def websocket_audio_chat_stream(
             nonlocal active_turn_task
             nonlocal active_turn_id
             nonlocal active_turn_cancelled
+            nonlocal active_turn_partial_text
             nonlocal turn_sequence
 
             if active_turn_task is not None and not active_turn_task.done():
@@ -3341,6 +3398,7 @@ async def websocket_audio_chat_stream(
             turn_id = f"turn-{turn_sequence}"
             active_turn_id = turn_id
             active_turn_cancelled = False
+            active_turn_partial_text = ""
 
             async def _runner() -> None:
                 nonlocal active_turn_task
@@ -3367,7 +3425,10 @@ async def websocket_audio_chat_stream(
         async def _cancel_active_turn(*, reason: str, emit_interrupted: bool) -> None:
             nonlocal active_turn_cancelled
             nonlocal active_tts_sender_task
+            nonlocal active_turn_partial_text
             interrupted_turn_id = active_turn_id
+            partial_text = active_turn_partial_text.strip()
+            active_turn_partial_text = ""
             had_active_turn = bool(interrupted_turn_id) or (
                 active_turn_task is not None and not active_turn_task.done()
             )
@@ -3379,17 +3440,21 @@ async def websocket_audio_chat_stream(
                 await _await_child_task(active_tts_sender_task)
                 active_tts_sender_task = None
             if had_active_turn:
+                if partial_text:
+                    with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                        chat_history.append({"role": "assistant", "content": partial_text})
                 with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                     transcriber.reset()
             if emit_interrupted:
-                await _send_stream_payload(
-                    {
-                        "type": "interrupted",
-                        "turn_id": interrupted_turn_id,
-                        "phase": "both",
-                        "reason": reason,
-                    }
-                )
+                interrupted_payload: dict[str, Any] = {
+                    "type": "interrupted",
+                    "turn_id": interrupted_turn_id,
+                    "phase": "both",
+                    "reason": reason,
+                }
+                if partial_text:
+                    interrupted_payload["partial_text"] = partial_text
+                await _send_stream_payload(interrupted_payload)
 
         async def _process_chat_audio(audio_bytes: bytes, *, allow_auto_commit: bool) -> None:
             nonlocal turn_detector

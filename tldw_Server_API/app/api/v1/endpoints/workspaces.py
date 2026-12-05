@@ -1,9 +1,10 @@
 """Workspace lifecycle CRUD endpoints."""
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
-from pathlib import PurePath, PureWindowsPath
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 from urllib.parse import quote
 
@@ -1959,6 +1960,114 @@ async def list_workspace_roots(
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace roots") from exc
 
     return _workspace_roots_response(workspace_id=workspace_id, workspace=workspace, roots=roots)
+
+
+_PROJECT_INSTRUCTION_FILENAMES: tuple[str, ...] = ("AGENTS.md", "CLAUDE.md", "INSTRUCTIONS.md")
+_PROJECT_INSTRUCTION_MAX_BYTES = 16_384
+
+
+def _collect_workspace_instructions(
+    workspace_id: str,
+    roots: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Discover bounded read-only instruction files strictly inside verified primary host_local root."""
+    primary = next(
+        (
+            root
+            for root in roots
+            if root.get("is_primary") or root.get("role") == "primary"
+        ),
+        roots[0] if roots else None,
+    )
+    if not primary:
+        return {
+            "workspace_id": workspace_id,
+            "root_id": None,
+            "root_kind": None,
+            "root_path": None,
+            "authority": "none",
+            "items": [],
+        }
+
+    root_id = str(primary.get("id") or primary.get("root_id") or "") or None
+    root_kind = str(primary.get("kind") or primary.get("root_kind") or "") or None
+    raw_path = str(primary.get("host_path") or primary.get("path") or "").strip() or None
+
+    if root_kind != "host_local" or not raw_path:
+        return {
+            "workspace_id": workspace_id,
+            "root_id": root_id,
+            "root_kind": root_kind,
+            "root_path": raw_path,
+            "authority": "workspace_primary_root_unreadable",
+            "items": [],
+        }
+
+    items: list[dict[str, Any]] = []
+    try:
+        resolved_root = Path(raw_path).resolve(strict=True)
+        if not resolved_root.is_dir():
+            resolved_root = None
+    except OSError:
+        resolved_root = None
+
+    if resolved_root is not None:
+        for filename in _PROJECT_INSTRUCTION_FILENAMES:
+            candidate = resolved_root / filename
+            try:
+                resolved_file = candidate.resolve(strict=True)
+                if not resolved_file.is_file() or not resolved_file.is_relative_to(resolved_root):
+                    continue
+                raw_bytes = resolved_file.read_bytes()
+            except OSError:
+                continue
+            truncated = len(raw_bytes) > _PROJECT_INSTRUCTION_MAX_BYTES
+            bounded = raw_bytes[:_PROJECT_INSTRUCTION_MAX_BYTES]
+            items.append(
+                {
+                    "filename": filename,
+                    "relative_path": filename,
+                    "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                    "bytes": len(raw_bytes),
+                    "excerpt": bounded.decode("utf-8", errors="replace"),
+                    "truncated": truncated,
+                }
+            )
+
+    return {
+        "workspace_id": workspace_id,
+        "root_id": root_id,
+        "root_kind": root_kind,
+        "root_path": str(resolved_root) if resolved_root is not None else raw_path,
+        "authority": "workspace_primary_root",
+        "items": items,
+    }
+
+
+@router.get(
+    "/{workspace_id}/instructions",
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    summary="Read bounded project instruction provenance for a workspace",
+)
+async def get_workspace_instructions(
+    workspace_id: str,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    """Return bounded read-only project instructions provenance strictly within workspace root (X04)."""
+    _ = current_user
+    try:
+        _require_workspace(db, workspace_id)
+        roots = db.list_workspace_project_roots(workspace_id)
+    except HTTPException:
+        raise
+    except (ConflictError, InputError, CharactersRAGDBError) as exc:
+        raise map_db_error_to_http(
+            exc,
+            default_detail="Failed to fetch workspace instructions",
+        ) from exc
+
+    return _collect_workspace_instructions(workspace_id, roots)
 
 
 @router.put(

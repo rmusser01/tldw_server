@@ -10,6 +10,8 @@ export interface UsePlaygroundAttachmentsDeps {
   captureImageOwnership: () => () => boolean
   /** Form helpers */
   setFieldValue: (field: string, value: any) => void
+  /** Optional multi-image staging callback (Horizon 2.4 / M01) */
+  onAddImage?: (attachment: { dataUrl: string; file: File; mimeType: string }) => void
   /** File upload handler from useMessageOption */
   handleFileUpload: (file: File) => Promise<unknown>
   /** Notification for disabled image */
@@ -34,6 +36,7 @@ export function usePlaygroundAttachments(deps: UsePlaygroundAttachmentsDeps) {
     chatMode,
     captureImageOwnership,
     setFieldValue,
+    onAddImage,
     handleFileUpload,
     notifyImageAttachmentDisabled,
     notifyImageReadError
@@ -43,6 +46,7 @@ export function usePlaygroundAttachments(deps: UsePlaygroundAttachmentsDeps) {
     chatMode,
     captureImageOwnership,
     setImageField: (base64) => setFieldValue("image", base64),
+    onAddImage,
     onImageAccepted: (file) => setFieldValue("imageFilename", file.name),
     onDocumentUpload: async (file) => {
       await handleFileUpload(file)

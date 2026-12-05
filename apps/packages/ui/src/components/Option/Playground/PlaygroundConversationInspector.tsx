@@ -26,6 +26,7 @@ import {
   formatCost,
   getModelPricing
 } from "@/utils/model-pricing"
+import { PlaygroundSemanticTraceControls } from "./PlaygroundSemanticTraceControls"
 
 export type InspectorViewId = "context" | "usage" | "exchanges"
 
@@ -69,6 +70,8 @@ export interface InspectorMessageLike {
 
 export interface PlaygroundConversationInspectorProps {
   contextContent?: React.ReactNode
+  personalContextContent?: React.ReactNode
+  stagedWorkspaceContent?: React.ReactNode
   runtimeContent?: React.ReactNode
   messages: InspectorMessageLike[]
   selectedModel?: string | null
@@ -79,6 +82,8 @@ export interface PlaygroundConversationInspectorProps {
   canPromoteTemporaryChat?: boolean
   promotingTemporaryChat?: boolean
   onPromoteTemporaryChat?: () => void
+  canCompactConversation?: boolean
+  onOpenCompactionPreview?: () => void
 }
 
 const estimateTextTokens = (text: string | undefined | null): number => {
@@ -206,6 +211,8 @@ export const PlaygroundConversationInspector: React.FC<
   PlaygroundConversationInspectorProps
 > = ({
   contextContent,
+  personalContextContent,
+  stagedWorkspaceContent,
   runtimeContent,
   messages,
   selectedModel,
@@ -215,7 +222,9 @@ export const PlaygroundConversationInspector: React.FC<
   onViewChange,
   canPromoteTemporaryChat = false,
   promotingTemporaryChat = false,
-  onPromoteTemporaryChat
+  onPromoteTemporaryChat,
+  canCompactConversation = false,
+  onOpenCompactionPreview
 }) => {
   const { t } = useTranslation(["playground", "common"])
   const [uncontrolledView, setUncontrolledView] =
@@ -493,7 +502,29 @@ export const PlaygroundConversationInspector: React.FC<
                   </button>
                 </div>
               )}
+              {canCompactConversation && onOpenCompactionPreview && (
+                <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border/70 pt-2">
+                  <span className="text-[11px] text-text-muted">
+                    {t(
+                      "playground:inspector.compactionHint",
+                      "Summarize earlier turns for model context without deleting history."
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="inspector-open-compaction-preview"
+                    onClick={onOpenCompactionPreview}
+                    className="inline-flex min-h-8 shrink-0 items-center rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  >
+                    {t("playground:inspector.compactAction", "Compact")}
+                  </button>
+                </div>
+              )}
             </section>
+
+            {personalContextContent}
+
+            {stagedWorkspaceContent}
 
             {contextContent}
           </div>
@@ -608,6 +639,7 @@ export const PlaygroundConversationInspector: React.FC<
 
         {activeView === "exchanges" && (
           <div className="space-y-4">
+            <PlaygroundSemanticTraceControls />
             <section aria-label={t("playground:inspector.exchangesTitle", "Recent turns")}>
               <div className="mb-2 flex items-center justify-between gap-2">
                 <h3 className="text-xs font-medium text-text">

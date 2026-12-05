@@ -1,4 +1,8 @@
 import type { ChatCompletionRequest } from "./TldwApiClient"
+import {
+  getSemanticTraceMode,
+  recordSemanticTrace
+} from "./semantic-trace-store"
 import type {
   ChatToolFilterCounts,
   EffectiveChatToolRequestChoice,
@@ -135,6 +139,14 @@ export const captureChatRequestDebugSnapshot = ({
   body,
   metadata
 }: CaptureChatRequestDebugSnapshotInput) => {
+  if (getSemanticTraceMode() !== "off") {
+    recordSemanticTrace({
+      endpoint,
+      method,
+      transitionKind: mode === "stream" ? "stream_request" : "send",
+      requestBody: body
+    })
+  }
   if (!chatRequestDebugEnabled) return
   const nextSnapshot: PendingChatRequestDebugSnapshot = {
     endpoint,

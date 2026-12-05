@@ -32,6 +32,10 @@ import {
   PlaygroundConversationInspector,
   type InspectorContextCapacity,
 } from "./PlaygroundConversationInspector";
+import { PlaygroundInspectorContextAddons } from "./PlaygroundInspectorContextAddons";
+import { CompactionPreviewModal } from "./CompactionPreviewModal";
+import { PlaygroundReviewAnnotationsContainer } from "./PlaygroundReviewAnnotationsContainer";
+import type { ChatCompactionBoundary } from "@/types/chat-session-settings";
 import {
   TranscriptSelectionPill,
   type TranscriptSelectionPayload,
@@ -587,6 +591,10 @@ const PlaygroundContent = () => {
   const sideChatTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const [sideChatSeed, setSideChatSeed] =
     React.useState<TranscriptSelectionPayload | null>(null);
+  const [annotationSeed, setAnnotationSeed] =
+    React.useState<TranscriptSelectionPayload | null>(null);
+  const [annotationsDrawerOpen, setAnnotationsDrawerOpen] =
+    React.useState(false);
   const hasActiveSideChat = Boolean(sideChatSeed);
   const notificationApi = useAntdNotification();
   const {
@@ -819,7 +827,19 @@ const PlaygroundContent = () => {
     historyLength: history.length,
   });
   const stableHistoryId = historyId && historyId !== "temp" ? historyId : null;
-  const { updateSettings: updateOrdinarySettings, target: ordinarySettingsTarget } = useChatSettingsRecord({ historyId: stableHistoryId, serverChatId });
+  const {
+    settings: ordinarySettings,
+    updateSettings: updateOrdinarySettings,
+    target: ordinarySettingsTarget,
+  } = useChatSettingsRecord({ historyId: stableHistoryId, serverChatId });
+  const [compactionModalOpen, setCompactionModalOpen] = React.useState(false);
+  const [localCompactionBoundary, setLocalCompactionBoundary] =
+    React.useState<ChatCompactionBoundary | null>(null);
+  const activeCompactionBoundary =
+    localCompactionBoundary ?? ordinarySettings?.compactionBoundary ?? null;
+  React.useEffect(() => {
+    setLocalCompactionBoundary(null);
+  }, [stableHistoryId, serverChatId]);
   const { settingsMode: historySettingsMode, forkSettings: historyForkSettings } = historySelection;
   const showStarterDeck =
     messages.length === 0 &&
@@ -4764,6 +4784,13 @@ const PlaygroundContent = () => {
                     onAttachResearchContext={handleAttachResearchContext}
                     onPrepareResearchFollowUp={handlePrepareResearchFollowUp}
                     returnedResearchRunId={pendingReturnedResearchRunId}
+                    compactionBoundary={activeCompactionBoundary}
+                    onClearCompactionBoundary={() => {
+                      setLocalCompactionBoundary(null);
+                      void updateOrdinarySettings({ compactionBoundary: null }).catch(
+                        () => undefined
+                      );
+                    }}
                     onDismissReturnedResearchRun={() => {
                       if (!pendingReturnedResearchRunId) {
                         return;
@@ -4781,6 +4808,10 @@ const PlaygroundContent = () => {
                 disabled={focusModeActive}
                 onSaveToNote={handleSaveSelectionToNote}
                 onAskSideChat={handleAskSideChat}
+                onAnnotate={(payload) => {
+                  setAnnotationSeed(payload);
+                  setAnnotationsDrawerOpen(true);
+                }}
               />
             </div>
             <div
@@ -4864,6 +4895,18 @@ const PlaygroundContent = () => {
             inspectContent={
               <PlaygroundConversationInspector
                 contextContent={cockpitLeftRail}
+                personalContextContent={
+                  <PlaygroundInspectorContextAddons
+                    active={normalizedWorkbenchTab === "inspect"}
+                    onApplyStagedMediaIds={(mediaIds) => {
+                      if (mediaIds.length > 0) {
+                        setRagMediaIds(
+                          Array.from(new Set([...(ragMediaIds || []), ...mediaIds]))
+                        );
+                      }
+                    }}
+                  />
+                }
                 runtimeContent={cockpitRightRail}
                 messages={messages as any}
                 selectedModel={selectedModel}
@@ -4879,6 +4922,8 @@ const PlaygroundContent = () => {
                     new CustomEvent("tldw:save-temporary-chat"),
                   );
                 }}
+                canCompactConversation={messages.length >= 2}
+                onOpenCompactionPreview={() => setCompactionModalOpen(true)}
               />
             }
             canvasContent={renderArtifactsPanel()}
@@ -4893,6 +4938,36 @@ const PlaygroundContent = () => {
           />
         )}
       </div>
+      <PlaygroundReviewAnnotationsContainer
+        open={annotationsDrawerOpen}
+        seed={annotationSeed}
+        conversationKey={serverChatId || stableHistoryId || "active"}
+        messages={messages}
+        onClose={() => setAnnotationsDrawerOpen(false)}
+      />
+      <CompactionPreviewModal
+        open={compactionModalOpen}
+        messages={messages as any}
+        availableModels={selectedModel ? [selectedModel] : []}
+        defaultAuxiliaryModel={ordinarySettings?.auxiliaryCompactionModel ?? null}
+        initialSummary={activeCompactionBoundary?.summaryText}
+        onClose={() => setCompactionModalOpen(false)}
+        onApply={(payload) => {
+          const nextBoundary: ChatCompactionBoundary = {
+            boundaryMessageId: payload.boundaryMessageId,
+            archivedCount: payload.archivedCount,
+            summaryText: payload.summaryText,
+            auxiliaryModel: payload.auxiliaryModel,
+            createdAt: payload.createdAt,
+          };
+          setLocalCompactionBoundary(nextBoundary);
+          void updateOrdinarySettings({
+            compactionBoundary: nextBoundary,
+            auxiliaryCompactionModel: payload.auxiliaryModel,
+          }).catch(() => undefined);
+          setCompactionModalOpen(false);
+        }}
+      />
     </div>
   );
 };

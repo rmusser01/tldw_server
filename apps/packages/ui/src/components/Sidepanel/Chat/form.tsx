@@ -68,7 +68,7 @@ import { getIsSimpleInternetSearch } from "@/services/search"
 import { useStorage } from "@plasmohq/storage/hook"
 import { useSttSettings } from "@/hooks/useSttSettings"
 import { useVoiceChatSettings } from "@/hooks/useVoiceChatSettings"
-import { useVoiceChatStream } from "@/hooks/useVoiceChatStream"
+import { useBoundVoiceChatStream } from "@/hooks/useBoundVoiceChatStream"
 import { useVoiceChatMessages } from "@/hooks/useVoiceChatMessages"
 import { useComposerEvents } from "@/hooks/useComposerEvents"
 import { appendDictationTranscript } from "@/components/Chat/composer/utils"
@@ -753,32 +753,12 @@ export const SidepanelForm = ({
   )
   const voiceChatAvailable = voiceConversationAvailability.available
 
-  const voiceChat = useVoiceChatStream({
+  const voiceChat = useBoundVoiceChatStream({
     active: voiceChatEnabled && voiceChatAvailable,
-    onTranscript: (text) => {
-      voiceChatMessages.beginTurn(text)
-    },
-    onAssistantDelta: (delta) => {
-      voiceChatMessages.appendAssistantDelta(delta)
-    },
-    onAssistantMessage: (text) => {
-      void voiceChatMessages.finalizeAssistant(text)
-    },
-    onError: (msg) => {
-      const runtimeError = normalizeVoiceConversationRuntimeError(msg)
-      notification.error({
-        message: t("playground:voiceChat.errorTitle", "Voice chat error"),
-        description: runtimeError.message
-      })
-      void voiceChatMessages.failTurn(runtimeError.reason)
-      setVoiceChatEnabled(false)
-    },
-    onWarning: (msg) => {
-      notification.warning({
-        message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
-        description: msg
-      })
-    }
+    voiceChatMessages,
+    onErrorToast: (description) => notification.error({ message: t("playground:voiceChat.errorTitle", "Voice chat error"), description }),
+    onWarningToast: (description) => notification.warning({ message: t("playground:voiceChat.warningTitle", "Voice chat warning"), description }),
+    onDisableVoiceChat: () => setVoiceChatEnabled(false)
   })
 
   React.useEffect(() => {
@@ -3693,7 +3673,7 @@ export const SidepanelForm = ({
                     className="sr-only"
                     ref={attachmentHandler.fileInputRef}
                     accept="image/*"
-                    multiple={false}
+                    multiple
                     tabIndex={-1}
                     aria-hidden="true"
                     aria-label={t("playground:actions.attachImage", "Attach image") as string}

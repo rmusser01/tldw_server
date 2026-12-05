@@ -118,6 +118,7 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-094](094-jobs-resource-admission-and-domain-publication.md) | Accepted | Keep exclusive resource admission and monotonic authority in shared Jobs, with atomic output fences and replay receipts in domain storage. |
 | [ADR-095](095-coordinated-chroma-sdk-storage-lifetimes.md) | Proposed | Coordinate validation and complete canonical Chroma SDK lifetimes in shared storage sessions; fail closed on unsupported or incomplete existing storage. |
 | [ADR-097](097-webui-chat-workbench-consolidation-and-offline-shell.md) | Accepted | Establish WebUI `/chat` as a 3-zone adaptive workbench (1 Left Nav Rail + 1 Right Workbench Slot), retire `Casual / Pro` on `/chat`, fold `/chat/agent` and `/chat-workspace` into `/chat`, preserve offline self-hosted header/sidebar, and standardize Sidebar `Needs Attention` + `⌘K` multi-session switching. |
+| [ADR-098](098-chat-horizon-2-local-canvas-traces-and-voice-turn-contract.md) | Accepted | Persist Horizon 2 Canvas revision graphs, review annotations, and credential-scrubbed Safe/Full Semantic Traces in owner-scoped client Dexie (with `D4` non-synced disclosure and interactive Full confirmation), and add backward-compatible `turn_id` + rich context hydration to `/api/v1/audio/chat/stream`. |
 
 
 

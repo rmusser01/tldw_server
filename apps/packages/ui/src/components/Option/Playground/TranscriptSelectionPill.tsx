@@ -1,6 +1,6 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
-import { MessageSquareQuote, Quote, StickyNote } from "lucide-react"
+import { MessageSquarePlus, MessageSquareQuote, Quote, StickyNote } from "lucide-react"
 
 export interface TranscriptSelectionPayload {
   excerpt: string
@@ -15,6 +15,7 @@ export interface TranscriptSelectionPillProps {
   disabled?: boolean
   onSaveToNote: (payload: TranscriptSelectionPayload) => void | Promise<void>
   onAskSideChat: (payload: TranscriptSelectionPayload) => void
+  onAnnotate?: (payload: TranscriptSelectionPayload) => void
 }
 
 export const formatQuotedMarkdown = (text: string): string =>
@@ -60,7 +61,13 @@ const isInsideEditableControl = (node: Node | null): boolean => {
 
 export const TranscriptSelectionPill: React.FC<
   TranscriptSelectionPillProps
-> = ({ containerRef, disabled = false, onSaveToNote, onAskSideChat }) => {
+> = ({
+  containerRef,
+  disabled = false,
+  onSaveToNote,
+  onAskSideChat,
+  onAnnotate
+}) => {
   const { t } = useTranslation(["playground", "common"])
   const [selectionState, setSelectionState] = React.useState<{
     payload: TranscriptSelectionPayload
@@ -210,6 +217,11 @@ export const TranscriptSelectionPill: React.FC<
     clearBrowserSelection()
   }
 
+  const handleAnnotate = () => {
+    onAnnotate?.(payload)
+    clearBrowserSelection()
+  }
+
   return (
     <div
       ref={pillRef}
@@ -259,6 +271,21 @@ export const TranscriptSelectionPill: React.FC<
         <MessageSquareQuote className="size-3.5" aria-hidden="true" />
         <span>{t("playground:selection.askSideChat", "Ask side-chat")}</span>
       </button>
+      {onAnnotate ? (
+        <>
+          <span className="h-4 w-px bg-border" aria-hidden="true" />
+          <button
+            type="button"
+            data-testid="selection-action-annotate"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={handleAnnotate}
+            className="inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          >
+            <MessageSquarePlus className="size-3.5 text-text-muted" aria-hidden="true" />
+            <span>{t("playground:selection.annotate", "Annotate")}</span>
+          </button>
+        </>
+      ) : null}
     </div>
   )
 }
