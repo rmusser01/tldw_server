@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import aiofiles.os
 import pytest
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
@@ -15,7 +16,6 @@ from pydantic import ValidationError
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.endpoints import vn_assets
 from tldw_Server_API.app.api.v1.endpoints.vn_assets import (
     _job_manager,
     router as vn_assets_router,
@@ -565,7 +565,7 @@ def test_import_preview_delete_marks_preview_and_removes_uploaded_archive(
             raise OSError("file removal interrupted")
 
         with monkeypatch.context() as patch:
-            patch.setattr(vn_assets, "_remove_file_if_exists", fail_unlink)
+            patch.setattr(aiofiles.os, "remove", fail_unlink)
             with pytest.raises(OSError, match="file removal interrupted"):
                 client.delete(endpoint)
         assert uploaded_archive_path.is_file()

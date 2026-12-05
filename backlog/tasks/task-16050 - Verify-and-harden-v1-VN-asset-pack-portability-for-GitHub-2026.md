@@ -1,5 +1,5 @@
 ---
-id: TASK-15667
+id: TASK-16050
 title: 'Verify and harden v1 VN asset-pack portability for GitHub #2026'
 status: Done
 labels:
@@ -12,8 +12,8 @@ references:
 - Docs/ADR/094-jobs-resource-admission-and-domain-publication.md
 - Docs/API-related/VN_ASSET_PACKS_API.md
 - Docs/Reviews/VN_PACK_V1_PORTABILITY_2026_11_25.md
-- TASK-15667.1
-- TASK-15667.2
+- TASK-16050.1
+- TASK-16050.2
 ---
 
 ## Description
@@ -36,8 +36,9 @@ Exercise the shipping tldw.vnpack.v1 workflow on freshly fetched dev with isolat
 ADR required: no. This v1 exercise and any bounded fixes use the existing Jobs and owner-scoped persistence contracts from ADR-003 and ADR-094. Freshly fetched remote dev was 1d8589b7c43e5dbb6fca3247e023f562129c70f3.
 Completed the two-install v1 API proof and live Chromium import after repair. Verified byte identity, ownership remapping, trusted and untrusted review states, duplicate character handling, corruption, missing bytes, quota, cancellation and staged archive deletion. Chromium restored into an empty account and discarded the old preview after switching accounts.
 Post-completion worker replay returns the original result. The journal transition and readback protect a completed record and the legacy repair matches the known create-new case. The workbench uses the validated included-character action on an empty destination, explains quarantine and fences previews by account revision. Independent review findings were addressed.
-Final focused checks passed 89 backend and 12 frontend tests. Changed frontend ESLint, Python compilation and production Bandit passed. Bandit found zero issues or errors. TASK-15667.1 and TASK-15667.2 track recovery before completion and workbench job status and downloads. The GitHub issue remains open.
+Final focused checks passed 89 backend and 12 frontend tests. Changed frontend ESLint, Python compilation and production Bandit passed. Bandit found zero issues or errors. TASK-16050.1 and TASK-16050.2 track recovery before completion and workbench job status and downloads. The GitHub issue remains open.
 The expanded frontend run had 371 passes and two workbench storage timeouts that also reproduced with the original components in this worktree. The expanded backend run was stopped after setup errors. The replay I/O boundary external DNS error reproduced on unchanged dev backend files.
+Renumbered from TASK-15667 to avoid collision with TASK-15667 on dev
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

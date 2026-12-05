@@ -1,6 +1,6 @@
 # VN pack v1 portability recheck
 
-This recheck covers [GitHub #2026](https://github.com/rmusser01/tldw_server/issues/2026) and TASK-15667 on the November 25, 2026 remote `dev` base `1d8589b7c43e5dbb6fca3247e023f562129c70f3`. Both loopback FastAPI instances ran the normal VN Jobs worker and used separate AuthNZ, Jobs, user data and staging directories. The source used a single-user API key. The destination used real JWT accounts, including an unrelated user and a user whose VN pack list started empty. Chromium exercised the rebuilt Next.js workbench at 1280×720.
+This recheck covers [GitHub #2026](https://github.com/rmusser01/tldw_server/issues/2026) and TASK-16050 on the November 25, 2026 remote `dev` base `1d8589b7c43e5dbb6fca3247e023f562129c70f3`. Both loopback FastAPI instances ran the normal VN Jobs worker and used separate AuthNZ, Jobs, user data and staging directories. The source used a single-user API key. The destination used real JWT accounts, including an unrelated user and a user whose VN pack list started empty. Chromium exercised the rebuilt Next.js workbench at 1280×720.
 
 ## Live results
 
@@ -28,9 +28,9 @@ The portability archive schema is `tldw.vnpack.v1`. A runtime manifest has its o
 
 Tests interrupt completion delivery after the domain journal commits. Redelivery returns the original pack and ID maps even after the preview archive has been removed. The tests also cover a transaction readback failure, stale status writes, a previously downgraded create-new receipt, update-existing result replay and mismatched job binding.
 
-TASK-15667.1 tracks recovery before journal completion. The current importer can commit a pack, then register files and items across separate stores. A stop during those writes can leave partial state, and replay can allocate another pack or encounter a changed update plan. The live recheck verified explicit preview deletion. Automatic expiry cleanup and cleanup after mid-write interruption remain part of that follow-up.
+TASK-16050.1 tracks recovery before journal completion. The current importer can commit a pack, then register files and items across separate stores. A stop during those writes can leave partial state, and replay can allocate another pack or encounter a changed update plan. The live recheck verified explicit preview deletion. Automatic expiry cleanup and cleanup after mid-write interruption remain part of that follow-up.
 
-TASK-15667.2 tracks terminal import/export status, completed downloads and retry controls in the workbench. The browser test checked job completion through the existing status API and then reloaded the workbench. The issue remains open for these follow-ups and richer-format compatibility.
+TASK-16050.2 tracks terminal import/export status, completed downloads and retry controls in the workbench. The browser test checked job completion through the existing status API and then reloaded the workbench. The issue remains open for these follow-ups and richer-format compatibility.
 
 This work uses existing Jobs and domain publication contracts under [ADR-003](../ADR/003-jobs-vs-scheduler-default.md) and [ADR-094](../ADR/094-jobs-resource-admission-and-domain-publication.md).
 
