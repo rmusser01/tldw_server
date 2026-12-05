@@ -853,7 +853,7 @@
     "conversation": "Conversation",
     "chooseConversation": "Choose a conversation",
     "moreConversations": "Load more conversations",
-    "noConversations": "Start a conversation in Console, then return here to attach your avatar. Workspace attachments can be selected before conversations exist.",
+    "noConversations": "Start a chat, then return here to attach your avatar. You can choose Workspace to attach it before starting a chat.",
     "conversationPersona": "The conversation keeps its current Persona. Use conversation settings to change its identity or behavior.",
     "chooseWorkspace": "Choose a workspace",
     "defaultPersona": "Default Persona for new conversations",
