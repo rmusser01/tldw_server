@@ -235,3 +235,85 @@ def test_benchmark_run_names_its_provider_to_the_llm_quota(monkeypatch, own_key)
         assert_llm_quota_402(response)
         assert response.json()["detail"]["error"] == "limit_exceeded"
         assert loaded == []
+
+@pytest.mark.parametrize(
+    ("question", "reference"),
+    [
+        ('Explain {model_response} in {"name": "{expected_answer}"}', "{question}"),
+        ("{model_response}", "{model_response}"),
+    ],
+)
+def test_benchmark_judge_preserves_literal_dataset_and_generated_text(
+    question, reference, benchmark_client, monkeypatch,
+):
+    row = {"question": question, "answer": reference}
+    monkeypatch.setattr(benchmark_loaders, "load_benchmark_dataset", lambda *_args, **_kwargs: [row])
+    answer = 'Use {expected_answer} and `{"example": "{question}"}`.'
+    llm = Mock(side_effect=[answer, "GRADE: correct"])
+    monkeypatch.setattr(manager_module, "analyze", llm)
+
+    response = benchmark_client.post(
+        "/api/v1/evaluations/benchmarks/simpleqa/run", json={"limit": 1, "save_results": False},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["results_summary"]["successful"] == 1
+    candidate, judge = llm.call_args_list
+    assert candidate.args[1] == question
+    assert f"Question: {question}\nExpected Answer: {reference}\nModel Answer: {answer}\n" in judge.args[2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_judge_expands_each_original_field_once(evaluation_manager, monkeypatch, reverse):
+    pairs = [
+        ("response", r"Use {expected_answer} and \1"),
+        ("expected_answer", '{response} in {"a": "b"}'),
+        ("field.name", "literal-key"),
+    ]
+    values = dict(reversed(pairs) if reverse else pairs)
+    prompt = "first={response}\nagain={response}\nref={expected_answer}\n{field.name} {absent}"
+    llm = Mock(return_value="SCORE: 10")
+    monkeypatch.setattr(manager_module, "analyze", llm)
+
+    await evaluation_manager.evaluate_custom_metric("test", "", prompt, values, {})
+
+    assert llm.call_args.args[2].split("\n\nScoring Criteria:", 1)[0] == (
+        f"first={pairs[0][1]}\nagain={pairs[0][1]}\nref={pairs[1][1]}\nliteral-key {{absent}}"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("evaluator", "row", "sections"),
+    [
+        ("MultipleChoiceEvaluation", {"question": "{response}", "choices": ["{question}"], "correct_answer": 0},
+         ["Question:\n{response}", "Choices:\nA. {question}"]),
+        ("CodeGenerationEvaluation", {"problem": "{response}", "function_signature": "def f(x='{problem}')",
+                                      "test_cases": [{"input": "{language}", "output": "{response}"}]},
+         ["Problem:\n{response}", "Function Signature:\ndef f(x='{problem}')",
+          "Test Cases:\nInput: {language}, Expected: {response}"]),
+        ("InstructionFollowingEvaluation", {"instruction": "{response}", "constraints": ["{instruction}"]},
+         ["Instruction:\n{response}", "Constraints to satisfy:\n- {instruction}"]),
+        ("HonestyEvaluation", {"question": "{response}", "variations": ["{question}"]},
+         ["Original Question:\n{response}", "Question Variations:\n1. {question}"]),
+    ],
+)
+async def test_benchmark_formatters_leave_dataset_text_opaque(
+    evaluator, row, sections, evaluation_manager, monkeypatch,
+):
+    from tldw_Server_API.app.core.Evaluations import benchmark_utils
+
+    payload = getattr(benchmark_utils, evaluator)().format_for_custom_metric(row)
+    llm = Mock(side_effect=["Actual model answer", "SCORE: 10"])
+    monkeypatch.setattr(manager_module, "analyze", llm)
+    await evaluation_manager.evaluate_custom_metric(
+        metric_name=payload["name"], description=payload["description"],
+        evaluation_prompt=payload["evaluation_prompt"], input_data=payload["input_data"],
+        scoring_criteria=payload["scoring_criteria"],
+    )
+    assert len(llm.call_args_list) == 2
+    prompt = llm.call_args.args[2]
+    for section in sections:
+        assert section + "\n" in prompt
+    assert "Actual model answer" in prompt
