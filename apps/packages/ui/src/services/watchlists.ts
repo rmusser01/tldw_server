@@ -4,6 +4,7 @@
  */
 
 import { bgRequest, bgUpload } from "@/services/background-proxy"
+import type { ClientPathRuntimeWithQuery } from "@/services/tldw/openapi-guard"
 import { getTldwTTSModel, getTldwTTSVoice } from "@/services/tts"
 import type {
   ClaimCluster,
@@ -136,7 +137,7 @@ export const fetchWatchlistsOverviewSummary = async (
 ): Promise<WatchlistsOverviewApiSummary> => {
   const qs = buildQuery(params || {})
   return bgRequest<WatchlistsOverviewApiSummary>({
-    path: `/api/v1/watchlists/overview${qs}` as any,
+    path: `/api/v1/watchlists/overview${qs}` as ClientPathRuntimeWithQuery,
     ...(signal && { abortSignal: signal }),
     method: "GET"
   })
@@ -1490,7 +1491,7 @@ export const getFeedWebSubStatus = async (
 ): Promise<WebSubStatus | null> => {
   try {
     return await bgRequest<WebSubStatus>({
-      path: `/api/v1/collections/feeds/${feedId}/websub` as any,
+      path: `/api/v1/collections/feeds/${feedId}/websub` as ClientPathRuntimeWithQuery,
       ...(signal && { abortSignal: signal }),
       method: "GET"
     })
@@ -1505,7 +1506,7 @@ export const subscribeFeedWebSub = async (
   options?: { lease_seconds?: number }
 ): Promise<WebSubStatus> => {
   return bgRequest<WebSubStatus>({
-    path: `/api/v1/collections/feeds/${feedId}/websub/subscribe` as any,
+    path: `/api/v1/collections/feeds/${feedId}/websub/subscribe` as ClientPathRuntimeWithQuery,
     method: "POST",
     body: options?.lease_seconds != null ? { lease_seconds: options.lease_seconds } : {}
   })
@@ -1515,7 +1516,7 @@ export const unsubscribeFeedWebSub = async (
   feedId: number
 ): Promise<WebSubUnsubscribeResponse> => {
   return bgRequest<WebSubUnsubscribeResponse>({
-    path: `/api/v1/collections/feeds/${feedId}/websub` as any,
+    path: `/api/v1/collections/feeds/${feedId}/websub` as ClientPathRuntimeWithQuery,
     method: "DELETE"
   })
 }
@@ -1567,7 +1568,7 @@ export const saveWatchlistItemToReadingList = async (
     ...(options?.status ? { status: options.status } : {})
   }
   return bgRequest<ReadingListSavedItem>({
-    path: "/api/v1/reading/save" as any,
+    path: "/api/v1/reading/save" as ClientPathRuntimeWithQuery,
     method: "POST",
     body
   })

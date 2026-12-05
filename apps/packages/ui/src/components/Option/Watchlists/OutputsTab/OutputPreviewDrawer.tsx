@@ -139,8 +139,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
   const navigate = useSafeNavigate()
   const { isConstrained } = useWatchlistsViewport()
   const invalidateWatchlists = useInvalidateWatchlists()
-  const [modalApi, modalContextHolder] =
-    typeof Modal?.useModal === "function" ? Modal.useModal() : [Modal, null]
+  const [modalApi, modalContextHolder] = Modal.useModal()
 
   const [viewMode, setViewMode] = useState<"rendered" | "source">("rendered")
   const [chatHandoffBusy, setChatHandoffBusy] = useState(false)

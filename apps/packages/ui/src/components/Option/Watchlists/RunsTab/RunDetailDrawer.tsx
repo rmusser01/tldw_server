@@ -1441,7 +1441,15 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
           {renderAudioStatusPanel()}
 
           {data && (
-            <Descriptions column={{ xs: 1, sm: 2 }} size="small" bordered>
+            <Descriptions
+              column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }}
+              size="small"
+              bordered
+              styles={{
+                label: { color: "rgb(var(--color-text-muted))", whiteSpace: "nowrap" },
+                content: { color: "rgb(var(--color-text))" }
+              }}
+            >
               <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.status", "Status")}>
                 <StatusTag status={data.status} />
               </Descriptions.Item>
@@ -1467,7 +1475,12 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                 {formatRunStatCount(data.stats?.source_errors ?? data.stats?.items_errored)}
               </Descriptions.Item>
               <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.monitor", "Monitor")}>
-                <Button size="small" type="link" className="px-0" onClick={handleEditMonitor}>
+                <Button
+                  size="small"
+                  type="text"
+                  className="px-0 !text-primaryStrong hover:!underline dark:!text-primary"
+                  onClick={handleEditMonitor}
+                >
                   {monitorName || t("watchlists:runs.detail.openMonitor", "Open monitor settings")}
                 </Button>
               </Descriptions.Item>
@@ -1604,7 +1617,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
 
           {Array.isArray(data?.filtered_sample) && data.filtered_sample.length > 0 && (
             <div className="mt-4 space-y-2">
-              <div className="text-sm font-medium">
+              <div className="text-sm font-medium text-text">
                 {t("watchlists:runs.detail.filteredSampleTitle", "Filtered item sample")}
               </div>
               <Alert
@@ -1640,9 +1653,9 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                   return (
                     <div
                       key={String(record.id ?? `${index}`)}
-                      className="rounded border border-border px-3 py-2 text-sm"
+                      className="rounded border border-border px-3 py-2 text-sm text-text"
                     >
-                      <div className="font-medium">{title}</div>
+                      <div className="font-medium text-text">{title}</div>
                       <div className="text-xs text-text-muted">
                         {t("watchlists:runs.detail.filteredSampleStatus", "Status: {{status}}", {
                           status: statusText

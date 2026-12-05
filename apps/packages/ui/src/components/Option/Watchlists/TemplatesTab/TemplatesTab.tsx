@@ -64,8 +64,7 @@ const withAssignedTemplateOutputPrefs = (
 export const TemplatesTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
   const { isConstrained } = useWatchlistsViewport()
-  const [modalApi, modalContextHolder] =
-    typeof Modal?.useModal === "function" ? Modal.useModal() : [Modal, null]
+  const [modalApi, modalContextHolder] = Modal.useModal()
 
   const templatesQuery = useWatchlistsQuery("templates", null, ({ signal }) => fetchWatchlistTemplates(signal))
   const templates = templatesQuery.data?.items

@@ -115,6 +115,7 @@ export const StatusTag: React.FC<StatusTagProps> = ({ status, size = "default" }
     <Badge
       variant={SEVERITY_BADGE_VARIANTS[state.severity]}
       size={size === "small" ? "sm" : "md"}
+      className="whitespace-nowrap"
       aria-label={ariaLabel}
       title={ariaLabel}
     >
