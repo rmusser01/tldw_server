@@ -134,7 +134,7 @@ def test_retry_after_admission_or_lost_response_reuses_the_same_job(file_handoff
     with monkeypatch.context() as patch:
         patch.setattr(case.jobs, "create_job", lose_response)
         first = case.client.post("/api/v1/files/create", headers={"Idempotency-Key": "file-upload-one"}, json=PAYLOAD)
-    assert first.status_code in (202, 500, 503)  # nosec B101
+    assert first.status_code == 202, first.text  # nosec B101
     retry = case.client.post("/api/v1/files/create", headers={"Idempotency-Key": "file-upload-one"}, json=PAYLOAD)
     assert retry.status_code == 202, retry.text  # nosec B101
     artifact = retry.json()["artifact"]
