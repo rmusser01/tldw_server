@@ -1737,7 +1737,7 @@ class EvaluationsDatabase:
             cursor = conn.cursor()
             if created_by:
                 count_query = (
-                    "SELECT COUNT(*) FROM embedding_abtest_results r "
+                    "SELECT COUNT(*) AS total FROM embedding_abtest_results r "
                     "JOIN embedding_abtests t ON t.test_id = r.test_id "
                     "WHERE r.test_id = ?"
                 )
@@ -1746,10 +1746,10 @@ class EvaluationsDatabase:
                 cursor.execute(count_query, count_params)
             else:
                 cursor.execute(
-                    "SELECT COUNT(*) FROM embedding_abtest_results WHERE test_id = ?",
+                    "SELECT COUNT(*) AS total FROM embedding_abtest_results WHERE test_id = ?",
                     (test_id,)
                 )
-            total = cursor.fetchone()[0] or 0
+            total = cursor.fetchone()["total"]
             if created_by:
                 list_query = (
                     "SELECT r.* FROM embedding_abtest_results r "
@@ -3095,11 +3095,11 @@ class EvaluationsDatabase:
     def list_pipeline_presets(self, limit: int = 50, offset: int = 0, *, user_id: Optional[str] = None) -> tuple[list[dict[str, Any]], int]:
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            count_query = "SELECT COUNT(*) FROM pipeline_presets WHERE 1=1"
+            count_query = "SELECT COUNT(*) AS total FROM pipeline_presets WHERE 1=1"
             count_params: list[Any] = []
             count_query, count_params = self._append_user_filter(count_query, count_params, "user_id", user_id)
             cursor.execute(count_query, count_params)
-            total = cursor.fetchone()[0]
+            total = cursor.fetchone()["total"]
             list_query = (
                 "SELECT * FROM pipeline_presets WHERE 1=1"
             )
