@@ -189,7 +189,7 @@ class ChunkingTemplateStore:
             return result
         if not result:
             return None
-        return self.db.get_chunking_template(name=name, owner_user_id=self.owner)
+        return self.get(name)
 
     def delete(self, name: str, hard: bool) -> bool:
         """Delete the resolved custom row while keeping partial native reads consistent."""

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.endpoints import chunking_templates as routes
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import chunk_template_ops
+from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
 
 pytestmark = pytest.mark.integration
 PATH = "/chunking/templates"
@@ -34,7 +35,8 @@ def _client(db):
 
 class _ListOnly:
     def list_chunking_templates(self, **kwargs):
-        assert kwargs["user_id"] == "1"
+        if kwargs.get("user_id") != "1":
+            raise ValueError(f"unexpected user_id: {kwargs.get('user_id')!r}")
         return []
 
 
@@ -43,9 +45,19 @@ class _CreateOnly:
         raise AssertionError("a write-only adapter cannot return or find the saved template")
 
 
+@pytest.fixture
+def clean_fallback_templates():
+    saved = {owner: bucket.copy() for owner, bucket in routes._FALLBACK_TEMPLATES.items()}
+    routes._FALLBACK_TEMPLATES.clear()
+    try:
+        yield routes._FALLBACK_TEMPLATES
+    finally:
+        routes._FALLBACK_TEMPLATES.clear()
+        routes._FALLBACK_TEMPLATES.update(saved)
+
+
 @pytest.fixture(params=[object, _ListOnly, _CreateOnly])
-def limited(request, monkeypatch):
-    monkeypatch.setattr(routes, "_FALLBACK_TEMPLATES", {})
+def limited(request, monkeypatch, clean_fallback_templates):
     monkeypatch.setenv("CHUNKING_TEMPLATES_FALLBACK_ENABLED", "1")
     with _client(request.param()) as client:
         yield client
@@ -73,7 +85,8 @@ def test_limited_catalog_round_trip(limited):
 
 def test_learn_conflict_preserves_existing_template_and_counts_one_create(limited, monkeypatch):
     counts = []
-    monkeypatch.setattr(routes, "increment_counter", lambda name, **kw: counts.append(name))
+    registry = get_metrics_registry()
+    monkeypatch.setattr(registry, "increment", lambda name, *args, **kwargs: counts.append(name))
     created = limited.post(PATH, json=PAYLOAD)
     assert created.status_code == 201
     assert counts.count("chunking_templates_create_total") == 1
@@ -81,6 +94,7 @@ def test_learn_conflict_preserves_existing_template_and_counts_one_create(limite
     assert duplicate.status_code == 409
     assert duplicate.json()["detail"]["error_code"] == "CONFLICT"
     assert limited.get(f"{PATH}/custom").json() == created.json()
+    assert counts.count("chunking_templates_create_total") == 1
 
 
 def test_disabled_fallback_applies_to_saving_learned_templates(limited, monkeypatch):
@@ -145,7 +159,9 @@ def test_named_operations_do_not_list_the_catalog(backend_name, request, tmp_pat
         db.close_connection()
 
 
-def test_partial_native_reader_keeps_fallback_edits_visible_and_reports_storage(monkeypatch):
+def test_partial_native_reader_keeps_fallback_edits_visible_and_reports_storage(
+    monkeypatch, clean_fallback_templates
+):
     row = {
         "id": 3,
         "uuid": str(uuid4()),
@@ -168,7 +184,6 @@ def test_partial_native_reader_keeps_fallback_edits_visible_and_reports_storage(
             assert filters["user_id"] == "1"
             return [row]
 
-    monkeypatch.setattr(routes, "_FALLBACK_TEMPLATES", {})
     monkeypatch.setenv("CHUNKING_TEMPLATES_FALLBACK_ENABLED", "1")
     with _client(ReadOnly()) as client:
         assert client.get(f"{PATH}/custom").headers["X-Template-DB-Capability"] == "native"
@@ -210,7 +225,9 @@ def test_disabled_fallback_allows_supported_writes_on_listless_adapters(monkeypa
         assert client.post(f"{PATH}/match").json()["detail"]["error_code"] == "FALLBACK_DISABLED"
 
 
-def test_list_only_adapter_resolves_existing_rows_and_protects_builtins(monkeypatch):
+def test_list_only_adapter_resolves_existing_rows_and_protects_builtins(
+    monkeypatch, clean_fallback_templates
+):
     rows = [
         {
             "id": number,
@@ -237,7 +254,6 @@ def test_list_only_adapter_resolves_existing_rows_and_protects_builtins(monkeypa
             return list(rows)
 
     monkeypatch.setenv("CHUNKING_TEMPLATES_FALLBACK_ENABLED", "1")
-    monkeypatch.setattr(routes, "_FALLBACK_TEMPLATES", {})
     with _client(Catalog()) as client:
         for name in ("native-custom", "shared"):
             result = client.post(f"{PATH}/apply", json={"template_name": name, "text": "One two three four"})
@@ -269,3 +285,48 @@ def test_apply_hides_named_lookup_errors_without_scanning_catalog():
         result = client.post(f"{PATH}/apply", json={"template_name": "custom", "text": "One two"})
         assert result.status_code == 500
         assert "/private/template.db" not in result.text
+
+
+def test_list_and_update_adapter_reloads_via_list_without_get(monkeypatch, clean_fallback_templates):
+    row = {
+        "id": 7,
+        "uuid": str(uuid4()),
+        "name": "custom",
+        "description": "before",
+        "template_json": json.dumps(PAYLOAD["template"]),
+        "is_builtin": False,
+        "user_id": "1",
+        "tags": ["article"],
+        "version": 1,
+        "created_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-11-01T00:00:00Z",
+    }
+
+    class ListAndUpdateOnly:
+        def __init__(self):
+            self.list_user_ids = []
+            self.updates = []
+
+        def list_chunking_templates(self, **filters):
+            self.list_user_ids.append(filters.get("user_id"))
+            return [dict(row)]
+
+        def update_chunking_template(self, *, name, owner_user_id, **fields):
+            self.updates.append((name, owner_user_id, dict(fields)))
+            if name != row["name"] or owner_user_id != row["user_id"]:
+                return False
+            row.update(fields)
+            row["version"] += 1
+            return True
+
+    adapter = ListAndUpdateOnly()
+    monkeypatch.setenv("CHUNKING_TEMPLATES_FALLBACK_ENABLED", "1")
+    with _client(adapter) as client:
+        updated = client.put(f"{PATH}/custom", json={"description": "after"})
+        assert updated.status_code == 200
+        assert updated.json()["description"] == "after"
+        assert updated.json()["version"] == 2
+        assert adapter.updates == [("custom", "1", {"description": "after"})]
+        assert adapter.list_user_ids == ["1", "1"]
+        assert client.get(f"{PATH}/custom").json() == updated.json()
+        assert clean_fallback_templates == {}
