@@ -204,6 +204,7 @@ def test_orderly_lifespan_drains_buffered_endpoint_events(tmp_path, monkeypatch,
     monkeypatch.setattr(audit, "_audit_db", None)
     expected = [f"event-{number}" for number in range(count)]
     with TestClient(app) as client:
+        assert client.portal is not None
         for action in expected:
             client.portal.call(partial(_acp_record_audit_event, action=action, user_id=7, session_id="audit-session"))
 
