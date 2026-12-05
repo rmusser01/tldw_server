@@ -66,8 +66,9 @@ implementation or a knowingly ineligible hosted job.
 **Success criteria:** The owner dispositions specify new-object ACL principals,
 existing-root trust, service-account eligibility and local-filesystem/architecture
 scope. Final per-call rights/sharing and actual declaring headers are identified.
-Parent conversion, relative replacement and delete identity have an adequate
-contract; unresolved security semantics retain B.
+Exact directory-handle interoperability, safe bootstrap/relative/reparse behavior,
+replacement and delete identity have an adequate contract; unresolved security
+semantics retain B.
 
 The production root must already satisfy the selected protected-DACL/readback
 profile. The store creates no directories and repairs no ACL/owner. Current
@@ -86,9 +87,11 @@ no-enabled-backup/restore rule remains a proposal, not an adopted profile.
   ACL and eligibility rules; do not edit/promote ADR105 or reopen old acceptance.
 - [ ] Source-review the candidate basic Win32 rename/delete path, NT open flags,
   bootstrap privilege behavior, CRT adoption/mode and local-NTFS classifier.
-  The NtCreateFile root-origin wording blocks an assumed direct CreateFileW
-  handoff. Review absolute-NT root reacquisition plus held identity/security match
-  as an unqualified candidate, not a safe acquisition or reparse-race proof.
+  Treat the CreateFileW directory-handle route as a source-supported candidate,
+  neither prohibited nor explicitly guaranteed. Review its exact object type,
+  rights, process context, lifetime, flags and bootstrap/relative/reparse contract.
+  Do not add an absolute-NT reacquisition solely to satisfy factory wording; an
+  independently chosen NT-first bootstrap needs its own acquisition/race proof.
   Record Microsoft's conditional rename-header resolution as source evidence only;
   actual declaring host headers/compiler/wrapper ABI and atomic replacement stay
   open. Prove the object-disposition/name-race boundary before choosing the
@@ -106,9 +109,15 @@ an ABI, signature, syscall or ordinary-profile pass.
 
 Source findings carried from the [design's cited contracts](../Design/windows_service_checkpoint_handle_backend_20261205.md):
 [NtCreateFile](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile)
-documents the RootDirectory origin; generic
+names NtCreateFile as an acquisition route without stating factory exclusivity.
 [OBJECT_ATTRIBUTES](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes)
-does not resolve the narrower per-call flags. The
+defines a directory-handle root without an origin restriction;
+[CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew#directories)
+provides directory handles, while the
+[kernel-object contract](https://learn.microsoft.com/en-us/windows/win32/sysinfo/kernel-objects)
+binds handles to process context/access. Interoperability is a supported inference,
+not an explicit cross-API or confinement guarantee; generic attributes still do
+not resolve the narrower per-call flags. The
 [WinSDK mirror](https://raw.githubusercontent.com/microsoft/win32metadata/main/generation/WinSDK/RecompiledIdlHeaders/um/WinBase.h)
 uses conditional leading rename declarations, not duplicated fields.
 [SetFileInformationByHandle](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle)
@@ -171,7 +180,7 @@ publication. No retry/warmup loop or automatic startup probe.
 | N01 | Actual token/privilege/volume/ACL eligibility, including protected closed TokenUser/SYSTEM access and no ordinary-other data reads/writes; unknown or unapproved profile refuses without changing it. |
 | N02 | Actual declaring-header ABI compile succeeds; same frozen source with one wrong rename-name offset fails. Compiler output remains RAM/public-tooling context before private bootstrap. No backend NT call before ABI proof. |
 | N03 | Explicit approved fixture bootstrap and owner/DACL readback before bytes; production roots already satisfy the profile, and existing mismatches refuse without repair or store-created directories. |
-| N04 | Trusted root acquisition/any NT reacquisition actually match held identity/security; alias and ordinary nested roundtrip retain scope/identity. No assumed Win32-to-NT parent handoff. |
+| N04 | Actual trusted-root bootstrap and directory-handle interoperability have the exact object/rights/context/lifetime/flags and held identity/security expected; alias and nested relative roundtrips retain scope. Exercise the selected candidate, including reparse refusals, without assuming a factory prohibition, cross-API guarantee or wording-driven absolute reopen. |
 | N05 | Checkpoint, lock and descendant reparse/junction objects reject without victim I/O. |
 | N06 | Parent rename/substitution setup completes; load/save/clear refuse the substituted namespace and preserve the victim. |
 | N07 | Late checkpoint unlink/rebind setup completes; original victim-preservation assertions hold. |

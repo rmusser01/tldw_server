@@ -1,11 +1,15 @@
 # Task155 hosted header compilation prerequisite
 
-Status: **Proposed, design only. No implementation or hosted execution release.**
+Status: **Proposed; implementation candidate under review. No hosted execution release.**
 `readyForHostedExecution=false`.
 Date: 2026-12-05. Root associated this two-document unit with existing
 `TASK-13260.278.18.83.155` and parent83 through official backlog-py before edits.
-Only this document and the [companion plan](../Plans/IMPLEMENTATION_PLAN_windows_header_compile_prerequisite_task155_20261205.md)
-are authorized here. Root owns shared records, source release and publication.
+Root released the three source paths below plus this document and the
+[companion plan](../Plans/IMPLEMENTATION_PLAN_windows_header_compile_prerequisite_task155_20261205.md)
+after Native `d3b8caa731e015ed8177da2dd94d90bf52995e2e` publication and official
+Task155/parent association. Root owns shared records, independent source/index
+review, publication and any later hosted execution. The original two-document
+packet and its include-trace correction remain historical.
 
 ## Decision and limits
 
@@ -39,8 +43,8 @@ interop, NT behavior, private storage or physical native-operation retirement.
 | Copy the held observer under a new name or add a mode to its full workflow | Refused. That would release a larger native call graph and obscure the held boundary. |
 | Reuse a prior artifact/PASS constant, installed SDK fallback or handwritten declarations | Refused. Same-job proof, exact package bytes and actual declaring headers are required. |
 
-Future implementation would create only these three executable-source paths,
-after Root releases an exact manifest:
+The released implementation candidate creates only these three source paths;
+Root requires its exact five-file manifest before publication:
 
 - `Helper_Scripts/ci/windows_header_compile_prerequisite_task155.py`: admission,
   source binding, signature-helper composition, public archive/header ownership,
@@ -59,15 +63,15 @@ is never invoked by the new parent.
 
 | Existing held path | Proposed future use |
 | --- | --- |
-| `windows_anchored_contract_probe_task155_abi.cpp` | Root must explicitly release **data-only compiler input** use of these exact bytes, SHA256 `9d0cf981a07494e0b9c1814c2021b1dd1c93614bc280286382f2b1d291048b38`. Read from the immutable Native571 data checkout under its original name. No edit, renamed clone, link or execution. |
+| `windows_anchored_contract_probe_task155_abi.cpp` | Root explicitly released **data-only compiler input** use of these exact bytes, SHA256 `9d0cf981a07494e0b9c1814c2021b1dd1c93614bc280286382f2b1d291048b38`. Read from the immutable Native571 data checkout under its original name. No edit, renamed clone, link or executable target. Hosted compilation still awaits independent source/index review. |
 | `windows_anchored_contract_probe_task155.py` | Retains its existing literal-pin-only use: Native571/PIN_HASH `72f8595c13ade6b2fefb62452dae6ad35ab2dd12e10ee4b54602fc37d6da598f`, parsed as data by the current helper. No module import, main, WindowsApi, worker or copied native implementation. |
 | `test_windows_anchored_contract_probe_task155.py` | Remains held; do not collect/import/run it in this job. Existing pure source evidence is not relabelled compilation proof. |
 | `windows-anchored-contract-probe-task155.yml` | Remains inactive and absent from this publication. Its two full diagnostic cells are not dispatched. |
 
 The data checkout is pinned to Native571
 `571df6aab430b9eae2930b51de5125e393a6ddb2`; the observer checkout is the new TEMP
-commit. The current C++ fingerprint must be independently compared with that
-immutable blob before release. The application contract remains5ed and unimported.
+commit. Current local bytes match that released C++ fingerprint; hosted source checks
+must still bind the immutable checkout head and blob before use. The application contract remains5ed and unimported.
 
 ## Current interfaces and source gaps
 
@@ -296,10 +300,17 @@ unexpectedly large trace.
 
 ## Compiler inputs and proof
 
-The compiler is an independent installed-image dependency. Require one regular,
-non-reparse `cl.exe` under the reviewed ProgramFiles Visual Studio Enterprise
-Hostx64/x64 toolset layout. Multiple/missing versions refuse; never choose latest
-or download a fallback. The exact image/compiler hash and root classification
+The compiler is an independent installed-image dependency. Require one unique
+eligible Enterprise installation under ProgramFiles/Microsoft Visual Studio and
+its regular, non-reparse
+`VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt`, at most128bytes. Require
+strict ASCII containing one numeric dotted version with at most one terminal
+LF or CRLF. Select only that exact `VC/Tools/MSVC/<version>/bin/Hostx64/x64/cl.exe`
+and its `include` tree. Missing/malformed/ambiguous metadata or selected path,
+reparse metadata and a changed declaration refuse. Hash/read back the declaration
+and compiler; revalidate their exact bytes and full candidate header forest.
+No directory sort, maximum-installed-version fallback, installation, vswhere or
+VsDevCmd command is used. The exact image/compiler hash and root classification
 are observed in the new job. Discovery/hashing is identity evidence, **not** a
 claim that NuGet verified this compiler or its runtime. Root accepts an ordinary
 installed-image MSVC as CI tooling TCB for this public compile-only experiment,
@@ -308,6 +319,16 @@ not compiler authentication by NuGet or a native/private-profile decision. Actua
 compiler/root compatibility still needs observation. Bind the regular compiler
 file with the existing100MiB public-tool cap; no package signature or unobserved
 file-version/authentication field is invented for it.
+
+Root deliberately refined the initial no-latest exclusion before implementation.
+The official [Windows2025 catalog](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md)
+lists both VC.Tools.x86.x64 and ComponentGroup.VC.Tools.142.x86.x64. That is catalog
+evidence, not actual job filesystem observation. Microsoft [documents the default
+file](https://github.com/microsoft/vswhere/wiki/Find-VC) as selecting the current/
+latest toolset. This candidate accepts that explicit installed-image metadata
+within the existing public CI-tooling TCB; it does not claim the original
+single-version/no-latest policy is semantically unchanged. The actual declaration,
+selected version/hash, include compatibility and180-second fit remain unobserved.
 
 The C++ input checks pointer/scalar widths, selected public security/file/token
 structures and signatures, NT object/IO structures, and WDK basic link/disposition
@@ -347,9 +368,11 @@ VSLANG. Drop CL, _CL_, INCLUDE, LIB, LIBPATH, user/module/provider and proxy inp
 for compiler calls. No host setting is changed. No compiler-version command is
 added; report only actually observed identity metadata.
 
-Require exactly2 calls, same immutable inputs and include proof, positive code0,
-negative nonzero, the specific ASCII `TASK155_LINK_NAME_OFFSET` marker in retained
-stdout, zero stderr/overflow/IO failure, and literal retired=True for every
+Require exactly2 calls, same immutable inputs and include proof, positive code0
+without error diagnostics, and a positive nonzero nonexception Windows exit for
+the negative call. Its sole error diagnostic must be C2338 containing the specific
+ASCII `TASK155_LINK_NAME_OFFSET` marker on that same retained stdout line. A marker
+in an unrelated/additional error or an exception-style exit refuses, zero stderr/overflow/IO failure, and literal retired=True for every
 registered child/readers. A missing header, generic failure, absent translation
 unit, suppressed marker or assumed compiler result cannot qualify the subgate.
 Check the public file inventory before/after calls; unexpected outputs refuse.
@@ -361,7 +384,12 @@ package IDs/versions/hash proof, image/compiler hash and trust-basis label,
 header-inventory digest/count, wrapper/C++ hashes, phase outcomes, two return
 codes, marker/trace predicates, owned-child/readers/cleanup/source booleans and
 elapsed time. No absolute paths, PIDs, raw diagnostics, certificate/ACL/SID data,
-environment values or package/header contents leave RAM/public tooling.
+arbitrary environment values or package/header contents leave RAM/public tooling.
+The sole image-environment observations are the well-known public runner image
+version (bounded numeric/dot text) and family (closed win19/win22/win25 enum).
+Unsupported/missing values are `unobserved`; no host/private environment dump or
+compiler authentication is inferred from them. Compiler trust remains the
+explicit hosted-image TCB plus actual root/declaration/compiler/header bindings.
 
 `abiSubgateQualified` requires every current signature, archive, header, compiler,
 trace, negative, source, retirement, cleanup and deadline predicate. Unknown or
@@ -381,15 +409,16 @@ no production authority, public API, backend selection or durable storage policy
 overall Windows decision stays [Proposed](ADR_PROPOSAL_windows_anchored_native_assets_task155_20261203.md).
 Root carries this assessment into the existing canonical task/PR record.
 
-Open prerequisites are exact source/data release, selected MSVC provenance/profile,
+Root's source/data release and refined image-toolchain profile are recorded above.
+Open prerequisites remain actual selected MSVC provenance/profile,
 actual package layout/include trace compatibility, owned tooling retirement and
 fit within180seconds. Normal hosted dependency authorization already exists;
-this document releases no execution. Root requires actual/security and final-index
+this implementation packet releases no execution. Root requires actual/security and final-index
 review before normal publication and one genuinely new source-bound observation.
 The old positive package receipt and all prior artifacts remain once-consumed;
 this unit performs no evidence GET or old-result promotion.
 
-## Root include-trace review correction
+## Historical Root include-trace review correction
 
 The predecessor544892 packet overstated `/showIncludes` by requiring wrapper
 entry in the include trace. Root corrected that claim using the official sources
@@ -397,6 +426,56 @@ above. This successor requires exact wrapper argv/bytes and the `/Zs` contract,
 two frozen-C++ inclusions and actual declaring-header trace instead. Both wrapper
 banners and manufactured top-level trace rows are unnecessary and cannot replace
 missing included-file evidence. The stdout/localization, actual header/compiler
-compatibility and timing gates remain open. CPP data-only release still awaits
-this successor and independent review; the other held three remain unchanged.
+compatibility and timing gates remain open. At that documentary stage CPP data-only release still awaited
+independent review; its subsequent source-only release is recorded above. The
+other held three remain unchanged.
 No compiler or runtime outcome is added by this documentary correction.
+
+## Current implementation and local proof scope
+
+The new parent loads only the unchanged managed Python parent's exact hash-bound
+bytes; its main is never called. That explicit trusted-source operation avoids
+cached-bytecode ambiguity and is retained as raw Bandit B102 for independent
+security review. Current managed parent/PS1/control/workflow bytes and all four
+original held fingerprints remain unchanged. The new parent reuses actual
+`read_reply` and `bounded_process`; it neither imports the held observer nor uses
+its unsafe process helper or WindowsApi.
+
+Python3.12/x64 first-TEMP-push admission precedes source/process work. The data
+checkout remains immutable Native571; the observer checkout supplies only the
+new three plus unchanged managed four. Public tooling stays empty until the
+current verifier is dispatched. Separate attempt/returned/started/retired states
+cover signature, positive and negative calls. Ownership is checked before input
+preparation, each dispatch and deletion; unknown ownership never authorizes
+cleanup. These are public-tooling filesystem observations, not anchored-storage
+or same-token-adversary guarantees. Enumeration is bounded before sorting; the
+public tree has at most65536 metadata entries and the selected header forests
+share65536 files,16MiB/member and1GiB expanded limits.
+
+Controls use tiny owned ZIP/files, actual source/command/archive/result/parent
+bodies and explicit process/time/filesystem/discovery delegates. They fabricate
+no installed SDK/AES/NuGet modules. Portable symlink/reparse refusals consume
+explicit non-follow metadata observations; they enable no host privilege and do
+not claim Windows reparse-race proof. A preparation data fixture delegates only
+Windows spelling/discovery/environment boundaries while executing the actual
+archive/extraction/role/hash forest body. Its small pins are function inputs for
+that data-only control, never changes to canonical production pins or signature
+policy. Main protocol fixtures model complete serialized verifier records;
+actual hosted signatures, headers and compiler outcomes remain unexecuted here.
+
+The companion plan records genuine feature/refusal RED/GREEN, one-change negative
+inverses, scoped static/security results and their limits. Its final source packet
+is for Root's independent ACTUAL/security/final-index review. All original P03,
+ctypes/P1/ordinary/27x2/NT/G1-G6/full-owner/product/release holds remain intact.
+
+## Validated exit facts on proof refusal
+
+Root and NativeFinal accepted predecessor a814's source/security boundaries;
+the retained B10280 is a demonstrated fixed trusted-source non-vulnerability.
+Root then associated one narrow diagnostic correction before edits: each compiler
+phase records its existing positiveCode/negativeCode immediately after the actual
+capture validator returns, before ABI proof consumption. Only validated integer
+facts are retained when the later proof refuses; no raw diagnostics, new schema
+field or qualification relaxation is introduced. The proof, trust, child count,
+admission, ownership, cleanup and absolute deadlines remain unchanged. The
+successor still requires independent delta/final-index review before execution.

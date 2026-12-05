@@ -70,10 +70,10 @@ legitimate declared-import-unavailable behavior remains supported. Required
 hosted portions of AC2/AC4 remain open until that evidence exists.
 
 **Tests**: Independent ACTUAL/final-index review, normal configured checks and
-hosted original/affected Jobs tests. No hosted activity is performed by this
-local unit and the task remains In Progress.
+hosted original/affected Jobs tests. Root completed that separate hosted
+verification after normal reviewed publication; pure controls remain local.
 
-**Status**: Not Started
+**Status**: Complete
 
 ADR required: **no**. This test-only repair retains the existing strict key,
 Jobs ownership and persistence contracts. Governing context remains
@@ -149,6 +149,15 @@ No original Jobs module/conftest, app/SDK, database, event loop, thread, socket,
 process child, FFI, signal, model/cache or network activity is permitted inside
 the pure controls. Static tools and official task CLI run separately in their
 approved environments. No Git/index/CI/evidence operations occur. All local
-commands terminate normally with no retained worker or reader. Review and
-hosted Stage 4 remain **Not Started**; task status stays **In Progress** and
-all original AC/DoD checkbox bytes remain unchanged, including open AC2/AC4.
+commands terminate normally with no retained worker or reader. At the local source freeze, review and hosted Stage 4 were **Not Started**;
+the task remained **In Progress** with original checkbox bytes preserved.
+The separate hosted closeout below supersedes those pending labels.
+
+
+## Hosted closeout verified by Root
+
+At exact `d3b8caa731e015ed8177da2dd94d90bf52995e2e`, Jobs run `47510852730` completed successfully. The complete run/jobs binding is `bec4937c870fd2ac4f0efb38418f3d808e91ccdd38dd4f6d001403f374f1621f`. All admitted steps completed SUCCESS/SKIP. Both original real-encryption cases, `test_acquire_decrypts_payload` and `test_rotate_encryption_keys_respects_filters_sqlite`, passed in the SQLite report.
+
+The two once-read reports reconcile: SQLite 2,579 passed / 2 skipped; PostgreSQL 1,577 passed / 3 skipped, zero failures/errors/duplicate nodes in each. The two repaired cases are subsets of the SQLite count. Cross-report uniqueness was not computed. Exact ZIP/XML hashes and artifact IDs are recorded in TASK-13938; all raw reports remain in the original RAM reader, with no retry or refetch.
+
+All four acceptance criteria and six DoD items for TASK-13938 are complete. The five inherited CI/SSE and opt-in PostgreSQL outbox/stress skips remain unverified. This bounded closeout does not qualify the full Native matrix, Windows storage, cold workloads, unavailable provider replays or release acceptance. The original assertion/workload/budget and production crypto/manager preservation proofs remain as recorded above.

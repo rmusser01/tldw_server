@@ -95,7 +95,7 @@ This is a candidate call envelope, not a verified interoperation claim:
 
 | Action | Candidate and unresolved boundary |
 | --- | --- |
-| Existing trusted-root bootstrap | `CreateFileW(OPEN_EXISTING)` is only a proposed initial metadata/authorization anchor, not a source-qualified direct NT relative-open parent. NtCreateFile documents an NT-acquired RootDirectory; the reacquisition proposal below is unqualified. Directory bootstrap privilege implications remain a gate. |
+| Existing trusted-root bootstrap | An appropriately opened `CreateFileW(OPEN_EXISTING)` directory handle is a source-supported candidate for `NtCreateFile.RootDirectory`, neither expressly prohibited nor explicitly guaranteed by the cited pair of contracts. Exact object type, rights, context, lifetime, flags and safe bootstrap remain C1 gates; no extra absolute reopen is required solely by factory wording. |
 | Descendant and leaf opens | `NtCreateFile` with a non-NULL held `RootDirectory`, exactly one component and synchronous completion. Existing directories use an untyped open plus reparse inspection, avoiding an assumed `FILE_DIRECTORY_FILE`/reparse-flag combination. New objects are files only. |
 | File identity/type | For the proposed NTFS-only profile, `GetFileInformationByHandle` plus `GetFileType`; compare volume and file ID while handles remain owned, and check attributes/link count. Disk type alone proves neither regularity nor locality. |
 | Replacement | Prefer public `SetFileInformationByHandle`, **FileRenameInfo = 3**, `ReplaceIfExists = TRUE`, non-NULL held destination `RootDirectory` and one simple destination name. Header conditional spelling is resolved at mirror-source level only; host ABI, sharing and atomic old-or-new visibility remain gates. |
@@ -104,19 +104,29 @@ This is a candidate call envelope, not a verified interoperation claim:
 
 The [NtCreateFile contract](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile)
 describes exclusive creation, synchronous access and reparse inspection. It does
-not settle every held-parent conversion/interleaving here. `FILE_NON_DIRECTORY_FILE`
+not settle every held-parent reparse-conversion/interleaving here. `FILE_NON_DIRECTORY_FILE`
 also permits device/volume objects, so it is not a regular-file proof. No
 unlisted flag/OBJ combination, backup intent, oplock protocol or privilege
 adjustment is assumed.
 
-The same NtCreateFile page's `ObjectAttributes` table describes `RootDirectory`
-as obtained by a preceding NtCreateFile call. General Win32 HANDLE practice does
-not establish a published guarantee for passing the proposed CreateFileW bootstrap
-handle directly. An **unqualified correction candidate** is to reacquire the
-trusted root with NtCreateFile, `RootDirectory=NULL` and an absolute NT name,
-then match held identity/security to the authorized bootstrap before using the
-NT-acquired parent. This does not prove safe initial acquisition, held-parent
-conversion behavior or race freedom. C1 remains blocked on that contract.
+The NtCreateFile field description names a preceding NtCreateFile acquisition;
+it does not state an exclusive factory requirement. The generic
+[OBJECT_ATTRIBUTES RootDirectory contract](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes#members)
+accepts a directory handle without specifying its factory.
+[CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew#directories)
+documents opening directory handles with FILE_FLAG_BACKUP_SEMANTICS, and
+[Microsoft's kernel-object model](https://learn.microsoft.com/en-us/windows/win32/sysinfo/kernel-objects)
+describes process-specific handles and granted access. Together these support
+considering CreateFileW-to-NtCreateFile interoperability; they do not explicitly
+guarantee this exact use. An arbitrary HANDLE alone proves neither directory
+object type nor sufficient authority.
+
+Do not add absolute-NT reacquisition merely to satisfy that wording. It adds a
+new pathname lookup and identity-check interval without establishing confinement.
+A separately justified NT-first bootstrap remains an alternative, with its own
+acquisition/namespace proof. C1 remains **OPEN** for exact directory-object type,
+rights, process context, lifetime, flags, safe trusted-root bootstrap, relative
+resolution and reparse behavior; C2-C6 remain open independently.
 
 The generic [OBJECT_ATTRIBUTES definition](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes)
 describes `OBJ_DONT_REPARSE`, while the per-call user-mode NtCreateFile attribute
@@ -149,7 +159,7 @@ states that delete access includes rename and that omitting delete sharing
 rejects conflicting DELETE opens. A candidate is a fresh removal handle that
 denies delete sharing, acquired before the name/identity check; existing
 incompatible DELETE handles must cause refusal. This is not yet a proved
-conditional-name removal primitive, and it does not settle parent conversion,
+conditional-name removal primitive, and it does not settle parent reparse conversion,
 hardlink or delayed-delete interleavings. C3 remains open.
 
 ### File and stream ownership
@@ -301,7 +311,7 @@ from the elevated token's default owner or repair a mismatch after creation.
 
 | Gate | Exact unresolved proof |
 | --- | --- |
-| C1 open/classifier contract | Resolve the documented NT origin of RootDirectory before using a Win32 bootstrap handle as that NT parent; qualify any absolute-NT reacquisition/identity match. Final NT flags/attributes/access, safe opens/creation, bootstrap privileges and held-root local-NTFS classification remain open. |
+| C1 open/classifier contract | Qualify the exact directory-object type, granted rights, process context, lifetime, flags, trusted-root bootstrap, relative resolution/reparse behavior and held-root local-NTFS classification. CreateFileW-to-NtCreateFile use is a source-supported candidate, not a factory prohibition or explicit guarantee. No absolute-NT reacquisition is required solely by wording; C1 remains OPEN. |
 | C2 held-parent/share semantics | Actual parent swap, late unlink and held-parent reparse conversion with setup completed; no attacker-target I/O through every relevant interleaving. A favorable finite probe alone cannot settle an ambiguous security contract. |
 | C3 replacement/removal | Qualify class-3 relative destination and atomic old-or-new visibility; preserve prior state on failure. Close the object-disposition/name-race gap; prove or reject fresh deny-delete-share removal handles and exact cleanup/clear without crediting blocked original setup. |
 | C4 ABI/completion | Mirror conditional declaration resolved only at source level. Actual declaring host headers/compiler/wrapper ABI, widths, disposition, synchronous completion and unknown/pending refusal remain OPEN. |
