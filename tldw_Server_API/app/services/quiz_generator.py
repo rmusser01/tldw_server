@@ -67,6 +67,10 @@ MAX_EMQ_GROUP_ID_LENGTH = 128
 MAX_EMQ_GROUP_PROMPT_LENGTH = 2000
 MAX_EMQ_OPTIONS = 10
 MAX_ASSERTION_REASONING_TEXT_LENGTH = 2000
+MIN_OPTION_COUNT = 2
+MAX_OPTION_COUNT = 6
+MIN_PAIR_COUNT = 2
+MAX_PAIR_COUNT = 6
 
 _QUIZ_GENERATION_PROFILES: list[dict[str, Any]] = [
     {
@@ -639,15 +643,15 @@ def _coerce_generation_plan(
                 if _plan_has_value(item, "pair_count"):
                     raise ValueError("pair_count is only valid for matching questions")
                 option_count = 5 if profile_id == "best_of_five" else _plan_int(item, "option_count", 4)
-                if not 2 <= option_count <= 6:
-                    raise ValueError("option_count must be between 2 and 6")
+                if not MIN_OPTION_COUNT <= option_count <= MAX_OPTION_COUNT:
+                    raise ValueError(f"option_count must be between {MIN_OPTION_COUNT} and {MAX_OPTION_COUNT}")
                 row["option_count"] = option_count
             elif q_type == "matching":
                 if _plan_has_value(item, "option_count"):
                     raise ValueError("option_count is not valid for matching questions")
                 pair_count = _plan_int(item, "pair_count", 4)
-                if not 2 <= pair_count <= 6:
-                    raise ValueError("pair_count must be between 2 and 6")
+                if not MIN_PAIR_COUNT <= pair_count <= MAX_PAIR_COUNT:
+                    raise ValueError(f"pair_count must be between {MIN_PAIR_COUNT} and {MAX_PAIR_COUNT}")
                 row["pair_count"] = pair_count
             elif _plan_has_value(item, "option_count") or _plan_has_value(item, "pair_count"):
                 raise ValueError("option_count and pair_count are not valid for this question_type")
@@ -735,6 +739,25 @@ def _normalize_planned_matching_answer(raw: Any, options: list[str]) -> dict[str
     return {option: normalized[option] for option in options}
 
 
+def _coerce_planned_or_ranged_options(
+    raw: Any,
+    plan_item: Any,
+    *,
+    count_key: str,
+    min_count: int = MIN_OPTION_COUNT,
+    max_count: int = MAX_OPTION_COUNT,
+) -> list[str]:
+    """Enforce exact planned counts when specified, or validate supported range for unplanned items."""
+    if _plan_has_value(plan_item, count_key):
+        expected_count = int(_plan_value(plan_item, count_key))
+        return _coerce_options(raw, expected_count=expected_count)
+    options = _coerce_options(raw, max_options=None)
+    if not min_count <= len(options) <= max_count:
+        label = "pairs" if count_key == "pair_count" else "options"
+        raise ValueError(f"Expected between {min_count} and {max_count} {label}, got {len(options)}")
+    return options
+
+
 def _normalize_planned_question(
     raw: Any,
     plan_item: Any,
@@ -757,16 +780,19 @@ def _normalize_planned_question(
     options: list[str] | None = None
     correct_answer: int | str | list[int] | dict[str, str]
     if q_type == "multiple_choice":
-        option_count = int(_plan_value(plan_item, "option_count", 4) or 4)
-        options = _coerce_options(raw.get("options"), expected_count=option_count)
+        options = _coerce_planned_or_ranged_options(raw.get("options"), plan_item, count_key="option_count")
         correct_answer = _normalize_planned_mc_answer(raw.get("correct_answer"), options)
     elif q_type == "multi_select":
-        option_count = int(_plan_value(plan_item, "option_count", 4) or 4)
-        options = _coerce_options(raw.get("options"), expected_count=option_count)
+        options = _coerce_planned_or_ranged_options(raw.get("options"), plan_item, count_key="option_count")
         correct_answer = _normalize_planned_multi_select_answer(raw.get("correct_answer"), options)
     elif q_type == "matching":
-        pair_count = int(_plan_value(plan_item, "pair_count", 4) or 4)
-        options = _coerce_options(raw.get("options"), expected_count=pair_count)
+        options = _coerce_planned_or_ranged_options(
+            raw.get("options"),
+            plan_item,
+            count_key="pair_count",
+            min_count=MIN_PAIR_COUNT,
+            max_count=MAX_PAIR_COUNT,
+        )
         correct_answer = _normalize_planned_matching_answer(raw.get("correct_answer"), options)
     elif q_type == "true_false":
         correct_answer = raw.get("correct_answer")
@@ -1358,8 +1384,15 @@ def _canonicalize_selected_source_citations(
             canonical_id = source_id[len(prefix) :]
             if (source_type, canonical_id) in allowed_sources:
                 citation["source_id"] = canonical_id
-                if source_type == "media" and canonical_id.isdecimal():
-                    citation["media_id"] = int(canonical_id)
+                if (
+                    source_type == "media"
+                    and citation.get("media_id") is None
+                    and canonical_id.isascii()
+                    and canonical_id.isdecimal()
+                    and (media_ref := int(canonical_id)) > 0
+                    and str(media_ref) == canonical_id
+                ):
+                    citation["media_id"] = media_ref
 
 
 def _build_source_contract(selected_sources: Sequence[dict[str, str]]) -> str:

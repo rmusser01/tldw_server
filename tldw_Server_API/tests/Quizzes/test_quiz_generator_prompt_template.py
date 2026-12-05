@@ -72,7 +72,8 @@ def test_source_contract_preserves_existing_prefix_in_canonical_id() -> None:
     contract = quiz_generator._build_source_contract([{"source_type": "note", "source_id": "note:n1"}])
 
     assert '"source_id": "note:n1"' in contract
-    assert "preserve source_id exactly" in contract
+    assert "Copy each citation's source_type and source_id exactly" in contract
+    assert "alter existing colons/prefixes" in contract
     assert "never include source_type in source_id" not in contract
 
 
@@ -237,6 +238,99 @@ def test_legacy_advanced_question_type_is_normalized(q_type: str) -> None:
 
     assert len(questions) == 1
     assert questions[0]["question_type"] == q_type
+
+
+@pytest.mark.parametrize(
+    ("q_type", "options", "answer"),
+    [
+        ("multi_select", ["A", "B", "C"], [0, 2]),
+        ("multi_select", ["A", "B", "C", "D", "E"], [1, 4]),
+        ("matching", ["A", "B", "C"], {"A": "one", "B": "two", "C": "three"}),
+    ],
+)
+def test_unplanned_advanced_question_types_accept_supported_option_and_pair_ranges(
+    q_type: str,
+    options: list[str],
+    answer: list[int] | dict[str, str],
+) -> None:
+    raw = {
+        "question_type": q_type,
+        "question_text": "Which terms match the source?",
+        "options": options,
+        "correct_answer": answer,
+    }
+
+    questions = quiz_generator._normalize_questions([raw], "note", "1")
+
+    assert len(questions) == 1
+    assert questions[0]["question_type"] == q_type
+    assert questions[0]["options"] == options
+    assert questions[0]["correct_answer"] == answer
+
+
+@pytest.mark.parametrize(
+    ("q_type", "options", "answer", "message"),
+    [
+        ("multi_select", ["A"], [0], "Expected between 2 and 6 options, got 1"),
+        ("multi_select", ["A", "B", "C", "D", "E", "F", "G"], [0, 6], "Expected between 2 and 6 options, got 7"),
+        ("matching", ["A"], {"A": "one"}, "Expected between 2 and 6 pairs, got 1"),
+        (
+            "matching",
+            ["A", "B", "C", "D", "E", "F", "G"],
+            {"A": "1", "B": "2", "C": "3", "D": "4", "E": "5", "F": "6", "G": "7"},
+            "Expected between 2 and 6 pairs, got 7",
+        ),
+    ],
+)
+def test_unplanned_advanced_question_types_reject_out_of_range_counts(
+    q_type: str,
+    options: list[str],
+    answer: list[int] | dict[str, str],
+    message: str,
+) -> None:
+    raw = {
+        "question_type": q_type,
+        "question_text": "Which terms match the source?",
+        "options": options,
+        "correct_answer": answer,
+    }
+
+    with pytest.raises(ValueError, match=message):
+        quiz_generator._normalize_questions([raw], "note", "1")
+
+
+@pytest.mark.parametrize(
+    ("plan_item", "options", "answer", "message"),
+    [
+        (
+            {"question_type": "multi_select", "option_count": 4},
+            ["A", "B", "C"],
+            [0, 2],
+            "Expected 4 options, got 3",
+        ),
+        (
+            {"question_type": "matching", "pair_count": 4},
+            ["A", "B", "C"],
+            {"A": "one", "B": "two", "C": "three"},
+            "Expected 4 options, got 3",
+        ),
+    ],
+)
+def test_planned_advanced_question_types_still_enforce_exact_counts(
+    plan_item: dict[str, Any],
+    options: list[str],
+    answer: list[int] | dict[str, str],
+    message: str,
+) -> None:
+    raw = {
+        "question_type": plan_item["question_type"],
+        "question_text": "Which terms match the source?",
+        "options": options,
+        "correct_answer": answer,
+    }
+
+    with pytest.raises(ValueError, match=message):
+        quiz_generator._normalize_planned_question(raw, plan_item)
 
 
 def test_quiz_generation_prompt_preserves_source_content_when_removing_legacy_hints():

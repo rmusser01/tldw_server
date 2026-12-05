@@ -91,3 +91,27 @@ def test_qualified_media_citation_retains_numeric_media_reference() -> None:
     )
 
     assert citation == {"source_type": "media", "source_id": "59", "media_id": 59}
+
+
+def test_qualified_media_citation_preserves_conflicting_media_id_for_rejection() -> None:
+    citation = {"source_type": "media", "source_id": "media:59", "media_id": 999}
+    questions = [{"source_citations": [citation]}]
+    selected = [{"source_type": "media", "source_id": "59"}]
+
+    _canonicalize_selected_source_citations(questions, selected)
+
+    assert citation == {"source_type": "media", "source_id": "59", "media_id": 999}
+    with pytest.raises(QuizProvenanceValidationError, match="conflicting media identity"):
+        _validate_strict_provenance(questions, selected)
+
+
+@pytest.mark.parametrize("source_id", ["0", "00", "01", "٥٩"])
+def test_qualified_media_citation_skips_non_canonical_numeric_media_id(source_id: str) -> None:
+    citation = {"source_type": "media", "source_id": f"media:{source_id}"}
+    questions = [{"source_citations": [citation]}]
+    selected = [{"source_type": "media", "source_id": source_id}]
+
+    _canonicalize_selected_source_citations(questions, selected)
+
+    assert citation == {"source_type": "media", "source_id": source_id}
+    _validate_strict_provenance(questions, selected)
