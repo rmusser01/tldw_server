@@ -11161,17 +11161,22 @@ class JobManager:
                             cur.execute(
                                 (
                                     "WITH candidates AS ("  # nosec B608
-                                    f"SELECT id,status,(available_at IS NULL) AS was_ready FROM jobs WHERE {wh} FOR UPDATE"
+                                    "SELECT id,available_at IS NOT NULL AS was_scheduled,"
+                                    "COALESCE(available_at,NOW()) + (%s || ' seconds')::interval AS shifted_at "
+                                    f"FROM jobs WHERE {wh} FOR UPDATE"
                                     "), updated AS ("
-                                    "UPDATE jobs AS target SET available_at=COALESCE(target.available_at, NOW()) + "
-                                    "(%s || ' seconds')::interval FROM candidates "
+                                    "UPDATE jobs AS target SET available_at=CASE "
+                                    "WHEN target.status='queued' AND candidates.shifted_at <= NOW() THEN NULL "
+                                    "ELSE candidates.shifted_at END FROM candidates "
                                     "WHERE target.id=candidates.id "
-                                    "RETURNING target.domain,target.queue,target.job_type,target.status,candidates.was_ready"
+                                    "RETURNING target.domain,target.queue,target.job_type,target.status,"
+                                    "candidates.was_scheduled,target.available_at IS NOT NULL AS is_scheduled"
                                     ") SELECT domain,queue,job_type,COUNT(*) AS total_count,"
-                                    "COUNT(*) FILTER (WHERE status='queued' AND was_ready) AS moved_count "
+                                    "COUNT(*) FILTER (WHERE status='queued' AND was_scheduled AND NOT is_scheduled) AS to_ready,"
+                                    "COUNT(*) FILTER (WHERE status='queued' AND NOT was_scheduled AND is_scheduled) AS to_scheduled "
                                     "FROM updated GROUP BY domain,queue,job_type"
                                 ),
-                                (*params, int(delta_seconds)),
+                                (int(delta_seconds), *params),
                             )
                             grouped_rows = [dict(row) for row in (cur.fetchall() or [])]
                             count = sum(int(row.get("total_count") or 0) for row in grouped_rows)
@@ -11184,19 +11189,21 @@ class JobManager:
                                         str(row.get("job_type")),
                                     ),
                                 ):
-                                    moved = int(grouped_row.get("moved_count") or 0)
-                                    if moved == 0:
+                                    to_ready = int(grouped_row["to_ready"])
+                                    to_scheduled = int(grouped_row["to_scheduled"])
+                                    if not (to_ready or to_scheduled):
                                         continue
+                                    scheduled_delta = to_scheduled - to_ready
                                     cur.execute(
                                         (
                                             "UPDATE job_counters SET "
                                             "ready_count=GREATEST(ready_count - %s, 0), "
-                                            "scheduled_count=scheduled_count + %s, updated_at=NOW() "
+                                            "scheduled_count=GREATEST(scheduled_count + %s, 0), updated_at=NOW() "
                                             "WHERE domain=%s AND queue=%s AND job_type=%s"
                                         ),
                                         (
-                                            moved,
-                                            moved,
+                                            scheduled_delta,
+                                            scheduled_delta,
                                             grouped_row.get("domain"),
                                             grouped_row.get("queue"),
                                             grouped_row.get("job_type"),
@@ -11292,36 +11299,44 @@ class JobManager:
                             )
                         )
                         wh, params = mutation.where, list(mutation.params)
+                        # Both statements must classify the shift against the same database instant.
+                        now = conn.execute("SELECT DATETIME('now')").fetchone()[0]
+                        shift_params = (now, f"{int(delta_seconds):+d} seconds", *params)
+                        shifted_at = "DATETIME(COALESCE(available_at, ?1), ?2)"
                         counter_groups = []
                         if JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")):
                             counter_groups = list(
                                 conn.execute(
                                     (
-                                        f"SELECT domain,queue,job_type,COUNT(*) AS moved_count FROM jobs WHERE {wh} "  # nosec B608
-                                        "AND status='queued' AND available_at IS NULL "
+                                        "WITH changes AS ("  # nosec B608
+                                        "SELECT domain,queue,job_type,"
+                                        f"COALESCE({shifted_at} > ?1, 0) - (available_at IS NOT NULL) AS delta "
+                                        f"FROM jobs WHERE {wh} AND status='queued') "
+                                        "SELECT domain,queue,job_type,SUM(delta) FROM changes WHERE delta <> 0 "
                                         "GROUP BY domain,queue,job_type"
                                     ),
-                                    tuple(params),
+                                    shift_params,
                                 ).fetchall()
                                 or []
                             )
                         changed = conn.execute(
-                            f"UPDATE jobs SET available_at=DATETIME(COALESCE(available_at, DATETIME('now')), ?) WHERE {wh}",  # nosec B608
-                            (f"{int(delta_seconds):+d} seconds", *params),
+                            f"UPDATE jobs SET available_at=CASE WHEN status='queued' AND {shifted_at} <= ?1 "  # nosec B608
+                            f"THEN NULL ELSE {shifted_at} END WHERE {wh}",
+                            shift_params,
                         )
                         count = int(changed.rowcount)
                         for counter_group in counter_groups:
-                            moved = int(counter_group[3] or 0)
+                            scheduled_delta = int(counter_group[3])
                             counter_cursor = conn.execute(
                                 (
                                     "UPDATE job_counters SET "
                                     "ready_count=MAX(ready_count - ?, 0), "
-                                    "scheduled_count=scheduled_count + ?, updated_at=DATETIME('now') "
+                                    "scheduled_count=MAX(scheduled_count + ?, 0), updated_at=DATETIME('now') "
                                     "WHERE domain=? AND queue=? AND job_type=?"
                                 ),
                                 (
-                                    moved,
-                                    moved,
+                                    scheduled_delta,
+                                    scheduled_delta,
                                     counter_group[0],
                                     counter_group[1],
                                     counter_group[2],
