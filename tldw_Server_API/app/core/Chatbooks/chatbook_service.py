@@ -6434,6 +6434,7 @@ class ChatbookService:
         """Collect character cards for export."""
         chars_dir = work_dir / "content" / "characters"
         chars_dir.mkdir(parents=True, exist_ok=True)
+        member_limit, _ = self._get_archive_limits()
 
         for char_id in character_ids:
             try:
@@ -6447,14 +6448,17 @@ class ChatbookService:
                 if image is not None:
                     if not isinstance(image, (bytes, bytearray, memoryview)):
                         raise ExportError("Unsupported character image representation")
+                    if 4 * ((memoryview(image).nbytes + 2) // 3) > member_limit:
+                        raise ExportError("Encoded character portrait exceeds the archive file size limit")
                     char["image"] = base64.b64encode(bytes(image)).decode("ascii")
                     char["image_encoding"] = "base64"
-                serialized = json.dumps(char, indent=2, ensure_ascii=False)
+                serialized = json.dumps(char, indent=2, ensure_ascii=False).encode("utf-8")
+                if len(serialized) > member_limit:
+                    raise ExportError("Character record exceeds the archive file size limit")
 
                 # Write character file
                 char_file = chars_dir / f"character_{char_id}.json"
-                with open(char_file, 'w', encoding='utf-8') as f:
-                    f.write(serialized)
+                char_file.write_bytes(serialized)
 
                 # Add to content
                 content.characters[char_id] = char
@@ -6869,10 +6873,23 @@ class ChatbookService:
                             new_message_id = self.db.add_message(msg_dict)
                             if not new_message_id:
                                 raise ValidationError("Message could not be imported")
+                            # Native archives always include an empty citations list on plain messages.
+                            rag_context = {
+                                key: msg[field]
+                                for field, key in (
+                                    ("citations", "retrieved_documents"),
+                                    ("formal_citations", "citations"),
+                                    ("rag_settings", "settings_snapshot"),
+                                    ("rag_generated_answer", "generated_answer"),
+                                    ("rag_search_query", "search_query"),
+                                )
+                                if msg.get(field)
+                            }
+                            if rag_context and not self.db.set_message_rag_context(new_message_id, rag_context):
+                                raise ValidationError("Message RAG context could not be imported")
                             if msg.get("id") is not None:
                                 imported_messages[str(msg["id"])] = new_message_id
 
-                        status.successful_items += 1
                     else:
                         # If add failed, it might be a duplicate not caught by search
                         # Count as skipped if we're in skip mode
@@ -6882,6 +6899,7 @@ class ChatbookService:
                             status.failed_items += 1
 
                 if new_conv_id:
+                    status.successful_items += 1
                     if conversation_id_map is not None:
                         conversation_id_map[str(conv_id)] = new_conv_id
                     if message_id_map is not None:
