@@ -1199,7 +1199,7 @@ async def update_reading_item(
         return item
     except KeyError:
         raise HTTPException(status_code=404, detail="reading_item_not_found") from None
-    except BackendDatabaseError:
+    except DatabaseError:
         logger.error("reading_update_failed")
         raise HTTPException(status_code=500, detail="reading_update_failed") from None
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
