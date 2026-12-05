@@ -309,13 +309,13 @@ describe("GenerateTab scalable media selection and generation flow", () => {
     });
   }, 20000);
 
-  it("announces empty media and retains the Media Library link", async () => {
+  it("keeps the empty media alert and its Media Library link accessible", async () => {
     vi.mocked(tldwClient.listMedia).mockResolvedValue(emptyMediaPage);
 
     renderWithQueryClient();
 
     const alert = await expectInsideDesignSystemAlertAsync("No media content found");
-    expect(alert).toHaveAttribute("role", "status");
+    expect(alert).toHaveAttribute("role", "alert");
     expect(within(alert).getByRole("link", { name: "Media Library" })).toHaveAttribute(
       "href",
       "/media",
@@ -1142,7 +1142,7 @@ describe("GenerateTab scalable media selection and generation flow", () => {
     });
     expect(expectInsideDesignSystemAlert(/Flashcards ready: 2 cards saved/)).toHaveAttribute(
       "role",
-      "status",
+      "alert",
     );
 
     expect(generateFlashcards).toHaveBeenCalledWith(
