@@ -14,6 +14,7 @@ const readUiFile = (relPath: string) =>
 describe("Horizon 0C layout safety, touch targets, keyboard & ARIA contracts", () => {
   it("enforces 1024px rail mutual exclusion, removes artifacts edge tab & static Composer badge, and uses focus-trapped mobile Artifacts Drawer", () => {
     const playground = readUiFile("components/Option/Playground/Playground.tsx")
+    const workbench = readUiFile("components/Option/Playground/PlaygroundWorkbenchSlot.tsx")
 
     expect(playground).not.toContain("playground-artifacts-edge-expand")
     expect(playground).not.toContain('t("playground:regions.composer", "Composer")')
@@ -22,7 +23,7 @@ describe("Horizon 0C layout safety, touch targets, keyboard & ARIA contracts", (
     expect(playground).toContain('const defaultChatLayoutMode: PlaygroundCockpitMode = "cockpit"')
     expect(playground).toContain('>("playgroundChatMobileCockpitPanel", null)')
     expect(playground).toContain('activeSurface={isDesktopViewport ? "desktop" : "mobile"}')
-    expect(playground).toContain('<Drawer')
+    expect(workbench).toContain('<Drawer')
     expect(playground).toContain('aria-label={t(\n                        "playground:search.placeholder"')
     expect(playground).toContain('closest(\'[role="dialog"], [aria-modal="true"]\')')
   })

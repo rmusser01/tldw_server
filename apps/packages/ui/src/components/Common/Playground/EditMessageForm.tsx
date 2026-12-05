@@ -321,6 +321,24 @@ export const EditMessageForm = (props: Props) => {
             {t("editMessage.copy", "Copy edit")}
           </Button>
         )}
+        {alert === changedMessage &&
+          !pending &&
+          selection?.status === "ready" &&
+          selection.view && (
+            <Button
+              variant="outline"
+              data-testid="edit-message-load-latest"
+              onClick={() => {
+                if (selection.sendConflict && selection.view) {
+                  void selection.loadLatest(selection.view, copySource.isCurrent)
+                  return
+                }
+                void selection.refresh?.()
+              }}
+              ariaLabel={t("editMessage.loadLatest", "Load latest messages")}>
+              {t("editMessage.loadLatest", "Load latest messages")}
+            </Button>
+          )}
         <div className="flex gap-2">
           <Button
             variant="primary"

@@ -9,9 +9,12 @@ import { EditMessageForm } from "./EditMessageForm"
 import { Popover, Tooltip } from "antd"
 import {
   CheckIcon,
+  ChevronLeft,
+  ChevronRight,
   CopyIcon,
   Pen,
   PlayIcon,
+  RotateCcw,
   Square,
   CornerUpLeft,
   Trash2,
@@ -109,6 +112,11 @@ type Props = {
   onEditModeChange?: (editing: boolean) => void
   saveDisabledReason?: string | null
   saveAndSubmitDisabledReason?: string | null
+  variants?: Array<{ id?: string; message?: string; images?: string[] }>
+  activeVariantIndex?: number
+  onSwipePrev?: () => void
+  onSwipeNext?: () => void
+  onRewindToHere?: () => void
 }
 
 export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
@@ -320,6 +328,18 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
           </IconButton>
         </Tooltip>
       )}
+      {props.onRewindToHere && (
+        <Tooltip
+          title={t("playground:rewindToHere", "Rewind to here")}>
+          <IconButton
+            data-testid="user-message-rewind-button"
+            onClick={props.onRewindToHere}
+            ariaLabel={t("playground:rewindToHere", "Rewind to here") as string}
+            className={`${actionButtonClass} h-11 w-11`}>
+            <RotateCcw className="w-3 h-3 text-text-subtle group-hover:text-text" />
+          </IconButton>
+        </Tooltip>
+      )}
       {props.onDelete && (
         <Tooltip title={t("delete", "Delete")}>
           <IconButton
@@ -420,6 +440,9 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
         <div
           dir="auto"
           data-is-not-editable={!editMode}
+          data-message-body="true"
+          data-message-id={props.messageId}
+          data-message-role={isSystemMessage ? "system" : "user"}
           className={`message-bubble ${bubbleToneClass} ${readBubbleShapeClass} prose max-w-none dark:prose-invert break-words min-h-7 prose-p:opacity-95 prose-strong:opacity-100 ${userTextClass} ${
             props.message_type && !editMode ? "italic" : ""
           }`}
@@ -470,9 +493,47 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
           </div>
         )}
 
-      {showInlineActions && (
-        <div className={`flex w-full ${isAlignedView ? "justify-start" : "justify-end"}`}>
-          {isProMode || props.messageView === "research" ? actionControls : (
+      {(showInlineActions || (props.variants?.length ?? 0) > 1) && (
+        <div className={`flex w-full flex-wrap items-center gap-2 ${isAlignedView ? "justify-start" : "justify-end"}`}>
+          {(props.variants?.length ?? 0) > 1 && (
+            <div
+              data-testid="user-message-variant-pager"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-1 py-0.5 text-xs text-text-muted tabular-nums"
+            >
+              <button
+                type="button"
+                data-testid="user-message-variant-prev"
+                disabled={
+                  !props.onSwipePrev ||
+                  (props.activeVariantIndex ?? (props.variants!.length - 1)) <= 0
+                }
+                onClick={props.onSwipePrev}
+                aria-label={t("playground:branch.previousVariant", "Previous branch") as string}
+                className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <ChevronLeft className="size-3.5" aria-hidden="true" />
+              </button>
+              <span className="px-1 text-[11px] font-medium">
+                {(props.activeVariantIndex ?? props.variants!.length - 1) + 1} /{" "}
+                {props.variants!.length}
+              </span>
+              <button
+                type="button"
+                data-testid="user-message-variant-next"
+                disabled={
+                  !props.onSwipeNext ||
+                  (props.activeVariantIndex ?? (props.variants!.length - 1)) >=
+                    props.variants!.length - 1
+                }
+                onClick={props.onSwipeNext}
+                aria-label={t("playground:branch.nextVariant", "Next branch") as string}
+                className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <ChevronRight className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+          {showInlineActions && (isProMode || props.messageView === "research" ? actionControls : (
             <Popover
               open={actionsOpen}
               onOpenChange={changeActionMenu}
@@ -501,7 +562,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
                 <MoreHorizontal className="h-3 w-3" />
               </IconButton>
             </Popover>
-          )}
+          ))}
         </div>
       )}
 

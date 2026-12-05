@@ -287,6 +287,7 @@ type Props = {
   documents?: ChatDocuments
   actionInfo?: string | null
   onNewBranch?: () => void
+  onRewindToHere?: () => void
   temporaryChat?: boolean
   onStopStreaming?: () => void
   serverChatId?: string | null
@@ -978,7 +979,7 @@ const PlaygroundMessageImpl = (props: Props) => {
       setCompareVariantIndex(null)
     }
   }, [compareVariantIndex, imageVariantEntries, resolvedVariantIndex])
-  const showVariantPager = props.isBot && variantCount > 1
+  const showVariantPager = variantCount > 1
   const canSwipePrev =
     showVariantPager && Boolean(props.onSwipePrev) && resolvedVariantIndex > 0
   const canSwipeNext =
@@ -2247,6 +2248,11 @@ const PlaygroundMessageImpl = (props: Props) => {
         onEditModeChange={setEditMode}
         role={resolvedRole}
         onDelete={props.onDeleteMessage ? handleDelete : undefined}
+        variants={props.variants}
+        activeVariantIndex={resolvedVariantIndex}
+        onSwipePrev={props.onSwipePrev}
+        onSwipeNext={props.onSwipeNext}
+        onRewindToHere={props.onRewindToHere}
       />
     )
   }
@@ -2869,7 +2875,13 @@ const PlaygroundMessageImpl = (props: Props) => {
               )}
             </div>
           )}
-          <div className="flex flex-grow flex-col">
+          <div
+            className="flex flex-grow flex-col"
+            data-message-body={!editMode ? "true" : undefined}
+            data-message-id={props.messageId}
+            data-server-message-id={props.serverMessageId ?? undefined}
+            data-message-role={resolvedRole}
+          >
             {!editMode ? (
               props.isBot ? (
                 errorPayload ? (

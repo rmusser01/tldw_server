@@ -406,6 +406,7 @@ const SIDEBAR_SERVER_CHAT_FILTER_VALUES = [
   "all",
   "character",
   "non_character",
+  "archived",
   "trash"
 ] as const
 export type SidebarServerChatFilterValue =

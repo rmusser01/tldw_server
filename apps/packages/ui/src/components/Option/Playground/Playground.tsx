@@ -8,12 +8,12 @@ import { useChatSettingsRecord } from "@/hooks/chat/useChatSettingsRecord";
 import { savedReplyActionAvailability, savedReplyRegenerateUnavailableReason } from "@/hooks/chat/saved-reply-actions";
 import { resolveModelSelectorSelection } from "@/hooks/playground/modelSelectorUtils";
 import { HistorySelectionProvider, useHistorySelectionContext, parseHistorySelectionHandoff } from "@/hooks/chat/useHistorySelection";
+import { isViewingNonLatestHistoryTip } from "@/utils/history-selection";
 import { captureChatDraftLoad, captureChatDraftSource } from "@/hooks/chat/chat-draft-transition";
 import { HistorySelectionReview } from "@/components/Common/Playground/HistorySelectionReview";
 import { formatSelectedHistory } from "@/db/dexie/helpers";
 import { loadServicePromptSnapshot } from "@/services/service-prompts";
 import React from "react";
-import { Drawer } from "antd";
 import { useLayoutUiStore } from "@/store/layout-ui";
 import { PlaygroundForm, type ApplyCharacterRoute } from "./PlaygroundForm";
 import { PlaygroundChat } from "./PlaygroundChat";
@@ -23,6 +23,21 @@ import {
   PlaygroundCockpitShell,
   type PlaygroundCockpitMode,
 } from "./PlaygroundCockpitShell";
+import {
+  PlaygroundWorkbenchSlot,
+  type PlaygroundWorkbenchTab,
+  type PlaygroundWorkbenchWidth,
+} from "./PlaygroundWorkbenchSlot";
+import {
+  PlaygroundConversationInspector,
+  type InspectorContextCapacity,
+} from "./PlaygroundConversationInspector";
+import {
+  TranscriptSelectionPill,
+  type TranscriptSelectionPayload,
+} from "./TranscriptSelectionPill";
+import { PlaygroundSelectionSideChat } from "./PlaygroundSelectionSideChat";
+import { useAntdNotification } from "@/hooks/useAntdNotification";
 import { PlaygroundAssistantContext } from "./PlaygroundAssistantContext";
 import {
   PlaygroundContextRail,
@@ -95,7 +110,9 @@ import { useComposerDockHeight } from "@/hooks/useComposerDockHeight";
 import {
   Keyboard,
   Maximize2,
+  MessageSquareQuote,
   Minimize2,
+  PanelRight,
   PanelRightOpen,
   Search,
   X,
@@ -562,6 +579,16 @@ const PlaygroundContent = () => {
   const [mobileCockpitPanel, setMobileCockpitPanel] = useStorage<
     "context" | "runtime" | null
   >("playgroundChatMobileCockpitPanel", null);
+  const [workbenchTab, setWorkbenchTab] =
+    useStorage<PlaygroundWorkbenchTab | null>("playgroundWorkbenchTab", null);
+  const [workbenchWidth, setWorkbenchWidth] =
+    useStorage<PlaygroundWorkbenchWidth>("playgroundWorkbenchWidth", "standard");
+  const inspectTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const sideChatTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const [sideChatSeed, setSideChatSeed] =
+    React.useState<TranscriptSelectionPayload | null>(null);
+  const hasActiveSideChat = Boolean(sideChatSeed);
+  const notificationApi = useAntdNotification();
   const {
     messages,
     history,
@@ -1474,6 +1501,7 @@ const PlaygroundContent = () => {
       setAttachedResearchContextBaseline(null);
       setAttachedResearchContextPinned(null);
       setAttachedResearchContextHistory([]);
+      setSideChatSeed(null);
     }
     previousThreadRef.current = currentThreadKey;
   }, [historyId, serverChatId]);
@@ -2396,6 +2424,75 @@ const PlaygroundContent = () => {
     ],
   );
 
+  const normalizedWorkbenchTab: PlaygroundWorkbenchTab | null =
+    workbenchTab === "inspect" ||
+    workbenchTab === "canvas" ||
+    workbenchTab === "side-chat"
+      ? workbenchTab
+      : null;
+
+  const handleWorkbenchTabChange = React.useCallback(
+    (nextTab: PlaygroundWorkbenchTab | null) => {
+      void setWorkbenchTab(nextTab);
+      if (nextTab === "canvas") {
+        if (activeArtifact && !artifactsOpen) {
+          setArtifactsOpen(true);
+        }
+        markArtifactsRead();
+      } else if (artifactsOpen) {
+        closeArtifacts();
+      }
+      if (nextTab !== null && isDesktopViewport) {
+        if (normalizedCockpitContextRailVisible) {
+          void setCockpitContextRailVisible(false);
+        }
+        if (normalizedCockpitRuntimeRailVisible) {
+          void setCockpitRuntimeRailVisible(false);
+        }
+        if (!isWideDesktopViewport) {
+          useLayoutUiStore.getState().setChatSidebarCollapsed(true);
+        }
+      }
+    },
+    [
+      activeArtifact,
+      artifactsOpen,
+      closeArtifacts,
+      isDesktopViewport,
+      isWideDesktopViewport,
+      markArtifactsRead,
+      normalizedCockpitContextRailVisible,
+      normalizedCockpitRuntimeRailVisible,
+      setArtifactsOpen,
+      setCockpitContextRailVisible,
+      setCockpitRuntimeRailVisible,
+      setWorkbenchTab,
+    ],
+  );
+
+  const handleWorkbenchReturnFocus = React.useCallback(
+    (closingTab: PlaygroundWorkbenchTab) => {
+      requestAnimationFrame(() => {
+        if (closingTab === "canvas") {
+          artifactsTriggerRef.current?.focus();
+        } else if (closingTab === "side-chat") {
+          sideChatTriggerRef.current?.focus();
+        } else {
+          inspectTriggerRef.current?.focus();
+        }
+      });
+    },
+    [],
+  );
+
+  React.useEffect(() => {
+    if (artifactsOpen && normalizedWorkbenchTab !== "canvas") {
+      void setWorkbenchTab("canvas");
+    } else if (!artifactsOpen && normalizedWorkbenchTab === "canvas") {
+      void setWorkbenchTab(null);
+    }
+  }, [artifactsOpen, normalizedWorkbenchTab, setWorkbenchTab]);
+
   React.useEffect(() => {
     const wasCollapsed = prevChatSidebarCollapsedRef.current;
     prevChatSidebarCollapsedRef.current = chatSidebarCollapsed;
@@ -2407,6 +2504,9 @@ const PlaygroundContent = () => {
       }
       if (normalizedCockpitRuntimeRailVisible) {
         void setCockpitRuntimeRailVisible(false);
+      }
+      if (normalizedWorkbenchTab !== null) {
+        void setWorkbenchTab(null);
       }
       if (artifactsOpen) {
         closeArtifacts();
@@ -2422,7 +2522,9 @@ const PlaygroundContent = () => {
     }
     if (
       !chatSidebarCollapsed &&
-      (normalizedCockpitContextRailVisible || normalizedCockpitRuntimeRailVisible)
+      (normalizedCockpitContextRailVisible ||
+        normalizedCockpitRuntimeRailVisible ||
+        normalizedWorkbenchTab !== null)
     ) {
       useLayoutUiStore.getState().setChatSidebarCollapsed(true);
     }
@@ -2434,8 +2536,10 @@ const PlaygroundContent = () => {
     isWideDesktopViewport,
     normalizedCockpitContextRailVisible,
     normalizedCockpitRuntimeRailVisible,
+    normalizedWorkbenchTab,
     setCockpitContextRailVisible,
     setCockpitRuntimeRailVisible,
+    setWorkbenchTab,
   ]);
 
   React.useEffect(() => {
@@ -2581,6 +2685,39 @@ const PlaygroundContent = () => {
         openThreadSearch();
         return;
       }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "i"
+      ) {
+        if (insideModal || editableTarget) {
+          return;
+        }
+        event.preventDefault();
+        handleWorkbenchTabChange(
+          normalizedWorkbenchTab === "inspect" ? null : "inspect",
+        );
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key === "."
+      ) {
+        if (insideModal || editableTarget) {
+          return;
+        }
+        if (!activeArtifact && normalizedWorkbenchTab !== "canvas") {
+          return;
+        }
+        event.preventDefault();
+        handleWorkbenchTabChange(
+          normalizedWorkbenchTab === "canvas" ? null : "canvas",
+        );
+        return;
+      }
       if (threadSearchOpen && event.key === "Escape") {
         event.preventDefault();
         closeThreadSearch();
@@ -2625,7 +2762,9 @@ const PlaygroundContent = () => {
     closeArtifacts,
     compareFeatureEnabled,
     closeThreadSearch,
+    handleWorkbenchTabChange,
     markArtifactsRead,
+    normalizedWorkbenchTab,
     openThreadSearch,
     setArtifactsOpen,
     threadSearchOpen,
@@ -3944,6 +4083,145 @@ const PlaygroundContent = () => {
     } as any),
     composerMessageCount,
   );
+  const nonLatestBranchState = React.useMemo(() => {
+    if (historySelection?.capture?.status !== "captured") {
+      return { isNonLatest: false, latestTipId: null as string | null };
+    }
+    return isViewingNonLatestHistoryTip(
+      historySelection.capture.snapshot.nodes,
+      historySelection.capture.view.cursor,
+    );
+  }, [historySelection?.capture]);
+
+  const handleSaveSelectionToNote = React.useCallback(
+    async (payload: TranscriptSelectionPayload) => {
+      try {
+        await tldwClient.initialize().catch(() => null);
+        if (serverChatId && payload.serverMessageId) {
+          await tldwClient.saveChatKnowledge({
+            conversation_id: serverChatId,
+            message_id: payload.serverMessageId,
+            snippet: payload.excerpt,
+          });
+        } else {
+          const titleSnippet = payload.excerpt.replace(/\s+/g, " ").trim();
+          const title =
+            titleSnippet.length > 64
+              ? `${titleSnippet.slice(0, 61)}…`
+              : titleSnippet ||
+                toText(t("playground:selection.noteTitle", "Chat excerpt"));
+          await tldwClient.createNote(payload.excerpt, {
+            title,
+            conversation_id: serverChatId ?? stableHistoryId ?? undefined,
+            message_id: payload.messageId ?? undefined,
+            metadata: {
+              conversation_id: serverChatId ?? stableHistoryId ?? null,
+              message_id: payload.messageId ?? null,
+              revision:
+                historySelection?.capture?.status === "captured"
+                  ? historySelection.capture.snapshot.fences.history
+                  : null,
+              excerpt: payload.excerpt,
+            },
+          });
+        }
+        notificationApi.success?.({
+          message: toText(t("playground:selection.savedNoteTitle", "Saved to Notes")),
+          description: toText(
+            t(
+              "playground:selection.savedNoteDescription",
+              "The selected excerpt was saved with conversation provenance.",
+            ),
+          ),
+        });
+      } catch (error) {
+        notificationApi.error({
+          message: toText(t("common:error", "Error")),
+          description:
+            error instanceof Error
+              ? error.message
+              : toText(
+                  t(
+                    "playground:selection.saveNoteError",
+                    "Could not save the excerpt to Notes.",
+                  ),
+                ),
+        });
+      }
+    },
+    [
+      historySelection?.capture,
+      notificationApi,
+      serverChatId,
+      stableHistoryId,
+      t,
+    ],
+  );
+
+  const handleAskSideChat = React.useCallback(
+    (payload: TranscriptSelectionPayload) => {
+      setSideChatSeed(payload);
+      handleWorkbenchTabChange("side-chat");
+    },
+    [handleWorkbenchTabChange],
+  );
+
+  const handleDiscardSideChat = React.useCallback(() => {
+    setSideChatSeed(null);
+    if (normalizedWorkbenchTab === "side-chat") {
+      handleWorkbenchTabChange(null);
+    }
+  }, [handleWorkbenchTabChange, normalizedWorkbenchTab]);
+
+  const inspectorContextCapacity = React.useMemo<InspectorContextCapacity>(() => {
+    const systemPromptChars =
+      typeof systemPrompt === "string" ? systemPrompt.trim().length : 0;
+    const messageChars = (messages || []).reduce(
+      (sum, msg) => sum + String(msg?.message || "").length,
+      0,
+    );
+    const estimatedConversationTokens = Math.ceil(
+      (systemPromptChars + messageChars) / 4,
+    );
+    if (typeof numCtx === "number" && Number.isFinite(numCtx) && numCtx > 0) {
+      return {
+        maxTokens: numCtx,
+        source: "num_ctx_override",
+        estimatedConversationTokens,
+      };
+    }
+    const modelId = String(selectedModel || "").trim();
+    const matchedModel = Array.isArray(readinessChatModels)
+      ? (readinessChatModels as any[]).find(
+          (item) =>
+            String(item?.model || item?.id || item?.name || "").trim() ===
+            modelId,
+        )
+      : null;
+    const rawMetaLength =
+      matchedModel?.context_length ??
+      matchedModel?.contextLength ??
+      matchedModel?.details?.context_length ??
+      matchedModel?.details?.contextLength;
+    const numericMetaLength =
+      typeof rawMetaLength === "number" &&
+      Number.isFinite(rawMetaLength) &&
+      rawMetaLength > 0
+        ? rawMetaLength
+        : null;
+    if (numericMetaLength) {
+      return {
+        maxTokens: numericMetaLength,
+        source: "model_metadata",
+        estimatedConversationTokens,
+      };
+    }
+    return {
+      maxTokens: 32768,
+      source: "fallback_32k",
+      estimatedConversationTokens,
+    };
+  }, [messages, numCtx, readinessChatModels, selectedModel, systemPrompt]);
 
   return (
     <div
@@ -4032,6 +4310,15 @@ const PlaygroundContent = () => {
           onMobilePanelChange={setMobileCockpitPanel}
           leftRail={cockpitLeftRail}
           rightRail={cockpitRightRail}
+          hideEdgeRestoreTabs={
+            !normalizedCockpitContextRailVisible &&
+            !normalizedCockpitRuntimeRailVisible
+          }
+          hideMobileRailBar={
+            !normalizedCockpitContextRailVisible &&
+            !normalizedCockpitRuntimeRailVisible &&
+            !mobileCockpitPanel
+          }
         >
           <div
             data-testid="playground-chat-shell"
@@ -4115,6 +4402,37 @@ const PlaygroundContent = () => {
                       </span>
                     ) : null}
                   </span>
+                  {nonLatestBranchState.isNonLatest &&
+                    nonLatestBranchState.latestTipId && (
+                      <span
+                        data-testid="playground-non-latest-branch-pill"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text-muted"
+                      >
+                        <span>
+                          {t(
+                            "playground:branch.earlierBranch",
+                            "Viewing earlier branch",
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="playground-return-to-latest-branch"
+                          onClick={() => {
+                            if (!nonLatestBranchState.latestTipId) return;
+                            void historySelection.choose({
+                              kind: "after_message",
+                              message_id: nonLatestBranchState.latestTipId,
+                            });
+                          }}
+                          className="font-medium text-primaryStrong underline hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded"
+                        >
+                          {t(
+                            "playground:branch.returnToLatest",
+                            "Return to latest",
+                          )}
+                        </button>
+                      </span>
+                    )}
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -4165,22 +4483,85 @@ const PlaygroundContent = () => {
                     </span>
                   </button>
                   <button
+                    ref={inspectTriggerRef}
+                    type="button"
+                    data-testid="playground-workbench-inspect-trigger"
+                    aria-pressed={normalizedWorkbenchTab === "inspect"}
+                    onClick={() =>
+                      handleWorkbenchTabChange(
+                        normalizedWorkbenchTab === "inspect" ? null : "inspect",
+                      )
+                    }
+                    title={
+                      t("playground:workbench.inspectShortcut", "Inspect conversation ({{shortcut}})", {
+                        shortcut: formatShortcut({ key: "i", modifiers: [getPlatformModifier()] }),
+                      } as any) as string
+                    }
+                    className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                      normalizedWorkbenchTab === "inspect"
+                        ? "bg-surface2 text-text font-medium"
+                        : "text-text-muted hover:bg-surface2 hover:text-text"
+                    }`}
+                  >
+                    <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">
+                      {t("playground:workbench.inspect", "Inspect")}
+                    </span>
+                    {(serverReadinessState === "blocked" ||
+                      serverReadinessState === "degraded" ||
+                      activeChatModelUsabilityBlocks) && (
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          serverReadinessState === "degraded"
+                            ? "bg-warn"
+                            : "bg-danger"
+                        }`}
+                      />
+                    )}
+                  </button>
+                  {(hasActiveSideChat || normalizedWorkbenchTab === "side-chat") && (
+                    <button
+                      ref={sideChatTriggerRef}
+                      type="button"
+                      data-testid="playground-workbench-sidechat-trigger"
+                      aria-pressed={normalizedWorkbenchTab === "side-chat"}
+                      onClick={() =>
+                        handleWorkbenchTabChange(
+                          normalizedWorkbenchTab === "side-chat"
+                            ? null
+                            : "side-chat",
+                        )
+                      }
+                      title={t("playground:workbench.sideChat", "Side-Chat") as string}
+                      className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                        normalizedWorkbenchTab === "side-chat"
+                          ? "bg-surface2 text-text font-medium"
+                          : "text-text-muted hover:bg-surface2 hover:text-text"
+                      }`}
+                    >
+                      <MessageSquareQuote className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">
+                        {t("playground:workbench.sideChat", "Side-Chat")}
+                      </span>
+                    </button>
+                  )}
+                  <button
                     ref={artifactsTriggerRef}
                     type="button"
                     data-testid="playground-artifacts-trigger"
                     disabled={!activeArtifact && !artifactsOpen}
                     onClick={() => {
-                      if (artifactsOpen) {
-                        closeArtifacts();
+                      if (artifactsOpen || normalizedWorkbenchTab === "canvas") {
+                        handleWorkbenchTabChange(null);
                         return;
                       }
                       if (!activeArtifact) {
                         return;
                       }
-                      setArtifactsOpen(true);
-                      markArtifactsRead();
+                      handleWorkbenchTabChange("canvas");
                     }}
-                    aria-pressed={artifactsOpen}
+                    aria-pressed={artifactsOpen || normalizedWorkbenchTab === "canvas"}
                     title={!activeArtifact && !artifactsOpen
                       ? toText(t("playground:regions.noArtifactsYet", "No artifacts yet"))
                       : artifactBadgeLabel as string}
@@ -4395,6 +4776,12 @@ const PlaygroundContent = () => {
                   />
                 </ChatErrorBoundary>
               </div>
+              <TranscriptSelectionPill
+                containerRef={containerRef}
+                disabled={focusModeActive}
+                onSaveToNote={handleSaveSelectionToNote}
+                onAskSideChat={handleAskSideChat}
+              />
             </div>
             <div
               ref={composerDockRef}
@@ -4458,63 +4845,52 @@ const PlaygroundContent = () => {
             </div>
           </div>
         </PlaygroundCockpitShell>
-        {!focusModeActive && artifactsOpen && (
-          <>
-            <div className="hidden h-full w-[36%] min-w-[280px] max-w-[520px] shrink-0 lg:flex">
-              {renderArtifactsPanel()}
-            </div>
-            {!isDesktopViewport && (
-              <Drawer
-                open
-                placement="right"
-                size="min(100vw, 520px)"
-                keyboard
-                destroyOnHidden
-                closable={false}
-                onClose={closeArtifactsWithFocusReturn}
-                aria-label={t(
-                  "playground:regions.artifacts",
-                  "Artifacts panel",
-                ) as string}
-                styles={{
-                  header: { display: "none" },
-                  body: { padding: 0, display: "flex", flexDirection: "column" },
+        {!focusModeActive && (
+          <PlaygroundWorkbenchSlot
+            activeTab={normalizedWorkbenchTab}
+            onTabChange={handleWorkbenchTabChange}
+            widthMode={workbenchWidth === "wide" ? "wide" : "standard"}
+            onWidthModeChange={(nextWidth) => void setWorkbenchWidth(nextWidth)}
+            isDesktopViewport={isDesktopViewport}
+            hasCanvas={Boolean(activeArtifact) || artifactHistoryCount > 0}
+            hasSideChat={hasActiveSideChat}
+            inspectAttentionDot={
+              serverReadinessState === "blocked" ||
+              serverReadinessState === "degraded" ||
+              activeChatModelUsabilityBlocks
+            }
+            canvasUnreadCount={artifactUnreadCount}
+            onReturnFocus={handleWorkbenchReturnFocus}
+            inspectContent={
+              <PlaygroundConversationInspector
+                contextContent={cockpitLeftRail}
+                runtimeContent={cockpitRightRail}
+                messages={messages as any}
+                selectedModel={selectedModel}
+                selectedProvider={apiProvider}
+                contextCapacity={inspectorContextCapacity}
+                canPromoteTemporaryChat={
+                  Boolean(temporaryChat) &&
+                  !serverChatId &&
+                  messages.length > 0
+                }
+                onPromoteTemporaryChat={() => {
+                  window.dispatchEvent(
+                    new CustomEvent("tldw:save-temporary-chat"),
+                  );
                 }}
-              >
-                <div
-                  data-testid="playground-mobile-artifacts-sheet"
-                  className="flex h-full min-h-0 flex-col bg-surface"
-                >
-                  <div className="flex items-center justify-between border-b border-border px-3 py-2 text-xs text-text">
-                    <span
-                      data-testid="playground-mobile-artifacts-title"
-                      className="font-semibold"
-                    >
-                      {t("playground:regions.artifacts", "Artifacts panel")}
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="playground-mobile-artifacts-return"
-                      aria-label={
-                        t(
-                          "playground:regions.closeArtifactsDrawer",
-                          "Close artifacts drawer",
-                        ) as string
-                      }
-                      onClick={closeArtifactsWithFocusReturn}
-                      className="min-h-11 rounded border border-border bg-surface2 px-3 py-1 text-xs font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                    >
-                      {t(
-                        "playground:regions.returnToTimeline",
-                        "Back to timeline",
-                      )}
-                    </button>
-                  </div>
-                  <div className="min-h-0 flex-1">{renderArtifactsPanel()}</div>
-                </div>
-              </Drawer>
-            )}
-          </>
+              />
+            }
+            canvasContent={renderArtifactsPanel()}
+            sideChatContent={
+              <PlaygroundSelectionSideChat
+                seed={sideChatSeed}
+                selectedModel={selectedModel}
+                onSaveTurnToNote={handleSaveSelectionToNote}
+                onDiscard={handleDiscardSideChat}
+              />
+            }
+          />
         )}
       </div>
     </div>

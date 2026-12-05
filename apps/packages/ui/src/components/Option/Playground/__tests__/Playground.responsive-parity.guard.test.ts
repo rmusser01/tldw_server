@@ -5,7 +5,9 @@ import { describe, expect, it } from "vitest"
 describe("Playground responsive parity guard", () => {
   it("keeps compact-device compare/branch notice and artifact indicators", () => {
     const sourcePath = path.resolve(__dirname, "../Playground.tsx")
+    const workbenchPath = path.resolve(__dirname, "../PlaygroundWorkbenchSlot.tsx")
     const source = fs.readFileSync(sourcePath, "utf8")
+    const combinedSource = source + "\n" + fs.readFileSync(workbenchPath, "utf8")
 
     expect(source).toContain("playground-mobile-parity-notice")
     expect(source).toContain("playground:regions.compactFeatureNotice")
@@ -13,11 +15,11 @@ describe("Playground responsive parity guard", () => {
     expect(source).toContain("playground-artifacts-unread")
     expect(source).toContain("playground:regions.artifactsPinned")
     expect(source).toContain("playground:regions.artifactsCount")
-    expect(source).toContain("playground-mobile-artifacts-sheet")
-    expect(source).toContain("playground-mobile-artifacts-return")
+    expect(combinedSource).toContain("playground-mobile-artifacts-sheet")
+    expect(combinedSource).toContain("playground-mobile-artifacts-return")
     expect(source).toContain("closeArtifactsWithFocusReturn")
-    expect(source).toContain("playground:regions.returnToTimeline")
-    expect(source).toContain("playground:regions.closeArtifactsDrawer")
+    expect(combinedSource).toContain("playground:regions.returnToTimeline")
+    expect(combinedSource).toContain("playground:regions.closeArtifactsDrawer")
     expect(source).toContain("resolvePlaygroundShortcutAction")
     expect(source).toContain("artifactsTriggerRef")
     expect(source).toContain("tldw:focus-artifacts-trigger")

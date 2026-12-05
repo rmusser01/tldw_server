@@ -59,6 +59,8 @@ type ChatHeaderProps = {
   onStartSavedChat?: () => void
   onStartTemporaryChat?: () => void
   onStartCharacterChat?: () => void
+  canSaveTemporaryChat?: boolean
+  onSaveTemporaryChat?: () => void
   activeCharacterName?: string | null
   showChatTitle?: boolean
   showSessionModeBadge?: boolean
@@ -105,6 +107,8 @@ export function ChatHeader({
   onStartSavedChat,
   onStartTemporaryChat,
   onStartCharacterChat,
+  canSaveTemporaryChat = false,
+  onSaveTemporaryChat,
   activeCharacterName,
   showChatTitle = true,
   showSessionModeBadge = true,
@@ -569,6 +573,22 @@ export function ChatHeader({
       >
         {persistenceBadgeLabel}
       </span>
+      {temporaryChat && canSaveTemporaryChat && onSaveTemporaryChat ? (
+        <button
+          type="button"
+          data-testid="chat-header-save-temporary-chat"
+          onClick={onSaveTemporaryChat}
+          className={`inline-flex shrink-0 items-center rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2 ${focusRingClasses}`}
+          title={toText(
+            t(
+              "playground:header.saveTemporaryChatHelp",
+              "Promote this temporary chat into saved server history"
+            )
+          )}
+        >
+          {toText(t("playground:temporary.saveChat", "Save chat"))}
+        </button>
+      ) : null}
       {activeCharacterName ? (
         <span
           className={`${showChatTitle ? "hidden sm:inline-flex" : "inline-flex"} max-w-[180px] items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-text`}

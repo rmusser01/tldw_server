@@ -4,6 +4,7 @@ import { EMPTY_CHAT_MODELS, useChatModelCatalog } from "@/hooks/useChatModelCata
 import { resolveCharacterMessageType } from "@/utils/character-greetings"
 import { getAssistantSelectionMode, isProtectedTrackedPersonaUnavailable } from "@/types/assistant-selection"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import { latestDescendantLeafId } from "@/utils/history-selection"
 import React from "react"
 import { VirtualChatTimeline, type ChatTimelineNavigation } from "./VirtualChatTimeline"
 import { useCharacterChatSteeringScope } from "./hooks/useCharacterChatSteeringScope"
@@ -1176,7 +1177,19 @@ export const PlaygroundChat = ({
         const variants = message?.variants || []
         const currentIndex = message?.activeVariantIndex ?? variants.length - 1
         const candidate = variants[currentIndex + (direction === "prev" ? -1 : 1)]
-        if (candidate?.id) void historySelection.choose({ kind: "after_message", message_id: candidate.id })
+        if (candidate?.id) {
+          const targetId =
+            historySelection.capture?.status === "captured"
+              ? latestDescendantLeafId(
+                  historySelection.capture.snapshot.nodes,
+                  candidate.id
+                )
+              : candidate.id
+          void historySelection.choose({
+            kind: "after_message",
+            message_id: targetId
+          })
+        }
         return
       }
       setMessages((prev) =>
@@ -1197,6 +1210,42 @@ export const PlaygroundChat = ({
     },
     [historySelection, messages, setMessages]
   )
+
+  const handleRewindToHere = React.useCallback(
+    (message: (typeof messages)[number]) => {
+      if (!message?.id || message.isBot || streaming || isProcessing) return
+      if (historySelection?.status === "ready") {
+        void historySelection.choose({
+          kind: "before_message",
+          message_id: message.id
+        })
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("tldw:set-composer-message", {
+            detail: {
+              message: message.message || "",
+              images: Array.isArray(message.images) ? message.images : [],
+              documents: Array.isArray(message.documents)
+                ? message.documents
+                : [],
+              focus: true
+            }
+          })
+        )
+      }
+    },
+    [historySelection, isProcessing, streaming]
+  )
+
+  // Hard shipping gate (ADR-050 H2): public native server Fork stays gated
+  // unless the captured snapshot explicitly certifies native_fork_context.supported.
+  const canNativeServerFork =
+    !temporaryChat &&
+    (!serverChatId ||
+      (historySelection?.capture?.status === "captured" &&
+        historySelection.capture.snapshot.native_fork_context?.supported ===
+          true))
 
   return (
     <>
@@ -1430,9 +1479,22 @@ export const PlaygroundChat = ({
                 onTogglePinned={() => {
                   void toggleMessagePinned(block.index)
                 }}
-                onNewBranch={() => {
-                  void createChatBranch(message.id ?? "")
-                }}
+                onNewBranch={
+                  canNativeServerFork
+                    ? () => {
+                        void createChatBranch(message.id ?? "")
+                      }
+                    : undefined
+                }
+                onRewindToHere={
+                  !message.isBot &&
+                  Boolean(message.id) &&
+                  !streaming &&
+                  !isProcessing &&
+                  historySelection?.status === "ready"
+                    ? () => handleRewindToHere(message)
+                    : undefined
+                }
                 isTTSEnabled={ttsEnabled}
                 generationInfo={message?.generationInfo}
                 toolCalls={message?.toolCalls}
@@ -1557,6 +1619,7 @@ export const PlaygroundChat = ({
                 deleteMessage={deleteMessage}
                 toggleMessagePinned={toggleMessagePinned}
                 createChatBranch={createChatBranch}
+                canNativeServerFork={canNativeServerFork}
                 stopStreamingRequest={stopStreamingFromUi}
                 runContinue={savedReplyActions.continue ? undefined : runContinue}
                 runSteeredContinue={runSteeredContinue}
