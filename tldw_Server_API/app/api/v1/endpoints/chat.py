@@ -3857,7 +3857,8 @@ def save_chat_knowledge(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ) -> KnowledgeSaveResponse:
-    """Save the snippet and optional flashcard on one request-scoped worker."""
+    """Persist a snippet from a conversation into Notes (and optional Flashcard)."""
+    # Sync route runs the snippet and optional flashcard DB work on one request-scoped worker.
     try:
         scope = _resolve_conversation_scope(payload.scope_type, payload.workspace_id)
         conversation = _verify_conversation_ownership(
