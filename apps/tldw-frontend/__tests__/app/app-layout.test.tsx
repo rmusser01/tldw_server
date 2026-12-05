@@ -78,6 +78,8 @@ vi.mock("next/dynamic", () => ({
       return ({ open, onClose, beginInitialSetup }: { open: boolean; onClose: () => void; beginInitialSetup?: () => unknown }) => open ? (
         <div role="dialog" aria-label="Server settings"><button onClick={onClose}>Return to chat</button><button onClick={() => beginInitialSetup?.()}>Capture fresh setup</button></div>
       ) : null
+    if (loader.toString().includes("BrowserExecutionHost"))
+      return () => <div data-testid="browser-execution-host" />
     if (loader.toString().includes("IndependentBuddyHost"))
       return function BuddyHostProbe() {
         const [draft, setDraft] = React.useState("")

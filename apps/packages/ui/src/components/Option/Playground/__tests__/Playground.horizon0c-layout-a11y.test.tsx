@@ -37,10 +37,11 @@ describe("Horizon 0C layout safety, touch targets, keyboard & ARIA contracts", (
 
     expect(playground).toMatch(/data-testid="playground-thread-search-trigger"[\s\S]*?min-h-11 min-w-11/)
     expect(playground).not.toContain('min-h-[26px] min-w-[26px]')
-    expect(toolbar).toMatch(/data-testid="composer-persistence"[\s\S]*?min-h-11 sm:min-h-9[\s\S]*?whitespace-nowrap/)
+    expect(toolbar).toMatch(/data-testid="composer-persistence"[\s\S]*?COMPOSER_TOOLBAR_TOKENS\.textControl[\s\S]*?whitespace-nowrap/)
     expect(compare).toContain("ml-0 space-y-2 border-l border-dashed border-border pl-2 sm:ml-10 sm:pl-4")
     expect(helpModal).toContain("shrink-0 whitespace-nowrap")
-    expect(sidebar).toContain("<aside")
+    expect(sidebar).toContain("<nav")
+    expect(sidebar).toContain("aria-label={historyLandmarkLabel}")
     expect(sidebar).toContain("h-dvh")
     expect(sidebar).not.toContain("h-screen")
     expect(sidebar).toContain('hostedMode ? "/account" : "/settings"')

@@ -2,12 +2,28 @@
 import React from "react"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import commonEn from "@/assets/locale/en/common.json"
 import { PersonalContextInspectorSection } from "../PersonalContextInspectorSection"
+
+const lookupLocale = (obj: Record<string, unknown>, path: string): unknown =>
+  path.split(".").reduce<unknown>((acc, key) => {
+    if (acc && typeof acc === "object" && key in acc) {
+      return (acc as Record<string, unknown>)[key]
+    }
+    return undefined
+  }, obj)
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, defaultValueOrOptions?: unknown) =>
-      typeof defaultValueOrOptions === "string"
+    t: (key: string, defaultValueOrOptions?: unknown) => {
+      if (key.startsWith("common:")) {
+        const resolved = lookupLocale(
+          commonEn as unknown as Record<string, unknown>,
+          key.slice("common:".length)
+        )
+        if (resolved !== undefined) return resolved
+      }
+      return typeof defaultValueOrOptions === "string"
         ? defaultValueOrOptions
         : typeof defaultValueOrOptions === "object" &&
             defaultValueOrOptions !== null &&
@@ -17,6 +33,7 @@ vi.mock("react-i18next", () => ({
                 .defaultValue || key
             )
           : key
+    }
   })
 }))
 
@@ -126,5 +143,17 @@ describe("Horizon 2.1: PersonalContextInspectorSection (X04, X07-X08)", () => {
         value: "Rust and TypeScript"
       })
     })
+  })
+
+  it("renders loading state using string-valued common:loading.title without React child object crash", () => {
+    render(
+      <PersonalContextInspectorSection
+        snapshot={null}
+        proposals={[]}
+        loading
+      />
+    )
+    expect(screen.getByTestId("inspector-personal-context")).toBeInTheDocument()
+    expect(screen.getByText(/loading/i)).toBeInTheDocument()
   })
 })

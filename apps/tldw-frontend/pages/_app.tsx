@@ -618,9 +618,11 @@ function ApplicationShell({ Component, pageProps }: AppProps) {
               <IndependentBuddyHost />
             </ErrorBoundary>
           ) : null}
-          <ErrorBoundary>
-            <BrowserExecutionHost />
-          </ErrorBoundary>
+          {!isPublicAuthRoute ? (
+            <ErrorBoundary>
+              <BrowserExecutionHost />
+            </ErrorBoundary>
+          ) : null}
           <ErrorBoundary>
             <ServerReadinessGate
               bypass={shouldBypassGates || isChatRedirectRoute}

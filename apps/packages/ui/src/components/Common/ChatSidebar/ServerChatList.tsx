@@ -1344,7 +1344,7 @@ export function ServerChatList({
               }}
               className="rounded px-1.5 py-0.5 text-xs font-semibold text-primaryStrong underline hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
-              {t("common:undo", { defaultValue: "Undo" })}
+              {t("common:undo.action", { defaultValue: "Undo" })}
             </button>
           </span>
         )

@@ -553,9 +553,9 @@ export function ChatSidebar({
     )
 
     return (
-      <aside
+      <nav
+        aria-label={historyLandmarkLabel}
         id={sidebarId}
-        aria-label={t("common:chatSidebar.title", "Chats") as string}
         data-testid="chat-sidebar"
         data-chat-sidebar
         className={cn(
@@ -673,15 +673,15 @@ export function ChatSidebar({
             </button>
           </Tooltip>
         </div>
-      </aside>
+      </nav>
     )
   }
 
   // Expanded view
   return (
-    <aside
+    <nav
+      aria-label={historyLandmarkLabel}
       id={sidebarId}
-      aria-label={t("common:chatSidebar.title", "Chats") as string}
       data-testid="chat-sidebar"
       data-chat-sidebar
       className={cn(
@@ -999,7 +999,7 @@ export function ChatSidebar({
           </div>
         </div>
       </div>
-    </aside>
+    </nav>
   )
 }
 

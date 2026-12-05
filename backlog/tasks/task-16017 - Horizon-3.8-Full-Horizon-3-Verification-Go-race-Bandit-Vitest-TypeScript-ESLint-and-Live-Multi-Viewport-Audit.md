@@ -27,6 +27,8 @@ Execute fresh end-to-end Horizon 3 verification gates (go test -race, pytest, Ba
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Full-stack UAT on PR #4395 caught 8 real regressions to fix before re-arming: (1) PersonalContextInspectorSection common:loading object i18n crash, (2) ServerChatList common:undo object i18n crash, (3) Playground common:error object i18n key, (4) Playground hydrateCanvasFromDexie optional-call guard, (5) ChatSidebar nav landmark + historyLandmarkLabel restoration, (6) ComposerToolbar textControl tokens & shortHidden AX-04 dictation collapse, (7) WebLayout cancelable openModelSettings fallback, (8) _app.tsx BrowserExecutionHost public-auth-route gate & app-layout.test.tsx dynamic mock.
+Fixed all 8 PR #4395 UAT regressions and verified: Vitest 9/9 files (246/246 tests: app-layout 86/86, Layout.command-palette, WebLayout.chat-scroll-contract 58/58, ChatSidebar.coordinator, ComposerToolbar 44/44, horizon0c/0d, token guards), PersonalContextInspectorSection 2/2 (real en/common.json loading test), tsc --noEmit 0 errors, scoped ESLint 0 errors.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

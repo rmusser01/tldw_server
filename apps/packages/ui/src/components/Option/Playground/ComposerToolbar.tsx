@@ -411,7 +411,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
         }
         aria-pressed={dictationActive}
         data-testid="dictation-button"
-        className={`inline-flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center gap-1.5 rounded-md px-2 text-xs text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 ${dictationActive ? "bg-primary/10 text-primaryStrong" : ""}`}
+        className={`${controlClass} disabled:cursor-not-allowed disabled:opacity-50 ${dictationActive ? "bg-primary/10 text-primaryStrong" : ""}`}
       >
         <MicIcon className="h-4 w-4" aria-hidden="true" />
         {dictationActive && (
@@ -1001,13 +1001,15 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                 aria-pressed={!temporaryChat}
                 aria-label={persistenceControlLabel}
                 data-testid="composer-persistence"
-                className={`${COMPOSER_TOOLBAR_TOKENS.textControl} min-h-11 sm:min-h-9 whitespace-nowrap transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed ${temporaryChat ? "bg-warn/10 text-text" : "text-text-muted"}`}
+                className={`${COMPOSER_TOOLBAR_TOKENS.textControl} whitespace-nowrap transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed ${temporaryChat ? "bg-warn/10 text-text" : "text-text-muted"}`}
               >
                 {persistenceLabel}
               </button>
             </span>
           </Tooltip>
-          {dictationControl}
+          {dictationControl ? (
+            <span className={`shrink-0 ${shortHidden}`}>{dictationControl}</span>
+          ) : null}
           <div
             hidden={!optionsExpanded && !voiceChatEnabled}
             onClickCapture={() => {

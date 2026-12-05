@@ -2289,7 +2289,7 @@ const PlaygroundContent = () => {
   );
   React.useEffect(() => {
     const convKey = serverChatId || historyId || "default";
-    void hydrateCanvasFromDexie(convKey);
+    void hydrateCanvasFromDexie?.(convKey);
   }, [historyId, hydrateCanvasFromDexie, serverChatId]);
 
   const chatSidebarCollapsed = useLayoutUiStore(
@@ -4081,7 +4081,7 @@ const PlaygroundContent = () => {
         });
       } catch (error) {
         notificationApi.error({
-          message: toText(t("common:error", "Error")),
+          message: toText(t("common:error.label", "Error")),
           description:
             error instanceof Error
               ? error.message

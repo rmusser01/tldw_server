@@ -447,8 +447,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
           if (openModelSelector()) {
             return;
           }
-          if (isChatScreen) {
-            openPlaygroundModelSettings();
+          if (isChatScreen && openPlaygroundModelSettings()) {
             return;
           }
           setOpenModelSettings(true);

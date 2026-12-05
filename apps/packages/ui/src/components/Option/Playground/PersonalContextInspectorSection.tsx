@@ -173,7 +173,7 @@ export const PersonalContextInspectorSection: React.FC<
 
         {loading && !snapshot ? (
           <p className="mt-2 text-xs text-text-muted">
-            {t("common:loading", "Loading…")}
+            {t("common:loading.title", "Loading…")}
           </p>
         ) : null}
 
