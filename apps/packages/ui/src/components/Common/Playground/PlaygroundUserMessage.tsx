@@ -75,6 +75,7 @@ type Props = {
   isBot: boolean
   name: string
   role?: "user" | "assistant" | "system"
+  ariaLabel: string
   images?: string[]
   currentMessageIndex: number
   totalMessages: number
@@ -330,6 +331,9 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
 
   return (
     <div
+      role="article"
+      aria-label={props.ariaLabel}
+      tabIndex={-1}
       data-testid="chat-message"
       data-message-view={props.messageView}
       data-role={isSystemMessage ? "system" : "user"}

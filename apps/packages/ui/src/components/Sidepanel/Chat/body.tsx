@@ -1,6 +1,7 @@
 import { useExplicitStopFocus } from "@/hooks/useExplicitStopFocus"
 import { resolveCharacterMessageType } from "@/utils/character-greetings"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import { savedReplyActionAvailability, savedReplyRegenerateUnavailableReason, savedReplyStatusOffersActions } from "@/hooks/chat/saved-reply-actions"
 import { isReplyRequestPending } from "@/hooks/chat/pending-reply"
 import React from "react"
@@ -18,7 +19,7 @@ import { applyVariantToMessage } from "@/utils/message-variants"
 import { variantBranchCursor } from "@/utils/newest-leaf-path"
 import { generateID } from "@/db/dexie/helpers"
 import { useSelectedCharacter } from "@/hooks/useSelectedCharacter"
-import { useStoreMessageOption } from "@/store/option"
+import { useStoreMessageOption, type Message } from "@/store/option"
 import type { Character } from "@/types/character"
 import { characterToAssistantSelection, getAssistantSelectionMode, isProtectedTrackedPersonaUnavailable } from "@/types/assistant-selection"
 import {
@@ -32,9 +33,19 @@ type Props = {
   timelineAction?: TimelineActionDetail | null
   onTimelineActionHandled?: () => void
   inputRef?: React.RefObject<HTMLTextAreaElement>
+  onTranscriptNavigate?: () => void
 }
 
 const EMPTY_IMAGES: string[] = []
+const TRANSCRIPT_ARTICLE = ':is(article, [role="article"])'
+
+const transcriptMessageKey = (message: Message) =>
+  message.id ?? message.serverMessageId ?? message
+
+const mountedTranscriptMessage = (transcript: HTMLDivElement, index: number) => {
+  const row = transcript.querySelector<HTMLElement>(`:scope > [data-index="${index}"]`)
+  return row?.querySelector<HTMLElement>(`:scope > ${TRANSCRIPT_ARTICLE}[tabindex]`) ?? row
+}
 
 /**
  * Per-row handler interning: rows receive the SAME callback instance across
@@ -59,7 +70,8 @@ export const SidePanelBody = ({
   searchQuery,
   inputRef,
   timelineAction,
-  onTimelineActionHandled
+  onTimelineActionHandled,
+  onTranscriptNavigate
 }: Props) => {
   const historySelection = useHistorySelectionContext()
   const {
@@ -383,6 +395,79 @@ export const SidePanelBody = ({
     measureElement: (el) => el?.getBoundingClientRect().height || 120
   })
 
+  const transcriptRef = React.useRef<HTMLDivElement>(null)
+  const pendingTranscriptFocus = React.useRef<{
+    index: number
+    messageKey: ReturnType<typeof transcriptMessageKey>
+    origin: HTMLElement
+    isCurrent: () => boolean
+  } | null>(null)
+
+  React.useLayoutEffect(() => {
+    pendingTranscriptFocus.current = null
+  }, [conversationInstanceId, historyId, serverChatId])
+
+  React.useLayoutEffect(() => {
+    const request = pendingTranscriptFocus.current
+    const transcript = transcriptRef.current
+    if (!request || !transcript) return
+
+    const message = messages[request.index]
+    const { activeElement, body } = transcript.ownerDocument
+    // Virtual scrolling can remove the focused article before the next one mounts.
+    const stillReading = activeElement === request.origin ||
+      (!request.origin.isConnected && activeElement === body)
+    if (!stillReading || !request.isCurrent() ||
+      !message || transcriptMessageKey(message) !== request.messageKey) {
+      pendingTranscriptFocus.current = null
+      return
+    }
+
+    const target = mountedTranscriptMessage(transcript, request.index)
+    if (!target) return
+    pendingTranscriptFocus.current = null
+    target.focus()
+  })
+
+  const handleTranscriptKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.defaultPrevented || !event.altKey ||
+      event.shiftKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing ||
+      (event.key !== "ArrowUp" && event.key !== "ArrowDown")
+    ) return
+
+    const transcript = event.currentTarget
+    const origin = event.target
+    if (!(origin instanceof HTMLElement)) return
+    const row = origin.matches(TRANSCRIPT_ARTICLE) ? origin.parentElement : origin
+    if (origin !== transcript && (row?.parentElement !== transcript || !row.hasAttribute("data-index"))) return
+
+    event.preventDefault()
+    event.stopPropagation()
+    pendingTranscriptFocus.current = null
+    const direction = event.key === "ArrowUp" ? -1 : 1
+    const index = origin === transcript
+      ? direction === 1 ? 0 : messages.length - 1
+      : Number(row?.dataset.index) + direction
+    const message = messages[index]
+    if (!message) return
+
+    onTranscriptNavigate?.()
+    const target = mountedTranscriptMessage(transcript, index)
+    if (target) {
+      target.focus()
+      return
+    }
+
+    pendingTranscriptFocus.current = {
+      index,
+      messageKey: transcriptMessageKey(message),
+      origin,
+      isCurrent: captureChatDraftSource(historySelection?.fence()).isCurrent
+    }
+    rowVirtualizer.scrollToIndex(index, { align: "center" })
+  }
+
   const messagesRef = React.useRef(messages)
   React.useEffect(() => {
     messagesRef.current = messages
@@ -492,13 +577,24 @@ export const SidePanelBody = ({
       >
         {messages.length === 0 && !(selectedCharacter && getAssistantSelectionMode(characterToAssistantSelection(selectedCharacter)) === "tracked" && !historyId && !serverChatId) && <EmptySidePanel inputRef={inputRef} />}
         {/* The side panel's one log: only the message rows, busy from send until the reply settles (AX-11). */}
-        <div role="log" aria-label={t("playground:aria.chatTranscript", "Chat messages")} aria-live="polite" aria-relevant="additions" aria-busy={streaming || requestPending || undefined} style={{ height: rowVirtualizer.getTotalSize(), width: '100%', position: 'relative' }}>
+        <div
+          ref={transcriptRef}
+          role="log"
+          aria-label={t("playground:aria.chatTranscript", "Chat messages")}
+          aria-live="polite"
+          aria-relevant="additions"
+          aria-busy={streaming || requestPending || undefined}
+          aria-keyshortcuts={messages.length > 0 ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+          tabIndex={messages.length > 0 ? 0 : undefined}
+          onKeyDown={handleTranscriptKeyDown}
+          className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+          style={{ height: rowVirtualizer.getTotalSize(), width: '100%', position: 'relative' }}>
           {rowVirtualizer.getVirtualItems().map((vr) => {
             const index = vr.index
             const message = messages[index]
             const previousUserMessage = previousUserMessageByIndex.get(index) ?? null
             return (
-              <div key={vr.key} ref={rowVirtualizer.measureElement} data-index={index} style={{ position: 'absolute', top: 0, left: 0, transform: `translateY(${vr.start}px)`, width: '100%' }}>
+              <div key={vr.key} ref={rowVirtualizer.measureElement} data-index={index} tabIndex={-1} style={{ position: 'absolute', top: 0, left: 0, transform: `translateY(${vr.start}px)`, width: '100%' }}>
                 <PlaygroundMessage
                   isBot={message.isBot}
                   message={message.message}
