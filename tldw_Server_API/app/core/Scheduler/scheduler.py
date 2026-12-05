@@ -207,6 +207,11 @@ class Scheduler:
         if existing_task_id:
             return existing_task_id
 
+        commit_keyed = task.idempotency_key is not None and self.config.is_postgresql
+        if commit_keyed and depends_on:
+            # Workers must be able to see any locally buffered prerequisites.
+            await self.write_buffer.flush()
+
         # Dependency validation before buffering to avoid enqueuing invalid tasks
         if depends_on and self.dependency_service:
             # Validate that all dependencies exist in persistent store or are pending in buffer
@@ -227,6 +232,10 @@ class Scheduler:
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 # If detection can't be completed (e.g., due to buffered tasks), skip here
                 pass
+
+        # PostgreSQL must arbitrate concurrent admissions before returning a keyed ID.
+        if commit_keyed:
+            return await self.backend.enqueue(task)
 
         # Add to write buffer
         add_result = self.write_buffer.add(task)
@@ -345,7 +354,9 @@ class Scheduler:
 
         if tasks_to_enqueue:
             try:
-                await self.backend.bulk_enqueue(tasks_to_enqueue)
+                stored_ids = await self.backend.bulk_enqueue(tasks_to_enqueue)
+                canonical = dict(zip((task.id for task in tasks_to_enqueue), stored_ids, strict=True))
+                result_ids = [canonical.get(task_id, task_id) for task_id in result_ids]
                 logger.info(
                     f"Successfully submitted batch of {len(tasks_to_enqueue)} tasks "
                     f"({len(result_ids) - len(tasks_to_enqueue)} idempotent hits)"

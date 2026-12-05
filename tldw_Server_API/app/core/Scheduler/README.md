@@ -38,7 +38,8 @@ Related Services/DB
 
 ### Core Flow
 
-- Internal callers submit work through `Scheduler.submit()` or `submit_batch()`. The scheduler validates idempotency, dependency existence, payload shape, and auth context before adding tasks to the safe write buffer.
+- Internal callers submit work through `Scheduler.submit()` or `submit_batch()`. The scheduler validates dependencies, payload shape, and auth context. PostgreSQL commits keyed submissions before returning so concurrent retries receive the stored task ID. Single submissions without a key use the write buffer.
+- PostgreSQL writes each task and its external payload in one transaction. On upgrade it requeues legacy pending rows that have never started and have no worker or lease. Future tasks keep their original schedule.
 - The write buffer persists tasks to the configured backend, then the worker pool leases ready tasks, invokes the registered handler from `base/registry.py`, updates status, and releases or reclaims leases.
 - APScheduler-backed services such as Workflows recurring schedules and Watchlists enqueue task handlers (`workflow_run`, `watchlist_run`) into this core Scheduler; they do not execute workflow business logic themselves.
 - `TaskAuthorizer` and `AuthContext` are part of the task metadata path and guard cancellation or administrative operations.
