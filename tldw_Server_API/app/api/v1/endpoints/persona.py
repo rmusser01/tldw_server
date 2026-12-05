@@ -5258,7 +5258,7 @@ async def import_persona_exemplars(
             max_candidates=payload.max_candidates,
         )
         exemplars = await _run_persona_db_call(
-            db.import_persona_exemplars,
+            db.persona_state_store.import_persona_exemplars,
             persona_id=persona_id,
             user_id=user_id,
             candidates=candidate_rows,

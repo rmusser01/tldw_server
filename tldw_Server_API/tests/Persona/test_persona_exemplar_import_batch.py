@@ -1,5 +1,6 @@
 """Exercise transcript import transactions through the mounted Persona API."""
 
+import asyncio
 import threading
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import persona
+from tldw_Server_API.app.core import feature_flags
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware, chacha_operation
@@ -30,7 +32,7 @@ def api(request, tmp_path, monkeypatch):
     path = tmp_path / "persona.db"
     db = CharactersRAGDB(path, client_id="21", backend=backend)
     reader = CharactersRAGDB(path, client_id="21", backend=backend)
-    monkeypatch.setattr(persona._feature_flags, "is_persona_enabled", lambda: True)
+    monkeypatch.setattr(feature_flags, "is_persona_enabled", lambda: True)
     app = FastAPI()
     app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(persona.router, prefix="/api/v1/persona")
@@ -83,15 +85,18 @@ def _stored(api):
 @contextmanager
 def _on_second_candidate(api, monkeypatch, stage):
     if stage == "response":
-        project = persona._persona_exemplar_to_response
+        import_batch = api.db.persona_state_store.import_persona_exemplars
 
-        def refuse_response(row):
-            if row["content"] == LINES[1]:
-                raise ValueError("Controlled response projection failure")
-            return project(row)
+        def refuse_response(*args, project=None, **kwargs):
+            def wrapped_project(row):
+                if row["content"] == LINES[1]:
+                    raise ValueError("Controlled response projection failure")
+                return project(row) if project is not None else row
+
+            return import_batch(*args, project=wrapped_project, **kwargs)
 
         with monkeypatch.context() as patch:
-            patch.setattr(persona, "_persona_exemplar_to_response", refuse_response)
+            patch.setattr(api.db.persona_state_store, "import_persona_exemplars", refuse_response)
             yield
         return
     if stage == "decode":
@@ -158,17 +163,22 @@ def test_failure_rolls_back_all_rows_and_retry_creates_the_batch_once(api, monke
 @pytest.mark.parametrize("size", [1, 10])
 def test_import_uses_one_offloaded_transaction_and_returns_ordered_drafts(api, monkeypatch, size):
     loop_threads, write_threads, projection_threads, readbacks = [], [], [], []
-    offload = persona._run_persona_db_call
+    offload = asyncio.to_thread
     transaction = api.db.transaction
-    project = persona._persona_exemplar_to_response
+    import_batch = api.db.persona_state_store.import_persona_exemplars
 
     async def trace_offload(operation, *args, **kwargs):
         loop_threads.append(threading.get_ident())
         return await offload(operation, *args, **kwargs)
 
-    def trace_projection(row):
-        projection_threads.append(threading.get_ident())
-        return project(row)
+    def trace_import(*args, project=None, **kwargs):
+        assert project is not None
+
+        def trace_projection(row):
+            projection_threads.append(threading.get_ident())
+            return project(row)
+
+        return import_batch(*args, project=trace_projection, **kwargs)
 
     @contextmanager
     def trace_transaction(*args, **kwargs):
@@ -183,8 +193,8 @@ def test_import_uses_one_offloaded_transaction_and_returns_ordered_drafts(api, m
             yield SimpleNamespace(execute=trace_execute, executemany=conn.executemany)
 
     with monkeypatch.context() as patch:
-        patch.setattr(persona, "_run_persona_db_call", trace_offload)
-        patch.setattr(persona, "_persona_exemplar_to_response", trace_projection)
+        patch.setattr(asyncio, "to_thread", trace_offload)
+        patch.setattr(api.db.persona_state_store, "import_persona_exemplars", trace_import)
         patch.setattr(api.db, "transaction", trace_transaction)
         response = _import(api, size)
     assert response.status_code == 201, response.text
@@ -239,7 +249,7 @@ def test_failed_batch_preserves_work_before_and_after_in_callers_transaction(api
     with _on_second_candidate(api, monkeypatch, stage), api.db.transaction():
         single("Before the failed batch")
         with pytest.raises((CharactersRAGDBError, NotFoundError)):
-            api.db.import_persona_exemplars(
+            api.db.persona_state_store.import_persona_exemplars(
                 persona_id=api.pid,
                 user_id="21",
                 candidates=[{"content": content, "enabled": False} for content in LINES[:3]],
@@ -255,11 +265,11 @@ def test_store_checks_later_candidates_and_applies_authoritative_scope(api):
         for key, content in zip(("z-last", "a-first", "m-middle"), LINES[:3], strict=True)
     ]
     with pytest.raises(InputError):
-        api.db.import_persona_exemplars(persona_id=api.pid, user_id="21", candidates=[*candidates, {"content": " "}])
+        api.db.persona_state_store.import_persona_exemplars(persona_id=api.pid, user_id="21", candidates=[*candidates, {"content": " "}])
     with pytest.raises(InputError):
-        api.db.import_persona_exemplars(persona_id=api.pid, user_id="21", candidates=candidates * 4)
+        api.db.persona_state_store.import_persona_exemplars(persona_id=api.pid, user_id="21", candidates=candidates * 4)
     assert _stored(api) == []
-    rows = api.db.import_persona_exemplars(persona_id=api.pid, user_id="21", candidates=candidates)
+    rows = api.db.persona_state_store.import_persona_exemplars(persona_id=api.pid, user_id="21", candidates=candidates)
     assert [(row["id"], row["user_id"], row["persona_id"]) for row in rows] == [
         (candidate["id"], "21", api.pid) for candidate in candidates
     ]
@@ -277,7 +287,7 @@ def test_receipt_contains_values_written_by_storage(api, monkeypatch):
 
 def test_successful_batch_respects_caller_rollback(api):
     with pytest.raises(RuntimeError, match="Discard outer work"), api.db.transaction():
-        rows = api.db.import_persona_exemplars(
+        rows = api.db.persona_state_store.import_persona_exemplars(
             persona_id=api.pid, user_id="21", candidates=[{"content": line} for line in LINES[:3]]
         )
         assert [row["content"] for row in rows] == LINES[:3]
@@ -301,7 +311,7 @@ def test_driver_opened_transaction_can_roll_back_successful_import(api):
     conn.execute("BEGIN")
     try:
         conn.execute("UPDATE persona_profiles SET name = 'Before import' WHERE id = ?", (api.pid,))
-        rows = api.db.import_persona_exemplars(
+        rows = api.db.persona_state_store.import_persona_exemplars(
             persona_id=api.pid, user_id="21", candidates=[{"content": line} for line in LINES[:3]]
         )
         assert [row["content"] for row in rows] == LINES[:3]
@@ -318,7 +328,7 @@ def test_driver_opened_transaction_can_commit_unrelated_work_after_rejected_impo
         try:
             conn.execute("UPDATE persona_profiles SET name = 'Before import' WHERE id = ?", (api.pid,))
             with pytest.raises(CharactersRAGDBError):
-                api.db.import_persona_exemplars(
+                api.db.persona_state_store.import_persona_exemplars(
                     persona_id=api.pid, user_id="21", candidates=[{"content": line} for line in LINES[:3]]
                 )
             conn.execute("UPDATE persona_profiles SET system_prompt = 'After import' WHERE id = ?", (api.pid,))
