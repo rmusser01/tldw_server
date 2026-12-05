@@ -702,6 +702,7 @@ async def empty_media_trash_endpoint(
                 db,
                 requested_ids,
                 deleted_ids_out=deleted_ids,
+                trash_only=True,
             )
             if deleted_ids:
                 deleted_set = set(deleted_ids)
