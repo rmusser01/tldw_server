@@ -605,11 +605,17 @@ async def multi_strategy_expansion(query: str, strategies: Optional[list[str]] =
             logger.debug("Domain expansion failed; continuing")
 
     if not first_variation and "entity" in strategies:
-        variants = await entity_recognition_expansion(query)
-        if variants:
-            first_variation = variants[0]
+        try:
+            variants = await entity_recognition_expansion(query)
+            if variants:
+                first_variation = variants[0]
+        except Exception:
+            logger.debug("Entity expansion failed; continuing to next strategy")
     if not first_variation and "semantic" in strategies:
-        first_variation = await asyncio.to_thread(_local_semantic_variation, query)
+        try:
+            first_variation = await asyncio.to_thread(_local_semantic_variation, query)
+        except Exception:
+            logger.debug("Semantic expansion failed; continuing")
 
     return f"{query} {first_variation}".strip() if first_variation else query
 

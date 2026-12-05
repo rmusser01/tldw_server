@@ -8,6 +8,7 @@ and other advanced query processing capabilities.
 
 import contextlib
 import re
+import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
@@ -38,6 +39,17 @@ from .synonym_rewrites import synonym_rewrites
 # `monkeypatch.setattr(query_features, "wordnet", ...)` keeps working, and
 # __getattr__ below keeps `query_features.nltk` readable from outside.
 _NLTK_SYMBOLS = ("nltk", "wordnet", "stopwords", "word_tokenize")
+_NLTK_CORPUS_LOAD_LOCK = threading.Lock()
+
+
+def _ensure_nltk_corpus_loaded(value: Any) -> Any:
+    """Serialize first-time NLTK LazyCorpusLoader loading across worker threads."""
+    if type(value).__name__ != "LazyCorpusLoader":
+        return value
+    with _NLTK_CORPUS_LOAD_LOCK:
+        if type(value).__name__ == "LazyCorpusLoader":
+            value.ensure_loaded()
+    return value
 
 
 def _import_nltk_symbol(name: str) -> Any:
@@ -87,7 +99,6 @@ def _download_with_timeout(resource: str, timeout_s: int = 60) -> bool:
     it never blocks process shutdown if the network hangs.
     """
     import queue
-    import threading
 
     q: queue.Queue[bool] = queue.Queue(maxsize=1)
 
@@ -218,7 +229,7 @@ class QueryAnalyzer:
         try:
             if not local_only:
                 _has_stopwords()
-            self.stop_words = set(_lazy_nltk("stopwords").words('english'))
+            self.stop_words = set(_ensure_nltk_corpus_loaded(_lazy_nltk("stopwords")).words('english'))
         except (ImportError, LookupError):
             logger.warning("NLTK stopwords not available; using minimal fallback set")
             self.stop_words = {
@@ -668,7 +679,7 @@ class QueryRewriter:
         synonyms: dict[str, None] = {}
 
         try:
-            synsets = _lazy_nltk("wordnet").synsets(word)
+            synsets = _ensure_nltk_corpus_loaded(_lazy_nltk("wordnet")).synsets(word)
         except (ImportError, LookupError) as exc:
             logger.debug(
                 "NLTK WordNet unavailable; skipping synonym expansion for '{}': {}",
@@ -910,7 +921,7 @@ class QueryRewriter:
         """Expand query with semantically related concepts."""
         for term in analysis.key_terms[:3]:
             try:
-                for synset in _lazy_nltk("wordnet").synsets(term)[:1]:
+                for synset in _ensure_nltk_corpus_loaded(_lazy_nltk("wordnet")).synsets(term)[:1]:
                     for hypernym in synset.hypernyms()[:1]:
                         lemmas = hypernym.lemmas()
                         if lemmas:

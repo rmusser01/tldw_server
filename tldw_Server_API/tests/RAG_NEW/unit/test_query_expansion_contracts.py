@@ -1,18 +1,19 @@
 """Query expansion contracts shared by API requests, profiles, and rewrite providers."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
 import sys
 import threading
 from unittest.mock import AsyncMock, Mock, patch
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 import pytest
 
 from tldw_Server_API.app.core.RAG.rag_schemas_unified import UnifiedRAGRequest
-from tldw_Server_API.app.core.RAG.rag_service import query_features
+from tldw_Server_API.app.core.RAG.rag_service import query_expansion, query_features
 from tldw_Server_API.app.core.RAG.rag_service.advanced_config import ConfigManager
 from tldw_Server_API.app.core.RAG.rag_service.profiles import get_profile_kwargs
 from tldw_Server_API.app.core.RAG.rag_service.query_expansion import (
@@ -255,6 +256,67 @@ def test_rewrite_cache_scopes_strategy_corpus_and_exact_text(rewrite_cache_path)
     assert reopened.get("Model!", corpus="hardware", strategies=["entity"]) is None
     assert reopened.get("Model!", corpus="biology", strategies=["synonym"]) is None
     assert reopened.get("model", corpus="hardware", strategies=["synonym"]) is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_entity_failure_falls_through_to_semantic_and_bad_zip_keeps_query_searchable(
+    rewrite_cache_path,
+    monkeypatch,
+):
+    async def _broken_entity(_query: str) -> list[str]:
+        raise RuntimeError("entity extractor unavailable")
+
+    synset = _synset("terrier")
+    synset.hypernyms.return_value = [_synset("hunting_dog")]
+    wordnet = Mock()
+    wordnet.synsets.side_effect = lambda term: [synset] if term == "terrier" else []
+
+    monkeypatch.setattr(query_expansion, "entity_recognition_expansion", _broken_entity)
+    monkeypatch.setitem(vars(query_features), "wordnet", wordnet)
+
+    query = "terrier traits"
+    assert await multi_strategy_expansion(query, ["entity", "semantic"]) == f"{query} {query} (hunting dog)"
+
+    wordnet.synsets.side_effect = BadZipFile("corrupt wordnet archive")
+    assert await multi_strategy_expansion(query, ["entity", "semantic"]) == query
+    assert await _retrieve(query, ["semantic"]) == [query]
+
+
+@pytest.mark.unit
+def test_lazy_nltk_corpus_loader_serializes_concurrent_cold_start():
+    load_calls = 0
+
+    class _LoadedCorpus:
+        def ensure_loaded(self):
+            nonlocal load_calls
+            load_calls += 1
+
+    class LazyCorpusLoader:
+        def ensure_loaded(self):
+            nonlocal load_calls
+            load_calls += 1
+            self.__class__ = _LoadedCorpus
+
+    proxy = LazyCorpusLoader()
+    barrier = threading.Barrier(8)
+
+    def _worker():
+        barrier.wait(timeout=5)
+        return query_features._ensure_nltk_corpus_loaded(proxy)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = [future.result(timeout=5) for future in [pool.submit(_worker) for _ in range(8)]]
+
+    assert all(item is proxy for item in results)
+    assert type(proxy) is _LoadedCorpus
+    assert load_calls == 1
+    assert query_features._ensure_nltk_corpus_loaded(proxy) is proxy
+    assert load_calls == 1
+
+    mock_corpus = Mock()
+    assert query_features._ensure_nltk_corpus_loaded(mock_corpus) is mock_corpus
+    mock_corpus.ensure_loaded.assert_not_called()
 
 
 if __name__ == "__main__":
