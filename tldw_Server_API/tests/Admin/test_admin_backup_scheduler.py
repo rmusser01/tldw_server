@@ -57,6 +57,8 @@ async def test_restart_coalesces_overdue_backup_and_rearms_future_slots(backup_s
 
         monkeypatch.setattr("tldw_Server_API.app.services.admin_backup_scheduler.datetime", NextSlotClock)
         await schedulers[0]._run_schedule(row["id"], expected_slot=due)
+        assert len(schedulers[0]._jobs.list_jobs(domain=BACKUP_SCHEDULE_DOMAIN, job_type=BACKUP_SCHEDULE_JOB_TYPE)) == 1  # nosec B101
+        assert (await backup_scheduler_repo.get_schedule(row["id"]))["next_run_at"] == updated["next_run_at"]  # nosec B101
         await asyncio.gather(*(s._run_schedule(row["id"], expected_slot=next_slot) for s in schedulers))
         jobs = schedulers[0]._jobs.list_jobs(domain=BACKUP_SCHEDULE_DOMAIN, job_type=BACKUP_SCHEDULE_JOB_TYPE)
         assert len({job["id"] for job in jobs}) == 2  # nosec B101
