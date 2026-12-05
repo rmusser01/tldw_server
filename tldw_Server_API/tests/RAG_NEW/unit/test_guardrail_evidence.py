@@ -338,3 +338,225 @@ async def test_strict_citations_check_the_repaired_answer_before_return(monkeypa
     assert verifier.return_value.verify_and_maybe_fix.await_args.kwargs["answer"] == doc.content
     assert result.metadata["hard_citations"]["sentences"] == [{"text": revised, "citations": []}]
     assert "Insufficient evidence" in result.generated_answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("behavior", ["ask", "decline"])
+async def test_post_verification_disclaimer_and_decline_preserve_hard_citations_and_gate(monkeypatch, behavior):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
+
+    doc = Document("lake", "The lake froze.", {}, score=1.0)
+    candidate = doc.content if behavior == "ask" else "Eight penguins wore silver bells."
+    retriever = MagicMock()
+    retriever.return_value.retrieve = AsyncMock(return_value=[doc])
+    generator = MagicMock()
+    generator.return_value.generate = AsyncMock(return_value={"answer": candidate})
+    verifier = MagicMock()
+    verifier.return_value.verify_and_maybe_fix = AsyncMock(
+        return_value=SimpleNamespace(
+            fixed=False,
+            new_answer=None,
+            unsupported_ratio=0.8,
+            total_claims=1,
+            unsupported_count=1,
+            reason="low_confidence",
+            claims=None,
+            summary=None,
+        )
+    )
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", retriever)
+    monkeypatch.setattr(up, "AnswerGenerator", generator)
+    monkeypatch.setattr(up, "PostGenerationVerifier", verifier)
+    result = await up.unified_rag_pipeline(
+        query="What happened?",
+        sources=["media_db"],
+        search_mode="fts",
+        enable_cache=False,
+        enable_reranking=False,
+        enable_generation=True,
+        enable_post_verification=True,
+        require_hard_citations=True,
+        low_confidence_behavior=behavior,
+    )
+    assert result.metadata["generation_gate"]["reason"] == "nli_low_confidence"
+    assert [s["text"] for s in result.metadata["hard_citations"]["sentences"]] == [candidate]
+    if behavior == "ask":
+        assert result.metadata["hard_citations"]["coverage"] == 1.0
+        assert "Evidence is insufficient" in result.generated_answer
+        assert "lack supporting citations" not in result.generated_answer
+    else:
+        assert result.metadata["hard_citations"]["coverage"] == 0.0
+        assert result.generated_answer == "Insufficient evidence found to answer confidently."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("numeric_behavior", ["ask", "decline"])
+@pytest.mark.parametrize("agentic", [False, True], ids=["standard", "agentic"])
+async def test_numeric_fidelity_disclaimer_and_decline_do_not_corrupt_hard_citations(
+    monkeypatch, numeric_behavior, agentic
+):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.RAG.rag_service import agentic_chunker, generation, unified_pipeline
+
+    doc = Document("lake", "The lake froze.", {}, score=1.0)
+    candidate = doc.content if numeric_behavior == "ask" else "Eight penguins wore silver bells."
+    retriever = MagicMock()
+    retriever.return_value.retrieve = AsyncMock(return_value=[doc])
+    generator = MagicMock()
+    generator.return_value.generate = AsyncMock(return_value={"answer": candidate})
+    nf_result = SimpleNamespace(present=set(), missing={"99"}, union_source_numbers=set())
+    module = agentic_chunker if agentic else unified_pipeline
+    monkeypatch.setattr(module, "MultiDatabaseRetriever", retriever)
+    monkeypatch.setattr(generation if agentic else module, "AnswerGenerator", generator)
+    monkeypatch.setattr(guardrails if agentic else unified_pipeline, "check_numeric_fidelity", lambda *_: nf_result)
+    pipeline = agentic_chunker.agentic_rag_pipeline if agentic else unified_pipeline.unified_rag_pipeline
+    opts = (
+        {"agentic": agentic_chunker.AgenticConfig(top_k_docs=1)}
+        if agentic
+        else {"enable_cache": False, "enable_reranking": False}
+    )
+    result = await pipeline(
+        query="What happened?",
+        sources=["media_db"],
+        search_mode="fts",
+        enable_generation=True,
+        enable_numeric_fidelity=True,
+        numeric_fidelity_behavior=numeric_behavior,
+        require_hard_citations=True,
+        low_confidence_behavior="decline",
+        **opts,
+    )
+    assert [s["text"] for s in result.metadata["hard_citations"]["sentences"]] == [candidate]
+    assert result.metadata.get("generation_gate", {}).get("reason") != "missing_hard_citations"
+    if numeric_behavior == "ask":
+        assert result.metadata["hard_citations"]["coverage"] == 1.0
+        assert result.generated_answer.startswith(candidate)
+        assert "numeric values could not be verified" in result.generated_answer
+        assert "missing citations" not in result.generated_answer
+    else:
+        assert result.metadata["hard_citations"]["coverage"] == 0.0
+        assert result.generated_answer == "Insufficient evidence to verify numeric claims in the current context."
+
+
+@pytest.mark.asyncio
+async def test_adopted_adaptive_rerun_is_not_re_gated_by_outer_citation_check(monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
+
+    doc = Document("lake", "The lake froze.", {}, score=1.0)
+    retriever = MagicMock()
+    retriever.return_value.retrieve = AsyncMock(return_value=[doc])
+    generator = MagicMock()
+    generator.return_value.generate = AsyncMock(
+        side_effect=[{"answer": "Eight penguins wore silver bells."}, {"answer": doc.content}]
+    )
+    verifier = MagicMock()
+    verifier.return_value.verify_and_maybe_fix = AsyncMock(
+        side_effect=[
+            SimpleNamespace(
+                fixed=False,
+                new_answer=None,
+                unsupported_ratio=0.9,
+                total_claims=1,
+                unsupported_count=1,
+                reason="low_confidence",
+                claims=None,
+                summary=None,
+            ),
+            SimpleNamespace(
+                fixed=False,
+                new_answer=None,
+                unsupported_ratio=0.0,
+                total_claims=1,
+                unsupported_count=0,
+                reason="verified",
+                claims=None,
+                summary=None,
+            ),
+        ]
+    )
+    nf_result = SimpleNamespace(present=set(), missing={"99"}, union_source_numbers=set())
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", retriever)
+    monkeypatch.setattr(up, "AnswerGenerator", generator)
+    monkeypatch.setattr(up, "PostGenerationVerifier", verifier)
+    monkeypatch.setattr(up, "check_numeric_fidelity", lambda *_: nf_result)
+    result = await up.unified_rag_pipeline(
+        query="What happened?",
+        sources=["media_db"],
+        search_mode="fts",
+        enable_cache=False,
+        enable_reranking=False,
+        enable_generation=True,
+        enable_numeric_fidelity=True,
+        numeric_fidelity_behavior="ask",
+        enable_post_verification=True,
+        adaptive_rerun_on_low_confidence=True,
+        require_hard_citations=True,
+        low_confidence_behavior="decline",
+    )
+    assert result.metadata["adaptive_rerun"]["adopted"] is True
+    assert result.metadata["hard_citations"]["coverage"] == 1.0
+    assert [s["text"] for s in result.metadata["hard_citations"]["sentences"]] == [doc.content]
+    assert result.generated_answer.startswith(doc.content)
+    assert "numeric values could not be verified" in result.generated_answer
+    assert "missing citations" not in result.generated_answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("behavior", ["ask", "decline"])
+async def test_agentic_nli_disclaimer_and_decline_preserve_hard_citations_and_gate(monkeypatch, behavior):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.RAG.rag_service import (
+        agentic_chunker,
+        claims as rag_claims,
+        generation,
+        post_generation_verifier,
+    )
+
+    doc = Document("lake", "The lake froze.", {}, score=1.0)
+    candidate = doc.content if behavior == "ask" else "Eight penguins wore silver bells."
+    retriever = MagicMock()
+    retriever.return_value.retrieve = AsyncMock(return_value=[doc])
+    generator = MagicMock()
+    generator.return_value.generate = AsyncMock(return_value={"answer": candidate})
+    claims_engine = MagicMock()
+    claims_engine.return_value.run = AsyncMock(return_value={"claims": [], "summary": {}})
+    verifier = MagicMock()
+    verifier.return_value.verify_and_maybe_fix = AsyncMock(
+        return_value=SimpleNamespace(
+            fixed=False,
+            new_answer=None,
+            unsupported_ratio=0.8,
+            total_claims=1,
+            unsupported_count=1,
+            reason="low_confidence",
+        )
+    )
+    monkeypatch.setattr(agentic_chunker, "MultiDatabaseRetriever", retriever)
+    monkeypatch.setattr(generation, "AnswerGenerator", generator)
+    monkeypatch.setattr(rag_claims, "ClaimsEngine", claims_engine)
+    monkeypatch.setattr(post_generation_verifier, "PostGenerationVerifier", verifier)
+    result = await agentic_chunker.agentic_rag_pipeline(
+        query="What happened?",
+        sources=["media_db"],
+        search_mode="fts",
+        enable_generation=True,
+        enable_claims=True,
+        require_hard_citations=True,
+        low_confidence_behavior=behavior,
+        agentic=agentic_chunker.AgenticConfig(top_k_docs=1),
+    )
+    assert result.metadata["generation_gate"]["reason"] == "nli_low_confidence"
+    assert [s["text"] for s in result.metadata["hard_citations"]["sentences"]] == [candidate]
+    if behavior == "ask":
+        assert result.metadata["hard_citations"]["coverage"] == 1.0
+        assert "Evidence is insufficient" in result.generated_answer
+        assert "lack supporting citations" not in result.generated_answer
+    else:
+        assert result.metadata["hard_citations"]["coverage"] == 0.0
+        assert result.generated_answer == "Insufficient evidence found to answer confidently."

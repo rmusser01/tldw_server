@@ -76,3 +76,41 @@ async def test_llm_claim_cites_only_attributed_verbatim_evidence_returned_to_jud
         }
     ]
     assert build_hard_citations(claim.text, docs, payload)["sentences"][0]["citations"] == expected
+
+
+@pytest.mark.asyncio
+async def test_llm_refuting_excerpt_cannot_overwrite_or_cite_verified_claim():
+    original_content = "Daily log. No repairs were started today. Instrument remained offline."
+    refuting_excerpt = "No repairs were started today."
+    doc = Document("observatory", original_content, {}, score=0.9)
+    claim = engine.Claim("c", "Staff restored the instrument.")
+    judgment = {
+        "label": "refuted",
+        "confidence": 0.6,
+        "rationale": "The log says no repairs started.",
+        "evidence": [{"doc_id": "observatory", "snippet": refuting_excerpt}],
+    }
+    judge = engine.HybridClaimVerifier(lambda *_args, **_kwargs: json.dumps(judgment))
+    result = await judge.verify(claim, "", [doc], mode="llm")
+    assert result.status == engine.VerificationStatus.VERIFIED
+    assert result.evidence[0].snippet == original_content
+    assert result.citations == []
+
+
+@pytest.mark.asyncio
+async def test_llm_supporting_excerpt_cannot_overwrite_or_cite_numerical_error_claim():
+    original_content = "Measurements recorded 12% humidity at station alpha."
+    supporting_excerpt = "Measurements recorded 12% humidity"
+    doc = Document("station", original_content, {}, score=0.9)
+    claim = engine.Claim("c", "Station alpha recorded 99% humidity.")
+    judgment = {
+        "label": "supported",
+        "confidence": 0.6,
+        "rationale": "Station alpha was measured.",
+        "evidence": [{"doc_id": "station", "snippet": supporting_excerpt}],
+    }
+    judge = engine.HybridClaimVerifier(lambda *_args, **_kwargs: json.dumps(judgment))
+    result = await judge.verify(claim, "", [doc], mode="llm")
+    assert result.status == engine.VerificationStatus.NUMERICAL_ERROR
+    assert result.evidence[0].snippet == original_content
+    assert result.citations == []

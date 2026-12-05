@@ -2539,20 +2539,27 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
                 or rcfg.verification.enable_post_verification
                 or (state.enable_numeric_fidelity and state.numeric_fidelity_behavior != "continue")
             )
+            state.citation_candidate_answer = state.result.generated_answer
+            state.answer_declined = False
+            initial_candidate = state.citation_candidate_answer
             _verification.check_answer_citations(state, enforce=not defer_gate)
-            initial_answer = state.result.generated_answer
             initial_documents = state.result.documents
-            await _verification.check_fast_groundedness(rcfg, state)
+            await _verification.run_fast_groundedness(rcfg, state)
             await _claims.run_claims(rcfg, state)
             await _verification.run_numeric_fidelity(rcfg, state)
             await _verification.run_post_verification(rcfg, state)
-            if (
+            adopted_rerun = bool((state.result.metadata.get("adaptive_rerun") or {}).get("adopted"))
+            if not adopted_rerun and (
                 defer_gate
                 or state.claims_payload is not None
-                or state.result.generated_answer != initial_answer
+                or state.citation_candidate_answer != initial_candidate
                 or state.result.documents is not initial_documents
             ):
-                _verification.check_answer_citations(state)
+                _verification.check_answer_citations(
+                    state,
+                    enforce=not state.answer_declined,
+                    candidate_answer=state.citation_candidate_answer,
+                )
 
             await _post_processing.finish_answer(rcfg, state)
 

@@ -12,9 +12,14 @@ if TYPE_CHECKING:
     from .run_state import PipelineState
 
 
-def check_answer_citations(state: "PipelineState", *, enforce: bool = True) -> None:
+def check_answer_citations(
+    state: "PipelineState",
+    *,
+    enforce: bool = True,
+    candidate_answer: str | None = None,
+) -> None:
     """Map a candidate answer to its sources, optionally enforcing the strict coverage policy."""
-    answer = state.result.generated_answer
+    answer = state.result.generated_answer if candidate_answer is None else candidate_answer
     # ========== HARD CITATIONS (per-sentence) ==========
     # Build per-sentence citation map using claims (if available) or heuristic fallback
     try:
@@ -65,7 +70,7 @@ def check_answer_citations(state: "PipelineState", *, enforce: bool = True) -> N
         state.result.errors.append(f"Quote citations mapping failed: {str(e)}")
 
 
-async def check_fast_groundedness(rcfg: RagRunConfig, state: "PipelineState") -> None:
+async def run_fast_groundedness(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Evaluate the original generated answer and determine whether to skip full claims verification."""
     # ========== FAST GROUNDEDNESS CHECK (Self-Correcting RAG Stage 5) ==========
     # Lightweight check before expensive claims extraction
@@ -233,8 +238,12 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                                 )
                                                 if isinstance(regen, dict) and regen.get("answer"):
                                                     state.result.generated_answer = regen.get("answer")
+                                                    state.citation_candidate_answer = state.result.generated_answer
+                                                    state.answer_declined = False
                                                 elif isinstance(regen, str):
                                                     state.result.generated_answer = regen
+                                                    state.citation_candidate_answer = state.result.generated_answer
+                                                    state.answer_declined = False
                                             except (
                                                 AttributeError,
                                                 ConnectionError,
@@ -262,6 +271,7 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                             state.result.generated_answer = (
                                 "Insufficient evidence to verify numeric claims in the current context."
                             )
+                            state.answer_declined = True
     except (AttributeError, RuntimeError, TypeError, ValueError) as e:
         state.result.errors.append(f"Numeric fidelity check failed: {str(e)}")
 
@@ -337,6 +347,8 @@ async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
     # Optionally override final answer on successful repair
     if state.vres.fixed and state.vres.new_answer:
         state.result.generated_answer = state.vres.new_answer
+        state.citation_candidate_answer = state.result.generated_answer
+        state.answer_declined = False
     # Behavior toggles on low confidence and not fixed
     state.low_confidence = (state.vres.unsupported_ratio > rcfg.verification.adaptive_unsupported_threshold) and (not state.vres.fixed)
     if state.low_confidence:
@@ -356,6 +368,7 @@ async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
             state.result.generated_answer = (state.result.generated_answer or "") + note
         elif state.low_confidence_behavior == "decline":
             state.result.generated_answer = "Insufficient evidence found to answer confidently."
+            state.answer_declined = True
     # Sample payload exemplar on failure for debugging (redacted)
     try:
         if state.low_confidence:
@@ -498,8 +511,12 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
             # Numeric fidelity regression check
             old_nf_missing = None
             new_nf_missing = None
-            if up.check_numeric_fidelity and (state.result.generated_answer or "").strip():
-                old_nf = up.check_numeric_fidelity(state.result.generated_answer, state.result.documents or [])
+            try:
+                candidate_for_compare = state.citation_candidate_answer or state.result.generated_answer
+            except UnboundLocalError:
+                candidate_for_compare = state.result.generated_answer
+            if up.check_numeric_fidelity and (candidate_for_compare or "").strip():
+                old_nf = up.check_numeric_fidelity(candidate_for_compare, state.result.documents or [])
                 if old_nf:
                     old_nf_missing = len(old_nf.missing)
             else:
@@ -521,9 +538,9 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
             new_cov = None
             try:
                 cov_raw = None
-                if up.build_hard_citations and state.result.generated_answer:
+                if up.build_hard_citations and candidate_for_compare:
                     original = up.build_hard_citations(
-                        state.result.generated_answer, state.result.documents or [], claims_payload=state.claims_payload
+                        candidate_for_compare, state.result.documents or [], claims_payload=state.claims_payload
                     )
                     cov_raw = original.get("coverage") if isinstance(original, dict) else None
                 old_cov = float(cov_raw) if cov_raw is not None else None
