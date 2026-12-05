@@ -725,8 +725,7 @@ async def add_dictionary_entry(
             case_sensitive=entry.case_sensitive,
         )
 
-        created_entries = service.get_entries(dictionary_id=dictionary_id, active_only=False)
-        entry_data = next((item for item in created_entries if item.get("id") == entry_id), None)
+        entry_data = service.get_entry(entry_id, active_only=False)
     except (InputError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, InputError):
             logger.error("Error adding dictionary entry")
@@ -820,7 +819,6 @@ async def update_dictionary_entry(
     # Security: Validate regex pattern safety when updates could enable regex matching.
     # The Pydantic validator only validates when BOTH type and pattern are provided.
     # We need to check existing values when only one field changes.
-    existing_dict_id = None
     if (
         (update.pattern is not None and update.type is None)
         or (update.type == "regex" and update.pattern is None)
@@ -833,8 +831,7 @@ async def update_dictionary_entry(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Entry not found for validation",
                 )
-            existing_dict_id = existing_entry.get("dictionary_id")
-            if existing_dict_id is None:
+            if existing_entry.get("dictionary_id") is None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Entry not found for validation",
@@ -886,20 +883,7 @@ async def update_dictionary_entry(
             case_sensitive=update.case_sensitive,
         )
 
-        if success:
-            dictionary_id_for_entry = (
-                existing_dict_id
-                if existing_dict_id is not None
-                else service.get_entry_dictionary_id(entry_id)
-            )
-        else:
-            dictionary_id_for_entry = None
-        refreshed_entries = (
-            service.get_entries(dictionary_id=dictionary_id_for_entry, active_only=False)
-            if dictionary_id_for_entry is not None
-            else []
-        )
-        updated_entry = next((item for item in refreshed_entries if item.get("id") == entry_id), None)
+        updated_entry = service.get_entry(entry_id, active_only=False) if success else None
     except (InputError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, InputError):
             logger.error("Error updating dictionary entry")
@@ -911,10 +895,10 @@ async def update_dictionary_entry(
             detail="Failed to update dictionary entry",
         ) from e
 
-    if not success or dictionary_id_for_entry is None or not updated_entry:
+    if not updated_entry:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Entry not found")
 
-    return _entry_dict_to_response(updated_entry, fallback_dictionary_id=dictionary_id_for_entry)
+    return _entry_dict_to_response(updated_entry)
 
 
 @router.delete(
