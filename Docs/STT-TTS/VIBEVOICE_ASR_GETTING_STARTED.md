@@ -43,6 +43,9 @@ vibevoice_allow_download = true
 
 Notes:
 
+- Local inference reads float32 samples and averages the channels to mono. It uses
+  `vibevoice_sample_rate` (16000 Hz by default) when resampling succeeds and
+  the source sample rate when the optional resampler is unavailable.
 - The first request may download model weights and can take a while.
 - If you want to keep Whisper as the default, leave `default_transcriber`
   unchanged and request `model=vibevoice-asr` explicitly.
