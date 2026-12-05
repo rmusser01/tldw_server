@@ -60,6 +60,9 @@ from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
 )
 from tldw_Server_API.app.core.config import settings as _settings
 from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    DatabaseError as BackendDatabaseError,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import normalize_provider
 from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call
@@ -658,7 +661,7 @@ def store_claims(
                     owner_user_id=str(owner_user_id),
                     assignments=assignments,
                 )
-            except (DatabaseError, *_CLAIMS_STORE_EXCEPTIONS) as exc:
+            except (DatabaseError, BackendDatabaseError, *_CLAIMS_STORE_EXCEPTIONS) as exc:
                 logger.warning("Claims stored but review notification batch failed ({})", type(exc).__name__)
                 return inserted
             if notification_ids:
