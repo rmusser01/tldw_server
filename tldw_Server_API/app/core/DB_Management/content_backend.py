@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseConfig,
 )
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
 
 _DEFAULT_SQLITE_PATH = ""
 _DEFAULT_BACKUP_PATH = "./tldw_DB_Backups/"
@@ -206,7 +207,12 @@ def _retire_backend_pool(backend: DatabaseBackend | None) -> None:
     backend_id = id(backend)
 
     try:
-        pool = backend.get_pool()
+        get_pool = backend.get_pool
+        # The native wrapper owns its delegate, including on a first use
+        # after rotation. Registered extensions can supply a different pool.
+        if getattr(get_pool, "__func__", None) is PostgreSQLBackend.get_pool:
+            return
+        pool = get_pool()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to retire superseded content backend pool: {}", exc)
         return
