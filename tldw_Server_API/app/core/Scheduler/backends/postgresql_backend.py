@@ -516,6 +516,12 @@ class PostgreSQLBackend(QueueBackend):
 
             return len(rows)
 
+    async def existing_task_ids(self, task_ids: list[str]) -> set[str]:
+        """Fetch only task IDs on ambiguous-commit and backup replay."""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch("SELECT id FROM tasks WHERE id = ANY($1::text[])", task_ids)
+        return {row["id"] for row in rows}
+
     async def get_task(self, task_id: str) -> Optional[Task]:
         """
         Get task by ID.
