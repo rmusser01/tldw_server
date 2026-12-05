@@ -683,6 +683,93 @@ async def test_lost_completion_response_is_recovered_from_the_durable_jobs_row(g
     assert g.media.get_email_sync_state(**g.scope)["cursor"] == "10"
 
 
+async def test_pg_driver_error_on_lost_completion_response_recovers_from_durable_jobs_row(gmail_sync, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
+
+    assert _PG_ERRORS, "psycopg driver error policy must be active in test environment"
+    pg_error = _PG_ERRORS[0]
+    g = gmail_sync
+    complete = g.manager.complete_job
+
+    def lose_pg_response(jid, **kwargs):
+        assert complete(jid, **kwargs)
+        raise pg_error("lost postgres acknowledgement response")
+
+    monkeypatch.setattr(g.manager, "complete_job", lose_pg_response)
+    job = await g.run()
+    assert job["status"] == "completed" and job["result"]["processed"] == 2
+    source = await sources.get_source_sync_state(g.db, source_id=g.source)
+    assert source["active_job_id"] is None and source["last_sync_succeeded_at"]
+    assert g.media.get_email_sync_state(**g.scope)["cursor"] == "10"
+
+
+async def test_pg_driver_error_during_failure_ack_and_poll_does_not_crash_worker_loop(gmail_sync, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
+    from tldw_Server_API.app.services import connectors_worker as worker
+
+    assert _PG_ERRORS, "psycopg driver error policy must be active in test environment"
+    pg_error = _PG_ERRORS[0]
+    g = gmail_sync
+    g.fault = "graph"
+    stop = asyncio.Event()
+    job = g.manager.create_job(
+        domain="connectors",
+        queue="default",
+        job_type="import",
+        owner_user_id="42",
+        payload={"source_id": g.source, "user_id": 42},
+    )
+    acquire = g.manager.acquire_next_job
+    poll_count = 0
+
+    def acquire_with_transient_pg_error(**kwargs):
+        nonlocal poll_count
+        poll_count += 1
+        if poll_count == 1:
+            return acquire(**kwargs)
+        if poll_count == 2:
+            raise pg_error("transient postgres poll disconnect")
+        stop.set()
+        return None
+
+    def fail_with_pg_error(*_args, **_kwargs):
+        raise pg_error("transient postgres fail_job disconnect")
+
+    monkeypatch.setattr(g.manager, "acquire_next_job", acquire_with_transient_pg_error)
+    monkeypatch.setattr(g.manager, "fail_job", fail_with_pg_error)
+    monkeypatch.setattr(worker, "JobManager", lambda: g.manager)
+
+    await asyncio.wait_for(worker.run_connectors_worker(stop), timeout=10)
+    assert poll_count == 3
+    current = g.manager.get_job(int(job["id"]))
+    assert current["status"] == "processing"
+
+
+async def test_media_db_error_during_failure_settlement_does_not_rollback_source_release(gmail_sync, monkeypatch):
+    from tldw_Server_API.app.services import connectors_worker as worker
+
+    g = gmail_sync
+    g.fault = "graph"
+    original_new_media = worker._create_connector_media_db
+
+    def locked_media_on_fail(user_id):
+        opened = original_new_media(user_id)
+
+        def fail_locked(**_kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        opened.mark_email_sync_run_failed = fail_locked
+        return opened
+
+    monkeypatch.setattr(worker, "_create_connector_media_db", locked_media_on_fail)
+    job = await g.run()
+    assert job["status"] == "failed"
+    source = await sources.get_source_sync_state(g.db, source_id=g.source)
+    assert source["active_job_id"] is None
+    assert source["last_sync_failed_at"] is not None
+    assert source["last_error"] == "partial_failure:native_graph"
+
+
 async def test_cancelled_attempts_item_error_is_not_a_failed_gmail_operation(gmail_sync, monkeypatch):
     from tldw_Server_API.app.services import connectors_worker as worker
 
